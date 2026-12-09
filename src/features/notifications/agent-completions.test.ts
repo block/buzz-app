@@ -296,6 +296,32 @@ it("names the Solo chat in native and in-app completion copy", () => {
   );
 });
 
+it("shows the agent and the start of its reply in completion copy", () => {
+  const done = {
+    state: "done" as const,
+    conversationName: "Launch planning",
+    replyPreview: `**Shipped** the fix in [#12](https://example.com/12).\n\n${"More detail. ".repeat(40)}`,
+  };
+  expect(completionTitle("Echo", done)).toBe("Echo");
+  const body = completionBody(done);
+  expect(body.startsWith("Shipped the fix in #12. More detail.")).toBe(true);
+  expect(body).not.toContain("Launch planning");
+  expect(body.length).toBeLessThanOrEqual(200);
+  const toast = completionToast("Echo", done);
+  expect(toast.startsWith("Echo: Shipped the fix in #12.")).toBe(true);
+  expect(toast.length).toBeLessThanOrEqual(126);
+  // An error says what went wrong, not the reply that came before it.
+  const failed = { ...done, state: "error" as const, error: "The run failed" };
+  expect(completionTitle("Echo", failed)).toBe("Echo encountered an error");
+  expect(completionBody(failed)).toBe(
+    "View in Launch planning · The run failed",
+  );
+  // Markup with no text left keeps the destination.
+  const empty = { ...done, replyPreview: "<!-- -->" };
+  expect(completionTitle("Echo", empty)).toBe("Echo is done");
+  expect(completionBody(empty)).toBe("View in Launch planning");
+});
+
 it("suppresses foreground feedback when alerts are paused or disabled", () => {
   const state = {
     developmentPaused: false,

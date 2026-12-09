@@ -2811,6 +2811,53 @@ describe("a plugin's wake", () => {
           reply?.id,
         ]);
         expect(f.activity.reader.work()[0]?.hasUserVisibleReply).toBe(true);
+        // The completion alert previews the reply for people, not coordination.
+        expect(f.activity.reader.work()[0]?.replyPreview).toBe(
+          "Please approve the preview",
+        );
+        const brief = await delivery?.agent.publish({
+          kind: 9,
+          content: "Preview is ready\n\n## Details\n\nLong write-up",
+          tags: [
+            ["h", channel],
+            ["audience", "details"],
+          ],
+        });
+        expect(f.activity.reader.work()[0]?.replyPreview).toBe(
+          "Preview is ready",
+        );
+        // An edit of the previewed reply shows its new text, still as a
+        // brief; an edit of an earlier reply leaves the preview alone.
+        await delivery?.agent.publish({
+          kind: 40003,
+          content: "Preview is live\n\n## Details\n\nLong write-up",
+          tags: [
+            ["h", channel],
+            ["e", brief?.id ?? ""],
+          ],
+        });
+        await delivery?.agent.publish({
+          kind: 40003,
+          content: "Please approve it now",
+          tags: [
+            ["h", channel],
+            ["e", reply?.id ?? ""],
+          ],
+        });
+        expect(f.activity.reader.work()[0]?.replyPreview).toBe(
+          "Preview is live",
+        );
+        // Deleting it leaves no reply to preview, so the alert says done.
+        await delivery?.agent.publish({
+          kind: 5,
+          content: "",
+          tags: [
+            ["h", channel],
+            ["e", brief?.id ?? ""],
+            ["k", "9"],
+          ],
+        });
+        expect(f.activity.reader.work()[0]).not.toHaveProperty("replyPreview");
         const target = completionTarget(work, {
           viewer,
           communityOrigin: "https://buzz.example",
@@ -2855,6 +2902,7 @@ describe("a plugin's wake", () => {
         expect(f.activity.reader.work()[0]?.publishedMessageIds).toEqual([
           coordination?.id,
           reply?.id,
+          brief?.id,
         ]);
       } finally {
         finish({ ok: true });

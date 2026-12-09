@@ -6,6 +6,7 @@ import {
   stepText,
 } from "./local-activity";
 import { createAgentActivity } from "./activity";
+import { completionBody } from "../notifications/agent-completions";
 import { messageActivity } from "../../bundled/agent-activity/message-activity";
 import { workingAgents } from "../../bundled/channels/working-agents";
 import { threadWorkingAgents } from "./thread-working";
@@ -362,6 +363,33 @@ it("expires reply correlations after the notification freshness window", () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("keeps a long reply's spoiler hidden in its completion alert", () => {
+  const activity = createLocalAgentActivity();
+  const work = activity.begin(request());
+  work.reply(reply, true, `||PRIVATE_REPLY ${"hidden ".repeat(700)}||`);
+  work.finish({ ok: true });
+  const [done] = activity.reader.work();
+  if (!done) throw new Error("expected the finished work");
+  expect(done.replyPreview?.length).toBeGreaterThan(4_096);
+  expect(completionBody(done)).not.toContain("PRIVATE_REPLY");
+});
+
+it("follows an edit or delete of the reply its completion alert previews", () => {
+  const activity = createLocalAgentActivity();
+  const work = activity.begin(request());
+  work.reply("first", true, "First draft");
+  work.reply(reply, true, "Working on it…");
+  work.revise("first", "First draft, fixed");
+  expect(activity.reader.work()[0]?.replyPreview).toBe("Working on it…");
+  work.revise(reply, "Shipped the fix");
+  expect(activity.reader.work()[0]?.replyPreview).toBe("Shipped the fix");
+  work.revise(reply);
+  expect(activity.reader.work()[0]).not.toHaveProperty("replyPreview");
+  // A later edit of the deleted reply can't bring it back.
+  work.revise(reply, "Shipped the fix again");
+  expect(activity.reader.work()[0]).not.toHaveProperty("replyPreview");
 });
 
 it("keeps fresh reply correlations when retry replaces the failed attempt", () => {

@@ -5,6 +5,7 @@ import type {
 } from "../agents/local-activity";
 import type { OpenTarget } from "../navigation/targets";
 import { localWorkRoot } from "../agents/local-activity";
+import { plainText, shortText } from "../markdown/plain-text";
 
 const completed = (state: LocalWorkState) =>
   state === "done" || state === "error";
@@ -39,18 +40,29 @@ export function completionTarget(
   };
 }
 
-export function completionTitle(
-  agentName: string,
-  work: Pick<LocalWork, "state">,
-) {
-  return work.state === "error"
-    ? `${agentName} encountered an error`
-    : `${agentName} is done`;
+type CompletionCopy = Pick<
+  LocalWork,
+  "state" | "error" | "conversationName" | "replyPreview"
+>;
+
+/** The agent's latest reply for people, flattened as a message alert shows it. */
+function replyText(work: Pick<LocalWork, "state" | "replyPreview">) {
+  if (work.state !== "done" || !work.replyPreview) return;
+  return plainText(work.replyPreview) || undefined;
 }
 
-export function completionBody(
-  work: Pick<LocalWork, "state" | "error" | "conversationName">,
+/** Like a message alert: who posted it, then the start of what they said. */
+export function completionTitle(
+  agentName: string,
+  work: Pick<LocalWork, "state" | "replyPreview">,
 ) {
+  if (work.state === "error") return `${agentName} encountered an error`;
+  return replyText(work) ? agentName : `${agentName} is done`;
+}
+
+export function completionBody(work: CompletionCopy) {
+  const reply = replyText(work);
+  if (reply) return reply;
   const destination = work.conversationName
     ? `View in ${work.conversationName}`
     : "View conversation";
@@ -59,10 +71,9 @@ export function completionBody(
     : destination;
 }
 
-export function completionToast(
-  agentName: string,
-  work: Pick<LocalWork, "state" | "conversationName">,
-) {
+export function completionToast(agentName: string, work: CompletionCopy) {
+  const reply = replyText(work);
+  if (reply) return `${agentName}: ${shortText(reply, 120)}`;
   const title = completionTitle(agentName, work);
   return work.conversationName ? `${title} in ${work.conversationName}` : title;
 }

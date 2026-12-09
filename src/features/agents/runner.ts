@@ -47,7 +47,11 @@ import { mayDirect, type MentionRefusal } from "./owner-attestation";
 import type { MentionPlacement } from "./mention-placement";
 import { threadReference } from "../relay/thread-reference";
 import { verifiedSubthreadReplyAnchors } from "../relay/subthread";
-import { agentAudience } from "../relay/audience";
+import {
+  agentAudience,
+  detailsBrief,
+  messageAudience,
+} from "../relay/audience";
 import {
   hasEventProof,
   type ReadFilter,
@@ -4570,6 +4574,8 @@ export class AgentRunners {
     const settings = run ? this.host.settings?.() : undefined;
     const workspaces = run ? this.host.workspaces?.(agent) : undefined;
     const creations = new Map<string, (event: RelayEvent) => void>();
+    // This turn's details replies: an edit keeps its original audience.
+    const detailsReplies = new Set<string>();
     const handle = guarded(
       {
         protection: protection && {
@@ -4632,7 +4638,30 @@ export class AgentRunners {
                 !channel.metadataPending
               )
                 work.confirmSolo(channel.name ?? undefined);
-              work.reply(published.id, !agentAudience(published));
+              const details = messageAudience(published) === "details";
+              if (details) detailsReplies.add(published.id);
+              work.reply(
+                published.id,
+                !agentAudience(published),
+                // The completion alert shows what the chat row shows.
+                details ? detailsBrief(published.content) : published.content,
+              );
+            } else if (
+              work &&
+              destination === work.channelId &&
+              (event.kind === 40003 || event.kind === 5)
+            ) {
+              // An edit or delete of the reply the alert previews changes it.
+              const target = published.tags.find(([key]) => key === "e")?.[1];
+              if (target)
+                work.revise(
+                  target,
+                  event.kind === 5
+                    ? undefined
+                    : detailsReplies.has(target)
+                      ? detailsBrief(published.content)
+                      : published.content,
+                );
             }
             return published;
           } catch (error) {

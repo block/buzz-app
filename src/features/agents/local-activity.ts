@@ -5,6 +5,7 @@ import type {
 } from "./session-admission";
 import type { MentionRefusal } from "./owner-attestation";
 import { freezeArray } from "../../shared/freeze-array.ts";
+import { PREVIEW_SOURCE_LIMIT } from "../markdown/plain-text";
 
 export const REPLY_CORRELATION_MS = 120_000;
 
@@ -98,6 +99,9 @@ export type LocalWork = Readonly<{
   publishedMessageIds?: readonly string[];
   /** This attempt published a confirmed reply for people, not agent-only coordination. */
   hasUserVisibleReply?: true;
+  /** Source text of this attempt's latest reply for people, as its chat row
+   * previews it; local display only, for the completion alert. */
+  replyPreview?: string;
   error?: string;
   /** The whole error, up to `DETAIL_LIMIT`, when `error` had to be cut. Kept
    * on this device for the owner; never published. */
@@ -125,6 +129,9 @@ export type LocalDecline = Readonly<{
 const ERROR_LIMIT = 500;
 export const DETAIL_LIMIT = 8_000;
 const EVIDENCE_MESSAGES = 64;
+/** Reply source kept for the completion alert: one past the preview bound, so
+ * flattening still sees the cut (a spoiler closing beyond it stays hidden). */
+const REPLY_PREVIEW_LIMIT = PREVIEW_SOURCE_LIMIT + 1;
 const EVIDENCE_CHARACTERS = 65_536;
 
 function trimEvidence(
@@ -294,6 +301,7 @@ export function createLocalAgentActivity() {
         | "replyMessages"
         | "publishedMessageIds"
         | "hasUserVisibleReply"
+        | "replyPreview"
         | "error"
         | "dismissed"
         | "stoppable"
@@ -345,6 +353,9 @@ export function createLocalAgentActivity() {
           : input.sourceRootId;
       let accepted = false;
       let invocationRoute: InvocationSubthread | undefined;
+      /** The reply `replyPreview` was taken from, so an edit or delete of it
+       * can change what the completion alert shows. */
+      let previewSource: string | undefined;
       const retain = (item: LocalVisibleMessage) => {
         const omitted = omissions.get(id) ?? { messages: 0, characters: 0 };
         // Each work entry and each emitted conversation have the same bounds.
@@ -700,14 +711,23 @@ export function createLocalAgentActivity() {
             publish();
           };
         },
-        reply: (messageId: string, userVisible = false) => {
+        reply: (messageId: string, userVisible = false, preview?: string) => {
           const current = entries.get(id);
           if (!current) return;
+          const shown =
+            userVisible && preview?.trim()
+              ? { replyPreview: preview.slice(0, REPLY_PREVIEW_LIMIT) }
+              : {};
           if (current.replyMessages?.some((item) => item.id === messageId)) {
             if (userVisible && !current.hasUserVisibleReply) {
+              if (shown.replyPreview) previewSource = messageId;
               entries.set(
                 id,
-                Object.freeze({ ...current, hasUserVisibleReply: true }),
+                Object.freeze({
+                  ...current,
+                  hasUserVisibleReply: true,
+                  ...shown,
+                }),
               );
               publish();
             }
@@ -732,8 +752,10 @@ export function createLocalAgentActivity() {
               replyMessages,
               publishedMessageIds,
               ...(userVisible ? { hasUserVisibleReply: true as const } : {}),
+              ...shown,
             }),
           );
+          if (shown.replyPreview) previewSource = messageId;
           clearTimeout(replyTimers.get(id));
           const oldest = replyMessages[0];
           if (oldest)
@@ -747,6 +769,26 @@ export function createLocalAgentActivity() {
                 ),
               ),
             );
+          publish();
+        },
+        /** The agent edited (`preview`) or deleted (none) one of its messages:
+         * when the alert previews it, show the new text, or no reply. */
+        revise: (messageId: string, preview?: string) => {
+          const current = entries.get(id);
+          if (!current || previewSource !== messageId) return;
+          const { replyPreview: _old, ...rest } = current;
+          if (!preview?.trim()) previewSource = undefined;
+          entries.set(
+            id,
+            Object.freeze(
+              preview?.trim()
+                ? {
+                    ...rest,
+                    replyPreview: preview.slice(0, REPLY_PREVIEW_LIMIT),
+                  }
+                : rest,
+            ),
+          );
           publish();
         },
         // Keep the exact request outcome after the harness acknowledges a

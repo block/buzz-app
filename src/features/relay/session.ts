@@ -3611,6 +3611,16 @@ export function createRelaySession(
       views.set(dispose, thread.purge);
       return { ...thread.view, dispose };
     },
+    /** Read locally retained, admitted thread rows without opening a reader. */
+    peekThread(channelId: string, rootId: string) {
+      if (closed || cacheClearing || !canAccess(channelId)) return undefined;
+      for (const thread of threads) {
+        if (thread.channelId !== channelId) continue;
+        const view = thread.view.snapshot();
+        if (view.status === "ready" && view.root?.id === rootId) return view;
+      }
+      return resumes.peek(`${channelId}:${rootId}`);
+    },
     channels: channelQueries,
     names: identityNames,
     profiles: profiles.queries,

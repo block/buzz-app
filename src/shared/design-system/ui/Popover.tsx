@@ -155,6 +155,26 @@ export const plugin = pluginProps<
   open: bool,
   defaultOpen: bool,
   onOpenChange: valueFn,
+  initialFocus: derive(["initialFocus"], ({ initialFocus }) =>
+    typeof initialFocus === "function"
+      ? () => {
+          const target: unknown = initialFocus();
+          return target instanceof HTMLElement && target.isConnected
+            ? target
+            : null;
+        }
+      : undefined,
+  ),
+  finalFocus: derive(["finalFocus"], ({ finalFocus }) =>
+    typeof finalFocus === "function"
+      ? () => {
+          const target: unknown = finalFocus();
+          return target instanceof HTMLElement && target.isConnected
+            ? target
+            : target !== false;
+        }
+      : undefined,
+  ),
   side: oneOf("top", "right", "bottom", "left").or("bottom"),
   align: oneOf("start", "center", "end").or("start"),
   size: oneOf("compact", "default", "wide", "fit").or("default"),

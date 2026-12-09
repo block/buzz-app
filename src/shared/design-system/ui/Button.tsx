@@ -139,6 +139,7 @@ export function Button({
 }
 
 export const plugin = pluginProps<ButtonProps>()({
+  "aria-pressed": bool,
   children: node,
   variant: oneOf("prominent", "subtle", "ghost", "destructive").or("subtle"),
   size: oneOf("sm", "md").or("md"),

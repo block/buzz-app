@@ -23,6 +23,7 @@ import {
   createCommunityUnreads,
   type UnreadGates,
 } from "../features/notifications/community-unread";
+import { NavigationControlsService } from "../features/navigation/controls";
 import { provideNavigation } from "../features/navigation/service";
 import { openPluginsForRequest } from "./plugin-request-settings";
 import {
@@ -120,6 +121,7 @@ export function createServices() {
   const localActivity = createLocalAgentActivity();
   const navigationHost = provideNavigation(ctx);
   const navigation = navigationHost.navigation;
+  const navigationControls = new NavigationControlsService(ctx);
   const browser = new BrowserService(ctx);
   const shortcuts = new ShortcutsService(ctx, undefined, shortcutBindings);
   const decisions = new DecisionsService(ctx);
@@ -170,6 +172,7 @@ export function createServices() {
     snapshot: communities.snapshot,
     subscribe: communities.subscribe,
     retained: communities.retained,
+    includes: communities.includes,
   });
   ctx.provide("knownCommunities", {
     snapshot: communities.snapshot,
@@ -478,6 +481,7 @@ export function createServices() {
     agentActivity: localActivity.reader,
     navigation,
     navigationHost,
+    navigationControls,
     shortcuts,
     decisions,
     speech,

@@ -983,16 +983,6 @@ function ChannelWorkspace({
     "messages",
     navigator,
   );
-  useConversationFocus(
-    focus,
-    navigation,
-    navigator,
-    viewer && scope.endsWith(`:${viewer}`)
-      ? { viewer, communityOrigin: scope.slice(0, -(viewer.length + 1)) }
-      : undefined,
-    composingMessage ? undefined : currentId,
-    tabState,
-  );
   const { settings, setSettings } = tabState;
   useEffect(() => {
     if (!currentId || composingMessage || draft) return;
@@ -2313,6 +2303,20 @@ function ChannelWorkspace({
           addressed?.inlineMessage,
         )
       : undefined;
+  useConversationFocus(
+    focus,
+    navigation,
+    navigator,
+    viewer && scope.endsWith(`:${viewer}`)
+      ? { viewer, communityOrigin: scope.slice(0, -(viewer.length + 1)) }
+      : undefined,
+    composingMessage ? undefined : currentId,
+    tabState,
+    undefined,
+    inlineThread && inlineChannelId
+      ? { channelId: inlineChannelId, threadId: inlineThread }
+      : undefined,
+  );
   // The inline reader owns this link's acknowledgement while it verifies the
   // reply and root. The channel timeline cannot settle the visit ahead of it.
   const inlineLinkNavigation =

@@ -160,6 +160,7 @@ export function SidebarSection({
   const id = useId();
   const cancelRemove = useRef<HTMLButtonElement>(null);
   const actionsTrigger = useRef<HTMLButtonElement>(null);
+  const closedWithPointerToggle = useRef(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [customFilterOpen, setCustomFilterOpen] = useState(false);
   const [display, setDisplay] = useSidebarCardDisplay(
@@ -221,7 +222,24 @@ export function SidebarSection({
   const headingActions = (
     <>
       {showMenu && (
-        <MenuRoot open={menuOpen} onOpenChange={setMenuOpen}>
+        <MenuRoot
+          open={menuOpen}
+          onOpenChange={(next, { reason, event }) => {
+            closedWithPointerToggle.current =
+              !next &&
+              !inSubnav &&
+              reason === "trigger-press" &&
+              event instanceof MouseEvent &&
+              event.detail > 0 &&
+              window.matchMedia("(hover: hover)").matches;
+            if (closedWithPointerToggle.current) {
+              // The closing press would otherwise focus the hover-only button.
+              event.preventDefault();
+              actionsTrigger.current?.blur();
+            }
+            setMenuOpen(next);
+          }}
+        >
           <MenuTrigger
             ref={actionsTrigger}
             render={(props) => (
@@ -237,6 +255,7 @@ export function SidebarSection({
             side={workspace ? "right" : "bottom"}
             align={workspace ? "start" : "end"}
             aria-label={`More actions for ${title}`}
+            finalFocus={() => !closedWithPointerToggle.current}
           >
             <SidebarViewMenuItems
               title={title}

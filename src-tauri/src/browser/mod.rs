@@ -358,6 +358,9 @@ struct Approvals {
     /// address), so a page cannot open a stream of tabs, even by reloading
     /// itself.
     opened: bool,
+    /// When the system browser last opened a page for the guest. Within
+    /// `WINDOW_GESTURE` of it, the same click may still be asking.
+    last_open: Option<Instant>,
 }
 
 impl Approvals {
@@ -379,6 +382,7 @@ impl Approvals {
     fn moved_on(&mut self) {
         *self = Self {
             opened: self.opened,
+            last_open: self.last_open,
             ..Self::default()
         };
     }
@@ -394,8 +398,7 @@ struct Handoff {
     // The guest's own URL, set once the guest exists. The shared snapshot
     // misses a page's own history changes, such as pushState.
     location: OnceCell<Box<dyn Fn() -> Option<String>>>,
-    // When a page last opened a new window in the system browser.
-    window_opened: Cell<Option<Instant>>,
+    now: Box<dyn Fn() -> Instant>,
 }
 
 /// WebKit lets a page keep a click's permission to open windows for up to a
@@ -403,6 +406,14 @@ struct Handoff {
 const WINDOW_GESTURE: Duration = Duration::from_secs(1);
 
 impl Handoff {
+    /// Whether the system browser opened a page for the guest so recently
+    /// that the same click may be asking again.
+    fn recently_opened(&self, approvals: &Approvals) -> bool {
+        approvals
+            .last_open
+            .is_some_and(|opened| (self.now)().duration_since(opened) < WINDOW_GESTURE)
+    }
+
     /// The page the guest shows, when it is on `app`: only the app being
     /// opened hands off its own portal pages.
     fn shown(&self, app: &str) -> Option<Url> {
@@ -441,7 +452,7 @@ impl Handoff {
         }
         {
             let mut approvals = self.approvals.borrow_mut();
-            if approvals.opened {
+            if approvals.opened || self.recently_opened(&approvals) {
                 let mut snapshot = self.snapshot.borrow_mut();
                 if !approving {
                     approvals.held = Some(next);
@@ -476,7 +487,7 @@ impl Handoff {
 
     /// Opens a page the guest asked to show in a new window in the system
     /// browser, at most once per click.
-    fn open_window(&self, target: &str, policy: &NavigationPolicy, now: Instant) {
+    fn open_window(&self, target: &str, policy: &NavigationPolicy) {
         // A page's own window.open skips the navigation handler.
         if self.intercept(target) {
             return;
@@ -484,14 +495,13 @@ impl Handoff {
         let Ok(url) = policy.validate(target) else {
             return;
         };
-        if self
-            .window_opened
-            .get()
-            .is_some_and(|opened| now.duration_since(opened) < WINDOW_GESTURE)
         {
-            return;
+            let mut approvals = self.approvals.borrow_mut();
+            if self.recently_opened(&approvals) {
+                return;
+            }
+            approvals.last_open = Some((self.now)());
         }
-        self.window_opened.set(Some(now));
         if !(self.open)(url.as_str()) {
             self.snapshot.borrow_mut().error = Some(format!("Open {url} in your web browser"));
         }
@@ -519,6 +529,7 @@ impl Handoff {
             returning: opened,
             held: None,
             opened: true,
+            last_open: Some((self.now)()),
         };
         opened
     }
@@ -563,7 +574,7 @@ fn build_contents(
         approvals: approvals.clone(),
         snapshot: snapshot.clone(),
         location: OnceCell::new(),
-        window_opened: Cell::new(None),
+        now: Box::new(Instant::now),
     });
     let navigation_handoff = handoff.clone();
     // No URL is loaded until native permission handlers replace Wry's defaults.
@@ -607,7 +618,7 @@ fn build_contents(
     let window_handoff = handoff.clone();
     // A link for a new tab or window opens in the system browser.
     let permissions = platform::deny_permissions(&guest, move |target| {
-        window_handoff.open_window(target, &window_policy, Instant::now());
+        window_handoff.open_window(target, &window_policy);
     })?;
     let navigation = platform::observe_navigation(&guest)?;
     let instance = uuid::Uuid::new_v4().to_string();
@@ -957,7 +968,7 @@ mod handoff_tests {
                 ..BrowserSnapshot::default()
             })),
             location: OnceCell::new(),
-            window_opened: Cell::new(None),
+            now: Box::new(Instant::now),
         };
         (handoff, opened)
     }
@@ -1146,26 +1157,55 @@ mod handoff_tests {
         assert!(approvals.opened);
     }
 
+    /// A handoff whose clock reads `clock`.
+    fn handoff_at(clock: &Rc<Cell<Instant>>) -> (Handoff, Rc<RefCell<Vec<String>>>) {
+        let (mut handoff, opened) = handoff();
+        let clock = clock.clone();
+        handoff.now = Box::new(move || clock.get());
+        (handoff, opened)
+    }
+
     #[test]
-    fn a_click_opens_one_new_window_in_the_system_browser() {
-        let (handoff, opened) = handoff();
+    fn a_click_opens_one_page_in_the_system_browser() {
+        let clock = Rc::new(Cell::new(Instant::now()));
+        let (handoff, opened) = handoff_at(&clock);
         let policy = NavigationPolicy::new(None);
-        let click = Instant::now();
-        handoff.open_window("https://example.org/1", &policy, click);
-        // The same click, still allowed to open windows, opens no more.
-        handoff.open_window("https://example.org/2", &policy, click);
-        handoff.open_window(
-            "https://example.org/3",
-            &policy,
-            click + WINDOW_GESTURE - Duration::from_millis(1),
-        );
+        let click = clock.get();
+        handoff.open_window("https://example.org/1", &policy);
+        // The same click, still allowed to open windows, opens no more:
+        // neither another window nor a portal page.
+        handoff.open_window("https://example.org/2", &policy);
+        assert!(handoff.intercept(&format!(
+            "{CONNECT}?extension=github&app=a.apps.builderlab.xyz"
+        )));
+        clock.set(click + WINDOW_GESTURE - Duration::from_millis(1));
+        handoff.open_window("https://example.org/3", &policy);
         // Neither does a page Buzz cannot open as a website.
-        handoff.open_window("file:///etc/hosts", &policy, click + WINDOW_GESTURE);
-        handoff.open_window("https://example.org/4", &policy, click + WINDOW_GESTURE);
+        clock.set(click + WINDOW_GESTURE);
+        handoff.open_window("file:///etc/hosts", &policy);
+        handoff.open_window("https://example.org/4", &policy);
         assert_eq!(
             *opened.borrow(),
             ["https://example.org/1", "https://example.org/4"]
         );
+        // The held portal page still opens from Open in browser.
+        let held = handoff.approvals.borrow_mut().held.take().unwrap();
+        handoff.open_page(held);
+        assert_eq!(opened.borrow().len(), 3);
+    }
+
+    #[test]
+    fn a_portal_page_holds_new_windows_from_the_same_click() {
+        let clock = Rc::new(Cell::new(Instant::now()));
+        let (handoff, opened) = handoff_at(&clock);
+        let policy = NavigationPolicy::new(None);
+        handoff.open_window(&format!("{GATE}?app=a.apps.builderlab.xyz"), &policy);
+        handoff.open_window("https://example.org/1", &policy);
+        assert_eq!(opened.borrow().len(), 1);
+        // Buzz's own controls start over at once.
+        handoff.approvals.borrow_mut().reset();
+        handoff.open_window("https://example.org/2", &policy);
+        assert_eq!(opened.borrow().len(), 2);
     }
 
     #[test]

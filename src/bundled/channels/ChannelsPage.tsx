@@ -2439,6 +2439,12 @@ function ChannelWorkspace({
     view: Readonly<{ channelId: string; rootId?: string | undefined }>,
     trigger?: HTMLElement | null,
   ) => {
+    // The channel-panel address only stores the panel key and channel ID.
+    if (
+      opening.channelContext &&
+      (!opening.panel.channelMenu || opening.target !== opening.channelId)
+    )
+      return false;
     if (
       placeIn(
         { kind: "panel", panel: opening.panel },

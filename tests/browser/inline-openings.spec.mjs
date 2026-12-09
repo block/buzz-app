@@ -1025,6 +1025,8 @@ test.describe("Inline Canvas", () => {
     await expect(side(page).getByRole("tab", { name: "Canvas" })).toBeVisible();
     await expect(sheets(page)).toHaveCount(0);
 
+    await side(page).getByRole("button", { name: "Close Canvas tab" }).click();
+
     // A newer, empty revision removes the shortcut even when history remains.
     canvas = app.sign({
       kind: 40100,
@@ -1041,5 +1043,13 @@ test.describe("Inline Canvas", () => {
       .getByRole("menuitem", { name: "View canvas", exact: true })
       .click();
     await expect(canvasButton).toHaveAttribute("aria-expanded", "true");
+    await expect(sheet).toBeVisible();
+    await canvasButton.focus();
+    await page.keyboard.press("Enter");
+    await expect(sheet).toHaveCount(0);
+    await expect(canvasButton).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Channel actions", exact: true }),
+    ).toBeFocused();
   });
 });

@@ -333,6 +333,18 @@ export function useConversationTabs({
     else target?.focus({ preventScroll: true });
   });
   const panelTrigger = useRef<HTMLElement | null>(null);
+  const closingInlineTrigger = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (inlinePanelKey) return;
+    const trigger = closingInlineTrigger.current;
+    closingInlineTrigger.current = null;
+    if (
+      trigger &&
+      !trigger.isConnected &&
+      document.activeElement === document.body
+    )
+      fallbackFocus?.current?.focus({ preventScroll: true });
+  }, [inlinePanelKey, fallbackFocus]);
   const mounted = useRef(false);
   const visit = useMemo(() => ({ queries, currentId }), [queries, currentId]);
   const liveVisit = useRef(visit);
@@ -607,6 +619,10 @@ export function useConversationTabs({
           inlinePanelKey === panel.key &&
           closeInlinePanel
         ) {
+          closingInlineTrigger.current =
+            document.activeElement instanceof HTMLElement
+              ? document.activeElement
+              : null;
           closeInlinePanel();
           return;
         }

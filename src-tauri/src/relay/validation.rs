@@ -12,7 +12,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use url::Url;
 
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
-const MESSAGE_CONTENT_BYTES: usize = 32_000;
+const MESSAGE_CONTENT_BYTES: usize = 32 * 1024;
+const REPORT_CONTENT_BYTES: usize = 32_000;
 const FEEDBACK_CONTENT_BYTES: usize = 32 * 1024;
 const FEEDBACK_TAGS_BYTES: usize = 64 * 1024;
 const AGENT_RECORD_FRAME_BYTES: usize = 64 * 1024;
@@ -340,7 +341,7 @@ fn valid_message_template(event: &EventTemplate) -> bool {
 fn valid_report(event: &EventTemplate) -> bool {
     if event.kind != 1984
         || event.content != event.content.trim()
-        || event.content.len() > MESSAGE_CONTENT_BYTES
+        || event.content.len() > REPORT_CONTENT_BYTES
         || event.created_at > MAX_SAFE_INTEGER
         || event.tags.len() != 2
     {
@@ -1159,8 +1160,12 @@ mod tests {
     fn messages_reactions_and_edits_require_channel_and_canonical_refs() {
         let a = hex('a');
         let b = hex('b');
+        // 10,922 3-byte CJK chars = 32,766 UTF-8 bytes (above 32,000, within 32 KiB outbox budget).
+        let max_cjk = "あ".repeat(10_922);
+        let over_cjk = "あ".repeat(10_923);
         for valid in [
             ev(9, NOW, "hello", vec![tag(&["h", CHAN])]),
+            ev(9, NOW, &max_cjk, vec![tag(&["h", CHAN])]),
             ev(
                 9,
                 NOW,
@@ -1188,11 +1193,18 @@ mod tests {
                     tag(&["client-id", CLIENT]),
                 ],
             ),
+            ev(
+                40003,
+                NOW,
+                &max_cjk,
+                vec![tag(&["h", CHAN]), tag(&["e", &a])],
+            ),
         ] {
             assert!(validate_event_at(COMMUNITY, &valid, NOW).is_ok());
         }
         for invalid in [
             ev(9, NOW, "   ", vec![tag(&["h", CHAN])]),
+            ev(9, NOW, &over_cjk, vec![tag(&["h", CHAN])]),
             ev(9, NOW, "orphan", vec![]),
             ev(
                 9,
@@ -1211,6 +1223,12 @@ mod tests {
                 NOW,
                 "edited",
                 vec![tag(&["h", CHAN]), tag(&["e", &a]), tag(&["p", &b])],
+            ),
+            ev(
+                40003,
+                NOW,
+                &over_cjk,
+                vec![tag(&["h", CHAN]), tag(&["e", &a])],
             ),
         ] {
             assert!(validate_event_at(COMMUNITY, &invalid, NOW).is_err());

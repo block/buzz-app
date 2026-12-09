@@ -43,6 +43,39 @@ test("broker signing is limited to bounded channel messages and canonical direct
     ],
   };
   assert.equal(validMessageTemplate(message), true);
+  // 10,922 3-byte CJK chars = 32,766 UTF-8 bytes (within 32 KiB outbox budget); +1 char exceeds it.
+  assert.equal(
+    validMessageTemplate({ ...message, content: "あ".repeat(10_922) }),
+    true,
+  );
+  assert.equal(
+    validMessageTemplate({ ...message, content: "あ".repeat(10_923) }),
+    false,
+  );
+  assert.equal(
+    validMessageTemplate({
+      kind: 40003,
+      content: "あ".repeat(10_922),
+      created_at: message.created_at,
+      tags: [
+        ["h", "channel"],
+        ["e", "a".repeat(64)],
+      ],
+    }),
+    true,
+  );
+  assert.equal(
+    validMessageTemplate({
+      kind: 40003,
+      content: "あ".repeat(10_923),
+      created_at: message.created_at,
+      tags: [
+        ["h", "channel"],
+        ["e", "a".repeat(64)],
+      ],
+    }),
+    false,
+  );
   const reply = ["e", "a".repeat(64), "", "reply"];
   assert.equal(
     validMessageTemplate({ ...message, tags: [...message.tags, reply] }),
@@ -142,7 +175,7 @@ test("broker permits bounded replacement edits with exactly one canonical target
   assert.equal(validMessageTemplate(edit), true);
   for (const invalid of [
     { ...edit, content: " " },
-    { ...edit, content: "x".repeat(32001) },
+    { ...edit, content: "x".repeat(32 * 1024 + 1) },
     { ...edit, content: " padded " },
     { ...edit, created_at: NaN },
     { ...edit, kind: 5 },

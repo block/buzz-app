@@ -65,6 +65,7 @@ import {
 } from "./direct-messages.mjs";
 import { directMessageRefusal } from "../src/features/relay/direct-message-policy.ts";
 import { SocketRequestError } from "../src/features/relay/socket-requests.ts";
+import { OUTBOX_INPUT_MAX_BYTES } from "../src/features/relay/budget.ts";
 import {
   ARTIFACT_RELAY_CONTENT_BYTES,
   ARTIFACT_MAX_FRAME_BYTES,
@@ -607,7 +608,7 @@ export function validMessageTemplate(event) {
     [7, 9, 40003].includes(event.kind) &&
     typeof event.content === "string" &&
     event.content.trim().length > 0 &&
-    Buffer.byteLength(event.content) <= 32000 &&
+    Buffer.byteLength(event.content) <= OUTBOX_INPUT_MAX_BYTES &&
     Number.isSafeInteger(event.created_at) &&
     Array.isArray(event.tags) &&
     event.tags.every(

@@ -116,8 +116,13 @@ export type ScheduledSends = Readonly<{
     at: number,
   ): Promise<string>;
   /** Replace the message with an unsigned kind:9 template for the same
-   * conversation, keeping its send time. */
-  edit(id: string, template: Omit<EventTemplate, "created_at">): Promise<void>;
+   * conversation, keeping its send time. `files` are the urls of the
+   * attachments it keeps; without them, it keeps every one. */
+  edit(
+    id: string,
+    template: Omit<EventTemplate, "created_at">,
+    files?: readonly string[],
+  ): Promise<void>;
   reschedule(id: string, at: number): Promise<void>;
   sendNow(id: string): Promise<void>;
   cancel(id: string): Promise<void>;
@@ -1407,7 +1412,7 @@ export function createScheduledSends(options: {
       await write(id, { d: id, generation: 1, createdAt: now(), message });
       return id;
     },
-    edit: (id, template) =>
+    edit: (id, template, files) =>
       replace(id, async (current) => {
         if (template.kind !== 9)
           throw new Error("Only messages can be scheduled.");
@@ -1423,8 +1428,12 @@ export function createScheduledSends(options: {
           throw new Error("An edit can't move a scheduled message.");
         // As a message edit keeps its source's metadata, it keeps the tags it
         // was scheduled with (recipients, attachments, routing): only its
-        // custom emoji follow the new text.
+        // custom emoji follow the new text, and a removed file goes.
         const emoji = (value: readonly string[]) => value[0] === "emoji";
+        const removed = (value: readonly string[]) =>
+          !!files &&
+          value[0] === "imeta" &&
+          !files.some((url) => value.includes(`url ${url}`));
         const currentNow = now();
         return resign(
           current,
@@ -1432,7 +1441,9 @@ export function createScheduledSends(options: {
           {
             ...template,
             tags: [
-              ...current.message.tags.filter((value) => !emoji(value)),
+              ...current.message.tags.filter(
+                (value) => !emoji(value) && !removed(value),
+              ),
               ...template.tags.filter(emoji),
             ],
           },

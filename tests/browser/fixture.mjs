@@ -352,8 +352,9 @@ export const test = base.extend({
       { length: scheduledSends },
       (_, index) => {
         const notBefore = scheduleTime + 3600 * (index + 1);
-        // An image-only message, as the composer writes an uploaded file.
+        // Files only, as the composer writes uploads.
         const photo = `https://primary.example/media/${"a".repeat(64)}.png`;
+        const notes = `https://primary.example/media/${"b".repeat(64)}.pdf`;
         const [content, tags = []] = [
           [`Scheduled fixture message ${index + 1}`],
           // Formatting and a channel link render as they will once sent.
@@ -363,7 +364,7 @@ export const test = base.extend({
             `Long scheduled message\n\n\`\`\`js\n${Array.from({ length: 30 }, (_, line) => `const line${line} = ${line};`).join("\n")}\n\`\`\``,
           ],
           [
-            `![photo.png](<${photo}>)`,
+            `![photo.png](<${photo}>)\n\n[notes.pdf](<${notes}>)`,
             [
               [
                 "imeta",
@@ -372,6 +373,14 @@ export const test = base.extend({
                 "size 68",
                 `x ${"a".repeat(64)}`,
                 "filename photo.png",
+              ],
+              [
+                "imeta",
+                `url ${notes}`,
+                "m application/pdf",
+                "size 120",
+                `x ${"b".repeat(64)}`,
+                "filename notes.pdf",
               ],
             ],
           ],

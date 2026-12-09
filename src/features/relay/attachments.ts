@@ -392,8 +392,10 @@ export function imetaAttachments(
         .find((entry) => entry.startsWith(`${key} `))
         ?.slice(key.length + 1);
     const dim = field("dim");
+    const filename = field("filename");
     const attachment = {
-      name: field("filename"),
+      // A name that renders unsafely is not one attachmentMessage wrote.
+      name: filename && safeAttachmentName(filename),
       url: field("url"),
       type: field("m"),
       size: Number(field("size")),

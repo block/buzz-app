@@ -91,16 +91,30 @@ export function ScheduledMessages({
             media={session.media}
             onOpenLink={onOpenLink}
           />
-          <ScheduledAttachments
-            row={row}
-            session={session}
-            onOpenLink={onOpenLink}
-          />
         </div>
       )
     );
   };
-  return <ScheduledList {...list} place={place} body={body} />;
+  const attachments = (item: ScheduledSend) => {
+    const row = rows.get(item.id);
+    return (
+      row && (
+        <ScheduledAttachments
+          row={row}
+          session={session}
+          onOpenLink={onOpenLink}
+        />
+      )
+    );
+  };
+  return (
+    <ScheduledList
+      {...list}
+      place={place}
+      body={body}
+      attachments={attachments}
+    />
+  );
 }
 
 /** Its files, as its conversation will list them. */

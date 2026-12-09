@@ -92,17 +92,26 @@ test.describe("with an image", () => {
     await expect(
       page.getByRole("button", { name: "Remove photo.png" }),
     ).toBeVisible();
+    // A removed file leaves the message; the kept one goes out as it was.
+    await page.getByRole("button", { name: "Remove notes.pdf" }).click();
     await editor.click();
     await page.keyboard.type("a caption", { delay: 30 });
     await page.keyboard.press("Enter");
     await expect(page.getByText("Scheduled message updated")).toBeVisible();
 
+    const photo = `https://primary.example/media/${"a".repeat(64)}.png`;
     const [published] = app.report.scheduledPublications;
     const inner = JSON.parse(published.content);
-    expect(inner.content).toContain("a caption");
-    expect(inner.content).toContain(`media/${"a".repeat(64)}.png`);
-    expect(inner.tags).toContainEqual(
-      expect.arrayContaining(["imeta", `x ${"a".repeat(64)}`]),
-    );
+    expect(inner.content).toBe(`a caption\n\n![photo.png](<${photo}>)`);
+    expect(inner.tags.filter(([name]) => name === "imeta")).toEqual([
+      [
+        "imeta",
+        `url ${photo}`,
+        "m image/png",
+        "size 68",
+        `x ${"a".repeat(64)}`,
+        "filename photo.png",
+      ],
+    ]);
   });
 });

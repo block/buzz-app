@@ -511,6 +511,7 @@ export function ScheduledList({
   notify,
   place,
   body,
+  attachments,
   open,
   edit,
 }: {
@@ -524,6 +525,8 @@ export function ScheduledList({
   place?(item: ScheduledSend): ReactNode;
   /** The message as a conversation shows it; plain text without it. */
   body?(item: ScheduledSend): ReactNode;
+  /** Its files, below the message rather than inside its collapse. */
+  attachments?(item: ScheduledSend): ReactNode;
   open?(item: ScheduledSend): void;
   /** Loads the message into its conversation's composer. */
   edit(item: ScheduledSend): void;
@@ -549,6 +552,7 @@ export function ScheduledList({
                 notify={notify}
                 place={place?.(item)}
                 body={body?.(item)}
+                attachments={attachments?.(item)}
                 {...(open ? { open: () => open(item) } : {})}
                 edit={() => edit(item)}
               />
@@ -567,6 +571,7 @@ function ScheduledRow({
   notify,
   place,
   body,
+  attachments,
   open,
   edit,
 }: {
@@ -576,6 +581,7 @@ function ScheduledRow({
   notify(title: string): void;
   place?: ReactNode;
   body?: ReactNode;
+  attachments?: ReactNode;
   open?(): void;
   edit(): void;
 }) {
@@ -625,16 +631,20 @@ function ScheduledRow({
           (body ?? <p className={`text-body ${styles.preview}`}>{text}</p>)
         )}
       </CollapsibleMessage>
-      <p className={`text-caption text-subtle ${styles.status}`} role="status">
+      {attachments}
+      {/* Only the outcome is live: a DM's place changes as names load. */}
+      <p className={`text-caption text-subtle ${styles.status}`}>
         {place && (
           <>
             {place}
             {" · "}
           </>
         )}
-        {item.unconfirmed
-          ? "Checking whether your last change was saved…"
-          : outcome(item, now)}
+        <span role="status">
+          {item.unconfirmed
+            ? "Checking whether your last change was saved…"
+            : outcome(item, now)}
+        </span>
       </p>
       {(cancellable || recoverable || text || open) && (
         <div className={styles.more}>

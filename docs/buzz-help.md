@@ -678,7 +678,10 @@ computer running Buzz, then select **Retry upload**.
 - **Having trouble connecting**: a warning icon appears in the top bar. Buzz
   keeps retrying, and saved conversations stay readable meanwhile. Select the
   icon to see which communities are affected or to retry now; it goes away
-  once Buzz reconnects.
+  once Buzz reconnects. It covers the community you have open and the
+  communities Buzz keeps connected for unread badges (the first 24 in the
+  switcher and any you opened since Buzz started). A community connected only
+  for an agent is not included.
 - **Refused by a community**: the notice says what to do, such as sign in,
   switch accounts, or ask an admin for access.
 - **Asked to sign in again after a wake or a short outage**: if Buzz couldn't

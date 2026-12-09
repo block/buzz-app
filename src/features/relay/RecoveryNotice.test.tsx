@@ -10,9 +10,11 @@ import {
   type RecoveryStatus,
   type RelayRecovery,
 } from "./recovery";
-import { useReauthorizedRetry, useShownRecoveries } from "./RecoveryNotice";
-import type { RelayData, RelaySnapshot } from "./service";
-import type { RelaySession } from "./session";
+import {
+  type HeldRecovery,
+  useReauthorizedRetry,
+  useShownRecoveries,
+} from "./RecoveryNotice";
 
 afterEach(() => {
   cleanup();
@@ -79,27 +81,24 @@ it("does not spend a sign-in that landed while healthy on a later failure", () =
   expect(t.retry).not.toHaveBeenCalled();
 });
 
-/** A relay whose snapshot the test replaces, as a reconnect does. */
-function heldRelay(first: Partial<RelaySnapshot>) {
-  let snapshot = first;
+/** A held session whose recovery the test replaces, as a reconnect does;
+ * undefined while it is not connected. */
+function heldSession(first: RelayRecovery | undefined) {
+  let recovery = first;
   const listeners = new Set<() => void>();
-  const relay: RelayData = {
-    snapshot: () => snapshot as RelaySnapshot,
-    subscribe(listener: () => void) {
+  const held: HeldRecovery = {
+    subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    retry() {},
-    tryAgain() {},
-    disconnect() {},
-    clearCache: async () => {},
+    connected: () => recovery && { origin: "wss://a.example", recovery },
   };
-  const replace = (next: Partial<RelaySnapshot>) =>
+  const replace = (next: RelayRecovery | undefined) =>
     act(() => {
-      snapshot = next;
+      recovery = next;
       for (const listener of [...listeners]) listener();
     });
-  return { relay, replace, listeners };
+  return { held, replace, listeners };
 }
 const failing = () => {
   const source: RecoverySource = {
@@ -109,7 +108,6 @@ const failing = () => {
   };
   return createRecovery([source]);
 };
-const sessionWith = (recovery: RelayRecovery) => ({ recovery }) as RelaySession;
 
 it("lists a community once its recovery has lasted the notice delay, until it settles", async () => {
   vi.useFakeTimers();
@@ -129,14 +127,12 @@ it("lists a community once its recovery has lasted the notice delay, until it se
       for (const listener of [...listeners]) listener();
     });
   const recovery = createRecovery([source]);
-  const held = heldRelay({
-    status: "ready",
-    origin: "wss://a.example",
-    session: sessionWith(recovery),
-  });
-  const relays = new Map([["a", held.relay]]);
+  const recoveries = new Map([["a", heldSession(recovery).held]]);
   const { result } = renderHook(() =>
-    useShownRecoveries({ relays: () => relays, subscribe: () => () => {} }),
+    useShownRecoveries({
+      recoveries: () => recoveries,
+      subscribe: () => () => {},
+    }),
   );
   set("failed");
   // A wake from sleep or a short outage stays silent for 30 seconds.
@@ -156,45 +152,41 @@ it("lists a community once its recovery has lasted the notice delay, until it se
   recovery.dispose();
 });
 
-it("leaves out a cached session, and follows each held session as it is replaced, added or dropped", async () => {
+it("leaves out a session that is not connected, and follows each held session as it is replaced, added or dropped", async () => {
   vi.useFakeTimers();
   const [first, second, other] = [failing(), failing(), failing()];
   await act(() => vi.advanceTimersByTimeAsync(RECOVERY_NOTICE_DELAY_MS));
-  const a = heldRelay({
-    status: "ready",
-    cached: true,
-    session: sessionWith(first),
-  });
-  const b = heldRelay({ status: "ready", session: sessionWith(other) });
-  let relays = new Map([["a", a.relay]]);
+  const a = heldSession(undefined);
+  const b = heldSession(other);
+  let recoveries = new Map([["a", a.held]]);
   const listeners = new Set<() => void>();
-  const hold = (next: typeof relays) =>
+  const hold = (next: typeof recoveries) =>
     act(() => {
-      relays = next;
+      recoveries = next;
       for (const listener of [...listeners]) listener();
     });
   const { result, unmount } = renderHook(() =>
     useShownRecoveries({
-      relays: () => relays,
+      recoveries: () => recoveries,
       subscribe(listener) {
         listeners.add(listener);
         return () => listeners.delete(listener);
       },
     }),
   );
-  // A saved snapshot has not connected: its connection state reports it.
+  // Not connected yet: its connection state reports it.
   expect(result.current).toEqual([]);
-  a.replace({ status: "ready", session: sessionWith(first) });
+  a.replace(first);
   expect(result.current.map((shown) => shown.recovery)).toEqual([first]);
-  // Nor has a session that is reconnecting, whatever its last recovery said.
-  a.replace({ status: "connecting", session: sessionWith(first) });
+  // Nor is a session that is reconnecting.
+  a.replace(undefined);
   expect(result.current).toEqual([]);
   // A reconnect replaces the session, and with it the recovery.
-  a.replace({ status: "ready", session: sessionWith(second) });
+  a.replace(second);
   expect(result.current.map((shown) => shown.recovery)).toEqual([second]);
-  hold(new Map([...relays, ["b", b.relay]]));
+  hold(new Map([...recoveries, ["b", b.held]]));
   expect(result.current.map((shown) => shown.id)).toEqual(["a", "b"]);
-  hold(new Map([["b", b.relay]]));
+  hold(new Map([["b", b.held]]));
   expect(result.current.map((shown) => shown.id)).toEqual(["b"]);
   // A dropped session is no longer listened to, nor any after unmount.
   expect(a.listeners.size).toBe(0);

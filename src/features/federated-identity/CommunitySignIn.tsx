@@ -88,7 +88,7 @@ export function CommunityRecoveryNotice({
 }) {
   const trouble = useSavedSignInTrouble(identity);
   return (
-    <li>
+    <li className="break-words">
       {name}
       {trouble && <p className="text-body-sm text-secondary">{trouble}</p>}
     </li>

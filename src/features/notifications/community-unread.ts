@@ -1,5 +1,6 @@
 import type { Communities } from "../communities/service";
 import { communityDestination } from "../communities/destination";
+import type { HeldRecovery } from "../relay/RecoveryNotice";
 import type { RelayData } from "../relay/service";
 import type { RelaySession } from "../relay/session";
 import { viewerMember } from "../relay/membership";
@@ -175,15 +176,18 @@ export function createCommunityUnreads(
 ) {
   type Entry = {
     relay: RelayData;
+    recovery: HeldRecovery;
     stopRelay: () => void;
     session?: RelaySession | undefined;
     stop?: (() => void) | undefined;
     stopRoster?: (() => void) | undefined;
   };
   const entries = new Map<string, Entry>();
-  let relays: ReadonlyMap<string, RelayData> = new Map();
+  let recoveries: ReadonlyMap<string, HeldRecovery> = new Map();
   const held = () => {
-    relays = new Map([...entries].map(([id, entry]) => [id, entry.relay]));
+    recoveries = new Map(
+      [...entries].map(([id, entry]) => [id, entry.recovery]),
+    );
     for (const fn of listeners) fn();
   };
   // Selected communities are retained already; observing them costs no socket.
@@ -329,7 +333,19 @@ export function createCommunityUnreads(
       if (!entry) {
         const relay = communities.open(id, true);
         if (!relay) continue;
-        const created: Entry = { relay, stopRelay: () => {} };
+        const created: Entry = {
+          relay,
+          recovery: Object.freeze({
+            subscribe: (listener: () => void) => relay.subscribe(listener),
+            connected() {
+              const { status, cached, origin, session } = relay.snapshot();
+              return status === "ready" && !cached
+                ? { origin, recovery: session.recovery }
+                : undefined;
+            },
+          }),
+          stopRelay: () => {},
+        };
         created.stopRelay = relay.subscribe(() =>
           bind(id, created, communities.snapshot().viewer),
         );
@@ -345,10 +361,11 @@ export function createCommunityUnreads(
   update();
   return {
     snapshot: () => states,
-    /** The community sessions held here, selected and background, by
-     * community id, for observers that must not open one themselves.
-     * Listeners hear when a session is added or dropped. */
-    relays: () => relays,
+    /** The recovery of each community session held here, selected and
+     * background, by community id: a read-only view with no session and no
+     * commands, for an observer that must not open one itself. Listeners hear
+     * when a session is added or dropped. */
+    recoveries: () => recoveries,
     /** The session behind a community's known, fully sampled unread, for
      * acting on it without selecting it; absent whenever `snapshot` has no
      * entry for it or a repair may still deliver older unread. */

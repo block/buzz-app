@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { isSignInRefusal, type RelayRecovery } from "./recovery";
-import type { RelayData } from "./service";
 import type { RelaySession } from "./session";
 import { headReadPending } from "./live-recovery";
 
@@ -111,26 +110,42 @@ export type ShownRecovery = Readonly<{
   recovery: RelayRecovery;
 }>;
 const NO_RECOVERIES: readonly ShownRecovery[] = Object.freeze([]);
+/** One held community session as the notice sees it. */
+export type HeldRecovery = Readonly<{
+  subscribe(listener: () => void): () => void;
+  /** Its origin and recovery while connected. Undefined for a cached
+   * session, or one that is connecting or failed: the connection's own state
+   * reports those. */
+  connected():
+    | Readonly<{
+        origin: string | undefined;
+        recovery: RelayRecovery | undefined;
+      }>
+    | undefined;
+}>;
+/** Where the notice finds the held sessions, by community id. */
+export type HeldRecoveries = Readonly<{
+  recoveries(): ReadonlyMap<string, HeldRecovery>;
+  subscribe(listener: () => void): () => void;
+}>;
 
 /** Every held community session whose recovery notice is showing, in the
- * order `relays` lists them. Only a connected session counts: a cached one,
- * or one that is connecting or failed, is reported by the connection's own
- * state. Follows each session as it is replaced and each recovery as it
- * changes; opens and reads nothing. */
-export function useShownRecoveries(
-  sessions: Readonly<{
-    relays(): ReadonlyMap<string, RelayData>;
-    subscribe(listener: () => void): () => void;
-  }>,
-) {
+ * order `recoveries` lists them. Follows each session as it is replaced and
+ * each recovery as it changes; opens and reads nothing.
+ *
+ * Scope: the app passes the sessions the unread service holds, which are the
+ * selected community, the first BACKGROUND_UNREAD_LIMIT memberships and any
+ * community selected this launch. A session opened outside that set, such as
+ * one held only for an agent, is not reported. The surfaces that hide their
+ * own failure while recovery owns it mount only for the selected community,
+ * which is always in the set. */
+export function useShownRecoveries(sessions: HeldRecoveries) {
   const store = useMemo(() => {
     let shown = NO_RECOVERIES;
     const read = () => {
       const next: ShownRecovery[] = [];
-      for (const [id, relay] of sessions.relays()) {
-        const { status, cached, origin, session } = relay.snapshot();
-        const recovery =
-          status === "ready" && !cached ? session.recovery : undefined;
+      for (const [id, held] of sessions.recoveries()) {
+        const { origin, recovery } = held.connected() ?? {};
         if (recovery?.snapshot().shown) next.push({ id, origin, recovery });
       }
       if (
@@ -146,9 +161,9 @@ export function useShownRecoveries(
         const stops = new Map<object, () => void>();
         const follow = () => {
           const live = new Set<object>();
-          for (const relay of sessions.relays().values()) {
-            const { recovery } = relay.snapshot().session;
-            for (const source of recovery ? [relay, recovery] : [relay]) {
+          for (const held of sessions.recoveries().values()) {
+            const recovery = held.connected()?.recovery;
+            for (const source of recovery ? [held, recovery] : [held]) {
               live.add(source);
               if (!stops.has(source))
                 stops.set(source, source.subscribe(changed));

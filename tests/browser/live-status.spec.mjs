@@ -281,6 +281,51 @@ test("the recovery icon opens its reason by tap at enlarged text size", async ({
   await expect(input).toHaveText("Unsent recovery draft");
 });
 
+// Two communities fail together: the one icon names both, and goes only when
+// both have recovered.
+test("one recovery icon names every failing community", async ({
+  page,
+  app,
+}) => {
+  await page.clock.install();
+  await page.goto(app.origin);
+  await openPage(page, "Messages");
+  await expect(
+    page.getByRole("textbox", { name: "Message #Alpha", exact: true }),
+  ).toBeVisible();
+  for (const community of ["primary", "secondary"])
+    await expect.poll(() => app.relay.hasRoute(community, "alpha")).toBe(true);
+  app.relay.holdEose("alpha");
+  const requests = (community) =>
+    app.relay.requests.filter(
+      (r) => r.community === community && r.routes.includes("alpha"),
+    ).length;
+  const before = {
+    primary: requests("primary"),
+    secondary: requests("secondary"),
+  };
+  for (const community of ["primary", "secondary"])
+    app.relay.failRoute(community, "alpha");
+  // Jump the quiet delay only once both recoveries have started.
+  for (const community of ["primary", "secondary"])
+    await expect
+      .poll(() => requests(community))
+      .toBeGreaterThan(before[community]);
+  await page.clock.fastForward(30_000);
+  const warning = notice(page);
+  await expect(warning).toHaveCount(1);
+  await warning.click();
+  const rows = page
+    .getByRole("dialog", {
+      name: "Buzz is having trouble connecting",
+      exact: true,
+    })
+    .getByRole("listitem");
+  await expect(rows).toHaveText(["Primary", "Secondary"]);
+  app.relay.releaseEose("alpha");
+  await expect(warning).toHaveCount(0);
+});
+
 async function openDiagnostics(page) {
   // A quick reopen can retain the outgoing settings DOM during its exit.
   const summary = page.getByText("Diagnostics", { exact: true });

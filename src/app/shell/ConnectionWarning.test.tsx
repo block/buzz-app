@@ -16,10 +16,11 @@ import {
   type RecoverySource,
   type RecoveryStatus,
 } from "../../features/relay/recovery";
-import type { RelayData, RelaySnapshot } from "../../features/relay/service";
-import type { RelaySession } from "../../features/relay/session";
+import type { HeldRecovery } from "../../features/relay/RecoveryNotice";
+import { federatedFixture } from "../../features/federated-identity/testing";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
-import { ConnectionWarning } from "./ConnectionWarning";
+import type { FederatedIdentity } from "../../features/federated-identity/service";
+import { ConnectionWarning, RETRY_NOW_COOLDOWN_MS } from "./ConnectionWarning";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -46,23 +47,13 @@ function community(name: string) {
   };
   const recovery = createRecovery([source]);
   const id = `wss://${name.toLowerCase()}.example`;
-  const snapshot = {
-    status: "ready",
-    generation: 1,
-    origin: id,
-    session: { recovery } as RelaySession,
-  } satisfies RelaySnapshot;
-  const relay: RelayData = {
-    snapshot: () => snapshot,
+  const held: HeldRecovery = {
     subscribe: () => () => {},
-    retry() {},
-    tryAgain() {},
-    disconnect() {},
-    clearCache: async () => {},
+    connected: () => ({ origin: id, recovery }),
   };
   return {
     membership: { id, name } satisfies Membership,
-    relay,
+    held,
     retry,
     set: (next: RecoveryStatus) =>
       act(() => {
@@ -72,18 +63,22 @@ function community(name: string) {
   };
 }
 
-function mount(...held: ReturnType<typeof community>[]) {
-  const relays = new Map(held.map((c) => [c.membership.id, c.relay]));
+function mount(
+  held: ReturnType<typeof community>[],
+  identity?: FederatedIdentity,
+) {
+  const recoveries = new Map(held.map((c) => [c.membership.id, c.held]));
   const client = { memberships: held.map((c) => c.membership) };
   render(
     <ToastProvider>
       <div>
         <ConnectionWarning
-          sessions={{ relays: () => relays, subscribe: () => () => {} }}
+          sessions={{ recoveries: () => recoveries, subscribe: () => () => {} }}
           communities={{
             snapshot: () => client as never,
             subscribe: () => () => {},
           }}
+          identity={identity}
         />
         <button type="button">Next launcher</button>
       </div>
@@ -101,7 +96,7 @@ async function open() {
 
 it("stays quiet for the notice delay, then shows the icon until recovery settles, and never a toast", async () => {
   const alpha = community("Alpha");
-  mount(alpha);
+  mount([alpha]);
   alpha.set("failed");
   // A wake from sleep or a short outage stays silent for 30 seconds.
   expect(RECOVERY_NOTICE_DELAY_MS).toBe(30_000);
@@ -122,7 +117,7 @@ it("names the communities that are failing, and only those", async () => {
     ReturnType<typeof community>,
     ReturnType<typeof community>,
   ];
-  mount(alpha, beta, gamma);
+  mount([alpha, beta, gamma]);
   alpha.set("failed");
   gamma.set("failed");
   await delay();
@@ -145,23 +140,58 @@ it("names the communities that are failing, and only those", async () => {
 it("Retry now retries the failing communities at once, and no other", async () => {
   const alpha = community("Alpha");
   const beta = community("Beta");
-  mount(alpha, beta);
+  mount([alpha, beta]);
   alpha.set("failed");
   await delay();
   alpha.retry.mockClear();
-  fireEvent.click(
-    within(await open()).getByRole("button", { name: "Retry now" }),
-  );
+  const retryNow = within(await open()).getByRole("button", {
+    name: "Retry now",
+  });
+  fireEvent.click(retryNow);
   expect(alpha.retry).toHaveBeenCalledOnce();
   expect(beta.retry).not.toHaveBeenCalled();
   // The read still fails: the icon stays while recovery keeps retrying.
   expect(icon()).toBeInTheDocument();
+  // Each Retry now restarts the delay sequence, so repeated clicks or a held
+  // key inside the cooldown send nothing more.
+  alpha.retry.mockClear();
+  fireEvent.click(retryNow);
+  fireEvent.click(retryNow);
+  expect(alpha.retry).not.toHaveBeenCalled();
+  // Stop short of recovery's own next retry, one second after Retry now.
+  await delay(900);
+  fireEvent.click(retryNow);
+  expect(alpha.retry).not.toHaveBeenCalled();
+  await delay(RETRY_NOW_COOLDOWN_MS);
+  alpha.retry.mockClear();
+  fireEvent.click(retryNow);
+  expect(alpha.retry).toHaveBeenCalledOnce();
+});
+
+it("says under a community what on this device holds up its saved sign-in, from that community's own sign-in server", async () => {
+  const alpha = community("Alpha");
+  const beta = community("Beta");
+  const [alphaServer, betaServer] = [federatedFixture(), federatedFixture()];
+  betaServer.publish({
+    status: "unavailable",
+    failure: "storage-unavailable",
+  });
+  const forCommunity = vi.fn((relay: string) =>
+    relay === beta.membership.id ? betaServer.service : alphaServer.service,
+  );
+  mount([alpha, beta], { ...alphaServer.service, forCommunity });
+  alpha.set("failed");
+  beta.set("failed");
+  await delay();
+  const rows = within(await open()).getAllByRole("listitem");
+  expect(rows[0]).toHaveTextContent(/^Alpha$/);
+  expect(rows[1]).toHaveTextContent(/^Beta.*credential permissions/);
 });
 
 it("announces the notice once, not on each retry or each further community", async () => {
   const alpha = community("Alpha");
   const beta = community("Beta");
-  mount(alpha, beta);
+  mount([alpha, beta]);
   const status = screen.getByRole("status");
   expect(status).toBeEmptyDOMElement();
   const announced: string[] = [];
@@ -194,7 +224,7 @@ it("announces the notice once, not on each retry or each further community", asy
 
 it("hands focus to the next top bar control when recovery removes the focused icon", async () => {
   const alpha = community("Alpha");
-  mount(alpha);
+  mount([alpha]);
   alpha.set("failed");
   await delay();
   act(() => icon()?.focus());
@@ -204,7 +234,7 @@ it("hands focus to the next top bar control when recovery removes the focused ic
 
 it("hands focus on from the open popover, and leaves focus that already moved away", async () => {
   const alpha = community("Alpha");
-  mount(alpha);
+  mount([alpha]);
   alpha.set("failed");
   await delay();
   const retry = within(await open()).getByRole("button", { name: "Retry now" });

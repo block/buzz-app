@@ -11,8 +11,8 @@ import {
   communityIdentity,
 } from "../../features/federated-identity/CommunitySignIn";
 import type { FederatedIdentity } from "../../features/federated-identity/service";
-import type { CommunityUnreads } from "../../features/notifications/community-unread";
 import {
+  type HeldRecoveries,
   RECOVERY_TITLE,
   useShownRecoveries,
 } from "../../features/relay/RecoveryNotice";
@@ -29,6 +29,9 @@ import {
 import { focusNextTopBarControl } from "../PluginUpdates";
 
 const RETRYING = "Retrying automatically.";
+/** Retry now restarts each recovery's delay sequence, so repeated clicks or a
+ * held key within this long do nothing. */
+export const RETRY_NOW_COOLDOWN_MS = 3_000;
 
 /** The one relay recovery notice, in the top bar on every page: a warning
  * icon while any held community's recovery has lasted its quiet delay. Its
@@ -39,7 +42,7 @@ export function ConnectionWarning({
   communities,
   identity,
 }: {
-  sessions: Pick<CommunityUnreads, "relays" | "subscribe">;
+  sessions: HeldRecoveries;
   communities: Pick<Communities, "snapshot" | "subscribe">;
   identity?: FederatedIdentity | undefined;
 }) {
@@ -52,6 +55,7 @@ export function ConnectionWarning({
   const root = useRef<HTMLSpanElement>(null);
   const popup = useRef<HTMLDivElement>(null);
   const focused = useRef(false);
+  const retriedAt = useRef(Number.NEGATIVE_INFINITY);
   const shown = failing.length > 0;
   // Recovery removes the icon, and its popover, while one may hold focus. A
   // removed element does not always report blur, so check where focus landed.
@@ -114,6 +118,9 @@ export function ConnectionWarning({
                 type="button"
                 size="sm"
                 onClick={() => {
+                  const now = Date.now();
+                  if (now - retriedAt.current < RETRY_NOW_COOLDOWN_MS) return;
+                  retriedAt.current = now;
                   for (const { recovery } of failing) recovery.retryNow();
                 }}
               >

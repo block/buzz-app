@@ -175,6 +175,7 @@ export function LinkPreviews({
   list,
   onMedia,
   brief,
+  onDrawn,
 }: {
   links: readonly PreviewLink[];
   /** Absent for a draft's links, which draw only renderers that set `drafts`. */
@@ -195,6 +196,8 @@ export function LinkPreviews({
   onMedia?: ((event: SyntheticEvent<HTMLDivElement>) => void) | undefined;
   /** The message whose reader pauses these players; see `quietBriefs`. */
   brief?: string | undefined;
+  /** Told whether any card draws, for a host that lays out around the row. */
+  onDrawn?: ((drawn: boolean) => void) | undefined;
 }) {
   const renderers = useSyncExternalStore(
     registry?.subscribe ?? noSubscribe,
@@ -372,13 +375,18 @@ export function LinkPreviews({
     }
     root.focus({ preventScroll: true });
   });
+  const drawn = held || cards.some(({ key }) => !blanks.has(key));
+  useLayoutEffect(() => {
+    if (!onDrawn) return;
+    onDrawn(drawn);
+    return () => onDrawn(false);
+  }, [onDrawn, drawn]);
   if (!held && (!registry || !matched.length)) return null;
   const reader = registry ?? noRegistry;
-  const drawn = held || cards.some(({ key }) => !blanks.has(key));
   return (
     <ScrollRow
       ref={rail}
-      className={styles.previews}
+      className={`${styles.rail} ${styles.previews}`}
       role="group"
       aria-label={
         !held

@@ -99,7 +99,10 @@ growing with it, and `min(100%, 24rem)` wide, set once as `--rail-small-height`
 and `--rail-small-width` on the rail. The slot clips whatever draws past it.
 Under the viewer's own bubble the cards end at its edge, as the bubble does; a
 row too wide to fit starts at its first card and scrolls. Compact mode and the
-composer's draft cards, which use the same rail, start at the start edge.
+composer start them at the start edge. In the composer, a draft's link cards
+lead its attachment row, which keeps its images and videos as compact tiles.
+File and audio chips take the small slot; a chip whose upload failed leaves
+it, so its error and recovery fit.
 
 - Draw cards with [`SmallCard`](../../features/messages/SmallCard.tsx), built
   on `ContentCard`: a 40px tile, a one-line title, one caption line, an

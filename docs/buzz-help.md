@@ -235,7 +235,8 @@ if that desktop app is up and running.
   Buzz puts that link's address in `<…>`, keeping any label, and the message
   isn't marked edited.
   Previews that support drafts appear above the message box once you pause
-  typing; their × sends the link as `<…>`.
+  typing, in one row with the draft's attachments, links first; their × sends
+  the link as `<…>`.
 - **Thread titles.** In a channel’s **…** menu, choose **Compact rows** (the
   default) or **Gutter marks** for title-only thread roots. This choice is
   local to your device and channel. Hover a mark to preview its title rows.

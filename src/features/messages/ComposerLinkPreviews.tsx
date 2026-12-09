@@ -17,26 +17,9 @@ export const SETTLE_MS = 600;
 
 type Edit = Readonly<{ start: number; end: number; text: string }>;
 
-/** The cards a draft's links will get once sent, from renderers that set
- * `drafts`. A card's dismiss rewrites its link to `<url>` in the draft, so the
- * message goes out asking for no preview and no reader ever sees one. */
-export function ComposerLinkPreviews({
-  text,
-  current,
-  registry,
-  settings,
-  onOpenLink,
-  replace,
-}: {
-  text: string;
-  /** The draft now, which may have moved on since `text` settled. */
-  current(): string;
-  registry: ContributionReader<LinkPreviewRenderer> | undefined;
-  settings?: LinkPreviewSettings | undefined;
-  onOpenLink(url: string): boolean;
-  /** Applies one edit to the draft in place; false when it could not. */
-  replace(edit: Edit): boolean;
-}) {
+/** The draft's text once typing pauses, or "" while it has no links. A
+ * draft that opens with links settles at once. */
+export function useSettledLinks(text: string) {
   const linked = /https:\/\//i.test(text);
   const [settled, setSettled] = useState(linked ? text : "");
   // A draft without links has nothing to wait for, and a link typed later
@@ -47,7 +30,35 @@ export function ComposerLinkPreviews({
     const timer = setTimeout(() => setSettled(text), SETTLE_MS);
     return () => clearTimeout(timer);
   }, [linked, text, settled]);
-  if (!registry || !linked || !settled) return null;
+  return [linked ? settled : "", setSettled] as const;
+}
+
+/** The cards a draft's links will get once sent, from renderers that set
+ * `drafts`. A card's dismiss rewrites its link to `<url>` in the draft, so the
+ * message goes out asking for no preview and no reader ever sees one. */
+export function ComposerLinkPreviews({
+  settled,
+  settle,
+  current,
+  registry,
+  settings,
+  onOpenLink,
+  onDrawn,
+  replace,
+}: {
+  /** The draft's text from {@link useSettledLinks}. */
+  settled: string;
+  /** Settles the draft's text at once, after an edit made here. */
+  settle(text: string): void;
+  /** The draft now, which may have moved on since it settled. */
+  current(): string;
+  registry: ContributionReader<LinkPreviewRenderer>;
+  settings?: LinkPreviewSettings | undefined;
+  onOpenLink(url: string): boolean;
+  onDrawn(drawn: boolean): void;
+  /** Applies one edit to the draft in place; false when it could not. */
+  replace(edit: Edit): boolean;
+}) {
   const dismiss = async (link: LinkDismissal) => {
     const target =
       "at" in link
@@ -57,7 +68,7 @@ export function ComposerLinkPreviews({
     const edit = target && angleLinkEdit(latest, target);
     if (!edit || !replace(edit))
       throw new Error("This link can’t be changed here.");
-    setSettled(
+    settle(
       `${latest.slice(0, edit.start)}${edit.text}${latest.slice(edit.end)}`,
     );
   };
@@ -68,6 +79,7 @@ export function ComposerLinkPreviews({
         registry={registry}
         settings={settings}
         onOpenLink={onOpenLink}
+        onDrawn={onDrawn}
       />
     </LinkDismissContext.Provider>
   );

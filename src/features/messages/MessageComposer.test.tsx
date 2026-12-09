@@ -15880,6 +15880,54 @@ it.each([false, true])(
   },
 );
 
+it("leads the attachments row with a draft's link cards, and a blank card alone takes no place", async () => {
+  const web = {
+    id: "web",
+    key: "test/web",
+    pluginId: "test",
+    revision: "1",
+    title: "Web",
+    order: 100,
+    drafts: true,
+    matches: (url: string) => url.startsWith("https://"),
+    component: ({ url }) =>
+      url.includes("blank") ? <span hidden /> : <a href={url}>Card {url}</a>,
+  } as Contribution<LinkPreviewRenderer>;
+  const previews = [web];
+  const none: readonly never[] = [];
+  const h = await mountUploadComposer({
+    extensions: {
+      tools: { snapshot: () => none, subscribe: () => () => {} },
+      inline: { snapshot: () => none, subscribe: () => () => {} },
+      linkPreviews: { snapshot: () => previews, subscribe: () => () => {} },
+    },
+  });
+  h.fill("see https://blank.example/1");
+  const section = () =>
+    within(h.container).getByRole("region", { hidden: true });
+  await waitFor(() =>
+    expect(
+      h.container.querySelector("[data-link-preview-card]"),
+    ).not.toBeNull(),
+  );
+  expect(section()).not.toBeVisible();
+  expect(h.form()).not.toHaveAttribute("data-attachments");
+
+  h.fill("see https://pages.example/1");
+  await screen.findByRole("link", { name: "Card https://pages.example/1" });
+  expect(section()).toBeVisible();
+  expect(h.form()).toHaveAttribute("data-attachments");
+
+  attachByPaste(h.input(), attachmentFile("pending.txt"));
+  const rows = await within(
+    within(h.container).getByRole("region", { name: "Attachments" }),
+  ).findAllByRole("listitem");
+  expect(rows.map((row) => row.textContent)).toEqual([
+    "Card https://pages.example/1",
+    expect.stringContaining("pending.txt"),
+  ]);
+});
+
 it("drops the attachments mark while a row-requested edit holds pending items", async () => {
   // Arrow-up refuses to edit over pending items; the row's Edit action does not.
   const h = await mountUploadComposer({ editable: true });

@@ -38,58 +38,98 @@ const RETRYING = "Retrying automatically.";
  * ending shows the icon alone. */
 export const RECOVERY_TOAST_QUIET_MS = 15 * 60_000;
 
-/** A copy of the toast card as it stands, to move after Sonner drops the card. */
-function copyOf(card: HTMLElement | undefined) {
+const GENIE_SLICES = 24;
+/** Room, in pixels, for the card shadow around a slice. */
+const SHADOW = 48;
+
+/** Horizontal slices of the toast card as it stands, to move after Sonner
+ * drops the card. */
+function slicesOf(card: HTMLElement | undefined) {
   if (!card?.animate || matchMedia("(prefers-reduced-motion: reduce)").matches)
     return undefined;
   const { left, top, width, height } = card.getBoundingClientRect();
   if (width <= 0 || height <= 0) return undefined;
-  const copy = card.cloneNode(true) as HTMLElement;
-  for (const named of copy.querySelectorAll("[id]"))
-    named.removeAttribute("id");
-  copy.inert = true;
-  copy.setAttribute("aria-hidden", "true");
-  Object.assign(copy.style, {
+  const slices = document.createElement("div");
+  slices.inert = true;
+  slices.setAttribute("aria-hidden", "true");
+  Object.assign(slices.style, {
     position: "fixed",
     left: `${left}px`,
     top: `${top}px`,
     width: `${width}px`,
     height: `${height}px`,
-    margin: "0",
     zIndex: "var(--layer-toast)",
     pointerEvents: "none",
   });
+  const tall = height / GENIE_SLICES;
+  for (let index = 0; index < GENIE_SLICES; index++) {
+    const slice = document.createElement("div");
+    Object.assign(slice.style, {
+      position: "absolute",
+      top: `${index * tall}px`,
+      width: "100%",
+      // A hair over, so neighbours leave no seam. The card keeps its shadow
+      // at the sides, and above and below at the ends.
+      height: `${tall + 0.5}px`,
+      clipPath: `inset(${index ? 0 : -SHADOW}px ${-SHADOW}px ${index < GENIE_SLICES - 1 ? 0 : -SHADOW}px)`,
+    });
+    const copy = card.cloneNode(true) as HTMLElement;
+    for (const named of copy.querySelectorAll("[id]"))
+      named.removeAttribute("id");
+    Object.assign(copy.style, {
+      position: "absolute",
+      top: `${-index * tall}px`,
+      width: `${width}px`,
+      height: `${height}px`,
+      margin: "0",
+    });
+    slice.append(copy);
+    slices.append(slice);
+  }
   card.style.visibility = "hidden";
-  return copy;
+  return slices;
 }
 
-/** Shrinks the copy into the icon, so the eye follows the notice there. */
-function shrinkInto(icon: Element, copy: HTMLElement) {
-  document.body.append(copy);
-  const from = copy.getBoundingClientRect();
+const GENIE_FRAMES = 12;
+const smooth = (x: number) => x * x * (3 - 2 * x);
+
+/** Pours the slices into the icon, as a window minimizes into the macOS Dock:
+ * each slice narrows and bends toward the icon the nearer it gets, so the
+ * eye follows the notice there. */
+function pourInto(icon: Element, slices: HTMLElement) {
+  document.body.append(slices);
+  const from = slices.getBoundingClientRect();
   const to = icon.getBoundingClientRect();
-  const dx = to.left + to.width / 2 - from.left - from.width / 2;
-  const dy = to.top + to.height / 2 - from.top - from.height / 2;
-  const done = () => copy.remove();
-  const tokens = getComputedStyle(copy);
-  copy
-    .animate(
-      [
-        { transform: "none", opacity: 1 },
-        { opacity: 1, offset: 0.6 },
-        {
-          transform: `translate(${dx}px, ${dy}px) scale(${to.width / from.width})`,
-          opacity: 0,
-        },
-      ],
-      {
-        duration:
-          milliseconds(tokens.getPropertyValue("--duration-settle").trim()) ||
-          220,
-        easing: tokens.getPropertyValue("--easing-settle").trim() || "ease",
-      },
-    )
-    .finished.then(done, done);
+  const x = to.left + to.width / 2 - from.left - from.width / 2;
+  const y = to.top + to.height / 2;
+  const thin = to.width / from.width;
+  // The slice farthest from the icon sets the funnel's length.
+  const far = Math.max(Math.abs(from.top - y), Math.abs(from.bottom - y)) || 1;
+  const duration =
+    milliseconds(
+      getComputedStyle(slices).getPropertyValue("--duration-glide").trim(),
+    ) || 400;
+  const done = () => slices.remove();
+  let last: Animation | undefined;
+  for (const slice of slices.children) {
+    const box = slice.getBoundingClientRect();
+    const start = box.top + box.height / 2;
+    const frames: Keyframe[] = [];
+    for (let frame = 0; frame <= GENIE_FRAMES; frame++) {
+      const time = frame / GENIE_FRAMES;
+      // The funnel forms first, then the slices run down it, gathering speed.
+      const formed = smooth(Math.min(1, time / 0.35));
+      const at = start + (y - start) * time * time;
+      const wide = smooth(Math.min(1, Math.abs(at - y) / far));
+      const bend = formed * (1 - wide);
+      frames.push({
+        transform: `translate(${x * bend}px, ${at - start}px) scaleX(${1 - bend * (1 - thin)})`,
+        opacity: time < 0.85 ? 1 : (1 - time) / 0.15,
+      });
+    }
+    last = slice.animate(frames, { duration, fill: "forwards" });
+  }
+  last?.finished.then(done, done);
 }
 
 /** The one relay recovery notice, on every page, while any held community's
@@ -148,7 +188,7 @@ export function ConnectionWarning({
     const copy = dismissed.current;
     dismissed.current = undefined;
     const icon = root.current?.querySelector("button");
-    if (copy && icon) shrinkInto(icon, copy);
+    if (copy && icon) pourInto(icon, copy);
   });
   // Recovery removes the icon, and its popover, while one may hold focus. A
   // removed element does not always report blur, so check where focus landed.
@@ -185,7 +225,7 @@ export function ConnectionWarning({
           description={detail ? `${detail} ${RETRYING}` : RETRYING}
           tone="info"
           onDismiss={(card) => {
-            dismissed.current = copyOf(card);
+            dismissed.current = slicesOf(card);
             setNotice((now) => ({ ...now, toast: false }));
           }}
         />

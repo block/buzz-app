@@ -266,6 +266,30 @@ it("hides empty cards beside a card that found something, and keeps the first wh
   expect(shown()).toEqual([c]);
 });
 
+it("leaves no card and no row once every card is blank or empty", () => {
+  const Card = ({ url, report }: LinkPreviewProps) => {
+    useLayoutEffect(
+      () => report?.(url.includes("/1") ? "found" : "empty"),
+      [report, url],
+    );
+    return <span hidden />;
+  };
+  render(
+    <LinkPreviews
+      links={[1, 2, 3].map((n) => ({ url: `https://a.example/${n}` }))}
+      messageId="m"
+      registry={reader([entry("web", () => true, 100, Card)])}
+      onOpenLink={() => true}
+    />,
+  );
+  const group = screen.getByRole("group", { name: "Link previews" });
+  expect(
+    [...group.children].map((card) => (card as HTMLElement).hidden),
+  ).toEqual([true, true, true]);
+  // Without data-drawn the group drops its margin and padding.
+  expect(group.hasAttribute("data-drawn")).toBe(false);
+});
+
 it("keeps an empty card that draws when the first empty one draws nothing", () => {
   const [a, b] = ["https://a.example/", "https://b.example/"];
   const Card = ({ url, report }: LinkPreviewProps) => {

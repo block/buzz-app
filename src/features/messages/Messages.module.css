@@ -946,6 +946,15 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   margin: 0;
   padding: var(--space-1) var(--space-2);
   border-radius: var(--radius-control);
+  max-width: 100%;
+  box-sizing: border-box;
+}
+/* One line, so it never grows up into Jump to latest. */
+.composerRecovery[data-floating] > .composerRecoveryText {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .composerStatus {
   margin: 0;

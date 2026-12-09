@@ -29,7 +29,7 @@ export function ComposerRecoveryNotice({
         className="text-warning"
         aria-hidden="true"
       />
-      {RECOVERY_NOTICE}
+      <span className={styles.composerRecoveryText}>{RECOVERY_NOTICE}</span>
     </p>
   );
 }

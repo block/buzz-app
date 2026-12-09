@@ -50,7 +50,7 @@ import {
   useLayoutEffect,
   useState,
 } from "react";
-import { createRecovery } from "../relay/recovery";
+import { createRecovery, RECOVERY_NOTICE_DELAY_MS } from "../relay/recovery";
 import type { Contribution } from "../../plugins/contributions";
 import type {
   ComposerAccessory,
@@ -8519,6 +8519,44 @@ it("labels simultaneous composers independently and prevents disabled or unsuppo
       "This relay connection supports reading only.",
     ),
   ).toBeVisible();
+});
+
+// A read-only connection has no composer, but its history hides its own
+// failure while recovery retries, so the line shows above the footer.
+it("shows the recovery line above a read-only connection's footer", () => {
+  let showNotice = () => {};
+  const recovery = createRecovery(
+    [{ status: () => "failed", subscribe: () => () => {}, retry() {} }],
+    {
+      setTimeout(callback, ms) {
+        if (ms === RECOVERY_NOTICE_DELAY_MS) showNotice = callback;
+      },
+      clearTimeout() {},
+    },
+  );
+  const h = mount();
+  h.retarget({
+    session: {
+      ...h.session,
+      outbox: { supports: () => false },
+      recovery,
+    } as unknown as RelaySession,
+  });
+  const footer = screen.getByText(
+    "This relay connection supports reading only.",
+  );
+  const line = () =>
+    screen.queryByText(
+      "Buzz is having trouble connecting. Retrying automatically.",
+    );
+  expect(line()).not.toBeInTheDocument();
+  act(() => showNotice());
+  expect(line()).toBeVisible();
+  expect(
+    footer.compareDocumentPosition(line() as Node) &
+      Node.DOCUMENT_POSITION_PRECEDING,
+  ).toBeTruthy();
+  recovery.dispose();
 });
 
 it("subscribes to emoji changes and releases the subscription when unmounted", () => {

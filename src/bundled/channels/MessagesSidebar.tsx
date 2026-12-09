@@ -290,6 +290,7 @@ function ScopedSidebar({
                               props.federatedIdentity,
                               connection.origin,
                             )}
+                            className={styles.recoveryCause}
                           />
                         )}
                         <LiveSignIn

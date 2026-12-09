@@ -23,7 +23,10 @@ import {
   CommunityRecoveryNotice,
   CommunityRefusalNotice,
 } from "./CommunitySignIn";
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 function mount(
   refusal: CommunityRefusal,
@@ -331,17 +334,25 @@ it("says when secure storage or the clock holds up a connected community's saved
   });
   // Quiet until the recovery line shows.
   expect(screen.queryByText(/credential permissions/)).not.toBeInTheDocument();
+  expect(screen.getByRole("status")).toBeEmptyDOMElement();
   await act(() => vi.advanceTimersByTimeAsync(RECOVERY_NOTICE_DELAY_MS + 100));
-  expect(screen.getByText(/credential permissions/)).toBeVisible();
+  // One live region, mounted before the trouble, says the cause and the
+  // retry; the visible cause is not a second one.
+  const announced = () => screen.getByRole("status");
+  expect(announced()).toHaveTextContent(
+    /credential permissions.*Retrying automatically\.$/,
+  );
+  expect(screen.getAllByText(/credential permissions/)).toHaveLength(2);
   // The network comes back by itself: only the retry is mentioned.
   act(() => {
     h.publish({ status: "unavailable", failure: "network-unavailable" });
   });
-  expect(screen.getAllByRole("status")).toHaveLength(1);
+  expect(announced()).toHaveTextContent(
+    /^Buzz is having trouble connecting\. Retrying automatically\.$/,
+  );
   act(() => {
     h.publish({ status: "unavailable", failure: "clock-unavailable" });
   });
-  expect(screen.getByText(/date and time settings/)).toBeVisible();
+  expect(announced()).toHaveTextContent(/date and time settings/);
   recovery.dispose();
-  vi.useRealTimers();
 });

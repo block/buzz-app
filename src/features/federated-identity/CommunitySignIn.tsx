@@ -75,39 +75,32 @@ function useSavedSignInTrouble(identity: FederatedIdentity | undefined) {
 /** While connecting waits on a saved sign-in this device can't check, why. */
 export function SavedSignInTrouble({
   identity,
-  className,
 }: {
   identity: FederatedIdentity | undefined;
-  className?: string;
 }) {
   const trouble = useSavedSignInTrouble(identity);
-  return trouble ? (
-    <p role="status" className={className}>
-      {trouble}
-    </p>
-  ) : null;
+  return trouble ? <p role="status">{trouble}</p> : null;
 }
 /** A connected community's recovery, for the sidebar: its one announcement,
  * and what on this device keeps its saved sign-in from being checked when
  * that is why it retries. Only the person can fix that, so the recovery
- * line alone would say "Retrying automatically" for good. */
+ * line alone would say "Retrying automatically" for good. The announcement
+ * says the cause; the visible text is not a second live region. */
 export function CommunityRecoveryNotice({
   recovery,
   identity,
+  className,
 }: {
   recovery: RelayRecovery | undefined;
   identity: FederatedIdentity | undefined;
+  className?: string | undefined;
 }) {
   const { shown } = useRecovery(recovery);
+  const trouble = useSavedSignInTrouble(identity);
   return (
     <>
-      <RecoveryAnnouncement recovery={recovery} />
-      {shown && (
-        <SavedSignInTrouble
-          identity={identity}
-          className="text-caption text-subtle m-0 px-4 py-2"
-        />
-      )}
+      <RecoveryAnnouncement recovery={recovery} detail={trouble} />
+      {shown && trouble && <p className={className}>{trouble}</p>}
     </>
   );
 }

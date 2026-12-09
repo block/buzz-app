@@ -106,16 +106,19 @@ export const RECOVERY_NOTICE =
 
 /** Says the recovery notice once to assistive technology, however many
  * places show its line. Mounted before the trouble so that it is announced,
- * and in the body, so a closed sidebar that hides its owner does not hide it. */
+ * and in the body, so a closed sidebar that hides its owner does not hide it.
+ * `detail` says first what on this device may need attention meanwhile. */
 export function RecoveryAnnouncement({
   recovery,
+  detail,
 }: {
   recovery: RelayRecovery | undefined;
+  detail?: string | undefined;
 }) {
   const { shown } = useRecovery(recovery);
   return createPortal(
     <span role="status" className="sr-only">
-      {shown && RECOVERY_NOTICE}
+      {shown && (detail ? `${detail} ${RECOVERY_NOTICE}` : RECOVERY_NOTICE)}
     </span>,
     document.body,
   );

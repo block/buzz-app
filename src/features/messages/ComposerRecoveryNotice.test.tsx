@@ -63,6 +63,6 @@ it("takes a surface of its own where it floats over the history", async () => {
   const recovery = createRecovery([source]);
   render(<ComposerRecoveryNotice recovery={recovery} floating />);
   await act(() => vi.advanceTimersByTimeAsync(RECOVERY_NOTICE_DELAY_MS));
-  expect(screen.getByText(LINE)).toHaveAttribute("data-floating");
+  expect(screen.getByText(LINE).parentElement).toHaveAttribute("data-floating");
   recovery.dispose();
 });

@@ -397,9 +397,9 @@ test.describe("public preview recovery", () => {
       releaseHead();
     }
   });
-  // Real browser geometry: the wrapped notice sits above the invitation and
-  // leaves Join usable.
-  test("keeps wrapped recovery clear of Join", async ({
+  // Real browser geometry: the notice stays one line above the invitation
+  // and leaves Join usable.
+  test("keeps recovery on one line clear of Join", async ({
     page,
     app,
   }, testInfo) => {
@@ -461,7 +461,11 @@ test.describe("public preview recovery", () => {
             .boundingBox();
           const recovery = await warning.boundingBox();
           return (
-            !!capsule && !!recovery && recovery.y + recovery.height <= capsule.y
+            !!capsule &&
+            !!recovery &&
+            recovery.y + recovery.height <= capsule.y &&
+            // One caption line at the enlarged size, not two.
+            recovery.height < 40
           );
         })
         .toBe(true);

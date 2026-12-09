@@ -1251,13 +1251,14 @@ it("names as using a server only the communities that require its sign-in", asyn
     { wrapper: ToastProvider },
   );
   expect(await screen.findByRole("img", { name: "kalvin" })).toBeVisible();
+  await waitFor(() =>
+    expect(screen.queryByRole("img", { name: "will" })).toBeNull(),
+  );
+  expect(screen.getByRole("img", { name: "kalvin" })).toBeVisible();
   expect(communityRequiresSignIn.mock.calls.map(([relay]) => relay)).toEqual([
     "https://will.communities.buzz.xyz",
     "https://kalvin.communities.buzz.xyz",
   ]);
-  await waitFor(() =>
-    expect(screen.queryByRole("img", { name: "will" })).toBeNull(),
-  );
 });
 
 it("keeps the first server's sign-in row when no server is signed in", async () => {

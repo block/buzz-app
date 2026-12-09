@@ -53,10 +53,7 @@ import {
   SharedImportDialog,
 } from "./AgentBrowse";
 import { AgentShareDialog } from "./AgentShareDialog";
-import {
-  type SharedAgent,
-  sharedAgents,
-} from "../../features/agents/shared-agents";
+import type { SharedAgent } from "../../features/agents/shared-agents";
 import { AgentCard, AgentPortrait, TeamCard } from "./AgentCard";
 import { AgentInventoryDrag, DraggableAgentRow } from "./AgentInventoryDrag";
 import { useAgentOrder } from "./agent-order";
@@ -153,7 +150,6 @@ import {
   agentProviderRoute,
   agentProviderTarget,
   agentRoute,
-  listingRoute,
   conversationOpener,
 } from "./routes";
 import { AgentCardCreate } from "./AgentCardCreate";
@@ -544,48 +540,6 @@ export function AgentsPage({
     setTab("yours");
     setSelectedKey(routedAgent);
   }, [routedAgent, routedEntry]);
-  // Opened for a Marketplace listing, as from search: its preview opens once
-  // the catalog holds it, with the search that found it in the field.
-  const routedListing =
-    routed && navigation.target.kind === "page"
-      ? listingRoute(navigation.target.route?.params)
-      : undefined;
-  const [pendingListing, setPendingListing] = useState<string>();
-  // Each visit opens its listing once, not again as the connection returns.
-  const openedListing = useRef<string>(undefined);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: Runs as a listing's visit arrives; the rest is read then.
-  useEffect(() => {
-    if (!routedListing || !routedEntry || connection.status !== "ready") return;
-    if (openedListing.current === routedEntry) return;
-    openedListing.current = routedEntry;
-    const { browse } = leave.current;
-    const { session } = connection;
-    browse(undefined, () =>
-      leaveTeam(() => {
-        setEditingTeam(undefined);
-        setTab("marketplace");
-        setMarketplaceQuery(routedListing.query ?? "");
-        setPendingListing(routedListing.id);
-        void sharedCatalog(session).all();
-      }),
-    );
-  }, [routedListing?.id, routedListing?.query, routedEntry, connection.status]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: Reruns as the catalog's reads land.
-  useEffect(() => {
-    if (!pendingListing || connection.status !== "ready") return;
-    const agent = sharedAgents(catalog.events).find(
-      ({ id }) => id === pendingListing,
-    );
-    if (!agent && !(catalog.complete && !catalog.loading)) return;
-    setPendingListing(undefined);
-    if (!agent) return;
-    sharedTrigger.current = null;
-    setSharedSelection({
-      agent,
-      session: connection.session,
-      community: connection.origin,
-    });
-  }, [pendingListing, catalog, connection.status]);
   const returnTo = (next: Tab) => () => {
     setFlow(undefined);
     changeTab(next);

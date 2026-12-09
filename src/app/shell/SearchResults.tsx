@@ -32,13 +32,6 @@ import {
 } from "../../bundled/channels/useSidebarFilters";
 import { useAgentChoices } from "../../features/agents/use-choices";
 import {
-  sharedCatalog,
-  useSharedCatalog,
-} from "../../features/agents/shared-catalog";
-import { sharedAgents } from "../../features/agents/shared-agents";
-import { useSharerNames } from "../../features/agents/use-sharer-names";
-import { searchSharedAgents } from "../../features/agents/shared-agent-search";
-import {
   agentUnavailable,
   canMessageAgent,
 } from "../../features/agents/choices";
@@ -257,25 +250,23 @@ function useSearchAnnouncement(
   channels: boolean,
   people: boolean,
   messages: boolean,
-  agents = false,
 ) {
   const [announcement, setAnnouncement] = useState("");
   useEffect(() => {
     const sources = [
       channels && "channels",
       people && "people",
-      agents && "agents",
       messages && "messages",
     ].filter(Boolean);
     setAnnouncement((previous) => {
       if (!sources.length) return "";
       const names =
-        sources.length > 2
-          ? `${sources.slice(0, -1).join(", ")}, and ${sources.at(-1)}`
+        sources.length === 3
+          ? `${sources.slice(0, 2).join(", ")}, and ${sources[2]}`
           : sources.join(" and ");
       return previous || `Searching ${names}…`;
     });
-  }, [channels, people, messages, agents]);
+  }, [channels, people, messages]);
   return announcement;
 }
 
@@ -294,7 +285,6 @@ export function SearchResults({
   openConversation,
   openNewMessage,
   openAgentSession,
-  openListing,
   usageScope,
   sidebarScope,
   views,
@@ -337,9 +327,6 @@ export function SearchResults({
   /** Open a new Solo chat with one of the viewer's agents. Without it,
    * choosing one of their agents opens a direct message, as for anyone else. */
   openAgentSession?: ((pubkey: string) => void) | undefined;
-  /** Open the Marketplace with listing `id` previewed and `query` searched.
-   * Without it, Agents lists no Marketplace listings. */
-  openListing?: ((id: string, query: string) => void) | undefined;
   /** View-state partition whose visits and search choices rank results. */
   usageScope?: string | undefined;
   /** The sidebar's view scope, whose hidden DMs search leaves out too. */
@@ -1035,28 +1022,6 @@ export function SearchResults({
   // same agents the new-chat composer accepts. Their earlier chats
   // still show as conversations.
   const sessionSearch = !!openAgentSession && peopleActive;
-  // Marketplace listings join Agents. Search reads the whole catalog, once in
-  // a while, as the Marketplace reads it, so neither misses a listing.
-  const listingSearch = !!openListing && peopleActive;
-  const catalog = sharedCatalog(session);
-  const catalogRead = useSharedCatalog(listingSearch ? catalog : undefined);
-  useEffect(() => {
-    if (listingSearch) void catalog.all(5 * 60_000);
-  }, [catalog, listingSearch]);
-  const listings = useMemo(
-    () => (listingSearch ? sharedAgents(catalogRead.events) : []),
-    [listingSearch, catalogRead.events],
-  );
-  const listingSharers = useSharerNames(
-    session,
-    listings.map(({ owner }) => owner),
-    listingSearch,
-  );
-  // Until the catalog and its creators are read, a listing may yet match. A
-  // failed read settles: Agents shows what it has.
-  const listingPending =
-    listingSearch &&
-    ((!catalogRead.complete && !catalogRead.failed) || !listingSharers.settled);
   const ownAgents = useAgentChoices(session, sessionSearch, sessionSearch);
   const sessionAgents = new Map(
     (sessionSearch ? ownAgents.selectable : []).map((agent) => [
@@ -1322,7 +1287,6 @@ export function SearchResults({
   // Scoped search passes no text, so the lookup is idle there.
   const slowChannels = useDelayedSearch(publicChannels.loading);
   const slowPeople = useDelayedSearch(peopleActive && personDirectory.loading);
-  const slowListings = useDelayedSearch(listingPending);
 
   const profileKey = withMentionedIds(
     [
@@ -2086,55 +2050,10 @@ export function SearchResults({
       dmAgent(channel),
   );
   const bestieKey = personKey(bestieDm?.participants?.[0] ?? "");
-  // A listing ranks with agents by its match: its name's as people rank
-  // theirs, then by who shared it, its model, and its instructions last.
-  const listingRows = searchSharedAgents(listings, peopleNeedle, (pubkey) => {
-    const profile = listingSharers.profile(pubkey);
-    return (
-      profile && [profile.name, profile.username].filter(Boolean).join(" ")
-    );
-  }).map(({ agent, score, positions }) => {
-    const key = `listing:${agent.id}`;
-    const rank = score < 10 ? score : 6 + Math.floor(score / 10);
-    const sharer = listingSharers.profile(agent.owner)?.name;
-    return {
-      rank,
-      row: {
-        key,
-        label: agent.name,
-        ...(positions.length ? { matches: positions } : {}),
-        detail: [sharer && `Shared by ${sharer}`, agent.model]
-          .filter(Boolean)
-          .join(" · "),
-        trailing: <Badge size="xs">Marketplace</Badge>,
-        icon: RobotIcon,
-        avatar: {
-          src: avatarMedia(agent.picture, session.media),
-          shape: "squircle" as const,
-          name: agent.name,
-        },
-        action: "View in Marketplace",
-        score: searchOrder(usage, pickedPerson, { key, rank }),
-        run: choose(key, () => openListing?.(agent.id, peopleNeedle)),
-      } satisfies SearchDestination & { score: number },
-    };
-  });
-  // Your agents keep their order; a listing goes ahead of one only when its
-  // match is better.
-  const agentPeople = rankedPeople.filter(({ person }) => person.agent);
-  const agentRows: (SearchDestination & { score: number })[] = [];
-  for (let own = 0, listed = 0; agentRows.length < PERSON_ROWS; ) {
-    const mine = agentPeople[own];
-    const theirs = listingRows[listed];
-    if (!mine && !theirs) break;
-    if (mine && (!theirs || mine.rank <= theirs.rank)) {
-      agentRows.push(personDestination(mine));
-      own += 1;
-    } else if (theirs) {
-      agentRows.push(theirs.row);
-      listed += 1;
-    }
-  }
+  const agentRows = rankedPeople
+    .filter(({ person }) => person.agent)
+    .slice(0, PERSON_ROWS)
+    .map(personDestination);
   const bestieShown =
     !!openAgentSession &&
     !!bestieDm &&
@@ -2667,8 +2586,7 @@ export function SearchResults({
       </span>
     </div>
   ) : undefined;
-  const directoryPending =
-    publicChannels.loading || personDirectory.loading || listingPending;
+  const directoryPending = publicChannels.loading || personDirectory.loading;
   const messagesPending = operatorLookupPending || search.loading;
   const slowMessages = useDelayedSearch(messagesPending);
   // An author or date picker replaces the result groups, so it announces
@@ -2681,7 +2599,6 @@ export function SearchResults({
     resultsShown && slowChannels,
     slowPeople,
     resultsShown && slowMessages,
-    resultsShown && slowListings,
   );
   const operatorChannelProblem =
     scopedChannelId ||
@@ -2870,7 +2787,6 @@ export function SearchResults({
       tone: "agent" as const,
       icon: RobotIcon,
       destinations: agentResults,
-      headingStatus: slowListings ? "Searching…" : undefined,
       best: Math.min(...agentResults.map(({ score }) => score)),
     },
     {
@@ -3045,7 +2961,6 @@ export function SearchResults({
             chatResults.length ||
             channelResults.length ||
             rankedPeople.length ||
-            agentResults.length ||
             pages.length ||
             pluginGroups.some(({ destinations }) => destinations.length)
           ? undefined

@@ -17,8 +17,8 @@ export type SharedCatalogSnapshot = Readonly<{
   failed: boolean;
   /** Every page has been read. */
   complete: boolean;
-  /** When the first page arrived, for callers that accept an older read. */
-  readAt: number | undefined;
+  /** A first page has arrived since the catalog last started over. */
+  started: boolean;
 }>;
 
 const initial: SharedCatalogSnapshot = {
@@ -26,7 +26,7 @@ const initial: SharedCatalogSnapshot = {
   loading: false,
   failed: false,
   complete: false,
-  readAt: undefined,
+  started: false,
 };
 
 /** Its loads resolve with the read's failure, or undefined, and never reject,
@@ -41,10 +41,7 @@ export class SharedCatalog {
   /** The next page starts the catalog over, replacing what was read. */
   #restart = false;
 
-  constructor(
-    private readonly session: Pick<RelaySession, "read">,
-    private readonly now: () => number = Date.now,
-  ) {}
+  constructor(private readonly session: Pick<RelaySession, "read">) {}
 
   subscribe = (listener: () => void) => {
     this.#listeners.add(listener);
@@ -63,7 +60,7 @@ export class SharedCatalog {
     this.#running = undefined;
     this.#remaining = 0;
     this.#restart = true;
-    this.#set({ complete: false, readAt: undefined });
+    this.#set({ complete: false, started: false });
     return this.#read(Math.max(demand, all ? Number.POSITIVE_INFINITY : 1));
   }
 
@@ -73,12 +70,10 @@ export class SharedCatalog {
     return this.#read(1);
   }
 
-  /** Reads on to the catalog's end, from where the last read stopped. One
-   * whose first page is older than `maxAge` ms starts over. */
-  all(maxAge = Number.POSITIVE_INFINITY) {
-    const { readAt, complete } = this.#state;
-    if (readAt === undefined ? !this.#running : this.now() - readAt > maxAge)
-      return this.refresh(true);
+  /** Reads on to the catalog's end, from where the last read stopped. */
+  all() {
+    const { started, complete } = this.#state;
+    if (!started && !this.#running) return this.refresh(true);
     if (complete) return Promise.resolve(undefined);
     return this.#read(Number.POSITIVE_INFINITY);
   }
@@ -162,7 +157,7 @@ export class SharedCatalog {
       this.#set({
         events: [...kept, ...page.filter(({ id }) => !seen.has(id))],
         complete: page.length < limit,
-        readAt: this.#state.readAt ?? this.now(),
+        started: true,
       });
       this.#remaining -= 1;
     }

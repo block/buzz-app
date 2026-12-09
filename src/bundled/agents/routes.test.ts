@@ -6,9 +6,6 @@ import {
   agentRoute,
   agentTarget,
   availableAgentProviderRoute,
-  LISTING_QUERY_MAX,
-  listingRoute,
-  listingTarget,
   historyRoute,
   historyTarget,
   teamRoute,
@@ -93,47 +90,6 @@ it("admits an agent card to start an agent from, by its id", () => {
     expect(agentCardRoute(invalid)).toBeUndefined();
     expect(availableAgentProviderRoute(invalid)).toBe(false);
   }
-});
-
-it("admits a Marketplace listing to preview, with the search that found it", () => {
-  const listing = `${"cd".repeat(32)}:helper`;
-  expect(listingRoute({ listing })).toEqual({ id: listing, query: undefined });
-  expect(listingRoute({ listing, query: "pr" })).toEqual({
-    id: listing,
-    query: "pr",
-  });
-  expect(availableAgentProviderRoute({ listing })).toBe(true);
-  for (const invalid of [
-    { listing: "helper" },
-    { listing: `${"cd".repeat(32)}:` },
-    { listing, query: 1 },
-    { listing, extra: true },
-  ] as const) {
-    expect(listingRoute(invalid)).toBeUndefined();
-    expect(availableAgentProviderRoute(invalid)).toBe(false);
-  }
-});
-
-it("leaves a search too long for a Marketplace link off it", () => {
-  const listing = `${"cd".repeat(32)}:helper`;
-  const longest = "a".repeat(LISTING_QUERY_MAX);
-  expect(listingRoute({ listing, query: longest })).toEqual({
-    id: listing,
-    query: longest,
-  });
-  expect(listingRoute({ listing, query: `${longest}a` })).toBeUndefined();
-  const route = (query: string) =>
-    listingRoute(
-      listingTarget(
-        { viewer: "a".repeat(64), communityOrigin: "wss://relay.example" },
-        listing,
-        query,
-      ).route.params,
-    );
-  expect(route("review")).toEqual({ id: listing, query: "review" });
-  expect(route(longest)).toEqual({ id: listing, query: longest });
-  // The preview still opens, without the search.
-  expect(route(`${longest}a`)).toEqual({ id: listing, query: undefined });
 });
 
 it("admits team routes and their version addresses", () => {

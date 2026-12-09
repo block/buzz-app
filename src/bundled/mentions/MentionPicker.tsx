@@ -201,12 +201,22 @@ export function MentionPicker({
   ];
   // Shown rows never move for one search (README section 6): later rows,
   // such as teams that load after the choices, are added below them.
+  // A search with no rows drops the kept order, so returning to an earlier
+  // search ranks it afresh instead of restoring that search's old rows.
   const orderKey = JSON.stringify([lifetime, search]);
-  const [order, setOrder] = useState<{ key: string; ids: readonly string[] }>();
-  const kept = order?.key === orderKey ? order.ids : [];
+  const [order, setOrder] = useState<{
+    session: ComposerSession;
+    key: string;
+    ids: readonly string[];
+  }>();
+  const kept =
+    order?.session === session && order.key === orderKey ? order.ids : [];
   const keptIds = new Set(kept);
   const ids = [...kept, ...ranked.map(rowKey).filter((id) => !keptIds.has(id))];
-  if (ids.length !== kept.length) setOrder({ key: orderKey, ids });
+  if (!ids.length) {
+    if (order) setOrder(undefined);
+  } else if (ids.length !== kept.length)
+    setOrder({ session, key: orderKey, ids });
   const byRow = new Map(ranked.map((row) => [rowKey(row), row]));
   const rows = ids.flatMap((id) => byRow.get(id) ?? []);
   // Highlight follows the shown order, including addressed-first rows.

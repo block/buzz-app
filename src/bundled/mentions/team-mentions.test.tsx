@@ -472,6 +472,41 @@ it("the picker lists teams first, then your agents, and Enter picks the first ro
   }
 });
 
+it("a search with no rows forgets the earlier order, so clearing it ranks afresh", async () => {
+  const h = fixture({ count: 3, loading: true }),
+    user = userEvent.setup();
+  const view = render(
+    <MentionPicker
+      session={h.session}
+      scope="test"
+      channelId="parent"
+      disabled={false}
+      select={() => true}
+      selectTeam={() => true}
+    />,
+  );
+  const rows = () =>
+    [...document.querySelectorAll("[data-mention-choice]")].map(
+      (row) => row.getAttribute("data-mention-choice") || "team",
+    );
+  const people = h.people.map((p) => p.pubkey);
+  try {
+    await user.click(screen.getByRole("button", { name: "Mention a member" }));
+    await waitFor(() => expect(rows()).toEqual(people));
+    // A team that loads late joins this search below the shown rows.
+    h.loaded();
+    await waitFor(() => expect(rows()).toEqual([...people, "team"]));
+    const search = screen.getByRole("searchbox");
+    await user.type(search, "zzz");
+    await waitFor(() => expect(rows()).toEqual([]));
+    await user.clear(search);
+    await waitFor(() => expect(rows()).toEqual(["team", ...people]));
+  } finally {
+    view.unmount();
+    h.library.dispose();
+  }
+});
+
 it("the agent menu keeps addressed agents above teams", async () => {
   const h = fixture({ count: 3, team: 2 }),
     user = userEvent.setup();

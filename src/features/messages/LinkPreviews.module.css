@@ -16,7 +16,7 @@
 }
 /* A sent message's cards sit apart from the bubble above and the message
    below. */
-.previews[data-sent]:not(:empty) {
+.previews[data-sent][data-drawn] {
   margin-block: calc(var(--space-2) - var(--space-1))
     calc(var(--space-4) - var(--space-1));
 }

@@ -5,6 +5,10 @@ implementation details. This is an overview, not a complete feature list. Use
 current app context and available tools to check anything it does not cover,
 and use only the options the app actually shows; don't invent a sequence.
 
+## Keyboard shortcuts
+
+Hold **Ctrl** until numbered badges appear beside visible controls. Keep holding Ctrl and type the full number, including any leading zero, to use that control. Release Ctrl to dismiss the badges. Open a menu and hold Ctrl again to see its actions.
+
 ## Software updates
 
 On desktop, open **Settings → Software updates** to check for a release.

@@ -2260,10 +2260,10 @@ it.each(["sending", "failed"] as const)(
 );
 
 // These contracts belong to the rendered row, rather than a shallow ThreadPanel fixture.
-function renderMessage(
+function messageRow(
   patch: Partial<import("./MessageRow").MessageRowProps> = {},
 ) {
-  return renderDom(
+  return (
     <MessageRow
       row={row}
       profile={undefined}
@@ -2272,8 +2272,13 @@ function renderMessage(
       day={false}
       retry={undefined}
       {...patch}
-    />,
+    />
   );
+}
+function renderMessage(
+  patch: Partial<import("./MessageRow").MessageRowProps> = {},
+) {
+  return renderDom(messageRow(patch));
 }
 
 it("keeps a pin informational outside the channel that can open its Pinned tab", async () => {
@@ -2740,18 +2745,35 @@ it("stacks onto its author's work shown under it, and is whole again when that w
   } as unknown as RelaySession;
   // What an accessory draws under the row for work the row's author still
   // runs: `live` while it shows, `leaving` while it animates out, and
-  // nothing once the work has moved to another row.
-  let show = (_work: "live" | "leaving" | undefined) => {};
+  // nothing once the work has moved to another row. `earlier` is the same
+  // for an earlier request's work, drawn above it.
+  type Shown = "live" | "leaving" | undefined;
+  let show = (_work: Shown, _earlier?: Shown) => {};
   function Work() {
-    const [work, setWork] = useState<"live" | "leaving">();
+    const [[work, earlier], setWork] = useState<[Shown, Shown?]>([undefined]);
     useEffect(() => {
-      show = setWork;
+      show = (...shown) => setWork(shown);
     }, []);
-    return work ? (
-      <AgentResponsePreview name="Mic" pubkey={authorId} continues={work}>
-        Working
-      </AgentResponsePreview>
-    ) : null;
+    return (
+      <>
+        {earlier && (
+          <AgentResponsePreview
+            name="Mic"
+            pubkey={authorId}
+            continues={earlier}
+            // The group ends with the last work that still shows.
+            stackNext={work === "live"}
+          >
+            Working
+          </AgentResponsePreview>
+        )}
+        {work && (
+          <AgentResponsePreview name="Mic" pubkey={authorId} continues={work}>
+            Working
+          </AgentResponsePreview>
+        )}
+      </>
+    );
   }
   const noEntries: never[] = [];
   const empty = { snapshot: () => noEntries, subscribe };
@@ -2768,14 +2790,14 @@ it("stacks onto its author's work shown under it, and is whole again when that w
   ];
   const authorId = "ab".repeat(32);
   const open = vi.fn(() => true);
-  const view = renderMessage({
+  const props = {
     row: { ...row, authorId },
     profile: { name: "Mic" },
     onOpenLink: open,
     canOpenLink: () => true,
     session,
     scope: "test",
-    layout: "thread",
+    layout: "thread" as const,
     anchorsWork: true,
     extensions: {
       inline: empty,
@@ -2784,7 +2806,8 @@ it("stacks onto its author's work shown under it, and is whole again when that w
       tools: empty,
       accessories: { snapshot: () => entries, subscribe },
     },
-  });
+  };
+  const view = renderMessage(props);
   try {
     const part = (selector: string) => {
       const node = view.container.querySelector<HTMLElement>(selector);
@@ -2836,6 +2859,38 @@ it("stacks onto its author's work shown under it, and is whole again when that w
     expect(avatar(work())).toBeNull();
     expect(work()).toHaveAttribute("data-stack-previous");
     expect(within(work()).queryByText("Mic")).toBeNull();
+    // The sender's very next message stacks this one onto it, and the work
+    // moves there. A stacked message draws no avatar, but the focus that was
+    // on the avatar its work drew stays in its group: the message holds its
+    // own avatar for as long as that has the focus.
+    act(() => show("live"));
+    act(() => avatar(work())?.focus());
+    view.rerender(messageRow({ ...props, stackNext: true }));
+    act(() => show(undefined));
+    expect(message()).toHaveAttribute("data-stack-next");
+    expect(avatar(message())).toHaveFocus();
+    act(() => avatar(message())?.blur());
+    expect(avatar(message())).toBeNull();
+    // Two requests' work under the message end its group with one avatar, on
+    // the later one. When that one leaves and the other stays, the avatar,
+    // and the focus on it, go to the one that stays.
+    view.rerender(messageRow(props));
+    act(() => show("live", "live"));
+    const [stays, leaves] = view.container.querySelectorAll<HTMLElement>(
+      "[data-agent-response-preview]",
+    );
+    if (!stays || !leaves) throw new Error("Missing the work of two requests");
+    expect(avatar(stays)).toBeNull();
+    act(() => avatar(leaves)?.focus());
+    act(() => show("leaving", "live"));
+    expect(avatar(stays)).toHaveFocus();
+    expect(avatar(leaves)).toBeNull();
+    expect(avatar(message())).toBeNull();
+    // Work that leaves takes no focus that was not on its avatar.
+    act(() => avatar(stays)?.blur());
+    act(() => show(undefined));
+    expect(avatar(message())).toBeInTheDocument();
+    expect(avatar(message())).not.toHaveFocus();
   } finally {
     view.unmount();
   }

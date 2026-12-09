@@ -2556,7 +2556,8 @@ html[data-keyboard-navigation] .replyBranchCollapse:focus-visible {
 }
 /* Stacked bubbles share the last one's avatar, so only that row hooks in.
    Match the row's own marker, not rows nested inside an agents disclosure.
-   A reply whose own activity continues its group holds that last row. */
+   A reply whose own activity continues its group holds that last row while
+   the activity shows. Activity that is leaving draws no avatar. */
 .replyBranchPanel
   > ol
   > .replyItem:has(
@@ -2566,7 +2567,7 @@ html[data-keyboard-navigation] .replyBranchCollapse:focus-visible {
       > .replyBranch
         > .replyBranchMessage
         > [data-message-id]
-        > [data-message-activity]
+        > [data-message-activity]:not([data-leaving])
         > [data-continues-message]
     )
   )::before {

@@ -20,8 +20,12 @@ export type MessageGroup = Readonly<{
   /** The row's own avatar control, which opens its sender's profile. */
   avatar: ReactNode;
   /** The preview shows now, so the row stacks onto it. Returns its leave,
-   * which says whether keyboard focus was on the avatar it drew. */
-  join(): (avatarFocused: boolean) => void;
+   * which is given the control that had keyboard focus in the avatar the
+   * preview drew, if one had. */
+  join(): (avatarFocus: Element | undefined) => void;
+  /** Whether that focus is still where the leaving preview had it. The
+   * preview that draws the group's avatar next asks, and focuses its copy. */
+  takeAvatarFocus(): boolean;
 }>;
 export const MessageGroupContext = createContext<MessageGroup | undefined>(
   undefined,
@@ -84,14 +88,25 @@ export function AgentResponsePreview({
     const leave = join();
     setJoined(true);
     return () => {
+      const focused = avatarSlot.current?.ownerDocument.activeElement;
       leave(
-        !!avatarSlot.current?.contains(
-          avatarSlot.current.ownerDocument.activeElement,
-        ),
+        focused && avatarSlot.current?.contains(focused) ? focused : undefined,
       );
       setJoined(false);
     };
   }, [join]);
+  // Bubbles end a group with its avatar: the row's own, which this preview
+  // draws while it is joined as the group's last row.
+  const drawsAvatar = !!group && !flat && joined && !stackNext;
+  // The preview below this one drew the avatar until it left. Focus that was
+  // on it there stays on the avatar, here.
+  const takeAvatarFocus = group?.takeAvatarFocus;
+  useLayoutEffect(() => {
+    if (drawsAvatar && takeAvatarFocus?.())
+      avatarSlot.current?.querySelector("button")?.focus({
+        preventScroll: true,
+      });
+  }, [drawsAvatar, takeAvatarFocus]);
   const avatars: typeof participants = participants.length
     ? participants.slice(0, 3)
     : [{ id: pubkey, name, picture }];
@@ -127,10 +142,7 @@ export function AgentResponsePreview({
       <div className={styles.messageBody}>
         <div className={styles.messageContent}>
           {group && !flat ? (
-            // Bubbles end a group with its avatar: the row's own, which this
-            // preview draws while it is joined as the group's last row.
-            joined &&
-            !stackNext && (
+            drawsAvatar && (
               <div ref={avatarSlot} className={styles.messageAvatar}>
                 {group.avatar}
               </div>

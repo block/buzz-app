@@ -403,23 +403,39 @@ function MessageRowContent({
   const [continued, setContinued] = useState(0);
   const stackNext = stacksNext || continued > 0;
   const ownAvatar = useRef<HTMLDivElement>(null);
-  const avatarFocusReturns = useRef(false);
+  // The control that had keyboard focus in the avatar on work that has left.
+  // The focus stays on the group's avatar, wherever that is drawn next.
+  const avatarFocusReturns = useRef<Element | undefined>(undefined);
+  // For the one commit that settles where. With no work left the avatar is
+  // this row's again, but a row stacked onto the next one draws none: it
+  // draws its own for that commit, and the focus holds it there from then on,
+  // as it holds an avatar that was focused when the next row arrived.
+  const [avatarReturns, setAvatarReturns] = useState(false);
   const joinGroup = useCallback(() => {
     setContinued((count) => count + 1);
-    return (avatarFocused: boolean) => {
-      avatarFocusReturns.current ||= avatarFocused;
+    return (avatarFocus: Element | undefined) => {
       setContinued((count) => count - 1);
+      if (!avatarFocus) return;
+      avatarFocusReturns.current = avatarFocus;
+      setAvatarReturns(true);
     };
   }, []);
-  // The avatar is back on this row, and so is the focus it had.
+  // An intervening move of the focus wins.
+  const takeAvatarFocus = useCallback(() => {
+    const from = avatarFocusReturns.current;
+    avatarFocusReturns.current = undefined;
+    const active = document.activeElement;
+    return !!from && (!active || active === document.body || active === from);
+  }, []);
   useLayoutEffect(() => {
-    const returns = avatarFocusReturns.current;
-    avatarFocusReturns.current = false;
-    if (returns && !continued)
+    if (!avatarReturns) return;
+    // Work still joined draws the avatar, and takes the focus when it does.
+    if (!continued && takeAvatarFocus())
       ownAvatar.current
         ?.querySelector("button")
         ?.focus({ preventScroll: true });
-  }, [continued]);
+    setAvatarReturns(false);
+  }, [avatarReturns, continued, takeAvatarFocus]);
   // Compact is a flat list: everyone's rows start at the left, with no own surface.
   const flat = useMessageDensity() === "compact";
   const pictureSize = useMessageAvatarSize();
@@ -1592,7 +1608,9 @@ function MessageRowContent({
   const responseContent = () =>
     active && session && scope && extensions?.accessories ? (
       <MessageGroupContext
-        value={anchorsWork ? { avatar, join: joinGroup } : undefined}
+        value={
+          anchorsWork ? { avatar, join: joinGroup, takeAvatarFocus } : undefined
+        }
       >
         <ComposerAccessories
           registry={extensions.accessories}
@@ -1719,8 +1737,14 @@ function MessageRowContent({
             {/* A live append must not remove the reader's current focus target. */}
             {/* Bubbles end a group with its avatar; a flat list starts with it. */}
             {!renderMessage &&
-              (!(flat ? stackPrevious : stackNext) || avatarFocused) && (
-                <div ref={ownAvatar} className={styles.messageAvatar} data-message-avatar="">
+              (!(flat ? stackPrevious : stackNext) ||
+                avatarFocused ||
+                (avatarReturns && !continued)) && (
+                <div
+                  ref={ownAvatar}
+                  className={styles.messageAvatar}
+                  data-message-avatar=""
+                >
                   {avatar}
                 </div>
               )}

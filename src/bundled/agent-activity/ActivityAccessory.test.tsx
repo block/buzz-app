@@ -2670,6 +2670,7 @@ it("shows an agent's running work under the message its thread places it at, onc
       joined.add(id);
       return () => void joined.delete(id);
     },
+    takeAvatarFocus: () => false,
   });
   const groups = {
     request: group("request"),

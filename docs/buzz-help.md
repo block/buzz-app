@@ -110,7 +110,8 @@ if that desktop app is up and running.
   conversation. ⌘/ lists shortcuts. In results, **People** lists each person
   once: choosing them opens your DM, or a new message to them. People you
   already message come first, showing when the last message was, or an unread
-  one.
+  one. **Agents** also lists agents others shared in the Marketplace, marked
+  **Marketplace**; choosing one opens it there.
 - **History shortcuts.** On macOS, ⌘← and ⌘→ go back and forward when the
   message composer is empty. A mention Buzz filled in for you still counts as
   empty. Once you’ve typed, they move to the start or end of the line. ⌘[ and ⌘]

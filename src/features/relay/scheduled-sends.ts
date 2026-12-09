@@ -978,9 +978,15 @@ export function createScheduledSends(options: {
     const refusal = refusalOf(error);
     if (refusal === "ended") {
       await readAddress(id).catch(() => {});
-      // Closed, yet no status says how: ended, outcome unknown.
-      if (["pending", "overdue"].includes(project(id)?.state ?? ""))
-        lost.add(id);
+      // Closed, yet no status says how: a readable message means sent,
+      // otherwise ended with outcome unknown.
+      const held = project(id);
+      if (["pending", "overdue"].includes(held?.state ?? "")) {
+        const sent =
+          !!held?.message &&
+          (await readable(id, held.message).catch(() => false));
+        if (!sent) lost.add(id);
+      }
       publishChange();
       throw new ScheduleEnded(ENDED_ERROR);
     }
@@ -1222,10 +1228,13 @@ export function createScheduledSends(options: {
         const statusEvents = recent.filter(
           (event) => event.kind === SCHEDULE_STATUS_KIND,
         );
+        // Only the viewer's own valid instructions speak for a send.
+        const ownD = (event: RelayEvent) =>
+          openScheduledInstruction(event, viewer)?.d;
         const returned = new Set(
           instructions.flatMap((event) => {
-            const d = tag(event, "d");
-            return isScheduleId(d) ? [d] : [];
+            const d = ownD(event);
+            return d ? [d] : [];
           }),
         );
         // Every send held as pending/overdue/unknown, and every returned one.
@@ -1255,11 +1264,10 @@ export function createScheduledSends(options: {
           );
         }
         if (lostLive !== undefined) throw new Error(LOAD_ERROR);
-        for (const event of live)
-          if (event.kind === SCHEDULE_KIND) {
-            const d = tag(event, "d");
-            if (isScheduleId(d)) returned.add(d);
-          }
+        for (const event of live) {
+          const d = ownD(event);
+          if (d) returned.add(d);
+        }
         await accept(
           [...statusEvents, ...instructions, ...live],
           refreshedLimits,
@@ -1394,16 +1402,31 @@ export function createScheduledSends(options: {
         if (template.kind !== 9)
           throw new Error("Only messages can be scheduled.");
         if (!template.content.trim()) throw new Error("Message is empty");
-        // An edit keeps the message's conversation and thread.
+        // An edit keeps the message's conversation, thread and reply parent.
         const where = (event: Pick<RelayEvent, "tags">) =>
-          JSON.stringify([tag(event, "h"), threadRoot(event)]);
+          JSON.stringify([
+            tag(event, "h"),
+            threadRoot(event),
+            event.tags.find((ref) => ref[0] === "e" && ref[3] === "reply")?.[1],
+          ]);
         if (!current.message || where(template) !== where(current.message))
           throw new Error("An edit can't move a scheduled message.");
+        // It keeps the attachments it was scheduled with, as a message edit
+        // keeps its source's imeta.
+        const added = new Set(
+          template.tags.map((value) => JSON.stringify(value)),
+        );
+        const attachments = current.message.tags.filter(
+          (value) => value[0] === "imeta" && !added.has(JSON.stringify(value)),
+        );
         const currentNow = now();
         return resign(
           current,
           Math.max(current.sendAt ?? currentNow, currentNow),
-          template,
+          {
+            ...template,
+            tags: [...template.tags, ...attachments],
+          },
         );
       }),
     reschedule: (id, at) =>

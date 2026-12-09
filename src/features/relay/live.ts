@@ -48,6 +48,10 @@ import {
   type ArtifactSyncSink,
 } from "./artifact-sync-filter.ts";
 import { freezeArray } from "../../shared/freeze-array.ts";
+import {
+  SCHEDULED_SEND_EXTENSION,
+  SCHEDULE_MAX_RELEASE_WINDOW_SECS,
+} from "./scheduled-sends-protocol.ts";
 
 export const LIVE_CHANNEL_CAPACITY = 1022;
 export const LIVE_BATCH_SIZE = 2048; // Relay limit for explicit channel IDs per REQ.
@@ -101,14 +105,24 @@ export const OBSERVER_SKEW_SECS = 300;
 /** How far live replay must reach back on this relay. A released scheduled
  * message keeps its created_at but can be stored up to `release_window` later,
  * so any reader's overlap covers that window plus the shared minute, never less
- * than the relay's timestamp drift allows. Any advertised window counts, even
- * where the descriptor is otherwise incomplete. */
+ * than the relay's timestamp drift allows. Any window a relay listing NIP-SL
+ * advertises counts, even where the descriptor is otherwise incomplete, up to
+ * `SCHEDULE_MAX_RELEASE_WINDOW_SECS`. */
 export function liveReplayLag(info: Record<string, unknown>) {
+  if (
+    !Array.isArray(info.supported_extensions) ||
+    !info.supported_extensions.includes(SCHEDULED_SEND_EXTENSION)
+  )
+    return undefined;
   const descriptor = info.send_later as
     | { limitation?: { release_window?: unknown } }
     | undefined;
   const window = descriptor?.limitation?.release_window;
-  if (!Number.isSafeInteger(window) || (window as number) <= 0)
+  if (
+    !Number.isSafeInteger(window) ||
+    (window as number) <= 0 ||
+    (window as number) > SCHEDULE_MAX_RELEASE_WINDOW_SECS
+  )
     return undefined;
   return Math.max(LIVE_RESUME_LAG, (window as number) + 60);
 }

@@ -16,7 +16,11 @@ import type {
   ScheduledSendsState,
 } from "../relay/scheduled-sends";
 import type { RelaySession } from "../relay/session";
-import { ScheduleSend, useScheduledEditRequest } from "./ScheduleSend";
+import {
+  ScheduleSend,
+  ScheduleTimeDialog,
+  useScheduledEditRequest,
+} from "./ScheduleSend";
 
 type Props = Partial<Parameters<typeof ScheduleSend>[0]> & {
   scheduled: ScheduledSends;
@@ -351,4 +355,22 @@ it("re-checks limits on channel switch and window focus only while not accepting
   activeView.rerender(<Schedule scheduled={active} channelId="c2" />);
   fireEvent(window, new Event("focus"));
   expect(active.refresh).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the exact send time when a reschedule leaves the fields untouched", async () => {
+  const user = userEvent.setup();
+  const initial = Math.floor((NOW + 3600) / 60) * 60 + 37;
+  const confirm = vi.fn(async () => {});
+  render(
+    <ScheduleTimeDialog
+      title="Reschedule"
+      confirmLabel="Reschedule"
+      initial={initial}
+      maxAhead={limits.maxAhead}
+      close={() => {}}
+      confirm={confirm}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: "Reschedule" }));
+  expect(confirm).toHaveBeenCalledWith(initial);
 });

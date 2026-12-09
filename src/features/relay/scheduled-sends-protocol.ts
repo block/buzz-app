@@ -14,6 +14,9 @@ export const SCHEDULE_MAX_EVENT_BYTES = 512 * 1024 - 16;
 export const SCHEDULE_PAST_TOLERANCE_SECS = 60;
 /** Hard ceiling on broker-admitted NIP-SL query `limit` (clamped by relay `max_limit`). */
 export const SCHEDULE_MAX_QUERY_LIMIT = 2000;
+/** Longest `release_window` a client honours. NIP-SL caps it at the relay's
+ * `created_at` tolerance; a larger value is a broken descriptor. */
+export const SCHEDULE_MAX_RELEASE_WINDOW_SECS = 86_400;
 
 export type ScheduledSendLimits = Readonly<{
   /** New sends and replacements are accepted; when false only cancels and reads are. */
@@ -100,6 +103,7 @@ function buildScheduledSendLimits(raw: {
     !maxPending ||
     !window ||
     window <= SCHEDULE_PAST_TOLERANCE_SECS ||
+    window > SCHEDULE_MAX_RELEASE_WINDOW_SECS ||
     !textRetention ||
     !statusRetention ||
     statusRetention <= textRetention ||
@@ -367,18 +371,18 @@ const STATUS_QUERY_KEYS = new Set([
  * regardless of `limit`, so broker query guardrails and response byte caps
  * apply uniformly across all scheduled-send reads. */
 export function mentionsScheduledSendKind(filters: unknown): boolean {
-  return (
-    Array.isArray(filters) &&
-    filters.some((raw) => {
-      const filter = record(raw);
-      return (
-        Array.isArray(filter?.kinds) &&
+  const mentions = (raw: unknown): boolean => {
+    const filter = record(raw);
+    return (
+      (Array.isArray(filter?.kinds) &&
         filter.kinds.some(
           (kind) => kind === SCHEDULE_KIND || kind === SCHEDULE_STATUS_KIND,
-        )
-      );
-    })
-  );
+        )) ||
+      // A wrapped query, such as an artifact summary, counts too.
+      (filter?.query !== undefined && mentions(filter.query))
+    );
+  };
+  return Array.isArray(filters) && filters.some(mentions);
 }
 
 /** Broker query guardrail for NIP-SL reads, mirroring `isReadSnapshotFilter`:

@@ -25,6 +25,7 @@ import {
   type ScheduledSendLimits,
   type ScheduledSendsStorage,
 } from "./scheduled-sends";
+import { mentionsScheduledSendKind } from "./scheduled-sends-protocol";
 
 afterEach(() => {
   localStorage.clear();
@@ -325,6 +326,23 @@ describe("NIP-SL descriptor & plaintext wire contract", () => {
                 }
               ).limitation,
               release_window: 60,
+            },
+          },
+        }),
+      ),
+    ).toBeUndefined();
+    expect(
+      scheduledSendLimits(
+        validNip11({
+          send_later: {
+            ...(validNip11().send_later as Record<string, unknown>),
+            limitation: {
+              ...(
+                validNip11().send_later as {
+                  limitation: Record<string, unknown>;
+                }
+              ).limitation,
+              release_window: Number.MAX_SAFE_INTEGER,
             },
           },
         }),
@@ -773,6 +791,76 @@ describe("NIP-SL status trust, NIP-11 refresh, live delivery & refusals", () => 
     expect(opened?.message?.content).toBe("updated while in release window");
   });
 
+  it("shows a send as sent when a cancel finds it ended and its message readable", async () => {
+    let ended = false;
+    const h = makeHarness({
+      publish: async () => {
+        if (ended)
+          throw new PublishRejected(
+            "invalid: send ended",
+            "invalid: send ended",
+          );
+      },
+    });
+    const id = "c".repeat(32);
+    const inner = makeInner(authorSk, nowSec() + 3600, "posted early");
+    h.storedInstructions.set(id, makeInstruction(authorSk, id, 1, inner));
+    await h.client.refresh();
+    // Released: the relay dropped the instruction and no status arrived yet.
+    ended = true;
+    h.storedInstructions.delete(id);
+    h.releasedMessages.set(inner.id, inner);
+    await expect(h.client.cancel(id)).rejects.toBeInstanceOf(ScheduleEnded);
+    expect(h.client.snapshot().schedules[0]).toMatchObject({
+      state: "sent",
+      sentId: inner.id,
+    });
+  });
+
+  it("keeps a scheduled message's attachments and reply parent through an edit", async () => {
+    const h = makeHarness();
+    const id = "f".repeat(32);
+    const root = "1".repeat(64);
+    const parent = "2".repeat(64);
+    const imeta = ["imeta", "url https://example.org/a.png", "m image/png"];
+    const tags = [
+      ["h", "c1"],
+      ["e", root, "", "root"],
+      ["e", parent, "", "reply"],
+      imeta,
+    ];
+    const inner = signAs(authorSk, {
+      kind: 9,
+      created_at: nowSec() + 3600,
+      content: "![a.png](https://example.org/a.png)",
+      tags,
+    });
+    h.storedInstructions.set(id, makeInstruction(authorSk, id, 1, inner));
+    await h.client.refresh();
+
+    await h.client.edit(id, {
+      kind: 9,
+      content: "edited ![a.png](https://example.org/a.png)",
+      tags: tags.filter((value) => value[0] !== "imeta"),
+    });
+    const edited = h.published.at(-1);
+    if (!edited) throw new Error("Expected edited instruction");
+    expect(
+      openScheduledInstruction(edited, authorPk)?.message?.tags,
+    ).toContainEqual(imeta);
+
+    await expect(
+      h.client.edit(id, {
+        kind: 9,
+        content: "moved",
+        tags: [
+          ["h", "c1"],
+          ["e", root, "", "reply"],
+        ],
+      }),
+    ).rejects.toThrow("An edit can't move a scheduled message.");
+  });
+
   it("enforces viewer binding, key allowlist, #d format, and maxLimit on isScheduledSendQuery", () => {
     const limits = { maxLimit: 1000 };
     const id = "a".repeat(32);
@@ -855,6 +943,33 @@ describe("NIP-SL status trust, NIP-11 refresh, live delivery & refusals", () => 
         limits,
       ),
     ).toBe(false);
+    // A wrapped query still counts as a scheduled-send read, so it is checked.
+    const wrapped = [
+      {
+        artifact: "summary",
+        query: { kinds: [SCHEDULE_KIND], authors: [otherPk], limit: 1 },
+      },
+    ];
+    expect(mentionsScheduledSendKind(wrapped)).toBe(true);
+    expect(isScheduledSendQuery(wrapped, authorPk, limits)).toBe(false);
+  });
+
+  it("does not let a foreign kind:30360 with a held d stand in for the viewer's instruction", async () => {
+    const h = makeHarness();
+    const id = "e".repeat(32);
+    const at = nowSec() + 3600;
+    h.storedInstructions.set(
+      id,
+      makeInstruction(authorSk, id, 1, makeInner(authorSk, at, "mine")),
+    );
+    await h.client.refresh();
+    expect(h.client.snapshot().schedules[0]?.state).toBe("pending");
+    h.storedInstructions.set(
+      id,
+      makeInstruction(otherSk, id, 1, makeInner(otherSk, at, "theirs")),
+    );
+    await h.client.refresh();
+    expect(h.client.snapshot().schedules[0]?.state).toBe("unknown");
   });
 
   it("maps NIP-SL refusal prefixes", async () => {

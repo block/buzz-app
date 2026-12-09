@@ -6991,10 +6991,16 @@ it("liveReplayLag reads send_later.limitation.release_window and floors at LIVE_
   expect(
     liveReplayLag({ scheduled_send: { limitation: { release_window: 3600 } } }),
   ).toBeUndefined();
-  expect(
-    liveReplayLag({ send_later: { limitation: { release_window: 900 } } }),
-  ).toBe(LIVE_RESUME_LAG);
+  const sl = (release_window: number) => ({
+    supported_extensions: ["nip-sl"],
+    send_later: { limitation: { release_window } },
+  });
+  expect(liveReplayLag(sl(900))).toBe(LIVE_RESUME_LAG);
+  expect(liveReplayLag(sl(3600))).toBe(3660);
+  // Without NIP-SL listed, or past the bound, the window is ignored.
   expect(
     liveReplayLag({ send_later: { limitation: { release_window: 3600 } } }),
-  ).toBe(3660);
+  ).toBeUndefined();
+  expect(liveReplayLag(sl(86_401))).toBeUndefined();
+  expect(liveReplayLag(sl(Number.MAX_SAFE_INTEGER))).toBeUndefined();
 });

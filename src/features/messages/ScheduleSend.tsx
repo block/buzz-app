@@ -83,7 +83,16 @@ export function ScheduleTimeDialog({
   const [time, setTime] = useState(start.time);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
-  const at = parseWithin(date, time, maxAhead);
+  const parsed = parseWithin(date, time, maxAhead);
+  // Untouched fields keep the exact initial time, not its minute.
+  const at =
+    parsed !== null &&
+    initial !== undefined &&
+    date === start.date &&
+    time === start.time &&
+    initial <= nowSeconds() + maxAhead
+      ? initial
+      : parsed;
   const days = Math.floor(maxAhead / 86_400);
   const submit = async () => {
     if (at === null || pending) return;

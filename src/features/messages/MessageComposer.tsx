@@ -66,7 +66,7 @@ import {
 } from "./composer-document";
 import { useMessageEdit, lastEditableMessage } from "./useMessageEdit";
 import { editMentionText, messageEditText } from "./message-edit";
-import type { ChannelMessage } from "../relay/contracts";
+import { MEDIA_TARGET_TAG, type ChannelMessage } from "../relay/contracts";
 import { useListedChannel } from "../relay/listed-channel";
 import { FileDropOverlay } from "./FileDropOverlay";
 import { useFileDrop } from "./use-file-drop";
@@ -1685,8 +1685,14 @@ function Composer({
     completion.invalidate();
   };
   const editing = useMessageEdit(session, restoreBeforeEdit);
-  /** The scheduled message the composer is rewriting, and its send time. */
-  const [replacing, setReplacing] = useState<{ id: string; at: number }>();
+  /** The scheduled message the composer is rewriting, its send time, and the
+   * reply parent and media target it keeps. */
+  const [replacing, setReplacing] = useState<{
+    id: string;
+    at: number;
+    parentId?: string;
+    mediaTargetUrl?: string;
+  }>();
   const replacingRef = useRef(replacing);
   replacingRef.current = replacing;
   const closeScheduledEdit = () => {
@@ -2542,7 +2548,18 @@ function Composer({
         : item.message.content,
     );
     const at = item.sendAt ?? Math.floor(Date.now() / 1000);
-    replacingRef.current = { id: item.id, at };
+    const kept = (name: string, marker?: string) =>
+      item.message?.tags.find(
+        (tag) => tag[0] === name && (marker === undefined || tag[3] === marker),
+      )?.[1];
+    const parentId = kept("e", "reply");
+    const media = kept(MEDIA_TARGET_TAG);
+    replacingRef.current = {
+      id: item.id,
+      at,
+      ...(parentId ? { parentId } : {}),
+      ...(media ? { mediaTargetUrl: media } : {}),
+    };
     setReplacing(replacingRef.current);
     valueRef.current = next;
     updateDraft(next);
@@ -4059,10 +4076,11 @@ function Composer({
                 content,
                 recipients,
                 uploaded,
-                replyParentId,
+                // An edit keeps the reply's parent and media target.
+                replaced ? replaced.parentId : replyParentId,
                 references,
                 sentPicks,
-                mediaTargetUrl,
+                replaced ? replaced.mediaTargetUrl : mediaTargetUrl,
               )
             : main.messages.sendTemplate(
                 channelId,

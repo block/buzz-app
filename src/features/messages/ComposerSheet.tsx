@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 import { SidebarRightIcon, XIcon } from "../../shared/design-system/icons";
+import { milliseconds } from "../../shared/design-system/milliseconds";
 import { behindModal } from "../../shared/design-system/overlayLayer";
 import { DialogBarMaterial } from "../../shared/design-system/ui/DialogBarMaterial";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
@@ -178,10 +179,6 @@ const immediate = () =>
 function token(element: Element, name: string, fallback: string) {
   return getComputedStyle(element).getPropertyValue(name).trim() || fallback;
 }
-const milliseconds = (value: string) =>
-  value.endsWith("ms")
-    ? Number.parseFloat(value)
-    : Number.parseFloat(value) * 1000;
 
 /** The quick open's handoff. The view's composer stays where it
  * is, drawn over the sheet, while its placeholder turns into the thread's in

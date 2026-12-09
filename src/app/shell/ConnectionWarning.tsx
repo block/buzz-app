@@ -21,6 +21,7 @@ import {
   useShownRecoveries,
 } from "../../features/relay/RecoveryNotice";
 import { WarningCircleIcon } from "../../shared/design-system/icons";
+import { milliseconds } from "../../shared/design-system/milliseconds";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
   PopoverDescription,
@@ -83,7 +84,7 @@ function shrinkInto(icon: Element, copy: HTMLElement) {
       ],
       {
         duration:
-          Number.parseFloat(tokens.getPropertyValue("--duration-settle")) ||
+          milliseconds(tokens.getPropertyValue("--duration-settle").trim()) ||
           220,
         easing: tokens.getPropertyValue("--easing-settle").trim() || "ease",
       },

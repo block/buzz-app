@@ -5862,6 +5862,47 @@ describe("goose turns through the agent gateway", () => {
     }
   });
 
+  it("opens a turn at the revision its route moved on to before it opened, unless that leaves goose out", async () => {
+    // As while the app starts after a reload: the turn was dispatched at
+    // revision 2, and its route has moved on by the time it opens.
+    let route: GatewayRoute = { ...enabled, revision: 3 };
+    const g = gateway();
+    const forwarding = new GatewayForwarding(
+      { id: "buzz.goose", revision: "r1" },
+      { upstream: "goose", native: "goose" },
+      async () => ({ lists: ["", ""], proxied: false }),
+      g.native,
+      {
+        routeFor: () => route,
+        routeForTurn: async () => route,
+        subscribeRoute: () => () => {},
+      },
+    );
+    const f = setup({ forwarding, provider: "databricks" });
+    try {
+      await f.deliver(root, dispatched());
+      await vi.waitFor(() => expect(g.calls).toContain("close 1"));
+      expect(g.opens.map((open) => open.routeRevision)).toEqual([3]);
+      expect(f.fake.geese[0]?.turns).toHaveLength(1);
+      expect(f.published.map((event) => event.content)).not.toContainEqual(
+        expect.stringContaining("couldn't finish"),
+      );
+      // A route that moved on to one leaving goose out still fails the
+      // turn, before any goose starts.
+      route = { ...enabled, revision: 4, harnesses: ["codex"] };
+      await f.deliver(message("2", "Again"), dispatched());
+      await vi.waitFor(() =>
+        expect(f.published.map((event) => event.content)).toContainEqual(
+          expect.stringContaining("gateway access changed"),
+        ),
+      );
+      expect(g.opens).toHaveLength(1);
+      expect(f.fake.geese).toHaveLength(1);
+    } finally {
+      f.runtime.dispose();
+    }
+  });
+
   it("runs each turn in a goose of its own on its generation, resuming the session and binding it saved", async () => {
     const g = gateway();
     const f = setup({ forwarding: g.forwarding, provider: "databricks" });

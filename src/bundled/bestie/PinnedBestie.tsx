@@ -26,7 +26,7 @@ import {
 } from "../../shared/design-system/ui/PanelHeader";
 import { bestieChat } from "./chat";
 import { BestieChooser } from "./BestieChooser";
-import { BestieConversation } from "./BestieConversation";
+import { BestieConversation, type VisitFocus } from "./BestieConversation";
 
 /** Account-saved Besties use their canonical verified DM. When no choice is
  * saved, the caller renders the Bestie chooser instead. */
@@ -37,6 +37,7 @@ export function PinnedBestie({
   navigator,
   agents,
   navigation,
+  visitFocus,
 }: {
   relay: RelayData;
   host: ConversationHostServices;
@@ -44,6 +45,8 @@ export function PinnedBestie({
   navigator: Navigation;
   agents: Agents;
   navigation?: PageNavigation | undefined;
+  /** Held by the Bestie page, which shows before this loads; see useVisitFocus. */
+  visitFocus: React.RefObject<VisitFocus | null>;
 }) {
   const connection = useRelayConnection(relay);
   const { session, scope, viewer } = connection;
@@ -114,6 +117,7 @@ export function PinnedBestie({
         extensions={extensions}
         navigator={navigator}
         navigation={navigation}
+        visitFocus={visitFocus}
         icon={icon}
         agent={{ pubkey: saved, name, picture: identity?.avatar }}
         community={connection.origin}
@@ -201,6 +205,7 @@ export function PinnedBestie({
           extensions={extensions}
           navigator={navigator}
           navigation={navigation}
+          visitFocus={visitFocus}
           icon={icon}
           agent={{ pubkey: agent.pubkey, name, picture: agent.avatar }}
           community={connection.origin}
@@ -228,6 +233,7 @@ function DirectMessage({
   extensions,
   navigator,
   navigation,
+  visitFocus,
   agent,
   community,
   icon,
@@ -239,6 +245,7 @@ function DirectMessage({
   extensions: ConversationExtensions;
   navigator: Navigation;
   navigation?: PageNavigation | undefined;
+  visitFocus: React.RefObject<VisitFocus | null>;
   agent: { pubkey: string; name: string; picture?: string | undefined };
   community?: string | undefined;
   icon: React.ReactNode;
@@ -283,6 +290,7 @@ function DirectMessage({
         extensions={extensions}
         navigator={navigator}
         navigation={navigation}
+        visitFocus={visitFocus}
         channel={channel}
         agent={agent}
         community={community}

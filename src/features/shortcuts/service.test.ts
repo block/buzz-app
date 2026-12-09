@@ -530,3 +530,153 @@ it("calls plugin predicates without arguments so default parameters retain their
     await root.fiber.dispose();
   }
 });
+
+const pluginsChord: KeyBinding = { key: "d", mod: true };
+const focusChord: KeyBinding = { key: "l", mod: true };
+const homeChord: KeyBinding = { key: "h", mod: true };
+
+it("upgrade profile off macOS: a saved Ctrl+D keeps its action and the new Go to Plugins default is unbound", async () => {
+  const b = browser(false),
+    root = new Context();
+  root.provide("pluginStatus", {
+    isActive: () => true,
+    subscribe: () => () => {},
+  });
+  const bindings = createShortcutBindings(undefined);
+  bindings.set("focus-composer", pluginsChord);
+  const service = new ShortcutsService(root, b.host, bindings);
+  try {
+    const dock = vi.fn();
+    const focus = vi.fn();
+    service.registerHost(
+      {
+        id: "go-to-plugins",
+        title: "Go to Plugins",
+        binding: pluginsChord,
+        order: 72,
+        run: dock,
+      },
+      { yields: true },
+    );
+    service.registerHost({
+      id: "focus-composer",
+      title: "Focus message box",
+      binding: focusChord,
+      order: 10,
+      run: focus,
+    });
+    expect(service.resolved().get("go-to-plugins")?.effective).toEqual([]);
+    expect(b.key("d").defaultPrevented).toBe(true);
+    expect(focus).toHaveBeenCalledTimes(1);
+    expect(dock).not.toHaveBeenCalled();
+    // Moving the saved shortcut off Ctrl+D gives Go to Plugins its default back.
+    bindings.set("focus-composer", homeChord);
+    expect(service.resolved().get("go-to-plugins")?.effective).toEqual([
+      pluginsChord,
+    ]);
+    b.key("d");
+    expect(dock).toHaveBeenCalledTimes(1);
+    expect(focus).toHaveBeenCalledTimes(1);
+  } finally {
+    await root.fiber.dispose();
+    bindings.dispose();
+  }
+});
+
+it("reset after a plugin took the freed chord: the host action answers to its default again", async () => {
+  const b = browser(false),
+    root = new Context();
+  const plugged = vi.fn();
+  const runtime = new PluginRuntime(root, async () => ({
+    inject: ["shortcuts"],
+    apply(ctx) {
+      ctx.shortcuts.register(shortcut(plugged));
+    },
+  }));
+  const bindings = createShortcutBindings(undefined);
+  const service = new ShortcutsService(root, b.host, bindings);
+  try {
+    runtime.reconcile([plugin("a")]);
+    await vi.waitFor(() => expect(service.snapshot()).toHaveLength(1));
+    const focus = vi.fn();
+    service.registerHost({
+      id: "focus-composer",
+      title: "Focus message box",
+      binding: focusChord,
+      order: 10,
+      run: focus,
+    });
+    service.registerHost(
+      {
+        id: "go-to-plugins",
+        title: "Go to Plugins",
+        binding: pluginsChord,
+        order: 72,
+        run: vi.fn(),
+      },
+      { yields: true },
+    );
+    // Move Focus message box off Ctrl+L, give Ctrl+L to the plugin, reset.
+    bindings.set("focus-composer", homeChord);
+    bindings.set("a/action", focusChord);
+    bindings.set("focus-composer", null);
+    expect(service.resolved().get("focus-composer")?.effective).toEqual([
+      focusChord,
+    ]);
+    expect(service.resolved().get("a/action")?.effective).toEqual([focusChord]);
+    // The host action keeps priority on the shared chord, as before.
+    b.key("l");
+    expect(focus).toHaveBeenCalledTimes(1);
+    expect(plugged).not.toHaveBeenCalled();
+  } finally {
+    await runtime.dispose();
+    await root.fiber.dispose();
+    bindings.dispose();
+  }
+});
+
+it("a plugin shortcut saved on Ctrl+D takes it back from Go to Plugins once its plugin is enabled", async () => {
+  const b = browser(false),
+    root = new Context();
+  const plugged = vi.fn();
+  const runtime = new PluginRuntime(root, async () => ({
+    inject: ["shortcuts"],
+    apply(ctx) {
+      ctx.shortcuts.register(shortcut(plugged));
+    },
+  }));
+  const bindings = createShortcutBindings(undefined);
+  bindings.set("a/action", pluginsChord);
+  const service = new ShortcutsService(root, b.host, bindings);
+  try {
+    const dock = vi.fn();
+    service.registerHost(
+      {
+        id: "go-to-plugins",
+        title: "Go to Plugins",
+        binding: pluginsChord,
+        order: 72,
+        run: dock,
+      },
+      { yields: true },
+    );
+    // Without its plugin, the saved shortcut is not in play.
+    b.key("d");
+    expect(dock).toHaveBeenCalledTimes(1);
+    runtime.reconcile([plugin("a")]);
+    await vi.waitFor(() => expect(service.snapshot()).toHaveLength(1));
+    b.key("d");
+    expect(plugged).toHaveBeenCalledTimes(1);
+    expect(dock).toHaveBeenCalledTimes(1);
+    // With the plugin gone again, Ctrl+D is Go to Plugins..
+    runtime.reconcile([]);
+    await vi.waitFor(() => expect(service.snapshot()).toHaveLength(0));
+    b.key("d");
+    expect(dock).toHaveBeenCalledTimes(2);
+    expect(plugged).toHaveBeenCalledTimes(1);
+  } finally {
+    await runtime.dispose();
+    await root.fiber.dispose();
+    bindings.dispose();
+  }
+});

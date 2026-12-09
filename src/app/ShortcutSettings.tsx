@@ -210,6 +210,9 @@ function useShortcutGroups({
   );
   const owners = useSyncExternalStore(plugins.subscribe, plugins.snapshot);
   const sendWithModEnter = useSendWithModEnterPreference();
+  // The dispatcher's own table, so this page shows exactly what fires. The
+  // registries and overrides above re-render it on every change.
+  const resolved = shortcuts.resolved();
 
   const row = (
     key: string,
@@ -221,6 +224,9 @@ function useShortcutGroups({
     fixed: readonly KeyBinding[] = [],
   ): Row => {
     const override = overrides[key];
+    const current = resolved.get(key);
+    const chords =
+      current?.effective ?? (override ? [override] : shortcut.binding);
     return {
       key,
       title: shortcut.title,
@@ -230,7 +236,7 @@ function useShortcutGroups({
       local,
       defaults: shortcut.binding,
       override,
-      effective: override ? [...fixed, override] : shortcut.binding,
+      effective: override ? [...fixed, ...chords] : chords,
     };
   };
   // Group ids are namespaced so a plugin whose manifest id is "buzz" or "host"
@@ -649,8 +655,10 @@ function ShortcutRow({
                 onCapture={onCapture}
                 onCancel={onCancel}
               />
-            ) : (
+            ) : row.effective.length ? (
               <ShortcutChords chords={row.effective} apple={apple} />
+            ) : (
+              <span className="text-body-sm text-subtle">Not set</span>
             )}
             {!row.readOnly && (
               <IconButton

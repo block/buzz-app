@@ -338,6 +338,7 @@ export function AllPlugins({
           <NavigationItem
             label="All plugins"
             variant="row"
+            data-plugin-row=""
             icon={
               <span className="shell-page-icon">
                 <PuzzleIcon size={16} strokeWidth={2.5} />

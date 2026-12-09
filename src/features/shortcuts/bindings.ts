@@ -122,3 +122,57 @@ export function inEditable(event: KeyboardEvent) {
     );
   });
 }
+
+/** One dispatcher action as the resolver sees it, in presentation order. */
+export type BindingRow = Readonly<{
+  key: string;
+  defaults: readonly KeyBinding[];
+  /** A field matches it itself; it competes only with other field-local rows. */
+  local?: boolean;
+  /** A default added after people may have saved its chord elsewhere: it gives
+   * way to that saved assignment instead of competing with it. */
+  yields?: boolean;
+}>;
+/** What applies now for one action. */
+export type ResolvedBinding = Readonly<{ effective: readonly KeyBinding[] }>;
+
+const answersTo = (chords: readonly KeyBinding[], binding: KeyBinding) =>
+  chords.some((chord) => sameBinding(chord, binding));
+
+/**
+ * Effective chords for every action at once, shared by dispatch and Settings.
+ * A yielding default (one a newer version added, such as Go to Plugins'
+ * Ctrl+D) is left to a saved override that already uses it, and a yielding
+ * action with no default left is unbound. Every other default stays listed as
+ * shared, for the person to settle, so resetting an action always brings its
+ * default back. Saved preferences are never rewritten here.
+ */
+export function resolveBindings(
+  rows: readonly BindingRow[],
+  override: (key: string) => readonly KeyBinding[] | undefined,
+): ReadonlyMap<string, ResolvedBinding> {
+  const resolved = new Map<string, ResolvedBinding>();
+  const defaulted: BindingRow[] = [];
+  const assignments: BindingRow[] = [];
+  for (const row of rows) {
+    const saved = override(row.key);
+    if (isBindingList(saved)) {
+      resolved.set(row.key, { effective: saved });
+      assignments.push(row);
+    } else if (row.yields) defaulted.push(row);
+    else resolved.set(row.key, { effective: row.defaults });
+  }
+  for (const row of defaulted) {
+    const assigned = (binding: KeyBinding) =>
+      assignments.some(
+        (other) =>
+          !!other.local === !!row.local &&
+          answersTo(resolved.get(other.key)?.effective ?? [], binding),
+      );
+    const free = row.defaults.filter((binding) => !assigned(binding));
+    resolved.set(row.key, {
+      effective: free.length === row.defaults.length ? row.defaults : free,
+    });
+  }
+  return resolved;
+}

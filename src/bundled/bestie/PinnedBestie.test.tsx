@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   act,
   cleanup,
@@ -43,6 +43,16 @@ import { readView, writeView } from "../../shared/view-state";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { rememberFirstAgent } from "./FirstAgentWelcome";
 import { PinnedBestie } from "./PinnedBestie";
+import { useVisitFocus } from "./BestieConversation";
+import { type ComponentProps, useEffect, useRef } from "react";
+
+/** The Bestie page holds the visit's focus claim above PinnedBestie. */
+function HeldBestie(
+  props: Omit<ComponentProps<typeof PinnedBestie>, "visitFocus">,
+) {
+  const visitFocus = useVisitFocus(props.navigation);
+  return <PinnedBestie {...props} visitFocus={visitFocus} />;
+}
 import { bestieInlineTarget, bestieRoute, bestieThreadTarget } from "./routes";
 import { BestieNavigationProvider } from "../../app/shell/BestieNavigation";
 import { useBestieConversation } from "../../app/shell/bestie-context";
@@ -102,6 +112,11 @@ vi.mock("../channels/ChannelMembersDialog", async (importOriginal) => {
 
 composerDOMFixture();
 const disposals: (() => void)[] = [];
+// The test window has the keyboard. jsdom reports none while only the body
+// has focus.
+beforeEach(() => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+});
 afterEach(() => {
   cleanup();
   for (const dispose of disposals.splice(0)) dispose();
@@ -428,7 +443,7 @@ async function fixture({
       navigation?: PageNavigation | undefined;
     } = {}) => (
       <ToastProvider>
-        <PinnedBestie
+        <HeldBestie
           relay={relay}
           host={host}
           extensions={extensions}
@@ -442,7 +457,7 @@ async function fixture({
     mount: () =>
       render(
         <ToastProvider>
-          <PinnedBestie
+          <HeldBestie
             relay={relay}
             host={host}
             extensions={extensions}
@@ -746,6 +761,7 @@ async function threadHistoryFixture({ resolves = false } = {}) {
       target: entry.target,
       signal: attempt.signal,
       ...(attempt.focus ? { focus: attempt.focus } : {}),
+      ...(attempt.traversal ? { traversal: true } : {}),
       position: () => undefined,
       savePosition() {},
       passThrough: () => () => {},
@@ -756,16 +772,33 @@ async function threadHistoryFixture({ resolves = false } = {}) {
     };
     return request;
   };
-  const view = render(
-    f.element({ renderedNavigator: navigator, navigation: pageNavigation() }),
-    { reactStrictMode: true },
+  // What the shell renders beside the page, such as a dialog.
+  const beside: { current: ReactNode } = { current: null };
+  // The shell's main content, where an open leaves focus.
+  const page = () => (
+    <>
+      <main id="main-content" tabIndex={-1}>
+        {f.element({
+          renderedNavigator: navigator,
+          navigation: pageNavigation(),
+        })}
+      </main>
+      {beside.current}
+    </>
   );
-  const rerender = () =>
-    view.rerender(
-      f.element({ renderedNavigator: navigator, navigation: pageNavigation() }),
-    );
+  const view = render(page(), { reactStrictMode: true });
+  const rerender = () => view.rerender(page());
 
-  return { ...f, navigator, bestie, previous, rerender, view, pageNavigation };
+  return {
+    ...f,
+    navigator,
+    bestie,
+    previous,
+    rerender,
+    view,
+    pageNavigation,
+    beside,
+  };
 }
 
 it("restores Bestie threads with Back and Forward and retires every explicitly closed visit", async () => {
@@ -825,6 +858,217 @@ it("restores Bestie threads with Back and Forward and retires every explicitly c
   act(() => navigator.forward());
   expect(navigator.snapshot().entry.target).toEqual(bestie);
 });
+
+it("opening the DM puts the cursor in its composer; history back to it leaves focus alone", async () => {
+  setThreadPlacementPreference("side");
+  const f = await threadHistoryFixture();
+  const composer = await screen.findByRole("textbox", {
+    name: "Message Pollen",
+  });
+  await waitFor(() => expect(composer).toHaveFocus());
+  await userEvent.click(
+    await screen.findByRole("button", { name: "View thread: 1 reply" }),
+  );
+  f.rerender();
+  expect(await screen.findByLabelText("Thread")).toBeVisible();
+  act(() => document.getElementById("main-content")?.focus());
+  act(() => f.navigator.back());
+  f.rerender();
+  expect(composer).not.toHaveFocus();
+});
+
+it("opening the DM again over a main thread tab returns to the conversation, keeping its tabs and draft", async () => {
+  setThreadPlacementPreference("main");
+  const f = await threadHistoryFixture();
+  const user = userEvent.setup();
+  const composer = await screen.findByRole("textbox", {
+    name: "Message Pollen",
+  });
+  await user.type(composer, "Main draft");
+  await user.click(
+    await screen.findByRole("button", { name: "View thread: 1 reply" }),
+  );
+  f.rerender();
+  expect(await screen.findByLabelText("Thread")).toBeVisible();
+  const conversation = screen.getByRole("tab", { name: "Pollen" });
+  expect(conversation).toHaveAttribute("aria-selected", "false");
+  // The row's click: the page opens, then the main content has focus.
+  act(() => {
+    void f.navigator.open(f.bestie);
+    document.getElementById("main-content")?.focus();
+  });
+  f.rerender();
+  expect(conversation).toHaveAttribute("aria-selected", "true");
+  expect(composer).toHaveFocus();
+  expect(composer).toHaveTextContent("Main draft");
+  await user.keyboard("!");
+  expect(composer).toHaveTextContent("Main draft!");
+  // The thread is still a tab.
+  expect(screen.getByRole("tab", { name: /Are you there\?/ })).toBeVisible();
+});
+
+it("opening the DM with focus kept where it is leaves the composer alone", async () => {
+  setThreadPlacementPreference("main");
+  const f = await threadHistoryFixture();
+  const composer = await screen.findByRole("textbox", {
+    name: "Message Pollen",
+  });
+  await waitFor(() => expect(composer).toHaveFocus());
+  const main = document.getElementById("main-content");
+  act(() => {
+    void f.navigator.open(f.bestie, { focus: "preserve" });
+    main?.focus();
+  });
+  f.rerender();
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+  expect(main).toHaveFocus();
+});
+
+it("a thread's address opens its tab, not the conversation", async () => {
+  setThreadPlacementPreference("main");
+  const f = await threadHistoryFixture();
+  const composer = await screen.findByRole("textbox", {
+    name: "Message Pollen",
+  });
+  await waitFor(() => expect(composer).toHaveFocus());
+  act(() => {
+    void f.navigator.open(
+      bestieThreadTarget(f.bestie, {
+        channelId: pollenDM,
+        messageId: f.rootId,
+        threadRootId: f.rootId,
+      }),
+    );
+    document.getElementById("main-content")?.focus();
+  });
+  f.rerender();
+  expect(await screen.findByLabelText("Thread")).toBeVisible();
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+  expect(screen.getByRole("tab", { name: "Pollen" })).toHaveAttribute(
+    "aria-selected",
+    "false",
+  );
+  expect(composer).not.toHaveFocus();
+});
+
+it("coming back to the DM with a side-pane thread open puts the cursor in its composer", async () => {
+  setThreadPlacementPreference("side");
+  const f = await threadHistoryFixture();
+  await userEvent.click(
+    await screen.findByRole("button", { name: "View thread: 1 reply" }),
+  );
+  f.rerender();
+  expect(await screen.findByLabelText("Thread")).toBeVisible();
+  // Another page, then the Bestie row again: the page mounts afresh.
+  f.view.rerender(<main id="main-content" tabIndex={-1} />);
+  act(() => {
+    void f.navigator.open(f.previous);
+  });
+  act(() => {
+    void f.navigator.open(f.bestie);
+    document.getElementById("main-content")?.focus();
+  });
+  f.rerender();
+  const composer = await screen.findByRole("textbox", {
+    name: "Message Pollen",
+  });
+  await waitFor(() => expect(composer).toHaveFocus());
+  expect(await screen.findByLabelText("Thread")).toBeVisible();
+});
+
+/** A dialog that takes focus as it opens, in the same commit as the visit. */
+function OpeningDialog() {
+  const allow = useRef<HTMLButtonElement>(null);
+  useEffect(() => allow.current?.focus(), []);
+  return (
+    <dialog open aria-label="Allow access">
+      <button ref={allow} type="button">
+        Allow
+      </button>
+    </dialog>
+  );
+}
+
+it("opening the DM leaves the keyboard with a dialog that opens with it", async () => {
+  setThreadPlacementPreference("main");
+  const f = await threadHistoryFixture();
+  const composer = await screen.findByRole("textbox", {
+    name: "Message Pollen",
+  });
+  await waitFor(() => expect(composer).toHaveFocus());
+  act(() => {
+    void f.navigator.open(f.bestie);
+    document.getElementById("main-content")?.focus();
+  });
+  f.beside.current = <OpeningDialog />;
+  f.rerender();
+  const allow = screen.getByRole("button", { name: "Allow" });
+  await waitFor(() => expect(allow).toHaveFocus());
+  // The composer's turn comes a commit later; the dialog keeps the keyboard.
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+  expect(allow).toHaveFocus();
+});
+
+it("opening the DM while the window is in the background leaves focus put", async () => {
+  setThreadPlacementPreference("main");
+  const f = await threadHistoryFixture();
+  const composer = await screen.findByRole("textbox", {
+    name: "Message Pollen",
+  });
+  await waitFor(() => expect(composer).toHaveFocus());
+  const main = document.getElementById("main-content");
+  act(() => main?.focus());
+  // The window lost the keyboard before the visit, so no blur ends it.
+  vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  act(() => {
+    void f.navigator.open(f.bestie);
+  });
+  f.rerender();
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+  expect(main).toHaveFocus();
+});
+
+it.each([
+  ["a dialog", "main"],
+  ["a control clicked meanwhile", "side"],
+] as const)(
+  "opening the DM again leaves the keyboard with %s",
+  async (owner, placement) => {
+    setThreadPlacementPreference(placement);
+    const f = await threadHistoryFixture();
+    const composer = await screen.findByRole("textbox", {
+      name: "Message Pollen",
+    });
+    await waitFor(() => expect(composer).toHaveFocus());
+    await userEvent.click(
+      await screen.findByRole("button", { name: "View thread: 1 reply" }),
+    );
+    f.rerender();
+    const holder = document.createElement(
+      owner === "a dialog" ? "dialog" : "div",
+    );
+    if (holder instanceof HTMLDialogElement) holder.setAttribute("open", "");
+    const inside = document.createElement("button");
+    holder.append(inside);
+    document.body.append(holder);
+    act(() => {
+      void f.navigator.open(f.bestie);
+      document.getElementById("main-content")?.focus();
+      inside.focus();
+    });
+    f.rerender();
+    expect(inside).toHaveFocus();
+    holder.remove();
+  },
+);
 
 it("reads a Bestie thread's address inline under Inline after the page settled its visit", async () => {
   const f = await threadHistoryFixture();

@@ -1411,3 +1411,77 @@ it("saves and runs a caret key WebKit reports as a control character, including 
     await h.dispose();
   }
 });
+
+const goToChord = { key: "d", mod: true } as const;
+
+/** The desktop build off macOS, where Go to Plugins' Ctrl+D is new. */
+async function pluginsHarness(saved: Record<string, unknown>) {
+  vi.mocked(isTauri).mockReturnValue(true);
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+  localStorage.setItem(SHORTCUT_BINDINGS_KEY, JSON.stringify(saved));
+  const root = new Context();
+  root.provide("pluginStatus", {
+    isActive: () => true,
+    subscribe: () => () => {},
+  });
+  const bindings = createShortcutBindings(window);
+  const shortcuts = new ShortcutsService(root, window, bindings);
+  const runs = { focus: vi.fn(), plugins: vi.fn() };
+  shortcuts.registerHost({
+    id: "focus-composer",
+    title: "Focus composer",
+    binding: { key: "l", mod: true },
+    order: 10,
+    run: runs.focus,
+  });
+  shortcuts.registerHost(
+    {
+      id: "go-to-plugins",
+      title: "Go to Plugins",
+      binding: goToChord,
+      order: 72,
+      run: runs.plugins,
+    },
+    { yields: true },
+  );
+  render(
+    <ShortcutSettings
+      shortcuts={shortcuts}
+      bindings={bindings}
+      plugins={catalog([])}
+      apple={false}
+    />,
+  );
+  return {
+    runs,
+    bindings,
+    press: (key: string) =>
+      fireEvent.keyDown(document.body, { key, ctrlKey: true }),
+    async dispose() {
+      cleanup();
+      bindings.dispose();
+      await root.fiber.dispose();
+    },
+  };
+}
+
+it("upgrade profile: a saved Ctrl+D keeps it, Go to Plugins reads Not set, and gets Ctrl+D back once it is free", async () => {
+  const stored = { "focus-composer": goToChord };
+  const h = await pluginsHarness(stored);
+  try {
+    expect(row("Go to Plugins")).toHaveTextContent("Not set");
+    expect(within(row("Focus composer")).getByText("Ctrl+D")).toBeVisible();
+    expect(screen.queryByText(/Also used by/)).toBeNull();
+    expect(h.press("d")).toBe(false);
+    expect(h.runs.focus).toHaveBeenCalledOnce();
+    expect(h.runs.plugins).not.toHaveBeenCalled();
+    // Nothing was rewritten.
+    expect(h.bindings.snapshot().overrides).toEqual(stored);
+    act(() => h.bindings.set("focus-composer", null));
+    expect(within(row("Go to Plugins")).getByText("Ctrl+D")).toBeVisible();
+    h.press("d");
+    expect(h.runs.plugins).toHaveBeenCalledOnce();
+  } finally {
+    await h.dispose();
+  }
+});

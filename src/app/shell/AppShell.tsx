@@ -2,6 +2,11 @@ import { useToastClearance } from "../../shared/design-system/ui/Toast";
 import { ActivityNavigationProvider } from "./ActivityNavigation";
 import { PageNavigation } from "./PageNavigation";
 import {
+  PLUGIN_KEYS_HINT,
+  PLUGIN_KEYS_HINT_ID,
+  usePluginKeys,
+} from "./PluginKeys";
+import {
   navigationOwner,
   listsInSidebar,
   pinnedPages,
@@ -17,6 +22,7 @@ import {
   type ComponentProps,
   type ReactNode,
   type Ref,
+  type SetStateAction,
 } from "react";
 import { isApplePlatform } from "../../features/shortcuts/format";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
@@ -234,6 +240,36 @@ function AppShellContent({
   const navigationToggle = useRef<HTMLButtonElement>(null);
   const visibleSidebar =
     hasNavigation && (narrow ? navigationOpen : sidebarOpen);
+  const shown = useRef({ sidebarOpen, navigationOpen, narrow });
+  shown.current = { sidebarOpen, navigationOpen, narrow };
+  // Every change to the wide sidebar or the narrow drawer other than a reveal
+  // goes through these, counted apart, so a reveal's restore can tell whether
+  // something has changed the one it showed since.
+  const sidebarChanges = useRef({ sidebar: 0, navigation: 0 });
+  const changeSidebar = useCallback((open: SetStateAction<boolean>) => {
+    sidebarChanges.current.sidebar += 1;
+    setSidebarOpen(open);
+  }, []);
+  const changeNavigation = useCallback((open: SetStateAction<boolean>) => {
+    sidebarChanges.current.navigation += 1;
+    setNavigationOpen(open);
+  }, []);
+  const revealSidebar = useCallback(() => {
+    // Only the current layout's state changes: a narrow window shows the
+    // drawer, and the wide sidebar keeps its own choice.
+    const before = shown.current;
+    if (before.narrow) setNavigationOpen(true);
+    else setSidebarOpen(true);
+    const layout = before.narrow ? "navigation" : "sidebar";
+    const revealed = sidebarChanges.current[layout];
+    return () => {
+      // A later change keeps its effect: New opened the sidebar, or the
+      // sidebar was hidden and shown again by hand.
+      if (sidebarChanges.current[layout] !== revealed) return;
+      if (before.narrow) setNavigationOpen(before.navigationOpen);
+      else setSidebarOpen(before.sidebarOpen);
+    };
+  }, []);
   const creationInNavigation = !!creationAction && creationInSidebar;
   useEffect(
     () =>
@@ -250,12 +286,19 @@ function AppShellContent({
           (isApplePlatform(navigator.platform) ||
             !document.activeElement?.closest(".xterm")),
         run: () => {
-          setSidebarOpen(true);
-          setNavigationOpen(true);
+          changeSidebar(true);
+          changeNavigation(true);
           setCreationOpen(true);
         },
       }),
-    [searchServices, creationAction, creationContainer, hasNavigation],
+    [
+      searchServices,
+      creationAction,
+      creationContainer,
+      hasNavigation,
+      changeSidebar,
+      changeNavigation,
+    ],
   );
   const toggleLabel = narrow
     ? navigationOpen
@@ -264,32 +307,52 @@ function AppShellContent({
     : `${sidebarOpen ? "Hide" : "Show"} sidebar`;
   // biome-ignore lint/correctness/useExhaustiveDependencies: Only a navigation attempt closes the drawer.
   useEffect(() => {
-    if (navigationOpen && navigationToggle.current?.getClientRects().length) {
+    // Focus left in the closing drawer moves to the page; focus the page
+    // already took stays.
+    if (
+      navigationOpen &&
+      navigationToggle.current?.getClientRects().length &&
+      document
+        .getElementById("shell-navigation")
+        ?.contains(document.activeElement)
+    ) {
       document.getElementById("main-content")?.focus({ preventScroll: true });
     }
-    setNavigationOpen(false);
+    changeNavigation(false);
   }, [navigationAttempt]);
   // Toggling the sidebar changes only this shell's own state. Keep the
   // navigation element stable across those renders so React skips the whole
   // sidebar subtree instead of re-rendering every row on each click.
+  // Sidebars retain their documented app-link and creation slots.
+  const sidebarPages = useMemo(
+    () => pinnedPages(pages.filter(listsInSidebar), pluginPins, selected),
+    [pages, pluginPins, selected],
+  );
+  const pluginKeys = usePluginKeys({
+    shortcuts: searchServices?.shortcuts,
+    communities,
+    pages: sidebarPages,
+    // A hidden sidebar or closed drawer is shown first, as Open New menu does.
+    reveal: hasNavigation && sidebar ? revealSidebar : undefined,
+  });
   const navigation = useMemo(() => {
-    // Sidebars retain their documented app-link and creation slots.
-    const sidebarPages = pinnedPages(
-      pages.filter(listsInSidebar),
-      pluginPins,
-      selected,
-    );
     const content = sidebar
       ? sidebar(
           (sidebarPages.length > 0 || !!allPlugins) && (
-            <nav aria-label="Pages" className="shell-pages">
+            <nav aria-label="Pages" className="shell-pages" data-plugin-list="">
               <PageNavigation
                 pages={sidebarPages}
                 selected={selected}
                 onSelect={onSelect}
                 previews
+                pluginKeys={pluginKeys}
               />
               {allPlugins}
+              {pluginKeys.active && (
+                <span id={PLUGIN_KEYS_HINT_ID} hidden>
+                  {PLUGIN_KEYS_HINT}
+                </span>
+              )}
             </nav>
           ),
           creationInNavigation ? <div ref={setCreationContainer} /> : null,
@@ -297,13 +360,13 @@ function AppShellContent({
       : null;
     return content;
   }, [
-    pages,
+    sidebarPages,
     selected,
     sidebar,
     onSelect,
     creationInNavigation,
-    pluginPins,
     allPlugins,
+    pluginKeys,
   ]);
   return (
     <div
@@ -356,10 +419,9 @@ function AppShellContent({
               aria-expanded={visibleSidebar}
               aria-controls="shell-navigation"
               title={toggleLabel}
-              onClick={() => {
-                if (narrow) setNavigationOpen((open) => !open);
-                else setSidebarOpen((open) => !open);
-              }}
+              onClick={() =>
+                (narrow ? changeNavigation : changeSidebar)((open) => !open)
+              }
               icon={<SidebarIcon aria-hidden="true" size={16} />}
             />
           )}
@@ -443,7 +505,7 @@ function AppShellContent({
                   ) {
                     // Closing the drawer consumes Escape, so it marks nothing read.
                     event.preventDefault();
-                    setNavigationOpen(false);
+                    changeNavigation(false);
                     navigationToggle.current?.focus();
                   }
                 }}

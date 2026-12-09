@@ -1029,3 +1029,263 @@ it.each(["sidebar", "topbar"] as const)(
     }
   },
 );
+
+it("Go to Plugins in a narrow window opens only the drawer, so a hidden wide sidebar stays hidden", async () => {
+  vi.stubGlobal("isTauri", true);
+  let narrow = false;
+  const changes = new Set<() => void>();
+  vi.stubGlobal("matchMedia", (media: string) => ({
+    media,
+    get matches() {
+      return media.includes("max-width") && narrow;
+    },
+    addEventListener: (_: string, listener: () => void) =>
+      changes.add(listener),
+    removeEventListener: (_: string, listener: () => void) =>
+      changes.delete(listener),
+  }));
+  const resize = (next: boolean) => {
+    narrow = next;
+    act(() => {
+      for (const listener of changes) listener();
+    });
+  };
+  // jsdom lays nothing out; hidden and inert elements still read as hidden.
+  vi.spyOn(Element.prototype, "getClientRects").mockImplementation(function (
+    this: Element,
+  ) {
+    return (this.closest("[hidden], [inert]")
+      ? []
+      : [{}]) as unknown as DOMRectList;
+  });
+  const current = createServices();
+  services = current;
+  const select = vi.fn();
+  const shell = (attempt: string) => (
+    <ToastProvider>
+      <AppShell
+        pages={[
+          { id: "channels", pluginId: "buzz.channels" },
+          { id: "main", pluginId: "example.listed" },
+        ].map((page) => ({
+          ...page,
+          key: `${page.pluginId}/${page.id}`,
+          title: page.pluginId,
+          revision: "one",
+          primary: true,
+          component: () => null,
+        }))}
+        selected="buzz.channels/channels"
+        navigationAttempt={attempt}
+        onSelect={select}
+        tone="default"
+        communities={current.communities}
+        accountActions={current.accountActions}
+        appearance={testAppearance}
+        searchServices={current}
+        sidebar={(pages) => <aside aria-label="Sidebar">{pages}</aside>}
+      >
+        <input aria-label="Draft" />
+      </AppShell>
+    </ToastProvider>
+  );
+  const { rerender } = render(shell("first"));
+  const nav = document.getElementById("shell-navigation");
+  await userEvent.click(screen.getByRole("button", { name: "Hide sidebar" }));
+  resize(true);
+  expect(nav).toHaveAttribute("aria-hidden", "true");
+  const draft = screen.getByRole("textbox", { name: "Draft" });
+  draft.focus();
+  fireEvent.keyDown(draft, { key: "d", code: "KeyD", ctrlKey: true });
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "example.listed" }),
+    ).toHaveFocus(),
+  );
+  expect(nav).toHaveAttribute("aria-hidden", "false");
+  fireEvent.keyDown(document.activeElement ?? document.body, {
+    key: "d",
+    code: "KeyD",
+    ctrlKey: true,
+  });
+  // The row's own click opens it.
+  expect(select).toHaveBeenCalledOnce();
+  expect(select).toHaveBeenCalledWith("example.listed/main");
+  rerender(shell("second"));
+  expect(nav).toHaveAttribute("aria-hidden", "true");
+  expect(document.getElementById("main-content")).toHaveFocus();
+  resize(false);
+  expect(nav).toHaveAttribute("aria-hidden", "true");
+  expect(screen.getByRole("button", { name: "Show sidebar" })).toBeVisible();
+});
+
+// Go to Plugins enters over the next few frames. Holding them keeps the press
+// pending while another sidebar action runs.
+function holdFrames() {
+  const held: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    held.push(callback);
+    return held.length;
+  });
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+  return async () => {
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
+      window.setTimeout(() => callback(performance.now()), 0),
+    );
+    for (const callback of held.splice(0)) {
+      await act(async () => callback(performance.now()));
+    }
+  };
+}
+
+function laterSidebarShell(current: AppServices, navigationAttempt = "same") {
+  vi.stubGlobal("isTauri", true);
+  // jsdom lays nothing out; hidden and inert elements still read as hidden.
+  vi.spyOn(Element.prototype, "getClientRects").mockImplementation(function (
+    this: Element,
+  ) {
+    return (this.closest("[hidden], [inert]")
+      ? []
+      : [{}]) as unknown as DOMRectList;
+  });
+  return (
+    <ToastProvider>
+      <AppShell
+        pages={[
+          { id: "channels", pluginId: "buzz.channels" },
+          { id: "main", pluginId: "example.listed" },
+        ].map((page) => ({
+          ...page,
+          key: `${page.pluginId}/${page.id}`,
+          title: page.pluginId,
+          revision: "one",
+          primary: true,
+          component: () => null,
+        }))}
+        selected="buzz.channels/channels"
+        navigationAttempt={navigationAttempt}
+        onSelect={() => {}}
+        tone="default"
+        communities={current.communities}
+        accountActions={current.accountActions}
+        appearance={testAppearance}
+        searchServices={current}
+        sidebar={(pages, action) => (
+          <aside aria-label="Sidebar">
+            {action}
+            {pages}
+          </aside>
+        )}
+        creationAction={(open, onOpenChange, container) => (
+          <MenuRoot open={open} onOpenChange={onOpenChange}>
+            {container &&
+              createPortal(
+                <MenuTrigger render={<button type="button">New</button>} />,
+                container,
+              )}
+            <MenuPopup>
+              <MenuItem>New chat</MenuItem>
+            </MenuPopup>
+          </MenuRoot>
+        )}
+      >
+        <input aria-label="Draft" />
+      </AppShell>
+    </ToastProvider>
+  );
+}
+
+it("New opened before Go to Plugins enters keeps the sidebar it showed", async () => {
+  const current = createServices();
+  services = current;
+  render(laterSidebarShell(current));
+  const nav = document.getElementById("shell-navigation");
+  fireEvent.click(screen.getByRole("button", { name: "Hide sidebar" }));
+  expect(nav).toHaveAttribute("aria-hidden", "true");
+  const draft = screen.getByRole("textbox", { name: "Draft" });
+  draft.focus();
+  const release = holdFrames();
+  fireEvent.keyDown(draft, { key: "d", code: "KeyD", ctrlKey: true });
+  expect(nav).toHaveAttribute("aria-hidden", "false");
+  // New takes over before the Plugins list is entered.
+  fireEvent.keyDown(window, { key: "n", ctrlKey: true });
+  await release();
+  expect(
+    await screen.findByRole("menuitem", { name: "New chat" }),
+  ).toBeVisible();
+  expect(nav).toHaveAttribute("aria-hidden", "false");
+  expect(screen.getByRole("button", { name: "Hide sidebar" })).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+});
+
+it("a sidebar hidden and shown again by hand stays shown when Escape leaves Go to Plugins", async () => {
+  const current = createServices();
+  services = current;
+  render(laterSidebarShell(current));
+  const nav = document.getElementById("shell-navigation");
+  fireEvent.click(screen.getByRole("button", { name: "Hide sidebar" }));
+  const draft = screen.getByRole("textbox", { name: "Draft" });
+  draft.focus();
+  const release = holdFrames();
+  fireEvent.keyDown(draft, { key: "d", code: "KeyD", ctrlKey: true });
+  expect(nav).toHaveAttribute("aria-hidden", "false");
+  // Before the list is entered, the sidebar is hidden and shown again.
+  for (const name of ["Hide sidebar", "Show sidebar"]) {
+    const toggle = screen.getByRole("button", { name });
+    fireEvent.pointerDown(toggle);
+    fireEvent.click(toggle);
+  }
+  expect(nav).toHaveAttribute("aria-hidden", "false");
+  draft.focus();
+  fireEvent.keyDown(draft, { key: "d", code: "KeyD", ctrlKey: true });
+  await release();
+  const row = screen.getByRole("button", { name: "example.listed" });
+  await waitFor(() => expect(row).toHaveFocus());
+  fireEvent.keyDown(row, { key: "Escape" });
+  await waitFor(() => expect(draft).toHaveFocus());
+  expect(nav).toHaveAttribute("aria-hidden", "false");
+  expect(screen.getByRole("button", { name: "Hide sidebar" })).toBeVisible();
+});
+
+it("Back before Go to Plugins enters hides the wide sidebar the press showed", async () => {
+  const current = createServices();
+  services = current;
+  const { rerender } = render(laterSidebarShell(current));
+  const nav = document.getElementById("shell-navigation");
+  fireEvent.click(screen.getByRole("button", { name: "Hide sidebar" }));
+  expect(nav).toHaveAttribute("aria-hidden", "true");
+  const draft = screen.getByRole("textbox", { name: "Draft" });
+  draft.focus();
+  const release = holdFrames();
+  fireEvent.keyDown(draft, { key: "d", code: "KeyD", ctrlKey: true });
+  expect(nav).toHaveAttribute("aria-hidden", "false");
+  // Back moves on before the list is entered. Navigating closes only the
+  // narrow drawer, so the wide sidebar's restore still applies.
+  fireEvent.keyDown(draft, { key: "[", code: "BracketLeft", ctrlKey: true });
+  rerender(laterSidebarShell(current, "back"));
+  await release();
+  await waitFor(() => expect(nav).toHaveAttribute("aria-hidden", "true"));
+  expect(screen.getByRole("button", { name: "Show sidebar" })).toBeVisible();
+});
+
+it("the narrow drawer closing on a navigation leaves focus the page already took", () => {
+  vi.stubGlobal("matchMedia", (media: string) => ({
+    media,
+    matches: media.includes("max-width"),
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+  const current = createServices();
+  services = current;
+  const { rerender } = render(laterSidebarShell(current));
+  fireEvent.click(screen.getByRole("button", { name: "Show navigation" }));
+  const nav = document.getElementById("shell-navigation");
+  expect(nav).toHaveAttribute("aria-hidden", "false");
+  const draft = screen.getByRole("textbox", { name: "Draft" });
+  draft.focus();
+  rerender(laterSidebarShell(current, "back"));
+  expect(nav).toHaveAttribute("aria-hidden", "true");
+  expect(draft).toHaveFocus();
+});

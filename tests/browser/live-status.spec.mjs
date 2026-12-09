@@ -21,7 +21,7 @@ test.describe("held setup", () => {
       window.__bannerSeen = [];
       window.__bannerObserver = new MutationObserver(() => {
         for (const status of document.querySelectorAll(
-          '[role="status"][aria-label="Live updates limited"], .buzz-toast',
+          '[role="status"][aria-label="Live updates limited"], button[aria-label="Buzz is having trouble connecting"]',
         )) {
           window.__bannerSeen.push(status.textContent);
         }

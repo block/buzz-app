@@ -2114,6 +2114,19 @@ export const test = base.extend({
         relay?.publish(community, event, { requireSubscriber: false });
         return;
       }
+      if (scheduledSends && event.kind === 30360) {
+        // A changed instruction replaces the one with its address.
+        const d = event.tags.find(([key]) => key === "d")?.[1];
+        const index = scheduledInstructions.findIndex((item) =>
+          item.tags.some(([key, value]) => key === "d" && value === d),
+        );
+        expect(index).toBeGreaterThanOrEqual(0);
+        scheduledInstructions[index] = event;
+        report.scheduledPublications ??= [];
+        report.scheduledPublications.push(event);
+        relay?.publish(community, event, { requireSubscriber: false });
+        return;
+      }
       if (openSearch && event.kind === 9021) {
         // NIP-29 join: the relay adds an open channel's requester to its roster.
         expect(event.tags).toEqual([["h", OPEN_CHANNEL]]);

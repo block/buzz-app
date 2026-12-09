@@ -15,7 +15,7 @@ import type {
   ScheduledSends,
   ScheduledSendsState,
 } from "../relay/scheduled-sends";
-import { ScheduleSend } from "./ScheduleSend";
+import { ScheduleSend, useScheduledEditRequest } from "./ScheduleSend";
 
 type Props = Partial<Parameters<typeof ScheduleSend>[0]> & {
   scheduled: ScheduledSends;
@@ -220,7 +220,12 @@ it("hides cancel when the relay stops serving the send-later descriptor while ke
   ).not.toBeInTheDocument();
 });
 
-it("edits, copies, and recovers failed rows from their actions menus", async () => {
+function EditListener({ start }: { start: (item: ScheduledSend) => void }) {
+  useScheduledEditRequest("c1", undefined, start);
+  return null;
+}
+
+it("copies, recovers failed rows, and hands edits to the composer from their actions menus", async () => {
   const user = userEvent.setup();
   const writeText = vi.fn(async () => {});
   Object.defineProperty(navigator, "clipboard", {
@@ -243,22 +248,18 @@ it("edits, copies, and recovers failed rows from their actions menus", async () 
   });
   const s = scheduler([pendingRow, failedRow]);
   const notify = vi.fn();
-  render(<Schedule scheduled={s} notify={notify} />);
+  const start = vi.fn();
+  render(
+    <>
+      <Schedule scheduled={s} notify={notify} />
+      <EditListener start={start} />
+    </>,
+  );
 
   await openList(user, 2);
   expect(
     screen.getByText("Not sent. The conversation was archived."),
   ).toBeInTheDocument();
-
-  // Edit plain text on pending row.
-  await rowAction(user, "Edit");
-  const box = screen.getByLabelText("Message");
-  await user.clear(box);
-  await user.type(box, "see you Tuesday");
-  await user.click(screen.getByRole("button", { name: "Save" }));
-  await waitFor(() =>
-    expect(s.edit).toHaveBeenCalledWith("a".repeat(32), "see you Tuesday"),
-  );
 
   await rowAction(user, "Copy text", 1);
   await waitFor(() => expect(writeText).toHaveBeenCalledWith("archived note"));
@@ -271,6 +272,13 @@ it("edits, copies, and recovers failed rows from their actions menus", async () 
       "b".repeat(32),
       expect.any(Number),
     ),
+  );
+
+  // Edit closes the list and gives the message to this conversation's composer.
+  await rowAction(user, "Edit");
+  expect(start).toHaveBeenCalledWith(pendingRow);
+  await waitFor(() =>
+    expect(screen.queryByText("see you Monday")).not.toBeInTheDocument(),
   );
 });
 
@@ -298,27 +306,17 @@ it("refreshes through the release window without re-renders postponing the timer
   expect(s.refresh).toHaveBeenCalledTimes(3);
 });
 
-it("labels past-due pending rows as sending now and adjusts the edit confirmation toast", async () => {
+it("labels past-due pending rows as sending now", async () => {
   const user = userEvent.setup();
-  const notify = vi.fn();
   const pastDue = row({
     id: "c".repeat(32),
     sendAt: Math.floor(Date.now() / 1000) - 90,
   });
   const s = scheduler([pastDue]);
-  render(<Schedule scheduled={s} notify={notify} />);
+  render(<Schedule scheduled={s} />);
 
   await openList(user, 1);
   expect(screen.getByText("Sending now…")).toBeInTheDocument();
-
-  await rowAction(user, "Edit");
-  const box = screen.getByLabelText("Message");
-  await user.clear(box);
-  await user.type(box, "edited past due");
-  await user.click(screen.getByRole("button", { name: "Save" }));
-  await waitFor(() =>
-    expect(notify).toHaveBeenCalledWith("Updated and sending now"),
-  );
 });
 
 it("re-checks limits on channel switch and window focus only while not accepting", () => {

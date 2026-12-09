@@ -1,7 +1,6 @@
 import {
   useEffect,
-  useLayoutEffect,
-  useRef,
+  useEffectEvent,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -14,19 +13,18 @@ import {
   shiftedFrom,
   todayDateString,
 } from "../../bundled/reminders/model";
-import {
-  editableText,
-  type ScheduledSend,
-  type ScheduledSendReason,
-  type ScheduledSends,
+import type {
+  ScheduledSend,
+  ScheduledSendReason,
+  ScheduledSends,
 } from "../relay/scheduled-sends";
 import { writeClipboardText } from "../../shared/clipboard";
 import { ClockIcon, DotsThreeIcon } from "../../shared/design-system/icons";
 import { CountBadge } from "../../shared/design-system/ui/CountBadge";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
-import { Field } from "../../shared/design-system/ui/Field";
 import { InlineHeader } from "../../shared/design-system/ui/Header";
+import { Field } from "../../shared/design-system/ui/Field";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { Input } from "../../shared/design-system/ui/Input";
 import {
@@ -38,7 +36,6 @@ import {
   MenuTrailing,
   MenuTrigger,
 } from "../../shared/design-system/ui/Menu";
-import { Textarea } from "../../shared/design-system/ui/Textarea";
 import { CollapsibleMessage } from "./CollapsibleMessage";
 import styles from "./ScheduleSend.module.css";
 
@@ -427,11 +424,48 @@ export function ScheduleSend({
             loading={state.status === "loading"}
             empty="No scheduled messages here."
             notify={notify}
+            edit={(item) => {
+              setOpen(false);
+              requestScheduledEdit(item);
+            }}
           />
         </Dialog>
       )}
     </>
   );
+}
+
+let editRequest: ScheduledSend | undefined;
+const editListeners = new Set<() => void>();
+
+/** Asks the composer of the message's conversation to load it for editing. */
+export function requestScheduledEdit(item: ScheduledSend) {
+  editRequest = item;
+  for (const listener of editListeners) listener();
+}
+
+/** The composer for this conversation takes a waiting edit request, now or
+ * once it mounts. */
+export function useScheduledEditRequest(
+  channelId: string,
+  rootId: string | undefined,
+  start: (item: ScheduledSend) => void,
+) {
+  const take = useEffectEvent(() => {
+    const item = editRequest;
+    if (!item || item.channelId !== channelId || item.rootId !== rootId) return;
+    editRequest = undefined;
+    start(item);
+  });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: A composer that moves to the requested conversation takes its edit.
+  useEffect(() => {
+    const listener = () => take();
+    listener();
+    editListeners.add(listener);
+    return () => {
+      editListeners.delete(listener);
+    };
+  }, [channelId, rootId]);
 }
 
 /** Rows in send order, grouped under their local day. */
@@ -445,6 +479,7 @@ export function ScheduledList({
   place,
   body,
   open,
+  edit,
 }: {
   items: ScheduledSend[];
   scheduled: ScheduledSends;
@@ -457,6 +492,8 @@ export function ScheduledList({
   /** The message as a conversation shows it; plain text without it. */
   body?(item: ScheduledSend): ReactNode;
   open?(item: ScheduledSend): void;
+  /** Loads the message into its conversation's composer. */
+  edit(item: ScheduledSend): void;
 }) {
   if (!items.length)
     return (
@@ -480,6 +517,7 @@ export function ScheduledList({
                 place={place?.(item)}
                 body={body?.(item)}
                 {...(open ? { open: () => open(item) } : {})}
+                edit={() => edit(item)}
               />
             ))}
           </ul>
@@ -497,6 +535,7 @@ function ScheduledRow({
   place,
   body,
   open,
+  edit,
 }: {
   item: ScheduledSend;
   scheduled: ScheduledSends;
@@ -505,12 +544,11 @@ function ScheduledRow({
   place?: ReactNode;
   body?: ReactNode;
   open?(): void;
+  edit(): void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  const [editing, setEditing] = useState<string>();
   const [picking, setPicking] = useState<"reschedule" | "again">();
-  const editor = useRef<HTMLTextAreaElement>(null);
   const now = nowSeconds();
   const { accepting } = scheduled.limits;
   const run = async (action: () => Promise<unknown>, done?: string) => {
@@ -527,22 +565,6 @@ function ScheduledRow({
       setBusy(false);
     }
   };
-  const isEditing = editing !== undefined;
-  useEffect(() => {
-    const field = editor.current;
-    if (!isEditing || !field) return;
-    // As the composer does, editing continues from the end of the text.
-    field.focus();
-    field.setSelectionRange(field.value.length, field.value.length);
-  }, [isEditing]);
-  // The field grows with its text, as the composer does.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: each edit re-measures.
-  useLayoutEffect(() => {
-    const field = editor.current;
-    if (!field) return;
-    field.style.height = "auto";
-    field.style.height = `${field.scrollHeight + field.offsetHeight - field.clientHeight}px`;
-  }, [editing]);
   const text = item.message?.content;
   const pending = item.state === "pending" && !item.unconfirmed;
   // The relay decides whether one past due, or of unknown outcome, still holds.
@@ -561,68 +583,15 @@ function ScheduledRow({
     !!text;
   return (
     <li className={styles.row} aria-busy={busy || undefined}>
-      {editing !== undefined ? (
-        <form
-          className={styles.form}
-          onSubmit={(event) => {
-            event.preventDefault();
-            const sendsNow =
-              item.sendAt === undefined || item.sendAt <= nowSeconds();
-            void run(
-              () => scheduled.edit(item.id, editing),
-              sendsNow
-                ? "Updated and sending now"
-                : "Scheduled message updated",
-            ).then((ok) => ok && setEditing(undefined));
-          }}
-        >
-          <div className={styles.editor}>
-            <Field label="Message">
-              <Textarea
-                ref={editor}
-                rows={1}
-                value={editing}
-                disabled={busy}
-                onChange={(event) => setEditing(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Escape") {
-                    event.stopPropagation();
-                    setEditing(undefined);
-                  }
-                }}
-              />
-            </Field>
-          </div>
-          <div className={styles.actions}>
-            <Button
-              size="sm"
-              disabled={busy}
-              onClick={() => setEditing(undefined)}
-            >
-              Cancel
-            </Button>
-            <Button
-              size="sm"
-              type="submit"
-              variant="prominent"
-              loading={busy}
-              disabled={busy || !editing.trim()}
-            >
-              Save
-            </Button>
-          </div>
-        </form>
-      ) : (
-        <CollapsibleMessage>
-          {text === undefined ? (
-            <p className={`text-body ${styles.preview}`}>
-              Message text is no longer available.
-            </p>
-          ) : (
-            (body ?? <p className={`text-body ${styles.preview}`}>{text}</p>)
-          )}
-        </CollapsibleMessage>
-      )}
+      <CollapsibleMessage>
+        {text === undefined ? (
+          <p className={`text-body ${styles.preview}`}>
+            Message text is no longer available.
+          </p>
+        ) : (
+          (body ?? <p className={`text-body ${styles.preview}`}>{text}</p>)
+        )}
+      </CollapsibleMessage>
       <p className={`text-caption text-subtle ${styles.status}`} role="status">
         {place && (
           <>
@@ -634,95 +603,87 @@ function ScheduledRow({
           ? "Checking whether your last change was saved…"
           : outcome(item, now)}
       </p>
-      {editing === undefined &&
-        (cancellable || recoverable || text || open) && (
-          <div className={styles.more}>
-            <MenuRoot>
-              <MenuTrigger
-                disabled={busy}
-                render={
-                  <IconButton
-                    size="sm"
-                    aria-label="Message actions"
-                    title="Message actions"
-                    icon={<DotsThreeIcon size={16} />}
-                  />
-                }
-              />
-              <MenuPopup align="end">
-                <MenuSection>
-                  {open && (
-                    <MenuItem onClick={open}>Open conversation</MenuItem>
-                  )}
-                  {pending && accepting && (
-                    <>
-                      {editableText(item.message) && (
-                        <MenuItem onClick={() => setEditing(text ?? "")}>
-                          Edit
-                        </MenuItem>
-                      )}
-                      <MenuItem onClick={() => setPicking("reschedule")}>
-                        Reschedule
-                      </MenuItem>
-                      <MenuItem
-                        onClick={() =>
-                          void run(
-                            () => scheduled.sendNow(item.id),
-                            "Sending now",
-                          )
-                        }
-                      >
-                        Send now
-                      </MenuItem>
-                    </>
-                  )}
-                  {recoverable && (
-                    <>
-                      <MenuItem onClick={() => setPicking("again")}>
-                        Schedule again
-                      </MenuItem>
-                      <MenuItem
-                        onClick={() =>
-                          void run(
-                            () =>
-                              scheduled.scheduleAgain(item.id, nowSeconds()),
-                            "Sending now",
-                          )
-                        }
-                      >
-                        Send now
-                      </MenuItem>
-                    </>
-                  )}
-                  {text && !pending && (
-                    <MenuItem
-                      onClick={() =>
-                        void run(() => writeClipboardText(text), "Copied")
-                      }
-                    >
-                      Copy text
+      {(cancellable || recoverable || text || open) && (
+        <div className={styles.more}>
+          <MenuRoot>
+            <MenuTrigger
+              disabled={busy}
+              render={
+                <IconButton
+                  size="sm"
+                  aria-label="Message actions"
+                  title="Message actions"
+                  icon={<DotsThreeIcon size={16} />}
+                />
+              }
+            />
+            <MenuPopup align="end">
+              <MenuSection>
+                {open && <MenuItem onClick={open}>Open conversation</MenuItem>}
+                {pending && accepting && (
+                  <>
+                    {item.message && <MenuItem onClick={edit}>Edit</MenuItem>}
+                    <MenuItem onClick={() => setPicking("reschedule")}>
+                      Reschedule
                     </MenuItem>
-                  )}
-                </MenuSection>
-                {cancellable && (
-                  <MenuSection>
                     <MenuItem
-                      tone="danger"
                       onClick={() =>
                         void run(
-                          () => scheduled.cancel(item.id),
-                          "Scheduled message cancelled",
+                          () => scheduled.sendNow(item.id),
+                          "Sending now",
                         )
                       }
                     >
-                      Cancel scheduled message
+                      Send now
                     </MenuItem>
-                  </MenuSection>
+                  </>
                 )}
-              </MenuPopup>
-            </MenuRoot>
-          </div>
-        )}
+                {recoverable && (
+                  <>
+                    <MenuItem onClick={() => setPicking("again")}>
+                      Schedule again
+                    </MenuItem>
+                    <MenuItem
+                      onClick={() =>
+                        void run(
+                          () => scheduled.scheduleAgain(item.id, nowSeconds()),
+                          "Sending now",
+                        )
+                      }
+                    >
+                      Send now
+                    </MenuItem>
+                  </>
+                )}
+                {text && !pending && (
+                  <MenuItem
+                    onClick={() =>
+                      void run(() => writeClipboardText(text), "Copied")
+                    }
+                  >
+                    Copy text
+                  </MenuItem>
+                )}
+              </MenuSection>
+              {cancellable && (
+                <MenuSection>
+                  <MenuItem
+                    tone="danger"
+                    onClick={() =>
+                      void run(
+                        () => scheduled.cancel(item.id),
+                        "Scheduled message cancelled",
+                      )
+                    }
+                  >
+                    Cancel scheduled message
+                  </MenuItem>
+                </MenuSection>
+              )}
+            </MenuPopup>
+          </MenuRoot>
+        </div>
+      )}
       {error && (
         <p role="alert" className="text-body-sm text-subtle">
           {error}

@@ -761,7 +761,11 @@ describe("NIP-SL status trust, NIP-11 refresh, live delivery & refusals", () => 
     expect(h.client.snapshot().schedules[0]?.state).toBe("pending");
 
     const beforeEdit = nowSec();
-    await h.client.edit(id, "updated while in release window");
+    await h.client.edit(id, {
+      kind: 9,
+      content: "updated while in release window",
+      tags: inner.tags,
+    });
     const updated = h.published.at(-1);
     if (!updated) throw new Error("Expected edited instruction");
     const opened = openScheduledInstruction(updated, authorPk);
@@ -926,9 +930,13 @@ describe("NIP-SL status trust, NIP-11 refresh, live delivery & refusals", () => 
         nowSec() + 600,
       ),
     ).rejects.toThrow(/turned off/i);
-    await expect(paused.client.edit(id, "edited")).rejects.toThrow(
-      /turned off/i,
-    );
+    await expect(
+      paused.client.edit(id, {
+        kind: 9,
+        content: "edited",
+        tags: [["h", "c1"]],
+      }),
+    ).rejects.toThrow(/turned off/i);
     await expect(paused.client.cancel(id)).resolves.toBeUndefined();
     const cancel = paused.published.at(-1);
     if (!cancel) throw new Error("Expected cancel instruction");

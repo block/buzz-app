@@ -115,7 +115,9 @@ export type ScheduledSends = Readonly<{
     template: Omit<EventTemplate, "created_at">,
     at: number,
   ): Promise<string>;
-  edit(id: string, content: string): Promise<void>;
+  /** Replace the message with an unsigned kind:9 template for the same
+   * conversation, keeping its send time. */
+  edit(id: string, template: Omit<EventTemplate, "created_at">): Promise<void>;
   reschedule(id: string, at: number): Promise<void>;
   sendNow(id: string): Promise<void>;
   cancel(id: string): Promise<void>;
@@ -154,12 +156,6 @@ export class ScheduleUnconfirmed extends Error {
 }
 
 const now = () => Math.floor(Date.now() / 1000);
-
-/** Only plain text is edited in place: mentions, attachments and other tags
- * derive from the original text and would no longer match a new one. */
-export function editableText(message: Pick<RelayEvent, "tags"> | undefined) {
-  return !!message?.tags.every(([name]) => name === "h" || name === "e");
-}
 
 function randomD() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
@@ -1098,7 +1094,11 @@ export function createScheduledSends(options: {
     if (descriptorLost || !currentLimits.accepting)
       throw new Error(REFUSALS.disabled);
   };
-  const resign = (current: ScheduledSend, at: number, content?: string) => {
+  const resign = (
+    current: ScheduledSend,
+    at: number,
+    template?: Omit<EventTemplate, "created_at">,
+  ) => {
     requireAccepting();
     const message = current.message;
     if (!message)
@@ -1106,8 +1106,8 @@ export function createScheduledSends(options: {
     return sign({
       kind: 9,
       created_at: at,
-      content: content ?? message.content,
-      tags: message.tags.map((value) => [...value]),
+      content: template?.content ?? message.content,
+      tags: (template?.tags ?? message.tags).map((value) => [...value]),
     });
   };
   const checkTime = (at: number) => {
@@ -1389,16 +1389,21 @@ export function createScheduledSends(options: {
       await write(id, { d: id, generation: 1, createdAt: now(), message });
       return id;
     },
-    edit: (id, content) =>
+    edit: (id, template) =>
       replace(id, async (current) => {
-        if (!content.trim()) throw new Error("Message is empty");
-        if (!editableText(current.message))
-          throw new Error("This scheduled message can't be edited here.");
+        if (template.kind !== 9)
+          throw new Error("Only messages can be scheduled.");
+        if (!template.content.trim()) throw new Error("Message is empty");
+        // An edit keeps the message's conversation and thread.
+        const where = (event: Pick<RelayEvent, "tags">) =>
+          JSON.stringify([tag(event, "h"), threadRoot(event)]);
+        if (!current.message || where(template) !== where(current.message))
+          throw new Error("An edit can't move a scheduled message.");
         const currentNow = now();
         return resign(
           current,
           Math.max(current.sendAt ?? currentNow, currentNow),
-          content.trim(),
+          template,
         );
       }),
     reschedule: (id, at) =>

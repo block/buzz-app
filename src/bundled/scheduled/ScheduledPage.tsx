@@ -9,6 +9,7 @@ import {
   ScheduledList,
   bySendTime,
   needsAttention,
+  requestScheduledEdit,
 } from "../../features/messages/ScheduleSend";
 import type { Navigation } from "../../features/navigation/controller";
 import { useChannelList, useRelayConnection } from "../../features/relay/react";
@@ -190,6 +191,10 @@ export function ScheduledPage({
                 place={place}
                 body={body}
                 {...(scope ? { open } : {})}
+                edit={(item) => {
+                  requestScheduledEdit(item);
+                  open(item);
+                }}
               />
             ) : (
               <p role="status" className="text-body text-subtle">

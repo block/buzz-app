@@ -65,7 +65,7 @@ import {
   markdownRanges,
 } from "./composer-document";
 import { useMessageEdit, lastEditableMessage } from "./useMessageEdit";
-import { editMentionText } from "./message-edit";
+import { editMentionText, messageEditText } from "./message-edit";
 import type { ChannelMessage } from "../relay/contracts";
 import { useListedChannel } from "../relay/listed-channel";
 import { FileDropOverlay } from "./FileDropOverlay";
@@ -234,9 +234,13 @@ import {
   StillHeld,
   useReplyHold,
 } from "./reply-hold";
-import { ScheduleSend } from "./ScheduleSend";
+import { ScheduleSend, useScheduledEditRequest } from "./ScheduleSend";
 import { formatDue } from "../../bundled/reminders/model";
-import { ScheduleUnconfirmed } from "../relay/scheduled-sends";
+import { foldMessages } from "../relay/fold";
+import {
+  ScheduleUnconfirmed,
+  type ScheduledSend,
+} from "../relay/scheduled-sends";
 
 const noChannels: ReturnType<ComposerSession["channels"]["list"]> = {
   status: "idle",
@@ -1570,7 +1574,7 @@ function Composer({
       return;
     valueRef.current = next;
     updateDraft(next);
-    if (source === "prefill" || editing.target) return;
+    if (source === "prefill" || editing.target || replacingRef.current) return;
 
     if (submission) {
       // Submission recovery checks the durable prompt before restoring a
@@ -1667,7 +1671,7 @@ function Composer({
   const beforeEdit = useRef<
     { value: MentionDraft; restore(): void } | undefined
   >(undefined);
-  const editing = useMessageEdit(session, () => {
+  const restoreBeforeEdit = () => {
     const saved = beforeEdit.current;
     if (!saved) return;
     valueRef.current = saved.value;
@@ -1679,7 +1683,17 @@ function Composer({
     caret.current = undefined;
     setLinkEdit(null);
     completion.invalidate();
-  });
+  };
+  const editing = useMessageEdit(session, restoreBeforeEdit);
+  /** The scheduled message the composer is rewriting, and its send time. */
+  const [replacing, setReplacing] = useState<{ id: string; at: number }>();
+  const replacingRef = useRef(replacing);
+  replacingRef.current = replacing;
+  const closeScheduledEdit = () => {
+    replacingRef.current = undefined;
+    setReplacing(undefined);
+    restoreBeforeEdit();
+  };
   // biome-ignore lint/correctness/useExhaustiveDependencies: A changed draft or edit target retires feedback about the previous paste.
   useEffect(() => {
     // Clear only shown feedback. Even an unchanged value schedules a render
@@ -2495,6 +2509,50 @@ function Composer({
       setError(reason instanceof Error ? reason.message : String(reason));
     }
   };
+  const startScheduledEdit = (item: ScheduledSend) => {
+    if (
+      !item.message ||
+      !permitted.current ||
+      editingDisabled ||
+      submission ||
+      !input.current
+    )
+      return;
+    if (editing.target || replacingRef.current) {
+      setError("Finish or cancel your current edit first.");
+      input.current.focus();
+      return;
+    }
+    flushDraft();
+    completion.invalidate();
+    beforeEdit.current = {
+      value: valueRef.current,
+      restore: input.current.checkpoint(),
+    };
+    const [row] = foldMessages(channelId, "", [item.message], {
+      includeReplies: true,
+    });
+    const next = mentionDraft(
+      row
+        ? messageEditText(
+            row,
+            session.profiles.snapshot(),
+            session.agentLibrary.snapshot().identities,
+          )
+        : item.message.content,
+    );
+    const at = item.sendAt ?? Math.floor(Date.now() / 1000);
+    replacingRef.current = { id: item.id, at };
+    setReplacing(replacingRef.current);
+    valueRef.current = next;
+    updateDraft(next);
+    input.current.reset(next);
+    setLinkEdit(null);
+    caret.current = next.text.length;
+    setError(undefined);
+    input.current.focus();
+  };
+  useScheduledEditRequest(channelId, threadRootId, startScheduledEdit);
   useEffect(() => {
     if (!editScope) return;
     const start = (row: ChannelMessage) => startEdit(row);
@@ -3411,6 +3469,8 @@ function Composer({
     return { recipients, references };
   }
   async function send(human = false, at?: number) {
+    const replaced = replacingRef.current;
+    if (replaced) at = replaced.at;
     if (
       !permitted.current ||
       sendHeld.current ||
@@ -4012,6 +4072,16 @@ function Composer({
                 references,
                 sentPicks,
               );
+          if (replaced)
+            return main.scheduledSends.edit(replaced.id, template).then(() => {
+              notify(
+                replaced.at <= Date.now() / 1000
+                  ? "Updated and sending now"
+                  : "Scheduled message updated",
+                "success",
+              );
+              return "";
+            });
           // No row appears until it is sent, so there is no id to report.
           return main.scheduledSends.schedule(template, at).then(
             () => {
@@ -4394,6 +4464,14 @@ function Composer({
       if (latest) seedApplied.current = seedKey(latest);
       if (id) onSend?.(id);
       finishDraft(pending);
+      if (replaced) {
+        // The draft set aside for the edit comes back, saved again.
+        const saved = beforeEdit.current?.value;
+        replacingRef.current = undefined;
+        setReplacing(undefined);
+        if (saved) saveDraft(saved);
+        restoreBeforeEdit();
+      }
     } catch (reason) {
       if (live.current && !attempt.signal.aborted)
         setError(reason instanceof Error ? reason.message : String(reason));
@@ -4429,6 +4507,7 @@ function Composer({
   // scheduled.
   const scheduler =
     !editing.target &&
+    !replacing &&
     !submission &&
     !value.forward &&
     channels().find((channel) => channel.id === channelId)?.channelType !==
@@ -4782,7 +4861,7 @@ function Composer({
               onDismiss={() => setRefusedTypes([])}
             />
           )}
-          <ComposerContext key={editing.target ? "edit" : "reply"}>
+          <ComposerContext key={editing.target || replacing ? "edit" : "reply"}>
             {editing.target ? (
               <div className={styles.replyContext}>
                 <PencilSimpleIcon size={18} aria-hidden="true" />
@@ -4793,6 +4872,19 @@ function Composer({
                   aria-label={editing.locked ? "Close edit" : "Cancel edit"}
                   disabled={editing.busy}
                   onClick={editing.close}
+                  icon={<XIcon size={16} aria-hidden="true" />}
+                />
+              </div>
+            ) : replacing ? (
+              <div className={styles.replyContext}>
+                <PencilSimpleIcon size={18} aria-hidden="true" />
+                <div>Editing scheduled message</div>
+                <IconButton
+                  type="button"
+                  size="sm"
+                  aria-label="Cancel edit"
+                  disabled={sending}
+                  onClick={closeScheduledEdit}
                   icon={<XIcon size={16} aria-hidden="true" />}
                 />
               </div>

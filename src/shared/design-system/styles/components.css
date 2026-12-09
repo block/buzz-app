@@ -2161,6 +2161,7 @@
         --sidebar-action-hover-enter-delay,
         0s
       );
+      --navigation-heading-exit-hold: var(--sidebar-action-hover-duration, 0s);
 
       & [data-navigation-reveal] {
         --navigation-heading-hover-transition: opacity
@@ -2173,10 +2174,7 @@
     .navigation-section-heading-buttons[data-navigation-reveal],
     .navigation-section-heading-actions[data-navigation-reveal] {
       /* Clip the hidden strip's hit area without removing its keyboard targets. */
-      --navigation-heading-layout-hold: var(
-        --sidebar-action-hover-duration,
-        0s
-      );
+      --navigation-heading-layout-hold: var(--navigation-heading-exit-hold, 0s);
       --navigation-heading-clip-transition: clip-path 0s
         var(--navigation-heading-layout-hold) allow-discrete;
       clip-path: inset(50%);
@@ -2252,7 +2250,7 @@
     }
 
     .navigation-section-heading-metadata[data-navigation-reveal-rest] {
-      transition: visibility var(--sidebar-action-hover-duration, 0s) step-end;
+      transition: visibility var(--navigation-heading-exit-hold, 0s) step-end;
     }
 
     /* In-flow actions replace metadata when their heading or card is hovered. */

@@ -65,6 +65,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     runtime,
   });
   agents.register<Config>({
+    channelInstructions: true,
     id: TYPE_ID,
     conversationFolders: true,
     conversationSections: true,

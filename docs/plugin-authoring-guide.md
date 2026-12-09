@@ -509,10 +509,10 @@ items: [
 
 A link preview renderer that sets `rail: true` opts its cards into the
 message's preview rail, the way strict mode works. The host then draws every
-card in the same small slot, 58px tall and 24rem wide or narrower when the
-column is, clips anything past it, and passes `size: "small"`. Hosts that
-predate it ignore `rail` and pass no `size`. Renderers without `rail` keep
-the size they draw for now. Once a renderer opts in:
+card in the same small slot, 58px tall at the default text size and growing
+with it, 24rem wide or narrower when the column is, clips anything past it,
+and passes `size: "small"`. Hosts that predate it ignore `rail` and pass no
+`size`. Renderers without `rail` keep the size they draw for now. Once a renderer opts in:
 
 1. **Fill the slot.** Use `width: 100%` and `height: 100%`; don't set your
    own width or maximum width.

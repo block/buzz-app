@@ -202,9 +202,10 @@ export type LinkPreviewProps = Readonly<{
    * link is no longer there as drawn. */
   dismiss?: (() => Promise<void>) | undefined;
   /** The slot the host draws the card in, present only when its renderer
-   * sets `rail`. `small` is 58px tall and at most 24rem wide, narrowing with
-   * the column: a 40px tile, a one-line title and one caption line, as
-   * `ui.SmallCard` draws them. Absent on hosts that predate it. */
+   * sets `rail`. `small` is 58px tall at the default text size, scaling
+   * with it, and at most 24rem wide, narrowing with the column: a 40px tile,
+   * a one-line title and one caption line, as `ui.SmallCard` draws them.
+   * Absent on hosts that predate it. */
   size?: "small" | undefined;
 }>;
 /** What a link preview has to show: `empty` when it adds nothing the link

@@ -313,6 +313,25 @@ test("link previews draw web cards below messages and let a plugin claim its own
     await page.getByRole("button", { name: "Toggle theme" }).click();
     await expect(first.locator("[data-tracker-card]")).toBeVisible();
     await expect(launch).toBeVisible();
+
+    // Enlarged text grows the slot with it rather than being clipped.
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "200%";
+    });
+    const clipped = await launch.evaluate((card) => {
+      const slot = card.closest("[data-rail-slot]").getBoundingClientRect();
+      const texts = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+      const out = [];
+      for (let text = texts.nextNode(); text; text = texts.nextNode()) {
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        const line = range.getBoundingClientRect();
+        if (line.height && (line.top < slot.top || line.bottom > slot.bottom))
+          out.push(text.textContent);
+      }
+      return out;
+    });
+    expect(clipped).toEqual([]);
   } finally {
     await server.close();
   }

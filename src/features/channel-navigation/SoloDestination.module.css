@@ -53,6 +53,9 @@
   opacity: 0;
 }
 @media (hover: hover) and (pointer: fine) {
+  .menu:has([data-solo-row-action]) .rest {
+    transition: opacity 0s var(--sidebar-action-hover-duration, 0s);
+  }
   .menu [data-solo-row-action] {
     opacity: 0;
     pointer-events: none;
@@ -76,6 +79,7 @@
 ) {
   .rest {
     opacity: 0;
+    transition: none;
   }
   .active {
     opacity: 1;

@@ -96,6 +96,15 @@
     visibility: hidden;
     transition: none;
   }
+  /* Restore the title and badges after the ellipsis has faded out. */
+  .row[data-row-action] .badges {
+    transition: transform var(--sidebar-action-hover-duration, 0s) step-end;
+  }
+  /* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector. */
+  :where(.row[data-row-action]) .select :global(.navigation-item-label) {
+    transition: clip-path var(--sidebar-action-hover-duration, 0s) step-end
+      allow-discrete;
+  }
   /* Keep badges in their usual column until the trailing menu appears.
      Shift with transform so hover triggers no layout pass. */
   :is(
@@ -106,6 +115,7 @@
   ) {
     & .badges {
       transform: translateX(calc(-1 * var(--row-action-reserve)));
+      transition: none;
     }
     &:dir(rtl) .badges {
       transform: translateX(var(--row-action-reserve));
@@ -113,6 +123,7 @@
     /* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector; a class selector, not [class~=], because Chromium treats [class~=] as a class-attribute feature and this :has() rule would restyle every classed element in the sidebar on unread changes. */
     & .select :global(.navigation-item-label) {
       clip-path: inset(0 var(--row-action-reserve) 0 0);
+      transition: none;
     }
     /* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector. */
     &:dir(rtl) .select :global(.navigation-item-label) {

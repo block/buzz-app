@@ -286,11 +286,22 @@
     inset-inline-end: var(--session-trailing-end);
     margin: 0;
   }
+  .organizedRow [data-solo-shared] {
+    transition: visibility var(--sidebar-action-hover-duration, 0s) step-end;
+  }
+  .sidebarContents
+    :where(.organizedRow:has(> [data-solo-row-action]))
+    > div
+    > [data-variant="row"] {
+    transition: padding-inline-end var(--sidebar-action-hover-duration, 0s)
+      step-end;
+  }
   /* Separate from the reveal rule below: working changes often, and WebKit
      restyles the whole document for a :has() inside :is(). */
   .organizedRow:has([data-solo-working-indicator]:not(:empty))
   [data-solo-shared] {
     visibility: hidden;
+    transition: none;
   }
   .organizedRow:is(
       :hover,
@@ -300,6 +311,7 @@
     )
     [data-solo-shared] {
     visibility: hidden;
+    transition: none;
   }
   .sidebarContents
     .organizedRow:has([data-solo-shared])
@@ -333,5 +345,6 @@
       var(--session-action-size) +
       var(--working-row-inset, var(--session-trailing-offset))
     );
+    transition: none;
   }
 }

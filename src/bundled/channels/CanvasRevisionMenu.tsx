@@ -13,12 +13,12 @@ import { selectProfiles } from "../../features/relay/profile-selection";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { Button } from "../../shared/design-system/ui/Button";
 import {
-  MenuGroup,
   MenuGroupLabel,
   MenuItem,
   MenuNote,
   MenuPopup,
   MenuRoot,
+  MenuSection,
   MenuTrigger,
 } from "../../shared/design-system/ui/Menu";
 import { CaretDownIcon } from "../../shared/design-system/icons";
@@ -114,6 +114,7 @@ export function CanvasRevisionMenu({
         else {
           setPage(undefined);
           setRequest(undefined);
+          setFailed(false);
         }
       }}
     >
@@ -140,7 +141,7 @@ export function CanvasRevisionMenu({
         }
       />
       <MenuPopup aria-label="Version history" align="start">
-        <MenuGroup>
+        <MenuSection>
           {head && <MenuGroupLabel>Last edited</MenuGroupLabel>}
           {request && !page && !failed && (
             <MenuNote>Loading versions…</MenuNote>
@@ -167,10 +168,14 @@ export function CanvasRevisionMenu({
               </span>
             </MenuItem>
           ))}
-        </MenuGroup>
-        <MenuItem onClick={() => onSelect(request, undefined, trigger.current)}>
-          Open version history
-        </MenuItem>
+        </MenuSection>
+        <MenuSection>
+          <MenuItem
+            onClick={() => onSelect(request, undefined, trigger.current)}
+          >
+            Open version history
+          </MenuItem>
+        </MenuSection>
       </MenuPopup>
     </MenuRoot>
   );

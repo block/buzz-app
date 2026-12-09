@@ -1014,17 +1014,17 @@ appTest.describe("Solo header accessories", () => {
     );
 
     appTest(
-      "shows the Lead chip after the title, clear of the row's actions",
+      "shows row controls after the title, in order and clear of the row's actions",
       async ({ page, app }, testInfo) => {
         await admitNewTask(page);
-        await page.goto(
-          `${app.origin}/?solo-region-fixture&team-row-channel-group&team-row-lead`,
-        );
+        const fixture = `${app.origin}/?solo-region-fixture&team-row-channel-group&team-row-controls&team-row-second-control`;
+        await page.goto(fixture);
         await openPage(page, "Messages");
         const group = page.locator('[data-team-row-channel-group="alpha"]');
-        const chip = group.getByRole("button", {
+        const first = group.getByRole("button", {
           name: "Open Lead: alpha Lead",
         });
+        const last = group.getByRole("button", { name: "Open notes: alpha" });
         const channel = group.getByRole("button", { name: title, exact: true });
         const newTask = group.getByRole("button", {
           name: `New task in ${title}`,
@@ -1032,40 +1032,58 @@ appTest.describe("Solo header accessories", () => {
         const actions = group.getByRole("button", {
           name: `Actions for ${title}`,
         });
-        // A pointer that lands straight on the resting chip's trailing part,
-        // where the hidden New task and revealed actions sit, opens the Lead.
-        const pressRestingChip = async () => {
+        // A pointer that lands straight on the last resting control's trailing
+        // part, where the hidden New task and revealed actions sit, opens it.
+        const pressRestingControl = async () => {
           await page.mouse.move(0, 0);
           await expect(actions).toHaveCSS("opacity", "0");
-          const resting = await chip.boundingBox();
+          const resting = await last.boundingBox();
           await page.mouse.move(
-            resting.x + resting.width - 24,
+            resting.x + resting.width - 12,
             resting.y + resting.height / 2,
           );
           await expect(actions).toHaveCSS("opacity", "1");
           await page.mouse.down();
           await page.mouse.up();
-          await expect(chip).toHaveAttribute("aria-current", "page");
+          await expect(last).toHaveAttribute("aria-current", "page");
         };
-        // The name truncates before the chip, and the chip stays on its line.
+        // The name truncates before the controls, which stay on its line.
         const layout = () =>
           group.evaluate((element) => {
-            const space = element.querySelector("[data-team-row-lead-space]");
+            const space = element.querySelector(
+              "[data-team-row-control-space]",
+            );
             const name = space?.parentElement?.firstElementChild;
-            const chip = element.querySelector("[data-team-row-lead]");
+            const controls = [
+              ...element.querySelectorAll("[data-team-row-control]"),
+            ];
             const row = element.querySelector("[data-channel-id]");
             const box = (node) => node?.getBoundingClientRect().toJSON();
             return {
               name: box(name),
-              chip: box(chip),
+              controls: controls.map(box),
               row: box(row),
               truncated: name ? name.scrollWidth > name.clientWidth : false,
             };
           });
+        const expectInOrder = ({ name, controls, row }) => {
+          expect(controls).toHaveLength(2);
+          let edge = name.right;
+          for (const control of controls) {
+            expect(control.left).toBeGreaterThanOrEqual(edge);
+            expect(
+              Math.abs(
+                control.top + control.height / 2 - (row.top + row.height / 2),
+              ),
+            ).toBeLessThan(2);
+            edge = control.right;
+          }
+          expect(edge).toBeLessThanOrEqual(row.right);
+        };
         const shot = (name) =>
           group.screenshot({
             path: testInfo.outputPath(
-              `team-row-lead-${name}-${testInfo.project.name}.png`,
+              `team-row-controls-${name}-${testInfo.project.name}.png`,
             ),
           });
         // Another channel is open: the row rests unselected.
@@ -1077,31 +1095,24 @@ appTest.describe("Solo header accessories", () => {
             mode,
           );
           await page.mouse.move(0, 0);
-          await expect(chip.getByText("Lead", { exact: true })).toBeVisible();
+          await expect(first.getByText("Lead", { exact: true })).toBeVisible();
           const rest = await layout();
           expect(rest.truncated).toBe(true);
-          expect(rest.chip.left).toBeGreaterThanOrEqual(rest.name.right);
-          expect(rest.chip.right).toBeLessThanOrEqual(rest.row.right);
-          expect(
-            Math.abs(
-              rest.chip.top +
-                rest.chip.height / 2 -
-                (rest.row.top + rest.row.height / 2),
-            ),
-          ).toBeLessThan(2);
+          expectInOrder(rest);
           await shot(`rest-${mode}`);
-          // The revealed row actions keep their own place beside the chip.
+          // The revealed row actions keep their own place beside the controls.
           await channel.hover({ position: { x: 60, y: 8 } });
           await expect(newTask).toHaveCSS("opacity", "1");
           const hovered = await layout();
-          expect(hovered.chip.left).toBeGreaterThanOrEqual(hovered.name.right);
-          expect(hovered.chip.right).toBeLessThanOrEqual(
+          expectInOrder(hovered);
+          expect(hovered.controls[1].right).toBeLessThanOrEqual(
             (await newTask.boundingBox()).x,
           );
           await shot(`row-hover-${mode}`);
         }
-        await pressRestingChip();
-        // An open Lead marks only its chip: the unselected row, and so its
+        await pressRestingControl();
+        await expect(first).not.toHaveAttribute("aria-current");
+        // An open control marks only itself: the unselected row, and so its
         // Actions button, keeps the sidebar's ink.
         const ink = await actions.evaluate((element) => {
           const row = element.closest("[data-channel-sidebar-row]");
@@ -1111,35 +1122,38 @@ appTest.describe("Solo header accessories", () => {
         });
         expect(ink.row).toBe(ink.around);
         await page.mouse.move(0, 0);
-        await shot("lead-open-dark");
+        await shot("open-dark");
 
-        // A narrow row keeps the avatar and drops the chip's text.
+        // A narrow row keeps an icon and drops its text; a control without an
+        // icon keeps its text.
         await page.evaluate(() => {
           document.documentElement.style.fontSize = "20px";
         });
-        await expect(chip.getByText("Lead", { exact: true })).toBeHidden();
+        await expect(first.getByText("Lead", { exact: true })).toBeHidden();
+        await expect(last.getByText("Notes", { exact: true })).toBeVisible();
         const narrow = await layout();
-        expect(narrow.chip.left).toBeGreaterThanOrEqual(narrow.name.right);
-        expect(narrow.chip.width).toBeLessThan(narrow.chip.height * 1.5);
-
-        // Without New task, a truncated name still moves the chip clear of
-        // the revealed Actions button.
-        await page.goto(
-          `${app.origin}/?solo-region-fixture&team-row-channel-group&team-row-lead&team-row-read-only`,
+        expectInOrder(narrow);
+        expect(narrow.controls[0].width).toBeLessThan(
+          narrow.controls[0].height * 1.5,
         );
+        await shot("narrow-dark");
+
+        // Without New task, a truncated name still moves the controls clear
+        // of the revealed Actions button.
+        await page.goto(`${fixture}&team-row-read-only`);
         await openPage(page, "Messages");
         await page.getByRole("button", { name: "Gamma", exact: true }).click();
         await page.mouse.move(0, 0);
         await expect(newTask).toHaveCount(0);
         expect((await layout()).truncated).toBe(true);
-        await pressRestingChip();
+        await pressRestingControl();
         await channel.hover({ position: { x: 60, y: 8 } });
         await expect(actions).toHaveCSS("opacity", "1");
         await expect
-          .poll(
-            async () =>
-              (await chip.boundingBox()).x + (await chip.boundingBox()).width,
-          )
+          .poll(async () => {
+            const box = await last.boundingBox();
+            return box.x + box.width;
+          })
           .toBeLessThanOrEqual((await actions.boundingBox()).x);
       },
     );

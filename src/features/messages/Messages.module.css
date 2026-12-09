@@ -939,7 +939,10 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   margin: 0;
   padding-inline: var(--space-3);
   display: flex;
-  align-items: center;
+  /* At the foot of the gap, clear of the composer's edge and shadow, and
+     centered on the composer, clear of its rounded corners. */
+  align-items: flex-end;
+  justify-content: center;
   gap: var(--space-1);
   color: var(--text-secondary);
   line-height: 1;
@@ -957,6 +960,8 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
 @media (max-width: 40.625rem) {
   .composerRecovery {
     height: var(--space-3);
+    /* Room for the whole line on a phone. */
+    padding-inline: 0;
   }
 }
 .composerStatus {

@@ -302,7 +302,8 @@ it("refreshes NIP-SL authority across session/sign/send-later-info, coalesces co
       kinds: [9],
       limitation: {
         max_not_before_delta: 10_368_000,
-        max_pending: 100,
+        // Few enough that a full read still holds max_content_len.
+        max_pending: 4,
         release_window: 900,
         text_retention: 604_800,
         status_retention: 2_592_000,

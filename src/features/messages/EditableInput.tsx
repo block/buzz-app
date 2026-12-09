@@ -2889,10 +2889,11 @@ export function EditableInput({
               toggleFormat("code_block");
               return true;
             }
-            // Backspace at an item's start drops its marker one level, as
-            // Shift+Tab does. joinBackward would instead merge the item into
-            // the one above as an indented second paragraph.
+            // In chat, Backspace at an item's start drops its marker one
+            // level, as Shift+Tab does. joinBackward would instead merge the
+            // item into the one above as an indented second paragraph.
             if (
+              current.current.markdownMode === "chat" &&
               empty &&
               !$from.parentOffset &&
               event.key === "Backspace" &&

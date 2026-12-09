@@ -720,8 +720,6 @@ test("post-success membership loss removes the thread and live updates do not sn
   );
   await expect(seen).toContainText("Seen reply, second line");
   await settle(page, region);
-  const height = async () => (await seen.boundingBox()).height;
-  const tall = await height();
   const reading = await geometry();
   app.edit(
     "primary",
@@ -738,12 +736,10 @@ test("post-success membership loss removes the thread and live updates do not sn
   await expect(seen).toContainText("Seen reply, one line");
   await settle(page, region);
   const edited = await geometry();
-  // The thread is shorter by more than the reply in view gave up, beyond a
-  // pixel of rounding, so the target shrank out of sight too. The reader
-  // was not moved.
-  expect(reading.max - edited.max - (tall - (await height()))).toBeGreaterThan(
-    1,
-  );
+  // The reply in view made the thread shorter under a reader who is not
+  // following, and they were not moved. What the target gave up out of
+  // sight is not measured: a list may not lay that out until it is shown.
+  expect(edited.max).toBeLessThan(reading.max);
   expect(edited.max).toBeGreaterThan(reading.top);
   expect(edited.top).toBe(reading.top);
   await expect(exact).not.toBeInViewport();

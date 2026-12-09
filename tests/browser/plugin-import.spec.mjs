@@ -1267,6 +1267,7 @@ test("Add keeps a rejected install reachable and retries the same preview", asyn
   page,
   app,
 }, info) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
   await nativeImports(
     page,
     [

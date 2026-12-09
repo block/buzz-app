@@ -137,6 +137,7 @@ test("posted image previews keep every image reachable beside documents", async 
   page,
   browserName,
 }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
   const server = await createServer({
     configFile: false,
     envFile: false,

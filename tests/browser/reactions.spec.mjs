@@ -4,7 +4,6 @@ import {
 } from "./message-actions.mjs";
 import { test, expect } from "./source-fixture.mjs";
 import { watchPageErrors } from "./page-errors.mjs";
-import { animationsSettled } from "./animations.mjs";
 import { chooseDefaultSkinTone } from "./skin-tone.mjs";
 
 test("reaction plus opens a visible emoji-only picker, restores focus and publishes custom emoji", async ({
@@ -45,18 +44,6 @@ test("reaction plus opens a visible emoji-only picker, restores focus and publis
       .getByRole("group", { name: "Message actions", includeHidden: true })
       .getByRole("button", { name: "Add reaction", exact: true }),
   ).toHaveCount(6);
-  // The bar opens in a later render, and its entrance animation starts a frame
-  // or two after that, so a wait for no running animations can return before
-  // the entrance begins and measure the bar mid-entrance. Listen before the
-  // hover for the open bar's animation to start. CSS modules rename keyframes,
-  // so match the bar, not the animation's name.
-  const entrance = await root.evaluateHandle((row) => ({
-    started: new Promise((resolve) => {
-      row.addEventListener("animationstart", (event) => {
-        if (event.target.matches(":popover-open")) resolve();
-      });
-    }),
-  }));
   await hoverMessage(root);
   await expect(root.getByRole("button", { name: /^React with / })).toHaveCount(
     0,
@@ -72,16 +59,11 @@ test("reaction plus opens a visible emoji-only picker, restores focus and publis
       const { x, y, width, height } = node.getBoundingClientRect();
       return { x, y, width, height };
     });
-  await entrance.evaluate(({ started }) => started);
-  await animationsSettled(actions);
-  // WebKit can report the entrance finished while layout still holds its last
-  // frame, so measure after the next frame is drawn.
-  await page.evaluate(
-    () =>
-      new Promise((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(resolve)),
-      ),
-  );
+  // Hover reveals the bar in a later render; with reduced motion it opens at
+  // its final size.
+  await expect
+    .poll(() => actions.evaluate((bar) => bar.matches(":popover-open")))
+    .toBe(true);
   const actionsBefore = await bounds(actions);
   const plusBefore = await bounds(plus);
   await plus.click();

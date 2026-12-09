@@ -1485,6 +1485,21 @@ for (const requestIs of [
           gap: work && work.top - bubble.bottom,
         };
       });
+    // The gap between two messages' bubbles, both measured at once.
+    const between = ([upper, lower]) =>
+      thread.evaluate(
+        (node, ids) => {
+          const [first, second] = ids.map((id) =>
+            node
+              .querySelector(
+                `[data-message-id="${id}"] [data-message-action-anchor]`,
+              )
+              .getBoundingClientRect(),
+          );
+          return second.top - first.bottom;
+        },
+        [upper.id, lower.id],
+      );
     // The work continues the message `reply`: no name of its own, as close as
     // `pair`, one person's two messages in a row, and the group's avatar is
     // the one on its last row, which opens the agent's profile. The group
@@ -1493,16 +1508,13 @@ for (const requestIs of [
       await expect(named).toHaveCount(0);
       await expect(ends(reply)).toBeVisible();
       await expect(profile(reply)).toHaveCount(1);
-      const [group, single, first, second] = await Promise.all([
+      const [group, single, gap] = await Promise.all([
         places(reply),
         places(last),
-        ...(pair ?? []).map((message) =>
-          row(message).locator("[data-message-action-anchor]").boundingBox(),
-        ),
+        pair && between(pair),
       ]);
       expect(group.tail).toBeCloseTo(single.tail, 1);
-      if (first && second)
-        expect(group.gap).toBeCloseTo(second.y - first.y - first.height, 1);
+      if (pair) expect(group.gap).toBeCloseTo(gap, 1);
     };
     // With no work under it, `reply` has its own avatar and ends as `last`
     // does.
@@ -1521,6 +1533,8 @@ for (const requestIs of [
     // From here to the end of the work, every frame shows it exactly once,
     // and shows each of the agent's messages with one name and one avatar
     // that opens its profile, on the message or on the work joined to it.
+    // Work that is leaving is hidden from assistive technology and still
+    // painted, so an avatar on it counts.
     await page.evaluate(() => {
       const state = {
         frames: new Set(),
@@ -1548,11 +1562,9 @@ for (const requestIs of [
           const shown = (node) => !node.closest("[aria-hidden], .sr-only");
           groups.add(
             [
-              [
-                ...row.querySelectorAll(
-                  'button[aria-label="View Local tester profile"]',
-                ),
-              ].filter(shown).length,
+              row.querySelectorAll(
+                'button[aria-label="View Local tester profile"]',
+              ).length,
               [...row.querySelectorAll("strong")].filter(
                 (name) => shown(name) && name.textContent === "Local tester",
               ).length,

@@ -2827,11 +2827,13 @@ it("stacks onto its author's work shown under it, and is whole again when that w
       profileTarget(authorId),
       expect.anything(),
     );
-    // Work that ends keeps its form while it leaves. The message is whole
-    // from the start of that, and takes the focus its avatar had.
+    // Work that ends keeps its spacing while it leaves, with no name line.
+    // The message is whole from the start of that: the group's one avatar is
+    // its own again, and takes the focus it had on the work.
     act(() => show("leaving"));
     expect(message()).not.toHaveAttribute("data-stack-next");
     expect(avatar(message())).toHaveFocus();
+    expect(avatar(work())).toBeNull();
     expect(work()).toHaveAttribute("data-stack-previous");
     expect(within(work()).queryByText("Mic")).toBeNull();
   } finally {

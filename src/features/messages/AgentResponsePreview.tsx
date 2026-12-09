@@ -3,6 +3,7 @@ import {
   useContext,
   useLayoutEffect,
   useRef,
+  useState,
   type MouseEvent,
   type ReactNode,
 } from "react";
@@ -47,7 +48,7 @@ export function AgentResponsePreview({
    * offers its group. It continues that group: no byline, the spacing of a
    * stacked message, and the group's avatar where bubbles end a group.
    * While `live` the message stacks onto it; `leaving`, the message is whole
-   * again and this keeps its form until it is gone. */
+   * again, with its avatar, and this keeps its spacing until it is gone. */
   continues?: "live" | "leaving" | undefined;
   /** Another preview continues the same group below this one. */
   stackNext?: boolean | undefined;
@@ -73,15 +74,23 @@ export function AgentResponsePreview({
   const hiddenAvatar = stackPrevious && flat;
   const avatarSlot = useRef<HTMLDivElement>(null);
   const join = continues === "live" ? group?.join : undefined;
+  // The group's avatar is here only while this is joined, so no painted frame
+  // shows it on the message as well. The slot outlives the leave by one
+  // commit, never painted: a slot removed in the commit that leaves is gone
+  // before this cleanup can read the focus inside it.
+  const [joined, setJoined] = useState(false);
   useLayoutEffect(() => {
     if (!join) return;
     const leave = join();
-    return () =>
+    setJoined(true);
+    return () => {
       leave(
         !!avatarSlot.current?.contains(
           avatarSlot.current.ownerDocument.activeElement,
         ),
       );
+      setJoined(false);
+    };
   }, [join]);
   const avatars: typeof participants = participants.length
     ? participants.slice(0, 3)
@@ -119,7 +128,8 @@ export function AgentResponsePreview({
         <div className={styles.messageContent}>
           {group && !flat ? (
             // Bubbles end a group with its avatar: the row's own, which this
-            // preview draws when it is the group's last row.
+            // preview draws while it is joined as the group's last row.
+            joined &&
             !stackNext && (
               <div ref={avatarSlot} className={styles.messageAvatar}>
                 {group.avatar}

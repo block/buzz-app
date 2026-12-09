@@ -1,15 +1,20 @@
 //! Hides macOS's floating Writing Tools / Ask Siri affordance next to text
 //! selections in Buzz's own webviews.
 //!
-//! On macOS 27+, `WKWebView` exposes `-allowsWritingToolsAffordance`, which
-//! AppKit's `NSTextInputContext` queries whenever text is selected — even in
-//! read-only message text, and even when `WKWebViewConfiguration.writingToolsBehavior`
-//! is `NSWritingToolsBehaviorNone`. Returning `NO` suppresses the floating
+//! On macOS 27+, WebKit implements an undocumented category method
+//! `-[WKWebView(WKImplementationMac) allowsWritingToolsAffordance]` (not
+//! declared in `WKWebView.h`; `allowsWritingToolsAffordance` is public only on
+//! `NSTextField`), which AppKit's `NSTextInputContext` queries whenever text is
+//! selected — even in read-only message text, and even when
+//! `WKWebViewConfiguration.writingToolsBehavior` is
+//! `NSWritingToolsBehaviorNone`. Returning `NO` suppresses the floating
 //! affordance while leaving Buzz Browser guest webviews and the right-click
 //! context menu unchanged.
 //!
-//! On macOS releases whose `WKWebView` does not implement
-//! `-allowsWritingToolsAffordance`, the hook is a no-op.
+//! This `class_addMethod` hook is a workaround to be replaced once a public
+//! WebKit/AppKit or upstream Wry option can disable the affordance. On macOS
+//! releases whose `WKWebView` does not implement `-allowsWritingToolsAffordance`
+//! (macOS 26 and earlier), the hook is silently a no-op.
 
 use std::{ffi::c_void, sync::OnceLock};
 
@@ -55,12 +60,21 @@ pub(crate) fn install(webview: &tauri::webview::PlatformWebview) {
     // SAFETY: Wry's macOS webview is a WKWebView.
     let webview = unsafe { &*webview.inner().cast::<WKWebView>() };
     let hooked = *HOOKED.get_or_init(|| {
-        add_override(
-            class_of(webview),
-            sel!(allowsWritingToolsAffordance),
+        let selector = sel!(allowsWritingToolsAffordance);
+        let class = class_of(webview);
+        let installed = add_override(
+            class,
+            selector,
             allows_writing_tools_affordance,
             &INHERITED_ALLOWS_AFFORDANCE,
-        )
+        );
+        if !installed && class.instance_method(selector).is_some() {
+            eprintln!(
+                "Could not install Buzz Writing Tools affordance override on {}",
+                class.name().to_string_lossy()
+            );
+        }
+        installed
     });
     if hooked {
         mark_suppressed(webview);

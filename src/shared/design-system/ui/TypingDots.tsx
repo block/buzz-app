@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { releaseAnimation } from "../releaseAnimation";
 import styles from "./TypingDots.module.css";
 
 const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
@@ -57,7 +58,7 @@ export function TypingDots({
       }),
     );
     return () => {
-      for (const animation of animations) animation.cancel();
+      for (const animation of animations) releaseAnimation(animation);
     };
   }, [reduced, state]);
 

@@ -59,6 +59,27 @@ const showMore = (scope, text) =>
     .getByRole("button", { name: "Show more", exact: true });
 const close = (scope) =>
   scope.getByRole("button", { name: "Close", exact: true }).first();
+/** WebKit keeps a script animation, and the element it moves, for as long as
+ * the animation has a timeline. Counts the ones that would keep an element
+ * that has left the document. Call `held.track` before the page loads. */
+const held = (page) =>
+  page.evaluate(
+    () =>
+      window.scriptAnimations.filter(
+        (animation) =>
+          animation.timeline && !animation.effect?.target?.isConnected,
+      ).length,
+  );
+held.track = (page) =>
+  page.addInitScript(() => {
+    window.scriptAnimations = [];
+    const animate = Element.prototype.animate;
+    Element.prototype.animate = function (...options) {
+      const animation = animate.apply(this, options);
+      window.scriptAnimations.push(animation);
+      return animation;
+    };
+  });
 /** In a thread, Show more expands the details in place: no sheet or dialog
  * opens over the view, so its reply box stays in reach, and Show less folds
  * them back. `dialogs` counts the dialogs the view itself is drawn in. */
@@ -141,6 +162,7 @@ test.describe("Inline", () => {
     page,
     app,
   }) => {
+    await held.track(page);
     await open(page, app);
     const beta = page
       .getByRole("navigation", { name: "Subscribed channels" })
@@ -196,6 +218,8 @@ test.describe("Inline", () => {
     await expect(sheet(page).getByText("Unread reply 1")).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(sheet(page)).toHaveCount(0);
+    // A closed sheet's motion must not keep the sheet in memory.
+    expect(await held(page)).toBe(0);
   });
 
   test("the conversation's jump control hides under the sheet, not the sheet's own", async ({

@@ -241,6 +241,33 @@ export const fixturePlugins: readonly BundledPlugin[] = [
   newChatFixture,
   {
     manifest: {
+      id: "fixture.details-policy",
+      name: "Details policy fixture",
+      apiVersion: 1,
+    },
+    module: {
+      inject: ["conversation"],
+      apply(ctx) {
+        // Opens only messages written for it, so other journeys are unchanged:
+        // each kind of conversation opens its own prefix.
+        const prefixes = {
+          channel: "Policy brief",
+          solo: "Solo policy brief",
+          dm: "DM policy brief",
+        };
+        ctx.conversation.registerDetailsPolicy({
+          id: "policy-brief",
+          title: "Policy briefs",
+          opensByDefault: (message, { conversationKind }) =>
+            message.content.startsWith(prefixes[conversationKind])
+              ? true
+              : undefined,
+        });
+      },
+    },
+  },
+  {
+    manifest: {
       id: "fixture.notices",
       name: "Notice fixture",
       apiVersion: 1,

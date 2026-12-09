@@ -212,7 +212,11 @@ if that desktop app is up and running.
   channel** continues the thread it came from, unless the copy has replies or a
   draft reply of its own, or its original thread was found deleted. A link
   written as `<https://…>` gets no preview. **Link previews** draws a card for
-  each linked web page; your Buzz reads the page, so the site sees your IP.
+  each linked web page, not links straight to files; your Buzz reads the
+  page, so the site sees your IP. A message previews its first five such
+  links; the rest stay plain links.
+  A page with no description or image, such as a sign-in wall, gets a card
+  only when no other link in the message has a fuller one.
   Turn it off in **Settings → Plugins**. A preview plugin can offer a × that
   removes one link's preview for everyone on your own message or your agent's;
   Buzz rewrites that link to `<…>`, and the message isn't marked edited.
@@ -236,6 +240,10 @@ if that desktop app is up and running.
   pasting or dragging them in. Markdown formats as you type.
   **Settings → Appearance → Disable formatting while typing** leaves the
   Markdown as plain characters until you send and hides the formatting toolbar.
+  An emoticon typed as its own word, such as `:D`, `;)` or `<3`, becomes its
+  emoji when you press Space or Enter. ⌘Z brings back what you typed.
+  Emoticons in code and links stay as typed. Turn this off in
+  **Settings → Appearance → Convert emoticons to emoji**.
 - **Drafts.** Every message box open on a conversation shares its draft. A box
   you aren't working in follows a draft edited, sent or cleared elsewhere. If
   that could lose your work, **This draft changed elsewhere** offers **Keep my
@@ -268,7 +276,9 @@ if that desktop app is up and running.
   only). The member avatars in the header manage members, access and roles.
   Archived channels are read-only, and owners and admins can unarchive them.
 - **Workspaces.** Drag conversations in, or use **Move to…**. A workspace can
-  set the folders and default agents for new chats started in it.
+  set the folders and default agents for new chats started in it. Your own
+  agents running on this computer can create, rename and remove workspaces,
+  move conversations into them and reorder the sidebar's sections for you.
 - **Sidebar actions.** Hover over a workspace or channel heading, or press Tab
   to reach its actions. On touch, tap **⋯**. In workspaces and Solo channels
   that support tasks, **⋯ → New task** works even when the pencil is hidden.
@@ -281,6 +291,9 @@ if that desktop app is up and running.
   Each conversation shows its latest message and who sent its other unread
   messages.
   **Mute** on a conversation silences everything but mentions.
+- **Message alerts.** Clicking a mention, DM, thread reply or Solo chat alert
+  opens the message with the cursor in its composer, or in the thread's reply
+  box for a thread reply.
 - **Search** supports `from:people` (messages people wrote, leaving out agents
   and workflows; `from:agents` for the reverse), `from:`, `in:#channel`, `in:@person`, `after:`, `before:`,
   `"exact phrase"` and `-word`; type `?` for the full list. `ask:`
@@ -409,6 +422,17 @@ if that desktop app is up and running.
   copy and tests it again before using it.
 - **Instructions** change how an agent behaves. They don't give it new tools,
   accounts or permissions.
+- **Settings → Agent setup → Agent behavior → Allow Goose subagents** is off
+  by default on this device (shown on desktop while the Goose plugin is
+  enabled). Turning it on lets Goose agents spawn delegated subagents over a
+  shared local Buzz session. While on (and until the agent's current work
+  finishes, including messages that arrive meanwhile), other apps on this device
+  that can read Goose's session files could reuse the saved Buzz token to act as
+  the agent during its turns. Protected Goose agents always keep subagents off.
+  Changing the setting closes idle Goose sessions immediately and starts fresh
+  sessions once current work finishes, including messages that arrive meanwhile.
+  On gateway-forwarded turns, new delegates in a follow-up turn work normally,
+  while resuming a prior turn's subagent cannot reach the new turn's Buzz tools.
 - **Settings → Agent setup → Base instructions** shows the instructions Buzz
   gives agents on this device. Open a section to read it. For editable
   sections, use **Save** or **Cancel**. **Options** lets you disable or enable
@@ -425,8 +449,11 @@ if that desktop app is up and running.
   picks a model and thinking level for that message, and the turn's activity
   says which and why. A message sent while the agent is working keeps its
   model, and a model chosen beside Send still wins.
-- **While it works**, the agent shows typing dots, and you can stop it. If it
-  can't finish, it says why and offers **Retry**.
+- **While it works**, the agent shows typing dots, and you can stop it. When
+  one agent you can stop is working, hover or focus its dots to show **Stop**
+  (always shown on touch screens), or click them to open its activity. When
+  several work, hover the dots to stop each one. If it can't finish, it says
+  why and offers **Retry**.
 - **Stop from another device.** Stop also works for your agent running on
   another of your devices, while that device's desktop app is open. When only
   its typing dots reach this device, Stop shows in threads, not in Solo chats
@@ -510,7 +537,7 @@ For a Git-installed plugin, an agent's update request or a pinned install link
 can switch the tracked branch even when the code is unchanged. Review and
 confirm the update to save the new source; no reinstall is needed.
 
-Manage plugins shows **Update** as soon as the background check finds a newer version, and the top bar shows an **Update** button for it (one menu when several plugins have updates). Hover the button and choose its **×** to hide it until Buzz restarts or a newer version arrives; it stays in Manage plugins. Buzz checks saved folders and eligible Git sources at startup and hourly while the app is visible. Saved folders are checked offline too. Opening Settings or returning to the window does not start a separate check. Automatic Git checks require update support and a network connection. To check a saved folder or Git source yourself, open the plugin’s details and choose **Check for updates**. Choosing **Update** opens a review before installing anything.
+Manage plugins shows **Update** as soon as the background check finds a newer version, and the top bar shows an **Update** button for it (one menu when several plugins have updates). Hover the button and choose its **×** to hide it until Buzz restarts or a newer version arrives; it stays in Manage plugins. Buzz checks saved folders and eligible Git sources at startup and hourly while the app is visible. Saved folders are checked offline too. Opening Settings or returning to the window does not start a separate check. Automatic Git checks require update support and a network connection. To check a saved folder or Git source yourself, open the plugin’s details and choose **Check for updates**. Choosing **Update** opens a review before installing anything. A new plugin update appears in the top bar at most once per interval: every 2 hours by default, or the choice in **Manage plugins → Update notices**. Manage plugins and the profile menu’s **Plugins** list show every available update at any time.
 
 A plugin runs with the same reach as Buzz itself, with no sandbox. Install
 one only if you trust its author with your account and your computer. An optional
@@ -534,12 +561,15 @@ limit, **Save paused** explains how to get back under it.
 Buzz keeps the unsaved draft for the session. Use
 **Doc actions → Markdown source** to edit the raw Markdown.
 
-The collection shows a page preview for each doc you can read. Each preview
+The main collection shows a page preview for each doc you own. Each preview
 shows the title, the last editor’s avatar, and the relative save time. Hover
-over the avatar for the editor’s name. Search by title or content.
+over the avatar for the editor’s name. Search from the main index for Doc titles and contents across your Docs and
+Shared. Results also include matching folder names. Search inside **Trash** to find retained titles.
+Search inside a folder to limit results to that folder. Open
+**Shared** to see direct shares first and community shares below.
 Loaded collections follow saved revisions and access changes. Revoked docs are
-removed. Use **Filter docs → Show Trash** to browse or search only
-trashed docs. Select the **Trash** chip in the search bar to return to the main list.
+removed. Open the **Trash** folder below search to browse or search
+trashed docs. Choose **Docs** in the header breadcrumb to return to the main list.
 The list and open docs check for edits automatically. If **Refresh docs** or
 **Refresh doc** appears, use it to check again.
 
@@ -582,7 +612,13 @@ records. Docs does not migrate Canvas or the separate Shared notes format.
 
 Ask an agent to keep an eye on something, such as "tell me when CI finishes on
 this PR." The agent's **Attention** tab lists what it's following, and you can
-pause or delete each item there. Every wake-up costs model tokens.
+pause or delete each item there. Every wake-up costs model tokens. Agents see
+how often each watch woke them in the last 7 days, and, while **Usage** is on,
+the cost of the turns it ran on its own.
+An agent can list the wake-ups its watches and timers have running, queued or
+held in this copy of the app with `wake_list`. It can cancel a waiting event or
+timer wake-up with `wake_cancel`. The list lives in memory and is gone when the
+app quits.
 **Settings → Plugins → Attention** turns it off for all your local agents;
 mentions still work.
 
@@ -654,6 +690,26 @@ computer running Buzz, then select **Retry upload**.
   check a saved sign-in, it keeps it and tries again, and the notice says when
   secure storage or the clock needs attention. The first **Sign in again**
   checks the saved sign-in once more before it opens the browser.
+- **Asked to sign in again often**: **Recent sign-in events** in **Settings →
+  Identity** lists recent sign-ins that expired, were ended by the server or
+  were signed out on this device, and sign-in checks that couldn't finish,
+  with why when Buzz knows. A failed check less than a day after the last
+  one listed is merged into that entry, which keeps its time and reason,
+  unless a sign-in ended in between. Each ending is listed once, however many
+  Buzz windows saw it, after Buzz removes that sign-in from this device; while
+  a sign-out couldn't finish, the list stays beside **Try again**. It holds
+  times and reasons only, and removing your key from this device clears it.
+- **Sign-in check couldn't finish**: **Check again** tries once more. After a
+  network or clock problem, your sign-in is still saved on this device; for a
+  clock problem, check your device's date and time settings first. After a
+  secure storage problem, Buzz couldn't check for a saved sign-in: check your
+  system's credential permissions, or close another Buzz instance, first.
+- **Asked to sign in again on macOS**: some organization builds tie sign-in to
+  a device key. If that key is missing, or the organization keeps refusing it,
+  sign in again. A request for a recent sign-in before a sensitive action does
+  not end the session. Not available with device-bound sign-in: the hosted
+  browser, Decisions, voice transcription, Communities management, Known
+  Communities, Remote Agents and the Apps control plane.
 
 ### A conversation change didn't send
 

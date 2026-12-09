@@ -41,6 +41,7 @@ import { keypair, signed } from "../../features/relay/testing";
 import type { RelayData } from "../../features/relay/service";
 import { fakeSpawn, flush, gated } from "./goose-testing";
 import { REQUEST_TIMEOUT_MS } from "./goose";
+import { setGooseSubagentsPreference } from "./subagents-preference";
 import { openVoice, VOICE_STOP_TIMEOUT_MS } from "./voice";
 vi.mock("../../features/agents/mcp-servers", async (importOriginal) => ({
   ...(await importOriginal<
@@ -478,6 +479,7 @@ it("leaves a protected Buzz tool call to Goose's own tool review", async () => {
     spawn: (options) => f.fake.spawn("goose", options),
   };
   const f = setup({ hold: true, protection });
+  setGooseSubagentsPreference(true, f.storage);
   try {
     await f.deliver(message("1", "Say hi"));
     await vi.waitFor(() => expect(f.goose()?.turns).toHaveLength(1));
@@ -492,6 +494,7 @@ it("leaves a protected Buzz tool call to Goose's own tool review", async () => {
       "tool-result",
     ]);
     expect(f.published.at(-1)?.content).toBe("Howzit!");
+    expect(f.fake.servers.every((server) => !server.sharedSession)).toBe(true);
   } finally {
     f.runtime.dispose();
   }
@@ -985,10 +988,11 @@ it.each(["retire", "dispose"] as const)(
 
 describe("GooseRuntime", () => {
   it("reads a file a tool names from the agent's workspace through the host", async () => {
-    const { deliver, goose, published, readFile } = setup({ hold: true });
+    const { deliver, fake, goose, published, readFile } = setup({ hold: true });
     readFile.mockResolvedValueOnce(new TextEncoder().encode("From a file"));
     await deliver(message("1", "@Gander post my notes"));
     await flush(100);
+    expect(fake.servers[0]?.sharedSession).toBe(false);
     const process = goose();
     const reply = await process?.mcp(
       process.turns[0]?.sessionId ?? "",
@@ -1000,6 +1004,141 @@ describe("GooseRuntime", () => {
       cwd: DEFAULT_CONFIG.workspace,
     });
     expect(published.at(-1)?.content).toBe("From a file");
+  });
+
+  it("gates summon and shared MCP behind the Goose subagents setting and starts a fresh session when toggled", async () => {
+    const { deliver, fake, goose, runtime, storage } = setup({
+      scope: "channel",
+    });
+    try {
+      await deliver(message("1", "@Gander first"));
+      await vi.waitFor(() => expect(goose()?.turns).toHaveLength(1));
+      const process = goose();
+      expect(fake.servers[0]?.sharedSession).toBe(false);
+      expect(
+        (process?.opened[0]?._meta as { enabledExtensions?: unknown[] })
+          ?.enabledExtensions,
+      ).not.toContainEqual({ type: "platform", name: "summon" });
+
+      setGooseSubagentsPreference(true, storage);
+      await deliver(message("2", "@Gander second"));
+      await vi.waitFor(() => expect(process?.opened).toHaveLength(2));
+      expect(fake.servers[1]?.sharedSession).toBe(true);
+      expect(
+        (process?.opened[1]?._meta as { enabledExtensions?: unknown[] })
+          ?.enabledExtensions,
+      ).toContainEqual({ type: "platform", name: "summon" });
+    } finally {
+      runtime.dispose();
+    }
+  });
+
+  it("reopens cleanly when the Goose subagents setting changes while a session is opening", async () => {
+    const opening = gated("session/new");
+    const { deliver, fake, goose, runtime, storage } = setup({
+      scope: "channel",
+      wrap: opening.wrap,
+    });
+    try {
+      const delivered = deliver(message("1", "@Gander first"));
+      await vi.waitFor(() => expect(opening.waiting()).toHaveLength(1));
+      setGooseSubagentsPreference(true, storage);
+      opening.release();
+      await vi.waitFor(() => expect(opening.waiting()).toHaveLength(1));
+      opening.release();
+      await delivered;
+      await vi.waitFor(() => expect(goose()?.turns).toHaveLength(1));
+      const process = goose();
+      expect(process?.opened).toHaveLength(2);
+      expect(fake.servers[0]?.sharedSession).toBe(false);
+      expect(fake.servers[1]?.sharedSession).toBe(true);
+      expect(
+        (process?.opened[1]?._meta as { enabledExtensions?: unknown[] })
+          ?.enabledExtensions,
+      ).toContainEqual({ type: "platform", name: "summon" });
+      expect(process?.turns[0]?.sessionId).toBe("session-2");
+    } finally {
+      opening.release();
+      runtime.dispose();
+    }
+  });
+
+  it("closes idle shared sessions immediately when Goose subagents is turned off", async () => {
+    vi.stubGlobal("window", new EventTarget());
+    const f = setup({ scope: "channel" });
+    vi.stubGlobal("localStorage", f.storage);
+    const place = { channelId: channel };
+    const agent = {
+      ...f.agent,
+      config: { ...DEFAULT_CONFIG, scope: "channel" },
+    } as unknown as Agent;
+    setGooseSubagentsPreference(true);
+    try {
+      await f.deliver(message("1", "@Gander first"));
+      await vi.waitFor(() => expect(f.goose()?.turns).toHaveLength(1));
+      expect(f.fake.servers[0]?.sharedSession).toBe(true);
+      expect(f.fake.servers[0]?.closed).toBe(false);
+
+      setGooseSubagentsPreference(false);
+
+      await vi.waitFor(() => {
+        expect(f.fake.servers[0]?.closed).toBe(true);
+        expect(f.goose()?.closed).toContain("session-1");
+      });
+      // Ordinary Compact after turning the setting off does not reuse the old
+      // shared session.
+      await f.runtime.session(agent, place, "compact");
+      expect(f.goose()?.turns).toHaveLength(1);
+    } finally {
+      f.runtime.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("closes a shared session once its post-final-send tail finishes after Goose subagents is turned off", async () => {
+    vi.stubGlobal("window", new EventTarget());
+    const f = setup({ scope: "channel", hold: true });
+    vi.stubGlobal("localStorage", f.storage);
+    const place = { channelId: channel };
+    const agent = {
+      ...f.agent,
+      config: { ...DEFAULT_CONFIG, scope: "channel" },
+    } as unknown as Agent;
+    setGooseSubagentsPreference(true);
+    try {
+      const delivered = f.deliver(message("1", "@Gander first"));
+      await vi.waitFor(() => expect(f.goose()?.turns).toHaveLength(1));
+      const process = f.goose();
+      const id = process?.turns[0]?.sessionId;
+      if (!process || !id) throw new Error("Missing turn");
+      expect(f.fake.servers[0]?.sharedSession).toBe(true);
+
+      // Final send settles the turn while `session/prompt` is still running.
+      expect(
+        await process.mcp(id, "tools/call", {
+          name: "send",
+          arguments: { text: "Done", audience: "everyone", final: true },
+          _meta: { "agent-tool-call-request-id": "final-call" },
+        }),
+      ).not.toMatchObject({ result: { isError: true } });
+      await delivered;
+
+      setGooseSubagentsPreference(false);
+      await flush(30);
+      expect(process.closed).not.toContain(id);
+
+      process.turns[0]?.finish();
+      await vi.waitFor(() => {
+        expect(f.fake.servers[0]?.closed).toBe(true);
+        expect(process.closed).toContain(id);
+      });
+      await f.runtime.session(agent, place, "compact");
+      expect(process.turns).toHaveLength(1);
+    } finally {
+      f.goose()?.turns[0]?.finish();
+      f.runtime.dispose();
+      vi.unstubAllGlobals();
+    }
   });
 
   it.each([
@@ -6737,10 +6876,44 @@ describe("goose turns through the agent gateway", () => {
     const turn = standalone(f);
     await vi.waitFor(() => expect(f.fake.geese[0]?.turns).toHaveLength(1));
     expect(SHARED_POOL.size).toBe(before + 1);
+    expect(f.fake.servers[0]?.sharedSession).toBe(false);
     f.fake.geese[0]?.turns[0]?.finish();
     await turn;
     await vi.waitFor(() => expect(SHARED_POOL.size).toBe(before));
     f.runtime.dispose();
+  });
+
+  it("opens a fresh forwarded session with summon and shared MCP when Goose subagents are enabled", async () => {
+    const g = gateway();
+    const f = setup({
+      forwarding: g.forwarding,
+      provider: "databricks",
+      scope: "channel",
+    });
+    try {
+      await f.deliver(message("1", "First turn"), dispatched());
+      await vi.waitFor(() => expect(g.calls).toContain("close 1"));
+      expect(f.fake.servers[0]?.sharedSession).toBe(false);
+      expect(f.fake.geese[0]?.loaded).toEqual([]);
+
+      setGooseSubagentsPreference(true, f.storage);
+      await f.deliver(message("2", "Second turn"), dispatched());
+      await vi.waitFor(() => expect(g.calls).toContain("close 2"));
+      expect(f.fake.servers[1]?.sharedSession).toBe(true);
+      expect(f.fake.geese[1]?.loaded).toEqual([]);
+      expect(
+        (f.fake.geese[1]?.opened[0]?._meta as { enabledExtensions?: unknown[] })
+          ?.enabledExtensions,
+      ).toContainEqual({ type: "platform", name: "summon" });
+
+      // A follow-up turn with the same setting resumes that session with shared MCP.
+      await f.deliver(message("3", "Third turn"), dispatched());
+      await vi.waitFor(() => expect(g.calls).toContain("close 3"));
+      expect(f.fake.servers[2]?.sharedSession).toBe(true);
+      expect(f.fake.geese[2]?.loaded).toHaveLength(1);
+    } finally {
+      f.runtime.dispose();
+    }
   });
 
   it("gives up a forwarded message still waiting for its conversation at its deadline", async () => {

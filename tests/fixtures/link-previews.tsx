@@ -88,7 +88,10 @@ const readPage = async (
   return (
     pages[url] ?? {
       status: 200,
-      preview: { title: `Page at ${new URL(url).hostname}` },
+      preview: {
+        title: `Page at ${new URL(url).hostname}`,
+        description: "A page with something to say.",
+      },
     }
   );
 };

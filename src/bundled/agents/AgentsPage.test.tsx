@@ -543,6 +543,8 @@ function setup(
     execution: async () => undefined,
     harness: {} as Agents["harness"],
     subscribeSteps: () => () => {},
+    protectedBy: async () => [],
+    releaseProtection: async () => {},
     isReady: () => true,
     whenReady: async () => {},
     switchable: () => false,
@@ -715,6 +717,7 @@ it("opens memory Buzz links in their community and rejects a retired page's call
   } as unknown as Navigation;
   const navigation = {
     entryId,
+    openingId: entryId,
     target,
     signal: signal.signal,
     position: () => undefined,
@@ -940,6 +943,7 @@ it("restores provider links and retires only that provider's visits after close 
   const request = (): PageNavigation => {
     const navigation = {
       entryId: current.id,
+      openingId: current.id,
       target: current.target,
       signal: new AbortController().signal,
       focus: "content" as const,
@@ -1027,6 +1031,7 @@ it("lets the Back shortcut hide a routed provider's blocking work and Forward re
     const navigation = useMemo(() => {
       const request: PageNavigation = {
         entryId: entry.id,
+        openingId: entry.id,
         target: entry.target,
         signal: attempt.signal,
         position: () => undefined,
@@ -1097,6 +1102,7 @@ it("opens the agent a link names, on Your agents", async () => {
   } as unknown as Navigation;
   const navigation: PageNavigation = {
     entryId: "agent",
+    openingId: "agent",
     target,
     signal: new AbortController().signal,
     focus: "content",
@@ -5094,6 +5100,7 @@ it("leaves an agent a link opened while an unfinished agent's Delete was finishi
   } as unknown as Navigation;
   const navigation: PageNavigation = {
     entryId: "ada",
+    openingId: "ada",
     target,
     signal: new AbortController().signal,
     focus: "content",
@@ -5155,6 +5162,7 @@ it("leaves a running save or restart open when another agent is visited, so its 
   } as unknown as Navigation;
   const navigation: PageNavigation = {
     entryId: "bo",
+    openingId: "bo",
     target,
     signal: new AbortController().signal,
     focus: "content",
@@ -6503,6 +6511,7 @@ it("opens a restored version address in Settings, closes on Back, and retires on
   const request = (): PageNavigation => {
     const navigation = {
       entryId: current.id,
+      openingId: current.id,
       target: current.target,
       signal: new AbortController().signal,
       position: () => undefined,
@@ -6635,6 +6644,7 @@ it("opens a team's version link in its editor", async () => {
   } as unknown as Navigation;
   const navigation = {
     entryId: "version",
+    openingId: "version",
     target: opened,
     signal: new AbortController().signal,
     position: () => undefined,
@@ -6718,6 +6728,7 @@ it("opens Create agent from an agent card's link and retires the link's visits w
   } as unknown as Navigation;
   const navigation: PageNavigation = {
     entryId: "card",
+    openingId: "card",
     target: routed,
     signal: new AbortController().signal,
     focus: "content",
@@ -6790,6 +6801,7 @@ it("explains an agent card that can't be loaded, and retries it", async () => {
   } as unknown as Navigation;
   const navigation: PageNavigation = {
     entryId: "card",
+    openingId: "card",
     target: routed,
     signal: new AbortController().signal,
     focus: "content",
@@ -6848,6 +6860,7 @@ describe("team editor visits", () => {
     } as unknown as Navigation;
     const navigation = {
       entryId,
+      openingId: entryId,
       target,
       signal: new AbortController().signal,
       position: () => undefined,
@@ -7327,6 +7340,7 @@ it("leaves the next team's draft alone when a closed editor's Save finishes", as
     const navigation = useMemo(() => {
       const request: PageNavigation = {
         entryId: entry.id,
+        openingId: entry.id,
         target: entry.target,
         signal: attempt.signal,
         position: () => undefined,
@@ -7456,6 +7470,7 @@ describe("a team Save that finishes after its editor is gone", () => {
       const navigation = useMemo(() => {
         const request: PageNavigation = {
           entryId: entry.id,
+          openingId: entry.id,
           target: entry.target,
           signal: attempt.signal,
           position: () => undefined,

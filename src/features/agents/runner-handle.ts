@@ -1,15 +1,17 @@
 import type { PublishOptions } from "../../buzz-mcp/client";
+import type { DeviceSettings } from "../../shared/device-settings";
+import { freezeArray } from "../../shared/freeze-array.ts";
 import type { ProtectionAction } from "../agent-protection/service";
 import type { ArtifactSummaryFilter } from "../relay/artifact-summaries";
 import { agentAudience } from "../relay/audience";
-import { freezeArray } from "../../shared/freeze-array.ts";
+import type { ChannelSummary } from "../relay/contracts";
 import type { RelayEvent } from "../relay/events";
 import { verifiedSubthreadReplyAnchors } from "../relay/subthread";
 import { threadReference } from "../relay/thread-reference";
 import type { AttentionValue } from "./attention";
-import type { AttentionSpend } from "./attention-spend";
 import {
   AttentionError,
+  type ClassifierAvailability,
   checkedWrite,
   interestIds,
   objectAt,
@@ -21,29 +23,29 @@ import {
   watchSummaries,
   type WriteOptions,
 } from "./attention-objects";
+import type { AttentionSpend } from "./attention-spend";
 import type { LocalAgentActivity } from "./local-activity";
 import type { AgentKey } from "./membership";
 import {
   type AgentEventTemplate,
+  type AgentsNative,
   type Membership,
   unconfirmedAgentEvent,
 } from "./native";
-import type { DeviceSettings } from "../../shared/device-settings";
-import type { ChannelSummary } from "../relay/contracts";
-import type { ClassifierAvailability } from "./attention-objects";
-import type { AgentsNative } from "./native";
 import type { AgentRecord } from "./store";
-import type { AgentReadout, TeamReadout, Workspaces } from "./types";
 import type {
   Agent,
   AgentAttention,
   AgentCreationInput,
   AgentHandoff,
   AgentHandle,
+  AgentReadout,
   AgentUpdateInput,
+  TeamReadout,
   TeamUpdateInput,
   WorkspaceAudience,
   WorkspaceChat,
+  Workspaces,
 } from "./types";
 
 /** A runtime removal's precondition: `slug`'s relay head is still `head`. */
@@ -187,11 +189,13 @@ export type HandleRunner = Readonly<{
   notes: Map<string, readonly { text: string; root: string | undefined }[]>;
 }>;
 
-const seconds = () => Math.floor(Date.now() / 1000);
-const channelOf = (event: RelayEvent) =>
+export const seconds = () => Math.floor(Date.now() / 1000);
+export const channelOf = (event: RelayEvent) =>
   event.tags.find((tag) => tag[0] === "h")?.[1];
 
-export function requireCustody(host: RunnerHandleHost) {
+export function requireCustody<T extends { custody: unknown }>(
+  host: T,
+): NonNullable<T["custody"]> {
   if (!host.custody) throw new Error("Agents run only in the desktop app");
   return host.custody;
 }

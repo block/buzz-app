@@ -25,10 +25,12 @@ import type {
   Agents,
 } from "./types";
 import {
+  channelOf,
   createRunnerHandle,
   guarded,
   requireCustody,
   rootInChannel,
+  seconds,
   type Revision,
   type RunnerHandleHost,
 } from "./runner-handle";
@@ -353,8 +355,6 @@ function conversationWake(
     at: Date.now(),
   };
 }
-const channelOf = (event: RelayEvent) =>
-  event.tags.find(([key]) => key === "h")?.[1];
 /** The key of the catch-up stream that `trigger`'s event is in. */
 const streamOf = (
   key: AgentKey,
@@ -571,7 +571,6 @@ function watchReadErrorSummary(error: unknown): string {
   }
 }
 
-const seconds = () => Math.floor(Date.now() / 1000);
 /** The key of an agent's mention or watch catch-up pass. */
 /** Catch-up lanes, each its own pass: neither mentions nor private mentions
  * wait behind the other's backlog, nor behind watch work. */
@@ -737,20 +736,8 @@ export type RunnerHost = RunnerHandleHost & {
   displayName(agent: Agent, pubkey: string): string | null;
   /** Signs, reads and claims as each agent; absent where agents cannot run. */
   custody:
-    | Pick<
-        AgentsNative,
-        | "claim"
-        | "release"
-        | "publish"
-        | "query"
-        | "artifactSummaries"
-        | "effectiveEdit"
-        | "searchProfiles"
-        | "upload"
-        | "media"
-        | "gitAuth"
-        | "remember"
-      >
+    | (NonNullable<RunnerHandleHost["custody"]> &
+        Pick<AgentsNative, "claim" | "release">)
     | undefined;
   /** This device's view of each agent's work. */
   activity: LocalAgentActivity;

@@ -1413,7 +1413,7 @@ export type RetypePreview = Readonly<{
 /** A proposal's picture: uploads it once the proposal is valid, giving its
  * HTTPS image URL. */
 export type ProposedPicture = () => Promise<string>;
-export type AgentCreation = Readonly<{
+type AgentCreation = Readonly<{
   type: string;
   name: string;
   instructions?: string;

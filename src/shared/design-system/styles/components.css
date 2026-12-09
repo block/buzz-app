@@ -92,6 +92,18 @@
     justify-content: flex-start;
     text-align: left;
   }
+  /* A line that stands in for message text, such as a collapsed message: in
+     the message's own type, as wide as its text up to its container's width. */
+  .buzz-button[data-size="message"] {
+    @apply text-message;
+    max-inline-size: 100%;
+    padding: var(--space-1) var(--space-2);
+  }
+  .buzz-button[data-size="message"] > .buzz-button-label {
+    flex: 1;
+    justify-content: flex-start;
+    text-align: start;
+  }
   .buzz-button-label > svg,
   .buzz-button-spinner {
     width: var(--space-6);
@@ -136,7 +148,9 @@
     min-height: 0;
     padding: 0;
   }
-  .buzz-button[data-size="text"] .buzz-button-label > svg {
+  .buzz-button:is([data-size="text"], [data-size="message"])
+    .buzz-button-label
+    > svg {
     width: 1em;
     height: 1em;
   }

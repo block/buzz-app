@@ -27,6 +27,7 @@ type ButtonSize =
   | "caption"
   | "inline"
   | "row"
+  | "message"
   | "xs"
   | "sm"
   | "md"

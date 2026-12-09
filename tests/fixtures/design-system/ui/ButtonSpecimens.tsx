@@ -263,6 +263,18 @@ export function ButtonSpecimen() {
           Model <CaretDownIcon aria-hidden="true" />
         </Button>
       </ExamplePreview>
+      <ExamplePreview
+        code={`<Button size="message" variant="subtle-muted" shape="control" aria-expanded={false}>Ran the suite: 412 passed <CaretDownIcon aria-hidden="true" /></Button>`}
+      >
+        <Button
+          size="message"
+          variant="subtle-muted"
+          shape="control"
+          aria-expanded={false}
+        >
+          Ran the suite: 412 passed <CaretDownIcon aria-hidden="true" />
+        </Button>
+      </ExamplePreview>
       <section
         aria-label="Artwork controls"
         className="component-specimen-stack"

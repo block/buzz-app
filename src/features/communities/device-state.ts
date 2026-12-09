@@ -3,6 +3,7 @@ import { forgetCoreMemory } from "../agents/core-memory-cache";
 import { forgetChannelSetups } from "../channel-templates/setup";
 import { forgetQuickReactions } from "../messages/quick-reactions";
 import { forgetTimeZoneAnswer } from "../profiles/share-time-zone";
+import { forgetCollapsedMessages } from "../messages/collapsed-messages";
 import { relayPartition } from "../relay/partition";
 import { purgeRelayPartition } from "../relay/partition-purge";
 import { forgetThreadFollows } from "../relay/thread-follows";
@@ -60,6 +61,7 @@ export async function purgeCommunityDeviceState(
   await attempt("quick reactions", () => forgetQuickReactions(scope));
   await attempt("thread follows", () => forgetThreadFollows(scope));
   await attempt("time zone prompt", () => forgetTimeZoneAnswer(scope));
+  await attempt("collapsed messages", () => forgetCollapsedMessages(scope));
   await purgeRelayPartition(origin, viewer, attempt);
   return failures;
 }

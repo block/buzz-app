@@ -4958,3 +4958,16 @@ html[data-keyboard-navigation]
   > .audiencePanel {
   grid-row: 2;
 }
+
+/* A collapsed agent message: one quiet line where its body was. */
+.collapsedLine {
+  min-inline-size: 0;
+  margin-block-start: var(--space-half);
+}
+.collapsedText {
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

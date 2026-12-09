@@ -1,4 +1,5 @@
 import { useSearchSettings } from "./SearchSettings";
+import { listingTarget } from "../../bundled/agents/routes";
 import { usePagePresentation } from "./BestieNavigation";
 import { isBestiePage, useBestieConversation } from "./bestie-context";
 import {
@@ -687,6 +688,11 @@ function CommunitySearch({
           if (!current()) return;
           close();
           void services.navigation.open(newMessageTarget(scope, pubkey));
+        }}
+        openListing={(id, text) => {
+          if (!current()) return;
+          close();
+          void services.navigation.open(listingTarget(scope, id, text));
         }}
         openAsk={(question, agent) => {
           const current = services.communities.snapshot();

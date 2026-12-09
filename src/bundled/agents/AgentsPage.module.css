@@ -265,6 +265,17 @@
   margin-inline: 0;
 }
 
+/* Beside the tabs while it fits, else on a line of its own below them. */
+.marketplaceSearch {
+  flex: 0 1 18rem;
+  min-width: 12rem;
+}
+@media (max-width: 560px) {
+  .marketplaceSearch {
+    flex-basis: 100%;
+  }
+}
+
 /* Each tab's content, centered in the inventory column. */
 .content {
   display: flex;

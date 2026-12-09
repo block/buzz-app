@@ -32,6 +32,12 @@ import {
 } from "../../bundled/channels/useSidebarFilters";
 import { useAgentChoices } from "../../features/agents/use-choices";
 import {
+  sharedCatalog,
+  useSharedCatalog,
+} from "../../features/agents/shared-catalog";
+import { sharedAgents } from "../../features/agents/shared-agents";
+import { searchSharedAgents } from "../../features/agents/shared-agent-search";
+import {
   agentUnavailable,
   canMessageAgent,
 } from "../../features/agents/choices";
@@ -285,6 +291,7 @@ export function SearchResults({
   openConversation,
   openNewMessage,
   openAgentSession,
+  openListing,
   usageScope,
   sidebarScope,
   views,
@@ -327,6 +334,9 @@ export function SearchResults({
   /** Open a new Solo chat with one of the viewer's agents. Without it,
    * choosing one of their agents opens a direct message, as for anyone else. */
   openAgentSession?: ((pubkey: string) => void) | undefined;
+  /** Open the Marketplace with listing `id` previewed and `query` searched.
+   * Without it, Agents lists no Marketplace listings. */
+  openListing?: ((id: string, query: string) => void) | undefined;
   /** View-state partition whose visits and search choices rank results. */
   usageScope?: string | undefined;
   /** The sidebar's view scope, whose hidden DMs search leaves out too. */
@@ -1022,6 +1032,25 @@ export function SearchResults({
   // same agents the new-chat composer accepts. Their earlier chats
   // still show as conversations.
   const sessionSearch = !!openAgentSession && peopleActive;
+  // Marketplace listings join Agents. Search reads the whole catalog, once in
+  // a while, as the Marketplace reads it, so neither misses a listing.
+  const listingSearch = !!openListing && peopleActive;
+  const catalog = sharedCatalog(session);
+  const catalogRead = useSharedCatalog(listingSearch ? catalog : undefined);
+  useEffect(() => {
+    if (listingSearch) void catalog.all(5 * 60_000);
+  }, [catalog, listingSearch]);
+  const listings = useMemo(
+    () => (listingSearch ? sharedAgents(catalogRead.events) : []),
+    [listingSearch, catalogRead.events],
+  );
+  const listingOwners = [...new Set(listings.map(({ owner }) => owner))]
+    .sort()
+    .join(",");
+  useEffect(() => {
+    if (listingOwners)
+      void session.profiles.ensure(listingOwners.split(",")).catch(() => {});
+  }, [session, listingOwners]);
   const ownAgents = useAgentChoices(session, sessionSearch, sessionSearch);
   const sessionAgents = new Map(
     (sessionSearch ? ownAgents.selectable : []).map((agent) => [
@@ -2050,10 +2079,59 @@ export function SearchResults({
       dmAgent(channel),
   );
   const bestieKey = personKey(bestieDm?.participants?.[0] ?? "");
-  const agentRows = rankedPeople
-    .filter(({ person }) => person.agent)
-    .slice(0, PERSON_ROWS)
-    .map(personDestination);
+  const sharerName = (pubkey: string) => {
+    const profile = profiles.get(pubkey);
+    return profile && !profile.nameIsFallback ? profile.name : undefined;
+  };
+  // A listing ranks with agents by its match: its name's as people rank
+  // theirs, then by who shared it, its model, and its instructions last.
+  const listingRows = searchSharedAgents(listings, peopleNeedle, (pubkey) => {
+    const profile = profiles.get(pubkey);
+    return profile && !profile.nameIsFallback
+      ? [profile.name, profile.username].filter(Boolean).join(" ")
+      : undefined;
+  }).map(({ agent, score, positions }) => {
+    const key = `listing:${agent.id}`;
+    const rank = score < 10 ? score : 6 + Math.floor(score / 10);
+    const sharer = sharerName(agent.owner);
+    return {
+      rank,
+      row: {
+        key,
+        label: agent.name,
+        ...(positions.length ? { matches: positions } : {}),
+        detail: [sharer && `Shared by ${sharer}`, agent.model]
+          .filter(Boolean)
+          .join(" · "),
+        trailing: <Badge size="xs">Marketplace</Badge>,
+        icon: RobotIcon,
+        avatar: {
+          src: avatarMedia(agent.picture, session.media),
+          shape: "squircle" as const,
+          name: agent.name,
+        },
+        action: "View in Marketplace",
+        score: searchOrder(usage, pickedPerson, { key, rank }),
+        run: choose(key, () => openListing?.(agent.id, peopleText)),
+      } satisfies SearchDestination & { score: number },
+    };
+  });
+  // Your agents keep their order; a listing goes ahead of one only when its
+  // match is better.
+  const agentPeople = rankedPeople.filter(({ person }) => person.agent);
+  const agentRows: (SearchDestination & { score: number })[] = [];
+  for (let own = 0, listed = 0; agentRows.length < PERSON_ROWS; ) {
+    const mine = agentPeople[own];
+    const theirs = listingRows[listed];
+    if (!mine && !theirs) break;
+    if (mine && (!theirs || mine.rank <= theirs.rank)) {
+      agentRows.push(personDestination(mine));
+      own += 1;
+    } else if (theirs) {
+      agentRows.push(theirs.row);
+      listed += 1;
+    }
+  }
   const bestieShown =
     !!openAgentSession &&
     !!bestieDm &&

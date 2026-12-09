@@ -53,7 +53,10 @@ import {
   SharedImportDialog,
 } from "./AgentBrowse";
 import { AgentShareDialog } from "./AgentShareDialog";
-import type { SharedAgent } from "../../features/agents/shared-agents";
+import {
+  type SharedAgent,
+  sharedAgents,
+} from "../../features/agents/shared-agents";
 import { AgentCard, AgentPortrait, TeamCard } from "./AgentCard";
 import { AgentInventoryDrag, DraggableAgentRow } from "./AgentInventoryDrag";
 import { useAgentOrder } from "./agent-order";
@@ -98,6 +101,7 @@ import { SettingsSectionLink } from "../../features/navigation/SettingsSectionLi
 import {
   BrainIcon,
   CheckIcon,
+  CircleNotchIcon,
   DotsThreeIcon,
   DownloadIcon,
   GearIcon,
@@ -132,6 +136,11 @@ import {
 import { PanelHeader } from "../../shared/design-system/ui/PanelHeader";
 import { SplitButton } from "../../shared/design-system/ui/SplitButton";
 import { Tabs } from "../../shared/design-system/ui/Tabs";
+import { SearchField } from "../../shared/design-system/ui/SearchField";
+import {
+  sharedCatalog,
+  useSharedCatalog,
+} from "../../features/agents/shared-catalog";
 import { Textarea } from "../../shared/design-system/ui/Textarea";
 import { Tooltip } from "../../shared/design-system/ui/Tooltip";
 import {
@@ -144,6 +153,7 @@ import {
   agentProviderRoute,
   agentProviderTarget,
   agentRoute,
+  listingRoute,
   conversationOpener,
 } from "./routes";
 import { AgentCardCreate } from "./AgentCardCreate";
@@ -217,6 +227,14 @@ export function AgentsPage({
   const [tab, setTab] = useState<Tab>("yours");
   const [sharedSelection, setSharedSelection] =
     useState<SharedAgentSelection>();
+  // The Marketplace's search, kept as you switch tabs.
+  const [marketplaceQuery, setMarketplaceQuery] = useState("");
+  const marketplaceSearch = useRef<HTMLElement>(null);
+  const catalog = useSharedCatalog(
+    connection.status === "ready"
+      ? sharedCatalog(connection.session)
+      : undefined,
+  );
   const sharedTrigger = useRef<HTMLButtonElement | null>(null);
   const shared =
     connection.status === "ready" &&
@@ -527,6 +545,48 @@ export function AgentsPage({
     setTab("yours");
     setSelectedKey(routedAgent);
   }, [routedAgent, routedEntry]);
+  // Opened for a Marketplace listing, as from search: its preview opens once
+  // the catalog holds it, with the search that found it in the field.
+  const routedListing =
+    routed && navigation.target.kind === "page"
+      ? listingRoute(navigation.target.route?.params)
+      : undefined;
+  const [pendingListing, setPendingListing] = useState<string>();
+  // Each visit opens its listing once, not again as the connection returns.
+  const openedListing = useRef<string>(undefined);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Runs as a listing's visit arrives; the rest is read then.
+  useEffect(() => {
+    if (!routedListing || !routedEntry || connection.status !== "ready") return;
+    if (openedListing.current === routedEntry) return;
+    openedListing.current = routedEntry;
+    const { browse } = leave.current;
+    const { session } = connection;
+    browse(undefined, () =>
+      leaveTeam(() => {
+        setEditingTeam(undefined);
+        setTab("marketplace");
+        setMarketplaceQuery(routedListing.query ?? "");
+        setPendingListing(routedListing.id);
+        void sharedCatalog(session).all();
+      }),
+    );
+  }, [routedListing?.id, routedListing?.query, routedEntry, connection.status]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Reruns as the catalog's reads land.
+  useEffect(() => {
+    if (!pendingListing || connection.status !== "ready") return;
+    const agent = sharedAgents(catalog.events).find(
+      ({ id }) => id === pendingListing,
+    );
+    if (!agent && !(catalog.complete && !catalog.loading)) return;
+    setPendingListing(undefined);
+    if (!agent) return;
+    sharedTrigger.current = null;
+    setSharedSelection({
+      agent,
+      session: connection.session,
+      community: connection.origin,
+    });
+  }, [pendingListing, catalog, connection.status]);
   const returnTo = (next: Tab) => () => {
     setFlow(undefined);
     changeTab(next);
@@ -836,6 +896,31 @@ export function AgentsPage({
             toolbarAction &&
             !(tab === "teams" && editing) &&
             (tab === "teams" ? newTeamMenu : newAgentMenu)}
+          {tab === "marketplace" && connection.status === "ready" && (
+            <div className={styles.marketplaceSearch}>
+              <SearchField
+                variant="capsule"
+                inputRef={marketplaceSearch}
+                label="Search Marketplace"
+                placeholder="Name, creator, or what it does"
+                value={marketplaceQuery}
+                onValueChange={setMarketplaceQuery}
+                trailing={
+                  marketplaceQuery.trim() ? (
+                    <span className="grid w-7 place-items-center">
+                      {catalog.loading && (
+                        <CircleNotchIcon
+                          size={16}
+                          className="motion-safe:animate-spin"
+                          aria-label="Searching all shared agents…"
+                        />
+                      )}
+                    </span>
+                  ) : undefined
+                }
+              />
+            </div>
+          )}
         </div>
         <section
           id={`agents-${tab}`}
@@ -847,6 +932,11 @@ export function AgentsPage({
           ) : tab === "marketplace" ? (
             <AgentBrowse
               relay={relay}
+              query={marketplaceQuery}
+              onClearQuery={() => {
+                setMarketplaceQuery("");
+                marketplaceSearch.current?.focus();
+              }}
               selectedId={shared?.agent.id}
               onSelect={(selection, trigger) => {
                 sharedTrigger.current = trigger;

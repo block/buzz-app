@@ -743,3 +743,113 @@ it("reloads a catalog refused while signed out once the organization signs in", 
   expect(read).toHaveBeenCalledTimes(2);
   recovery.dispose();
 });
+
+it("searches the whole catalog by name, sharer and instructions", async () => {
+  const listing = (
+    index: number,
+    name: string,
+    owner = "cd".repeat(32),
+    prompt = "Help with tasks.",
+  ) => ({
+    ...shared,
+    id: index.toString(16).padStart(64, "0"),
+    pubkey: owner,
+    created_at: 1000 - index,
+    tags: [
+      ["d", `listing-${index}`],
+      ["shared", "true"],
+    ],
+    content: JSON.stringify({ display_name: name, system_prompt: prompt }),
+  });
+  const morgan = "ef".repeat(32);
+  const first = Array.from({ length: 200 }, (_, index) =>
+    listing(index, `Helper ${index}`),
+  );
+  // Past the first page, so a search that matched only what was shown would
+  // miss both.
+  const rest = [
+    listing(200, "Reviewer", "cd".repeat(32), "Leaves PR reviews."),
+    listing(201, "Scribe", morgan),
+  ];
+  const read = vi.fn(async ([filter]: [{ until?: number }]) =>
+    filter.until === undefined ? first : rest,
+  );
+  const profiles = directory({ [morgan]: { name: "Morgan" } });
+  const relay = community(read, profiles);
+  const onClearQuery = vi.fn();
+  const view = render(
+    <Catalog relay={relay} onSelect={vi.fn()} onClearQuery={onClearQuery} />,
+  );
+  expect(await screen.findByText("Helper 0")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Load more" })).toBeVisible();
+
+  view.rerender(
+    <Catalog
+      relay={relay}
+      query="pr"
+      onSelect={vi.fn()}
+      onClearQuery={onClearQuery}
+    />,
+  );
+  // A word in the instructions finds it; "pr" inside "prompt" would not.
+  expect(await screen.findByRole("button", { name: "Reviewer" })).toBeVisible();
+  expect(screen.queryAllByRole("button", { name: /^(Helper|Scribe)/ })).toEqual(
+    [],
+  );
+  expect(
+    screen.queryByRole("button", { name: "Load more" }),
+  ).not.toBeInTheDocument();
+  expect(screen.getByRole("status")).toHaveTextContent("1 agent");
+
+  view.rerender(
+    <Catalog
+      relay={relay}
+      query="morgan"
+      onSelect={vi.fn()}
+      onClearQuery={onClearQuery}
+    />,
+  );
+  const scribe = screen.getByRole("button", { name: "Scribe" });
+  expect(within(scribe).getByText("by Morgan")).toBeVisible();
+
+  view.rerender(
+    <Catalog
+      relay={relay}
+      query="zebra"
+      onSelect={vi.fn()}
+      onClearQuery={onClearQuery}
+    />,
+  );
+  expect(screen.getByText("No agents match “zebra”.")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+  expect(onClearQuery).toHaveBeenCalledOnce();
+});
+
+it("waits for the whole catalog before saying nothing matches", async () => {
+  const page = Array.from({ length: 200 }, (_, index) => ({
+    ...shared,
+    id: index.toString(16).padStart(64, "0"),
+    created_at: 1000 - index,
+    tags: [
+      ["d", `helper-${index}`],
+      ["shared", "true"],
+    ],
+    content: JSON.stringify({ display_name: `Helper ${index}` }),
+  }));
+  let finish: (events: EventData[]) => void = () => {};
+  const read = vi.fn(([filter]: [{ until?: number }]) =>
+    filter.until === undefined
+      ? Promise.resolve(page)
+      : new Promise<EventData[]>((resolve) => {
+          finish = resolve;
+        }),
+  );
+  const relay = community(read);
+  const view = render(<Catalog relay={relay} onSelect={vi.fn()} />);
+  await screen.findByText("Helper 0");
+  view.rerender(<Catalog relay={relay} query="zebra" onSelect={vi.fn()} />);
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  expect(screen.queryByText(/No agents match/)).not.toBeInTheDocument();
+  await act(async () => finish([]));
+  expect(screen.getByText("No agents match “zebra”.")).toBeVisible();
+});

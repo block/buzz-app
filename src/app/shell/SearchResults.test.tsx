@@ -13895,3 +13895,60 @@ it("keeps a chosen plugin group in Peek while it answers again for the same text
     owner.dispose();
   }
 });
+
+it("lists Marketplace listings among Agents, and opens one's preview", async () => {
+  const relay = keypair(),
+    viewer = keypair(),
+    morgan = keypair();
+  const listing = signed(morgan, {
+    kind: 30175,
+    tags: [
+      ["d", "reviewer"],
+      ["shared", "true"],
+    ],
+    content: JSON.stringify({
+      display_name: "Reviewer",
+      model: "test-model",
+      system_prompt: "Leaves PR reviews.",
+    }),
+  });
+  const owner = createRelaySession({
+    ...scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+    async query(filters) {
+      if (filters.some((filter) => filter.kinds?.includes(30175)))
+        return [listing];
+      return filters.some((filter) => filter.kinds?.includes(0))
+        ? [profile(morgan, { display_name: "Morgan" })]
+        : [];
+    },
+  });
+  const t = peopleSession(owner.session);
+  const openListing = vi.fn();
+  try {
+    render(
+      <SearchResults
+        session={t.session}
+        query="review"
+        onQueryChange={() => {}}
+        input={createRef()}
+        pages={[]}
+        openNewMessage={() => {}}
+        openConversation={() => {}}
+        openListing={openListing}
+      />,
+    );
+    const row = await screen.findByRole("option", { name: /Reviewer/ });
+    expect(within(row).getByText("Marketplace")).toBeVisible();
+    await waitFor(() =>
+      expect(within(row).getByText(/Shared by Morgan/)).toBeVisible(),
+    );
+    fireEvent.click(row);
+    expect(openListing).toHaveBeenCalledExactlyOnceWith(
+      `${morgan.pubkey}:reviewer`,
+      "review",
+    );
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});

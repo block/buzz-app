@@ -73,12 +73,49 @@ export function agentCardRoute(value: JsonValue | undefined) {
     : undefined;
 }
 
+/** A Marketplace listing to preview, as `{ listing: "owner:d" }`, with the
+ * search that found it as `query`. */
+export function listingRoute(value: JsonValue | undefined) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return;
+  const params = value as Readonly<Record<string, JsonValue>>;
+  const { listing, query } = params;
+  const extra = Object.keys(params).filter(
+    (key) => key !== "listing" && key !== "query",
+  );
+  return !extra.length &&
+    typeof listing === "string" &&
+    /^[0-9a-f]{64}:./s.test(listing) &&
+    listing.length <= 64 + 1 + 1024 &&
+    (query === undefined || (typeof query === "string" && query.length <= 256))
+    ? { id: listing, query: query as string | undefined }
+    : undefined;
+}
+
+/** The Marketplace with `id`'s preview open, in `scope`'s community. */
+export const listingTarget = (
+  scope: NavigationScope,
+  id: string,
+  query?: string,
+) =>
+  ({
+    version: 1,
+    kind: "page",
+    pluginId: "buzz.agents",
+    pageId: "agents",
+    scope,
+    route: {
+      version: 1,
+      params: { listing: id, ...(query ? { query } : {}) },
+    },
+  }) as const;
+
 export const availableAgentProviderRoute = (value: JsonValue) =>
   Boolean(
     agentProviderRoute(value) ??
       agentRoute(value) ??
       teamRoute(value) ??
-      agentCardRoute(value),
+      agentCardRoute(value) ??
+      listingRoute(value),
   );
 
 /** The Agents page with `pubkey` open. */

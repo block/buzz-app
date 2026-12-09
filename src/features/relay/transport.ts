@@ -246,6 +246,8 @@ export interface ReadTransport {
   /** The relay advertises NIP-AR sync (`artifacts.sync.version` 1 in NIP-11):
    * a REQ with `"artifact": "current"` streams a complete set, then live heads. */
   readonly artifactSync?: true;
+  /** The largest set one NIP-AR sync serves (`artifacts.sync.max_events`). */
+  readonly artifactSyncMaxEvents?: number;
   /** Strictly validated atomic writer snapshot; never an ordinary event-array query. */
   readStateSnapshot?(
     signal: AbortSignal,
@@ -779,6 +781,7 @@ export async function connectBrokerTransport(
     artifactSync?: boolean;
     artifactSummaries?: boolean;
     artifactFrameBytes?: number;
+    artifactSyncMaxEvents?: number;
     agentLibrary?: boolean;
     agentMemories?: boolean;
     agentLogProof?: boolean;
@@ -1274,6 +1277,10 @@ export async function connectBrokerTransport(
             }),
           ),
         }
+      : {}),
+    ...(session.artifactSync === true &&
+    typeof session.artifactSyncMaxEvents === "number"
+      ? { artifactSyncMaxEvents: session.artifactSyncMaxEvents }
       : {}),
     ...(session.channelKit
       ? {

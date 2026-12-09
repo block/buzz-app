@@ -2,8 +2,12 @@ import { useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import type { ConversationExtensions } from "../../features/conversation/contracts";
 import type { ConversationHostServices } from "../../features/conversation/ConversationHost";
-import { conversationWindows } from "../../features/popout/conversation-windows";
+import {
+  conversationWindows,
+  isListTarget,
+} from "../../features/popout/conversation-windows";
 import { PortalContainer } from "../../shared/design-system/ui/portal-container";
+import { ListWindow } from "./ListWindow";
 import { ConversationWorkspace } from "./PageTabs";
 
 /** Renders each open conversation window from this page, so it shares the
@@ -24,15 +28,25 @@ export function ConversationWindows({
   return open.map((entry) =>
     createPortal(
       <PortalContainer.Provider value={entry.view.document.body}>
-        <ConversationWorkspace
-          id={`window:${entry.key}`}
-          session={relay.session}
-          scope={relay.scope ?? ""}
-          target={entry.target}
-          label={entry.label}
-          host={host}
-          extensions={extensions}
-        />
+        {isListTarget(entry.target) ? (
+          <ListWindow
+            list={entry.target.list}
+            session={relay.session}
+            scope={relay.scope ?? ""}
+            host={host}
+            extensions={extensions}
+          />
+        ) : (
+          <ConversationWorkspace
+            id={`window:${entry.key}`}
+            session={relay.session}
+            scope={relay.scope ?? ""}
+            target={entry.target}
+            label={entry.label}
+            host={host}
+            extensions={extensions}
+          />
+        )}
       </PortalContainer.Provider>,
       entry.root,
       entry.key,

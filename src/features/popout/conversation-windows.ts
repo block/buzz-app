@@ -1,7 +1,15 @@
 /** Conversations shown in their own windows. The main page opens a blank
  * window and renders into it, so a window is another view of this app: its
  * relay, identity, plugins and agents stay here. A window ends with this page. */
-export type WindowTarget = Readonly<{ channelId: string; threadId?: string }>;
+export type ConversationTarget = Readonly<{
+  channelId: string;
+  threadId?: string;
+}>;
+/** A window with its own sidebar: Solo chats only, or every other conversation. */
+export type ListTarget = Readonly<{ list: "solo" | "rest" }>;
+export type WindowTarget = ConversationTarget | ListTarget;
+export const isListTarget = (target: WindowTarget): target is ListTarget =>
+  "list" in target;
 export type ConversationWindow = Readonly<{
   key: string;
   target: WindowTarget;
@@ -16,7 +24,9 @@ const listeners = new Set<Listener>();
 let windows: readonly ConversationWindow[] = [];
 
 const keyOf = (target: WindowTarget) =>
-  `${target.channelId}:${target.threadId ?? ""}`;
+  isListTarget(target)
+    ? `list:${target.list}`
+    : `${target.channelId}:${target.threadId ?? ""}`;
 
 function publish(next: readonly ConversationWindow[]) {
   windows = next;
@@ -104,7 +114,10 @@ export function openConversationWindow(
     open.view.focus();
     return true;
   }
-  const view = from.open("", "", "width=560,height=760");
+  const size = isListTarget(target)
+    ? "width=1000,height=800"
+    : "width=560,height=760";
+  const view = from.open("", "", size);
   if (!view) return false;
   view.document.title = label;
   const root = view.document.createElement("div");

@@ -41,6 +41,8 @@ import { Input } from "../../shared/design-system/ui/Input";
 import { NavigationSectionHeading } from "../../shared/design-system/ui/NavigationSection";
 import type { RelaySession } from "../../features/relay/session";
 import { SidebarGroupIcon } from "./SidebarGroupIcon";
+import { OpenListWindowItem } from "./OpenInWindow";
+import { SIDEBAR_PAGES_SECTION } from "../../features/relay/sidebar-sort";
 import { SidebarStarIcon } from "./SidebarStarIcon";
 import { SidebarCardResize, useSidebarCardSize } from "./SidebarCardResize";
 import {
@@ -293,6 +295,12 @@ export function SidebarSection({
             {viewChoices &&
               !hideMoreActions &&
               (createSection || move || menuActions) && <MenuSeparator />}
+            {!hideMoreActions && sectionKey !== SIDEBAR_PAGES_SECTION && (
+              <OpenListWindowItem
+                list={sectionKey === "solo" ? "solo" : "rest"}
+                onOpened={() => setMenuOpen(false)}
+              />
+            )}
             {!hideMoreActions && createSection && (
               <MenuItem
                 disabled={!createSection.available}

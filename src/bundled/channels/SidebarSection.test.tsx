@@ -17,7 +17,7 @@ import { SidebarCardDisplayContext } from "./SidebarCardDisplay";
 import { MenuItem } from "../../shared/design-system/ui/Menu";
 afterEach(cleanup);
 
-it("offers only Sort in the card's menu, with Unreads first enabled", async () => {
+it("offers Sort and a new window in the card's menu, with Unreads first enabled", async () => {
   const user = userEvent.setup();
   render(
     <SidebarSection
@@ -41,7 +41,7 @@ it("offers only Sort in the card's menu, with Unreads first enabled", async () =
     within(menu)
       .getAllByRole("menuitem")
       .map((item) => item.textContent),
-  ).toEqual(["Sort"]);
+  ).toEqual(["Sort", "Open workspaces in new window"]);
   await user.click(within(menu).getByRole("menuitem", { name: "Sort" }));
   const sort = await screen.findByRole("menu", { name: "Sort Channels" });
   const first = within(sort).getByRole("menuitemcheckbox", {

@@ -53,3 +53,32 @@ export function threadWindowLabel(
     .channels.find((channel) => channel.id === message.channelId)?.name;
   return name ? `Thread in #${name}` : "Thread";
 }
+
+/** Opens a second window with its own sidebar: Solo chats, or everything else. */
+export function OpenListWindowItem({
+  list,
+  onOpened,
+}: {
+  list: "solo" | "rest";
+  onOpened?: () => void;
+}) {
+  const toast = useToastNotification();
+  const label = list === "solo" ? "Solo chats" : "Workspaces and channels";
+  return (
+    <MenuItem
+      onClick={(event) => {
+        const from = event.currentTarget.ownerDocument.defaultView ?? window;
+        if (!openConversationWindow({ list }, label, from))
+          toast("Couldn't open a new window", "error");
+        onOpened?.();
+      }}
+    >
+      <MenuIcon>
+        <ArrowSquareOutIcon size={16} aria-hidden="true" />
+      </MenuIcon>
+      {list === "solo"
+        ? "Open Solo chats in new window"
+        : "Open workspaces in new window"}
+    </MenuItem>
+  );
+}

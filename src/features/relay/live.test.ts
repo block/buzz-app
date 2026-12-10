@@ -15,6 +15,7 @@ import {
   LIVE_RESTART_SPREAD_MS,
   liveReconnectDelay,
   LIVE_RESUME_LAG,
+  liveReplayLag,
   liveResumeSince,
   SETUP_TIMEOUT_MS,
   liveSlowRetryDelay,
@@ -6983,4 +6984,23 @@ it("delivers a canonical sidebar event through the emitted wire into the real se
   } finally {
     owner.dispose();
   }
+});
+
+it("liveReplayLag reads send_later.limitation.release_window and floors at LIVE_RESUME_LAG", () => {
+  expect(liveReplayLag({})).toBeUndefined();
+  expect(
+    liveReplayLag({ scheduled_send: { limitation: { release_window: 3600 } } }),
+  ).toBeUndefined();
+  const sl = (release_window: number) => ({
+    supported_extensions: ["nip-sl"],
+    send_later: { limitation: { release_window } },
+  });
+  expect(liveReplayLag(sl(900))).toBe(LIVE_RESUME_LAG);
+  expect(liveReplayLag(sl(3600))).toBe(3660);
+  // Without NIP-SL listed, or past the bound, the window is ignored.
+  expect(
+    liveReplayLag({ send_later: { limitation: { release_window: 3600 } } }),
+  ).toBeUndefined();
+  expect(liveReplayLag(sl(86_401))).toBeUndefined();
+  expect(liveReplayLag(sl(Number.MAX_SAFE_INTEGER))).toBeUndefined();
 });

@@ -16,6 +16,7 @@ import {
   PLACEMENT_NOTE_LIMIT,
   type MentionPlacer,
 } from "./mention-placement";
+import { mentionContext, type MentionContextSource } from "./mention-context";
 import type {} from "../navigation/service";
 import {
   createAgentExecutions,
@@ -703,6 +704,16 @@ export class AgentsService extends Service implements Agents {
   registerMentionPlacement(placer: MentionPlacer) {
     this.mentionPlacements.register(this.ctx, placer);
   }
+  private readonly mentionContexts;
+  registerMentionContext(source: MentionContextSource) {
+    if (
+      typeof source?.id !== "string" ||
+      !/^[a-z0-9][a-z0-9._-]*$/.test(source.id) ||
+      typeof source.note !== "function"
+    )
+      throw new Error("A mention context source needs an id and note callback");
+    this.mentionContexts.register(this.ctx, source);
+  }
   private readonly executions;
   private async checkExecution(key: AgentKey, type: string) {
     if (!(await this.executions.inspect(key))) return;
@@ -989,6 +1000,7 @@ export class AgentsService extends Service implements Agents {
     );
     this.executions = createAgentExecutions(ctx, executionStorage(storage));
     this.mentionPlacements = createMentionPlacements(ctx);
+    this.mentionContexts = createContributions<MentionContextSource>(ctx);
     this.contributions = createContributions<HostedAgentType>(ctx);
     this.hookContributions = createAgentHooks(ctx);
     this.tabContributions = createContributions<AgentAddedTab>(ctx);
@@ -1100,6 +1112,8 @@ export class AgentsService extends Service implements Agents {
     const runners = new AgentRunners({
       placeMention: (agent, channel, event, signal) =>
         this.mentionPlacements.place(agent.key, channel, event, signal),
+      mentionContext: (agent, channel, event) =>
+        this.contextForMention(agent, channel, event),
       routeConversation: (
         agent,
         type,
@@ -8283,6 +8297,37 @@ export class AgentsService extends Service implements Agents {
       channels.list().channels.find((item) => item.id === channel) ??
       channels.get?.(channel) ??
       this.inbox(agent.key)?.channel(channel)
+    );
+  }
+  private contextForMention(agent: Agent, channel: string, event: RelayEvent) {
+    if (
+      !this.mentionContexts.snapshot().length ||
+      event.kind !== 9 ||
+      event.pubkey !== agent.owner ||
+      !hasEventProof(event) ||
+      threadReference(event)
+    )
+      return;
+    const channels = event.tags.filter(([tag]) => tag === "h");
+    if (channels.length !== 1 || channels[0]?.[1] !== channel) return;
+    const summary = this.channelOf(agent, event);
+    if (
+      !summary ||
+      summary.id !== channel ||
+      summary.cached ||
+      (summary.channelType !== "stream" && summary.channelType !== "forum") ||
+      !hasMember(summary.members, agent.pubkey) ||
+      !hasMember(summary.members, agent.owner)
+    )
+      return;
+    return mentionContext(
+      this.mentionContexts.snapshot,
+      Object.freeze({
+        agent: agent.key,
+        communityOrigin: communityDestination(agent.relay).url,
+        channel,
+        event,
+      }),
     );
   }
   /** Whether the agent is in the event's channel, by its relay-signed roster.

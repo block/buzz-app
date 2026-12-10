@@ -633,6 +633,14 @@ export type ComposerCompletion = Readonly<{
    * edit, it is typed before the swap so Undo brings back what was typed.
    * Inside Markdown code nothing is picked and the key is typed as usual. */
   endKeys?: readonly string[];
+  /** How the host draws this provider's popup; absent, the plain list. Each
+   * value means "draw like Buzz's own X picker", whatever the rows are. The
+   * set is closed: a new look is a host change, and any other value is
+   * ignored. `channel` does not include the prose-only `#` gating, so a
+   * plugin's matcher must skip code and links itself. Only presentation: the
+   * agent mark, identity marks and `group` headings stay with Buzz's own
+   * providers. */
+  style?: "emoji" | "mention" | "channel";
   /** Set only by `registerCompletionSupplement`; `registerCompletion` refuses
    * it. Adds rows beside the provider that owns the caret when this one's match
    * has the same `start`; never owns it, so never opens alone. Its rows sit

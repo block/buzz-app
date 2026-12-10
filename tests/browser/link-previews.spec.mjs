@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 
 test("link previews draw web cards below messages and let a plugin claim its own links", async ({
   page,
+  browserName,
 }) => {
   const server = await createServer({
     root: fileURLToPath(new URL("../../", import.meta.url)),
@@ -96,8 +97,14 @@ test("link previews draw web cards below messages and let a plugin claim its own
     const cards = third.getByRole("link");
     await expect(cards).toHaveCount(5);
     await expect(cards.last()).not.toBeInViewport();
-    await cards.last().focus();
-    await expect(cards.last()).toBeInViewport({ ratio: 0.9 });
+    // Tabbing to a card brings all of it into view, not just its near edge.
+    await cards.first().focus();
+    const tab = browserName === "webkit" ? "Alt+Tab" : "Tab";
+    for (const card of await cards.all()) {
+      while (!(await card.evaluate((link) => link === document.activeElement)))
+        await page.keyboard.press(tab);
+      await expect(card).toBeInViewport({ ratio: 1 });
+    }
 
     // A mouse drags the row back; the press opens and selects nothing.
     const popups = [];
@@ -117,6 +124,45 @@ test("link previews draw web cards below messages and let a plugin claim its own
     expect(await page.evaluate(() => getSelection().toString())).toBe("");
     await expect(status).toHaveText(opened);
     expect(popups).toHaveLength(0);
+
+    // A card that draws in ahead of the ones beside it leaves the row at its
+    // start, even after a click on one of them, and once someone scrolls the
+    // row it still snaps to a card.
+    const late = rows.filter({
+      has: page.locator('a[href="https://f.example.org/"]'),
+    });
+    await late.getByRole("link").first().click();
+    await page.evaluate(() => dispatchEvent(new Event("fixture:draw-late")));
+    await expect(late.locator("[data-late-card]")).toBeVisible();
+    const frames = () =>
+      page.evaluate(
+        () =>
+          new Promise((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(done)),
+          ),
+      );
+    await frames();
+    expect(await late.evaluate((row) => row.scrollLeft)).toBe(0);
+    await late.scrollIntoViewIfNeeded();
+    await late.hover();
+    await page.mouse.wheel(120, 0);
+    await expect
+      .poll(() =>
+        late.evaluate((row) => {
+          const start =
+            row.getBoundingClientRect().left +
+            Number.parseFloat(getComputedStyle(row).scrollPaddingInlineStart);
+          return (
+            row.scrollLeft > 0 &&
+            [...row.children].some(
+              (card) =>
+                !card.hidden &&
+                Math.abs(card.getBoundingClientRect().left - start) < 1,
+            )
+          );
+        }),
+      )
+      .toBe(true);
 
     // On a narrow card, the site name and then the subdomains give way, but
     // the label that identifies the host and its suffix stay whole.

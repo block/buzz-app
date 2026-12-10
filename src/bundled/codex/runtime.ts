@@ -635,12 +635,13 @@ export function shouldResetCodexThread(turnError: TurnError) {
 }
 /** Puts back the notes a request took, for a turn that never took it in. */
 function restoreNotes(request: Request) {
-  if (request.notes)
-    request.agent.restoreNotes?.(
-      request.conversation.channelId,
-      request.notes,
-      request.conversation.root,
-    );
+  if (!request.notes || !request.agent.restoreNotes) return;
+  request.agent.restoreNotes(
+    request.conversation.channelId,
+    request.notes,
+    request.conversation.root,
+  );
+  delete request.notes;
 }
 /** The note at the end of a request's turn input, if any. */
 function noteOf(request: Request) {

@@ -25,6 +25,7 @@ import { createNativeSession } from "../../bundled/builderlab/session";
 import { offerBuilderlabDecisions } from "../../bundled/builderlab/decisions";
 import { followUpQueue } from "../messages/follow-up-queue";
 import { registerAttention } from "./attention-command";
+import { takeNotesForActualTurn } from "./mention-context";
 import { canMessageAgent, createAgentChoices, deletingAgent } from "./choices";
 import { createAgentLibrary } from "./library";
 import * as destinations from "../communities/destination";
@@ -11966,6 +11967,10 @@ describe("a turn closing or reloading the app stopped", () => {
           id: "where",
           place: async () => ({ topLevel: true, note: "Answer up top." }),
         });
+        plugin.agents.registerMentionContext?.({
+          id: "opening",
+          note: () => "Opening context.",
+        });
       })
       .await();
     first.run.mockImplementationOnce(({ workingUntil }) =>
@@ -11994,6 +11999,10 @@ describe("a turn closing or reloading the app stopped", () => {
       resumes: true,
       history: [asked],
     });
+    second.plugin.agents.registerMentionContext?.({
+      id: "opening",
+      note: () => "Opening context.",
+    });
     await settle();
     // Its activity is where it was placed from the start, even while queued.
     const shown: unknown[] = [];
@@ -12011,6 +12020,124 @@ describe("a turn closing or reloading the app stopped", () => {
     expect(resumedOf(second.run)).toEqual(["Echo, go on (resumed)"]);
     expect(delivery?.place).toEqual({ channel, topLevel: true });
     expect(delivery?.agent.notes?.(channel)).toEqual(["Answer up top."]);
+  });
+
+  it("keeps a root mention's startup context out of other requests in the same channel session", async () => {
+    const app = await setup({ identities: [echo], invocationRouting: true });
+    const asOwner = (event: RelayEvent) => {
+      const owned = { ...event, pubkey: viewer };
+      proven.add(owned);
+      return owned;
+    };
+    const first = asOwner(mention());
+    const next = asOwner(
+      event("2".repeat(64), {
+        tags: [
+          ["h", channel],
+          ["p", bot],
+        ],
+      }),
+    );
+    const reply = asOwner(
+      event("3".repeat(64), {
+        tags: [
+          ["h", channel],
+          ["p", bot],
+          ["e", first.id, "", "reply"],
+          ["buzz:invocation-intent", "1", bot],
+        ],
+      }),
+    );
+    const routed = {
+      root: first.id,
+      parent: reply.id,
+      turnContext: "Reply context.",
+    };
+    let acceptedRoute: Awaited<
+      ReturnType<NonNullable<Delivery["routeConversation"]>>
+    >;
+    app.run.mockImplementation(async ({ trigger, routeConversation }) => {
+      if (trigger.type === "mention" && trigger.event.id === reply.id) {
+        acceptedRoute = await routeConversation?.({
+          source: { channelId: channel, root: first.id },
+          conversation: { channelId: channel },
+        });
+      }
+    });
+    await app.ctx
+      .extend({ pluginOwner: { id: "examples", revision: "one" } })
+      .plugin((plugin) => {
+        plugin.agents.registerMentionContext?.({
+          id: "source",
+          note: ({ agent, channel: source, event: request }) =>
+            agent === bot && source === channel && request.id === first.id
+              ? "First request context."
+              : request.id === reply.id
+                ? "Root context must not reach this reply."
+                : undefined,
+        });
+        plugin.agents.registerSessionRouter({
+          id: "routing",
+          ready: async () => {},
+          matches: () => true,
+          invocationIntent: () => true,
+          route: async ({ event }) =>
+            event?.id === reply.id ? routed : undefined,
+          prepare: async () => undefined,
+        });
+      })
+      .await();
+
+    app.emit({ events: [first, next, reply], channelId: channel });
+    await vi.waitFor(() => expect(app.run).toHaveBeenCalledTimes(3));
+    const deliveries = app.run.mock.calls.flatMap(([delivery]) =>
+      delivery.trigger.type === "mention"
+        ? [[delivery.trigger.event.id, delivery] as const]
+        : [],
+    );
+    const turns = new Map(deliveries);
+    // The second root uses the same note address before the first root reads it.
+    expect(turns.get(next.id)?.agent.notes?.(channel)).toEqual([]);
+    expect(turns.get(first.id)?.agent.notes?.(channel)).toEqual([
+      "First request context.",
+    ]);
+    expect(turns.get(reply.id)?.agent.notes?.(channel)).toEqual([]);
+    await vi.waitFor(() => expect(acceptedRoute).toEqual(routed));
+    await settle();
+    expect(app.run).toHaveBeenCalledTimes(3);
+  });
+
+  it("bounds the startup note and still delivers it when another source fails", async () => {
+    const app = await setup({ identities: [echo] });
+    const asked = { ...mention(), pubkey: viewer };
+    proven.add(asked);
+    await app.ctx
+      .extend({ pluginOwner: { id: "examples", revision: "one" } })
+      .plugin((plugin) => {
+        const agents = plugin.agents;
+        agents.registerMentionContext?.({
+          id: "tail",
+          note: () => " ".repeat(2000) + "x".repeat(2000),
+        });
+        agents.registerMentionContext?.({
+          id: "error",
+          note: () => {
+            throw new Error("Example source failed");
+          },
+        });
+        agents.registerMentionContext?.({
+          id: "beginning",
+          note: () => "Opening.",
+        });
+      })
+      .await();
+
+    app.emit({ events: [asked], channelId: channel });
+    await vi.waitFor(() => expect(app.run).toHaveBeenCalledOnce());
+    const prefix = "Opening.\n\n";
+    expect(app.run.mock.calls[0]?.[0].agent.notes?.(channel)).toEqual([
+      prefix + "x".repeat(2000 - prefix.length),
+    ]);
   });
 
   it("hands the owner's top-level mention the place and note a plugin chose, and never asks about a thread reply or someone else's mention", async () => {
@@ -12082,11 +12209,17 @@ describe("a turn closing or reloading the app stopped", () => {
     // thread's root, once the agent reads it in this channel.
     let answer: { root: string } = { root: "f".repeat(64) };
     const place = vi.fn(async () => answer);
+    let startupRoot: string | undefined;
     let deliver!: NonNullable<Agents["deliverMention"]>;
     await app.ctx
       .extend({ pluginOwner: { id: "router", revision: "one" } })
       .plugin((plugin) => {
         plugin.agents.registerMentionPlacement?.({ id: "where", place });
+        plugin.agents.registerMentionContext?.({
+          id: "opening",
+          note: ({ event }) =>
+            event.id === startupRoot ? "Context for a new root." : undefined,
+        });
         const bound = plugin.agents.deliverMention;
         if (!bound) throw new Error("Expected deliverMention");
         deliver = bound.bind(plugin.agents);
@@ -12153,6 +12286,7 @@ describe("a turn closing or reloading the app stopped", () => {
       workingUntil(new Promise<void>((resolve) => (done = resolve))),
     );
     const asked = owned("Is the build green?");
+    startupRoot = asked.id;
     await expect(
       deliver(bot, asked, { note: "Smart routing picked you." }),
     ).resolves.toEqual({ status: "delivered" });
@@ -12169,9 +12303,8 @@ describe("a turn closing or reloading the app stopped", () => {
     expect(
       app.activity.reader.work().find((row) => row.messageId === asked.id),
     ).toMatchObject({ thread: true, threadRootId: earlier.id });
-    // The note is the turn's own, whatever conversation its harness keys,
-    // and never another request's.
-    expect(delivery.agent.notes?.(channel, asked.id)).toEqual([
+    // The placement note reaches the existing thread. Startup context is for new roots.
+    expect(delivery.agent.notes?.(channel, earlier.id)).toEqual([
       "Smart routing picked you.",
     ]);
     expect(delivery.agent.notes?.(channel, earlier.id)).toEqual([]);
@@ -12183,6 +12316,29 @@ describe("a turn closing or reloading the app stopped", () => {
       ]),
     );
     done();
+    // A harness that does not use host placement can open the original root
+    // while keeping its regular notes in the shared channel session.
+    const newRoot = owned("Summarize the latest result.");
+    startupRoot = newRoot.id;
+    let startupNotes: readonly string[] | undefined;
+    app.run.mockImplementationOnce(({ agent }) => {
+      startupNotes = takeNotesForActualTurn(
+        agent,
+        channel,
+        undefined,
+        newRoot.id,
+      );
+    });
+    await expect(deliver(bot, newRoot)).resolves.toEqual({
+      status: "delivered",
+    });
+    await vi.waitFor(() =>
+      expect(startupNotes).toEqual(["Context for a new root."]),
+    );
+    expect(app.run.mock.calls[1]?.[0].place).toEqual({
+      channel,
+      root: earlier.id,
+    });
     // Once only, never for an agent the message tags, and only the owner's
     // verified messages.
     await expect(deliver(bot, asked)).resolves.toEqual({
@@ -12205,7 +12361,7 @@ describe("a turn closing or reloading the app stopped", () => {
       reason: "unavailable",
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(app.run).toHaveBeenCalledOnce();
+    expect(app.run).toHaveBeenCalledTimes(2);
     // Only a plugin delivers one.
     await expect(
       app.ctx.agents.deliverMention?.(bot, owned("No plugin")),
@@ -14243,38 +14399,54 @@ it("gives no live message again after a restart when a polled watch hears more t
   }
 });
 
-it("gives no live message again after a restart when a polled watch hears more between reads than it keeps", async () => {
-  vi.useFakeTimers({ now: 1_000_000_000 });
-  try {
-    const storage = memoryStorage();
-    const first = await setup({ storage, identities: [echo] });
-    await first.service.save(bot, {
-      attentionEnabled: true,
-      attention: {
-        "watch/chat": { ...chat["watch/chat"], channels: "all" },
-        "watch/channel": null,
-      },
-    });
-    await vi.advanceTimersByTimeAsync(2_000);
-    // Ten a second: more than it keeps as heard between two reads.
-    const sent: ReturnType<typeof posted>[] = [];
-    for (let second = 0; second < 60; second++) {
-      const batch = Array.from({ length: 10 }, (_, index) =>
-        posted(`live ${second}.${index}`, nowSeconds()),
-      );
-      first.history.push(...batch);
-      sent.push(...batch);
-      first.emit({ events: batch, channelId: channel });
-      await vi.advanceTimersByTimeAsync(1_000);
+describe("a polled watch hearing ten messages a second", () => {
+  const start = 1_000_000_000;
+  let batches: RelayEvent[][];
+  beforeAll(() => {
+    // Signed relay fixtures are setup, not part of the test's time budget:
+    // signing these 600 took most of it. Each second's ten carry the second
+    // the test's clock reads when they are sent.
+    batches = Array.from({ length: 60 }, (_, second) =>
+      Array.from({ length: 10 }, (_, index) =>
+        posted(`live ${second}.${index}`, start / 1000 + 2 + second),
+      ),
+    );
+  });
+  it("gives no live message again after a restart when a polled watch hears more between reads than it keeps", async () => {
+    vi.useFakeTimers({ now: start });
+    try {
+      const storage = memoryStorage();
+      const first = await setup({ storage, identities: [echo] });
+      await first.service.save(bot, {
+        attentionEnabled: true,
+        attention: {
+          "watch/chat": { ...chat["watch/chat"], channels: "all" },
+          "watch/channel": null,
+        },
+      });
+      await vi.advanceTimersByTimeAsync(2_000);
+      // Ten a second: more than it keeps as heard between two reads.
+      const sent: RelayEvent[] = [];
+      for (const batch of batches) {
+        expect(batch[0]?.created_at).toBe(nowSeconds());
+        first.history.push(...batch);
+        sent.push(...batch);
+        first.emit({ events: batch, channelId: channel });
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+      expect(heard(first.run).length).toBeGreaterThan(0);
+      first.connect(false);
+      const second = await setup({
+        storage,
+        identities: [echo],
+        history: sent,
+      });
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      expect(heard(second.run)).toEqual([]);
+    } finally {
+      vi.useRealTimers();
     }
-    expect(heard(first.run).length).toBeGreaterThan(0);
-    first.connect(false);
-    const second = await setup({ storage, identities: [echo], history: sent });
-    await vi.advanceTimersByTimeAsync(2 * 60_000);
-    expect(heard(second.run)).toEqual([]);
-  } finally {
-    vi.useRealTimers();
-  }
+  });
 });
 
 it("reads what a route missed while it was down, though it comes back between reads", async () => {
@@ -18055,7 +18227,12 @@ it("attributes accepted work to the exact invocation across sibling tasks, follo
   }
 });
 
-it("retries a failed request as the same mention, which stays seen and is saved as working only while it runs", async () => {
+it.each([
+  "before reading startup context",
+  "after reading startup context",
+  "after returning unsent startup context",
+  "after retaking returned startup context",
+] as const)("retries the same mention after a failure %s", async (failure) => {
   const f = await setup({ resumes: true });
   await f.service.create({ type: "example/echo", name: "Echo" });
   const asked = event("1", {
@@ -18065,17 +18242,40 @@ it("retries a failed request as the same mention, which stays seen and is saved 
       ["p", bot],
     ],
   });
-  let finish!: () => void;
-  f.run.mockRejectedValueOnce(new Error("Provider unavailable"));
-  f.run.mockImplementationOnce(async ({ routeConversation, workingUntil }) => {
-    const source = { channelId: channel, root: asked.id };
-    await routeConversation?.({ source, conversation: source });
-    workingUntil(
-      new Promise<void>((resolve) => {
-        finish = resolve;
-      }),
-    );
+  proven.add(asked);
+  f.plugin.agents.registerMentionContext?.({
+    id: "opening",
+    note: () => "Context for the first attempt.",
   });
+  let finish!: () => void;
+  let firstNotes: readonly string[] | undefined;
+  let retakenNotes: readonly string[] | undefined;
+  let retryNotes: readonly string[] | undefined;
+  f.run.mockImplementationOnce(async ({ agent }) => {
+    if (failure !== "before reading startup context")
+      firstNotes = agent.notes?.(channel);
+    if (
+      firstNotes &&
+      (failure === "after returning unsent startup context" ||
+        failure === "after retaking returned startup context")
+    )
+      agent.restoreNotes?.(channel, firstNotes);
+    if (failure === "after retaking returned startup context")
+      retakenNotes = agent.notes?.(channel);
+    throw new Error("Provider unavailable");
+  });
+  f.run.mockImplementationOnce(
+    async ({ agent, routeConversation, workingUntil }) => {
+      const source = { channelId: channel, root: asked.id };
+      await routeConversation?.({ source, conversation: source });
+      workingUntil(
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+      );
+      retryNotes = agent.notes?.(channel);
+    },
+  );
   f.emit({ events: [asked], channelId: channel });
   try {
     await vi.waitFor(() =>
@@ -18095,6 +18295,21 @@ it("retries a failed request as the same mention, which stays seen and is saved 
       channelId: channel,
     });
     expect(f.run.mock.calls[1]?.[0].trigger).not.toHaveProperty("resumed");
+    await vi.waitFor(() =>
+      expect(retryNotes).toEqual(
+        failure === "before reading startup context" ||
+          failure === "after returning unsent startup context"
+          ? ["Context for the first attempt."]
+          : [],
+      ),
+    );
+    expect(firstNotes).toEqual(
+      failure === "before reading startup context"
+        ? undefined
+        : ["Context for the first attempt."],
+    );
+    if (failure === "after retaking returned startup context")
+      expect(retakenNotes).toEqual(["Context for the first attempt."]);
     expect(f.activity.reader.work()[0]?.state).toBe("working");
     expect(readInterrupted(f.storage)).toEqual({
       [bot]: { [asked.id]: channel },

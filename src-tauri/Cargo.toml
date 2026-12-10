@@ -16,7 +16,7 @@ path = "build_test.rs"
 
 [lib]
 name = "buzz_foundation_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [build-dependencies]
 dotenvy = "0.15"
@@ -48,10 +48,11 @@ serde_json = { version = "1", features = ["raw_value"] }
 buzz-audio-client = { git = "https://github.com/block/buzz.git", rev = "e21606bf968b561106d6ca7272d1c6be4031366d" }
 rustls-native-certs = "0.8"
 tokio = { version = "1", features = ["sync", "time", "macros", "process", "io-util", "net", "signal", "fs"] }
-sha2 = "0.10"
+sha2 = "0.11"
+hex = "0.4"
 flate2 = "1"
 tar = { version = "0.4", default-features = false }
-hmac = "0.12"
+hmac = "0.13"
 base64 = "0.23"
 dunce = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
@@ -84,7 +85,6 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 rusqlite = { version = "0.40", features = ["bundled"] }
 
 [dev-dependencies]
-hex = "0.4"
 tokio = { version = "1", features = ["test-util"] }
 secp256k1 = { version = "0.31", features = ["std"] }
 tauri = { version = "=2.12.4", features = ["test"] }
@@ -101,8 +101,8 @@ portable-pty = "0.9"
 libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Pin the small upstream Origin rejection fix; released versions accept browser clients.
-tauri-plugin-mcp-bridge = { git = "https://github.com/hypothesi/mcp-server-tauri", rev = "1d5105e72835b28ca05a75bcd612b9127c12fe94", optional = true }
+# 0.13.3 is the first release that rejects browser WebSocket clients.
+tauri-plugin-mcp-bridge = { version = "0.13.3", optional = true }
 security-framework = { version = "3.7", features = ["OSX_10_15"] }
 security-framework-sys = "2"
 core-foundation = "0.10"

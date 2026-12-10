@@ -103,6 +103,8 @@ export const test = base.extend({
   // browser's zone into it; null leaves the key out so launch shares one.
   profileTimeZone: ["", { option: true }],
   readState: [false, { option: true }],
+  // Pending NIP-SL scheduled messages the viewer has in channels[0].
+  scheduledSends: [0, { option: true }],
   threadUnread: [false, { option: true }],
   presenceThreadAuthors: [0, { option: true }],
   threadUnreadMentions: [false, { option: true }],
@@ -219,6 +221,7 @@ export const test = base.extend({
       profilePicture,
       profileTimeZone,
       readState,
+      scheduledSends,
       threadUnread,
       presenceThreadAuthors,
       threadUnreadMentions,
@@ -344,6 +347,64 @@ export const test = base.extend({
       time = 1700000000,
     ) => finalizeEvent({ kind, tags, content, created_at: time }, key);
     let identityArchives = sign(13535, [["-"]]);
+    const scheduleTime = Math.floor(Date.now() / 1000);
+    const scheduledInstructions = Array.from(
+      { length: typeof scheduledSends === "number" ? scheduledSends : 0 },
+      (_, index) => {
+        const notBefore = scheduleTime + 3600 * (index + 1);
+        // Files only, as the composer writes uploads.
+        const photo = `https://primary.example/media/${"a".repeat(64)}.png`;
+        const notes = `https://primary.example/media/${"b".repeat(64)}.pdf`;
+        const [content, tags = []] = [
+          [`Scheduled fixture message ${index + 1}`],
+          // Formatting and a channel link render as they will once sent.
+          [`**Bold**, \`code\` and [#Beta](buzz://channel/${channels[1]})`],
+          // A long message collapses until opened.
+          [
+            `Long scheduled message\n\n\`\`\`js\n${Array.from({ length: 30 }, (_, line) => `const line${line} = ${line};`).join("\n")}\n\`\`\``,
+          ],
+          [
+            `![photo.png](<${photo}>)\n\n[notes.pdf](<${notes}>)`,
+            [
+              [
+                "imeta",
+                `url ${photo}`,
+                "m image/png",
+                "size 68",
+                `x ${"a".repeat(64)}`,
+                "filename photo.png",
+              ],
+              [
+                "imeta",
+                `url ${notes}`,
+                "m application/pdf",
+                "size 120",
+                `x ${"b".repeat(64)}`,
+                "filename notes.pdf",
+              ],
+            ],
+          ],
+        ][index % 4];
+        const inner = sign(
+          9,
+          [["h", channels[0]], ...tags],
+          content,
+          userKey,
+          notBefore,
+        );
+        return sign(
+          30360,
+          [
+            ["d", (index + 1).toString(16).padStart(32, "0")],
+            ["generation", "1"],
+            ["not_before", String(notBefore)],
+          ],
+          JSON.stringify(inner),
+          userKey,
+          scheduleTime,
+        );
+      },
+    );
     const profiles = new Map(
       ["primary", "secondary"].map((community) => [
         community,
@@ -1216,6 +1277,9 @@ export const test = base.extend({
         .map((entry) => entry.event);
     };
     const answer = (community, filter) => {
+      if (filter.kinds?.includes(30360))
+        return filter.authors?.includes(viewer) ? scheduledInstructions : [];
+      if (filter.kinds?.includes(30361)) return [];
       if (
         (openingAdminSetup || newChatCreation) &&
         (filter.ids || filter.kinds?.includes(9007))
@@ -2077,6 +2141,23 @@ export const test = base.extend({
         relay?.publish(community, event, { requireSubscriber: false });
         return;
       }
+      if (scheduledSends && event.kind === 30360) {
+        // A changed instruction replaces the one with its address; boolean
+        // fixtures also accept newly scheduled messages.
+        const d = event.tags.find(([key]) => key === "d")?.[1];
+        const index = scheduledInstructions.findIndex((item) =>
+          item.tags.some(([key, value]) => key === "d" && value === d),
+        );
+        if (index >= 0) scheduledInstructions[index] = event;
+        else {
+          expect(scheduledSends).toBe(true);
+          scheduledInstructions.push(event);
+        }
+        report.scheduledPublications ??= [];
+        report.scheduledPublications.push(event);
+        relay?.publish(community, event, { requireSubscriber: false });
+        return;
+      }
       if (openSearch && event.kind === 9021) {
         // NIP-29 join: the relay adds an open channel's requester to its roster.
         expect(event.tags).toEqual([["h", OPEN_CHANNEL]]);
@@ -2416,17 +2497,39 @@ export const test = base.extend({
             : {}),
           discovery: (community) => ({
             self: getPublicKey(relayKey),
+            ...(scheduledSends
+              ? {
+                  send_later: {
+                    v: 1,
+                    accepting: true,
+                    kinds: [9],
+                    limitation: {
+                      max_not_before_delta: 10_368_000,
+                      max_pending: 100,
+                      release_window: 900,
+                      text_retention: 604_800,
+                      status_retention: 2_592_000,
+                      max_content_len: 524_288,
+                    },
+                  },
+                  limitation: { max_limit: 500 },
+                }
+              : {}),
             ...(openingAdminSetup || newChatCreation
               ? { supported_nips: [29] }
               : {}),
             // Solo details publications below retain label changes as well as names.
-            ...(ownSoloChannels.length || memberRoleChanges || newChatCreation
+            ...(ownSoloChannels.length ||
+            memberRoleChanges ||
+            newChatCreation ||
+            scheduledSends
               ? {
                   supported_extensions: [
                     ...(ownSoloChannels.length || newChatCreation
                       ? ["nip-cl"]
                       : []),
                     ...(memberRoleChanges ? ["buzz-solo-member-role"] : []),
+                    ...(scheduledSends ? ["nip-sl"] : []),
                   ],
                 }
               : {}),
@@ -2779,7 +2882,10 @@ export const test = base.extend({
                   communityAliases: fixtureAliases,
                   identity: () => userKey.slice(),
                   agentLibrary: () => ({ definitions: [], identities: [] }),
-                  ...(readState || channelLifecycle || memberRoleChanges
+                  ...(readState ||
+                  channelLifecycle ||
+                  memberRoleChanges ||
+                  scheduledSends
                     ? {}
                     : {
                         authority: async () => ({

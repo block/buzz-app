@@ -116,6 +116,11 @@ if that desktop app is up and running.
   empty. Once you’ve typed, they move to the start or end of the line. ⌘[ and ⌘]
   work either way. If a plugin uses ⌘← or ⌘→, change Go back or Go forward in
   Settings → Shortcuts to give it the key.
+- **Reload Buzz** (⌘R; Ctrl+R elsewhere) keeps running agents. Active plugins
+  can also refresh their data from any screen; you do not need to open their
+  pages. A visible plugin page may handle the reload in place. Change the key
+  in **Settings → Shortcuts → Reload Buzz**. **Reload Buzz and restart agents**
+  is a separate command.
 - **Settings** (⌘,, or **Buzz → Settings…** in the Mac app; Ctrl+, elsewhere)
   groups:
   - **Community**: **Profile**, **Local settings** (community address,
@@ -211,17 +216,25 @@ if that desktop app is up and running.
   shows what it did. **Reply** on a reply copied to the channel with **Send to
   channel** continues the thread it came from, unless the copy has replies or a
   draft reply of its own, or its original thread was found deleted. A link
-  written as `<https://…>` gets no preview. **Link previews** draws a card for
-  each linked web page, not links straight to files; your Buzz reads the
+  written as `<https://…>`, or `[label](<https://…>)`, gets no preview. **Link
+  previews** draws a card for each linked web page, not links straight to files; your Buzz reads the
   page, so the site sees your IP. A message previews its first five such
   links; the rest stay plain links.
   A page with no description or image, such as a sign-in wall, gets a card
   only when no other link in the message has a fuller one.
   Turn it off in **Settings → Plugins**. A preview plugin can offer a × that
   removes one link's preview for everyone on your own message or your agent's;
-  Buzz rewrites that link to `<…>`, and the message isn't marked edited.
+  Buzz puts that link's address in `<…>`, keeping any label, and the message
+  isn't marked edited.
   Previews that support drafts appear above the message box once you pause
   typing; their × sends the link as `<…>`.
+- **Thread titles.** In a channel’s **…** menu, choose **Compact rows** (the
+  default) or **Gutter marks** for title-only thread roots. This choice is
+  local to your device and channel. Hover a mark to preview its title rows.
+  Click a preview row to open its thread, or press Escape to dismiss the card.
+  Click the mark to show its title rows inline. Click the mark again or press
+  Escape to close the rows.
+  Command- or Control-click a single mark to open its thread directly.
 - **Message links** open the message in Channels by default. An enabled plugin
   can open a message it recognizes in its own page after Buzz checks access.
 - **Web links.** Right-click a link in a message to open or copy it. When a
@@ -244,6 +257,12 @@ if that desktop app is up and running.
   emoji when you press Space or Enter. ⌘Z brings back what you typed.
   Emoticons in code and links stay as typed. Turn this off in
   **Settings → Appearance → Convert emoticons to emoji**.
+- **Schedule send.** Where the community supports it, the schedule-send button
+  beside the formatting button posts the message later, even if your devices are
+  off then. When that conversation has scheduled messages, a line above the
+  message box shows the count and next send time with **View** to edit,
+  reschedule, send now or cancel them, and shows ones that didn't send.
+  **Scheduled** in the sidebar lists them from every conversation.
 - **Drafts.** Every message box open on a conversation shares its draft. A box
   you aren't working in follows a draft edited, sent or cleared elsewhere. If
   that could lose your work, **This draft changed elsewhere** offers **Keep my
@@ -256,6 +275,8 @@ if that desktop app is up and running.
   again**. If the saved file is moved, deleted or edited, the card offers
   **Download** again. A card that opens in the optional File viewer instead
   has its own download button, which saves another copy each time.
+  A message with several images has **Download all images** in its **More
+  message actions (⋯)** menu, which saves each one to Downloads.
 - **Chats** are **Ongoing** or **Temporary**, which archive after a while
   without messages. The model picker beside Send changes the model for that
   chat. Sharing a chat with a channel shares its whole history.
@@ -336,6 +357,11 @@ if that desktop app is up and running.
 - **Claude Code** runs from Buzz's own copy, which Buzz downloads, checks and
   updates on macOS, Windows and Linux. Windows needs nothing installed beyond
   Buzz: no Git for Windows or bash.
+- **A refused Builderlab identity link** means this device’s identity is linked
+  to another Builderlab account or was previously unlinked. Creating an agent
+  or finishing its setup then offers **Open Builderlab settings**, which keeps
+  the explanation visible and offers **Sign out in Identity**. Sign in with the account
+  used to set up the identity; contact support if it still fails.
 - **An agent's page** has its identity and instructions, settings, **Memory**,
   **Activity** (its past sessions) and plugin tabs such as **Attention**.
   Local Claude and Codex transcripts can open on recent activity. Choose
@@ -537,7 +563,7 @@ For a Git-installed plugin, an agent's update request or a pinned install link
 can switch the tracked branch even when the code is unchanged. Review and
 confirm the update to save the new source; no reinstall is needed.
 
-Manage plugins shows **Update** as soon as the background check finds a newer version, and the top bar shows an **Update** button for it (one menu when several plugins have updates). Hover the button and choose its **×** to hide it until Buzz restarts or a newer version arrives; it stays in Manage plugins. Buzz checks saved folders and eligible Git sources at startup and hourly while the app is visible. Saved folders are checked offline too. Opening Settings or returning to the window does not start a separate check. Automatic Git checks require update support and a network connection. To check a saved folder or Git source yourself, open the plugin’s details and choose **Check for updates**. Choosing **Update** opens a review before installing anything. A new plugin update appears in the top bar at most once per interval: every 2 hours by default, or the choice in **Manage plugins → Update notices**. Manage plugins and the profile menu’s **Plugins** list show every available update at any time.
+Manage plugins shows **Update** as soon as the background check finds a newer version, and the top bar shows an **Update** button for it (one menu when several plugins have updates). Hover the button and choose its **×** to hide it until Buzz restarts or a newer version arrives; it stays in Manage plugins. Buzz checks plugins that support updates, whether installed from a folder or Git, at startup and hourly while the app is visible; turn this off per plugin with **Check for updates automatically** in its menu. Saved folders are checked offline too. Opening Settings or returning to the window does not start a separate check. Automatic checks require update support; Git sources also need a network connection. To check a saved folder or Git source yourself, open the plugin’s details and choose **Check for updates**. Choosing **Update** opens a review before installing anything. A new plugin update appears in the top bar at most once per interval: every 2 hours by default, or the choice in **Manage plugins → Update notices**. Manage plugins and the profile menu’s **Plugins** list show every available update at any time.
 
 A plugin runs with the same reach as Buzz itself, with no sandbox. Install
 one only if you trust its author with your account and your computer. An optional
@@ -682,8 +708,11 @@ computer running Buzz, then select **Retry upload**.
 - **Buzz needs a newer version of macOS**: the Mac's web engine is older than
   Safari 17.4. Install every update in Software Update, including Safari on
   macOS 12 or 13, then reopen Buzz.
-- **Having trouble connecting**: Buzz keeps retrying, and saved conversations
-  stay readable meanwhile.
+- **Having trouble connecting**: the conversation you have open says so in a
+  small line above its message box. The same line shows in the sidebar list,
+  in a conversation that is still loading and on Messages with nothing
+  selected, when those can't load. Buzz keeps retrying on its own, and saved
+  conversations stay readable meanwhile.
 - **Refused by a community**: the notice says what to do, such as sign in,
   switch accounts, or ask an admin for access.
 - **Asked to sign in again after a wake or a short outage**: if Buzz couldn't

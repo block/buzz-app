@@ -84,7 +84,7 @@ impl Key {
         let hash = Sha256::digest(serialized);
         let signature = self.schnorr(&hash).ok_or("Could not sign relay event")?;
         Ok(serde_json::json!({
-            "id": format!("{hash:x}"), "pubkey": pubkey,
+            "id": hex::encode(hash), "pubkey": pubkey,
             "created_at": event.created_at, "kind": event.kind,
             "tags": event.tags, "content": event.content, "sig": signature
         }))

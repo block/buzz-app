@@ -94,7 +94,7 @@ impl Secret {
             vec![
                 vec!["u".into(), url.into()],
                 vec!["method".into(), "POST".into()],
-                vec!["payload".into(), format!("{:x}", Sha256::digest(body))],
+                vec!["payload".into(), hex::encode(Sha256::digest(body))],
                 vec![
                     "nonce".into(),
                     nonce.iter().map(|b| format!("{b:02x}")).collect(),
@@ -173,7 +173,7 @@ impl Secret {
         secret.non_secure_erase();
         pair.non_secure_erase();
         Ok(
-            json!({"id": format!("{hash:x}"), "pubkey": self.pubkey, "created_at": created_at,
+            json!({"id": hex::encode(hash), "pubkey": self.pubkey, "created_at": created_at,
             "kind": kind, "tags": tags, "content": content, "sig": signature}),
         )
     }
@@ -365,12 +365,12 @@ fn memory_address(
     conversation: &nostr::nips::nip44::v2::ConversationKey,
     slug: &str,
 ) -> Result<String> {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     let mut mac = Hmac::<sha2::Sha256>::new_from_slice(conversation.as_bytes())
         .map_err(|_| "Invalid memory address")?;
     mac.update(b"agent-memory/v1/d-tag\0");
     mac.update(slug.as_bytes());
-    Ok(format!("{:x}", mac.finalize().into_bytes()))
+    Ok(hex::encode(mac.finalize().into_bytes()))
 }
 
 /// V1 starts only unrestricted, verified NIP-OA credentials. Conditional grants
@@ -430,7 +430,7 @@ pub(crate) fn test_attestation(agent: &str) -> String {
 mod memory_tests {
     use super::*;
     use base64::Engine;
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     use nostr::{
         key::{PublicKey as NostrPublicKey, SecretKey as NostrSecretKey},
         nips::nip44::v2::{self, ConversationKey},
@@ -458,7 +458,7 @@ mod memory_tests {
             mac.update(slug.as_bytes());
             assert_eq!(
                 event["tags"][0],
-                serde_json::json!(["d", format!("{:x}", mac.finalize().into_bytes())])
+                serde_json::json!(["d", hex::encode(mac.finalize().into_bytes())])
             );
             let ciphertext = Engine::decode(
                 &base64::engine::general_purpose::STANDARD,

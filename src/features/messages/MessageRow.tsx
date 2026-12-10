@@ -1,4 +1,6 @@
+import { isThreadTitleLine, threadTitleText } from "./thread-title-line";
 import { ForwardedMessage } from "./ForwardedMessage";
+import { DownloadImagesMenuItem } from "./MediaDownloadAction";
 import { requestWork, isSettledWork } from "../agents/request-work";
 import {
   ActivityDisclosure,
@@ -109,7 +111,6 @@ import {
 } from "../conversation/ContributionBoundary";
 import type { ChannelMessage, Profile } from "../relay/contracts";
 import { AgentDeclineNotes } from "./AgentDeclineNotes";
-import { plainText } from "../markdown/plain-text";
 import { DeliveryNotice } from "./DeliveryNotice";
 import { useReferenceDirectory } from "./ReferenceText";
 import { withoutRelayNotice } from "../relay/relayed-from";
@@ -1261,6 +1262,12 @@ function MessageRowContent({
           <>
             {managementItems("more")}
             {overflowItems}
+            <DownloadImagesMenuItem
+              messageId={row.id}
+              attachments={attachmentGroups.flat()}
+              drawn={drawn}
+              media={attachmentList.media}
+            />
             {activityItem}
             {actionItems("more", !!target)}
           </>
@@ -1578,7 +1585,9 @@ function MessageRowContent({
             {/* Bubbles end a group with its avatar; a flat list starts with it. */}
             {!renderMessage &&
               (!(flat ? stackPrevious : stackNext) || avatarFocused) && (
-                <div className={styles.messageAvatar}>{avatar}</div>
+                <div className={styles.messageAvatar} data-message-avatar="">
+                  {avatar}
+                </div>
               )}
             {!renderMessage && flat && stackPrevious && (
               <span className={styles.continuationTime}>
@@ -2428,26 +2437,10 @@ const titleLine = (
   }: MessageRowProps,
   renderer: MessageRenderer | undefined,
 ) =>
-  !!row.threadTitle &&
-  !renderer &&
-  !/[\r\n]/.test(row.content.trim()) &&
-  !!titleText(row.content) &&
-  !row.threadRootId &&
   layout === "timeline" &&
   !!onOpenThread &&
-  (startsThreads || row.replyCount > 0) &&
-  row.delivery !== "failed" &&
-  row.delivery !== "unknown" &&
-  !!row.content.trim() &&
-  !row.attachments.length &&
-  !row.forward &&
-  !row.diff &&
-  !row.agentEnvelope &&
-  !row.pluginRequest &&
-  !row.audience &&
-  !row.workflowOwnerId &&
-  !row.membership &&
-  !row.huddle;
+  !renderer &&
+  isThreadTitleLine(row, startsThreads);
 
 /** A top-level message whose signer marked it as only its thread's title
  * reads as one line in the timeline: who started it, the title, the thread's
@@ -2465,7 +2458,7 @@ function ThreadTitleRow(props: MessageRowProps) {
     row.authorId,
     props.profile?.name ?? row.authorId.slice(0, 10),
   );
-  const title = titleText(row.content);
+  const title = threadTitleText(row.content);
   return (
     <FullMessageRow
       {...props}
@@ -2573,12 +2566,6 @@ function ThreadTitleRow(props: MessageRowProps) {
       )}
     />
   );
-}
-
-/** A thread title as one line of text, Markdown flattened and spoilers
- * hidden as notifications show them; empty when nothing would show. */
-function titleText(content: string) {
-  return plainText(content, { limit: 280 });
 }
 
 // Subscribe only for mounted thread buttons. Evidence and reading remain session-owned;

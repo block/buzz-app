@@ -57,6 +57,12 @@ export function apply(ctx: Context) {
   const settings: DeviceSettings | undefined = ctx.reflect.get("deviceSettings");
   const mode: SettingState | undefined = settings?.get("appearance.mode");
   void mode?.schema.type;
+  const stopReload: (() => void) | undefined = ctx.shortcuts.onReload?.(async () => {});
+  stopReload?.();
+  // @ts-expect-error Reload observers receive no context or event payload.
+  ctx.shortcuts.onReload?.((event: KeyboardEvent) => {});
+  // @ts-expect-error Old hosts omit the observer API; feature-detect it.
+  ctx.shortcuts.onReload(() => {});
   const seen: Seen | undefined = ctx.reflect.get("seen");
   const key = "example.plugin/welcome";
   if (seen?.has(key) === false) seen.mark(key);
@@ -354,16 +360,21 @@ export function apply(ctx: Context) {
   const badCount: SidebarSectionContribution = { ...section, rows: { snapshot: () => [{ id: "bad", label: "Bad", count: "two" }], subscribe: () => () => {} } };
   void badCount;
   const hostRows: SidebarRows | undefined = ctx.reflect.get("sidebarRows");
+  const supportsSortModifiers: true | undefined = hostRows?.sortModifiers;
+  void supportsSortModifiers;
   const decoration: SidebarRowContribution = {
     version: 1, id: "details",
     render: (row, Default) => row.kind === "dm" ? createElement("div", { title: row.label }, Default) : Default,
     sortModes: [{ id: "reverse", label: "Reverse", compare: (a, b) => b.label.localeCompare(a.label) }],
+    sortModifiers: [{ id: "active", label: "Active first", defaultEnabled: false, compare: (a, b) => Number(b.selected) - Number(a.selected) }],
   };
   hostRows?.register(decoration);
   // @ts-expect-error Host row contribution versions are explicit.
   hostRows?.register({ ...decoration, version: 2 });
   // @ts-expect-error Render results must be elements or an intentional null.
   hostRows?.register({ version: 1, id: "invalid", render: () => "text" });
+  // @ts-expect-error Sort modifier defaults are booleans.
+  hostRows?.register({ version: 1, id: "bad-mod", sortModifiers: [{ id: "x", label: "X", defaultEnabled: "yes", compare: () => 0 }] });
   ctx.pages.register({
     id: "other",
     title: "Other",

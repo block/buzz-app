@@ -820,6 +820,8 @@ fn bundled_manifests_for(gateway: Option<&gateway::Native>) -> Vec<Manifest> {
         .expect("drafts-sent manifest"),
         serde_json::from_str(include_str!("../../../src/bundled/reminders/manifest.json"))
             .expect("reminders manifest"),
+        serde_json::from_str(include_str!("../../../src/bundled/scheduled/manifest.json"))
+            .expect("scheduled manifest"),
         serde_json::from_str(include_str!("../../../src/bundled/bestie/manifest.json"))
             .expect("bestie manifest"),
         serde_json::from_str(include_str!("../../../src/bundled/usage/manifest.json"))
@@ -913,6 +915,7 @@ fn enabled_by_default(id: &str) -> bool {
             | "buzz.watching"
             | "buzz.pairing"
             | "buzz.inbox"
+            | "buzz.scheduled"
             | "buzz.repos"
             | "buzz.agents"
             | "buzz.claude-code"
@@ -1891,9 +1894,12 @@ impl Manager {
                     "disable" => p.enabled = false,
                     "enable-update-checks" | "disable-update-checks" => {
                         if p.manifest.updates.is_none()
-                            || !matches!(p.current_source, Some(InstallSource::Git(_)))
+                            || !matches!(
+                                p.current_source,
+                                Some(InstallSource::Git(_) | InstallSource::Folder(_))
+                            )
                         {
-                            return Err("This plugin does not support Git update checks".into());
+                            return Err("This plugin does not support update checks".into());
                         }
                         p.update_checks = Some(action == "enable-update-checks");
                     }
@@ -2330,7 +2336,7 @@ fn valid_hash(s: &str) -> Result<()> {
     }
 }
 fn hash(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    hex::encode(Sha256::digest(bytes))
 }
 fn read_limited(path: &Path) -> Result<String> {
     if !fs::symlink_metadata(path)
@@ -2960,15 +2966,27 @@ mod tests {
 
     #[test]
     fn update_check_choices_survive_reinstall_update_rollback_and_restart() {
+        let folder = tempfile::tempdir().unwrap();
+        // Folder installs follow the same update-check choice as Git installs.
+        for source in [
+            super::InstallSource::Git(super::GitSource {
+                repository: "https://example.com/plugins.git".into(),
+                reference: "main".into(),
+                path: ".".into(),
+                commit: None,
+            }),
+            super::InstallSource::Folder(
+                super::ReloadSource::folder(folder.path().into(), ".".into()).unwrap(),
+            ),
+        ] {
+            update_check_choices_persist(Some(source));
+        }
+    }
+
+    fn update_check_choices_persist(source: Option<super::InstallSource>) {
         let temp = tempfile::tempdir().unwrap();
         let open = || Manager::open(Some(temp.path().into()), "test", false).unwrap();
         let manager = open();
-        let source = Some(super::InstallSource::Git(super::GitSource {
-            repository: "https://example.com/plugins.git".into(),
-            reference: "main".into(),
-            path: ".".into(),
-            commit: None,
-        }));
         let directory = tempfile::tempdir().unwrap();
         let release = |policy: Option<bool>| {
             let mut manifest = serde_json::json!({

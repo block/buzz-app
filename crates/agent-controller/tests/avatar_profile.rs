@@ -32,7 +32,7 @@ fn signed(content: &str, at: u64, kind: u16) -> Value {
         &SecretKey::from_byte_array(bytes).unwrap(),
     );
     let sig = Secp256k1::new().sign_schnorr_no_aux_rand(&hash, &pair);
-    json!({"id":format!("{hash:x}"), "pubkey":PUB, "created_at":at, "kind":kind, "tags":tags, "content":content, "sig":sig.to_string()})
+    json!({"id":hex::encode(hash), "pubkey":PUB, "created_at":at, "kind":kind, "tags":tags, "content":content, "sig":sig.to_string()})
 }
 fn verify(event: &Value) {
     let hash = Sha256::digest(
@@ -46,7 +46,7 @@ fn verify(event: &Value) {
         ]))
         .unwrap(),
     );
-    assert_eq!(event["id"], format!("{hash:x}"));
+    assert_eq!(event["id"], hex::encode(hash));
     let key: XOnlyPublicKey = PUB.parse().unwrap();
     let sig: Signature = event["sig"].as_str().unwrap().parse().unwrap();
     Secp256k1::verification_only()
@@ -179,7 +179,7 @@ fn request_authentication_binds_the_exact_query_or_publication_and_body() {
         let tags = event["tags"].as_array().unwrap();
         assert!(tags.contains(&json!(["u", url])));
         assert!(tags.contains(&json!(["method", "POST"])));
-        assert!(tags.contains(&json!(["payload", format!("{:x}", Sha256::digest(body))])));
+        assert!(tags.contains(&json!(["payload", hex::encode(Sha256::digest(body))])));
     }
 }
 

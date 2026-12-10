@@ -250,6 +250,7 @@ test.describe("scoped Members history", () => {
       messageId: app.exact.root.id,
       panel: "members",
     };
+    await page.waitForFunction(() => !!window.fixtureNavigation);
     expect(
       await page.evaluate(
         (target) => window.fixtureNavigation.open(target),

@@ -10298,6 +10298,25 @@ it("joins a Delete already running instead of starting another", async () => {
   expect(native.forget).toHaveBeenCalledOnce();
 });
 
+it("says an agent is being deleted while its Delete runs", async () => {
+  const { service } = await setup();
+  await service.create({ type: "example/echo", name: "Echo" });
+  let release: () => void = () => {};
+  leaveChannels.mockImplementationOnce(
+    () => new Promise<void>((resolve) => (release = resolve)),
+  );
+  const removing = service.remove(bot);
+  await vi.waitFor(() => expect(leaveChannels).toHaveBeenCalledOnce());
+  await expect(service.save(bot, { name: "Renamed" })).rejects.toThrow(
+    "Echo is being deleted.",
+  );
+  expect(await service.readModelSettings(bot)).toEqual({
+    unavailable: "Echo is being deleted.",
+  });
+  release();
+  await removing;
+});
+
 it("keeps an unfinished Delete stopped after a relaunch, and finishes it only when Delete runs again", async () => {
   const storage = memoryStorage();
   const first = await setup({ storage });

@@ -4279,10 +4279,15 @@ export class AgentsService extends Service implements Agents {
     const agent = this.liveAgent(key);
     return agent ? mcpStatus(agent.config) : undefined;
   }
-  /** Why a membership a Delete or Remove left half done can't be used: it
-   * stays stopped, with its config unbound, until the removal is retried. */
+  /** Why a membership being removed, or one a Delete or Remove left half
+   * done, can't be used: it stays stopped, with its config unbound, until the
+   * removal finishes or is retried. */
   private unfinishedRemoval(member: Member) {
     if (!member.deleting) return undefined;
+    if (this.deleting.has(member.pubkey))
+      return `${member.name} is being deleted.`;
+    if (this.leaving.has(member.key))
+      return `${member.name} is being removed from this community.`;
     return this.liveRows(member.pubkey).some((row) => !row.deleting)
       ? `${member.name}'s Remove from this community didn't finish. Remove it again to finish.`
       : `${member.name}'s Delete didn't finish. Delete it again to finish.`;

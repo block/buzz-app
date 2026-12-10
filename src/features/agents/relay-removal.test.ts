@@ -555,3 +555,27 @@ it("settles every leave it started before failing, handling each refusal as it s
   await expect(stopping).rejects.toThrow();
   expect(done).toBe(true);
 });
+
+it("drops an earlier Delete's unsent owner removal once the agent leaves that channel itself", async () => {
+  const foreign = `${"c".repeat(8)}-channel`;
+  const { fixture, instance } = setup(viewer, { [foreign]: [agent.pubkey] });
+  fixture.removal.fail = new Error("restricted: not authorized");
+  fixture.removal.failKind = 9001;
+  await expect(
+    removeAgentFromChannels(
+      instance.session,
+      agent.pubkey,
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow();
+  expect(instance.session.outbox?.snapshot()).toHaveLength(1);
+  await removeAgentFromChannels(
+    instance.session,
+    agent.pubkey,
+    new AbortController().signal,
+    async (id) => {
+      fixture.channels[id] = [];
+    },
+  );
+  expect(instance.session.outbox?.snapshot()).toEqual([]);
+});

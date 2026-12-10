@@ -239,6 +239,10 @@ export async function removeAgentFromChannels(
   signal.throwIfAborted();
   // Nothing new is signed or published for a cancelled Delete.
   const active = () => !signal.aborted;
+  const removal = (id: string) => (event: EventData) =>
+    event.kind === 9001 &&
+    event.tags.some(([name, value]) => name === "h" && value === id) &&
+    event.tags.some(([name, value]) => name === "p" && value === pubkey);
   // Keep each operation as it is enqueued: a later enqueue can still throw,
   // for example when the outbox is full. Each holds its outcome, handled as
   // it starts, so a refusal waits unhandled for nothing.
@@ -262,13 +266,7 @@ export async function removeAgentFromChannels(
     }
     for (const { id } of removing) {
       if (!outbox) break;
-      const previous = await resumable(
-        outbox,
-        (event) =>
-          event.kind === 9001 &&
-          event.tags.some(([name, value]) => name === "h" && value === id) &&
-          event.tags.some(([name, value]) => name === "p" && value === pubkey),
-      );
+      const previous = await resumable(outbox, removal(id));
       // Retry reuses the outbox's own operation, including an unknown result.
       let event: string;
       if (previous) {
@@ -322,12 +320,20 @@ export async function removeAgentFromChannels(
     throw new Error(
       `The relay did not confirm it left ${remaining.map(({ id }) => label(id)).join(", ")}. Retry.`,
     );
-  // The rosters confirm the outcome; nothing is left for the outbox to retry.
-  await Promise.all(
-    operations.flatMap(({ event }) =>
+  // The rosters confirm the outcome; nothing is left for the outbox to retry,
+  // including an owner's removal an earlier Delete left where it left itself.
+  const left = selfLeaving.map(({ id }) => removal(id));
+  await Promise.all([
+    ...operations.flatMap(({ event }) =>
       event && outbox ? [outbox.dismiss(event)] : [],
     ),
-  );
+    ...(outbox?.snapshot() ?? [])
+      .filter(
+        ({ event, delivery }) =>
+          delivery !== "sending" && left.some((matches) => matches(event)),
+      )
+      .map(({ event }) => outbox?.dismiss(event.id)),
+  ]);
 }
 
 /** The relay's reason, without the agent publish's own wrapping. */

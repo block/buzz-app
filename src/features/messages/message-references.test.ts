@@ -67,3 +67,28 @@ it("resolves channel labels from the receiving community's channel list", () => 
   expect(channelLinkLabel("buzz://channel/design", channels)).toBe("#design");
   expect(channelLinkLabel("buzz://channel/unknown", channels)).toBeUndefined();
 });
+it("finds channels named with spaces, punctuation and shared prefixes in a large directory", () => {
+  const crowd = Array.from({ length: 5000 }, (_, i) => ({
+    id: `crowd-${i}`,
+    name: `team-${i}-room`,
+  }));
+  const named = [
+    { id: "plain", name: "design" },
+    { id: "longer", name: "design team" },
+    { id: "dots", name: "v1.2 (beta)" },
+    { id: "accent", name: "café ☕" },
+    { id: "dupe-a", name: "ops" },
+    { id: "dupe-b", name: "ops" },
+    { id: "gone", name: "old", archived: true },
+  ];
+  const text =
+    "Ping #design team, then #v1.2 (beta) and #café ☕, not #old or #team-4999-roomy. See #team-4998-room. #ops";
+  const refs = messageReferences(text, [], new Map(), [...crowd, ...named], []);
+  // `#ops` names two channels, so it is ambiguous and left plain.
+  expect(refs.map(({ label, id }) => ({ label, id }))).toEqual([
+    { label: "#design team", id: "longer" },
+    { label: "#v1.2 (beta)", id: "dots" },
+    { label: "#café ☕", id: "accent" },
+    { label: "#team-4998-room", id: "crowd-4998" },
+  ]);
+});

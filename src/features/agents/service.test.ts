@@ -30101,3 +30101,76 @@ it("gives channel templates saved teams on a host without native agents", async 
   await service.removeTeam("crew");
   expect(service.local()).toMatchObject({ status: "unavailable", teams: [] });
 });
+
+it("moves the progress of every stream of an agent with many watches on a tick without delay", async () => {
+  // The clock that times the tick stays real.
+  vi.useFakeTimers({
+    now: 1_700_000_000_000,
+    toFake: [
+      "Date",
+      "setTimeout",
+      "clearTimeout",
+      "setInterval",
+      "clearInterval",
+    ],
+  });
+  try {
+    // A watch names at most a hundred channels: twenty watches, 2000 streams.
+    const channels = Array.from(
+      { length: 2000 },
+      (_, index) =>
+        `0b8e2a3c-1d4f-4a5b-8c6d-${index.toString(16).padStart(12, "0")}`,
+    );
+    const watches = Object.fromEntries(
+      Array.from({ length: 20 }, (_, index) => [
+        `watch/chat${index}`,
+        {
+          ...chat["watch/chat"],
+          channels: channels.slice(index * 100, (index + 1) * 100),
+        },
+      ]),
+    );
+    const storage = memoryStorage();
+    const { service } = await setup({
+      storage,
+      identities: [echo],
+      extend: ({ session }) => {
+        // Every channel of the watch is live, so a tick moves its progress.
+        vi.spyOn(session.live, "snapshot").mockReturnValue({
+          status: "connected",
+          routes: channels.map((id) => ({
+            id: `channel:${id}`,
+            channelId: id,
+            status: "live",
+            replay: "unknown",
+          })),
+        } as unknown as ReturnType<typeof session.live.snapshot>);
+      },
+    });
+    await service.save(bot, {
+      attentionEnabled: true,
+      attention: {
+        ...watches,
+        "watch/channel": null,
+      },
+    });
+    const through = () =>
+      Object.values(watchCheckpoints(storage)).map(({ through }) => through);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+    const first = through();
+    expect(first).toHaveLength(channels.length);
+    await vi.advanceTimersByTimeAsync(5_000);
+    const started = performance.now();
+    await vi.advanceTimersByTimeAsync(5_000);
+    const elapsed = performance.now() - started;
+    // Each stream moved on, and the tick took a small part of a second: it
+    // took about a second when each stream copied every other's progress.
+    expect(through().every((value, index) => value > (first[index] ?? 0))).toBe(
+      true,
+    );
+    expect(elapsed).toBeLessThan(500);
+  } finally {
+    vi.useRealTimers();
+  }
+});

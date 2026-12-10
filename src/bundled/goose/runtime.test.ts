@@ -5948,6 +5948,61 @@ describe("goose turns through the agent gateway", () => {
     }
   });
 
+  it("waits out a reload in place before reopening at the route its new session gets, and never for another identity", async () => {
+    // Cmd+R reloads the community in place: its session is cleared, so the
+    // route is pending with no access check in flight until the new one.
+    let route: GatewayRoute = {
+      kind: "blocked",
+      revision: 3,
+      gatewayOrigin: "https://gateway.example",
+      reason: "readiness_pending",
+      message: "Gateway pending",
+    };
+    let next: GatewayRoute = { ...enabled, revision: 4 };
+    const g = gateway();
+    const forwarding = new GatewayForwarding(
+      { id: "buzz.goose", revision: "r1" },
+      { upstream: "goose", native: "goose" },
+      async () => ({ lists: ["", ""], proxied: false }),
+      g.native,
+      {
+        routeFor: () => route,
+        routeForTurn: async () => route,
+        subscribeRoute: () => () => {},
+      },
+    );
+    const f = setup({ forwarding, provider: "databricks" });
+    const settle = vi.fn(async () => {
+      route = next;
+      return true;
+    });
+    Object.assign(f.agent, { settle });
+    try {
+      await f.deliver(root, dispatched());
+      await vi.waitFor(() => expect(g.calls).toContain("close 1"));
+      expect(settle).toHaveBeenCalledWith(expect.any(AbortSignal), true);
+      expect(g.opens.map((open) => open.routeRevision)).toEqual([4]);
+      expect(f.fake.geese).toHaveLength(1);
+      // A new session for another identity never takes the turn.
+      route = { ...enabled, revision: 5 };
+      next = {
+        ...enabled,
+        revision: 6,
+        identity: { ...identity, human_pubkey: "b".repeat(64) },
+      };
+      await f.deliver(message("2", "Again"), dispatched());
+      await vi.waitFor(() =>
+        expect(f.published.map((event) => event.content)).toContainEqual(
+          expect.stringContaining("gateway access changed"),
+        ),
+      );
+      expect(g.opens).toHaveLength(1);
+      expect(f.fake.geese).toHaveLength(1);
+    } finally {
+      f.runtime.dispose();
+    }
+  });
+
   it("fails a turn whose route keeps moving before its generation opens", async () => {
     let route: GatewayRoute = enabled;
     const g = gateway();

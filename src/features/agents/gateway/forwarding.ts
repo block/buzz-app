@@ -228,6 +228,10 @@ export class GatewayForwarding {
     turn: Readonly<{
       binding: GatewayBinding;
       context: TurnContext;
+      /** Waits out a reload of the agent's community in place and the
+       * access check its new session starts (`AgentHandle.settle`), before
+       * a route that moved on is read again. */
+      settle?: (signal: AbortSignal) => Promise<unknown>;
     }>,
     signal: AbortSignal,
   ): Promise<Generation> {
@@ -241,24 +245,35 @@ export class GatewayForwarding {
           !(error instanceof Error && error.message === CHANGED)
         )
           throw error;
-        const next = await this.moved(agent, route, turn.binding, signal);
+        const next = await this.moved(agent, route, turn, signal);
         if (!next) throw error;
         route = next;
       }
     }
   }
 
-  /** The route `route` moved on to, once any readiness check in flight
-   * settles, when it still enables the harness for `binding`; else
-   * undefined, and the turn fails as the route changed. */
+  /** The route `route` moved on to, once a reload in place and any
+   * readiness check in flight settle, when it still enables the harness for
+   * the turn's binding; else undefined, and the turn fails as the route
+   * changed. */
   private async moved(
     agent: AgentKey,
     route: EligibleRoute,
-    binding: GatewayBinding,
+    {
+      binding,
+      settle,
+    }: Readonly<{
+      binding: GatewayBinding;
+      settle?: (signal: AbortSignal) => Promise<unknown>;
+    }>,
     signal: AbortSignal,
   ): Promise<EligibleRoute | undefined> {
     const { routeForTurn } = this.routes;
     if (!routeForTurn) return;
+    // A reload in place clears the membership's session, so its route is
+    // pending with no check in flight until the new session is fed.
+    await settle?.(signal).catch(() => undefined);
+    signal.throwIfAborted();
     const next = await routeForTurn(
       agent,
       AbortSignal.any([signal, AbortSignal.timeout(TURN_READINESS_WAIT_MS)]),

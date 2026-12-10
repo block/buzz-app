@@ -1,5 +1,8 @@
 import type { OpenLayer } from "../../features/messages/view-layer";
-import type { RetainedVisitUpdate } from "../../features/navigation/history";
+import type {
+  NavigationEntry,
+  RetainedVisitUpdate,
+} from "../../features/navigation/history";
 import type { OpenTarget, ViewLayer } from "../../features/navigation/targets";
 import {
   sheetVisitUpdate,
@@ -16,7 +19,7 @@ export type ConversationTarget = Extract<OpenTarget, { kind: "conversation" }>;
 
 /** Visits retired together, and the one that takes their place. */
 export type Dismissal = Readonly<{
-  visits(visit: OpenTarget): boolean;
+  visits(visit: OpenTarget, id: string): boolean;
   fallback: OpenTarget;
   updateRetained?: RetainedVisitUpdate;
 }>;
@@ -69,12 +72,13 @@ const openerView = (visit: OpenTarget | undefined) =>
  * Return to the opener page if it is beneath the retired visits and no tab
  * or layer stays over the conversation. */
 export function inlineDismissal(
-  current: OpenTarget | undefined,
+  current: NavigationEntry | undefined,
   rootId: string,
   besideTab = false,
   beneath?: (visits: Dismissal["visits"]) => OpenTarget | undefined,
 ): Dismissal | undefined {
-  const target = conversation(current);
+  if (!current) return;
+  const target = conversation(current.target);
   if (target?.inline !== rootId) return;
   const named = withoutInlineSheet(target);
   const {
@@ -85,7 +89,7 @@ export function inlineDismissal(
     ...alone
   } = named;
   const rest = besideTab ? alone : named;
-  const visits = sheetVisits(target, rootId);
+  const visits = sheetVisits(target, rootId, current.id);
   const keepsConversation = besideTab || !!named.layer || !!named.detail;
   const opener = keepsConversation ? undefined : beneath?.(visits);
   return {
@@ -141,11 +145,11 @@ export function canonicalInline(
  * its tab takes their place. The tab of another conversation's thread has no
  * visit here, so the conversation alone does. */
 export function inlineToTab(
-  current: OpenTarget | undefined,
+  current: NavigationEntry | undefined,
   rootId: string,
 ): Dismissal | undefined {
   const dismissal = inlineDismissal(current, rootId);
-  const target = conversation(current);
+  const target = conversation(current?.target);
   if (!dismissal || !target) return;
   return {
     ...dismissal,

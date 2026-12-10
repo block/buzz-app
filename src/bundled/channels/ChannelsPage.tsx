@@ -2510,7 +2510,7 @@ function ChannelWorkspace({
     // A visit that names a tab beside the sheet leaves that tab to the side
     // pane's own selection.
     const dismissal = inlineDismissal(
-      navigator?.snapshot().entry.target,
+      navigator?.snapshot().entry,
       rootId,
       !!routedThread,
       (visits) =>
@@ -2560,7 +2560,7 @@ function ChannelWorkspace({
   const moveInlineToTab = (rootId: string) => {
     const entry = navigator?.snapshot().entry;
     const target = entry?.target;
-    const dismissal = inlineToTab(target, rootId);
+    const dismissal = inlineToTab(entry, rootId);
     if (!entry || !dismissal || target?.kind !== "conversation") return;
     tabState.leaveVisit();
     tabState.openThreadTab(

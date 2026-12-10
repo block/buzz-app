@@ -676,6 +676,7 @@ export class SoloNavigationService extends Service implements SoloNavigation {
       draftContext: true,
       teamRowChannelGroups: true,
       teamRowControls: true,
+      teamRowTiles: true,
       state(binding) {
         current(binding);
         const registered = host

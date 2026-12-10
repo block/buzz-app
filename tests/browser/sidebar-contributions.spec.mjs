@@ -2,7 +2,10 @@ import { test as appTest } from "./fixture.mjs";
 import { test, expect } from "./playwright-test.mjs";
 import {
   clickSidebarHeadingAction,
+  closeMenus,
   closeSettings,
+  moreActionsButton,
+  openMenu,
   openPage,
   openSettings,
   selectSettingsSection,
@@ -2100,6 +2103,82 @@ appTest.describe("Focus", () => {
       await expect(
         page.getByRole("menuitem", { name: "New chat", exact: true }),
       ).toBeVisible();
+    },
+  );
+});
+
+// Tiles wrap in a real grid: an empty wrapper takes a cell only in layout.
+appTest.describe("Team-row tiles", () => {
+  appTest.use({
+    channelIds: ["alpha", "beta", "gamma", "delta"],
+    channelNames: {
+      alpha: "Alpha",
+      beta: "Beta",
+      gamma: "Gamma",
+      delta: "Delta",
+    },
+  });
+
+  appTest(
+    "draw a Team-row channel as a plain tile with its group's dot in icons",
+    async ({ page, app }) => {
+      await page.goto(
+        `${app.origin}/?solo-region-fixture&team-row-channel-group&team-row-tiles`,
+      );
+      await openPage(page, "Messages");
+      const team = page.locator('[data-sidebar-section="channels"]');
+      const alpha = team.locator('button[data-channel-id="alpha"]');
+      // The list keeps the group on the row.
+      await expect(
+        page.locator('[data-team-row-channel-group="alpha"]'),
+      ).toBeVisible();
+      await clickSidebarHeadingAction(moreActionsButton(page, "Team"));
+      await expect(openMenu(page, "More actions for Team")).toBeVisible();
+      await page.getByRole("menuitemradio", { name: "Icons" }).click();
+      await closeMenus(page);
+      await expect(team.locator('[data-card-display="icons"]')).toBeAttached();
+
+      // The tile has no room for the group: none of it mounts.
+      await expect(page.locator("[data-team-row-channel-group]")).toHaveCount(
+        0,
+      );
+      await expect(page.locator("[data-solo-channel-group]")).toHaveCount(0);
+      await expect(
+        page.getByRole("button", { name: "Toggle alpha tasks" }),
+      ).toHaveCount(0);
+      await expect(
+        page.getByRole("button", { name: "Channel task" }),
+      ).toHaveCount(0);
+      // Its dot sits on the tile's lower half and says why.
+      await expect(alpha).toHaveAccessibleDescription("2 tasks need you");
+      const dot = team.locator("[data-tile-attention]");
+      await expect(dot).toHaveCount(1);
+      const tile = await alpha.boundingBox();
+      const mark = await dot.boundingBox();
+      expect(mark.x + mark.width / 2).toBeGreaterThan(tile.x + tile.width / 2);
+      expect(mark.y + mark.height / 2).toBeGreaterThan(
+        tile.y + tile.height / 2,
+      );
+      expect(mark.x + mark.width).toBeLessThanOrEqual(tile.x + tile.width + 1);
+      await alpha.hover();
+      await expect(page.getByRole("tooltip")).toHaveText(
+        "Alpha · 2 tasks need you",
+      );
+
+      // A hidden row leaves no cell: every grid cell holds a tile.
+      await expect(team.locator('button[data-channel-id="beta"]')).toHaveCount(
+        0,
+      );
+      const cells = team.locator("[data-card-row]");
+      for (const cell of await cells.all())
+        if (await cell.isVisible())
+          await expect(cell.locator("button[data-channel-id]")).toHaveCount(1);
+      // Tab leaves the tile for the next one, not a hidden group control.
+      await alpha.focus();
+      await page.keyboard.press("Tab");
+      await expect(
+        team.locator('button[data-channel-id="delta"]'),
+      ).toBeFocused();
     },
   );
 });

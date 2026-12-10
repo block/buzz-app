@@ -154,6 +154,12 @@ The host rechecks the row’s channel membership before calling `onSelect`.
 With `placement: "team-row"`, the channel group uses the native
 Team menu and ignores these entries.
 
+When a Team card shows its channels as icons, a Team-row group stays out of
+the channel's tile: the tile has no disclosure, task action, row controls or
+content. Check `teamRowTiles === true` on the region handle before passing
+`tileAttention`, short text such as "2 tasks need you". While it is set, the
+tile shows a dot and gives that text in its hint and accessible description.
+
 Check `ctx.conversation.workspaceSlots?.headerActions === true` when you
 render, before passing `headerActions` to `ui.Workspace`. The Channels
 workspace renders those controls in the main tab's toolbar, before the

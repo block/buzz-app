@@ -21,3 +21,9 @@
   justify-content: space-between;
   gap: var(--space-half);
 }
+
+/* A row a contribution hides keeps its empty wrapper. A list gives it no
+   height; a tile grid would give it a cell. */
+[data-card-display="icons"] .rows > .row:empty {
+  display: none;
+}

@@ -102,6 +102,8 @@ export type SoloRegionHandle = Readonly<{
   teamRowChannelGroups: true;
   /** `ui.ChannelGroup` renders `rowControls` in Team-row placement. */
   teamRowControls: true;
+  /** A Team-row group stays out of a channel tile, which shows `tileAttention`. */
+  teamRowTiles: true;
   /** The same device state as component props, available before mount. */
   state(binding: SoloRegionBinding): SoloRegionProps["state"];
   /** Open New chat for this region. Its first send creates the chat with this
@@ -201,6 +203,11 @@ export type SoloChannelGroupProps = Readonly<{
   /** Shows the disclosure, task action and content with the channel's Team
    * sidebar row, which stays the heading, instead of in the region. */
   placement?: "team-row";
+  /** Team-row placement only. A card shown as icons draws the channel as a
+   * tile without the group: no disclosure, task action, row controls or
+   * content. While this is set, the tile shows a dot and gives this text, e.g.
+   * "2 tasks need you", in its hint and accessible description. */
+  tileAttention?: string | undefined;
   children?: ReactNode;
 }>;
 export type SoloWorkspaceProps = Readonly<{

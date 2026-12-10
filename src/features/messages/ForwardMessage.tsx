@@ -29,7 +29,7 @@ import { MessageMarkdown } from "./MessageMarkdown";
 import { useReferenceDirectory } from "./ReferenceText";
 import { useChannelIdentityNames } from "../identity-names/react";
 import { useConversationPresentation } from "../conversation/ConversationPresentation";
-import { agentUnavailable, canMessageAgent } from "../agents/choices";
+import { agentUnavailable } from "../agents/choices";
 import {
   RecipientPicker,
   type RecipientChannel,
@@ -509,11 +509,7 @@ function ForwardMessageDialog({
                 session.profiles.snapshot().get(person.pubkey)?.isAgent) &&
                 !session.agentChoices
                   .snapshot()
-                  .identities.some(
-                    (choice) =>
-                      choice.pubkey === person.pubkey &&
-                      canMessageAgent(choice),
-                  ))
+                  .identities.some((choice) => choice.pubkey === person.pubkey))
             )
               throw new Error(
                 "This agent is no longer available for direct messages. Choose another person.",

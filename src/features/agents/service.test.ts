@@ -14413,11 +14413,18 @@ it("gives no live message again after a restart when a polled watch hears more b
     });
     await vi.advanceTimersByTimeAsync(2_000);
     // Ten a second: more than it keeps as heard between two reads.
-    const sent: ReturnType<typeof posted>[] = [];
+    // These are already verified at the fake relay boundary. Signing 600
+    // messages here measures crypto throughput, not checkpoint/restart behavior.
+    const sent: RelayEvent[] = [];
     for (let second = 0; second < 60; second++) {
-      const batch = Array.from({ length: 10 }, (_, index) =>
-        posted(`live ${second}.${index}`, nowSeconds()),
-      );
+      const batch = Array.from({ length: 10 }, (_, index) => {
+        const live = event(
+          (second * 10 + index + 1).toString(16).padStart(64, "0"),
+          { content: `live ${second}.${index}`, created_at: nowSeconds() },
+        );
+        proven.add(live);
+        return live;
+      });
       first.history.push(...batch);
       sent.push(...batch);
       first.emit({ events: batch, channelId: channel });

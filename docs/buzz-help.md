@@ -565,6 +565,16 @@ confirm the update to save the new source; no reinstall is needed.
 
 Manage plugins shows **Update** as soon as the background check finds a newer version, and the top bar shows an **Update** button for it (one menu when several plugins have updates). Hover the button and choose its **×** to hide it until Buzz restarts or a newer version arrives; it stays in Manage plugins. Buzz checks plugins that support updates, whether installed from a folder or Git, at startup and hourly while the app is visible; turn this off per plugin with **Check for updates automatically** in its menu. Saved folders are checked offline too. Opening Settings or returning to the window does not start a separate check. Automatic checks require update support; Git sources also need a network connection. To check a saved folder or Git source yourself, open the plugin’s details and choose **Check for updates**. Choosing **Update** opens a review before installing anything. A new plugin update appears in the top bar at most once per interval: every 2 hours by default, or the choice in **Manage plugins → Update notices**. Manage plugins and the profile menu’s **Plugins** list show every available update at any time.
 
+On supporting builds, an enabled plugin can choose a bundled sound for existing
+notifications. It cannot enable extra alerts or override Mute, disabled categories,
+the master notifications/Sound switches or a category set to Silent. Disabling
+that plugin restores the usual sounds; the plugin owns any sound-choice settings.
+The optional Conversation sounds example puts **Custom channel sound** below
+Members in **View channel details**, and **Notification sound** in a DM's **View
+chat details**. Its choice covers all eligible sounds from that conversation;
+**Use default** restores normal category sounds. Global Notifications settings
+stay unchanged. It requires a supporting build and explicit plugin installation.
+
 A plugin runs with the same reach as Buzz itself, with no sandbox. Install
 one only if you trust its author with your account and your computer. An optional
 [plugin trust file](plugin-trust.md) restricts external plugins to trusted

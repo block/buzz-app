@@ -7,6 +7,11 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import type { ConversationExtensions } from "../../features/conversation/contracts";
+import {
+  ContributionBoundary,
+  contributionKey,
+} from "../../features/conversation/ContributionBoundary";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import {
   ChannelLifecycleUnconfirmed,
@@ -52,6 +57,12 @@ import { channelDurationLabel } from "./ChannelDurationField";
 import { writeClipboardText } from "../../shared/clipboard";
 import { useCopyFeedback } from "../../shared/CopyFeedback";
 import { diagnosticsAvailable } from "../../features/developer/mode";
+
+const emptyDetailsRows = () => noDetailsRows;
+const noDetailsRows: ReturnType<
+  NonNullable<ConversationExtensions["detailsRows"]>["snapshot"]
+> = [];
+const noSubscription = () => () => {};
 
 const MAX_DATE_SECONDS = 8_640_000_000_000;
 const editPencil = (
@@ -104,6 +115,7 @@ export function ChannelSettingsPanel({
   close,
   children,
   setupTools,
+  detailsRows,
   details,
   lifecycle,
   membership,
@@ -117,6 +129,7 @@ export function ChannelSettingsPanel({
   close(): void;
   children: ReactNode;
   setupTools?: ReactNode;
+  detailsRows?: ConversationExtensions["detailsRows"];
   details?: ChannelDetailsCapability;
   /** With `membership`, offers the community owner/admin auto-join switch. */
   lifecycle?: ChannelLifecycleCapability | undefined;
@@ -128,6 +141,10 @@ export function ChannelSettingsPanel({
   onOpenLink?(url: string): boolean;
 }) {
   const tabbed = !!usePanelTabHost();
+  const rows = useSyncExternalStore(
+    detailsRows?.subscribe ?? noSubscription,
+    detailsRows?.snapshot ?? emptyDetailsRows,
+  );
   const header = useRef<HTMLDivElement>(null);
   const descriptionEditButton = useRef<HTMLButtonElement>(null);
   const panelId = useId();
@@ -351,7 +368,8 @@ export function ChannelSettingsPanel({
                 {(channel.members ||
                   showAccess ||
                   showDuration ||
-                  showAutoJoin) && (
+                  showAutoJoin ||
+                  (session && rows.length > 0)) && (
                   <SettingsGroup>
                     {channel.members && (
                       <SettingsRow
@@ -360,6 +378,25 @@ export function ChannelSettingsPanel({
                         onOpen={openMembers}
                       />
                     )}
+                    {session &&
+                      [...rows]
+                        .sort((a, b) =>
+                          a.key < b.key ? -1 : a.key > b.key ? 1 : 0,
+                        )
+                        .map((entry) => {
+                          const Row = entry.component;
+                          return (
+                            <ContributionBoundary
+                              key={`${contributionKey(entry)}:${scope}:${channel.id}`}
+                              resetIdentity={session}
+                              fallback={
+                                <p role="status">{entry.title} unavailable</p>
+                              }
+                            >
+                              <Row session={session} channelId={channel.id} />
+                            </ContributionBoundary>
+                          );
+                        })}
                     {showAccess && channel.visibility && openMembers && (
                       <AccessRow
                         access={generalAccessValue({

@@ -407,7 +407,20 @@ export type LinkPreviewSettings = Readonly<{
   subscribe(listener: () => void): () => void;
   open(section: string): void;
 }>;
+/** Personal controls rendered below Members in channel/DM details. The host
+ * owns the surrounding SettingsGroup; return preference rows, not a panel.
+ * Read existing session snapshots and recheck access before acting. */
+export type ConversationDetailsRowProps = Readonly<{
+  session: RelaySession;
+  channelId: string;
+}>;
+export type ConversationDetailsRow = Readonly<{
+  id: string;
+  title: string;
+  component: ComponentType<ConversationDetailsRowProps>;
+}>;
 export type ConversationExtensions = Readonly<{
+  detailsRows?: ContributionReader<ConversationDetailsRow> | undefined;
   attachments?: ContributionReader<AttachmentRenderer>;
   messages?: ContributionReader<MessageRenderer>;
   actions?: ContributionReader<MessageAction>;

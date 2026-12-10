@@ -1992,14 +1992,14 @@ function Composer({
     !!submission?.attachments,
     host ? [scope, `${draftKey}:files`] : undefined,
   );
-  // A scheduled edit's files, kept and added, apart from the draft's staged ones.
+  // A scheduled edit's files, kept and added, apart from the draft's staged
+  // ones. Each composer has its own: another composer on this draft (media
+  // review beside a thread) never touches this one's edit.
   const scheduledFiles = useAttachmentDraft(
     session,
-    `${scope}:${draftKey}:scheduled`,
+    `${scope}:${draftKey}:scheduled:${inputId}`,
     channelId,
   );
-  // An edit left by unmounting takes its new uploads with it.
-  useEffect(() => () => scheduledFiles.store.clear(), [scheduledFiles.store]);
   const composerFiles = replacing ? scheduledFiles : attachments;
   const sentFiles = composerFiles.items;
   // The relay refuses a type only at upload, after the file's chip is shown.

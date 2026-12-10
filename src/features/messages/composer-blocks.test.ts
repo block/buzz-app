@@ -325,3 +325,84 @@ it("joins a formatted paragraph into a preceding code block as plain text", () =
     expected.toJSON(),
   );
 });
+
+it.each([
+  ["bullet", bullet_list, "- onetwo\n- three"],
+  ["ordered", ordered_list, "1. onetwo\n2. three"],
+])(
+  "rejoins a split %s list when a second Backspace merges a lifted item back into the previous one",
+  (_, listType, markdown) => {
+    const firstItem = list_item.create(null, prose("one"));
+    const node = doc.create(
+      null,
+      listType.create(null, [
+        firstItem,
+        list_item.create(null, prose("two")),
+        list_item.create(null, prose("three")),
+      ]),
+    );
+    const secondItemStart = 1 + firstItem.nodeSize + 2;
+
+    const lifted = run(at(node, secondItemStart), composerJoinBackward);
+    if (!lifted) throw new Error("expected first Backspace to lift item");
+    const merged = run(lifted, composerJoinBackward);
+    if (!merged) throw new Error("expected second Backspace to merge item");
+    expect(merged.doc.toJSON()).toEqual(
+      doc
+        .create(
+          null,
+          listType.create(null, [
+            list_item.create(null, prose("onetwo")),
+            list_item.create(null, prose("three")),
+          ]),
+        )
+        .toJSON(),
+    );
+    expect(merged.selection.from).toBe(3 + "one".length);
+    expect(composerMarkdown(projectComposerDocument(merged.doc).draft)).toBe(
+      markdown,
+    );
+  },
+);
+
+it("joins adjacent same-type lists when removing a blank line between them, but keeps mixed list types separate", () => {
+  const first = bullet_list.create(null, list_item.create(null, prose("one")));
+  const second = bullet_list.create(null, list_item.create(null, prose("two")));
+  const sameType = doc.create(null, [first, paragraph.create(), second]);
+  const expectedMerged = doc.create(
+    null,
+    bullet_list.create(null, [
+      list_item.create(null, prose("one")),
+      list_item.create(null, prose("two")),
+    ]),
+  );
+
+  const backward = run(at(sameType, first.nodeSize + 1), composerJoinBackward);
+  if (!backward) throw new Error("expected Backspace to remove blank line");
+  expect(backward.doc.toJSON()).toEqual(expectedMerged.toJSON());
+  expect(composerMarkdown(projectComposerDocument(backward.doc).draft)).toBe(
+    "- one\n- two",
+  );
+
+  const forward = run(at(sameType, first.nodeSize - 3), composerJoinForward);
+  expect(forward?.doc.toJSON()).toEqual(expectedMerged.toJSON());
+
+  const mixed = doc.create(null, [
+    first,
+    paragraph.create(),
+    ordered_list.create(null, list_item.create(null, prose("two"))),
+  ]);
+  const mixedAfter = run(at(mixed, first.nodeSize + 1), composerJoinBackward);
+  if (!mixedAfter) throw new Error("expected Backspace to remove blank line");
+  expect(mixedAfter.doc.toJSON()).toEqual(
+    doc
+      .create(null, [
+        first,
+        ordered_list.create(null, list_item.create(null, prose("two"))),
+      ])
+      .toJSON(),
+  );
+  expect(composerMarkdown(projectComposerDocument(mixedAfter.doc).draft)).toBe(
+    "- one\n\n1. two",
+  );
+});

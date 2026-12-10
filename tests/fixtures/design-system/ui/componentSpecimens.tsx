@@ -80,6 +80,7 @@ import { useId, useRef, useState } from "react";
 import { KeyboardShortcut } from "../../../../src/shared/design-system/ui/KeyboardShortcut";
 import { CountBadge } from "../../../../src/shared/design-system/ui/CountBadge";
 import { Badge } from "../../../../src/shared/design-system/ui/Badge";
+import { Meter } from "../../../../src/shared/design-system/ui/Meter";
 import { Switch } from "../../../../src/shared/design-system/ui/Switch";
 import {
   Slider,
@@ -115,6 +116,8 @@ import { ComponentAnatomy } from "./ComponentAnatomy";
 import { Panel } from "../../../../src/shared/design-system/ui/Panel";
 import { FullPageSurface } from "../../../../src/shared/design-system/ui/FullPageSurface";
 import { PreviewCard } from "../../../../src/shared/design-system/ui/PreviewCard";
+import { ScrollRow } from "../../../../src/shared/design-system/ui/ScrollRow";
+import { ContentCard } from "../../../../src/shared/design-system/ui/ContentCard";
 import type { ChipAddress } from "../../../../src/shared/design-system/chips/address";
 import { chipFaces } from "../../../../src/shared/design-system/chips/faceResolver";
 import { ComposerSpecimen } from "./ComposerSpecimen";
@@ -2625,6 +2628,27 @@ export const COMPONENT_SPECIMENS: Record<string, () => ReactNode> = {
   "avatar-stack": AvatarStackSpecimen,
   "shimmer-text": ShimmerTextSpecimen,
   "typing-dots": TypingDotsSpecimen,
+  "content-card": () => (
+    <ContentCard href="https://example.com/article">
+      <span className="flex flex-col gap-0.5">
+        <span className="text-body-sm">A page title</span>
+        <span className="text-caption text-subtle">example.com</span>
+      </span>
+    </ContentCard>
+  ),
+  "scroll-row": () => (
+    <ScrollRow className="gap-2" style={{ width: "20rem" }}>
+      {["One", "Two", "Three"].map((title) => (
+        <a
+          key={title}
+          href={`https://example.com/${title}`}
+          className="block w-56 rounded-row border border-standard p-2 text-body-sm"
+        >
+          {title}
+        </a>
+      ))}
+    </ScrollRow>
+  ),
   "preview-card": PreviewCardSpecimen,
   "inline-chip": InlineChipSpecimen,
   "full-page-surface": FullPageSurfaceSpecimen,
@@ -2695,6 +2719,24 @@ export const COMPONENT_SPECIMENS: Record<string, () => ReactNode> = {
       <Badge size="xs" tone="success">
         Best match
       </Badge>
+      <Badge size="xs" tone="warning">
+        Size limit
+      </Badge>
+      <Badge size="xs" tone="danger">
+        Save paused
+      </Badge>
+    </div>
+  ),
+  meter: () => (
+    <div className="flex w-48 flex-col gap-3">
+      <Meter label="Doc size" value={92} max={100} valueText="92% used" />
+      <Meter
+        label="Doc size"
+        value={92}
+        max={100}
+        valueText="92% used"
+        compact
+      />
     </div>
   ),
   "count-badge": () => (

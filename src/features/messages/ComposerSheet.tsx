@@ -625,6 +625,8 @@ function SheetRoot({
             (details.reason === "escape-key" && behindModal(popup.current)))
         ) {
           details.cancel();
+          // The modal over the sheet owns Escape; let it reach that modal.
+          if (details.reason === "escape-key") details.allowPropagation();
           return;
         }
         onOpenChange(next);

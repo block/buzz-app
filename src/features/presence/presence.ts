@@ -12,6 +12,9 @@ type Subject = {
   revision: number;
 };
 const minute = () => 60000 + Math.random() * 5000;
+const startGate = () => 5000 + Math.random() * 1000;
+/** Headroom past a failure's next scheduled read for that read's transit. */
+const TRANSIT = 15000;
 /** Unexpired evidence kept for subjects no longer shown, so a remount paints
  * it immediately instead of waiting for the next gated read. */
 const RETAINED = 1024;
@@ -39,7 +42,8 @@ export function createPresence(
     closed = false,
     reading = false;
   let nextRead = Infinity,
-    readGate = 0;
+    readGate = 0,
+    failedUntil = -Infinity;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let controller: AbortController | undefined;
   let publisher: AbortController | undefined;
@@ -179,10 +183,7 @@ export function createPresence(
       );
       if (closed || owned.signal.aborted || controller !== owned) return;
       if (values === null)
-        readGate = nextRead = Math.max(
-          readGate,
-          Date.now() + 5000 + Math.random() * 1000,
-        );
+        readGate = nextRead = Math.max(readGate, Date.now() + startGate());
       else {
         for (const [key, subject] of captured)
           if (
@@ -198,20 +199,31 @@ export function createPresence(
                 : "unknown",
             );
           }
+        failedUntil = -Infinity;
         nextRead = Math.min(nextRead, Date.now() + minute());
       }
     } catch (error) {
       if (closed || owned.signal.aborted || controller !== owned) return;
-      for (const [key, subject] of captured)
-        if (revisions.get(key) === subject.revision) change(subject, "unknown");
+      // A failed read is not evidence: unexpired statuses stay until their
+      // lease ends. One failure retries at the start gate, which lands inside
+      // the lease when it fails fast; a failure that takes the 10s timeout can
+      // still leave a few seconds unknown. A read that starts before the
+      // previous failure's window ends and fails again waits a minute,
+      // however it was started; the window covers the next scheduled read.
+      const repeated = now < failedUntil;
       const retry =
         error &&
         typeof error === "object" &&
         "retryAfterMs" in error &&
-        typeof error.retryAfterMs === "number"
+        typeof error.retryAfterMs === "number" &&
+        Number.isFinite(error.retryAfterMs) &&
+        error.retryAfterMs >= 0
           ? error.retryAfterMs
           : 0;
-      readGate = nextRead = Date.now() + Math.max(minute(), retry);
+      const settled = Date.now();
+      readGate = nextRead =
+        settled + Math.max(repeated ? minute() : startGate(), retry);
+      failedUntil = Math.max(readGate, settled + 60000) + TRANSIT;
     } finally {
       // The broker starts its gate after transit. Measure from settlement so
       // shorter transit on the next read cannot spend a second busy interval.

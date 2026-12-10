@@ -102,6 +102,8 @@ export type Generation = Readonly<{
    * owner attaching late still sees it. */
   revoked: Promise<void>;
   isRevoked(): boolean;
+  /** The gateway's 401 or 403 that revoked it, if one did. */
+  refused(): number | undefined;
   /** goose: names its session, once, before its first prompt. */
   associate(session: string): Promise<void>;
   /** goose: registers the child a live delegate `call` named. */
@@ -128,6 +130,9 @@ const RETRY: ForwardRetry = { delays: [250, 1_000, 2_500] };
 const KEYS = new Map<AgentKey, string>();
 export const CHANGED =
   "This agent's gateway access changed as the turn started, so it didn't run. Try again.";
+/** A turn the gateway itself refused: its status, not a route change. */
+export const refusedBy = (status: number) =>
+  `The agent gateway refused this agent's request (HTTP ${status}), so the turn stopped. Sign in again, or choose another model in the agent's settings, then retry.`;
 export const UNAVAILABLE =
   "Buzz couldn't start forwarding to the agent gateway on this device, so the turn didn't run.";
 /** Native's answer when its local proxy can't listen: the only open or push
@@ -255,6 +260,7 @@ export class GatewayForwarding {
       closed = resolve;
     });
     let admitted = false;
+    let refused: number | undefined;
     const onEvent = (event: ForwardEvent) => {
       if (event.type === "closed") closed();
       // Model requests: discovery alone isn't the harness's turn reaching it.
@@ -265,8 +271,10 @@ export class GatewayForwarding {
       if (
         event.type === "finished" &&
         (event.status === 401 || event.status === 403)
-      )
+      ) {
+        refused ??= event.status;
         this.routes.invalidateRoute?.(agent, route.revision);
+      }
     };
     let opened: ForwardOpened | undefined;
     for (let attempt = 0; ; attempt++) {
@@ -310,6 +318,7 @@ export class GatewayForwarding {
       revision: route.revision,
       revocation,
       isRevoked: () => revoked,
+      refused: () => refused,
       admitted: () => admitted,
       noProxy: noProxy(inherited.lists),
     });
@@ -329,12 +338,14 @@ export class GatewayForwarding {
       revision,
       revocation,
       isRevoked,
+      refused,
       admitted,
       noProxy,
     }: Readonly<{
       revision: number;
       revocation: Promise<void>;
       isRevoked: () => boolean;
+      refused: () => number | undefined;
       admitted: () => boolean;
       noProxy: string;
     }>,
@@ -349,6 +360,7 @@ export class GatewayForwarding {
       noProxy,
       revoked: revocation,
       isRevoked,
+      refused,
       seal: () => {
         if (sealed || closing) return;
         sealed = true;

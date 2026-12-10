@@ -100,6 +100,8 @@ export type SoloRegionHandle = Readonly<{
   draftContext: true;
   /** `ui.ChannelGroup` accepts `placement: "team-row"`. */
   teamRowChannelGroups: true;
+  /** `ui.ChannelGroup` renders `rowControls` in Team-row placement. */
+  teamRowControls: true;
   /** The same device state as component props, available before mount. */
   state(binding: SoloRegionBinding): SoloRegionProps["state"];
   /** Open New chat for this region. Its first send creates the chat with this
@@ -151,6 +153,24 @@ export type SoloHeaderLeading = Readonly<{
   /** Render the intact controls in a non-interactive anchor, for example for a hover card. */
   wrapControls?(controls: ReactNode): ReactNode;
 }>;
+/** A plugin control on a Team sidebar row, right after the channel name. */
+export type SoloRowControl = Readonly<{
+  /** Stable within the group; the host keys and orders by array position. */
+  id: string;
+  /** Non-interactive artwork, drawn as given (the host does not clip it). */
+  icon?: ReactNode;
+  /** Visible text. At least one of icon or text. Dropped below 12rem when an icon exists. */
+  text?: string;
+  /** Accessible name and tooltip. */
+  label: string;
+  /** The control's destination is open: aria-current="page" and the selected fill. */
+  selected?: boolean;
+  onActivate(): void;
+  /** Optional item in the Team row's Actions and context menus that runs onActivate. */
+  menuItem?: Readonly<{ label: string }>;
+  /** Render the intact control in a non-interactive anchor, e.g. a hover card. */
+  wrapControls?(controls: ReactNode): ReactNode;
+}>;
 export type SoloHeaderMenuAction = Pick<
   SoloRegionAction,
   "id" | "label" | "onSelect"
@@ -166,6 +186,8 @@ export type SoloChannelGroupProps = Readonly<{
   /** Offered only while the host permits starting a chat from this channel. */
   onNewTask?(): void;
   headerLeading?: SoloHeaderLeading | undefined;
+  /** Team-row placement only: controls after the channel name, in order. Other placements ignore them. */
+  rowControls?: readonly SoloRowControl[] | undefined;
   /** Entries in the Solo channel overflow, after View channel details.
    * The host ignores these in Team-row placement. */
   headerMenuActions?:

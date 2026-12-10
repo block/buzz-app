@@ -464,6 +464,8 @@ export function useToastNotification() {
       /** Let people reach the action when the source is a modal. */
       reachableOverModal?: boolean;
     },
+    /** Milliseconds shown; Infinity holds it until dismissed. */
+    duration?: number,
   ) => {
     // The card stays focusable while Sonner animates it out; act once.
     let acted = false;
@@ -496,7 +498,7 @@ export function useToastNotification() {
         {
           id: crypto.randomUUID(),
           toasterId,
-          duration: action ? (action.timeout ?? 8000) : 4000,
+          duration: duration ?? (action ? (action.timeout ?? 8000) : 4000),
         },
       ),
     );

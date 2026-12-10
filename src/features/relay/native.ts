@@ -53,7 +53,10 @@ import { parseEvents, type RelayWriter } from "./transport";
 import type { ChannelMedia } from "./store";
 import { communityGitRepository } from "../repos/git";
 import { validateLifecycleTemplate } from "./channel-lifecycle-protocol";
-import { validateMemberAdministrationTemplate } from "../channel-members/administration-protocol";
+import {
+  isAdminAddition,
+  validateMemberAdministrationTemplate,
+} from "../channel-members/administration-protocol";
 import { validateDetailsTemplate } from "./channel-details-protocol";
 import { validateArchiveRequestTemplate } from "./identity-archive-protocol";
 import { workflowHost, workflowRunsPath } from "../workflows/http";
@@ -81,7 +84,7 @@ import {
   type MemoryListing,
 } from "../agents/memory";
 import type { AgentLibrary } from "../agents/library";
-import { observerFrame } from "../agents/observer";
+import { OBSERVER_KIND, observerFrame } from "../agents/observer";
 import { ARTIFACT_KIND } from "../agents/agent-config-artifacts";
 import {
   acceptPublish,
@@ -93,6 +96,8 @@ import {
   type Signer,
 } from "./transport";
 import { nativeSidebar } from "./native-sidebar";
+import { liveReplayLag } from "./live";
+import { scheduledSendLimits as readScheduledSendLimits } from "./scheduled-sends-protocol";
 import { readApiFailure, type CommunityRefusal } from "./http-admission";
 
 async function nativeReadInvoke<T>(
@@ -515,6 +520,9 @@ export async function connectNativeTransport(
   const searchSort =
     Array.isArray(info.supported_extensions) &&
     info.supported_extensions.includes("buzz-search-sort");
+  const directMessageAgents =
+    Array.isArray(info.supported_extensions) &&
+    info.supported_extensions.includes("buzz-dm-agents");
   const searchFrom =
     Array.isArray(info.supported_extensions) &&
     info.supported_extensions.includes("buzz-search-from");
@@ -523,11 +531,13 @@ export async function connectNativeTransport(
     | undefined;
   const artifactSync = artifacts?.sync?.version === 1;
   const artifactFrameBytes = artifactFrameLimit(info);
+  const scheduledSendLimits = readScheduledSendLimits(info);
   const transport = await connectSignedTransport(
     nativeRelaySigner(origin),
     origin,
     author,
     nativeSocket,
+    liveReplayLag(info),
   );
   signal?.throwIfAborted();
   const writer = transport.writer;
@@ -577,6 +587,13 @@ export async function connectNativeTransport(
       );
     },
   });
+  const memberAdministrationWriter = commandWriter(
+    "member-administration",
+    (event) => {
+      if (!isAdminAddition(event, transport.viewer ?? ""))
+        validateMemberAdministrationTemplate(event, transport.viewer ?? "");
+    },
+  );
   // Capabilities describe implemented host operations, not everything this key can sign.
   return {
     ...transport,
@@ -672,9 +689,7 @@ export async function connectNativeTransport(
     ),
     channelDetails: commandWriter("channel-details", validateDetailsTemplate),
     memberAdministration: {
-      ...commandWriter("member-administration", (event) =>
-        validateMemberAdministrationTemplate(event, transport.viewer ?? ""),
-      ),
+      ...memberAdministrationWriter,
       ...(soloMemberRoleUpdates
         ? { soloMemberRoleUpdates: true as const }
         : {}),
@@ -734,11 +749,9 @@ export async function connectNativeTransport(
           ? {
               channel: history.channelId,
               history:
-                history.includeHistory === "ask"
-                  ? "ask"
-                  : history.includeHistory
-                    ? "include"
-                    : undefined,
+                history.includeHistory === true
+                  ? "include"
+                  : history.includeHistory || undefined,
             }
           : {}),
       }).catch((error: unknown) => {
@@ -808,6 +821,29 @@ export async function connectNativeTransport(
     },
 
     agentActivity: true,
+    async signAgentControl(agent, payload, signal) {
+      signal.throwIfAborted();
+      const event = eventDto(
+        await invoke("relay_agent_control", {
+          community: origin,
+          agent,
+          payload,
+        }),
+      );
+      signal.throwIfAborted();
+      if (
+        event.kind !== OBSERVER_KIND ||
+        event.pubkey !== transport.viewer ||
+        JSON.stringify(event.tags) !==
+          JSON.stringify([
+            ["p", agent],
+            ["agent", agent],
+            ["frame", "control"],
+          ])
+      )
+        throw new Error("Invalid agent control");
+      return event;
+    },
     subscribe(callbacks) {
       let active = true;
       let observerGeneration: number | null = null;
@@ -823,7 +859,7 @@ export async function connectNativeTransport(
           listening = next;
           callbacks.state(snapshot);
         },
-        telemetry(event, generation) {
+        telemetry(event, generation, stale) {
           if (generation !== observerGeneration || !listening) return;
           const epoch = observerEpoch;
           void invoke("relay_agent_observer", { community: origin, event })
@@ -834,7 +870,7 @@ export async function connectNativeTransport(
                 observerEpoch === epoch &&
                 observerGeneration === generation
               )
-                callbacks.observer?.(observerFrame(value), generation);
+                callbacks.observer?.(observerFrame(value), generation, stale);
             })
             .catch(() => {
               /* Invalid encrypted telemetry is not chat traffic. */
@@ -943,6 +979,18 @@ export async function connectNativeTransport(
       return { repository, token };
     },
     ...nativeSidebar(transport),
+    ...(scheduledSendLimits
+      ? {
+          scheduledSends: {
+            limits: scheduledSendLimits,
+            async readLimits(readSignal: AbortSignal) {
+              return readScheduledSendLimits(
+                await nativeRelayInfo(origin, readSignal),
+              );
+            },
+          },
+        }
+      : {}),
     reminders: {
       async decode(events, signal) {
         signal.throwIfAborted();
@@ -1109,6 +1157,7 @@ export async function connectNativeTransport(
       nativeAttachmentUpload(origin, file, signal, progress, preparation),
     ...(channelIdentity ? { channelIdentity: true as const } : {}),
     ...(searchSort ? { searchSort: true as const } : {}),
+    ...(directMessageAgents ? { directMessageAgents: true as const } : {}),
     ...(searchFrom ? { searchFrom: true as const } : {}),
     ...(artifactSync ? { artifactSync: true as const } : {}),
     verifiedProfiles: verifiedProfileAuthority(info),
@@ -1118,6 +1167,11 @@ export async function connectNativeTransport(
     writer: {
       ...writer,
       kinds: [...nativeWriteKinds, ...(creation ? [9007] : [])],
+      async sign(event, signal) {
+        if (isAdminAddition(event, transport.viewer ?? ""))
+          return memberAdministrationWriter.sign(event, signal);
+        return writer.sign(event, signal);
+      },
       async publish(event, signal) {
         // The relay rejects old events before deduplication. An explicit retry
         // can confirm the original ID, but must never silently re-date it.
@@ -1137,6 +1191,10 @@ export async function connectNativeTransport(
           if (found.some((value) => value.id === event.id)) return "";
           throw new PublishRejected(OLD_EVENT_NOT_FOUND);
         }
+        if (isAdminAddition(event, transport.viewer ?? ""))
+          return (
+            (await memberAdministrationWriter.publish(event, signal)) ?? ""
+          );
         return (await writer.publish(event, signal)) ?? "";
       },
     },

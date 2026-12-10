@@ -705,7 +705,6 @@ export function SoloWorkspaces({
             }
             actions={
               <>
-                {trailing?.hasInteractiveDecoration && newTask}
                 {overflow}
                 {newTask == null &&
                   (trailing?.metadata == null ||
@@ -729,7 +728,7 @@ export function SoloWorkspaces({
                         )}
                     </>
                   )}
-                {!trailing?.hasInteractiveDecoration && newTask}
+                {newTask}
               </>
             }
           >
@@ -1475,7 +1474,8 @@ function ChatActionsMenu({
       />
       <MenuPopup
         aria-label={`Actions for ${title}`}
-        align="end"
+        side="right"
+        align="start"
         finalFocus={restoreFocus}
       >
         {menuContent}

@@ -137,6 +137,10 @@ import TablerBellIcon from "@tabler/icons-react/dist/esm/icons/IconBell.mjs";
 export const BellIcon = defineIcon("tabler", TablerBellIcon);
 import TablerBellSlashIcon from "@tabler/icons-react/dist/esm/icons/IconBellOff.mjs";
 export const BellSlashIcon = defineIcon("tabler", TablerBellSlashIcon);
+import TablerBellPlusIcon from "@tabler/icons-react/dist/esm/icons/IconBellPlus.mjs";
+export const BellPlusIcon = defineIcon("tabler", TablerBellPlusIcon);
+import TablerBellMinusIcon from "@tabler/icons-react/dist/esm/icons/IconBellMinus.mjs";
+export const BellMinusIcon = defineIcon("tabler", TablerBellMinusIcon);
 import TablerPinIcon from "@tabler/icons-react/dist/esm/icons/IconPinned.mjs";
 export const PinIcon = defineIcon("tabler", TablerPinIcon);
 import TablerPinOffIcon from "@tabler/icons-react/dist/esm/icons/IconPinnedOff.mjs";
@@ -345,6 +349,9 @@ import TablerTimerIcon from "@tabler/icons-react/dist/esm/icons/IconStopwatch.mj
 export const TimerIcon = defineIcon("tabler", TablerTimerIcon);
 import TablerClockIcon from "@tabler/icons-react/dist/esm/icons/IconClockHour4.mjs";
 export const ClockIcon = defineIcon("tabler", TablerClockIcon);
+
+import TablerClockUpIcon from "@tabler/icons-react/dist/esm/icons/IconClockUp.mjs";
+export const ClockUpIcon = defineIcon("tabler", TablerClockUpIcon);
 import TablerBulbIcon from "@tabler/icons-react/dist/esm/icons/IconBulb.mjs";
 export const BulbIcon = defineIcon("tabler", TablerBulbIcon);
 import TablerTerminalWindowIcon from "@tabler/icons-react/dist/esm/icons/IconTerminal2.mjs";

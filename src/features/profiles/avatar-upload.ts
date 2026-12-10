@@ -8,7 +8,10 @@ import {
 import { nativeIdentityEnabled } from "../identity/service";
 import { nativeMediaUrl } from "../relay/native";
 import { connectCommunityTransport } from "../communities/connection";
-import { communityDestination } from "../communities/destination";
+import {
+  communityDestination,
+  RelayPolicyError,
+} from "../communities/destination";
 import {
   animatedAvatarPicture,
   avatarSource,
@@ -38,7 +41,12 @@ export function avatarPreview(
 ): string | undefined {
   const source = avatarSource(value);
   if (!source || !community || source.startsWith("data:")) return source;
-  return communityMedia(community)(source, size);
+  try {
+    return communityMedia(community)(source, size);
+  } catch (error) {
+    if (error instanceof RelayPolicyError) return undefined;
+    throw error;
+  }
 }
 
 /** Relay-hosted media of one community through the host's media adapter. */

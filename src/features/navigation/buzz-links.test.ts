@@ -600,7 +600,20 @@ it("parses same-community HTTPS /open/ navigation links like buzz:// links", () 
       `buzz://issue?owner=${owner}&d=demo-repo&id=${event}`,
       "buzz",
     ],
+    [`${origin}/open/dm/new?to=${owner}`, `buzz://dm/new?to=${owner}`, "buzz"],
   ] as const;
+  const stripAt = (target: ReturnType<typeof buzzLinkTarget>) => {
+    if (
+      target?.kind === "page" &&
+      target.route?.params &&
+      typeof target.route.params === "object" &&
+      "at" in target.route.params
+    ) {
+      const { at: _, ...rest } = target.route.params as Record<string, unknown>;
+      return { ...target, route: { ...target.route, params: rest } };
+    }
+    return target;
+  };
   for (const [httpsHref, buzzHref, kind] of cases) {
     expect(isBuzzLink(httpsHref, origin), httpsHref).toBe(true);
     expect(canonicalBuzzLink(httpsHref, origin), httpsHref).toBe(buzzHref);
@@ -608,8 +621,8 @@ it("parses same-community HTTPS /open/ navigation links like buzz:// links", () 
       parseBuzzLink(buzzHref),
     );
     expect(buzzLinkKind(httpsHref, origin), httpsHref).toBe(kind);
-    expect(buzzLinkTarget(httpsHref, scope), httpsHref).toEqual(
-      buzzLinkTarget(buzzHref, scope),
+    expect(stripAt(buzzLinkTarget(httpsHref, scope)), httpsHref).toEqual(
+      stripAt(buzzLinkTarget(buzzHref, scope)),
     );
     // Without a community origin, HTTPS links are never hijacked as Buzz links.
     expect(isBuzzLink(httpsHref), httpsHref).toBe(false);
@@ -656,7 +669,10 @@ it("leaves other-origin, non-navigation, and malformed HTTPS /open/ links extern
     `${origin}/open/plugin?id=com.example.catalog`,
     `${origin}/open/project?owner=${owner}&d=demo`,
     `${origin}/open/agent/new?card=tinker`,
-    `${origin}/open/dm/new?to=${owner}`,
+    `${origin}/open/dm/other?to=${owner}`,
+    `${origin}/open/dm/new?to=bad`,
+    `${origin}/open/dm/new?to=${owner.toUpperCase()}`,
+    `${origin}/open/dm/new?to=${owner}&to=${event}`,
     `${origin}/x/../open/channel/general`,
     `${origin}/open/channel/./general`,
     `${origin}/open/channel/%2e/general`,

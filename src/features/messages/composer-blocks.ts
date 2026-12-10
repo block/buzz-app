@@ -541,6 +541,19 @@ export function composerCodeBlockExit(
     .setStoredMarks([]);
 }
 
+export function deleteBlankParagraphAfterList(state: EditorState) {
+  const { $from, empty } = state.selection;
+  const { paragraph, bullet_list, ordered_list } = schema.nodes;
+  if (!empty || $from.parent.type !== paragraph || $from.parent.content.size)
+    return;
+  const start = $from.before();
+  const previous = state.doc.resolve(start).nodeBefore?.type;
+  if (previous !== bullet_list && previous !== ordered_list) return;
+  const tr = state.tr.delete(start, $from.after());
+  const selection = Selection.findFrom(tr.doc.resolve(start), -1, true);
+  if (selection) return tr.setSelection(selection).scrollIntoView();
+}
+
 /** A line break continues the block; an empty last line exits it. The host
  * owns when Enter sends or requests a line break. */
 export function composerBlockLineBreak(

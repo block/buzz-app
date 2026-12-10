@@ -82,6 +82,7 @@ import {
   composerCodeFence,
   composerFenceDelimiters,
   composerPrefixDelimiters,
+  deleteBlankParagraphAfterList,
 } from "./composer-blocks";
 import { composerLinkLabel } from "./composer-link-label";
 import {
@@ -2869,6 +2870,7 @@ export function EditableInput({
           // character by the native path. Move the caret here instead.
           if (named !== event.key) return moveCaret(named, event);
           if (event.key === "Backspace" || event.key === "Delete") {
+            const backspace = event.key === "Backspace";
             if (!editable()) return false;
             if (
               deleteSelection(editor.state, (tr) =>
@@ -2877,23 +2879,29 @@ export function EditableInput({
             )
               return true;
             if (event.altKey || primary) return false;
-            if (selectAdjacentTable(event.key === "Backspace")) return true;
-            adjacent(event.key === "Backspace", false, false);
+            if (selectAdjacentTable(backspace)) return true;
+            adjacent(backspace, false, false);
             const { empty, $from } = editor.state.selection;
             if (
+              backspace &&
               empty &&
               $from.parent.type.spec.code &&
-              !$from.parentOffset &&
-              event.key === "Backspace"
+              !$from.parentOffset
             ) {
               toggleFormat("code_block");
               return true;
             }
+            if (backspace && current.current.markdownMode === "chat") {
+              const tr = deleteBlankParagraphAfterList(editor.state);
+              if (tr) {
+                editor.dispatch(closeHistory(tr));
+                return true;
+              }
+            }
             if (
               editable() &&
-              (event.key === "Backspace" ? joinBackward : joinForward)(
-                editor.state,
-                (tr) => editor.dispatch(closeHistory(tr)),
+              (backspace ? joinBackward : joinForward)(editor.state, (tr) =>
+                editor.dispatch(closeHistory(tr)),
               )
             )
               return true;

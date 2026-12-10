@@ -130,19 +130,26 @@
     opacity: 0;
     pointer-events: none;
   }
-  /* Focus reveals Stop only during keyboard navigation, so focus a click or
-     a focus handoff leaves behind stays quiet. Not :focus-within: inside :is()
-     or :not() before a descendant, WebKit restyles the whole document on every
-     focus change. */
-  .overlayControls:not(:hover, :has(:focus-visible)):not(:has([data-stopping]))
-  .overlayContent,
+  /* Focus on the bubble reveals Stop only during keyboard navigation, so
+     focus a click or a focus handoff leaves behind stays quiet. Focus on Stop
+     itself always reveals it, so Enter never acts on a hidden Stop. Not
+     :focus-within: inside :is() or :not() before a descendant, WebKit
+     restyles the whole document on every focus change. */
+  .overlayControls:not(
+    :hover,
+    :has(:focus-visible),
+    :has(> .inlineStop :focus)
+  ):not(:has([data-stopping])) .overlayContent,
   html:not([data-keyboard-navigation])
-    .overlayControls:not(:hover):not(:has([data-stopping]))
+    .overlayControls:not(:hover, :has(> .inlineStop :focus)):not(
+      :has([data-stopping])
+    )
     .overlayContent {
     mask-image: none;
   }
   .overlayControls:hover > .inlineStop,
   .overlayControls > .inlineStop[data-stopping],
+  .overlayControls > .inlineStop:has(:focus),
   html[data-keyboard-navigation]
     .overlayControls:has(:focus-visible)
     > .inlineStop {
@@ -150,6 +157,7 @@
   }
   .overlayControls:hover > .inlineStop > button,
   .overlayControls > .inlineStop[data-stopping] > button,
+  .overlayControls > .inlineStop:has(:focus) > button,
   html[data-keyboard-navigation]
     .overlayControls:has(:focus-visible)
     > .inlineStop

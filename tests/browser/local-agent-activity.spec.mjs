@@ -6,6 +6,32 @@ import { activate, open } from "./timeline.mjs";
 import { openPage } from "./navigation.mjs";
 import { animationsSettled } from "./animations.mjs";
 
+// A press on a focused Stop, dragged off to cancel it, ends without keyboard
+// navigation. A Stop that keeps focus must stay shown: Enter must never act on
+// a Stop nobody sees. WebKit on macOS can move focus off a pressed button, so
+// there Stop may lose focus instead.
+async function cancelPressOnStop(page, stop, controls, browserName) {
+  const box = await stop.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(0, 0);
+  await page.mouse.up();
+  await animationsSettled(controls, { subtree: true });
+  // Read once after the fade settles, so a fade in progress can't pass.
+  const state = await stop.evaluate((button) => ({
+    focused: button === document.activeElement,
+    opacity: getComputedStyle(button.parentElement).opacity,
+  }));
+  const mayDropFocus =
+    browserName === "webkit" && process.platform === "darwin";
+  expect(state).toEqual(
+    state.focused || !mayDropFocus
+      ? { focused: true, opacity: "1" }
+      : { focused: false, opacity: expect.any(String) },
+  );
+  return state.focused;
+}
+
 const localAgentKey =
   "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
 
@@ -314,6 +340,8 @@ test("Stop in a message's activity ends its local work quietly", async ({
       : "Tab",
   );
   await expect(stop).toBeFocused();
+  await cancelPressOnStop(page, stop, row, browserName);
+  // WebKit on macOS can move focus off Stop on the press.
   await stop.focus();
   await stop.press("Enter");
   await expect
@@ -1145,6 +1173,11 @@ test.describe("A Solo chat turn's inline Stop", () => {
     await expect(stopSlot).toHaveCSS("opacity", "1");
     await animationsSettled(controls);
     expect((await bubble.boundingBox()).width).toBe(grown.width);
+    await page.keyboard.press(tab);
+    await expect(stop).toBeFocused();
+    if (await cancelPressOnStop(page, stop, controls, browserName)) {
+      expect((await bubble.boundingBox()).width).toBe(grown.width);
+    }
   });
 
   // Stopping removes the end-of-chat bubble, and its focus moves to the queued

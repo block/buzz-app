@@ -33,8 +33,6 @@ import {
 } from "prosemirror-history";
 import {
   toggleMark,
-  joinBackward,
-  joinForward,
   deleteSelection,
   selectAll,
   splitBlockKeepMarks,
@@ -82,7 +80,8 @@ import {
   composerCodeFence,
   composerFenceDelimiters,
   composerPrefixDelimiters,
-  deleteBlankParagraphAfterList,
+  composerJoinBackward,
+  composerJoinForward,
 } from "./composer-blocks";
 import { composerLinkLabel } from "./composer-link-label";
 import {
@@ -2891,33 +2890,12 @@ export function EditableInput({
               toggleFormat("code_block");
               return true;
             }
-            // In chat, Backspace at an item's start drops its marker one
-            // level, as Shift+Tab does. joinBackward would instead merge the
-            // item into the one above as an indented second paragraph.
-            if (
-              current.current.markdownMode === "chat" &&
-              empty &&
-              !$from.parentOffset &&
-              backspace &&
-              $from.depth > 1 &&
-              $from.node(-1).type === composerSchema.nodes.list_item &&
-              $from.index(-1) === 0 &&
-              liftListItem(composerSchema.nodes.list_item)(editor.state, (tr) =>
-                editor.dispatch(closeHistory(tr)),
-              )
-            )
-              return true;
-            if (backspace && current.current.markdownMode === "chat") {
-              const tr = deleteBlankParagraphAfterList(editor.state);
-              if (tr) {
-                editor.dispatch(closeHistory(tr));
-                return true;
-              }
-            }
             if (
               editable() &&
-              (backspace ? joinBackward : joinForward)(editor.state, (tr) =>
-                editor.dispatch(closeHistory(tr)),
+              (backspace ? composerJoinBackward : composerJoinForward)(
+                editor.state,
+                (tr) => editor.dispatch(closeHistory(tr)),
+                editor,
               )
             )
               return true;

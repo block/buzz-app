@@ -12,6 +12,9 @@ import {
   splitListItemKeepMarks,
 } from "prosemirror-schema-list";
 import {
+  chainCommands,
+  joinTextblockBackward,
+  joinTextblockForward,
   lift,
   setBlockType,
   wrapIn,
@@ -541,18 +544,27 @@ export function composerCodeBlockExit(
     .setStoredMarks([]);
 }
 
-export function deleteBlankParagraphAfterList(state: EditorState) {
+const liftBlockAtStart: Command = (state, dispatch, view) => {
   const { $from, empty } = state.selection;
-  const { paragraph, bullet_list, ordered_list } = schema.nodes;
-  if (!empty || $from.parent.type !== paragraph || $from.parent.content.size)
-    return;
-  const start = $from.before();
-  const previous = state.doc.resolve(start).nodeBefore?.type;
-  if (previous !== bullet_list && previous !== ordered_list) return;
-  const tr = state.tr.delete(start, $from.after());
-  const selection = Selection.findFrom(tr.doc.resolve(start), -1, true);
-  if (selection) return tr.setSelection(selection).scrollIntoView();
-}
+  if (
+    !empty ||
+    (view ? !view.endOfTextblock("backward", state) : $from.parentOffset > 0)
+  )
+    return false;
+  if ($from.depth < 2 || $from.index(-1) !== 0) return false;
+  const parent = $from.node(-1).type;
+  if (parent === schema.nodes.list_item)
+    return liftListItem(schema.nodes.list_item)(state, dispatch);
+  if (parent === schema.nodes.blockquote) return lift(state, dispatch);
+  return false;
+};
+
+export const composerJoinBackward = chainCommands(
+  liftBlockAtStart,
+  joinTextblockBackward,
+);
+
+export const composerJoinForward = joinTextblockForward;
 
 /** A line break continues the block; an empty last line exits it. The host
  * owns when Enter sends or requests a line break. */

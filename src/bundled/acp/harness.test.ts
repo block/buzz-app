@@ -51,8 +51,9 @@ describe("check", () => {
       "BUZZ_RELAY_URL",
     ]);
     expect(harness?.killed).toBe(true);
-    // Check opens no session.
+    // Check opens no session, and acts as no agent.
     expect(harness?.sent("session/new")).toEqual([]);
+    expect(harness?.options.agentCredential).toBe(false);
   });
 
   it("names the preset's install hint when the program is missing or can't run", async () => {
@@ -152,6 +153,28 @@ describe("check", () => {
 });
 
 describe("HarnessProcess", () => {
+  it("gives each harness it starts the credential of the agent it runs as", async () => {
+    const fake = fakeHarness();
+    const g = { id: 1, launch: await confirmed() };
+    let agent: { pubkey: string; relay: string } | undefined;
+    const harness = new HarnessProcess(
+      fake.spawn,
+      fake.serve,
+      () => g,
+      () => agent,
+    );
+    // Before any agent is known it starts with no credential.
+    const first = await harness.get();
+    expect(fake.harnesses[0]?.options.agentCredential).toBe(false);
+    expect(fake.harnesses[0]?.actedAs).toBeUndefined();
+    await first.kill();
+    await flush();
+    agent = { pubkey: "b".repeat(64), relay: "wss://acp.example" };
+    await harness.get();
+    expect(fake.harnesses[1]?.options.agentCredential).toBe(true);
+    expect(fake.harnesses[1]?.actedAs).toEqual(agent);
+  });
+
   it("kills a harness that is still starting when stopped", async () => {
     const fake = fakeHarness({ silent: ["initialize"], holdExit: true });
     const g = { id: 1, launch: await confirmed() };

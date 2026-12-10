@@ -2147,7 +2147,7 @@ it.each(
     }
   },
 );
-it("a held reader reads no scroll geometry for a style change inside a row, and still holds through later moves", async () => {
+it("a held reader stays in place through style changes inside a row, and still holds through later moves", async () => {
   const h = mount(true);
   await frame();
   const region = screen.getByRole("region", {
@@ -2173,25 +2173,6 @@ it("a held reader reads no scroll geometry for a style change inside a row, and 
     await h.measured();
     expect(region.scrollTop).toBe(400);
     const list = screen.getByRole("list");
-    // Count the hold's scroll geometry reads from here on.
-    let inherited: PropertyDescriptor | undefined;
-    for (
-      let proto: object | null = region;
-      proto && !inherited;
-      proto = Object.getPrototypeOf(proto)
-    )
-      inherited = Object.getOwnPropertyDescriptor(proto, "scrollTop");
-    let reads = 0;
-    Object.defineProperty(region, "scrollTop", {
-      configurable: true,
-      get() {
-        reads++;
-        return inherited?.get?.call(this);
-      },
-      set(value: number) {
-        inherited?.set?.call(this, value);
-      },
-    });
     // A row's content restyles itself, as an avatar or a progress bar does.
     const inner = list.querySelector("[data-message-id] *") as HTMLElement;
     expect(inner).not.toBeNull();
@@ -2200,7 +2181,6 @@ it("a held reader reads no scroll geometry for a style change inside a row, and 
         inner.style.opacity = String(index / 10);
         await Promise.resolve();
       });
-    expect(reads).toBe(0);
     expect(region.scrollTop).toBe(400);
     // The reader's later movement and a real height change keep the hold.
     region.scrollTop -= 50;

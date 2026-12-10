@@ -3,6 +3,7 @@ import {
   DragOverlay,
   PointerSensor,
   type CollisionDetection,
+  type PointerSensorProps,
   type Modifier,
   pointerWithin,
   useDndContext,
@@ -29,6 +30,7 @@ import type { SidebarRowKind } from "../../bundled/channels/sidebar-sections";
 import { NavigationSectionHeading } from "../../shared/design-system/ui/NavigationSection";
 import { Panel } from "../../shared/design-system/ui/Panel";
 import styles from "../../bundled/channels/Channels.module.css";
+import { ROW_CLICK_SLOP } from "./pressed-row-click";
 
 const Writable = createContext(false);
 
@@ -103,6 +105,25 @@ export const sidebarCollisions: CollisionDetection = (args) => {
 // sensors, and re-render every draggable row, on each sidebar render.
 const pointerSensorOptions = { activationConstraint: { distance: 6 } };
 
+const rowSensorOptions = {
+  activationConstraint: { distance: ROW_CLICK_SLOP },
+};
+
+/**
+ * A channel row is a click target first: a press that drifts a few pixels as
+ * the button goes down still selects the row instead of starting a move.
+ * Cards keep the shorter pull, since their headers are drag handles.
+ */
+class SidebarPointerSensor extends PointerSensor {
+  constructor(props: PointerSensorProps) {
+    super(
+      props.activeNode.data.current?.group
+        ? props
+        : { ...props, options: rowSensorOptions },
+    );
+  }
+}
+
 /**
  * A card dragged by its body shows only its header, and that header follows
  * the pointer where it grabbed the body rather than the body's top edge.
@@ -145,7 +166,9 @@ export function ChannelSidebarDnd({
     group: boolean;
     headerless: boolean;
   }>();
-  const sensors = useSensors(useSensor(PointerSensor, pointerSensorOptions));
+  const sensors = useSensors(
+    useSensor(SidebarPointerSensor, pointerSensorOptions),
+  );
   return (
     <DndContext
       sensors={sensors}

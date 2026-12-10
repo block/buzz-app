@@ -25,6 +25,7 @@ import {
   type ChannelRowButton,
 } from "../../features/channel-navigation/ChannelNavigationState";
 import { placeAfterName } from "../../features/channel-navigation/place-after-name";
+import { keepPressedRowClick } from "../../features/channel-navigation/pressed-row-click";
 import { useIsPresent } from "motion/react";
 import {
   useCallback,
@@ -196,7 +197,9 @@ export function ChannelSidebarRow({
         onPrepare(channel.id);
         if (rowButtonsLent) refresh();
       }}
-      {...(onRename ? soloActivation : { onClick: activate })}
+      {...(onRename
+        ? soloActivation
+        : { onClick: activate, onPointerDown: keepPressedRowClick })}
       {...springLoaded}
       selected={selected === channel.id}
       variant={tile ? "avatar" : "row"}

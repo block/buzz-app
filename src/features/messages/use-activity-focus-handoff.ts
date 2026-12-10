@@ -25,7 +25,7 @@ export function useActivityFocusHandoff(owner: RefObject<HTMLElement | null>) {
             "[data-message-id] button:not([disabled])",
           ),
         ];
-        const target = buttons
+        const nearest = buttons
           .filter(
             (button) =>
               button.getClientRects().length &&
@@ -38,6 +38,14 @@ export function useActivityFocusHandoff(owner: RefObject<HTMLElement | null>) {
               Math.abs(a.getBoundingClientRect().top - top) -
               Math.abs(b.getBoundingClientRect().top - top),
           )[0];
+        // Within the nearest message, the activity bubble is the control that
+        // replaces the retiring one, not neighbors such as an agent avatar.
+        const target =
+          nearest
+            ?.closest("[data-message-id]")
+            ?.querySelector<HTMLButtonElement>(
+              "button[data-activity-summary]:not([disabled])",
+            ) ?? nearest;
         (target ?? scope).focus({ preventScroll: true });
       });
     };

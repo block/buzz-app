@@ -2696,6 +2696,7 @@ function useRowActions(
         }
       };
       follow();
+      if (stops.length) changes.current++;
       const stopRegistry = registry.subscribe(() => {
         follow();
         listener();

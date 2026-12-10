@@ -695,7 +695,7 @@ it("doesn't count a relay-signed reply in your name as someone else's", () => {
       tags: inThread,
     }),
   ]);
-  h.replies([
+  const context = [
     event({
       id: root,
       pubkey: friend,
@@ -704,13 +704,21 @@ it("doesn't count a relay-signed reply in your name as someone else's", () => {
       tags: [team],
     }),
     event({
+      id: "4".repeat(64),
+      pubkey: friend,
+      created_at: t - 200,
+      content: "Question",
+      tags: inThread,
+    }),
+    event({
       id: "9".repeat(64),
       pubkey: relay,
       created_at: t - 100,
       content: "Via relay",
       tags: [...inThread, ["actor", viewer]],
     }),
-  ]);
+  ];
+  h.replies(context);
   render(<Page />);
   fireEvent.click(screen.getByRole("tab", { name: "Sent" }));
   expect(
@@ -718,6 +726,89 @@ it("doesn't count a relay-signed reply in your name as someone else's", () => {
       "You’re last",
     ),
   ).toBeInTheDocument();
+  const relayReply = "9".repeat(64);
+  act(() =>
+    h.replies([
+      ...context,
+      event({
+        id: "6".repeat(64),
+        kind: 9005,
+        pubkey: friend,
+        tags: [team, ["e", relayReply]],
+      }),
+    ]),
+  );
+  expect(
+    within(screen.getByRole("button", { name: /Thread reply/ })).queryByText(
+      "You’re last",
+    ),
+  ).toBeNull();
+});
+
+it("keeps the listed Sent window bounded after a moderation removal", () => {
+  const h = harness();
+  const Page = h.page.component;
+  const t = NOW / 1000;
+  const retained = Array.from({ length: 101 }, (_, index) =>
+    event({
+      id: index.toString(16).padStart(64, "0"),
+      created_at: t - index,
+      content: `Sent message ${index}`,
+    }),
+  );
+  const [mine] = retained;
+  if (!mine) throw new Error("expected a retained message");
+  h.emit(retained);
+  render(<Page />);
+  fireEvent.click(screen.getByRole("tab", { name: "Sent" }));
+  expect(screen.getByText("Sent message 0")).toBeInTheDocument();
+  expect(screen.queryByText("Sent message 100")).toBeNull();
+  act(() =>
+    h.replies([
+      event({ kind: 9005, pubkey: friend, tags: [team, ["e", mine.id]] }),
+    ]),
+  );
+  expect(screen.queryByText("Sent message 0")).toBeNull();
+  expect(screen.queryByText("Sent message 100")).toBeNull();
+});
+
+it("removes a sent message when a moderator deletes it in its channel", () => {
+  const h = harness();
+  const Page = h.page.component;
+  const mine = event({ content: "Removed by a moderator" });
+  h.emit([
+    mine,
+    event({
+      id: "2".repeat(64),
+      content: "Public preview message",
+      tags: [["h", "not-in-roster"]],
+    }),
+  ]);
+  render(<Page />);
+  fireEvent.click(screen.getByRole("tab", { name: "Sent" }));
+  const row = () =>
+    screen.queryByRole("button", { name: /Removed by a moderator/ });
+  expect(row()).toBeInTheDocument();
+  expect(screen.queryByText("Public preview message")).toBeNull();
+
+  const removal = event({
+    id: "7".repeat(64),
+    kind: 9005,
+    pubkey: friend,
+    content: "",
+    tags: [
+      ["h", "other-channel"],
+      ["e", mine.id],
+    ],
+  });
+  act(() => h.replies([removal]));
+  expect(row()).toBeInTheDocument();
+  act(() =>
+    h.replies([
+      { ...removal, id: "8".repeat(64), tags: [team, ["e", mine.id]] },
+    ]),
+  );
+  expect(row()).toBeNull();
 });
 
 it("keeps deletion reads running as replies arrive, and Refresh rereads them", () => {
@@ -737,9 +828,10 @@ it("keeps deletion reads running as replies arrive, and Refresh rereads them", (
     h.contextViews.filter(
       (made) => JSON.stringify(made.filters[1]?.kinds) === "[5,9005]",
     );
+  const sentId = "c".repeat(64);
   h.emit([
     event({
-      id: "c".repeat(64),
+      id: sentId,
       content: "Thread reply",
       created_at: t - 300,
       tags: inThread,
@@ -748,14 +840,16 @@ it("keeps deletion reads running as replies arrive, and Refresh rereads them", (
   h.replies([reply(1)]);
   render(<Page />);
   fireEvent.click(screen.getByRole("tab", { name: "Sent" }));
-  expect(deletionViews()).toHaveLength(1);
-  const first = deletionViews()[0];
+  expect(deletionViews()).toHaveLength(2);
+  const first = deletionViews().find((made) =>
+    (made.filters[0]?.ids as string[] | undefined)?.includes(reply(1).id),
+  );
   if (!first) throw new Error("expected a deletion view");
   // A new reply gets a read of its own; the one in flight keeps running.
   act(() => h.replies([reply(1), reply(2)]));
-  expect(deletionViews()).toHaveLength(2);
+  expect(deletionViews()).toHaveLength(3);
   expect(first.dispose).not.toHaveBeenCalled();
-  expect(deletionViews()[1]?.filters[0]?.ids).toEqual([reply(2).id]);
+  expect(deletionViews().at(-1)?.filters[0]?.ids).toEqual([reply(2).id]);
   // Refresh rereads deletions too, so ones missed during an outage come back.
   const before = deletionViews().map((made) => made.refresh.mock.calls.length);
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
@@ -764,7 +858,7 @@ it("keeps deletion reads running as replies arrive, and Refresh rereads them", (
   );
   expect(h.session.channels.refreshList).toHaveBeenCalled();
   // Replies arriving one by one: past eight small reads, they're rebuilt as one full read.
-  const ids = [1, 2, 3, 4, 6, 7, 8, 9, 0];
+  const ids = [1, 2, 3, 4, 6, 7, 8, 9];
   for (let n = 3; n <= ids.length; n++)
     act(() => h.replies(ids.slice(0, n).map(reply)));
   const live = deletionViews().filter(
@@ -773,7 +867,7 @@ it("keeps deletion reads running as replies arrive, and Refresh rereads them", (
   expect(first.dispose).toHaveBeenCalled();
   expect(live).toHaveLength(1);
   expect(new Set(live[0]?.filters[0]?.ids as string[])).toEqual(
-    new Set(ids.map((n) => reply(n).id)),
+    new Set([sentId, ...ids.map((n) => reply(n).id)]),
   );
 });
 

@@ -75,7 +75,9 @@ async function harness(
     communityAliases: fixtureAliases,
     identity: () => key,
     socketFactory: socket.factory,
-    authority: async () => ({ relayAuthor: viewer, ...capabilities }),
+    ...(capabilities === null
+      ? {}
+      : { authority: async () => ({ relayAuthor: viewer, ...capabilities }) }),
     upstreamFetch: async (url, init) => {
       const upstreamUrl = String(url);
       const authorization = new Headers(init?.headers).get("Authorization");
@@ -527,6 +529,29 @@ test.each([
       const response = await h.get("icon-info");
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual(discovery);
+    } finally {
+      await h.close();
+    }
+  },
+);
+
+test.each([
+  ["legacy", [], undefined],
+  ["grants-only", ["buzz-community-maintainers"], undefined],
+  ["moderation", ["buzz-community-moderation"], true],
+])(
+  "discovers community moderation on a %s relay through the browser transport",
+  async (_label, supported_extensions, expected) => {
+    const h = await harness(
+      ({ url }, _count, event) =>
+        url === fixtureRelayUrl
+          ? Response.json({ self: event.pubkey, supported_extensions })
+          : Response.json([]),
+      null,
+    );
+    try {
+      const transport = await connectBrokerTransport(h.base);
+      expect(transport.communityModeration).toBe(expected);
     } finally {
       await h.close();
     }
@@ -3334,6 +3359,50 @@ test("member changes sign exact NIP-43 admin kinds and reject malformed changes 
       (await h.post("member", { action: "remove", pubkey: target })).status,
     ).toBe(400);
     expect(h.calls).toHaveLength(4);
+  } finally {
+    await h.close();
+  }
+});
+
+test("moderation commands sign exact removal and timeout kinds", async () => {
+  const { h, post } = await communityAdmin((call) =>
+    Response.json({ accepted: true, event_id: call.body.id, message: "" }),
+  );
+  const target = "a".repeat(64);
+  const channel = "0f8fad5b-d9cb-469f-a165-70867728950e";
+  const until = Math.floor(Date.now() / 1000) + 3600;
+  try {
+    for (const [command, kind, tags] of [
+      [
+        { action: "remove", channel, event: target, reason: "spam" },
+        9005,
+        [
+          ["h", channel],
+          ["e", target],
+          ["public_reason", "spam"],
+        ],
+      ],
+      [
+        { action: "timeout", pubkey: target, until, reason: "cool off" },
+        9042,
+        [
+          ["p", target],
+          ["expiration", String(until)],
+          ["reason", "cool off"],
+        ],
+      ],
+      [{ action: "untimeout", pubkey: target }, 9043, [["p", target]]],
+    ]) {
+      const response = await post("moderation", command);
+      expect(response.status).toBe(200);
+      const sent = h.calls.at(-1);
+      expect(verifyEvent(sent.body)).toBe(true);
+      expect(sent.body).toMatchObject({ kind, tags, pubkey: h.event.pubkey });
+    }
+    expect(
+      (await post("moderation", { action: "remove", channel })).status,
+    ).toBe(400);
+    expect(h.calls).toHaveLength(3);
   } finally {
     await h.close();
   }

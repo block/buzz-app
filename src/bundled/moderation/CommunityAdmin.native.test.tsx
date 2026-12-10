@@ -204,6 +204,7 @@ it("keeps the Membership card registered in a native build", () => {
     relay: data,
     adminAccess: { membership },
     settingsCards,
+    conversation: { registerMessageAction: vi.fn() },
     effect: vi.fn(),
   } as unknown as Parameters<typeof apply>[0]);
   expect(settingsCards.register).toHaveBeenCalledExactlyOnceWith(

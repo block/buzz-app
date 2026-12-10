@@ -142,6 +142,20 @@ leaving ordinary Solo chats and workspace sections in their host sections.
 Older hosts omit that property and provide `ui.Workspace` and `openWorkspace`
 only when `composeWorkspaces: true`.
 
+Check `ctx.soloNavigation?.workspaceCreateActions === true` before calling
+`ctx.soloNavigation.registerWorkspaceCreateAction(action)` to add an item to
+each personal workspace section's New menu, such as "New doc". Older hosts
+omit both and keep only New chat, New channel and New DM. An action has an `id`
+unique within your plugin, a short `label`, an `icon` (an `svg` element, which
+the host sizes) and `run({ binding, place, trigger })`, where `place` is
+`{ kind: "workspace", id, name }`. Contributed items come first in the menu,
+by `order` (default 0) and then plugin and action IDs. With `preferred: true`
+the item becomes the split button's main action, named like "New doc in
+Work", until the person picks another item from the menu; the first
+preferred item in menu order wins. Show your own errors from `run`. The
+registration ends with your plugin, or sooner through the function it returns.
+Favorites keeps the host's items.
+
 In a Solo region, check `ui.headerMenuActions === true` before passing
 `headerMenuActions` to `ui.Workspace` or `ui.ChannelGroup`. Each **Actions**
 entry has a unique `id`, a `label`, and an `onSelect` callback.

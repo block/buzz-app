@@ -1,4 +1,4 @@
-import { type RefObject, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useRef, useState } from "react";
 import {
   ChatCircleIcon,
   ChatsCircleIcon,
@@ -18,6 +18,26 @@ const labels = {
 export type WorkspaceNewAction = keyof typeof labels;
 const actions = ["chat", "channel", "dm"] as const;
 const icons = { chat: ChatCircleIcon, channel: HashIcon, dm: ChatsCircleIcon };
+const builtIn = (value: unknown): value is WorkspaceNewAction =>
+  value === "chat" || value === "channel" || value === "dm";
+
+function builtInItem(action: WorkspaceNewAction): WorkspaceCreateItem {
+  const Icon = icons[action];
+  return {
+    key: action,
+    label: labels[action],
+    icon: <Icon aria-hidden="true" />,
+  };
+}
+
+/** A plugin's item, listed before the host's own. `key` never names a
+ * built-in action. */
+export type WorkspaceCreateItem = Readonly<{
+  key: string;
+  label: string;
+  icon: ReactNode;
+  preferred?: boolean | undefined;
+}>;
 
 export function WorkspaceNewMenu({
   scope,
@@ -25,6 +45,7 @@ export function WorkspaceNewMenu({
   name,
   channelAvailable,
   dmAvailable,
+  createItems = [],
   menuAnchor,
   choose,
 }: {
@@ -34,44 +55,78 @@ export function WorkspaceNewMenu({
   name: string;
   channelAvailable: boolean;
   dmAvailable: boolean;
+  /** Contributed items in menu order. */
+  createItems?: readonly WorkspaceCreateItem[] | undefined;
   menuAnchor?: RefObject<HTMLButtonElement | null> | undefined;
-  choose: (action: WorkspaceNewAction, trigger: HTMLButtonElement) => void;
+  /** A built-in action, or a contributed item's key. */
+  choose: (action: string, trigger: HTMLButtonElement) => void;
 }) {
-  const key = `workspace-new-action:${id}`;
-  const [action, setAction] = useState<WorkspaceNewAction>(() => {
-    const saved = readView<unknown>(scope, key, "chat");
+  // Stable reads only `legacyKey`, which holds built-in picks. Picks made
+  // while contributed items are listed also go under `key`, so a built-in
+  // pick saved before any contribution existed can't hide a preferred item.
+  const legacyKey = `workspace-new-action:${id}`;
+  const key = `workspace-create-action:${id}`;
+  const [legacy, setLegacy] = useState<WorkspaceNewAction>(() => {
+    const saved = readView<unknown>(scope, legacyKey, "chat");
     return saved === "channel" || saved === "dm" ? saved : "chat";
+  });
+  const [picked, setPicked] = useState<string | undefined>(() => {
+    const saved = readView<unknown>(scope, key, null);
+    return typeof saved === "string" ? saved : undefined;
   });
   const primary = useRef<HTMLButtonElement>(null);
   const enabled = (choice: WorkspaceNewAction) =>
     choice === "chat" ||
     (choice === "channel" ? channelAvailable : dmAvailable);
-  const items = actions.map((choice) => (
-    <MenuItem
-      key={choice}
-      disabled={!enabled(choice)}
-      onClick={() => {
-        const trigger = (menuAnchor ?? primary).current;
-        if (!trigger) return;
-        setAction(choice);
-        writeView(scope, key, choice);
-        choose(choice, trigger);
-      }}
-    >
-      {labels[choice]}
-    </MenuItem>
-  ));
+  const pick = (choice: string) => {
+    const trigger = (menuAnchor ?? primary).current;
+    if (!trigger) return;
+    if (createItems.length) {
+      setPicked(choice);
+      writeView(scope, key, choice);
+    }
+    if (builtIn(choice)) {
+      setLegacy(choice);
+      writeView(scope, legacyKey, choice);
+    }
+    choose(choice, trigger);
+  };
+  const items = [
+    ...createItems.map((item) => (
+      <MenuItem key={item.key} onClick={() => pick(item.key)}>
+        {item.label}
+      </MenuItem>
+    )),
+    ...actions.map((choice) => (
+      <MenuItem
+        key={choice}
+        disabled={!enabled(choice)}
+        onClick={() => pick(choice)}
+      >
+        {labels[choice]}
+      </MenuItem>
+    )),
+  ];
   if (menuAnchor) return <>{items}</>;
+  const remembered = createItems.length
+    ? (createItems.find((item) => item.key === picked) ??
+      (builtIn(picked)
+        ? picked
+        : (createItems.find((item) => item.preferred) ?? legacy)))
+    : legacy;
   // An unavailable remembered action falls back to New chat, always enabled.
-  const shown = enabled(action) ? action : "chat";
-  const Icon = icons[shown];
-  const label = `${labels[shown]} in ${name}`;
+  const shown =
+    typeof remembered !== "string"
+      ? remembered
+      : builtInItem(enabled(remembered) ? remembered : "chat");
+  const label = `${shown.label} in ${name}`;
   const primaryProps = {
     ref: primary,
     "aria-label": label,
     title: label,
-    onClick: (event) => choose(shown, event.currentTarget),
-    children: <Icon aria-hidden="true" />,
+    onClick: (event) => choose(shown.key, event.currentTarget),
+    // The aria-label names the button, so contributed artwork stays unread.
+    children: shown.icon,
   } satisfies ButtonProps;
   return (
     <SplitButton

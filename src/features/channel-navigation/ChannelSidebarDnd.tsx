@@ -26,7 +26,10 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { SidebarSection } from "../../bundled/channels/SidebarSection";
-import type { SidebarRowKind } from "../../bundled/channels/sidebar-sections";
+import {
+  sidebarDropRowKinds,
+  type SidebarRowKind,
+} from "../../bundled/channels/sidebar-sections";
 import { NavigationSectionHeading } from "../../shared/design-system/ui/NavigationSection";
 import { Panel } from "../../shared/design-system/ui/Panel";
 import styles from "../../bundled/channels/Channels.module.css";
@@ -109,15 +112,17 @@ const rowSensorOptions = {
   activationConstraint: { distance: ROW_CLICK_SLOP },
 };
 
+const channelsRowKinds = sidebarDropRowKinds("channels");
+
 /**
- * A channel row is a click target first: a press that drifts a few pixels as
- * the button goes down still selects the channel instead of starting a move.
- * Other rows and cards keep the shorter pull.
+ * A Channels row (a channel or forum) is a click target first: a press that
+ * drifts a few pixels as the button goes down still selects it instead of
+ * starting a move. Other rows and cards keep the shorter pull.
  */
 class SidebarPointerSensor extends PointerSensor {
   constructor(props: PointerSensorProps) {
     super(
-      props.activeNode.data.current?.rowKind === "channel"
+      channelsRowKinds.includes(props.activeNode.data.current?.rowKind)
         ? { ...props, options: rowSensorOptions }
         : props,
     );

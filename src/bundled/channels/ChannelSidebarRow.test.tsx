@@ -132,13 +132,13 @@ it("draws a tile as its identity alone, named and selectable, with its unread on
   expect(onSelect).toHaveBeenCalledWith("eng");
 });
 
-it("opens the pressed channel row when it moves away under a still pointer, never twice", async () => {
+it("opens the pressed Channels row when it moves away under a still pointer, never twice", async () => {
   const onSelect = vi.fn();
   const onSelectDm = vi.fn();
   render(
     <>
       <ChannelSidebarRow
-        channel={{ id: "eng", name: "engineering", channelType: "stream" }}
+        channel={{ id: "eng", name: "engineering", channelType: "forum" }}
         icon={<svg />}
         onSelect={onSelect}
         onPrepare={() => {}}

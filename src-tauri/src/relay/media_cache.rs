@@ -9,10 +9,16 @@
 //! losing access to a channel drops its images with its saved messages. The
 //! identity never changes within a process, and signing out deletes the whole
 //! cache directory.
+//!
+//! Full-size photos are saved beside the thumbnails they belong to, in the
+//! same folders, so purges drop them too. Only the eviction scan tells them
+//! apart, by size, and gives them their own budget, so a few photos cannot
+//! evict the avatars and thumbnails every view needs. Older builds read the
+//! same layout and count photos against their single budget.
 
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     io::{self, Write as _},
     path::{Path, PathBuf},
@@ -23,11 +29,13 @@ use url::Url;
 
 /// The cache's folder in the app cache directory.
 pub(crate) const DIR: &str = "media";
-/// Bytes kept on disk before the least recently used entries are deleted.
-const BUDGET: u64 = 256 * 1024 * 1024;
-/// Larger images, such as full-size photos, are fetched each time, so a few of
-/// them cannot evict the avatars and thumbnails this cache is for.
-pub(super) const ENTRY_MAX: usize = 2 * 1024 * 1024;
+/// Bytes kept on disk for small images, then for full-size ones, before the
+/// least recently used entries of each are deleted.
+const BUDGETS: [u64; 2] = [256 * 1024 * 1024, 512 * 1024 * 1024];
+/// Larger entries, such as full-size photos, count against the second budget.
+const SMALL_MAX: u64 = 2 * 1024 * 1024;
+/// Larger images are fetched each time, so one cannot fill a budget.
+pub(super) const ENTRY_MAX: usize = 64 * 1024 * 1024;
 const CLEARED: &str = ".cleared";
 /// A hit refreshes its age at most this often, so reads rarely write.
 const TOUCH_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
@@ -47,20 +55,31 @@ fn digest(value: &str) -> String {
     hex::encode(Sha256::digest(value.as_bytes()))
 }
 
+/// Which of `BUDGETS` an entry of `len` bytes on disk counts against.
+fn bucket(len: u64) -> usize {
+    usize::from(len > SMALL_MAX)
+}
+
+/// A file in the cache: when it was last read, its size and where it is.
+type Entry = (SystemTime, u64, PathBuf);
+
 struct Inner {
     root: Option<PathBuf>,
-    budget: u64,
+    budgets: [u64; 2],
     state: Mutex<State>,
+    /// Entries being fetched, each with the lock its fetch holds.
+    fetching: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 #[derive(Default)]
 struct State {
     /// Bumped by every purge; a fetch that began before it is not stored.
     generation: u64,
-    /// Bytes on disk as of the last scan, plus writes since.
-    bytes: u64,
-    /// Bytes ever written, so a scan can add the writes it may have missed.
-    written: u64,
+    /// Bytes on disk per budget as of the last scan, plus writes since.
+    bytes: [u64; 2],
+    /// Bytes ever written per budget, so a scan can add the writes it may
+    /// have missed.
+    written: [u64; 2],
     measured: bool,
     evicting: bool,
     /// Purges still deleting their folders, which a scan must not sweep.
@@ -70,14 +89,15 @@ struct State {
 impl MediaCache {
     /// Without a cache directory every read misses and nothing is stored.
     pub(crate) fn new(root: Option<PathBuf>) -> Self {
-        Self::with_budget(root, BUDGET)
+        Self::with_budgets(root, BUDGETS)
     }
 
-    fn with_budget(root: Option<PathBuf>, budget: u64) -> Self {
+    fn with_budgets(root: Option<PathBuf>, budgets: [u64; 2]) -> Self {
         Self(Arc::new(Inner {
             root,
-            budget,
+            budgets,
             state: Mutex::default(),
+            fetching: Mutex::default(),
         }))
     }
 
@@ -86,6 +106,26 @@ impl MediaCache {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn fetching(&self) -> MutexGuard<'_, HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>> {
+        self.0
+            .fetching
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Waits for any other read of the same entry to finish, so concurrent
+    /// views of an image that is not saved yet download it once. Taken before
+    /// `get` and held until the fetched response is stored or refused.
+    pub(super) async fn turn(&self, url: &Url, channel: Option<&str>) -> Option<Turn> {
+        let path = self.path(url, channel)?;
+        let lock = self.fetching().entry(path.clone()).or_default().clone();
+        Some(Turn {
+            _held: lock.lock_owned().await,
+            cache: self.clone(),
+            path,
+        })
     }
 
     fn partition(&self, origin: &Url) -> Option<PathBuf> {
@@ -161,9 +201,11 @@ impl MediaCache {
                 return Ok(());
             }
             file.persist(&path).map_err(|error| error.error)?;
-            state.bytes += size;
-            state.written += size;
-            let evict = (!state.measured || state.bytes > self.0.budget) && !state.evicting;
+            let bucket = bucket(size);
+            state.bytes[bucket] += size;
+            state.written[bucket] += size;
+            let over = state.bytes[bucket] > self.0.budgets[bucket];
+            let evict = (!state.measured || over) && !state.evicting;
             state.evicting |= evict;
             evict
         };
@@ -181,13 +223,22 @@ impl MediaCache {
         self.settle(start, total);
     }
 
-    /// The bytes left on disk after deleting the least recently used entries
-    /// over budget. Runs without the lock, so writes may land meanwhile.
-    fn trim(&self, root: &Path) -> u64 {
-        let entry = |meta: &fs::Metadata, path| {
-            let at = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-            (at, meta.len(), path)
-        };
+    /// The bytes left on disk per budget after deleting the least recently
+    /// used entries over it. Runs without the lock, so writes may land
+    /// meanwhile.
+    fn trim(&self, root: &Path) -> [u64; 2] {
+        let (large, small): (Vec<_>, Vec<_>) = self
+            .entries(root)
+            .into_iter()
+            .partition(|(_, len, _)| bucket(*len) == 1);
+        [
+            shed(small, self.0.budgets[0]),
+            shed(large, self.0.budgets[1]),
+        ]
+    }
+
+    /// Every entry in the cache.
+    fn entries(&self, root: &Path) -> Vec<Entry> {
         let mut entries = Vec::new();
         for dir in fs::read_dir(root).into_iter().flatten().flatten() {
             if !dir.file_type().is_ok_and(|kind| kind.is_dir()) {
@@ -201,41 +252,17 @@ impl MediaCache {
                 }
                 continue;
             }
-            for file in fs::read_dir(dir.path()).into_iter().flatten().flatten() {
-                let Ok(meta) = file.metadata() else { continue };
-                if !meta.is_dir() {
-                    entries.push(entry(&meta, file.path()));
-                    continue;
-                }
-                for file in fs::read_dir(file.path()).into_iter().flatten().flatten() {
-                    if let Ok(meta) = file.metadata() {
-                        entries.push(entry(&meta, file.path()));
-                    }
-                }
-            }
+            // A community's entries and its channels' folders.
+            collect(&dir.path(), 1, &mut entries);
         }
-        let mut total: u64 = entries.iter().map(|(_, len, _)| len).sum();
-        if total > self.0.budget {
-            // Down to 80%, so a full cache is not rescanned on every write.
-            let low = self.0.budget / 10 * 8;
-            entries.sort_unstable_by_key(|(at, _, _)| *at);
-            for (_, len, path) in entries {
-                if total <= low {
-                    break;
-                }
-                if fs::remove_file(path).is_ok() {
-                    total -= len;
-                }
-            }
-        }
-        total
+        entries
     }
 
     /// Records a scan that began when `written` was `start`. A write the scan
     /// also saw counts twice, which only brings the next scan sooner.
-    fn settle(&self, start: u64, total: u64) {
+    fn settle(&self, start: [u64; 2], total: [u64; 2]) {
         let mut state = self.lock();
-        state.bytes = total + (state.written - start);
+        state.bytes = [0, 1].map(|bucket| total[bucket] + (state.written[bucket] - start[bucket]));
         state.measured = true;
         state.evicting = false;
     }
@@ -323,6 +350,61 @@ impl MediaCache {
     }
 }
 
+/// The bytes `entries` leave on disk after deleting the least recently used
+/// ones over `budget`.
+fn shed(mut entries: Vec<Entry>, budget: u64) -> u64 {
+    let mut total: u64 = entries.iter().map(|(_, len, _)| len).sum();
+    if total <= budget {
+        return total;
+    }
+    // Down to 80%, so a full cache is not rescanned on every write.
+    let low = budget / 10 * 8;
+    entries.sort_unstable_by_key(|(at, _, _)| *at);
+    for (_, len, path) in entries {
+        if total <= low {
+            break;
+        }
+        if fs::remove_file(path).is_ok() {
+            total -= len;
+        }
+    }
+    total
+}
+
+/// Adds the files in `dir`, and in its folders `depth` levels down, to
+/// `entries`.
+fn collect(dir: &Path, depth: u8, entries: &mut Vec<Entry>) {
+    for file in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let Ok(meta) = file.metadata() else { continue };
+        if !meta.is_dir() {
+            let at = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            entries.push((at, meta.len(), file.path()));
+        } else if depth > 0 {
+            collect(&file.path(), depth - 1, entries);
+        }
+    }
+}
+
+/// One read of an entry at a time; see [`MediaCache::turn`].
+pub(super) struct Turn {
+    _held: tokio::sync::OwnedMutexGuard<()>,
+    cache: MediaCache,
+    path: PathBuf,
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let mut fetching = self.cache.fetching();
+        // Held only by the map and this turn, so no read is waiting for it.
+        let idle = fetching
+            .get(&self.path)
+            .is_some_and(|lock| Arc::strong_count(lock) == 2);
+        if idle {
+            fetching.remove(&self.path);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -389,7 +471,7 @@ mod tests {
     #[test]
     fn evicts_least_recently_used_entries_over_budget() {
         let dir = tempfile::tempdir().unwrap();
-        let cache = MediaCache::with_budget(Some(dir.path().into()), 160);
+        let cache = MediaCache::with_budgets(Some(dir.path().into()), [160, BUDGETS[1]]);
         let old = SystemTime::now() - Duration::from_secs(3 * 24 * 60 * 60);
         // `b` is a message's image, so it counts from its channel's folder.
         let channel = |name| (name == "b").then_some("channel");
@@ -425,9 +507,38 @@ mod tests {
     }
 
     #[test]
+    fn full_size_photos_are_saved_without_evicting_small_images() {
+        let dir = tempfile::tempdir().unwrap();
+        let photo = vec![0; SMALL_MAX as usize + 1];
+        let cache = MediaCache::with_budgets(Some(dir.path().into()), [100, 3 * SMALL_MAX]);
+        cache
+            .put(&url("a"), None, cache.ticket(), "image/webp", &[0; 30])
+            .unwrap();
+        for name in ["b", "c", "d"] {
+            cache
+                .put(
+                    &url(name),
+                    Some("channel"),
+                    cache.ticket(),
+                    "image/jpeg",
+                    &photo,
+                )
+                .unwrap();
+        }
+        assert!(cache.get(&url("a"), None).is_some());
+        let saved = cache.get(&url("d"), Some("channel"));
+        assert_eq!(
+            saved.map(|(kind, body)| (kind, body.len())),
+            Some(("image/jpeg".into(), photo.len()))
+        );
+        let photos = ["b", "c", "d"].map(|name| cache.get(&url(name), Some("channel")).is_some());
+        assert_eq!(photos.iter().filter(|kept| **kept).count(), 2);
+    }
+
+    #[test]
     fn a_write_during_an_eviction_scan_still_counts() {
         let dir = tempfile::tempdir().unwrap();
-        let cache = MediaCache::with_budget(Some(dir.path().into()), 1000);
+        let cache = MediaCache::with_budgets(Some(dir.path().into()), [1000, BUDGETS[1]]);
         cache
             .put(&url("a"), None, cache.ticket(), "image/webp", &[0; 30])
             .unwrap();
@@ -439,7 +550,7 @@ mod tests {
             .put(&url("b"), None, cache.ticket(), "image/webp", &[0; 30])
             .unwrap();
         cache.settle(start, total);
-        assert_eq!(cache.lock().bytes, 82);
+        assert_eq!(cache.lock().bytes, [82, 0]);
     }
 
     #[test]
@@ -488,7 +599,7 @@ mod tests {
     #[test]
     fn reports_one_communitys_saved_bytes() {
         let dir = tempfile::tempdir().unwrap();
-        let cache = MediaCache::with_budget(Some(dir.path().into()), 1000);
+        let cache = MediaCache::with_budgets(Some(dir.path().into()), [1000, BUDGETS[1]]);
         let relay = Url::parse("https://relay.example.org").unwrap();
         let other = Url::parse(&format!(
             "https://other.example.org/media/{}",

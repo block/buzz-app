@@ -1654,6 +1654,7 @@ async fn cached_media(
     url: Url,
     channel: Option<String>,
 ) -> std::result::Result<tauri::http::Response<Vec<u8>>, u16> {
+    let turn = cache.turn(&url, channel.as_deref()).await;
     let read = cache.clone();
     let (key, from) = (url.clone(), channel.clone());
     if let Ok(Some((kind, body))) =
@@ -1670,8 +1671,10 @@ async fn cached_media(
         let cache = cache.clone();
         let body = response.body().clone();
         // A full or unwritable disk only costs the next launch a refetch.
+        // Reads waiting for this entry resume once it is saved.
         tauri::async_runtime::spawn_blocking(move || {
             let _ = cache.put(&url, channel.as_deref(), ticket, &kind, &body);
+            drop(turn);
         });
     }
     Ok(response)

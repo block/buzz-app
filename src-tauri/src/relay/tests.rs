@@ -2544,14 +2544,12 @@ async fn saved_images_are_served_without_a_relay_read_until_cleared() {
         .join(&format!("/media/{}.thumb.webp", "a".repeat(64)))
         .unwrap();
     let read = || cached_media(&cache, &host, None, webp.clone(), None);
-    assert_eq!(read().await.unwrap().body(), b"jpeg");
-    // The fallback is saved under the requested URL, in the background.
-    for _ in 0..200 {
-        if cache.get(&webp, None).is_some() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    // Concurrent views fetch once; the second waits for the fallback to be
+    // saved under the requested URL.
+    let (first, second) = tokio::join!(read(), read());
+    assert_eq!(first.unwrap().body(), b"jpeg");
+    assert_eq!(second.unwrap().body(), b"jpeg");
+    assert_eq!(paths.lock().unwrap().len(), 2);
     let saved = read().await.unwrap();
     assert_eq!(saved.body(), b"jpeg");
     assert_eq!(saved.headers()["content-type"], "image/jpeg");

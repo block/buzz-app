@@ -144,7 +144,7 @@ it("keeps automatic failure explanations in the incoming agent frame for every r
   const request = { ...row, id: "request", authorId: "viewer" };
   const props = {
     row: { ...row, notice: "execution-failure" as const },
-    stoppedRequest: request,
+    repliedRequest: request,
     viewer: "viewer",
     profile: { name: "Spongebob", isAgent: true as const },
     media: () => undefined,
@@ -167,11 +167,11 @@ it("keeps automatic failure explanations in the incoming agent frame for every r
     view.rerender(
       <MessageRow
         {...props}
-        stoppedRequest={{ ...request, authorId: "another-human" }}
+        repliedRequest={{ ...request, authorId: "another-human" }}
       />,
     );
     expect(caption()).not.toHaveAttribute("data-viewer-message");
-    view.rerender(<MessageRow {...props} stoppedRequest={undefined} />);
+    view.rerender(<MessageRow {...props} repliedRequest={undefined} />);
     expect(caption()).not.toHaveAttribute("data-viewer-message");
   } finally {
     cleanup();
@@ -2530,7 +2530,7 @@ it.each(
   },
 );
 
-it("forwards replied agents and the stopped request to response accessories", () => {
+it("forwards replied agents and the replied request to response accessories", () => {
   const subscribe = () => () => {};
   const channels = { channels: [], status: "ready" };
   const noTyping: never[] = [];
@@ -2559,7 +2559,7 @@ it("forwards replied agents and the stopped request to response accessories", ()
       component: (
         props: import("../conversation/contracts").ComposerAccessoryProps,
       ) => {
-        seen(props.repliedAgents, props.stoppedRequest);
+        seen(props.repliedAgents, props.repliedRequest);
         return null;
       },
     },
@@ -2571,7 +2571,7 @@ it("forwards replied agents and the stopped request to response accessories", ()
     session,
     scope: "test",
     repliedAgents,
-    stoppedRequest: request,
+    repliedRequest: request,
     extensions: {
       inline: empty,
       links: empty,
@@ -2582,6 +2582,61 @@ it("forwards replied agents and the stopped request to response accessories", ()
   });
   try {
     expect(seen).toHaveBeenLastCalledWith(repliedAgents, request);
+  } finally {
+    view.unmount();
+  }
+});
+
+it("hosts a failure notice's response accessories once, collapsed or expanded", () => {
+  const subscribe = () => () => {};
+  const channels = { channels: [], status: "ready" };
+  const noTyping: never[] = [];
+  const catalog = { entries: [] };
+  const profiles = new Map();
+  const library = { identities: [] };
+  const session = {
+    channels: { list: () => channels, subscribeList: subscribe },
+    messages: {},
+    emoji: { snapshot: () => catalog, subscribe },
+    profiles: { snapshot: () => profiles, subscribe },
+    agentChoices: { snapshot: () => library, subscribe },
+    typing: { snapshot: () => noTyping, subscribe },
+  } as unknown as RelaySession;
+  const noEntries: never[] = [];
+  const empty = { snapshot: () => noEntries, subscribe };
+  const entries = [
+    {
+      id: "activity",
+      key: "test:activity",
+      pluginId: "test",
+      revision: "1",
+      title: "Agent activity",
+      placement: "response" as const,
+      component: () => <span data-testid="retry-work" />,
+    },
+  ];
+  const view = renderMessage({
+    row: { ...row, notice: "execution-failure" as const },
+    profile: { name: "Spongebob", isAgent: true as const },
+    session,
+    scope: "test",
+    repliedRequest: { ...row, id: "request" },
+    extensions: {
+      inline: empty,
+      links: empty,
+      messages: empty,
+      tools: empty,
+      accessories: { snapshot: () => entries, subscribe },
+    },
+  });
+  try {
+    expect(screen.getAllByTestId("retry-work")).toHaveLength(1);
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Show activity history: Spongebob: Couldn’t finish",
+      }),
+    );
+    expect(screen.getAllByTestId("retry-work")).toHaveLength(1);
   } finally {
     view.unmount();
   }

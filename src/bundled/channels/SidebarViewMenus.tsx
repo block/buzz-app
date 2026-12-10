@@ -68,6 +68,7 @@ export function SidebarViewMenuItems({
   title,
   sort,
   unreadsFirst,
+  includeChannelMessages,
   sortModifiers,
   filter,
   hidden,
@@ -77,6 +78,9 @@ export function SidebarViewMenuItems({
   title: string;
   sort?: SidebarViewSort | undefined;
   unreadsFirst?: { on: boolean; set: (on: boolean) => void } | undefined;
+  includeChannelMessages?:
+    | { on: boolean; set: (on: boolean) => void }
+    | undefined;
   sortModifiers?: readonly SidebarViewSortModifier[] | undefined;
   filter?: SidebarViewFilter | undefined;
   hidden?: SidebarViewHidden | undefined;
@@ -136,9 +140,22 @@ export function SidebarViewMenuItems({
             {unreadsFirst && (
               <MenuCheckboxItem
                 checked={unreadsFirst.on}
-                onCheckedChange={unreadsFirst.set}
+                onCheckedChange={(on) => {
+                  if (on && includeChannelMessages?.on === false)
+                    includeChannelMessages.set(true);
+                  unreadsFirst.set(on);
+                }}
               >
                 Unreads first
+              </MenuCheckboxItem>
+            )}
+            {includeChannelMessages && unreadsFirst && (
+              <MenuCheckboxItem
+                checked={unreadsFirst.on && includeChannelMessages.on}
+                disabled={!unreadsFirst.on}
+                onCheckedChange={includeChannelMessages.set}
+              >
+                Include channel messages
               </MenuCheckboxItem>
             )}
             {sortModifiers?.map((modifier) => (

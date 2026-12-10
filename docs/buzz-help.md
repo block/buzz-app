@@ -73,9 +73,9 @@ if that desktop app is up and running.
 - **Top bar**: your communities and your profile picture, which opens
   **Settings**, sit at its right.
 - **Sidebar cards**: when a card has more conversations than it can show,
-  choose **See all** to browse them in the sidebar. Opening a conversation keeps
-  that card's list open. Use **Back** or press **Escape** in the list to return
-  to the main sidebar.
+  choose **See all** to expand it in place. You can open conversations while
+  the card is expanded. Use **Show less** to return the card to its previous
+  size.
 - **Threads and tabs**: threads, Canvas, profiles and link panels open by default
   as a sheet over the conversation's message box; Back or **X** closes it. **Move to
   side panel** on the sheet moves its content into a tab on the right. To open them as tabs
@@ -113,6 +113,10 @@ if that desktop app is up and running.
   bottom. Drag a card to move it, or choose **Move up** / **Move down** in its
   menu. Plugin cards and extra Solo sections keep their position on this device.
   Drag a card's bottom edge to choose how many rows it shows.
+  **Sort → Unreads first** moves conversations with unread items in Activity
+  to the top. **Include channel messages** is checked when you turn on
+  **Unreads first** and moves bold unread channels up after Activity unreads.
+  Clear it to sort only by Activity unreads.
 - **Search**: the top bar (⌘K or ⌘T; Ctrl elsewhere). ⌘F searches the current
   conversation. ⌘/ lists shortcuts. In results, **People** lists each person
   once: choosing them opens your DM, or a new message to them. People you

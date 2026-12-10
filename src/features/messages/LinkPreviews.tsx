@@ -201,8 +201,8 @@ export function LinkPreviews({
   settings?: LinkPreviewSettings | undefined;
   /** The edge the cards line up with: a viewer's own message ends at the end. */
   align?: "start" | "end";
-  /** The message's file and audio cards, keyed, after its links: the content
-   * puts attachments after the text. */
+  /** The message's file and audio cards, keyed, ahead of its links: what the
+   * message carries beyond its text comes first. */
   attachments?: readonly ReactNode[] | undefined;
   /** Makes the rail the row's attachment list, which its action bar and its
    * media tracking find, while it holds attachments. */
@@ -426,6 +426,7 @@ export function LinkPreviews({
       onEmptied={onMedia}
       onError={onMedia}
     >
+      {attachments}
       {cards.map(({ url, at, renderer, status, key: cardKey }) => {
         const key = contributionKey(renderer);
         const section = sectionOf.get(renderer);
@@ -485,7 +486,6 @@ export function LinkPreviews({
           </div>
         );
       })}
-      {attachments}
     </ScrollRow>
   );
 }

@@ -272,8 +272,8 @@ test("link previews draw web cards below messages and let a plugin claim its own
     expect(shown).toEqual([false, true]);
     expect((await launch.boundingBox()).height).toBe(58);
 
-    // A message's files join its link cards in one rail, after them, in the
-    // same slot.
+    // A message's files join its link cards in one rail, ahead of them, in
+    // the same slot.
     const attached = rows.nth(10);
     await expect(attached).toHaveAttribute(
       "aria-label",
@@ -288,7 +288,7 @@ test("link previews draw web cards below messages and let a plugin claim its own
     ];
     expect([noteBox.height, reportBox.height]).toEqual([58, 58]);
     expect(reportBox.y).toBe(noteBox.y);
-    expect(reportBox.x).toBeGreaterThan(noteBox.x);
+    expect(noteBox.x).toBeGreaterThan(reportBox.x);
     // Found from the page: `report` is found through the link-preview rails.
     const reportOffset = () =>
       page

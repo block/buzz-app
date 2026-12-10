@@ -90,9 +90,11 @@ External plugins use the [panel API in the authoring guide](../../../docs/plugin
 
 ## Preview rail
 
-A message's link-preview cards sit in one `ScrollRow` under its body, in the
-order the message names them, followed by its files and audio clips in the
-order it attaches them. Images and videos stay in the attachment list below.
+A message's photos and videos come first under its body, in the photo
+masonry below. Its files and audio clips follow in one `ScrollRow`, in the
+order it attaches them, and its link-preview cards come last in the same row,
+in the order the message names them: what the message carries beyond its text
+comes before the links it repeats.
 The rail gives the host's file and audio cards, and every card whose renderer
 sets `rail: true`, the same small slot: 58px tall at the default text size,
 growing with it, and `min(100%, 24rem)` wide, set once as `--rail-small-height`
@@ -116,9 +118,25 @@ it, so its error and recovery fit.
   Clicking the card opens it.
 - Renderers without `rail` keep the size they draw.
 
-A link card whose renderer declares `media` gets a large slot, 15rem
-(`--rail-large-height`) tall and as wide as its shape held between 0.6 and 2,
-only in a message with no attachments; beside any, it stays small.
+A sent message's photos, with any videos among them, sit in a masonry box
+15rem (`--rail-large-height`) tall, whatever the column's width. When they
+all fit at that height, with a little squeeze allowed, they take one row at
+their own widths, which never stretches: a short row ends at the start edge,
+or at the end edge under the viewer's own bubble. Otherwise they take two rows
+that share the height, each justified to the column. Every tile keeps its
+photo's shape held between 0.6 and 2 and crops to it, so the box is its final
+size on the first frame and never moves as pictures load. Photos that don't
+fit in two rows fold into a "+N" on the last tile, which opens the gallery
+there; N follows the column's width. The masonry is one media group: its
+disclosure hides and shows it whole. A video plays in its tile with the
+player's controls while the photos open the gallery; videos with no photo
+beside them keep their full-size players, and a lone photo keeps its own
+frame, so a small one isn't enlarged nor a panorama cropped. Hosts with no
+gallery, forwards and the details reader keep the attachment list.
+
+A link card whose renderer declares `media` gets a large slot, 15rem tall and
+as wide as its shape, only in a message with no attachments; beside any, it
+stays small and last.
 
 ## Introductions
 

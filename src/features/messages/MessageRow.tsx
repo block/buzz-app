@@ -983,6 +983,8 @@ function MessageRowContent({
         {...attachmentList}
         groups={copiedGroups(copied).filter((group) => !inRail(group))}
         forwarded={copied}
+        // A forward keeps its list.
+        masonry={!copied}
         mode={mediaMode}
         scope={scope}
         mediaSeek={mediaSeek}
@@ -1032,6 +1034,7 @@ function MessageRowContent({
           onOpenLink={openLink}
           attachments={
             <>
+              {attachmentContent(true)}
               {copiedCards.length > 0 && (
                 <LinkPreviews
                   {...railProps}
@@ -1040,7 +1043,6 @@ function MessageRowContent({
                   attachments={copiedCards}
                 />
               )}
-              {attachmentContent(true)}
             </>
           }
         >
@@ -1916,6 +1918,7 @@ function MessageRowContent({
                   {reactionsInBubble && !withoutReactions && reactionContent}
                 </div>
               )}
+              {attachmentContent()}
               {(previewed.length > 0 || cards.length > 0) && (
                 <LinkDismissalScope row={shown} session={session}>
                   <LinkPreviews
@@ -1929,7 +1932,6 @@ function MessageRowContent({
                   />
                 </LinkDismissalScope>
               )}
-              {attachmentContent()}
               {!editedInBody && !editedInBubble && shown.edited && (
                 <EditedMarker />
               )}

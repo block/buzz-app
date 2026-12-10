@@ -5184,3 +5184,54 @@ html[data-keyboard-navigation]
 .feed ol > li:has([data-gutter-run]) {
   z-index: 2;
 }
+
+/* A message's photos and videos in rows of the rail's large height, which
+   never changes with the column's width or as they load. As wide as they are
+   in one row at that height, which a narrower column cuts to its width, so a
+   row that fits keeps its photos' widths and an own message's ends at its
+   end edge. The tiles' widths are laid out in script; each crops its media
+   to its shape. */
+.masonry {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-half);
+  width: calc(
+    var(--rail-large-height) *
+    var(--masonry-ratios) +
+    var(--space-half) *
+    var(--masonry-gaps)
+  );
+  max-width: 100%;
+  height: var(--rail-large-height);
+}
+.masonryRow {
+  display: flex;
+  gap: var(--space-half);
+}
+.masonryTile {
+  flex: none;
+  min-width: 0;
+}
+.masonryTile > .attachmentImage {
+  margin: 0;
+}
+.masonryTile .attachmentImage :is(img, video, canvas) {
+  object-fit: cover;
+}
+/* An unavailable photo fills its tile edge to edge, like the photos beside
+   it. Last, so the inset it keeps elsewhere comes first. */
+.masonryTile .attachmentImageUnavailable,
+.masonryTile .attachmentImageUnavailable > span {
+  padding: 0;
+}
+/* A video plays in place, at its tile's size and cropped to its shape like
+   the photos beside it. Last, after the player's own size. */
+.masonryTile > .mediaPreview {
+  max-height: none;
+  margin: 0;
+}
+.masonryTile
+  .mediaPreview
+  :is(.mediaVideo, .mediaPoster, .mediaStill > canvas) {
+  object-fit: cover;
+}

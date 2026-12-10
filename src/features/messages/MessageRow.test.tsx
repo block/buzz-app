@@ -23,6 +23,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { PREVIEW_REST_MS } from "../../shared/design-system/ui/hoverIntent";
+import { MessageAttachments } from "./MessageAttachments";
 import { messageCopyText } from "./message-copy";
 import {
   SPRING_LOAD_DELAY_MS,
@@ -1717,23 +1718,21 @@ it("copies a selection across media without its disclosure label", () => {
     media: (url) =>
       url === gif ? url : `/api/relay/media?url=${encodeURIComponent(url)}`,
   });
-  // Files sit in the rail above the media, so the selection ends after it.
-  const media = screen
-    .getByRole("button", { name: "Hide image" })
-    .closest("[data-message-attachments]");
-  if (!media) throw new Error("media attachments missing");
+  // The file's rail follows the media, so the selection ends after it.
+  const rail = document.querySelector('[aria-label="Attachments"]');
+  if (!rail) throw new Error("attachment rail missing");
   const copy = (format: Parameters<typeof serializeSelection>[1] = "text") => {
     const selection = document.getSelection();
     if (!selection) throw new Error("jsdom selection missing");
     const range = document.createRange();
     range.setStart(screen.getByText("Root"), 0);
-    range.setEndAfter(media);
+    range.setEndAfter(rail);
     selection.removeAllRanges();
     selection.addRange(range);
     return serializeSelection(selection, format);
   };
   try {
-    expect(copy()).toBe(`Root\nnotes.txt\n${gif}`);
+    expect(copy()).toBe(`Root\n${gif}\nnotes.txt`);
     expect(copy("markdown")).not.toContain("Hide image");
     expect(copy("html")).not.toContain("Hide image");
     fireEvent.click(screen.getByRole("button", { name: "Hide image" }));
@@ -3067,23 +3066,20 @@ it("shows a fourth replier instead of a +1 count", () => {
 });
 
 it.each([1, 3, 4, 5])(
-  "caps %i images at four tiles while keeping the full gallery count",
+  "caps %i images outside a masonry at four tiles while keeping the full gallery count",
   (count) => {
+    const attachments = Array.from({ length: count }, (_, i) => ({
+      kind: "image" as const,
+      url: `https://image.test/${i}.png`,
+    }));
     const html = renderToStaticMarkup(
-      <MessageRow
-        row={{
-          ...row,
-          attachments: Array.from({ length: count }, (_, i) => ({
-            kind: "image",
-            url: `https://image.test/${i}.png`,
-          })),
-        }}
-        profile={undefined}
+      <MessageAttachments
+        row={{ ...row, attachments }}
+        groups={[attachments]}
+        drawn={() => false}
         media={(url) => url}
         onOpenLink={() => false}
         onOpenMediaReview={() => {}}
-        day={false}
-        retry={undefined}
       />,
     );
     expect(html).toContain(
@@ -3093,9 +3089,11 @@ it.each([1, 3, 4, 5])(
     expect(document.querySelectorAll("[data-image-grid]")).toHaveLength(
       count >= 4 ? 1 : 0,
     );
-    expect(document.querySelectorAll('[role="group"] a[href]')).toHaveLength(
-      Math.min(count, 4),
-    );
+    expect(
+      document.querySelectorAll(
+        `[aria-label="${count} ${count === 1 ? "image" : "images"}"] a[href]`,
+      ),
+    ).toHaveLength(Math.min(count, 4));
     expect(html).toContain(
       `href="https://image.test/${Math.min(count, 4) - 1}.png"`,
     );
@@ -3119,8 +3117,40 @@ it.each([1, 3, 4, 5])(
   },
 );
 
+it("lays photos beside a file out in a masonry ahead of the file's rail", () => {
+  const html = renderToStaticMarkup(
+    <MessageRow
+      row={{
+        ...row,
+        attachments: [
+          ...Array.from({ length: 5 }, (_, i) => ({
+            kind: "image" as const,
+            url: `https://image.test/${i}.png`,
+          })),
+          { kind: "file", url: "https://files.test/notes.md" },
+        ],
+      }}
+      profile={undefined}
+      media={(url) => url}
+      onOpenLink={() => false}
+      onOpenMediaReview={() => {}}
+      day={false}
+      retry={undefined}
+    />,
+  );
+  const document = new DOMParser().parseFromString(html, "text/html");
+  const group = document.querySelector('[aria-label="5 images"]');
+  expect(group?.querySelector("[data-photo-masonry]")).not.toBeNull();
+  expect(group?.querySelectorAll("a[href]")).toHaveLength(5);
+  expect(
+    group?.compareDocumentPosition(
+      document.querySelector('[aria-label="Attachments"]') as Node,
+    ),
+  ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+});
+
 it.each([true, false])(
-  "keeps extra images reachable with gallery support: %s",
+  "keeps every image reachable in a masonry, gallery support: %s",
   (gallery) => {
     const attachments = Array.from({ length: 6 }, (_, i) => ({
       kind: "image" as const,
@@ -3140,22 +3170,19 @@ it.each([true, false])(
         />,
       );
       const group = screen.getByRole("group", { name: "6 images" });
-      expect(group.querySelectorAll("a")).toHaveLength(gallery ? 4 : 6);
+      expect(group.querySelectorAll("a")).toHaveLength(gallery ? 5 : 6);
+      expect(screen.queryByText("+3")).toBeNull();
       if (gallery) {
         fireEvent.click(
-          screen.getByRole("link", {
-            name: "View all 6 images, starting at image 4",
-          }),
+          screen.getByRole("link", { name: "Open image 5 of 6" }),
         );
         expect(open).toHaveBeenCalledWith(
           row.id,
-          attachments[3],
+          attachments[4],
           0,
           true,
           attachments,
         );
-      } else {
-        expect(screen.queryByText("+3")).toBeNull();
       }
       expect(attachments).toHaveLength(6);
     } finally {
@@ -3164,11 +3191,7 @@ it.each([true, false])(
   },
 );
 
-it.each([
-  ["video", "video", "image", "image", "image"],
-  ["image", "video", "image", "video"],
-  ["video", "video", "video", "video", "video", "video"],
-])("groups mixed media in sender order: %j", (...kinds) => {
+const mixedMedia = (kinds: readonly string[]) => {
   const attachments = kinds.map((kind, index) => ({
     kind: kind as "image" | "video",
     url: `https://media.test/${index}.${kind === "video" ? "mp4" : "png"}`,
@@ -3185,19 +3208,94 @@ it.each([
     />,
   );
   const document = new DOMParser().parseFromString(html, "text/html");
-  const group = document.querySelector(
-    `[role="group"][aria-label="${attachments.length} photos and videos"]`,
-  );
-  expect(group).not.toBeNull();
+  return {
+    attachments,
+    group: document.querySelector(
+      `[role="group"][aria-label="${attachments.length} photos and videos"]`,
+    ),
+  };
+};
+
+it.each([
+  ["video", "video", "image", "image", "image"],
+  ["image", "video", "image", "video"],
+])(
+  "puts photos and videos in one masonry in sender order, videos as players: %j",
+  (...kinds) => {
+    const { attachments, group } = mixedMedia(kinds);
+    const tiles = [
+      ...(group?.querySelectorAll("[data-masonry-tile] > *") ?? []),
+    ];
+    expect(
+      tiles.map((tile) =>
+        tile.matches("[data-video-preview]")
+          ? !tile.closest("a") && "player"
+          : tile.getAttribute("href"),
+      ),
+    ).toEqual(
+      attachments.map((item) => (item.kind === "video" ? "player" : item.url)),
+    );
+  },
+);
+
+it("keeps six videos without a photo in a grid of four", () => {
+  const { attachments, group } = mixedMedia(Array(6).fill("video"));
   const links = [...(group?.querySelectorAll("a") ?? [])];
   expect(links.map((link) => link.getAttribute("href"))).toEqual(
     attachments.slice(0, 4).map((item) => item.url),
   );
-  expect(group?.querySelectorAll("[data-video-preview]")).toHaveLength(
-    kinds.slice(0, 4).filter((kind) => kind === "video").length,
+  expect(links.at(-1)?.textContent).toBe("+3");
+});
+
+it("puts photos first, then files, and a media link card last and small", () => {
+  const frames = {
+    id: "frames",
+    title: "Frames",
+    key: "frames",
+    pluginId: "frames",
+    revision: "1",
+    matches: (url: string) => url.startsWith("https://frames.example/"),
+    rail: true,
+    media: () => ({ aspect: 16 / 9 }),
+    component: ({ size }: { size?: string }) => <span>Frame card {size}</span>,
+  };
+  const html = renderToStaticMarkup(
+    <MessageRow
+      row={{
+        ...row,
+        content: "Latest frame https://frames.example/1",
+        attachments: [
+          { kind: "image", url: "https://image.test/still.png" },
+          { kind: "file", url: "https://files.test/notes.md" },
+        ],
+      }}
+      extensions={
+        {
+          linkPreviews: { snapshot: () => [frames], subscribe: () => () => {} },
+          inline: { snapshot: () => [], subscribe: () => () => {} },
+          links: { snapshot: () => [], subscribe: () => () => {} },
+        } as never
+      }
+      profile={undefined}
+      media={(url) => url}
+      onOpenLink={() => false}
+      onOpenMediaReview={() => {}}
+      day={false}
+      retry={undefined}
+    />,
   );
-  expect(links[3]?.textContent).toBe(
-    attachments.length > 4 ? `+${attachments.length - 3}` : "",
+  const document = new DOMParser().parseFromString(html, "text/html");
+  const rail = document.querySelector(
+    '[aria-label="Link previews and attachments"]',
+  );
+  expect(rail?.textContent).toContain("Frame card small");
+  expect(
+    document
+      .querySelector('[aria-label="1 image"]')
+      ?.compareDocumentPosition(rail as Node),
+  ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(html.indexOf('href="https://files.test/notes.md"')).toBeLessThan(
+    html.indexOf("Frame card"),
   );
 });
 
@@ -3276,11 +3374,10 @@ it("keeps the image runs a file splits, moves the file to the rail, and counts u
   expect(html).toContain("Image unavailable");
   expect(html).not.toContain("javascript:");
   const rail = html.indexOf('aria-label="Attachments"');
-  expect(rail).toBeGreaterThan(-1);
-  expect(rail).toBeLessThan(html.indexOf('href="https://files.test/notes.md"'));
-  expect(html.indexOf('href="https://files.test/notes.md"')).toBeLessThan(
-    html.indexOf('href="https://image.test/first.png"'),
+  expect(rail).toBeGreaterThan(
+    html.indexOf('href="https://image.test/last.png"'),
   );
+  expect(rail).toBeLessThan(html.indexOf('href="https://files.test/notes.md"'));
 });
 
 it("keeps video between its image runs and moves audio to the rail", () => {
@@ -3320,12 +3417,12 @@ it("keeps video between its image runs and moves audio to the rail", () => {
     'href="/api/relay/media?url=https%3A%2F%2Fimage.test%2Flast.png"',
   );
   expect(first).toBeGreaterThan(-1);
+  expect(first).toBeLessThan(html.indexOf("<video"));
+  expect(html.indexOf("<video")).toBeLessThan(last);
+  expect(last).toBeLessThan(html.indexOf('aria-label="Attachments"'));
   expect(html.indexOf('aria-label="Attachments"')).toBeLessThan(
     html.indexOf("<audio"),
   );
-  expect(html.indexOf("<audio")).toBeLessThan(first);
-  expect(first).toBeLessThan(html.indexOf("<video"));
-  expect(html.indexOf("<video")).toBeLessThan(last);
 });
 
 it.each([true, false])(
@@ -6977,6 +7074,49 @@ it("a timecode opens only its video group and saves that choice", () => {
     view.unmount();
     renderDom(<MessageRow {...props} />);
     expect(toggle("Hide video")).toHaveAttribute("aria-expanded", "true");
+  } finally {
+    play.mockRestore();
+    cleanup();
+  }
+});
+
+it("hides and shows a masonry as one group, and a timecode opens it to seek its video", () => {
+  const props = {
+    row: {
+      ...row,
+      attachments: [
+        { kind: "image" as const, url: "https://relay.test/media/still.png" },
+        { kind: "video" as const, url: "https://relay.test/media/clip.mp4" },
+      ],
+    },
+    scope: "masonry-seek-test",
+    profile: undefined,
+    media: (url: string) => `/api/relay/media?url=${encodeURIComponent(url)}`,
+    onOpenLink: () => false,
+    onOpenMediaReview: () => {},
+    day: false,
+    retry: undefined,
+  };
+  const toggle = (name: string) => screen.getByRole("button", { name });
+  const masonry = () => document.querySelector("[data-photo-masonry]");
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+  try {
+    const view = renderDom(<MessageRow {...props} />);
+    expect(masonry()).not.toBeNull();
+    fireEvent.click(toggle("Hide 2 photos and videos"));
+    expect(masonry()).toBeNull();
+    view.rerender(
+      <MessageRow
+        {...props}
+        mediaSeek={createMediaSeek(props.scope, props.row, 5, 1)}
+      />,
+    );
+    expect(masonry()?.querySelectorAll("[data-masonry-tile]")).toHaveLength(2);
+    const video = masonry()?.querySelector("video");
+    if (!video) throw new Error("Expected the video to play in its tile");
+    fireEvent.loadedMetadata(video);
+    expect(video.currentTime).toBe(5);
+    expect(play).toHaveBeenCalledTimes(1);
   } finally {
     play.mockRestore();
     cleanup();

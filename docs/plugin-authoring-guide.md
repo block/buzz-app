@@ -590,11 +590,11 @@ and passes `size: "small"`. Hosts that predate it ignore `rail` and pass no
 8. **Leave room for remove.** When `dismiss` is present, the top-right
    28 × 28 corner holds the remove control.
 
-A message's files and audio clips sit in the same rail, after its link
+A message's files and audio clips sit in the same rail, ahead of its link
 cards. An attachment renderer for them can set `rail: true` too: the host
 gives its card the slot and passes `size: "small"` there, and the rules above
-apply. Images and videos stay out of the rail. Like `SmallCard`, this needs
-Buzz 1.0.16, so set `"minBuzzVersion": "1.0.16"`.
+apply. Photos and videos stay out of the rail, above it. Like `SmallCard`,
+this needs Buzz 1.0.16, so set `"minBuzzVersion": "1.0.16"`.
 
 `ctx.conversation.ui.SmallCard` follows all of these, so drawing it is the
 simplest way to opt in. Pass it `url`, `open` and `dismiss` from your props,
@@ -636,9 +636,9 @@ card in it is media, the host draws them in a large rail and passes
 `size: "large"`: 15rem tall and as wide as `aspect`, held between 0.6 and 2,
 narrower if the column is. Fill it with the picture and at most two lines of
 text. Beside attachments or other cards, and in the composer, the card gets
-the small slot and `size: "small"`, so draw both. A card that needs more
-than two lines of text is a small card with a panel. Hosts that predate
-`media` ignore it.
+the small slot and `size: "small"`, after the attachments, so draw both. A
+card that needs more than two lines of text is a small card with a panel.
+Hosts that predate `media` ignore it.
 
 ```tsx
 ctx.conversation.registerLinkPreview({

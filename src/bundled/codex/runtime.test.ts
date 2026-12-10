@@ -3571,7 +3571,11 @@ it("starts a turn on the model its owner picked, at an effort that model support
 });
 it("starts a routed turn on its route's choice, and nothing when it was stopped", async () => {
   const f = fixture();
-  const route = vi.fn(async () => ({ model: "deep-model", effort: "xhigh" }));
+  const route = vi.fn(async () => ({
+    model: "deep-model",
+    effort: "xhigh",
+    selection: { selection: "auto_by_task", selector: "deep" } as const,
+  }));
   await f.runtime.run({ ...f.delivery("@Codex", "a".repeat(64)), route });
   await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
   expect(route).toHaveBeenCalledTimes(1);
@@ -14591,6 +14595,8 @@ describe("gateway turns", () => {
     "x-gw-ctx-human-pubkey": "a".repeat(64),
     "x-gw-ctx-agent-pubkey": "b".repeat(64),
     "x-gw-ctx-community-id": "22222222-2222-4222-8222-222222222222",
+    // Without a pick or a route, a turn runs on the default model.
+    "agent-model-selection": "default",
   };
 
   it.each(["plugin", "typed"] as const)(
@@ -14730,6 +14736,44 @@ describe("gateway turns", () => {
       await f.complete(3);
     },
   );
+
+  it("says on each turn's headers how its model was chosen", async () => {
+    const { f, gatewayed } = routed();
+    const selectionOf = (wire: Wire | undefined) => {
+      const headers = headersOf(wire);
+      return [
+        headers?.["agent-model-selection"],
+        headers?.["agent-model-selector"],
+      ];
+    };
+    await f.runtime.run({
+      ...gatewayed("@Codex routed"),
+      route: async () => ({
+        model: "deep-model",
+        selection: { selection: "auto_by_task", selector: "auto-balanced" },
+      }),
+    });
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    expect(selectionOf(methods(f, "thread/start")[0])).toEqual([
+      "auto_by_task",
+      "auto-balanced",
+    ]);
+    await finish(f);
+    await f.runtime.run({ ...gatewayed("@Codex picked"), model: "deep-model" });
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+    expect(selectionOf(methods(f, "thread/resume").at(-1))).toEqual([
+      "user_selected",
+      undefined,
+    ]);
+    await finish(f);
+    await f.runtime.run(gatewayed("@Codex plain"));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(3));
+    expect(selectionOf(methods(f, "thread/resume").at(-1))).toEqual([
+      "default",
+      undefined,
+    ]);
+    await f.complete();
+  });
 
   it("replaces the AI Gateway provider's headers with its own plus each turn's bundle, on start and resume", async () => {
     const { f, gatewayed } = routed();

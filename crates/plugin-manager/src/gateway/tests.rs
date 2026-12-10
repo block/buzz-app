@@ -435,6 +435,8 @@ fn reserved_folds_case_and_underscores_and_context_is_exact() {
         "X_GW_LAUNCHER_SESSION",
         "x-gw-ctx-anything",
         "X_Gw_Ctx_Message_Id",
+        "Agent-Model-Selection",
+        "agent_model_selector",
     ] {
         assert!(native.reserved(name), "{name}");
     }
@@ -443,14 +445,22 @@ fn reserved_folds_case_and_underscores_and_context_is_exact() {
         "x-gw-ctx",
         "x-gw-request-id",
         "authorization",
+        "agent-model",
     ] {
         assert!(!native.reserved(name), "{name}");
     }
-    assert!(native.context("x-gw-ctx-message-id"));
+    for name in [
+        "x-gw-ctx-message-id",
+        "agent-model-selection",
+        "agent-model-selector",
+    ] {
+        assert!(native.context(name), "{name}");
+    }
     for name in [
         "X-Gw-Ctx-Message-Id",
         "x_gw_ctx_message_id",
         "x-gw-ctx-unknown",
+        "Agent-Model-Selection",
     ] {
         assert!(!native.context(name), "{name}");
     }

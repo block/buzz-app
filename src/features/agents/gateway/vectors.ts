@@ -9,6 +9,7 @@ import type {
   GatewayBinding,
   GatewayIdentity,
   GatewayProfile,
+  ModelSelection,
   TurnContext,
 } from "./contract";
 
@@ -47,10 +48,12 @@ const IDENTITY_HEADERS = {
   "x-gw-ctx-community-id": "22222222-2222-4222-8222-222222222222",
 };
 
-/** `inferenceBundle(VECTOR_PROFILE, VECTOR_BINDING, turn)` gives `headers`, in this order. */
+/** `inferenceBundle(VECTOR_PROFILE, VECTOR_BINDING, turn, selection)` gives
+ * `headers`, in this order. */
 export const INFERENCE_VECTORS: readonly Readonly<{
   name: string;
   turn: TurnContext;
+  selection: ModelSelection;
   headers: Readonly<Record<string, string>>;
 }>[] = [
   {
@@ -60,11 +63,14 @@ export const INFERENCE_VECTORS: readonly Readonly<{
       message_id: "c".repeat(64),
       thread_id: "d".repeat(64),
     },
+    selection: { selection: "auto_by_task", selector: "coding" },
     headers: {
       ...IDENTITY_HEADERS,
       "x-gw-ctx-channel-id": "33333333-3333-4333-8333-333333333333",
       "x-gw-ctx-message-id": "c".repeat(64),
       "x-gw-ctx-thread-id": "d".repeat(64),
+      "agent-model-selection": "auto_by_task",
+      "agent-model-selector": "coding",
     },
   },
   {
@@ -74,10 +80,12 @@ export const INFERENCE_VECTORS: readonly Readonly<{
       message_id: null,
       thread_id: "d".repeat(64),
     },
+    selection: { selection: "user_selected" },
     headers: {
       ...IDENTITY_HEADERS,
       "x-gw-ctx-channel-id": "33333333-3333-4333-8333-333333333333",
       "x-gw-ctx-thread-id": "d".repeat(64),
+      "agent-model-selection": "user_selected",
     },
   },
   {
@@ -87,8 +95,10 @@ export const INFERENCE_VECTORS: readonly Readonly<{
       message_id: null,
       thread_id: null,
     },
+    selection: { selection: "default" },
     headers: {
       ...IDENTITY_HEADERS,
+      "agent-model-selection": "default",
     },
   },
 ];
@@ -144,6 +154,19 @@ export const COMPOSE_VECTORS: readonly Readonly<{
     },
   },
   {
+    name: "stale model-selection headers are dropped in any case or spelling",
+    assembled: {
+      "Agent-Model-Selection": "user_selected",
+      agent_model_selector: "stale",
+      "agent-model-other": "keep",
+    },
+    bundle: { "agent-model-selection": "default" },
+    composed: {
+      "agent-model-other": "keep",
+      "agent-model-selection": "default",
+    },
+  },
+  {
     name: "unreserved x-gw headers are not Buzz's to remove",
     assembled: {
       "x-gw-request-id": "keep",
@@ -170,6 +193,7 @@ export const COMPOSE_REFUSED: readonly Readonly<Record<string, string>>[] = [
   { "x-gw-ctx-trigger-author-pubkey": "e".repeat(64) },
   { "x-gw-ctx-message-created-at": "1793821398" },
   { "x-gw-ctx-unknown": "x" },
+  { "Agent-Model-Selection": "default" },
 ];
 
 type AdmitsRoute =

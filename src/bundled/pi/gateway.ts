@@ -7,6 +7,7 @@ import {
   bindSession,
   inferenceBundle,
   type GatewayBinding,
+  type ModelSelection,
   type TurnContext,
 } from "../../features/agents/gateway/contract";
 import {
@@ -18,6 +19,7 @@ import {
   upstreamFor,
 } from "../../features/agents/gateway/route";
 import { turnContext } from "../../features/agents/gateway/turn";
+import { modelSelection } from "../../features/agents/model-routes";
 import type { PiGatewayAnswer, PiGatewayCall } from "./pi";
 
 export type { GatewayRoute };
@@ -129,11 +131,13 @@ export function answerGateway(
     return { ok: false, message: "This turn has no Buzz context" };
   const bound = seam.bindSession(gateway, call.saved, call.event);
   if (!bound.ok) return { ok: false, message: bound.message };
-  // Validated by `inferenceBundle`, which refuses any other shape.
+  // Validated by `inferenceBundle`, which refuses any other shape. A turn
+  // the host binds without a selection, a compaction's, runs on the default.
   const bundle = seam.inferenceBundle(
     gateway.profile,
     bound.binding,
     call.turn as TurnContext,
+    (call.selection ?? modelSelection({})) as ModelSelection,
   );
   if (!bundle.ok) return { ok: false, message: bundle.message };
   return {

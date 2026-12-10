@@ -4,6 +4,8 @@ import {
   discoveryBundle,
   identityErrors,
   inferenceBundle,
+  isReservedHeader,
+  type ModelSelection,
   turnErrors,
   type TurnContext,
 } from "./contract";
@@ -19,6 +21,10 @@ const [{ turn: MESSAGE }, { turn: TIMER }] = INFERENCE_VECTORS as [
   (typeof INFERENCE_VECTORS)[number],
   (typeof INFERENCE_VECTORS)[number],
 ];
+const ROUTED: ModelSelection = {
+  selection: "auto_by_task",
+  selector: "a".repeat(64),
+};
 const UUID_V4 =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -130,10 +136,15 @@ describe("validators", () => {
   ])("rejects %s", (_name, change) => {
     expect(turnErrors({ ...MESSAGE, ...change })).toBeDefined();
     expect(
-      inferenceBundle(VECTOR_PROFILE, VECTOR_BINDING, {
-        ...MESSAGE,
-        ...change,
-      } as TurnContext).ok,
+      inferenceBundle(
+        VECTOR_PROFILE,
+        VECTOR_BINDING,
+        {
+          ...MESSAGE,
+          ...change,
+        } as TurnContext,
+        ROUTED,
+      ).ok,
     ).toBe(false);
   });
 
@@ -147,9 +158,91 @@ describe("validators", () => {
 
 describe("bundles", () => {
   it("fit their byte budget with every field at its largest", () => {
-    const bundle = inferenceBundle(VECTOR_PROFILE, VECTOR_BINDING, MESSAGE);
+    const bundle = inferenceBundle(
+      VECTOR_PROFILE,
+      VECTOR_BINDING,
+      MESSAGE,
+      ROUTED,
+    );
     expect(bundle.ok).toBe(true);
-    expect(Object.keys(bundle.ok ? bundle.value : {})).toHaveLength(8);
+    expect(Object.keys(bundle.ok ? bundle.value : {})).toHaveLength(10);
+  });
+
+  it.each<[string, ModelSelection, Record<string, string>]>([
+    [
+      "a routed turn",
+      { selection: "auto_by_task", selector: "coding" },
+      {
+        "agent-model-selection": "auto_by_task",
+        "agent-model-selector": "coding",
+      },
+    ],
+    [
+      "a role's route",
+      { selection: "auto_by_role", selector: "reviewer.v2" },
+      {
+        "agent-model-selection": "auto_by_role",
+        "agent-model-selector": "reviewer.v2",
+      },
+    ],
+    [
+      "an owner's pick",
+      { selection: "user_selected" },
+      { "agent-model-selection": "user_selected" },
+    ],
+    [
+      "the default",
+      { selection: "default" },
+      { "agent-model-selection": "default" },
+    ],
+  ])("say how %s chose its model", (_name, selection, expected) => {
+    const bundle = inferenceBundle(
+      VECTOR_PROFILE,
+      VECTOR_BINDING,
+      MESSAGE,
+      selection,
+    );
+    expect(
+      bundle.ok &&
+        Object.fromEntries(
+          Object.entries(bundle.value).filter(([name]) =>
+            name.startsWith("agent-model-"),
+          ),
+        ),
+    ).toEqual(expected);
+  });
+
+  it.each<[string, unknown]>([
+    ["an unknown selection", { selection: "auto" }],
+    ["no selection", {}],
+    ["an extra field", { selection: "default", route: "x" }],
+    ["an uppercase selector", { selection: "auto_by_task", selector: "Code" }],
+    ["a selector with a space", { selection: "auto_by_task", selector: "a b" }],
+    [
+      "a selector over 64 characters",
+      { selection: "auto_by_task", selector: "a".repeat(65) },
+    ],
+    ["an empty selector", { selection: "auto_by_task", selector: "" }],
+    ["a selector led by a dash", { selection: "auto_by_task", selector: "-a" }],
+  ])("refuse %s", (_name, selection) => {
+    expect(
+      inferenceBundle(
+        VECTOR_PROFILE,
+        VECTOR_BINDING,
+        MESSAGE,
+        selection as ModelSelection,
+      ).ok,
+    ).toBe(false);
+  });
+
+  it("reserve the model-selection names, whatever their spelling", () => {
+    for (const name of [
+      "agent-model-selection",
+      "Agent-Model-Selector",
+      "agent_model_selection",
+    ])
+      expect(isReservedHeader(VECTOR_PROFILE, name)).toBe(true);
+    expect(isReservedHeader(VECTOR_PROFILE, "agent-model-other")).toBe(false);
   });
 
   it("send discovery with identity only, plus the session when it matches", () => {
@@ -179,6 +272,7 @@ describe("bundles", () => {
         VECTOR_PROFILE,
         { ...VECTOR_BINDING, client_session_id: "x" },
         MESSAGE,
+        ROUTED,
       ).ok,
     ).toBe(false);
   });

@@ -29,6 +29,7 @@ import {
   isBuzzUuid,
   isHex64,
   type GatewayBinding,
+  type ModelSelection,
   type TurnContext,
 } from "./contract";
 import {
@@ -218,6 +219,8 @@ export class GatewayForwarding {
     turn: Readonly<{
       binding: GatewayBinding;
       context: TurnContext;
+      /** How the turn's model was chosen, which each request carries. */
+      selection: ModelSelection;
     }>,
     signal: AbortSignal,
   ): Promise<Generation> {
@@ -225,6 +228,7 @@ export class GatewayForwarding {
       route.profile,
       turn.binding,
       turn.context,
+      turn.selection,
     );
     if (!inference.ok) throw new Error(inference.message);
     if (!bindingAdmits(route, turn.binding).ok) throw new Error(CHANGED);

@@ -56,14 +56,23 @@ describe("answerGateway", () => {
     turn: unknown,
     event: "resume" | "reset" | "new_generation" | "standalone" = "resume",
     saved?: unknown,
-  ) => ({ op: "bind", agent, event, saved, turn }) as const;
+    selection?: unknown,
+  ) =>
+    ({
+      op: "bind",
+      agent,
+      event,
+      saved,
+      turn,
+      ...(selection ? { selection } : {}),
+    }) as const;
 
   it.each(INFERENCE_VECTORS)(
     "bundles a run as the shared vector does: $name",
-    ({ turn, headers }) => {
+    ({ turn, selection, headers }) => {
       const answer = answerGateway(
         seam(eligible),
-        bind(turn, "resume", VECTOR_BINDING),
+        bind(turn, "resume", VECTOR_BINDING, selection),
       );
       expect(answer).toEqual({
         ok: true,
@@ -87,6 +96,29 @@ describe("answerGateway", () => {
     expect(
       answerGateway(seam(eligible), bind(message.turn, "standalone")),
     ).toMatchObject({ ok: true, persist: false });
+  });
+
+  it("binds a turn the host sent no selection for on the default, and refuses a malformed one", () => {
+    const answer = answerGateway(
+      seam(eligible),
+      bind(message.turn, "resume", VECTOR_BINDING),
+    );
+    expect(answer.ok && answer.bundle?.["agent-model-selection"]).toBe(
+      "default",
+    );
+    expect(answer.ok && answer.bundle?.["agent-model-selector"]).toBe(
+      undefined,
+    );
+    for (const selection of [
+      { selection: "auto" },
+      { selection: "auto_by_task", selector: "Not A Slug" },
+    ])
+      expect(
+        answerGateway(
+          seam(eligible),
+          bind(message.turn, "resume", VECTOR_BINDING, selection),
+        ).ok,
+      ).toBe(false);
   });
 
   it("never binds without an eligible route that enables Pi, or a valid turn", () => {

@@ -1,4 +1,3 @@
-import { canvasRestoredFrom } from "../../features/channel-templates/capability";
 import {
   type Ref,
   useCallback,
@@ -221,7 +220,7 @@ export function CanvasHistory({
                         {event.id === head?.id ? " · Current" : ""}
                       </>
                     }
-                    description={`${profiles.get(event.pubkey)?.name ?? labels.get(event.pubkey)} · ${canvasRestoredFrom(event) ? `Restored version from ${canvasRestoredFrom(event)?.toLocaleString()}` : event.id.slice(0, 8)}`}
+                    description={`${profiles.get(event.pubkey)?.name ?? labels.get(event.pubkey)} · ${event.id.slice(0, 8)}`}
                   />
                 ))}
               </RadioGroup>

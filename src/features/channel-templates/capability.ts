@@ -32,20 +32,6 @@ export type CanvasHistoryPage = {
   next: CanvasHistoryCursor | undefined;
 };
 
-export function canvasRestoredFrom(event: RelayEvent): Date | undefined {
-  const tag = event.tags.find(([name]) => name === "restored-from");
-  if (!tag || !/^[0-9a-f]{64}$/.test(tag[1] ?? "")) return undefined;
-  const timestamp = Number(tag[2]);
-  if (
-    !Number.isSafeInteger(timestamp) ||
-    timestamp <= 0 ||
-    timestamp > event.created_at
-  )
-    return undefined;
-  const date = new Date(timestamp * 1000);
-  return Number.isNaN(date.getTime()) ? undefined : date;
-}
-
 export const selectedHead = (events: readonly RelayEvent[]) =>
   [...events].sort(
     (a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id),
@@ -537,9 +523,6 @@ export function createChannelKit({
             ["h", channel],
             ["expected-revision", expected ?? "none"],
             ...(unapproved ? [[CANVAS_INSTRUCTIONS, "unapproved"]] : []),
-            ...(source
-              ? [["restored-from", source.id, String(source.created_at)]]
-              : []),
           ],
         });
         try {

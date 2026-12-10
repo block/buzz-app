@@ -1,4 +1,3 @@
-import { canvasRestoredFrom } from "../../features/channel-templates/capability";
 import {
   useEffect,
   useMemo,
@@ -162,8 +161,6 @@ export function CanvasRevisionMenu({
                 <span className="text-caption text-subtle">
                   <RevisionTime event={revision} />
                   {revision.id === head?.id && " · Current"}
-                  {canvasRestoredFrom(revision) &&
-                    ` · Restored version from ${canvasRestoredFrom(revision)?.toLocaleString()}`}
                 </span>
               </span>
             </MenuItem>

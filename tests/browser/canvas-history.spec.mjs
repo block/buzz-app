@@ -69,11 +69,6 @@ test("Canvas restores a revision directly from the diff", async ({
     expect(verifyEvent(event)).toBe(true);
     expect(event.tags).toContainEqual(["expected-revision", head.id]);
     expect(event.id).not.toBe(old.id);
-    expect(event.tags).toContainEqual([
-      "restored-from",
-      old.id,
-      String(old.created_at),
-    ]);
     head = event;
     events.unshift(event);
     writes.push(event);
@@ -228,7 +223,6 @@ test("Canvas restores a revision directly from the diff", async ({
     dialog.getByRole("button", { name: "Save Canvas", exact: true }),
   ).toHaveCount(0);
   await versions.click();
-  await expect(revisionMenu.getByText(/Restored version from/)).toBeVisible();
   await expect(revisionMenu.getByRole("menuitem")).toHaveCount(5);
   await page.keyboard.press("Escape");
   await page.evaluate(() => {

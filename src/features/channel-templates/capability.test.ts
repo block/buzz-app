@@ -346,8 +346,12 @@ it.each([false, true])(
 
     expect(saved.pubkey).toBe(viewer.pubkey);
     expect(saved.content).toBe(previous.content);
-    expect(saved.tags).toContainEqual(["restored-from", previous.id, "100"]);
-    expect(saved.tags).toContainEqual(["canvas-instructions", "unapproved"]);
+    // A restore may still be queued when Stable opens the same outbox.
+    expect(saved.tags).toEqual([
+      ["h", channel],
+      ["expected-revision", current.id],
+      ["canvas-instructions", "unapproved"],
+    ]);
     expect(
       (await f.canvas.history(channel)).revisions.map(({ id }) => id),
     ).toEqual([saved.id, current.id, previous.id]);

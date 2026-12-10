@@ -1322,6 +1322,27 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   pointer-events: none;
 }
 
+/* The summary line holds the reply summary and the accessories that follow
+   it; they wrap below it when the row is narrow. */
+.summaryLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  align-self: flex-start;
+  column-gap: var(--space-1);
+  row-gap: var(--space-half);
+  min-width: 0;
+  max-width: 100%;
+  margin-top: var(--space-1);
+}
+.messageBody .summaryLine > [data-thread-summary] {
+  align-self: auto;
+  margin-top: 0;
+}
+:where(html[data-message-density="compact"]) .messageBody .summaryLine {
+  margin-top: var(--space-half);
+}
+
 .threadHistoryFrame {
   position: relative;
   display: flex;
@@ -3832,7 +3853,28 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
 .message[data-viewer-message] > .messageBody > [data-reply-connector] {
   margin-inline-end: calc(var(--space-4) + var(--space-3));
 }
-.message[data-viewer-message] > .messageBody > [data-reply-connector]::before {
+/* An own row's summary line mirrors: summary at the end, accessories before it. */
+.message[data-viewer-message] > .messageBody > .summaryLine {
+  align-self: flex-end;
+  flex-direction: row-reverse;
+}
+.message[data-viewer-message]
+  > .messageBody
+  > .summaryLine
+  > [data-thread-summary] {
+  margin-inline: 0 var(--space-3);
+}
+.message[data-viewer-message]
+  > .messageBody
+  > .summaryLine
+  > [data-reply-connector] {
+  margin-inline: 0 calc(var(--space-4) + var(--space-3));
+}
+.message[data-viewer-message] > .messageBody > [data-reply-connector]::before,
+.message[data-viewer-message]
+  > .messageBody
+  > .summaryLine
+  > [data-reply-connector]::before {
   inset-inline-start: auto;
   inset-inline-end: calc(0px - var(--space-3));
   border-inline-start: 0;

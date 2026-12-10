@@ -1446,13 +1446,47 @@ function MessageRowContent({
         return true;
       }
     : undefined;
+  // The summary line: the reply summary, then any summary accessories inline
+  // after it. The host owns the line's wrapping and own-row mirroring.
+  const renderSummaryLine = (activity?: MessageSummaryActivity) => {
+    const summary = renderMessageSummary(activity);
+    return summary && session && scope && extensions?.accessories ? (
+      <div className={styles.summaryLine} data-summary-line="">
+        {summary}
+        <ComposerAccessories
+          registry={extensions.accessories}
+          placement="summary"
+          messageLayout={layout}
+          session={session}
+          scope={scope}
+          channelId={row.channelId}
+          threadRootId={row.threadRootId}
+          message={row}
+          onFocusedRemoval={() =>
+            menuTrigger.current?.focus({ preventScroll: true })
+          }
+          openThread={openSummaryThread}
+          canOpen={canOpenLink ?? (() => false)}
+          open={openLink}
+        />
+      </div>
+    ) : (
+      summary
+    );
+  };
   // An accessory may decorate the thread summary; without accessories the
-  // summary shows alone.
-  const summaryContent = () =>
+  // summary shows alone. A one-line row places the bare summary in its line.
+  const summaryContent = (line = true) =>
     active && session && scope && extensions?.accessories ? (
       <ComposerAccessories
         registry={extensions.accessories}
-        renderMessageSummary={summaryThread ? renderMessageSummary : undefined}
+        renderMessageSummary={
+          summaryThread
+            ? line
+              ? renderSummaryLine
+              : renderMessageSummary
+            : undefined
+        }
         session={session}
         scope={scope}
         channelId={row.channelId}
@@ -1859,7 +1893,7 @@ function MessageRowContent({
     <>
       {messageActions(
         renderMessage(message, menuTrigger, {
-          summary: summaryThread ? summaryContent() : null,
+          summary: summaryThread ? summaryContent(false) : null,
           response: responseContent(),
           reactions: withoutReactions ? null : reactionContent,
           toolbar: withToolbar ? messageActions() : null,

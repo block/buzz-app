@@ -52,6 +52,7 @@ import {
 } from "../relay/testing";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { ConversationPresentation } from "../conversation/ConversationPresentation";
+import { createMediaSeek } from "./collapsed-media";
 import { MessageRow } from "./MessageRow";
 import { OpenPinnedMessagesContext } from "./use-pins";
 import { ReportMessageProvider } from "./ReportMessageDialog";
@@ -1628,6 +1629,47 @@ it("copies each file card in a message on its own line", () => {
   }
 });
 
+it("copies a selection across media without its disclosure label", () => {
+  const gif = "https://example.org/preview.gif";
+  const view = renderMessage({
+    row: {
+      ...row,
+      attachments: [
+        { kind: "image", url: gif },
+        {
+          kind: "file",
+          url: "https://relay.test/notes.txt",
+          name: "notes.txt",
+          size: 1024,
+        },
+      ],
+    },
+    media: (url) =>
+      url === gif ? url : `/api/relay/media?url=${encodeURIComponent(url)}`,
+  });
+  const copy = (format: Parameters<typeof serializeSelection>[1] = "text") => {
+    const selection = document.getSelection();
+    if (!selection) throw new Error("jsdom selection missing");
+    const range = document.createRange();
+    range.setStart(screen.getByText("Root"), 0);
+    range.setEndAfter(screen.getByText("1 KB"));
+    selection.removeAllRanges();
+    selection.addRange(range);
+    return serializeSelection(selection, format);
+  };
+  try {
+    expect(copy()).toBe(`Root\n${gif}\nnotes.txt`);
+    expect(copy("markdown")).not.toContain("Hide image");
+    expect(copy("html")).not.toContain("Hide image");
+    fireEvent.click(screen.getByRole("button", { name: "Hide image" }));
+    expect(copy()).toBe("Root\nnotes.txt");
+    expect(copy("markdown")).not.toContain("Image");
+    expect(copy("html")).not.toContain("Image");
+  } finally {
+    view.unmount();
+  }
+});
+
 it("lets a plugin open a file from the host file card, keeping Download", () => {
   const placements: unknown[] = [];
   const messages: unknown[] = [];
@@ -2990,9 +3032,15 @@ it.each([1, 3, 4, 5])(
     } else {
       expect(document.querySelector('[aria-label^="View all"]')).toBeNull();
     }
-    const text = new DOMParser().parseFromString(html, "text/html").body
-      .textContent;
-    expect(text).not.toContain(`${count} ${count === 1 ? "image" : "images"}`);
+    const label = count === 1 ? "Hide image" : `Hide ${count} images`;
+    const disclosures = [...document.querySelectorAll("button")].filter(
+      (button) => button.textContent === label,
+    );
+    expect(disclosures).toHaveLength(1);
+    disclosures[0]?.remove();
+    expect(document.body.textContent).not.toContain(
+      `${count} ${count === 1 ? "image" : "images"}`,
+    );
   },
 );
 
@@ -3063,7 +3111,7 @@ it.each([
   );
   const document = new DOMParser().parseFromString(html, "text/html");
   const group = document.querySelector(
-    `[aria-label="${attachments.length} photos and videos"]`,
+    `[role="group"][aria-label="${attachments.length} photos and videos"]`,
   );
   expect(group).not.toBeNull();
   const links = [...(group?.querySelectorAll("a") ?? [])];
@@ -3104,10 +3152,19 @@ it("preserves interleaved file order and counts unavailable images but not unsaf
   );
   expect(html).toContain('role="group" aria-label="2 images"');
   expect(html).toContain('role="group" aria-label="1 image"');
-  const text = new DOMParser().parseFromString(html, "text/html").body
-    .textContent;
-  expect(text).not.toContain("2 images");
-  expect(text).not.toContain("1 image");
+  const document = new DOMParser().parseFromString(html, "text/html");
+  const disclosures = [...document.querySelectorAll("button")].filter(
+    (button) =>
+      button.textContent === "Hide 2 images" ||
+      button.textContent === "Hide image",
+  );
+  expect(disclosures.map((button) => button.textContent)).toEqual([
+    "Hide 2 images",
+    "Hide image",
+  ]);
+  for (const button of disclosures) button.remove();
+  expect(document.body.textContent).not.toContain("2 images");
+  expect(document.body.textContent).not.toContain("1 image");
   expect(html).toContain("Image unavailable");
   expect(html).not.toContain("javascript:");
   expect(html.indexOf('href="https://image.test/first.png"')).toBeLessThan(
@@ -6709,6 +6766,330 @@ it("reads a relayed line's date when Message timestamps hides its clock", () => 
     setClockPreference({ messageTimestamps: "show" });
   }
 });
+it("keeps a media disclosure focused and restores its state when the row returns", async () => {
+  const props = {
+    row: {
+      ...row,
+      attachments: [
+        { kind: "image" as const, url: "https://relay.test/media/one.gif" },
+      ],
+    },
+    scope: "media-disclosure-test",
+    profile: undefined,
+    media: (url: string) => url,
+    onOpenLink: () => false,
+    day: false,
+    retry: undefined,
+  };
+  const toggle = (name: string) => screen.getByRole("button", { name });
+  const image = () =>
+    screen.queryByRole("link", { name: "Open image attachment" });
+  try {
+    const view = renderDom(<MessageRow {...props} />);
+    const user = userEvent.setup();
+    toggle("Hide image").focus();
+    await user.keyboard("{Enter}");
+    expect(toggle("Image")).toHaveFocus();
+    expect(toggle("Image")).toHaveTextContent("Image");
+    expect(toggle("Image")).toHaveAttribute("aria-expanded", "false");
+    expect(
+      document.getElementById(
+        toggle("Image").getAttribute("aria-controls") ?? "",
+      ),
+    ).toBeEmptyDOMElement();
+    expect(image()).toBeNull();
+    view.unmount();
+    renderDom(<MessageRow {...props} />);
+    expect(toggle("Image")).toHaveAttribute("aria-expanded", "false");
+    toggle("Image").focus();
+    await user.keyboard(" ");
+    expect(toggle("Hide image")).toHaveAttribute("aria-expanded", "true");
+    expect(toggle("Hide image")).toHaveFocus();
+    expect(image()).toBeVisible();
+  } finally {
+    cleanup();
+  }
+});
+
+it("a timecode opens only its video group and saves that choice", () => {
+  const props = {
+    row: {
+      ...row,
+      attachments: [
+        { kind: "image" as const, url: "https://relay.test/media/still.png" },
+        { kind: "video" as const, url: "https://relay.test/media/clip.mp4" },
+      ],
+    },
+    scope: "timecode-test",
+    profile: undefined,
+    media: (url: string) => `/api/relay/media?url=${encodeURIComponent(url)}`,
+    onOpenLink: () => false,
+    day: false,
+    retry: undefined,
+  };
+  const toggle = (name: string) => screen.getByRole("button", { name });
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+  try {
+    const view = renderDom(<MessageRow {...props} />);
+    fireEvent.click(toggle("Hide image"));
+    fireEvent.click(toggle("Hide video"));
+    view.rerender(
+      <MessageRow
+        {...props}
+        mediaSeek={createMediaSeek(props.scope, props.row, 5, 1)}
+      />,
+    );
+    expect(toggle("Hide video")).toHaveAttribute("aria-expanded", "true");
+    expect(toggle("Image")).toHaveAttribute("aria-expanded", "false");
+    const video = () => {
+      const element = view.container.querySelector("video");
+      if (!element) throw new Error("Expected the inline video to be visible");
+      return element;
+    };
+    fireEvent.loadedMetadata(video());
+    expect(video().currentTime).toBe(5);
+    expect(play).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(toggle("Hide video"));
+    fireEvent.click(toggle("Video"));
+    fireEvent.loadedMetadata(video());
+    expect(video().paused).toBe(true);
+    expect(play).toHaveBeenCalledTimes(1);
+
+    view.rerender(
+      <MessageRow
+        {...props}
+        mediaSeek={createMediaSeek(props.scope, props.row, 5, 2)}
+      />,
+    );
+    fireEvent.loadedMetadata(video());
+    expect(video().currentTime).toBe(5);
+    expect(play).toHaveBeenCalledTimes(2);
+    view.unmount();
+    renderDom(<MessageRow {...props} />);
+    expect(toggle("Hide video")).toHaveAttribute("aria-expanded", "true");
+  } finally {
+    play.mockRestore();
+    cleanup();
+  }
+});
+
+it.each(["enclosing message", "row"] as const)(
+  "keeps a retired seek from reopening the video when the %s remounts",
+  async (remount) => {
+    const props = {
+      row: {
+        ...row,
+        ...(remount === "enclosing message"
+          ? { audience: "agents" as const }
+          : {}),
+        attachments: [
+          { kind: "video" as const, url: "https://relay.test/media/clip.mp4" },
+        ],
+      },
+      profile: { name: "Agent" },
+      scope: `seek-remount-${remount}`,
+      media: (url: string) => `/api/relay/media?url=${encodeURIComponent(url)}`,
+      onOpenLink: () => false,
+      day: false,
+      retry: undefined,
+    };
+    const seek = (request: number) => (
+      <MessageRow
+        {...props}
+        mediaSeek={createMediaSeek(props.scope, props.row, 5, request)}
+      />
+    );
+    const first = seek(1);
+    const toggle = (name: string) => screen.getByRole("button", { name });
+    const fold = () =>
+      fireEvent.click(screen.getByRole("button", { name: "Agent: Root" }));
+    const foldAndUnmount = async () => {
+      fold();
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("button", { name: /^(Hide video|Video)$/ }),
+        ).toBeNull(),
+      );
+    };
+    const play = vi
+      .spyOn(HTMLMediaElement.prototype, "play")
+      .mockResolvedValue();
+    const view = renderDom(first);
+    const playAtTimecode = (count: number) => {
+      const video = view.container.querySelector("video");
+      if (!video) throw new Error("Expected a visible video");
+      fireEvent.loadedMetadata(video);
+      expect(video.currentTime).toBe(5);
+      expect(play).toHaveBeenCalledTimes(count);
+    };
+    try {
+      if (remount === "enclosing message") fold();
+      playAtTimecode(1);
+      fireEvent.click(toggle("Hide video"));
+      if (remount === "enclosing message") {
+        await foldAndUnmount();
+        fold();
+      } else {
+        view.rerender(null);
+        view.rerender(first);
+      }
+      expect(toggle("Video")).toHaveAttribute("aria-expanded", "false");
+      expect(view.container.querySelector("video")).toBeNull();
+      expect(play).toHaveBeenCalledTimes(1);
+      view.rerender(seek(2));
+      playAtTimecode(2);
+      if (remount === "enclosing message") {
+        fireEvent.click(toggle("Hide video"));
+        await foldAndUnmount();
+        view.rerender(seek(3));
+        fold();
+        playAtTimecode(3);
+      }
+    } finally {
+      cleanup();
+      play.mockRestore();
+    }
+  },
+);
+
+it.each(["unsupported URL", "renderer claim"] as const)(
+  "opens and seeks the first listed video after an attachment skipped for %s",
+  (reason) => {
+    const claimed = reason === "renderer claim";
+    const skippedUrl = claimed
+      ? "https://relay.test/media/claimed.mp4"
+      : "unsupported://clip";
+    const items = [
+      {
+        id: "video",
+        title: "Video card",
+        key: "fixture:video",
+        pluginId: "fixture",
+        revision: "one",
+        matches: () => true,
+        ownsAttachment: (
+          _message: ChannelMessage,
+          attachment: ChannelMessage["attachments"][number],
+        ) => attachment.url === skippedUrl,
+        component: () => <p>Plugin video card</p>,
+      },
+    ];
+    const none: never[] = [];
+    const empty = { snapshot: () => none, subscribe: () => () => {} };
+    const props = {
+      row: {
+        ...row,
+        attachments: [
+          { kind: "video" as const, url: skippedUrl },
+          {
+            kind: "video" as const,
+            url: "https://relay.test/media/listed.mp4",
+          },
+        ],
+      },
+      scope: `listed-video-${reason}`,
+      profile: undefined,
+      media: (url: string) => `/api/relay/media?url=${encodeURIComponent(url)}`,
+      onOpenLink: () => false,
+      day: false,
+      retry: undefined,
+      ...(claimed && {
+        extensions: {
+          tools: empty,
+          inline: empty,
+          messages: { ...empty, snapshot: () => items },
+        },
+      }),
+    };
+    const play = vi
+      .spyOn(HTMLMediaElement.prototype, "play")
+      .mockResolvedValue();
+    const view = renderDom(<MessageRow {...props} />);
+    try {
+      if (claimed) expect(screen.getByText("Plugin video card")).toBeVisible();
+      const toggle = screen.getByRole("button", {
+        name: "Hide video",
+      });
+      fireEvent.click(toggle);
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+      expect(view.container.querySelector("video")).toBeNull();
+
+      view.rerender(
+        <MessageRow {...props} mediaSeekTo={7} mediaSeekRequest={1} />,
+      );
+      expect(toggle).toHaveAttribute("aria-expanded", "true");
+      const video = view.container.querySelector("video");
+      if (!video) throw new Error("Missing listed video");
+      fireEvent.loadedMetadata(video);
+      fireEvent.loadedMetadata(video);
+      expect(video.currentTime).toBe(7);
+      expect(play).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+      play.mockRestore();
+    }
+  },
+);
+
+it("seeks each shown video once and ignores old seeks when a group reopens", () => {
+  const props = {
+    row: {
+      ...row,
+      attachments: ["one", "two", "three"].map((name) => ({
+        kind: "video" as const,
+        url: `https://relay.test/media/${name}.mp4`,
+      })),
+    },
+    scope: "multi-video-seek",
+    profile: undefined,
+    media: (url: string) => `/api/relay/media?url=${encodeURIComponent(url)}`,
+    onOpenLink: () => false,
+    day: false,
+    retry: undefined,
+  };
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+  const view = renderDom(<MessageRow {...props} />);
+  const players = () => [...view.container.querySelectorAll("video")];
+  try {
+    const [first, , third] = screen.getAllByRole("button", {
+      name: "Hide video",
+    });
+    if (!first || !third) throw new Error("Expected three video disclosures");
+    view.rerender(
+      <MessageRow
+        {...props}
+        mediaSeek={createMediaSeek(props.scope, props.row, 5, 1)}
+      />,
+    );
+    for (const video of players().reverse()) fireEvent.loadedMetadata(video);
+    expect(players().map((video) => video.currentTime)).toEqual([5, 5, 5]);
+    expect(play).toHaveBeenCalledTimes(3);
+
+    fireEvent.click(first);
+    fireEvent.click(third);
+    view.rerender(
+      <MessageRow
+        {...props}
+        mediaSeek={createMediaSeek(props.scope, props.row, 5, 2)}
+      />,
+    );
+    expect(first).toHaveAttribute("aria-expanded", "true");
+    expect(third).toHaveAttribute("aria-expanded", "false");
+    for (const video of players()) fireEvent.loadedMetadata(video);
+    expect(play).toHaveBeenCalledTimes(5);
+    fireEvent.click(third);
+    const reopened = players()[2];
+    if (!reopened) throw new Error("Expected the third video to be shown");
+    fireEvent.loadedMetadata(reopened);
+    expect(reopened.currentTime).toBe(0);
+    expect(play).toHaveBeenCalledTimes(5);
+  } finally {
+    view.unmount();
+    play.mockRestore();
+  }
+});
+
 it("shows an expanded agents line's send time, under Message timestamps", () => {
   const subscribe = () => () => {};
   const profiles = new Map();

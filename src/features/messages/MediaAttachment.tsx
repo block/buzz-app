@@ -130,6 +130,7 @@ export function MediaAttachment({
   const [currentTime, setCurrentTime] = useState(seekTo ?? 0);
   const [playing, setPlaying] = useState(false);
   const [started, setStarted] = useState(false);
+  const [frameReady, setFrameReady] = useState(false);
   const still = useRef<HTMLSpanElement>(null);
   const home = useRef<HTMLSpanElement>(null);
   const slot = useRef<HTMLSpanElement>(null);
@@ -200,18 +201,37 @@ export function MediaAttachment({
   // A reader shows the brief's player as its own.
   useLayoutEffect(() => {
     if (!borrowed) return;
-    const sync = () => {
+    const sync = (event?: Event) => {
       setPlaying(!borrowed.paused && !borrowed.ended);
       if (!borrowed.paused || borrowed.currentTime > 0) setStarted(true);
+      if (
+        borrowed.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA ||
+        event?.type === "loadeddata" ||
+        event?.type === "playing"
+      )
+        setFrameReady(true);
       setCurrentTime(borrowed.currentTime);
     };
     sync();
-    const events = ["play", "pause", "ended", "timeupdate", "seeked"];
+    const events = [
+      "play",
+      "playing",
+      "pause",
+      "ended",
+      "loadeddata",
+      "timeupdate",
+      "seeked",
+    ];
     for (const name of events) borrowed.addEventListener(name, sync);
     return () => {
       for (const name of events) borrowed.removeEventListener(name, sync);
     };
   }, [borrowed]);
+  const isStarted =
+    started || (!!borrowed && (!borrowed.paused || borrowed.currentTime > 0));
+  const isFrameReady =
+    frameReady ||
+    (!!borrowed && borrowed.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA);
   const controlled = useMemo(
     () =>
       borrowed instanceof HTMLVideoElement ? { current: borrowed } : video,
@@ -347,7 +367,11 @@ export function MediaAttachment({
       }
       src={videoSource}
       poster={visiblePreview}
-      preload={compact ? "metadata" : preload}
+      // A poster already shows the opening frame; "auto" would download the
+      // whole file for every video row the timeline mounts.
+      preload={
+        preload === "auto" && (compact || visiblePreview) ? "metadata" : preload
+      }
       playsInline
       style={previewStyle}
       // With preload="metadata", WebKit may load no frame until playback, so
@@ -356,6 +380,7 @@ export function MediaAttachment({
       onLoadedData={(event) => {
         const element = event.currentTarget;
         measureVideo(element);
+        setFrameReady(true);
         if (!preview && !capturedPreview && element.currentTime === 0) {
           // WebKit often paints no frame at exactly zero. Seeking after actual
           // frame data arrives forces a decodable opening frame.
@@ -436,9 +461,18 @@ export function MediaAttachment({
         if (!recoverMedia(event.currentTarget)) setFailed(true);
       }}
       onPause={() => setPlaying(false)}
-      onPlay={() => {
+      onPlay={(event) => {
         setStarted(true);
         setPlaying(true);
+        if (
+          event.currentTarget.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA
+        )
+          setFrameReady(true);
+      }}
+      onPlaying={() => {
+        setStarted(true);
+        setPlaying(true);
+        setFrameReady(true);
       }}
       onTimeUpdate={(event) => {
         const seconds = event.currentTarget.currentTime;
@@ -512,7 +546,7 @@ export function MediaAttachment({
           className={`${styles.mediaPreview} ${mode === "thread" ? styles.mediaPreviewThread : ""}`}
           data-video-preview=""
           data-media-preview=""
-          data-started={started || undefined}
+          data-started={isStarted || undefined}
           data-playing={playing ? "true" : undefined}
           style={previewStyle}
         >
@@ -520,8 +554,10 @@ export function MediaAttachment({
             className={`${styles.mediaPreviewPixels} dark`}
             data-color-mode="dark"
           >
-            {!started &&
-              !borrowed &&
+            {/* Keep the poster up while buffering after play: with
+                preload="metadata", WebKit drops the native poster before the
+                first video frame decodes. */}
+            {(!isStarted || !isFrameReady) &&
               (preview ? (
                 <img
                   className={styles.mediaPoster}

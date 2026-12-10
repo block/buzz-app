@@ -15,6 +15,8 @@ import { attachmentGroups } from "./attachment-groups";
 import { AttachmentImage } from "./AttachmentImage";
 import { isNativeMediaSource, isProxySource } from "./attachment-source";
 import { AudioAttachment } from "./AudioAttachment";
+import { CollapsibleMediaGroup } from "./CollapsibleMediaGroup";
+import { mediaGroupKey, type MediaSeek } from "./collapsed-media";
 import { FileAttachment } from "./FileAttachment";
 import { MediaAttachment, type MediaPlayback } from "./MediaAttachment";
 import styles from "./Messages.module.css";
@@ -82,6 +84,7 @@ export function MessageAttachments({
   groups,
   drawn,
   reader = false,
+  forwarded = false,
   session,
   extensions,
   media: attachmentMedia,
@@ -90,8 +93,9 @@ export function MessageAttachments({
   cached = false,
   keepMounted,
   mode,
-  seekTo,
-  seekRequest,
+  scope,
+  mediaSeek,
+  seekGroup,
   onPlayback,
   onOpenMediaReview,
   onLent,
@@ -105,6 +109,8 @@ export function MessageAttachments({
   drawn(attachment: Attachment): boolean;
   /** Listed in the reader of a details message rather than in its row. */
   reader?: boolean;
+  /** Listed inside the forwarded message card. */
+  forwarded?: boolean;
   session?: RelaySession | undefined;
   extensions?: ConversationExtensions | undefined;
   media(url: string, size?: "small"): string | undefined;
@@ -115,8 +121,9 @@ export function MessageAttachments({
   /** Pins the owning row in a virtualized list; returns the release. */
   keepMounted?: (() => () => void) | undefined;
   mode?: "inline" | "thread" | undefined;
-  seekTo?: number | undefined;
-  seekRequest?: number | undefined;
+  scope?: string | undefined;
+  mediaSeek?: MediaSeek | undefined;
+  seekGroup?: readonly Attachment[] | undefined;
   onPlayback?: ((playback: MediaPlayback) => void) | undefined;
   onOpenMediaReview?:
     | ((
@@ -153,6 +160,7 @@ export function MessageAttachments({
     <div
       className={styles.messageAttachments}
       data-message-attachments={reader ? undefined : true}
+      data-forwarded-attachments={forwarded || undefined}
       {...(handoff && !reader ? { [briefOf]: row.id } : {})}
       ref={list}
       onPlay={onMedia}
@@ -169,7 +177,11 @@ export function MessageAttachments({
         // Only collapse when the host can open the complete gallery.
         const collapsed = images && group.length > 4 && !!onOpenMediaReview;
         const previews = collapsed ? group.slice(0, 4) : group;
-        const items = previews.map((attachment, index) => {
+        const renderItem = (
+          attachment: Attachment,
+          index: number,
+          seek: MediaSeek | undefined,
+        ) => {
           const url = safeMessageUrl(attachment.url);
           if (!url) return null;
           const source = attachmentMedia(url);
@@ -313,10 +325,12 @@ export function MessageAttachments({
               }
               {...(mode ? { mode } : {})}
               {...(handoff ? { handoff, onLent } : {})}
-              {...(attachment.kind === "video" && seekTo !== undefined
+              {...(attachment.kind === "video" && seek
                 ? {
-                    seekTo,
-                    ...(seekRequest !== undefined ? { seekRequest } : {}),
+                    seekTo: seek.seconds,
+                    ...(seek.request !== undefined && {
+                      seekRequest: seek.request,
+                    }),
                   }
                 : {})}
               {...(onPlayback ? { onPlayback } : {})}
@@ -335,7 +349,35 @@ export function MessageAttachments({
                 : {})}
             />
           );
-        });
+        };
+        const renderItems = (seek: MediaSeek | undefined) =>
+          previews.map((attachment, index) =>
+            renderItem(attachment, index, seek),
+          );
+        const first = group[0];
+        if (!reader && first && images && !drawn(first)) {
+          const label =
+            group.length === 1
+              ? imageOnly
+                ? "Image"
+                : "Video"
+              : `${group.length} ${mediaLabel}`;
+          return (
+            <CollapsibleMediaGroup
+              key={first.url}
+              groupKey={mediaGroupKey(row.id, first.url)}
+              scope={scope}
+              label={label}
+              imageList={imageOnly || group.length >= 4}
+              grid={group.length >= 4}
+              seek={mediaSeek}
+              openOnSeek={group === seekGroup}
+            >
+              {(allowSeek) => renderItems(allowSeek ? mediaSeek : undefined)}
+            </CollapsibleMediaGroup>
+          );
+        }
+        const items = renderItems(undefined);
         return images &&
           !(group[0] && drawn(group[0])) &&
           (imageOnly || group.length >= 4) ? (

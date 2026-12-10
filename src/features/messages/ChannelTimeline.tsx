@@ -3021,6 +3021,7 @@ function Timeline({
                     {"gutter" in disclosure ? (
                       <GutterMarkRun
                         rows={disclosure.gutter}
+                        gutterMarks={extensions?.gutterMarks}
                         session={queries}
                         profiles={profiles}
                         agentPubkeys={agentPubkeys}

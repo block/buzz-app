@@ -1,6 +1,7 @@
 import { createPortal } from "react-dom";
 import { ForwardDisclosure } from "./ForwardDisclosure";
 import { pastedForward } from "./forward-clipboard";
+import { usePluginComposerDefault } from "./composer-default";
 import { ComposerForward, useComposerForward } from "./ComposerForward";
 import { draftEditorId, traceDraft } from "../../shared/draft-diagnostics";
 import {
@@ -734,7 +735,7 @@ function Composer({
   submission,
   soloConversation,
   ownSoloConversation = false,
-  defaultMention,
+  defaultMention: pageDefaultMention,
   shown = true,
   requireMention = false,
   chatPresentation = false,
@@ -823,6 +824,22 @@ function Composer({
     !threadRootId && !solo && channelType !== "dm" && channelType !== "solo";
   const host = fullSession(session);
   const agentChoices = inviteAgents || solo;
+  // A top-level composer whose page supplies no default takes the first
+  // plugin's (see ComposerDefault), ahead of the viewer's latest message.
+  const pluginSeeds =
+    !!extensions?.composerDefaults &&
+    !pageDefaultMention &&
+    !threadRootId &&
+    !submission;
+  const pluginDefault = usePluginComposerDefault(
+    extensions?.composerDefaults,
+    session,
+    channelId,
+    pluginSeeds,
+    agentChoices,
+    mentionRoster,
+  );
+  const defaultMention = pageDefaultMention ?? pluginDefault;
   const recoveryKey = `${scope}:${draftKey}`;
   const sendPending = useBackgroundSendPending(session, recoveryKey);
   const [accepted, setAccepted] = useState(() => {
@@ -3292,6 +3309,10 @@ function Composer({
             ) ?? [],
         );
   const autoTagged = useRef<string | undefined>(undefined);
+  // The draft key the viewer edited while this composer is shown, and the
+  // draft as a plugin's default last prefilled it (see ComposerDefault).
+  const viewerEdited = useRef<string | undefined>(undefined);
+  const pluginTag = useRef<string | undefined>(undefined);
   const seeding = useRef(false);
   const prefill = (apply: () => boolean) => {
     seeding.current = true;
@@ -3307,6 +3328,7 @@ function Composer({
   useEffect(() => {
     if (!presented) {
       autoTagged.current = undefined;
+      viewerEdited.current = undefined;
       // Hidden untouched, the pill refills for the current default when shown.
       if (
         seededRoute.current === routedKey(routed) &&
@@ -3356,20 +3378,53 @@ function Composer({
       }
       return;
     }
+    const automatic =
+      automaticTag.current !== undefined &&
+      automaticTag.current === JSON.stringify(valueRef.current);
+    const tagged = valueRef.current.recipients;
+    // An attachment is the viewer's content, as for the history seed.
+    const attached = pluginSeeds && attachments.items.length > 0;
+    // A plugin's untouched prefill follows its later answers while shown, and
+    // is withdrawn when it no longer answers, so a later answer tags again.
+    if (
+      pluginSeeds &&
+      automatic &&
+      !attached &&
+      pluginTag.current === automaticTag.current
+    ) {
+      if (!seedMention) {
+        if (tagged.length && !prefill(() => replaceRecipients([]))) return;
+        automaticTag.current = undefined;
+        pluginTag.current = undefined;
+        autoTagged.current = undefined;
+        return;
+      }
+      const kept =
+        tagged.length === 1 && tagged[0]?.pubkey === seedMention.pubkey;
+      if (!kept && !prefill(() => replaceRecipients([seedMention]))) return;
+      pluginTag.current = automaticTag.current;
+      autoTagged.current = draftKey;
+      return;
+    }
     if (autoTagged.current === draftKey) return;
     // Shown again untouched, the prefill retags for the current default. A
     // saved draft is the viewer's, however it was addressed.
-    if (
-      automaticTag.current !== undefined &&
-      automaticTag.current === JSON.stringify(valueRef.current)
-    ) {
-      // Until the default can be tagged, as when its evidence is loading.
+    if (automatic && attached) {
+      autoTagged.current = draftKey;
+      return;
+    }
+    if (automatic) {
+      // Until the default can be tagged, as when its evidence is loading. A
+      // plugin's default replaces a seed that tags anyone else as well.
       if (
         seedMention &&
-        (seedMention.pubkey === valueRef.current.recipients[0]?.pubkey ||
+        (((!pluginSeeds || tagged.length === 1) &&
+          seedMention.pubkey === tagged[0]?.pubkey) ||
           prefill(() => replaceRecipients([seedMention])))
-      )
+      ) {
         autoTagged.current = draftKey;
+        if (pluginSeeds) pluginTag.current = automaticTag.current;
+      }
       return;
     }
     // Required submissions can restore prose or receive a default after typing.
@@ -3378,9 +3433,16 @@ function Composer({
       seededKey === draftKey &&
       typeof submission?.initialDraft === "string" &&
       draft === submission.initialDraft;
+    // A plugin's default, like the history seed, tags only a draft that holds
+    // nothing the viewer put in or edited since it was shown.
     if (
       value.recipients.length ||
-      (draft.trim() && !untouchedInitial && !(submission && requireMention))
+      (draft.trim() && !untouchedInitial && !(submission && requireMention)) ||
+      (pluginSeeds &&
+        (viewerEdited.current === draftKey ||
+          seedClosed.current ||
+          !untouchedDraft(valueRef.current) ||
+          attached))
     ) {
       autoTagged.current = draftKey;
       return;
@@ -3397,6 +3459,7 @@ function Composer({
           ),
         )
       ) {
+        if (pluginSeeds) pluginTag.current = automaticTag.current;
         input.current?.setSelectionRange(
           valueRef.current.text.length,
           valueRef.current.text.length,
@@ -3906,6 +3969,7 @@ function Composer({
             setError(undefined);
             automaticTag.current = undefined;
             seedClosed.current = false;
+            viewerEdited.current = undefined;
             return;
           }
         }
@@ -4590,7 +4654,10 @@ function Composer({
           followUp.text.length,
         );
       setError(undefined);
-      autoTagged.current = draftKey;
+      // A plugin's default addresses each new message: a follow-up that
+      // addresses no one is tagged for it again.
+      autoTagged.current =
+        pluginDefault && !followUp.recipients.length ? undefined : draftKey;
       automaticTag.current = followUp.recipients.length
         ? JSON.stringify(followUp)
         : undefined;
@@ -4599,6 +4666,7 @@ function Composer({
       // newer message of the viewer's seeds over it once it lands. The typed
       // draft was not seeking, so the window is read here, not from render.
       seedClosed.current = false;
+      viewerEdited.current = undefined;
       const latest = threadSeed ?? (seedsFromWindow ? windowSeed() : undefined);
       if (latest) seedApplied.current = seedKey(latest);
       if (id) onSend?.(id);
@@ -5236,6 +5304,7 @@ function Composer({
                     // elsewhere, still seeds.
                     if (seedSource) seedApplied.current = seedKey(seedSource);
                     automaticTag.current = undefined;
+                    viewerEdited.current = draftKey;
                   }
                   saveDraft(next, "editor");
                   completion.observe(true);

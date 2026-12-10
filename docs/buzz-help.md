@@ -76,8 +76,8 @@ if that desktop app is up and running.
   choose **See all** to browse them in the sidebar. Opening a conversation keeps
   that card's list open. Use **Back** or press **Escape** in the list to return
   to the main sidebar.
-- **Threads and tabs**: threads, profiles and link panels open by default as a
-  sheet over the conversation's message box; Back or **X** closes it. **Move to
+- **Threads and tabs**: threads, Canvas, profiles and link panels open by default
+  as a sheet over the conversation's message box; Back or **X** closes it. **Move to
   side panel** on the sheet moves its content into a tab on the right. To open them as tabs
   instead, set **Settings → Appearance → Open threads in** to **Side pane** or
   **Main pane**. A thread opened from the side pane, as from a link in a thread
@@ -86,8 +86,15 @@ if that desktop app is up and running.
   conversation to a thread in another channel opens that thread over the
   conversation you are in. The channel's name at the top of a thread shown
   outside its channel goes to that channel at the thread's first message,
-  with the thread closed. Calls, canvases and apps always open as tabs on the
+  with the thread closed. Calls and apps always open as tabs on the
   right.
+- **Canvas**: a channel with Canvas content shows **View canvas** in its
+  header. Use **Channel actions → View canvas** to start one. Choose **Editing**
+  for formatting tools. In Editing, toggle **Markdown source** to edit the
+  Markdown directly.
+  Open the dropdown beside the mode selector to choose a saved version.
+  Review the changes and choose **Restore** to publish that version immediately.
+  The version you replaced stays in history.
 - **Longer agent messages**: an agent can send a longer write-up, which shows
   as its opening summary; **Show more** expands it in place and **Show less**
   folds it. The latest one from your own agent in a channel or thread opens in
@@ -234,7 +241,7 @@ if that desktop app is up and running.
   Click a preview row to open its thread, or press Escape to dismiss the card.
   Click the mark to show its title rows inline. Click the mark again or press
   Escape to close the rows.
-  Command- or Control-click a single mark to open its thread directly.
+  Command- or Control-click a single mark to open it directly.
 - **Message links** open the message in Channels by default. An enabled plugin
   can open a message it recognizes in its own page after Buzz checks access.
 - **Web links.** Right-click a link in a message to open or copy it. When a
@@ -269,6 +276,10 @@ if that desktop app is up and running.
   draft** or **Load saved draft**.
   A new direct message keeps a draft for each set of recipients, listed in
   **Drafts & sent** until you send it. **New DM** starts an empty one.
+- **Message media.** Point at a message or Tab to the **Hide** button on or next
+  to its media. Select it to collapse the group, and select the label to show it
+  again. In a crowded forwarded gallery, the button has its own row above the
+  thumbnails. On a touchscreen, the control is always visible.
 - **File downloads.** In the desktop app, a file card
   that downloads when chosen saves to Downloads once and then opens that copy;
   right-click it to **Show in Finder** (or **Show in folder**) or **Download
@@ -305,6 +316,12 @@ if that desktop app is up and running.
   that support tasks, **⋯ → New task** works even when the pencil is hidden.
   Plugins can add actions after **View channel details** in a Solo channel’s
   **⋯** menu.
+- **Channel previews.** Hover a channel in the sidebar to see its unread
+  mentions and threads. Threads where only agents replied since you last read
+  them, without mentioning you, fold into one row at the end; open it to list
+  them. They stay unread. Agents working in the channel are listed too; to
+  hide them, turn off
+  **Settings → Appearance → Show working agents in channel previews**.
 - **Draft titles.** A plugin can show a workspace and parent in its draft title.
   These labels describe the draft. They do not set its destination.
   Open **Chat settings and draft location** to read the full path.
@@ -728,13 +745,18 @@ computer running Buzz, then select **Retry upload**.
   checks the saved sign-in once more before it opens the browser.
 - **Asked to sign in again often**: **Recent sign-in events** in **Settings →
   Identity** lists recent sign-ins that expired, were ended by the server or
-  were signed out on this device, and sign-in checks that couldn't finish,
-  with why when Buzz knows. A failed check less than a day after the last
-  one listed is merged into that entry, which keeps its time and reason,
-  unless a sign-in ended in between. Each ending is listed once, however many
-  Buzz windows saw it, after Buzz removes that sign-in from this device; while
-  a sign-out couldn't finish, the list stays beside **Try again**. It holds
-  times and reasons only, and removing your key from this device clears it.
+  were signed out on this device, saved sign-ins this computer couldn't use
+  (its secure key was missing or refused, or the server changed how it signs
+  you in), and sign-in checks that couldn't finish, with why when Buzz knows.
+  A failed check less than a day after the last one listed is merged into that
+  entry, which keeps its time and reason, unless a sign-in ended in between.
+  Each ending is listed once, however many Buzz windows saw it, after Buzz
+  removes that sign-in from this device; while a sign-out couldn't finish, the
+  list stays beside **Try again**. A saved sign-in this computer couldn't use
+  is listed when Buzz first finds it, unless it had already ended, and stays
+  saved until you sign in again or sign out. The list holds times and reasons,
+  plus a random id for each saved sign-in it couldn't use, and removing your
+  key from this device clears it.
 - **Sign-in check couldn't finish**: **Check again** tries once more. After a
   network or clock problem, your sign-in is still saved on this device; for a
   clock problem, check your device's date and time settings first. After a

@@ -38,6 +38,7 @@ and token in both themes.
 | A form value | `Select`; `Combobox` when it needs search |
 | A hint on a control | `Tooltip`, or `title` on `Button`/`IconButton` |
 | A preview of an object | `PreviewCard` |
+| A card under a message for a link | `SmallCard` in the preview rail; see [Preview rail](#preview-rail) |
 | A row of items that scrolls sideways | `ScrollRow`; it snaps, drags and keeps the next item peeking past the edge |
 | An introduction that opens on its own, such as a tour | Ask the `tours` service for a turn; see [Introductions](#introductions) |
 | A one-time tip about a control | `EducationHint`: `PreviewCard tone="inverse"`; using the feature marks it seen |
@@ -86,6 +87,29 @@ The host owns the outer surface and the sheet's fixed header, including
   and the panel's own tests.
 
 External plugins use the [panel API in the authoring guide](../../../docs/plugin-authoring-guide.md#ui).
+
+## Preview rail
+
+A message's link-preview cards sit in one `ScrollRow` under its body, in the
+order the message names them. The rail gives every card whose renderer sets
+`rail: true` the same small slot: 58px tall at the default text size, growing
+with it, and `min(100%, 24rem)` wide, set once as `--rail-small-height` and
+`--rail-small-width` on the rail. The slot clips whatever draws past it. Under
+the viewer's own bubble the cards end at its edge, as the bubble does; a row
+too wide to fit starts at its first card and scrolls. Compact mode and the
+composer's draft cards, which use the same rail, start at the start edge.
+
+- Draw cards with [`SmallCard`](../../features/messages/SmallCard.tsx), built
+  on `ContentCard`: a 40px tile, a one-line title, one caption line, an
+  optional status pill and at most one trailing action. Long text ends in an
+  ellipsis; nothing wraps.
+- A card fills its slot and is its final size on the first frame: the loading
+  state has the same lines and the same tile as the loaded one.
+- The top-right 28px corner holds the remove control when the card can be
+  dismissed.
+- Forms, comments, confirm steps and **Show more** go in the card's panel.
+  Clicking the card opens it.
+- Renderers without `rail` keep the size they draw.
 
 ## Introductions
 

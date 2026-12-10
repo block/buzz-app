@@ -1,6 +1,11 @@
 /* Scrolling sideways clips the block axis too, so the inset gives focus rings
-   room and the negative margin keeps the row where the cards sit. */
+   room and the negative margin keeps the row where the cards sit. The small
+   slot is the box every opted-in card gets, whatever it draws. */
 .previews {
+  /* SmallCard's height: a 2.5rem tile, card padding and a 1px edge. Rem, so
+     the slot grows with enlarged text instead of clipping it. */
+  --rail-small-height: calc(3.5rem + 2px);
+  --rail-small-width: min(100%, 24rem);
   align-items: flex-start;
   gap: var(--space-2);
   margin: calc(var(--space-half) - var(--space-1)) calc(-1 * var(--space-1))
@@ -9,6 +14,23 @@
   scroll-padding-inline: var(--space-1);
   min-width: 0;
   max-width: calc(100% + 2 * var(--space-1));
+}
+/* `clip`, not `hidden`: a card can't scroll its overflow back into view. The
+   padding, taken back by the margin, keeps the card's focus ring, which sits
+   just outside its edge; WebKit has no `overflow-clip-margin`. */
+.slot {
+  flex: none;
+  box-sizing: content-box;
+  width: var(--rail-small-width);
+  height: var(--rail-small-height);
+  padding: var(--space-1);
+  margin: calc(-1 * var(--space-1));
+  overflow: clip;
+}
+/* Under a viewer's own bubble the cards end at its edge. A row too wide to
+   fit still starts at its first card. */
+.previews[data-align="end"] {
+  justify-content: safe flex-end;
 }
 .previews:not([data-drawn]) {
   margin: 0;

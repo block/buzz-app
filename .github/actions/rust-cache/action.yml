@@ -1,5 +1,5 @@
 name: Restore and save Rust cache
-description: Restore Swatinem/rust-cache keyed on root Cargo.toml and vendored crates, then normalize vendored mtimes.
+description: Restore and save Swatinem/rust-cache keyed on the virtual workspace root Cargo.toml.
 inputs:
   key:
     description: Job-specific cache key prefix
@@ -14,20 +14,10 @@ runs:
   using: composite
   steps:
     # rust-cache hashes workspace member manifests, not the virtual root
-    # Cargo.toml or excluded path patches. Hash both so profile or patch
-    # changes invalidate the cache instead of reusing a poisoned target/.
+    # Cargo.toml. Hash it here so profile or patch changes invalidate the cache
+    # instead of reusing a poisoned target/.
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
-        key: ${{ inputs.key }}-${{ hashFiles('Cargo.toml', 'vendor/crypto_box/**') }}
+        key: ${{ inputs.key }}-${{ hashFiles('Cargo.toml') }}
         cache-all-crates: ${{ inputs.cache-all-crates }}
         save-if: ${{ inputs.save-if }}
-    # actions/checkout resets vendored path-crate mtimes to now, invalidating
-    # crypto_box and its mesh-llm dependents on every cached build.
-    - name: Normalize vendored crate mtimes
-      if: runner.os != 'Windows'
-      shell: bash
-      run: TZ=UTC find vendor/crypto_box -type f -exec touch -t 202001010000 {} +
-    - name: Normalize vendored crate mtimes
-      if: runner.os == 'Windows'
-      shell: pwsh
-      run: Get-ChildItem -Recurse -File vendor/crypto_box | ForEach-Object { $_.LastWriteTimeUtc = [datetime]'2020-01-01T00:00:00Z' }

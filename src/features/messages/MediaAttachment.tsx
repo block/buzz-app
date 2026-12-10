@@ -347,7 +347,9 @@ export function MediaAttachment({
       }
       src={videoSource}
       poster={visiblePreview}
-      preload={compact ? "metadata" : preload}
+      // A poster already shows the opening frame; "auto" would download the
+      // whole file for every video row the timeline mounts.
+      preload={compact || visiblePreview ? "metadata" : preload}
       playsInline
       style={previewStyle}
       // With preload="metadata", WebKit may load no frame until playback, so

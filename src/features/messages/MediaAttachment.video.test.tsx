@@ -82,6 +82,25 @@ it.each([true, false])(
   },
 );
 
+it.each([
+  [undefined, "auto"],
+  ["https://fixture.test/poster.jpg", "metadata"],
+])(
+  "preloads an inline video fully only without a poster (%s)",
+  (previewUrl, preload) => {
+    const { container } = render(
+      <MediaAttachment
+        attachment={{ ...videoAttachment, ...(previewUrl && { previewUrl }) }}
+        media={media}
+      />,
+    );
+    expect(container.querySelector("video")).toHaveAttribute(
+      "preload",
+      preload,
+    );
+  },
+);
+
 it("tracks received video play, pause, time updates, and review handoff", () => {
   const onPlayback = vi.fn();
   const onOpenReview = vi.fn();

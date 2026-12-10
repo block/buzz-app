@@ -104,6 +104,7 @@ import {
   admitted,
   CATCH_UP_PAGES,
   finished,
+  heardAfter,
   heardOf,
   inStream,
   MENTIONS,
@@ -873,6 +874,10 @@ export class AgentRunners {
   private reloads = new Set<string>();
   /** Catch-up progress of each watch stream, as saved. */
   private checkpoints: Readonly<Record<string, Checkpoint>>;
+  /** Whether `checkpoints` is the record the host read or was given, which it
+   * keeps as what is saved and compares with the next: the first change after
+   * that copies it, and the rest change the copy. */
+  private checkpointsShared = true;
   private batchingCheckpoints = false;
   private heardCheckpointDirty = false;
   private checkpointFlushQueued = false;
@@ -1850,24 +1855,28 @@ export class AgentRunners {
   private heardIn(key: string, event: RelayEvent) {
     const checkpoint = this.checkpoints[key];
     if (!checkpoint || !undelivered(checkpoint, event)) return false;
-    this.checkpoints = {
-      ...this.checkpoints,
-      [key]: heardOf(checkpoint, [...(checkpoint.heard ?? []), event]),
-    };
+    this.changeCheckpoints()[key] = heardAfter(checkpoint, event);
     return true;
+  }
+  /** The checkpoints, to change a stream's in place: one copy for all the
+   * changes made before the next save, not one for each. */
+  private changeCheckpoints() {
+    if (this.checkpointsShared) {
+      this.checkpoints = { ...this.checkpoints };
+      this.checkpointsShared = false;
+    }
+    return this.checkpoints as Record<string, Checkpoint>;
   }
   /** Sets a stream's checkpoint, keeping what it heard live past it as well
    * as what the checkpoint itself lists as heard. */
   private setCheckpoint(key: string, checkpoint: Checkpoint) {
     // Kept below a window's cursor too: one read with an overlap lists there
     // what it gave, which a restart before it is done must not give again.
-    this.checkpoints = {
-      ...this.checkpoints,
-      [key]: heardOf(checkpoint, [
-        ...(this.checkpoints[key]?.heard ?? []),
-        ...(checkpoint.heard ?? []),
-      ]),
-    };
+    const heard = this.checkpoints[key]?.heard ?? [];
+    this.changeCheckpoints()[key] = heardOf(checkpoint, [
+      ...heard,
+      ...(checkpoint.heard ?? []),
+    ]);
   }
   private currentReadRetry(
     attention: Agent["attention"],
@@ -2749,9 +2758,13 @@ export class AgentRunners {
         streamKey(key, PRIVATE_MENTIONS),
       ]),
     ]);
-    this.checkpoints = Object.fromEntries(
-      Object.entries(this.checkpoints).filter(([key]) => keys.has(key)),
-    );
+    // Only a stream that went is taken out: the record is kept otherwise.
+    if (Object.keys(this.checkpoints).some((key) => !keys.has(key))) {
+      this.checkpoints = Object.fromEntries(
+        Object.entries(this.checkpoints).filter(([key]) => keys.has(key)),
+      );
+    }
+    this.checkpointsShared = true;
     try {
       this.host.checkpoints.write(this.checkpoints);
     } catch (error) {

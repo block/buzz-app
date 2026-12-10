@@ -201,6 +201,12 @@ export type LinkPreviewProps = Readonly<{
    * preview, and rejects with an `Error` if the message has changed so that the
    * link is no longer there as drawn. */
   dismiss?: (() => Promise<void>) | undefined;
+  /** The slot the host draws the card in, present only when its renderer
+   * sets `rail`. `small` is 58px tall at the default text size, scaling
+   * with it, and at most 24rem wide, narrowing with the column: a 40px tile,
+   * a one-line title and one caption line, as `ui.SmallCard` draws them.
+   * Absent on hosts that predate it. */
+  size?: "small" | undefined;
 }>;
 /** What a link preview has to show: `empty` when it adds nothing the link
  * doesn't already say, `loading` until it knows. */
@@ -214,8 +220,9 @@ export type LinkPreviewStatus = "checking" | "ready" | "needs-setup";
 /** A card below a message for one of its links. The lowest `order` among
  * matches draws it, so a plugin can claim its own URLs ahead of the default
  * web card; a component that renders nothing, or only hidden elements, leaves
- * the link without a card and takes no place among the three shown before the
- * rest fold. Draw a placeholder while loading, so a card keeps its place.
+ * the link without a card: the card is hidden and takes no space in the rail,
+ * though its link still counts toward the five a message previews. Draw a
+ * placeholder while loading, so a card keeps its place.
  * Links written `<url>`, in code, or naming an attachment get no card.
  *
  * With `drafts`, the card also previews the link while it is still in the
@@ -236,6 +243,14 @@ export type LinkPreviewRenderer = Readonly<{
   subscribe?: ((listener: () => void) => () => void) | undefined;
   /** The id of a Settings card this plugin registers, where setup happens. */
   settings?: string | undefined;
+  /** Opts the cards into the message's preview rail, like strict mode: the
+   * host gives every card the same fixed slot, clips whatever draws past it
+   * and passes `size`. The card fills the slot (`width: 100%; height: 100%`),
+   * is its final size on the first frame, keeps one line of title and one of
+   * caption, and leaves the top-right 28px square to the remove control when
+   * `dismiss` is present. `ui.SmallCard` follows all of this. Without `rail`,
+   * the card keeps the size it draws itself. Hosts that predate it ignore it. */
+  rail?: true | undefined;
 }> &
   (
     | Readonly<{
@@ -407,7 +422,20 @@ export type LinkPreviewSettings = Readonly<{
   subscribe(listener: () => void): () => void;
   open(section: string): void;
 }>;
+/** Optional presentation for an eligible thread-title message. The host still
+ * owns grouping, reading state, the tray and the default thread destination. */
+export type GutterMark = Readonly<{
+  id: string;
+  title: string;
+  matches(message: ChannelMessage): boolean;
+  /** The host draws the kind badge on single marks and in hover rows. */
+  badge: ComponentType<{ className?: string }>;
+  /** Command/Control-click on a single mark. Return true after opening the destination. */
+  open?(message: ChannelMessage): boolean;
+}>;
+
 export type ConversationExtensions = Readonly<{
+  gutterMarks?: ContributionReader<GutterMark>;
   attachments?: ContributionReader<AttachmentRenderer>;
   messages?: ContributionReader<MessageRenderer>;
   actions?: ContributionReader<MessageAction>;
@@ -425,6 +453,28 @@ export type ConversationExtensions = Readonly<{
   annotators?: ContributionReader<ComposerAnnotator>;
   sendGates?: ContributionReader<SendGate>;
   detailsPolicies?: ContributionReader<DetailsPolicy>;
+  composerDefaults?: ContributionReader<ComposerDefault>;
+}>;
+/** Who a conversation's top-level composer starts addressed to, such as the
+ * agent that leads a channel. While the composer holds nothing the viewer
+ * typed, edited or attached, Buzz tags this recipient instead of the agents
+ * the viewer's latest top-level message notified, and tags it again after a
+ * send that left the next message addressed to no one. Until the viewer
+ * changes the draft, the tag follows later answers, and is removed when no
+ * default answers. A draft the viewer saved,
+ * including one whose tag they removed, keeps its own recipients. Thread
+ * replies, edits and composers whose page supplies its own default are
+ * unaffected.
+ *
+ * Buzz asks defaults in contribution-key order; the first whose `recipient`
+ * answers a key that can be tagged in that conversation wins. Any other
+ * answer, or a throw, passes to the next. `recipient` must answer at once
+ * from local state: Buzz asks on render. Call the listener given to
+ * `subscribe` whenever an answer may have changed. */
+export type ComposerDefault = Readonly<{
+  id: string;
+  recipient(channelId: string, session: RelaySession): string | undefined;
+  subscribe(listener: () => void): () => void;
 }>;
 /** Decides whether a message a conversation composer is about to publish
  * goes out now. The host asks gates in contribution-key order, after the
@@ -681,6 +731,7 @@ export type WorkspaceSlots = Readonly<{
   trailing?: true;
   aside?: true;
   replyHold?: true;
+  composerDefault?: true;
 }>;
 /** The ordinary Solo New chat editor in a plugin-owned page. */
 export type NewChatProps = Readonly<{
@@ -754,6 +805,15 @@ export type ConversationWorkspaceProps = {
    * after any saved text. Until then, no other `id` or conversation shows it.
    * Keep `id` the same through a hold and its release. */
   replyHold?: boolean;
+  /** Who the workspace's main composer, in the thread or channel that
+   * `target` names, starts addressed to: a pubkey, such as the agent working
+   * on the page's task. It is treated like a `ComposerDefault`, ahead of any
+   * plugin's: the composer tags it while it holds nothing the viewer typed,
+   * edited or attached, follows a changed value, and tags it again after a
+   * send that addressed no one. A saved draft keeps its own recipients.
+   * Conversations the workspace opens beside it, and the same thread shown
+   * elsewhere, keep their usual seed. */
+  composerDefault?: string | undefined;
 };
 /** `keep` opens a tab beside the others instead of in place of the last.
  * `markRead: false` keeps a conversation tab from marking what it shows read,

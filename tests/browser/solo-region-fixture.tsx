@@ -108,6 +108,18 @@ export const soloRegionFixture: BundledPlugin = {
       const teamRowReadOnly = new URL(location.href).searchParams.has(
         "team-row-read-only",
       );
+      const teamRowTiles = new URL(location.href).searchParams.has(
+        "team-row-tiles",
+      );
+      // A plugin that hides a row, as one does for channels it shows itself.
+      const hiddenRow =
+        new URL(location.href).searchParams.get("team-row-hide") ?? "beta";
+      if (teamRowTiles)
+        ctx.reflect.get("sidebarRows")?.register({
+          version: 1,
+          id: "hide-row",
+          render: (row, Default) => (row.id === hiddenRow ? null : Default),
+        });
       const channelMenuAction = new URL(location.href).searchParams.has(
         "channel-menu-action",
       );
@@ -212,6 +224,9 @@ export const soloRegionFixture: BundledPlugin = {
           <ui.ChannelGroup
             channelId={id}
             {...(teamRowChannelGroup ? { placement: "team-row" as const } : {})}
+            {...(teamRowTiles && id === "alpha"
+              ? { tileAttention: "2 tasks need you" }
+              : {})}
             selected={selected}
             onSelect={() => {
               select(true);

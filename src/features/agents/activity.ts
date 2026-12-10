@@ -88,6 +88,7 @@ const sameEntries = <T>(before: readonly T[], after: readonly T[]) =>
   before.every((value, index) => value === after[index]);
 const keepEntries = <T>(before: readonly T[], after: readonly T[]) =>
   sameEntries(before, after) ? before : freezeArray(after);
+const emptyLocal: readonly LocalWork[] = publishStable([]);
 const keepStable = <T>(before: readonly T[], after: readonly T[]) =>
   sameEntries(before, after) ? before : publishStable(after);
 function sameTypers(
@@ -219,7 +220,7 @@ export function createAgentActivity(
       const prior = channelSnapshot(id);
       const records = keepStable(prior.records, entry.records);
       const turns = keepStable(prior.turns, entry.turns);
-      const local = keepEntries(prior.local ?? [], entry.local);
+      const local = keepStable(prior.local ?? emptyLocal, entry.local);
       const declined = keepEntries(prior.declined ?? [], entry.declined);
       // Only remote request evidence uses these loss flags. Keep the exact
       // trim count on the global feed, where it is displayed.
@@ -407,7 +408,7 @@ export function createAgentActivity(
       status,
       records: publishStable(records),
       turns: publishStable(visible),
-      local: freezeArray(localWork),
+      local: publishStable(localWork),
       declined: freezeArray(declined),
       typing: freezeArray(typers),
       trimmed,

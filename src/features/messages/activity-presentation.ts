@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { isStableArray } from "../../shared/freeze-array.ts";
 import type { ChannelMessage } from "../relay/contracts";
 import { useChannelActivitySubscription } from "../agents/use-channel-agent-activity";
 import type { RelaySession } from "../relay/session";
@@ -44,6 +45,29 @@ export type ActivityRowPresentation = {
   showAuthor?: boolean;
   container: "history" | "bubble" | "standalone";
 };
+// Local work arrays are replaced on change, so index each one's published
+// messages once: every activity tick re-asks about every row.
+const publishedIndex = new WeakMap<
+  object,
+  Map<string, NonNullable<Snapshot["local"]>[number][]>
+>();
+function publishers(local: NonNullable<Snapshot["local"]>) {
+  const stable = isStableArray(local);
+  if (stable) {
+    const known = publishedIndex.get(local);
+    if (known) return known;
+  }
+  const index = new Map<string, NonNullable<Snapshot["local"]>[number][]>();
+  for (const entry of local)
+    for (const id of entry.publishedMessageIds ?? []) {
+      const entries = index.get(id);
+      if (!entries) index.set(id, [entry]);
+      else if (entries[entries.length - 1] !== entry) entries.push(entry);
+    }
+  if (stable) publishedIndex.set(local, index);
+  return index;
+}
+
 /** Requests whose local run published each row: exact causal evidence that
  * the root-flattened reply link of a thread reply cannot carry. */
 function publishedRequests(
@@ -53,13 +77,14 @@ function publishedRequests(
   const local = snapshot?.local ?? [];
   const published = new Map<string, string>();
   if (!local.length) return published;
+  const index = publishers(local);
   for (const row of rows) {
-    const work = local.find(
-      (entry) =>
-        entry.agent === row.authorId &&
-        entry.channelId === row.channelId &&
-        entry.publishedMessageIds?.includes(row.id),
-    );
+    const work = index
+      .get(row.id)
+      ?.find(
+        (entry) =>
+          entry.agent === row.authorId && entry.channelId === row.channelId,
+      );
     if (work) published.set(row.id, work.messageId);
   }
   return published;

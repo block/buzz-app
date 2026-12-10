@@ -46,7 +46,7 @@
   /* Keep fractional last rows reachable despite integer scroll extents. */
   --history-bottom-inset: var(--space-half);
   padding-bottom: var(--history-bottom-inset);
-  /* The vendored Virtua patch (interruptMomentum in patches/virtua@0.54.2.patch)
+  /* The vendored Virtua patch (interruptMomentum in patches/virtua@0.56.0.patch)
      flips this scroller to overflow-y: hidden !important on every nonzero size
      correction on Mac WebKit. With classic, space-taking scrollbars that frame
      removes the scrollbar, widens the content box, re-wraps rows above the
@@ -768,6 +768,111 @@ html[data-keyboard-navigation] .agentAvatarGroupItem:focus-visible {
 .imageGroup {
   min-width: 0;
   margin-top: var(--space-2);
+}
+.mediaGroup {
+  position: relative;
+  min-width: 0;
+}
+.mediaList {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-half);
+}
+.mediaDisclosure {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: fit-content;
+  max-width: 100%;
+  user-select: none;
+}
+.mediaGroup:not([data-collapsed], [data-disclosure-row]) > .mediaDisclosure {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  inset-inline-start: var(--disclosure-start, var(--space-1));
+  inset-block-start: var(--disclosure-top, var(--space-1));
+  inline-size: var(--disclosure-width, max-content);
+  max-inline-size: none;
+}
+.mediaDisclosure > button {
+  pointer-events: auto;
+}
+.mediaGroup:not([data-collapsed]) > .mediaDisclosure {
+  margin-block-end: var(--space-1);
+}
+.mediaGroup[data-disclosure-row]:not([data-collapsed]) > .mediaDisclosure {
+  margin-block-start: calc(-1 * var(--space-2));
+}
+/* Give the disclosure its own row. In a very narrow card, use the message's
+   padding too, so the text can wrap at word boundaries beside the caret.
+   The gallery and caption keep their existing measure. */
+:is(
+  .mediaGroup[data-disclosure-row]:not([data-collapsed]),
+  [data-forwarded-attachments] > .mediaGroup[data-media-grid][data-collapsed]
+) > .mediaDisclosure {
+  --disclosure-row-inset: clamp(
+    var(--space-3),
+    calc((6 * var(--text-caption) - 100%) / 2),
+    calc(var(--space-3) + var(--message-inline-padding, 0px))
+  );
+  max-inline-size: calc(100% + 2 * var(--disclosure-row-inset));
+  margin-inline: calc(-1 * var(--disclosure-row-inset));
+}
+:where(
+    .mediaGroup[data-disclosure-row],
+    [data-forwarded-attachments] > .mediaGroup[data-media-grid][data-collapsed]
+  )
+  > .mediaDisclosure
+  > button {
+  justify-content: flex-start;
+  text-align: start;
+}
+:where(
+    .mediaGroup[data-disclosure-row],
+    [data-forwarded-attachments] > .mediaGroup[data-media-grid][data-collapsed]
+  )
+  > .mediaDisclosure
+  [data-disclosure-label] {
+  white-space: normal;
+  overflow: visible;
+  overflow-wrap: anywhere;
+}
+@media (hover: hover) {
+  .mediaGroup:not([data-collapsed])
+    > .mediaDisclosure
+    > button:not(:focus-visible) {
+    opacity: 0;
+    pointer-events: none;
+  }
+  /* Reuse the floating action bar's pointer state. Rows without a toolbar
+     still support hover over their own painted content. */
+  :is(
+      [data-actions-hovered],
+      .message:not(
+        [data-actions-hover-tracked],
+        [data-actions-hover-tracked] *
+      ):is(
+        :has(
+          :is(
+              [data-message-action-anchor],
+              [data-message-attachments] > *
+            ):hover
+        ),
+        :where(html[data-message-density="compact"]) :hover
+      ):not(:has(:is([data-message-reactions], [data-media-timecode]):hover))
+    )
+    .mediaGroup:not([data-collapsed])
+    > .mediaDisclosure:not([data-disclosure-unpositioned])
+    > button {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+/* An offscreen gallery may enter before its first placement is measured. */
+.mediaDisclosure:where([data-disclosure-unpositioned]) > button {
+  opacity: 0;
+  pointer-events: none;
 }
 .imageList {
   display: flex;
@@ -1758,7 +1863,8 @@ button.mediaPreview {
   min-height: 0;
   min-width: 0;
   margin: 0 auto;
-  overflow: hidden;
+  /* Focusing the sliding comment pane must not scroll the viewer header. */
+  overflow: clip;
   border-radius: var(--radius-card);
   background: var(--surface-panel);
   box-shadow: var(--elevation-popover);
@@ -1797,6 +1903,8 @@ button.mediaPreview {
   /* Comments beside media, and their loading placeholders, keep the small
      avatar column. */
   --size-message-avatar: var(--size-control-sm);
+  container-type: inline-size;
+  container-name: messages;
   display: flex;
   min-width: 0;
   min-height: 0;
@@ -2278,6 +2386,10 @@ html[data-keyboard-navigation] .membership .membershipName:focus-visible {
 }
 .replyBranchSummary {
   margin-inline-start: calc(var(--size-message-avatar) + var(--space-2));
+}
+.mediaReviewThread .replyBranchSummary {
+  margin-top: calc(-1 * var(--space-1));
+  margin-bottom: var(--space-2);
 }
 /* Summary metadata can reflow as whole avatar/count groups at narrow widths. */
 .replyBranchSummary > button {
@@ -2964,6 +3076,14 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   grid-template-columns: 1.5rem minmax(0, 1fr);
   column-gap: var(--space-2);
 }
+/* Nested comment branches share ThreadPanel's spine and hooks while keeping
+   comment row spacing inside each list item so sibling spines connect cleanly. */
+:where(.mediaReviewViewer .mediaReviewThread) .replyBranch {
+  --reply-spine-start: calc(100% - var(--space-2));
+}
+.mediaReviewViewer .mediaReviewThread .replyItem {
+  display: flow-root;
+}
 
 .mediaReviewViewer .threadNote {
   padding: var(--space-6) var(--space-3);
@@ -3281,6 +3401,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   translate: 0 0;
   --message-link: var(--text-message-link);
   --message-inset: var(--space-2);
+  --message-inline-padding: var(--space-4);
   --message-radius: calc(
     var(--text-message) *
     var(--text-message--line-height) /
@@ -3298,7 +3419,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   max-width: 100%;
   min-width: 0;
   margin-top: var(--space-1);
-  padding: var(--space-2) var(--space-4);
+  padding: var(--space-2) var(--message-inline-padding);
   border-radius: var(--message-radius);
   background: var(--surface-message);
   color: var(--text-standard);
@@ -3306,6 +3427,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
 }
 /* Compact is a flat list without a bubble surface; see the flat list rules. */
 :where(html[data-message-density="compact"]) .messageBubble {
+  --message-inline-padding: 0px;
   --surface-message: transparent;
   --surface-message-hover: transparent;
   margin-top: 0;
@@ -3490,7 +3612,8 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
 .messageAttachments .attachmentImage {
   margin-block: 0;
 }
-.messageAttachments > * {
+.messageAttachments > *,
+.mediaList > * {
   max-width: 100%;
   margin-block: 0;
 }
@@ -3722,6 +3845,19 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   > .messageContent
   :is(.messageAttachments, .imageList:not(.imageGrid)) {
   align-items: flex-end;
+}
+
+.message[data-viewer-message]
+  > .messageBody
+  > .messageContent
+  .messageAttachments
+  > .mediaGroup
+  > .mediaList {
+  align-items: flex-end;
+}
+
+.messageAttachments[data-forwarded-attachments] > .mediaGroup[data-collapsed] {
+  align-self: flex-start;
 }
 
 .text pre {

@@ -78,6 +78,8 @@ type TeamRowGroup = Readonly<{
   controls: readonly TeamRowControlShape[] | undefined;
   /** Where the row shows the controls, a sibling of its button. */
   controlSlot: HTMLElement | undefined;
+  /** The owner's `tileAttention`, for the channel's tile. */
+  attention: string | undefined;
 }>;
 type TeamRowEntry = {
   owners: TeamRowOwner[];
@@ -87,6 +89,7 @@ type TeamRowEntry = {
     shapes: readonly TeamRowControlShape[];
   }[];
   controlSlots: HTMLElement[];
+  attention: { owner: TeamRowOwner; text: string }[];
   snapshot?: TeamRowGroup;
 };
 const teamRowStores = new WeakMap<
@@ -105,7 +108,8 @@ function createTeamRowGroups() {
       entry.owners.length +
         entry.slots.length +
         entry.controls.length +
-        entry.controlSlots.length
+        entry.controlSlots.length +
+        entry.attention.length
     ) {
       // The first group keeps the row; the newest mounted row shows it.
       const owner = entry.owners[0];
@@ -116,13 +120,16 @@ function createTeamRowGroups() {
           owner &&
           entry.controls.find((controls) => controls.owner === owner)?.shapes,
         controlSlot: entry.controlSlots.at(-1),
+        attention:
+          owner &&
+          entry.attention.find((attention) => attention.owner === owner)?.text,
       };
     } else entries.delete(id);
     for (const listener of [...(listeners.get(id) ?? [])]) listener();
   };
   const hold = <T,>(
     id: string,
-    key: "owners" | "slots" | "controls" | "controlSlots",
+    key: "owners" | "slots" | "controls" | "controlSlots" | "attention",
     item: T,
   ) => {
     const entry = entries.get(id) ?? {
@@ -130,6 +137,7 @@ function createTeamRowGroups() {
       slots: [],
       controls: [],
       controlSlots: [],
+      attention: [],
     };
     entries.set(id, entry);
     (entry[key] as T[]).push(item);
@@ -161,6 +169,8 @@ function createTeamRowGroups() {
     ) => hold(id, "controls", { owner, shapes }),
     showControls: (id: string, slot: HTMLElement) =>
       hold(id, "controlSlots", slot),
+    attention: (id: string, owner: TeamRowOwner, text: string) =>
+      hold(id, "attention", { owner, text }),
   };
 }
 
@@ -190,6 +200,11 @@ export const TeamRowControlsContext = createContext<
   Readonly<{ space: ReactNode; slot: ReactNode }> | undefined
 >(undefined);
 
+/** Why a Team channel's tile needs the viewer, from its group's `tileAttention`. */
+export const TeamRowTileAttentionContext = createContext<string | undefined>(
+  undefined,
+);
+
 /** Returns focus to a channel's Team row, or to a surviving heading when a
  * contribution hid the row. */
 function focusTeamRow(channelId: string, section: string) {
@@ -216,10 +231,13 @@ function focusTeamRow(channelId: string, section: string) {
 export function TeamRowChannelGroup({
   session,
   channelId,
+  tiled = false,
   children,
 }: {
   session: RelaySession;
   channelId: string;
+  /** The row is a tile in a card shown as icons. */
+  tiled?: boolean;
   children: ReactNode;
 }) {
   const [group, store] = useTeamRowGroup(session, channelId);
@@ -276,6 +294,13 @@ export function TeamRowChannelGroup({
     [shapes, controlSlot],
   );
   if (!group?.owner) return children;
+  // A tile has no room for the group: without a slot, it stays unmounted.
+  if (tiled)
+    return (
+      <TeamRowTileAttentionContext value={group.attention}>
+        {children}
+      </TeamRowTileAttentionContext>
+    );
   return (
     <div className={styles.teamRow} data-team-row-channel-group={channelId}>
       <TeamRowControlsContext value={controls}>
@@ -448,6 +473,14 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
     if (eligible(latest))
       rowControls.find((control) => control.id === id)?.onActivate();
   };
+  const tileAttention = props.tileAttention || undefined;
+  useLayoutEffect(
+    () =>
+      tileAttention
+        ? teamRows?.attention(props.channelId, owner, tileAttention)
+        : undefined,
+    [teamRows, props.channelId, owner, tileAttention],
+  );
   // The Actions menu runs a control through the row's owner.
   useLayoutEffect(() => {
     owner.activate = rowControls.length ? activateControl : undefined;

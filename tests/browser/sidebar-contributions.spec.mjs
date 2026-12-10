@@ -2,7 +2,10 @@ import { test as appTest } from "./fixture.mjs";
 import { test, expect } from "./playwright-test.mjs";
 import {
   clickSidebarHeadingAction,
+  closeMenus,
   closeSettings,
+  moreActionsButton,
+  openMenu,
   openPage,
   openSettings,
   selectSettingsSection,
@@ -2157,4 +2160,208 @@ appTest.describe("Focus", () => {
       ).toBeVisible();
     },
   );
+});
+
+// Tiles wrap in a real grid: an empty wrapper takes a cell only in layout.
+appTest.describe("Team-row tiles", () => {
+  appTest.use({
+    channelIds: ["alpha", "beta", "gamma", "delta"],
+    channelNames: {
+      alpha: "Alpha",
+      beta: "Beta",
+      gamma: "Gamma",
+      delta: "Delta",
+    },
+  });
+
+  appTest(
+    "draw a Team-row channel as a plain tile with its group's dot in icons",
+    async ({ page, app }) => {
+      await page.goto(
+        `${app.origin}/?solo-region-fixture&team-row-channel-group&team-row-tiles`,
+      );
+      await openPage(page, "Messages");
+      const team = page.locator('[data-sidebar-section="channels"]');
+      const alpha = team.locator('button[data-channel-id="alpha"]');
+      // The list keeps the group on the row.
+      await expect(
+        page.locator('[data-team-row-channel-group="alpha"]'),
+      ).toBeVisible();
+      await clickSidebarHeadingAction(moreActionsButton(page, "Team"));
+      await expect(openMenu(page, "More actions for Team")).toBeVisible();
+      await page.getByRole("menuitemradio", { name: "Icons" }).click();
+      await closeMenus(page);
+      await expect(team.locator('[data-card-display="icons"]')).toBeAttached();
+
+      // The tile has no room for the group: none of it mounts.
+      await expect(page.locator("[data-team-row-channel-group]")).toHaveCount(
+        0,
+      );
+      await expect(page.locator("[data-solo-channel-group]")).toHaveCount(0);
+      await expect(
+        page.getByRole("button", { name: "Toggle alpha tasks" }),
+      ).toHaveCount(0);
+      await expect(
+        page.getByRole("button", { name: "Channel task" }),
+      ).toHaveCount(0);
+      // Its dot sits on the tile's lower half and says why.
+      await expect(alpha).toHaveAccessibleDescription("2 tasks need you");
+      const dot = team.locator("[data-tile-attention]");
+      await expect(dot).toHaveCount(1);
+      const tile = await alpha.boundingBox();
+      const mark = await dot.boundingBox();
+      expect(mark.x + mark.width / 2).toBeGreaterThan(tile.x + tile.width / 2);
+      expect(mark.y + mark.height / 2).toBeGreaterThan(
+        tile.y + tile.height / 2,
+      );
+      expect(mark.x + mark.width).toBeLessThanOrEqual(tile.x + tile.width + 1);
+      await alpha.hover();
+      await expect(page.getByRole("tooltip")).toHaveText(
+        "Alpha · 2 tasks need you",
+      );
+
+      // A hidden row leaves no cell: every grid cell holds a tile.
+      await expect(team.locator('button[data-channel-id="beta"]')).toHaveCount(
+        0,
+      );
+      const cells = team.locator("[data-card-row]");
+      for (const cell of await cells.all())
+        if (await cell.isVisible())
+          await expect(cell.locator("button[data-channel-id]")).toHaveCount(1);
+      // Tab leaves the tile for the next one, not a hidden group control.
+      await alpha.focus();
+      await page.keyboard.press("Tab");
+      await expect(
+        team.locator('button[data-channel-id="delta"]'),
+      ).toBeFocused();
+    },
+  );
+});
+
+appTest.describe("Team-row tiles in a clipped card", () => {
+  const ids = Array.from(
+    { length: 12 },
+    (_, index) => `c${String(index + 1).padStart(2, "0")}`,
+  );
+  appTest.use({
+    channelIds: ids,
+    channelNames: Object.fromEntries(ids.map((id) => [id, `Room ${id}`])),
+  });
+
+  const team = (page) => page.locator('[data-sidebar-section="channels"]');
+  const grip = (page) => page.getByRole("separator", { name: "Resize Team" });
+  const showAs = async (page, layout) => {
+    await clickSidebarHeadingAction(moreActionsButton(page, "Team"));
+    await expect(openMenu(page, "More actions for Team")).toBeVisible();
+    await page.getByRole("menuitemradio", { name: layout }).click();
+    await closeMenus(page);
+  };
+  // Load the Team card with one row hidden by a contribution, in icons.
+  const hiding = async (page, app, index) => {
+    await page.goto(`${app.origin}/?solo-region-fixture&team-row-tiles`);
+    await openPage(page, "Messages");
+    const order = await team(page)
+      .locator("[data-card-row] button[data-channel-id]")
+      .evaluateAll((buttons) =>
+        buttons.map((button) => button.dataset.channelId),
+      );
+    expect(order).toHaveLength(ids.length);
+    const hidden = order[index];
+    await page.goto(
+      `${app.origin}/?solo-region-fixture&team-row-tiles&team-row-hide=${hidden}`,
+    );
+    await openPage(page, "Messages");
+    await expect(
+      team(page).locator(`button[data-channel-id="${hidden}"]`),
+    ).toHaveCount(0);
+    if (!(await team(page).locator('[data-card-display="icons"]').count()))
+      await showAs(page, "Icons");
+    await expect(
+      team(page).locator('[data-card-display="icons"]'),
+    ).toBeAttached();
+    return hidden;
+  };
+  // Every tile the card shows lies inside its edge and takes focus; every
+  // tile past it is inert. Returns how many show.
+  const shownTiles = (page) =>
+    team(page)
+      .locator("[data-card-rows]")
+      .evaluate((list) => {
+        const edge = list.getBoundingClientRect();
+        const problems = [];
+        let shown = 0;
+        for (const row of list.querySelectorAll("[data-card-row]")) {
+          const button = row.querySelector("button[data-channel-id]");
+          if (!button) continue;
+          const id = button.dataset.channelId;
+          const box = row.getBoundingClientRect();
+          if (row.hasAttribute("data-card-clipped")) {
+            if (!row.inert)
+              problems.push(`${id} is past the edge but focusable`);
+            continue;
+          }
+          shown += 1;
+          if (row.inert) problems.push(`${id} shows but is inert`);
+          if (box.bottom > edge.bottom + 1 || box.top < edge.top - 1)
+            problems.push(`${id} shows but is cut by the edge`);
+        }
+        return { shown, problems };
+      });
+
+  appTest(
+    "a hidden seventh tile leaves the default edge on a whole line",
+    async ({ page, app }) => {
+      await hiding(page, app, 6);
+      await expect
+        .poll(async () => (await shownTiles(page)).problems)
+        .toEqual([]);
+      await expect(grip(page)).toHaveAttribute(
+        "aria-valuemax",
+        String(ids.length - 1),
+      );
+      const { shown } = await shownTiles(page);
+      // The default shows at least seven, rounded up to fill their line.
+      expect(shown).toBeGreaterThanOrEqual(7);
+      expect(shown).toBeLessThan(ids.length - 1);
+      await expect(grip(page)).toHaveAttribute("aria-valuenow", String(shown));
+    },
+  );
+
+  appTest(
+    "a hidden first tile keeps the grip's minimum on the first line",
+    async ({ page, app }) => {
+      await hiding(page, app, 0);
+      const handle = grip(page);
+      await handle.focus();
+      // Step up until the card stops shrinking.
+      let previous = "";
+      for (let step = 0; step < ids.length; step++) {
+        const now = await handle.getAttribute("aria-valuenow");
+        if (now === previous) break;
+        previous = now ?? "";
+        await handle.press("ArrowUp");
+        await expect(handle).not.toHaveAttribute("data-resizing");
+      }
+      await expect
+        .poll(async () => (await shownTiles(page)).problems)
+        .toEqual([]);
+      const { shown } = await shownTiles(page);
+      expect(shown).toBeGreaterThan(0);
+      await expect(handle).toHaveAttribute("aria-valuenow", String(shown));
+    },
+  );
+
+  appTest("a list still counts every row", async ({ page, app }) => {
+    await page.goto(
+      `${app.origin}/?solo-region-fixture&team-row-tiles&team-row-hide=c01`,
+    );
+    await openPage(page, "Messages");
+    await expect(team(page).locator('[data-card-display="icons"]')).toHaveCount(
+      0,
+    );
+    await expect(grip(page)).toHaveAttribute(
+      "aria-valuemax",
+      String(ids.length),
+    );
+  });
 });

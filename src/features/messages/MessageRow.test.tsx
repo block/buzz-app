@@ -2932,6 +2932,31 @@ it("stacks onto its author's work shown under it, and is whole again when that w
     act(() => inPreview().focus());
     act(() => show(undefined));
     expect(avatar(message())).toHaveFocus();
+    // A second request's work that joins below work that draws the avatar
+    // ends the group in its place. The avatar goes to it, with the focus that
+    // was on the avatar or in its preview.
+    act(() => avatar(message())?.blur());
+    act(() => show(undefined, "live"));
+    act(() => avatar(work())?.focus());
+    expect(avatar(work())).toHaveFocus();
+    act(() => show("live", "live"));
+    const below = () => {
+      const last = [
+        ...view.container.querySelectorAll<HTMLElement>(
+          "[data-agent-response-preview]",
+        ),
+      ].at(-1);
+      return last && avatar(last);
+    };
+    expect(avatars()).toEqual([below()]);
+    expect(below()).toHaveFocus();
+    // The later work moves away, and the avatar is back on the earlier one.
+    act(() => show(undefined, "live"));
+    expect(avatar(work())).toHaveFocus();
+    act(() => inPreview().focus());
+    act(() => show("live", "live"));
+    expect(avatars()).toEqual([below()]);
+    expect(below()).toHaveFocus();
   } finally {
     view.unmount();
     if (showPopover) HTMLElement.prototype.showPopover = showPopover;

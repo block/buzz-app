@@ -21,9 +21,10 @@ export type MessageGroup = Readonly<{
   avatar: ReactNode;
   /** The preview shows now, so the row stacks onto it. Returns its leave,
    * which is given the control that had keyboard focus in the avatar the
-   * preview drew, if one had. */
+   * preview drew, if one had. A preview that stops or starts ending the
+   * group leaves and joins again. */
   join(): (avatarFocus: Element | undefined) => void;
-  /** Whether that focus is still where the leaving preview had it. The
+  /** Whether that focus is still where the preview that left had it. The
    * preview that draws the group's avatar next asks, and focuses its copy. */
   takeAvatarFocus(): boolean;
   /** The row draws its own avatar although the preview is joined: keyboard
@@ -86,15 +87,17 @@ export function AgentResponsePreview({
   // its focus events arrive at the slot.
   const avatarFocus = useRef<EventTarget | null>(null);
   const join = continues === "live" ? group?.join : undefined;
-  // The group's avatar is here only while this is joined, so no painted frame
-  // shows it on the message as well. The slot outlives the leave by one
-  // commit, never painted: a slot removed in the commit that leaves is gone
-  // before this cleanup can read the focus inside it.
-  const [joined, setJoined] = useState(false);
+  // The group's avatar is here only while this is joined as the group's last
+  // row, so no painted frame shows it on the message, or on a preview below,
+  // as well. The slot outlives the leave by one commit, never painted: a slot
+  // removed in the commit that leaves is gone before this cleanup can read
+  // the focus inside it. A preview that joins below this one takes the avatar
+  // the same way: this one leaves, with that focus, and joins again.
+  const [ends, setEnds] = useState(false);
   useLayoutEffect(() => {
     if (!join) return;
     const leave = join();
-    setJoined(true);
+    setEnds(!stackNext);
     return () => {
       // Focus in the avatar's preview is focus on the avatar.
       const focused = avatarSlot.current?.ownerDocument.activeElement;
@@ -105,17 +108,16 @@ export function AgentResponsePreview({
           ? focused
           : undefined,
       );
-      setJoined(false);
+      setEnds(false);
     };
-  }, [join]);
+  }, [join, stackNext]);
   // Bubbles end a group with its avatar: the row's own, which this preview
   // draws while it is joined as the group's last row. A row that holds its
   // avatar for the focus on it keeps it, and gives it up in the render that
-  // focus leaves, so the avatar is drawn once in every commit.
-  const drawsAvatar =
-    !!group && !flat && joined && !stackNext && !group.holdsAvatar;
-  // The preview below this one drew the avatar until it left. Focus that was
-  // on it there stays on the avatar, here.
+  // focus leaves.
+  const drawsAvatar = !!group && !flat && ends && !group.holdsAvatar;
+  // Another preview drew the avatar until it left, or until this one joined
+  // below it. Focus that was on it there stays on the avatar, here.
   const takeAvatarFocus = group?.takeAvatarFocus;
   useLayoutEffect(() => {
     if (drawsAvatar && takeAvatarFocus?.())

@@ -25,6 +25,7 @@ import { messageLinkParts } from "./message-link-parts";
 import { parseBuzzLink } from "../navigation/buzz-links";
 import { messageReferences } from "./message-references";
 import { EditableInput, type EditableInputProps } from "./EditableInput";
+import { useIdentityContextMenu } from "./IdentityContextMenu";
 
 /** Token artwork with props that hold across keystrokes, so typing prose does
  * not re-render every link chip in a long draft. */
@@ -84,6 +85,8 @@ const TokenChip = memo(function TokenChip({
   qualifier,
   reveal,
   muted,
+  contextActions,
+  actionProfiles,
 }: {
   kind: "agent" | "person";
   id: string;
@@ -93,28 +96,39 @@ const TokenChip = memo(function TokenChip({
   reveal: boolean;
   /** Why the chip is muted, read after the name; absent when it is not. */
   muted: string | undefined;
+  contextActions: ConversationExtensions["identityContextActions"];
+  actionProfiles: ComposerSession["profiles"];
 }) {
+  const { popup, ...menuEvents } = useIdentityContextMenu(
+    contextActions,
+    id,
+    actionProfiles,
+  );
   return (
-    <InlineChip
-      address={{ kind, id }}
-      face={{
-        label,
-        avatarUrl: avatar ?? null,
-        loading: false,
-        resolved: true,
-      }}
-      qualifier={
-        qualifier
-          ? {
-              text: `· ${qualifier}`,
-              reveal,
-              accessibleLabel: `public key ending ${qualifier.split("").join(" ")}`,
-            }
-          : undefined
-      }
-      muted={muted}
-      interactive={false}
-    />
+    <>
+      <InlineChip
+        contextMenuEvents={menuEvents}
+        address={{ kind, id }}
+        face={{
+          label,
+          avatarUrl: avatar ?? null,
+          loading: false,
+          resolved: true,
+        }}
+        qualifier={
+          qualifier
+            ? {
+                text: `· ${qualifier}`,
+                reveal,
+                accessibleLabel: `public key ending ${qualifier.split("").join(" ")}`,
+              }
+            : undefined
+        }
+        muted={muted}
+        interactive={false}
+      />
+      {popup}
+    </>
   );
 });
 
@@ -410,6 +424,8 @@ export function RichComposerInput({
           editAsText: !!editAsText,
           content: identity ? (
             <TokenChip
+              contextActions={extensions?.identityContextActions}
+              actionProfiles={session.profiles}
               kind={
                 directory.profiles.get(identity)?.isAgent ||
                 directory.agents.some((agent) => agent.pubkey === identity)

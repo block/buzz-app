@@ -5,7 +5,7 @@ import {
   LinkIcon,
   RobotIcon,
 } from "../icons/index";
-import { useSyncExternalStore } from "react";
+import { type HTMLAttributes, useSyncExternalStore } from "react";
 
 import type { ChipAddress, ChipKind } from "../chips/address";
 import {
@@ -44,6 +44,7 @@ export function InlineChip({
   interactive = true,
   muted,
   onActivate,
+  contextMenuEvents,
 }: {
   address: ChipAddress;
   /** Scoped display data supplied by a host that already owns identity lookup. */
@@ -65,6 +66,12 @@ export function InlineChip({
   muted?: string | undefined;
   /** An explicit owner-provided action; previews never imply a deep-open. */
   onActivate?: (address: ChipAddress) => void;
+  contextMenuEvents?:
+    | Pick<
+        HTMLAttributes<HTMLElement>,
+        "onContextMenu" | "onKeyDown" | "onPointerDown"
+      >
+    | undefined;
 }) {
   const face = useChipFace(address, suppliedFace);
   const Icon = KIND_ICON[address.kind];
@@ -151,6 +158,7 @@ export function InlineChip({
   if (!interactive || !face.resolved || face.loading) {
     return (
       <span
+        {...contextMenuEvents}
         data-buzz-ui=""
         className="inline-chip"
         data-kind={address.kind}
@@ -169,6 +177,7 @@ export function InlineChip({
     <PreviewCard
       trigger={
         <button
+          {...contextMenuEvents}
           type="button"
           data-buzz-ui=""
           className="inline-chip"

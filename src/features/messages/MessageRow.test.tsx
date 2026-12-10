@@ -65,7 +65,10 @@ import {
 } from "../../shared/datetime";
 import { MessageManagement } from "./MessageManagement";
 import type { ChannelMessage, Profile } from "../relay/contracts";
-import type { AttachmentRendererProps } from "../conversation/contracts";
+import type {
+  AttachmentRendererProps,
+  IdentityContextTarget,
+} from "../conversation/contracts";
 import type { UnreadCapability, UnreadSnapshot } from "../relay/unread";
 import { createRelaySession, type RelaySession } from "../relay/session";
 import type { TypingEntry } from "../relay/typing";
@@ -2124,6 +2127,65 @@ it.each(["sending", "failed"] as const)(
 );
 
 // These contracts belong to the rendered row, rather than a shallow ThreadPanel fixture.
+it("offers author actions from the message byline and the avatar keyboard menu", async () => {
+  const authorId = "ab".repeat(32);
+  const { session } = createRelaySession(null);
+  const action = {
+    id: "identify",
+    title: "Identify author",
+    key: "test/identify",
+    pluginId: "test",
+    revision: "1",
+    matches: ({ pubkey }: IdentityContextTarget) => pubkey === authorId,
+    run: ({ pubkey }: IdentityContextTarget) => {
+      expect(pubkey).toBe(authorId);
+      return "Author identified";
+    },
+  };
+  const actions = [action];
+  const empty: never[] = [];
+  const subscribe = () => () => {};
+  const view = renderDom(
+    <ToastProvider>
+      <MessageRow
+        row={{ ...row, authorId }}
+        profile={{ name: "Ana" }}
+        session={session}
+        media={() => undefined}
+        onOpenLink={() => true}
+        canOpenLink={() => true}
+        day={false}
+        retry={undefined}
+        extensions={{
+          tools: { snapshot: () => empty, subscribe },
+          inline: { snapshot: () => empty, subscribe },
+          identityContextActions: { snapshot: () => actions, subscribe },
+        }}
+      />
+    </ToastProvider>,
+  );
+  try {
+    const name = screen.getByRole("button", { name: /^Ana$/ });
+    fireEvent.contextMenu(name, { button: 2 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Identify author" }));
+    expect(await screen.findByText("Author identified")).toBeVisible();
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("menuitem", { name: "Identify author" }),
+      ).toBeNull(),
+    );
+    const avatar = screen.getByRole("button", { name: "View Ana profile" });
+    fireEvent.keyDown(avatar, { key: "F10", shiftKey: true });
+    await waitFor(() =>
+      expect(
+        screen.getByRole("menuitem", { name: "Identify author" }),
+      ).toBeVisible(),
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
 function renderMessage(
   patch: Partial<import("./MessageRow").MessageRowProps> = {},
 ) {

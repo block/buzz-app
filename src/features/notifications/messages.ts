@@ -133,6 +133,17 @@ export function bindMessageNotifications(
   const bound = new Map<string, Bound>();
   let selection = "";
   let selected: RelaySession | undefined;
+  // Every session's connection reads its sidebar preferences once it is
+  // established, and the session's recovery retries a read that failed for a
+  // reason a retry can fix. Only the selected community asks ahead of that,
+  // so the others add no read.
+  const askAhead = (session: RelaySession) => {
+    if (
+      communities.relay.snapshot().session === session &&
+      session.sidebarPreferences.snapshot().status === "idle"
+    )
+      void session.sidebarPreferences.ensure();
+  };
   const bind = (
     id: string,
     origin: string,
@@ -290,17 +301,9 @@ export function bindMessageNotifications(
     const stopSync = owned.unread.subscribeSync(() =>
       notifications.revalidate(),
     );
-    // Every session's connection reads these once it is established, and
-    // the session's recovery retries a read that failed for a reason a retry
-    // can fix. Only the selected community asks ahead of that, so the others
-    // add no read.
     const preferencesChanged = () => {
       notifications.revalidate();
-      if (
-        communities.relay.snapshot().session === owned &&
-        owned.sidebarPreferences.snapshot().status === "idle"
-      )
-        void owned.sidebarPreferences.ensure();
+      askAhead(owned);
     };
     const stopSidebar = owned.sidebarPreferences.subscribe(preferencesChanged);
     // A sender's profile or verified owner arriving releases or drops the
@@ -342,7 +345,8 @@ export function bindMessageNotifications(
     const relay = communities.relay.snapshot();
     const next = `${viewer ?? ""}:${client.selected ?? ""}:${relay.status}`;
     // The Dock badge follows the selected session, as before.
-    let changed = selected !== relay.session || selection !== next;
+    const reselected = selected !== relay.session;
+    let changed = reselected || selection !== next;
     selected = relay.session;
     selection = next;
     const held = new Set<string>();
@@ -365,6 +369,8 @@ export function bindMessageNotifications(
       bound.delete(id);
       changed = true;
     }
+    // A community bound while it was not selected has not asked yet.
+    if (reselected) for (const entry of bound.values()) askAhead(entry.session);
     if (!changed) return;
     notifications.revalidate();
     notifications.revalidateDockBadge();

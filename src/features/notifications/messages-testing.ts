@@ -230,9 +230,17 @@ export async function setup(
     viewer: viewer.pubkey,
     session,
   });
-  const snapshot = ready(owner.session);
-  // Sessions held, by community: the selected one, and any `other` adds.
-  const held = new Map([[origin, snapshot]]);
+  // Sessions held, by community: the first one, and any `other` adds.
+  const held = new Map([[origin, ready(owner.session)]]);
+  // What the service's selected relay reads as when no community is selected,
+  // or the selected one's session is not held.
+  const unselected = createRelaySession(null, { identityNames });
+  cleanups.push(unselected.dispose);
+  const disconnected = {
+    status: "disconnected" as const,
+    generation: 0,
+    session: unselected.session,
+  };
   const memberships = [{ id: origin, name: "Example" }];
   const communities = {
     snapshot: () => ({
@@ -251,7 +259,10 @@ export async function setup(
       scope.viewer === viewer.pubkey
         ? held.get(scope.communityOrigin)
         : undefined,
-    relay: { snapshot: () => snapshot, subscribe },
+    relay: {
+      snapshot: () => (selected && held.get(selected)) || disconnected,
+      subscribe,
+    },
   } as unknown as Communities;
   const notifications = new NotificationsService(
     ctx,
@@ -330,7 +341,8 @@ export async function setup(
     },
     /** A second joined community with a held session that is not selected,
      * and a "room" channel of its own. With `sidebar` it has account
-     * preferences to read; nothing here asks for them. */
+     * preferences to read; nothing asks for them until it is selected or
+     * connected. */
     other(sidebar?: { decode: SidebarDecoder }) {
       const otherOrigin = "https://other.example.com";
       let live!: LiveCallbacks;
@@ -381,6 +393,11 @@ export async function setup(
           events: ReturnType<typeof message>[],
           phase: "replay" | "live" = "live",
         ) => live.receive(events, { phase, channelId: "room" }),
+        /** The person switches to this community. */
+        select() {
+          selected = otherOrigin;
+          changed();
+        },
         /** Its relay connection is established, as for any held session. */
         connect() {
           live.state({ status: "connected", routes: [] });

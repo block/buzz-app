@@ -459,6 +459,28 @@ it.each([
     expect(h.show.mock.calls[0]?.[0].body).toBe("reply");
   },
 );
+it("a thread reply alerts for a community selected after its session was held, before its connection is established", async () => {
+  const h = await setup();
+  const other = h.other({
+    decode: async () => ({
+      sections: [],
+      assignments: {},
+      starred: [],
+      muted: [],
+    }),
+  });
+  await flush();
+  expect(other.session.sidebarPreferences.snapshot().status).toBe("idle");
+  other.select();
+  const now = Math.floor(Date.now() / 1000);
+  const root = message(h.viewer, "room", "root", now - 1);
+  other.emit([root], "replay");
+  other.emit([
+    message(h.peer, "room", "reply", now, [["e", root.id, "", "reply"]]),
+  ]);
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
+  expect(h.show.mock.calls[0]?.[0].body).toBe("reply");
+});
 it("revalidates the plugin Dock count on access and selected-session changes", async () => {
   const h = await setup();
   const revalidate = vi.spyOn(h.notifications, "revalidateDockBadge");

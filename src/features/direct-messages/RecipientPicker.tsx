@@ -2,7 +2,7 @@ import { Virtualizer } from "virtua";
 import { Popover } from "@base-ui/react/popover";
 import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useAgentChoices } from "../agents/use-choices";
-import { agentUnavailable, canMessageAgent } from "../agents/choices";
+import { agentUnavailable } from "../agents/choices";
 import type { RelaySession } from "../relay/session";
 import { MatchedLabel } from "../search/MatchedLabel";
 import {
@@ -151,9 +151,7 @@ export function RecipientPicker({
     identities,
     keys: peopleKeys,
   } = useMemo(() => {
-    const controlled = new Set(
-      agents.selectable.filter(canMessageAgent).map((agent) => agent.pubkey),
-    );
+    const controlled = new Set(agents.selectable.map((agent) => agent.pubkey));
     const relationships = peopleRelationships(channels, controlled);
     // Folded once per search: filtering and ranking read only the tier, so they
     // skip the highlight positions that `matchPerson` builds for every name.
@@ -165,9 +163,7 @@ export function RecipientPicker({
     // An eligible agent's own name, kept for ranking and for Space.
     const agentName = new Map(
       agents.selectable.flatMap((agent) =>
-        canMessageAgent(agent) && agent.name
-          ? [[agent.pubkey, agent.name] as const]
-          : [],
+        agent.name ? [[agent.pubkey, agent.name] as const] : [],
       ),
     );
     // The names a row shows: its label, a verified handle and full name, and
@@ -218,7 +214,6 @@ export function RecipientPicker({
     const localAgents = query.trim()
       ? agents.selectable.flatMap((agent): Recipient[] => {
           if (
-            !canMessageAgent(agent) ||
             !agent.name ||
             inDirectory.has(agent.pubkey) ||
             (agent.pubkey !== typedKey &&

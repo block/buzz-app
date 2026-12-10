@@ -495,8 +495,7 @@ function Editor({
             </ul>
             {entries.length > count && (
               <MoreEmoji
-                more={showMore}
-                onPress={(trigger, focused) => {
+                more={(trigger, focused) => {
                   if (focused)
                     moreFocus.current = { view, trigger, index: count };
                   showMore();
@@ -555,10 +554,8 @@ function Editor({
 /** Shows the next page when pressed or when scrolled near. */
 function MoreEmoji({
   more,
-  onPress,
 }: {
-  more(): void;
-  onPress(trigger: HTMLButtonElement, focused: boolean): void;
+  more(trigger: HTMLButtonElement, focused: boolean): void;
 }) {
   const button = useRef<HTMLButtonElement>(null);
   const onMore = useRef(more);
@@ -570,7 +567,9 @@ function MoreEmoji({
     if (!element || typeof IntersectionObserver === "undefined") return;
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) onMore.current();
+        const target = button.current;
+        if (target && entries.some((entry) => entry.isIntersecting))
+          onMore.current(target, document.activeElement === target);
       },
       // A view ahead, so the next rows are usually there before they're seen.
       { root: scrollParent(element), rootMargin: "100% 0px" },
@@ -584,7 +583,7 @@ function MoreEmoji({
         ref={button}
         size="sm"
         onClick={(event) =>
-          onPress(
+          more(
             event.currentTarget,
             document.activeElement === event.currentTarget,
           )

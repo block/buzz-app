@@ -359,7 +359,7 @@ it.each(["{Enter}", " "])(
   },
 );
 
-it("reads only relay-hosted next and previous originals with no-referrer after load, and not under Save-Data", () => {
+it("reads only proxy next and previous originals with no-referrer after load, skipping third-party, native, and Save-Data", () => {
   // Detached images are reads ahead of display; the stage's own image is not.
   const reads: Array<{ src: string; referrerPolicy: string }> = [];
   const src = Object.getOwnPropertyDescriptor(
@@ -373,29 +373,49 @@ it("reads only relay-hosted next and previous originals with no-referrer after l
       src?.set?.call(this, value);
     },
   );
-  const proxy = (url: string) =>
-    url.endsWith("external.png")
-      ? url
-      : `/api/relay/media?url=${encodeURIComponent(url)}`;
-  gallery(proxy, ["one", "two", "external"]);
+  const nativeUrl = `https://relay.test/media/${"a".repeat(64)}.png`;
+  const media = (url: string) => {
+    if (url.endsWith("external.png")) return url;
+    if (url.endsWith("native.png"))
+      return `buzz-media://localhost/${encodeURIComponent(nativeUrl)}`;
+    return `/api/relay/media?url=${encodeURIComponent(url)}`;
+  };
+  gallery(media, ["one", "two", "external", "native"]);
   expect(reads).toEqual([]);
   fireEvent.load(screen.getByRole("img"));
   expect(reads).toEqual([
     {
-      src: proxy("https://fixture.test/two.png"),
+      src: media("https://fixture.test/two.png"),
       referrerPolicy: "no-referrer",
     },
   ]);
-  // Stepping to two has a third-party next neighbor (skipped) and a relay previous neighbor.
+  // Stepping to two has a third-party next neighbor (skipped) and a proxy previous neighbor.
   fireEvent.click(screen.getByRole("button", { name: "Next image" }));
   fireEvent.load(screen.getByRole("img"));
   expect(reads).toEqual([
     {
-      src: proxy("https://fixture.test/two.png"),
+      src: media("https://fixture.test/two.png"),
       referrerPolicy: "no-referrer",
     },
     {
-      src: proxy("https://fixture.test/one.png"),
+      src: media("https://fixture.test/one.png"),
+      referrerPolicy: "no-referrer",
+    },
+  ]);
+  // Stepping to external has a native buzz-media:// next neighbor (skipped) and a proxy previous neighbor.
+  fireEvent.click(screen.getByRole("button", { name: "Next image" }));
+  fireEvent.load(screen.getByRole("img"));
+  expect(reads).toEqual([
+    {
+      src: media("https://fixture.test/two.png"),
+      referrerPolicy: "no-referrer",
+    },
+    {
+      src: media("https://fixture.test/one.png"),
+      referrerPolicy: "no-referrer",
+    },
+    {
+      src: media("https://fixture.test/two.png"),
       referrerPolicy: "no-referrer",
     },
   ]);
@@ -403,7 +423,7 @@ it("reads only relay-hosted next and previous originals with no-referrer after l
   reads.length = 0;
   vi.stubGlobal("navigator", { ...navigator, connection: { saveData: true } });
   try {
-    gallery(proxy, ["one", "two", "three"]);
+    gallery(media, ["one", "two", "three"]);
     fireEvent.load(screen.getByRole("img"));
     expect(reads).toEqual([]);
   } finally {

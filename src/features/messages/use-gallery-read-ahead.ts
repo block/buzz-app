@@ -1,11 +1,14 @@
 import { useEffect, useRef, type RefObject } from "react";
 import { saveData } from "../relay/media";
-import { isNativeMediaSource, isProxySource } from "./attachment-source";
+import { isProxySource } from "./attachment-source";
 
 /** Once the shown image has loaded, read its gallery neighbors' originals so
- * the next step paints from cache instead of waiting on a read. Only relay-
- * hosted neighbors are prefetched (never unsolicited third-party URLs), at most
- * two are held, and only while the gallery is open. */
+ * the next step paints from cache instead of waiting on a read. Only HTTP
+ * proxy sources are prefetched: third-party URLs are never fetched
+ * speculatively, and native custom-scheme sources (`buzz-media://`) are
+ * skipped because WebKit refetches custom schemes per element, large originals
+ * bypass the disk cache, and native reads run as uncancelled tasks. At most
+ * two neighbors are held, and only while the gallery is open. */
 export function useGalleryReadAhead(
   image: RefObject<HTMLImageElement | null>,
   source: string | undefined,
@@ -17,7 +20,7 @@ export function useGalleryReadAhead(
     if (
       neighbor &&
       neighbor !== source &&
-      (isProxySource(neighbor) || isNativeMediaSource(neighbor)) &&
+      isProxySource(neighbor) &&
       !wanted.includes(neighbor)
     )
       wanted.push(neighbor);

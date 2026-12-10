@@ -247,6 +247,7 @@ export function useChannelPanels(
         <PanelPane.Provider value="side">
           <PanelView
             panel={selected.panel}
+            opening={selected}
             target={selected.target}
             channelContext={context}
             context={openingContext(selected)}
@@ -264,6 +265,7 @@ export function useChannelPanels(
           <section aria-label={`${selected.panel.title} drawer`}>
             <PanelView
               panel={selected.panel}
+              opening={selected}
               target={selected.target}
               channelContext={context}
               context={openingContext(selected)}

@@ -174,6 +174,7 @@ export function ConversationHost({
         >
           <PanelView
             panel={overlay.panel}
+            opening={overlay}
             target={overlay.target}
             close={() => {
               if (shown.current === overlay) setOverlay(undefined);

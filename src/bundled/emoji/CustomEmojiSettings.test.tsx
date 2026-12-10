@@ -494,11 +494,17 @@ it("searches the read-only community collection, clears the query and handles no
 
 it("lists a large community a page at a time, preserves focus on the last page, and keeps the observer across keystrokes", async () => {
   let observers = 0;
+  let onIntersect:
+    | ((entries: Array<{ isIntersecting: boolean }>) => void)
+    | undefined;
   vi.stubGlobal(
     "IntersectionObserver",
     class {
-      constructor() {
+      constructor(
+        callback: (entries: Array<{ isIntersecting: boolean }>) => void,
+      ) {
         observers += 1;
+        onIntersect = callback;
       }
       observe() {}
       disconnect() {}
@@ -537,11 +543,18 @@ it("lists a large community a page at a time, preserves focus on the last page, 
     expect(screen.getAllByRole("listitem")).toHaveLength(256);
     await user.click(screen.getByRole("button", { name: "Show more emoji" }));
     expect(screen.getAllByRole("listitem")).toHaveLength(512);
-    await user.click(screen.getByRole("button", { name: "Show more emoji" }));
+    // Tabbing to Show more can trigger the observer directly; keep focus on the first new row.
+    const lastMore = screen.getByRole("button", { name: "Show more emoji" });
+    lastMore.focus();
+    expect(lastMore).toHaveFocus();
+    act(() => {
+      onIntersect?.([{ isIntersecting: true }]);
+    });
     expect(screen.getAllByRole("listitem")).toHaveLength(520);
     expect(
       screen.queryByRole("button", { name: "Show more emoji" }),
     ).toBeNull();
+    expect(document.activeElement).toHaveTextContent(":cat_504:");
   } finally {
     vi.unstubAllGlobals();
   }

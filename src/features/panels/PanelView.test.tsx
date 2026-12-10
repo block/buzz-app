@@ -175,6 +175,74 @@ it("renders again when the target, channel or offered capabilities change", () =
   expect(seen[6]?.channelContext).toBeUndefined();
 });
 
+it("retires callbacks from an earlier opening when replaced or unmounted", () => {
+  const { panel, seen } = counting();
+  const firstClose = vi.fn();
+  const firstOpen = vi.fn(() => true);
+  const firstPush = vi.fn(() => true);
+  const firstMedia = vi.fn(() => true);
+  const secondClose = vi.fn();
+  const secondOpen = vi.fn(() => true);
+  const secondPush = vi.fn(() => true);
+  const secondMedia = vi.fn(() => true);
+  const firstOpening = { id: 1 };
+  const secondOpening = { id: 2 };
+  const view = render(
+    <PanelView
+      panel={panel}
+      opening={firstOpening}
+      target="t"
+      close={firstClose}
+      context={{
+        ...context(firstOpen),
+        push: firstPush,
+        openMedia: firstMedia,
+      }}
+    />,
+  );
+  const firstProps = seen[0];
+  view.rerender(
+    <PanelView
+      panel={panel}
+      opening={secondOpening}
+      target="t"
+      close={secondClose}
+      context={{
+        ...context(secondOpen),
+        push: secondPush,
+        openMedia: secondMedia,
+      }}
+    />,
+  );
+  // Late callbacks captured by the retired opening must not act on its replacement.
+  firstProps?.close();
+  expect(firstProps?.context?.open("next")).toBe(false);
+  expect(firstProps?.context?.push?.("child")).toBe(false);
+  expect(
+    firstProps?.context?.openMedia?.("m1", {
+      url: "https://example.test/photo.png",
+      kind: "image",
+    }),
+  ).toBe(false);
+  expect(firstClose).not.toHaveBeenCalled();
+  expect(secondClose).not.toHaveBeenCalled();
+  expect(firstOpen).not.toHaveBeenCalled();
+  expect(secondOpen).not.toHaveBeenCalled();
+  expect(firstPush).not.toHaveBeenCalled();
+  expect(secondPush).not.toHaveBeenCalled();
+  expect(firstMedia).not.toHaveBeenCalled();
+  expect(secondMedia).not.toHaveBeenCalled();
+  // The active replacement's callbacks still work until unmount.
+  const secondProps = seen[1];
+  expect(secondProps?.context?.open("next")).toBe(true);
+  expect(secondOpen).toHaveBeenCalledWith("next");
+  view.unmount();
+  secondProps?.close();
+  expect(secondProps?.context?.open("after-unmount")).toBe(false);
+  expect(secondClose).not.toHaveBeenCalled();
+  expect(secondOpen).toHaveBeenCalledTimes(1);
+});
+
 it("still contains a panel's render error", () => {
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
   const panel = {

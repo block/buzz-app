@@ -1128,6 +1128,7 @@ export function useConversationTabs({
             pane={main ? "main" : "side"}
             panel={entry.panel}
             contentKey={panelContentTarget(entry)}
+            opening={entry}
             target={entry.target}
             context={panelContext(entry)}
             channelContext={entry.channelContext}
@@ -1203,6 +1204,7 @@ export function useConversationTabs({
           <div className={panelStyles.content}>
             <PanelView
               panel={entry.panel}
+              opening={entry}
               target={entry.target}
               context={{
                 channelId: entry.channelId,

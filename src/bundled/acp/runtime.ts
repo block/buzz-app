@@ -96,7 +96,10 @@ import {
 import { workflowOf } from "../../features/agents/owner-attestation";
 import { offers } from "../../features/agent-harness/acp/options";
 import { unsupportedSynced } from "../../features/agents/agent-config";
-import { turnChannel, turnOf } from "../../features/agent-harness/plugin-wake";
+import {
+  wakeAnchor,
+  wakeLands,
+} from "../../features/agent-harness/plugin-wake";
 import { type Config, config } from "./config";
 import type { AcpMcp } from "../../features/agent-harness/acp/types";
 import {
@@ -433,27 +436,26 @@ export class AcpRuntime {
     return retiring;
   }
 
-  async run(delivery: Delivery) {
-    const {
-      trigger,
-      agent,
-      config: raw,
-      channelId,
-      team,
-      workingUntil,
-      ignored,
-      signal,
-      step,
-      acknowledged,
-      superseded,
-      interruptible,
-      model,
-      effort,
-      named,
-      synced,
-      wakeText,
-      current,
-    } = delivery;
+  async run({
+    trigger,
+    agent,
+    config: raw,
+    channelId,
+    team,
+    workingUntil,
+    ignored,
+    signal,
+    step,
+    acknowledged,
+    superseded,
+    interruptible,
+    model,
+    effort,
+    named,
+    synced,
+    wakeText,
+    current,
+  }: Delivery) {
     const settings = config(raw);
     // Unaddressed watches and timers come as standalone turns (`runOnce`).
     if (
@@ -498,7 +500,10 @@ export class AcpRuntime {
     entry.handle = agent;
     entry.team = team ?? "";
     entry.syncedModel = !!synced?.model;
-    const channel = turnChannel(trigger, delivery);
+    const event =
+      trigger.type !== "mention" ? wakeAnchor(trigger) : trigger.event;
+    const channel =
+      channelId ?? event.tags.find((tag) => tag[0] === "h")?.[1] ?? undefined;
     if (!channel) return;
     // Where it answers needs the channel's kind, which a reconnecting
     // community, or one still listing its channels, does not know yet: it
@@ -527,10 +532,11 @@ export class AcpRuntime {
         session?.channels.list().channels.find((item) => item.id === channel) ??
         session?.channels.get?.(channel)
       )?.channelType === "dm";
-    // Where the host placed it; this harness has no rules of its own.
-    const turn = turnOf(trigger, delivery, channel, solo, dm);
-    if (!turn) return ignored?.();
-    const { event, topLevel } = turn;
+    const topLevel =
+      solo ||
+      wake?.topLevel === true ||
+      (trigger.type === "mention" && dm && !threadReference(trigger.event));
+    if (wake && !wakeLands(wake, topLevel)) return ignored?.();
     const place = this.place(agent.key, event, channel, topLevel);
     // A live or opening session keeps the conversation it was opened for,
     // under its own pinned scope; only otherwise does today's scope decide.

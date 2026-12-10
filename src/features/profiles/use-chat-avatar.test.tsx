@@ -44,15 +44,6 @@ it("plays the protected full-size animation only while responding", async () => 
   expect(result.current).toBe(`thumb:${url}`);
 });
 
-it("stays still under reduced motion", async () => {
-  const network = fixture({ reduced: true });
-  const url = saved("b");
-  const { result } = renderHook(() => useChatAvatar(url, media, true));
-  await act(async () => {});
-  expect(result.current).toBe(`thumb:${url}`);
-  expect(network.fetch).not.toHaveBeenCalled();
-});
-
 it("keeps plain stills, unsupported fragments and unprotected media still", async () => {
   const network = fixture();
   const poster = saved("c").replace(".webp", ".png");

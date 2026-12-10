@@ -156,6 +156,10 @@ import { messageCopyLink, messageCopyText } from "./message-copy";
 import { avatarMedia, identityPicture } from "../../shared/avatar-source";
 import { useSavedThreadDraft, useThreadDraft } from "./draft-places";
 import { useMissingThreadRoot } from "./missing-thread-roots";
+import {
+  channelTyping,
+  useChannelTypingSubscription,
+} from "../relay/use-channel-typing";
 
 export type MessageLinkOrigin = Readonly<{
   rootId?: string;
@@ -2798,16 +2802,12 @@ function useThreadAgents(
     messageThreadRootId,
   );
   const get = () =>
-    session?.typing
-      .snapshot()
-      .filter(
-        (entry) =>
-          entry.channelId === channelId && entry.threadRootId === rootId,
-      )
+    channelTyping(session?.typing, channelId)
+      .filter((entry) => entry.threadRootId === rootId)
       .map((entry) => entry.pubkey)
-      .join(",") ?? "";
+      .join(",");
   const keys = useSyncExternalStore(
-    session?.typing.subscribe ?? noSubscribe,
+    useChannelTypingSubscription(session?.typing, channelId),
     get,
     get,
   );

@@ -503,7 +503,7 @@ it("observes independent owned-agent typing and releases on its updates", () => 
           unsubscribe();
         };
       },
-    } as RelaySession["typing"],
+    } as unknown as RelaySession["typing"],
     agentChoices: {
       snapshot: () => ({ identities: [{ pubkey: "agent" }] }),
       subscribe: () => () => {},

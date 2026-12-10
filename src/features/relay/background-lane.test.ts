@@ -129,3 +129,31 @@ it("tells subscribers of background typing at a fixed rate, however many agents 
   expect(run(50)).toBeLessThanOrEqual(ticks);
   expect(run(300)).toBeLessThanOrEqual(ticks);
 });
+
+it("tells a conversation's typing subscribers only of typing there", () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(epoch * 1000);
+  const owner = createTyping(
+    viewer.pubkey,
+    () => true,
+    (fn) => fn(),
+  );
+  let heard = 0;
+  owner.capability.subscribeChannel("quiet", () => heard++);
+  const quiet = owner.capability.channel("quiet");
+  const keys = Array.from({ length: 300 }, () => keypair());
+  owner.accept(
+    keys.map((key, index) => pulse(`c${index % 60}`, epoch, key)),
+    true,
+  );
+  expect(owner.capability.snapshot()).toHaveLength(300);
+  expect(heard).toBe(0);
+  expect(owner.capability.channel("quiet")).toBe(quiet);
+  const [key = keypair()] = keys;
+  owner.accept([pulse("quiet", epoch, key)], true);
+  expect(heard).toBe(1);
+  expect(owner.capability.channel("quiet")).toMatchObject([
+    { channelId: "quiet", pubkey: key.pubkey },
+  ]);
+  owner.dispose();
+});

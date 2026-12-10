@@ -739,6 +739,12 @@ export function AgentAvatarPicker({
       }
     },
   }));
+  // The still-only and FFmpeg offers go away once pressed, so focus moves to
+  // the upload control rather than falling to the dialog.
+  const focusUploadTab = () =>
+    tabList.current
+      ?.querySelector<HTMLElement>(`[role="tab"][title="${uploadTabLabel}"]`)
+      ?.focus();
   const upload = async (file: File, stillOnly = false) => {
     if (!community || pending.current || disabled) return;
     const request = new AbortController();
@@ -1370,13 +1376,7 @@ export function AgentAvatarPicker({
                 size="sm"
                 disabled={locked}
                 onClick={() => {
-                  // This offer goes away once pressed, so focus moves to the
-                  // upload control rather than falling to the dialog.
-                  tabList.current
-                    ?.querySelector<HTMLElement>(
-                      `[role="tab"][title="${uploadTabLabel}"]`,
-                    )
-                    ?.focus();
+                  focusUploadTab();
                   void upload(error.still, true);
                 }}
               >
@@ -1387,6 +1387,7 @@ export function AgentAvatarPicker({
             <FfmpegInstall
               file={error.file}
               disabled={!!disabled}
+              focusAttachment={focusUploadTab}
               retry={error.retry}
             />
           )

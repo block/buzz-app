@@ -82,3 +82,39 @@ test("toast Edit returns to the scheduled message's conversation after switching
     "Follow up tomorrow morning",
   );
 });
+
+test.describe("with one that didn't send", () => {
+  test.use({ scheduledSends: 2, scheduledFailed: 1 });
+
+  test("dismissing it from the conversation's list clears it, and Undo brings it back", async ({
+    page,
+    app,
+  }) => {
+    await page.goto(app.origin);
+    await page.getByRole("button", { name: "Alpha", exact: true }).click();
+    const bar = page.locator("[data-scheduled-bar]");
+    await expect(bar).toContainText("1 not sent · 1 scheduled · Review");
+
+    await bar.getByRole("button").click();
+    const dialog = page.getByRole("dialog", { name: "Scheduled messages" });
+    const failed = dialog
+      .getByRole("listitem")
+      .filter({ hasText: "Scheduled fixture message 1" });
+    await expect(failed).toContainText("The conversation was archived.");
+    await failed.getByRole("button", { name: "Message actions" }).click();
+    await page.getByRole("menuitem", { name: "Dismiss" }).click();
+
+    await expect(page.getByText("Message dismissed")).toBeVisible();
+    await expect(failed).toBeHidden();
+    await expect(dialog).toContainText("Bold");
+    await expect(bar).toHaveText(/^1 scheduled/);
+    // Only this device forgets it: nothing goes to the relay.
+    expect(app.report.scheduledPublications ?? []).toHaveLength(0);
+
+    await page
+      .locator("[data-sonner-toast]")
+      .getByRole("button", { name: "Undo" })
+      .click();
+    await expect(bar).toContainText("1 not sent · 1 scheduled · Review");
+  });
+});

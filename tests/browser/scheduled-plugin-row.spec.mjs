@@ -115,3 +115,27 @@ test.describe("with one message scheduled", () => {
     );
   });
 });
+
+test.describe("with a reply scheduled in a thread", () => {
+  test.use({ scheduledSends: 1, scheduledThreadReply: true });
+
+  test("opening it from Scheduled opens its thread", async ({ page, app }) => {
+    await page.goto(app.origin);
+    await openPage(page, "Messages");
+    await page
+      .getByRole("navigation", { name: "Pages" })
+      .getByRole("button", { name: /^Scheduled/ })
+      .click();
+    await page
+      .getByRole("button", {
+        name: /^Open .*: Scheduled thread reply/,
+      })
+      .click();
+    const thread = page.getByRole("complementary", {
+      name: "Thread",
+      exact: true,
+    });
+    await expect(thread).toBeVisible();
+    await expect(thread).toContainText("primary alpha message 0");
+  });
+});

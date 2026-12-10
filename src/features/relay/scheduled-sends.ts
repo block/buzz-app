@@ -521,8 +521,6 @@ export function createScheduledSends(options: {
   }
   const expiry = (sendAt: number) =>
     sendAt + currentLimits.window + currentLimits.textRetention;
-  const dismissExpiry = (sendAt: number) =>
-    sendAt + currentLimits.window + currentLimits.statusRetention;
   const strings = (value: unknown) =>
     Array.isArray(value) && value.every((item) => typeof item === "string");
   const validOwnBase = (
@@ -1363,9 +1361,10 @@ export function createScheduledSends(options: {
       publishChange();
       if (!marked) throw untracked();
       if (recovered.has(id)) return;
-      // As long as its status lasts, so it doesn't come back once the text
-      // expires.
-      const until = dismissExpiry(current.sendAt ?? now());
+      // As long as the relay may still hold its status, so it doesn't come
+      // back once the text expires. Counted from now: one counted from the
+      // send time may already be over, and would be pruned unsaved.
+      const until = now() + currentLimits.statusRetention;
       marking.set(id, until);
       publishChange();
       if (!marked) {

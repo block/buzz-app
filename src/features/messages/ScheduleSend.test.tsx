@@ -171,7 +171,15 @@ function atWednesday() {
 it("schedules a day and time picked beside the button", async () => {
   const user = atWednesday();
   const onSchedule = vi.fn();
-  render(<Schedule scheduled={scheduler()} onSchedule={onSchedule} />);
+  // The composer is a form: the picker's own submit mustn't send the draft.
+  const send = vi.fn((event: { preventDefault(): void }) =>
+    event.preventDefault(),
+  );
+  render(
+    <form onSubmit={send}>
+      <Schedule scheduled={scheduler()} onSchedule={onSchedule} />
+    </form>,
+  );
   screen.getByRole("button", { name: "Schedule send" }).focus();
   await user.keyboard("{Enter}");
   await user.click(
@@ -190,6 +198,7 @@ it("schedules a day and time picked beside the button", async () => {
   expect(onSchedule).toHaveBeenCalledWith(
     new Date(2026, 5, 12, 9, 30).getTime() / 1000,
   );
+  expect(send).not.toHaveBeenCalled();
 });
 
 it("offers suggestions and no day or time past the community's limit", async () => {
@@ -512,7 +521,7 @@ it("keeps the exact send time when a change of time leaves the fields untouched"
   );
 });
 
-it("drops sent and cancelled rows but keeps a failed one while it is scheduled again", async () => {
+it("lists only what still needs attention: not sent, cancelled, dismissed or scheduled again", async () => {
   const user = userEvent.setup();
   const pending = row({});
   const sent = row({
@@ -539,26 +548,61 @@ it("drops sent and cancelled rows but keeps a failed one while it is scheduled a
       content: "cancelled note",
     },
   });
-  const retrying = row({
-    id: "f".repeat(32),
-    state: "failed",
-    recovered: true,
-    message: {
-      id: "m3",
-      pubkey: "p",
-      created_at: NOW,
-      kind: 9,
-      tags: [["h", "c1"]],
-      content: "being retried",
+  const failed = (content: string, recovered?: true) =>
+    row({
+      id: content.slice(0, 1).repeat(32),
+      state: "failed",
+      reason: "archived",
+      ...(recovered ? { recovered } : {}),
+      message: {
+        id: content,
+        pubkey: "p",
+        created_at: NOW,
+        kind: 9,
+        tags: [["h", "c1"]],
+        content,
+      },
+    });
+  // Dismissing or scheduling again marks the row recovered.
+  let state: ScheduledSendsState = {
+    status: "ready",
+    schedules: [
+      pending,
+      sent,
+      cancelled,
+      failed("handled", true),
+      failed("never went"),
+    ],
+  };
+  const listeners = new Set<() => void>();
+  const s = scheduler([], {
+    snapshot: () => state,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
     },
+    dismiss: vi.fn((id: string) => {
+      state = {
+        ...state,
+        schedules: state.schedules.map((item) =>
+          item.id === id ? { ...item, recovered: true } : item,
+        ),
+      };
+      for (const listener of listeners) listener();
+    }),
   });
-  render(
-    <Schedule scheduled={scheduler([pending, sent, cancelled, retrying])} />,
-  );
+  render(<Schedule scheduled={s} />);
 
-  await openList(user, /^1 scheduled/);
+  await openList(user, /^1 not sent · 1 scheduled · Review/);
   expect(screen.getByText("see you Monday")).toBeInTheDocument();
-  expect(screen.getByText("being retried")).toBeInTheDocument();
+  expect(screen.getByText("never went")).toBeInTheDocument();
+  expect(screen.queryByText("handled")).not.toBeInTheDocument();
   expect(screen.queryByText("already out")).not.toBeInTheDocument();
   expect(screen.queryByText("cancelled note")).not.toBeInTheDocument();
+
+  await rowAction(user, "Dismiss", 0);
+  await waitFor(() =>
+    expect(screen.queryByText("never went")).not.toBeInTheDocument(),
+  );
+  expect(screen.getByText("see you Monday")).toBeInTheDocument();
 });

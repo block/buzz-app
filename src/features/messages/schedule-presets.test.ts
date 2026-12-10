@@ -18,11 +18,19 @@ it("suggests an hour, a day and a week from now, to the minute", () => {
 });
 
 it("keeps the time of day across a daylight-saving change", () => {
-  // Daylight saving ends on Sunday, November 1, 2026 in much of North America.
-  const now = new Date(2026, 9, 31, 9, 15);
-  const [, tomorrow, week] = schedulePresets(now, 120 * 86_400);
-  expect(new Date((tomorrow?.at ?? 0) * 1000).getHours()).toBe(9);
-  expect(new Date((week?.at ?? 0) * 1000).getHours()).toBe(9);
+  // In a zone that changes: CI runs in UTC, which never does.
+  const zone = process.env.TZ;
+  process.env.TZ = "America/New_York";
+  try {
+    // Daylight saving ends there on Sunday, November 1, 2026.
+    const now = new Date(2026, 9, 31, 9, 15);
+    const [, tomorrow, week] = schedulePresets(now, 120 * 86_400);
+    expect(new Date((tomorrow?.at ?? 0) * 1000).getHours()).toBe(9);
+    expect(new Date((week?.at ?? 0) * 1000).getHours()).toBe(9);
+  } finally {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  }
 });
 
 it("leaves out suggestions past the furthest the relay accepts", () => {

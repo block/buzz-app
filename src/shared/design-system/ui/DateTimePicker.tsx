@@ -38,6 +38,15 @@ function slotsOf(date: Date, step: number) {
   return [...slots.values()];
 }
 
+/** `slots`, with `value`'s own minute in order when it is off the step,
+ * such as a suggestion at the current minute, so it shows as chosen. */
+function withValue(slots: Date[], value: Date) {
+  if (slots.some((slot) => slotKey(slot) === slotKey(value))) return slots;
+  const own = new Date(value);
+  own.setSeconds(0, 0);
+  return [...slots, own].sort((a, b) => a.getTime() - b.getTime());
+}
+
 /** `date`, moved inside `[min, max]` onto a whole `step` when it falls out. */
 function clamp(date: Date, step: number, min?: Date, max?: Date) {
   if (min && date < min) {
@@ -82,8 +91,10 @@ export function DateTimePicker({
 }) {
   const timeId = useId();
   const options = useRef<HTMLDivElement>(null);
+  // Set on opening until the first item takes focus or the pointer moves in.
+  const landing = useRef(false);
   const selected = slotKey(value);
-  const slots = slotsOf(value, step);
+  const slots = withValue(slotsOf(value, step), value);
   const outOfRange = (date: Date) =>
     (!!min && date < min) || (!!max && date > max);
   return (
@@ -110,6 +121,7 @@ export function DateTimePicker({
       <Field label="Time" controlId={timeId}>
         <MenuRoot
           onOpenChange={(open) => {
+            landing.current = open;
             if (!open) return;
             // Open on the chosen time rather than at midnight.
             requestAnimationFrame(() =>
@@ -135,6 +147,20 @@ export function DateTimePicker({
               <MenuRadioGroup
                 value={selected}
                 aria-label={`${label} time`}
+                onPointerMove={() => {
+                  landing.current = false;
+                }}
+                onFocus={(event) => {
+                  // The menu highlights its first time when opened from the
+                  // keyboard. Move that to the chosen one, so the arrows go on
+                  // from it. Focusing an item highlights it.
+                  if (!landing.current) return;
+                  landing.current = false;
+                  const chosen = options.current?.querySelector<HTMLElement>(
+                    '[aria-checked="true"]:not([data-disabled])',
+                  );
+                  if (chosen && chosen !== event.target) chosen.focus();
+                }}
                 onValueChange={(key: string) => {
                   const slot = slots.find((entry) => slotKey(entry) === key);
                   if (slot) onChange(slot);

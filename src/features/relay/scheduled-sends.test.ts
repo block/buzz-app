@@ -1207,15 +1207,18 @@ describe("NIP-SL status trust, NIP-11 refresh, live delivery & refusals", () => 
     await vi.waitFor(() => expect(find()?.state).toBe("failed"));
     const published = h.published.length;
 
+    const before = nowSec();
     h.client.dismiss(id);
     expect(find()).toMatchObject({ state: "failed", recovered: true });
     // Only this device forgets it: nothing goes to the relay.
     expect(h.published).toHaveLength(published);
     // The mark is kept on this device, so it outlasts a restart, and as
-    // long as the status, so the row doesn't come back once its text expires.
+    // long as the relay may hold the status, so the row doesn't come back
+    // once its text expires.
     const until = (saved.read() as { recovered: Record<string, number> })
       .recovered[id];
-    expect(until).toBe(at + h.limits.window + h.limits.statusRetention);
+    expect(until).toBeGreaterThanOrEqual(before + h.limits.statusRetention);
+    expect(until).toBeLessThanOrEqual(nowSec() + h.limits.statusRetention);
     // Once dismissed, it is not scheduled again.
     await expect(h.client.scheduleAgain(id, nowSec() + 600)).rejects.toThrow(
       /already scheduled again/,
@@ -1223,9 +1226,74 @@ describe("NIP-SL status trust, NIP-11 refresh, live delivery & refusals", () => 
 
     h.client.restore(id);
     expect(find()?.recovered).toBeUndefined();
-    // Restore lifts only a dismissal.
+    // Restore lifts only a dismissal, not a later schedule-again.
+    await h.client.scheduleAgain(id, nowSec() + 600);
+    expect(find()?.recovered).toBe(true);
     h.client.restore(id);
+    expect(find()?.recovered).toBe(true);
+  });
+
+  it("dismisses a message whose send time is longer ago than the status lasts", async () => {
+    const saved = memoryStorage();
+    const h = makeHarness({ saved });
+    await h.client.refresh();
+    const id = await h.client.schedule(
+      { kind: 9, content: "long ago", tags: [["h", "c1"]] },
+      nowSec() + 300,
+    );
+    h.emitLive(makeStatus(relaySk, id, "failed", { reason: "archived" }));
+    const find = () => h.client.snapshot().schedules.find((s) => s.id === id);
+    await vi.waitFor(() => expect(find()?.state).toBe("failed"));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const later =
+        nowSec() + 300 + h.limits.window + h.limits.statusRetention + 60;
+      vi.setSystemTime(later * 1000);
+      h.client.dismiss(id);
+      expect(find()?.recovered).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rolls a dismissal back when this device can't keep it", async () => {
+    let full = false;
+    let unreadable = false;
+    const backing = memoryStorage();
+    const saved = {
+      read: () => {
+        if (unreadable) throw new Error("unreadable");
+        return backing.read();
+      },
+      write: (value: unknown) => !full && backing.write(value),
+    };
+    const h = makeHarness({ saved });
+    await h.client.refresh();
+    const id = await h.client.schedule(
+      { kind: 9, content: "nowhere to keep", tags: [["h", "c1"]] },
+      nowSec() + 300,
+    );
+    h.emitLive(makeStatus(relaySk, id, "failed", { reason: "archived" }));
+    const find = () => h.client.snapshot().schedules.find((s) => s.id === id);
+    await vi.waitFor(() => expect(find()?.state).toBe("failed"));
+    const marks = () =>
+      (backing.read() as { recovered?: Record<string, number> } | null)
+        ?.recovered ?? {};
+
+    full = true;
+    expect(() => h.client.dismiss(id)).toThrow(/couldn't keep track/);
     expect(find()?.recovered).toBeUndefined();
+    // Once storage has room, the failed attempt isn't saved behind its back.
+    full = false;
+    h.emitLive(makeStatus(relaySk, id, "failed", { reason: "archived" }));
+    await vi.waitFor(() => expect(find()?.state).toBe("failed"));
+    expect(marks()).not.toHaveProperty(id);
+
+    unreadable = true;
+    expect(() => h.client.dismiss(id)).toThrow(/couldn't keep track/);
+    unreadable = false;
+    expect(find()?.recovered).toBeUndefined();
+    expect(marks()).not.toHaveProperty(id);
   });
 
   it("leaves another window's schedule-again mark alone when a stale window dismisses and restores", async () => {

@@ -559,11 +559,9 @@ export function ComposerScheduledBar({
       )}
       <ScheduledMessages
         session={session}
-        // Sent and cancelled are final. Others stay, even mid-retry, so a
-        // failed retry can still show its error.
-        items={here.filter(
-          (item) => item.state !== "sent" && item.state !== "cancelled",
-        )}
+        // As on the Scheduled page: a dismissed or scheduled-again row leaves.
+        // A retry that fails lifts its mark, so the row comes back.
+        items={here.filter(needsAttention)}
         scheduled={scheduled}
         unavailable={state.unavailable === true}
         loading={state.status === "loading"}

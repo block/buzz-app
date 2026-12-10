@@ -1,14 +1,24 @@
+/* Scrolling sideways clips the block axis too, so the inset gives focus rings
+   room and the negative margin keeps the row where the cards sit. */
 .previews {
-  display: flex;
-  flex-direction: column;
   align-items: flex-start;
-  gap: var(--space-half);
-  margin-top: var(--space-half);
+  gap: var(--space-2);
+  margin: calc(var(--space-half) - var(--space-1)) calc(-1 * var(--space-1))
+    calc(-1 * var(--space-1));
+  padding: var(--space-1);
+  scroll-padding-inline: var(--space-1);
   min-width: 0;
-  max-width: 100%;
+  max-width: calc(100% + 2 * var(--space-1));
 }
-.previews:empty {
-  margin-top: 0;
+.previews:not([data-drawn]) {
+  margin: 0;
+  padding: 0;
+}
+/* A sent message's cards sit apart from the bubble above and the message
+   below. */
+.previews[data-sent][data-drawn] {
+  margin-block: calc(var(--space-2) - var(--space-1))
+    calc(var(--space-4) - var(--space-1));
 }
 .previews:focus {
   outline: none;
@@ -18,10 +28,11 @@ html[data-keyboard-navigation] .previews:focus-visible {
   outline-offset: 2px;
   border-radius: var(--radius-container);
 }
-.previews:empty:focus-visible {
+.previews:not([data-drawn]):focus-visible {
   min-height: var(--space-2);
 }
-.previews > * {
+/* A card's wrapper is the row's item; the card fills it. */
+.card > * {
   max-width: 100%;
 }
 .setup {

@@ -48,7 +48,11 @@ import {
 import { currentActivity } from "./current-activity";
 import { messageWork } from "./message-activity";
 import type { ActivityTurn } from "../../features/agents/activity";
-import { workStop, type WorkStopAgents } from "../../features/agents/work-stop";
+import {
+  requestStopRoot,
+  workStop,
+  type WorkStopAgents,
+} from "../../features/agents/work-stop";
 import { useWorkStops } from "../../features/agents/use-work-stops";
 import {
   requestWork,
@@ -67,7 +71,10 @@ import styles from "./ActivityAccessory.module.css";
 import messageStyles from "../../features/messages/Messages.module.css";
 import { avatarMedia } from "../../shared/avatar-source";
 import { AgentResponsePreview } from "../../features/messages/AgentResponsePreview";
-import { RemoteAgentHint } from "../../features/messages/RemoteAgentHint";
+import {
+  AgentOwnerHint,
+  RemoteAgentHint,
+} from "../../features/messages/RemoteAgentHint";
 import { remoteWorkDetail } from "../../features/agents/execution-location";
 
 const noSubscribe = () => () => {};
@@ -364,12 +371,23 @@ function MessageWork(
     >
       <AgentResponsePreview
         name={primary.name}
+        pubkey={primary.agent}
+        canOpenProfile={props.canOpen}
+        openProfile={props.open}
         bylineHint={
-          <RemoteAgentHint
-            session={session}
-            viewer={session.viewer}
-            pubkey={primary.agent}
-          />
+          <>
+            <RemoteAgentHint
+              session={session}
+              viewer={session.viewer}
+              pubkey={primary.agent}
+            />
+            <AgentOwnerHint
+              session={session}
+              viewer={session.viewer}
+              pubkey={primary.agent}
+              resolveName={resolveName}
+            />
+          </>
         }
         participants={bubble.map((entry) => ({
           id: entry.agent,
@@ -471,7 +489,12 @@ function ActivityBubble({
           {
             channelId: props.channelId,
             messageId: message.id,
-            threadRootId: message.threadRootId ?? message.id,
+            threadRootId: requestStopRoot(
+              entry,
+              entry.records,
+              props.channelId,
+              message.threadRootId ?? message.id,
+            ),
           },
           props.session.agentActivity,
           agents,
@@ -900,6 +923,7 @@ function ActivityBubble({
             ref={restoreFocusOnRemoval}
             className={styles.inlineStop}
             data-stopping={singleStopping || undefined}
+            data-focus-handoff-skip
           >
             {stopAction(single)}
           </span>
@@ -981,7 +1005,8 @@ function TypingReplacement({
   agent: string;
   requestId?: string | undefined;
   /** Only the live bubble shares its registration. It shows the agent working,
-   * so the conversation shows no second cue (presence). */
+   * so the conversation shows no second cue (presence) while this message is
+   * its latest. */
   shared?: boolean;
 }) {
   // A thread's root row has no thread root of its own, but its bubble shows in
@@ -997,6 +1022,7 @@ function TypingReplacement({
       presence: shared,
       requestId,
       liveBubble: true,
+      messageId: message?.id,
     },
     shared,
   );

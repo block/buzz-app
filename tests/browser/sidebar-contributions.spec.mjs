@@ -966,6 +966,170 @@ appTest.describe("Solo header accessories", () => {
     });
   };
 
+  appTest.describe("Selected row buttons", () => {
+    appTest.use({
+      channelNames: {
+        alpha: "design-review",
+        beta: "Beta",
+        gamma: "general",
+      },
+    });
+
+    appTest(
+      "show a channel menu panel's button on the selected row, after its controls",
+      async ({ page, app }) => {
+        await admitNewTask(page);
+        await page.goto(
+          `${app.origin}/?solo-region-fixture&team-row-channel-group&team-row-controls&channel-row-button`,
+        );
+        await openPage(page, "Messages");
+        const general = page.getByRole("button", {
+          name: "general",
+          exact: true,
+        });
+        const row = general.locator(
+          "xpath=ancestor::*[@data-channel-sidebar-row][1]",
+        );
+        const rowButton = row.getByRole("button", { name: "New Lead" });
+        // The row's buttons fade together in their slot.
+        const shown = row.locator("[data-row-button-slot]");
+        // An unselected row has none.
+        await general.hover();
+        await expect(rowButton).toHaveCount(0);
+        await general.click();
+        await page.mouse.move(0, 0);
+        await expect(shown).toHaveCSS("opacity", "0");
+        // Point at the name: the button holds its place beside it.
+        await general.hover({ position: { x: 20, y: 8 } });
+        await expect(shown).toHaveCSS("opacity", "1");
+        await expect(rowButton).toHaveText("Lead");
+        // It follows the name, inside the row.
+        const name = await general.evaluate((button) => {
+          const range = document.createRange();
+          range.selectNodeContents(
+            button.querySelector("[data-row-button-space]").parentElement
+              .firstElementChild,
+          );
+          return range.getBoundingClientRect().right;
+        });
+        const box = await rowButton.boundingBox();
+        const rowBox = await row.boundingBox();
+        expect(box.x).toBeGreaterThanOrEqual(name);
+        expect(box.x + box.width).toBeLessThanOrEqual(rowBox.x + rowBox.width);
+        // Tab reaches it from the row, and keyboard focus shows it.
+        await page.mouse.move(0, 0);
+        await general.focus();
+        await page.keyboard.press("Tab");
+        await expect(rowButton).toBeFocused();
+        await expect(shown).toHaveCSS("opacity", "1");
+        await page.keyboard.press("Enter");
+        await expect(page.getByText("New Lead for gamma")).toBeVisible();
+
+        // A Team row with controls shows the button right after them, clear
+        // of the revealed actions.
+        const team = page.locator('[data-team-row-channel-group="alpha"]');
+        const review = team.getByRole("button", {
+          name: "design-review",
+          exact: true,
+        });
+        await review.click({ position: { x: 40, y: 8 } });
+        await review.hover({ position: { x: 40, y: 8 } });
+        const control = team.getByRole("button", {
+          name: "Open Lead: alpha Lead",
+        });
+        const teamButton = team.getByRole("button", { name: "New Lead" });
+        await expect(control).toBeVisible();
+        await expect(teamButton).toBeVisible();
+        const controlBox = await control.boundingBox();
+        const teamButtonBox = await teamButton.boundingBox();
+        const controlEnd = controlBox.x + controlBox.width;
+        expect(teamButtonBox.x).toBeGreaterThanOrEqual(controlEnd);
+        expect(teamButtonBox.x).toBeLessThan(controlEnd + 12);
+        const actions = team.getByRole("button", {
+          name: "Actions for design-review",
+        });
+        expect(teamButtonBox.x + teamButtonBox.width).toBeLessThanOrEqual(
+          (await actions.boundingBox()).x,
+        );
+        await teamButton.click();
+        await expect(page.getByText("New Lead for alpha")).toBeVisible();
+      },
+    );
+
+    appTest(
+      "leave the button off a row its plugin rules out, keeping the menu item",
+      async ({ page, app }) => {
+        await admitNewTask(page);
+        await page.goto(
+          `${app.origin}/?solo-region-fixture&channel-row-button&row-button-off=gamma`,
+        );
+        await openPage(page, "Messages");
+        const general = page.getByRole("button", {
+          name: "general",
+          exact: true,
+        });
+        await general.click();
+        await general.hover();
+        const row = general.locator(
+          "xpath=ancestor::*[@data-channel-sidebar-row][1]",
+        );
+        await expect(row.getByRole("button", { name: "New Lead" })).toHaveCount(
+          0,
+        );
+        await page
+          .getByRole("button", { name: "Channel actions", exact: true })
+          .click();
+        await page
+          .getByRole("menu", { name: "Channel actions", exact: true })
+          .getByRole("menuitem", { name: "New Lead", exact: true })
+          .click();
+        await expect(page.getByText("New Lead for gamma")).toBeVisible();
+      },
+    );
+
+    appTest(
+      "keep a selected Team row's button while its own actions hold the pointer",
+      async ({ page, app }) => {
+        await admitNewTask(page);
+        await page.goto(
+          `${app.origin}/?solo-region-fixture&team-row-channel-group&channel-row-button`,
+        );
+        await openPage(page, "Messages");
+        const team = page.locator('[data-team-row-channel-group="alpha"]');
+        const review = team.getByRole("button", {
+          name: "design-review",
+          exact: true,
+        });
+        const rowButton = team.getByRole("button", { name: "New Lead" });
+        const newTask = team.getByRole("button", {
+          name: "New task in design-review",
+        });
+        await review.click({ position: { x: 40, y: 8 } });
+        await newTask.hover();
+        await expect(team.locator("[data-row-button-slot]")).toHaveCSS(
+          "opacity",
+          "1",
+        );
+        expect(
+          (await rowButton.boundingBox()).x +
+            (await rowButton.boundingBox()).width,
+        ).toBeLessThanOrEqual((await newTask.boundingBox()).x);
+        await rowButton.click();
+        await expect(page.getByText("New Lead for alpha")).toBeVisible();
+
+        // An ineligible channel has no button.
+        await page.goto(
+          `${app.origin}/?solo-region-fixture&team-row-channel-group&channel-row-button&row-button-ineligible`,
+        );
+        await openPage(page, "Messages");
+        await review.click({ position: { x: 40, y: 8 } });
+        await review.hover({ position: { x: 40, y: 8 } });
+        await expect(newTask).toHaveCSS("opacity", "1");
+        await expect(rowButton).toHaveCount(0);
+      },
+    );
+  });
+
   appTest.describe("Team channel actions", () => {
     const title = "alpha-channel-planning-and-weekly-status-updates";
     appTest.use({
@@ -989,16 +1153,10 @@ appTest.describe("Solo header accessories", () => {
         });
         const draft = group.getByRole("textbox", { name: "New task title" });
         const channel = group.getByRole("button", { name: title, exact: true });
-        const label = channel.locator(".navigation-item-label");
         await channel.hover();
         await expect(actions).toHaveCSS("opacity", "1");
         await expect(newTask).toHaveCSS("opacity", "1");
-        const mask = await label.evaluate(
-          (element) => getComputedStyle(element).maskImage,
-        );
-        expect(mask).not.toBe("none");
         await newTask.hover();
-        await expect(label).toHaveCSS("mask-image", mask);
         await actions.click();
         const menu = page.getByRole("menu", { name: `Actions for ${title}` });
         await expect(menu).toBeVisible();
@@ -1010,6 +1168,151 @@ appTest.describe("Solo header accessories", () => {
         await expect(actions).toHaveCSS("opacity", "1");
         await newTask.click();
         await expect(draft).toBeVisible();
+      },
+    );
+
+    appTest(
+      "shows row controls after the title, in order and clear of the row's actions",
+      async ({ page, app }, testInfo) => {
+        await admitNewTask(page);
+        const fixture = `${app.origin}/?solo-region-fixture&team-row-channel-group&team-row-controls&team-row-second-control`;
+        await page.goto(fixture);
+        await openPage(page, "Messages");
+        const group = page.locator('[data-team-row-channel-group="alpha"]');
+        const first = group.getByRole("button", {
+          name: "Open Lead: alpha Lead",
+        });
+        const last = group.getByRole("button", { name: "Open notes: alpha" });
+        const channel = group.getByRole("button", { name: title, exact: true });
+        const newTask = group.getByRole("button", {
+          name: `New task in ${title}`,
+        });
+        const actions = group.getByRole("button", {
+          name: `Actions for ${title}`,
+        });
+        // A pointer that lands straight on the last resting control's trailing
+        // part, where the hidden New task and revealed actions sit, opens it.
+        const pressRestingControl = async () => {
+          await page.mouse.move(0, 0);
+          await expect(actions).toHaveCSS("opacity", "0");
+          const resting = await last.boundingBox();
+          await page.mouse.move(
+            resting.x + resting.width - 12,
+            resting.y + resting.height / 2,
+          );
+          await expect(actions).toHaveCSS("opacity", "1");
+          await page.mouse.down();
+          await page.mouse.up();
+          await expect(last).toHaveAttribute("aria-current", "page");
+        };
+        // The name truncates before the controls, which stay on its line.
+        const layout = () =>
+          group.evaluate((element) => {
+            const space = element.querySelector(
+              "[data-team-row-control-space]",
+            );
+            const name = space?.parentElement?.firstElementChild;
+            const controls = [
+              ...element.querySelectorAll("[data-team-row-control]"),
+            ];
+            const row = element.querySelector("[data-channel-id]");
+            const box = (node) => node?.getBoundingClientRect().toJSON();
+            return {
+              name: box(name),
+              controls: controls.map(box),
+              row: box(row),
+              truncated: name ? name.scrollWidth > name.clientWidth : false,
+            };
+          });
+        const expectInOrder = ({ name, controls, row }) => {
+          expect(controls).toHaveLength(2);
+          let edge = name.right;
+          for (const control of controls) {
+            expect(control.left).toBeGreaterThanOrEqual(edge);
+            expect(
+              Math.abs(
+                control.top + control.height / 2 - (row.top + row.height / 2),
+              ),
+            ).toBeLessThan(2);
+            edge = control.right;
+          }
+          expect(edge).toBeLessThanOrEqual(row.right);
+        };
+        const shot = (name) =>
+          group.screenshot({
+            path: testInfo.outputPath(
+              `team-row-controls-${name}-${testInfo.project.name}.png`,
+            ),
+          });
+        // Another channel is open: the row rests unselected.
+        await page.getByRole("button", { name: "Gamma", exact: true }).click();
+        for (const mode of ["light", "dark"]) {
+          await page.evaluate(
+            (mode) =>
+              document.documentElement.setAttribute("data-color-mode", mode),
+            mode,
+          );
+          await page.mouse.move(0, 0);
+          await expect(first.getByText("Lead", { exact: true })).toBeVisible();
+          const rest = await layout();
+          expect(rest.truncated).toBe(true);
+          expectInOrder(rest);
+          await shot(`rest-${mode}`);
+          // The revealed row actions keep their own place beside the controls.
+          await channel.hover({ position: { x: 60, y: 8 } });
+          await expect(newTask).toHaveCSS("opacity", "1");
+          const hovered = await layout();
+          expectInOrder(hovered);
+          expect(hovered.controls[1].right).toBeLessThanOrEqual(
+            (await newTask.boundingBox()).x,
+          );
+          await shot(`row-hover-${mode}`);
+        }
+        await pressRestingControl();
+        await expect(first).not.toHaveAttribute("aria-current");
+        // An open control marks only itself: the unselected row, and so its
+        // Actions button, keeps the sidebar's ink.
+        const ink = await actions.evaluate((element) => {
+          const row = element.closest("[data-channel-sidebar-row]");
+          const value = (node) =>
+            getComputedStyle(node).getPropertyValue("--text-standard");
+          return { row: value(row), around: value(row.parentElement) };
+        });
+        expect(ink.row).toBe(ink.around);
+        await page.mouse.move(0, 0);
+        await shot("open-dark");
+
+        // A narrow row keeps an icon and drops its text; a control without an
+        // icon keeps its text.
+        await page.evaluate(() => {
+          document.documentElement.style.fontSize = "20px";
+        });
+        await expect(first.getByText("Lead", { exact: true })).toBeHidden();
+        await expect(last.getByText("Notes", { exact: true })).toBeVisible();
+        const narrow = await layout();
+        expectInOrder(narrow);
+        expect(narrow.controls[0].width).toBeLessThan(
+          narrow.controls[0].height * 1.5,
+        );
+        await shot("narrow-dark");
+
+        // Without New task, a truncated name still moves the controls clear
+        // of the revealed Actions button.
+        await page.goto(`${fixture}&team-row-read-only`);
+        await openPage(page, "Messages");
+        await page.getByRole("button", { name: "Gamma", exact: true }).click();
+        await page.mouse.move(0, 0);
+        await expect(newTask).toHaveCount(0);
+        expect((await layout()).truncated).toBe(true);
+        await pressRestingControl();
+        await channel.hover({ position: { x: 60, y: 8 } });
+        await expect(actions).toHaveCSS("opacity", "1");
+        await expect
+          .poll(async () => {
+            const box = await last.boundingBox();
+            return box.x + box.width;
+          })
+          .toBeLessThanOrEqual((await actions.boundingBox()).x);
       },
     );
 

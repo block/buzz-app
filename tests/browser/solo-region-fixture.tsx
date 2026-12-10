@@ -1,6 +1,7 @@
 import type { BundledPlugin } from "../../src/plugins/manager";
 import { type ReactNode, useState, useSyncExternalStore } from "react";
 import { StarFilledIcon } from "../../src/shared/design-system/icons";
+import { Avatar } from "../../src/shared/design-system/ui/Avatar";
 import { IconButton } from "../../src/shared/design-system/ui/IconButton";
 import type {
   SoloRegionBinding,
@@ -98,6 +99,15 @@ export const soloRegionFixture: BundledPlugin = {
       const teamRowChannelGroup = new URL(location.href).searchParams.has(
         "team-row-channel-group",
       );
+      const teamRowControls = new URL(location.href).searchParams.has(
+        "team-row-controls",
+      );
+      const teamRowSecondControl = new URL(location.href).searchParams.has(
+        "team-row-second-control",
+      );
+      const teamRowReadOnly = new URL(location.href).searchParams.has(
+        "team-row-read-only",
+      );
       const channelMenuAction = new URL(location.href).searchParams.has(
         "channel-menu-action",
       );
@@ -194,6 +204,7 @@ export const soloRegionFixture: BundledPlugin = {
       }: Pick<SoloRegionProps, "ui"> & { id: string }) {
         const [expanded, setExpanded] = useState(false);
         const [selected, select] = useState(false);
+        const [openControl, setOpenControl] = useState<string>();
         const [creatingTask, setCreatingTask] = useState(false);
         const summary = useHeaderSummary("Alpha");
         if (!ui.ChannelGroup) return null;
@@ -202,18 +213,64 @@ export const soloRegionFixture: BundledPlugin = {
             channelId={id}
             {...(teamRowChannelGroup ? { placement: "team-row" as const } : {})}
             selected={selected}
-            onSelect={() => select(true)}
+            onSelect={() => {
+              select(true);
+              setOpenControl(undefined);
+            }}
+            rowControls={
+              teamRowControls && id === "alpha"
+                ? [
+                    {
+                      id: "agent",
+                      icon: (
+                        <Avatar
+                          alt=""
+                          fallback="Lead agent"
+                          size="fill"
+                          shape="squircle"
+                        />
+                      ),
+                      text: "Lead",
+                      label: `Open Lead: ${id} Lead`,
+                      menuItem: { label: "Open Lead" },
+                      selected: openControl === "agent",
+                      onActivate: () => {
+                        select(false);
+                        setOpenControl("agent");
+                      },
+                    },
+                    ...(teamRowSecondControl
+                      ? [
+                          {
+                            id: "notes",
+                            text: "Notes",
+                            label: `Open notes: ${id}`,
+                            selected: openControl === "notes",
+                            onActivate: () => {
+                              select(false);
+                              setOpenControl("notes");
+                            },
+                          },
+                        ]
+                      : []),
+                  ]
+                : undefined
+            }
             expanded={expanded}
             controls={`fixture-group-${id}`}
             disclosureLabel={`Toggle ${id} tasks`}
             onToggle={() => setExpanded(!expanded)}
-            onNewTask={() => {
-              select(false);
-              if (teamRowChannelGroup) {
-                setExpanded(true);
-                setCreatingTask(true);
-              }
-            }}
+            {...(teamRowReadOnly
+              ? {}
+              : {
+                  onNewTask: () => {
+                    select(false);
+                    if (teamRowChannelGroup) {
+                      setExpanded(true);
+                      setCreatingTask(true);
+                    }
+                  },
+                })}
             headerLeading={
               leadingHeader && id === "alpha" ? summary : undefined
             }

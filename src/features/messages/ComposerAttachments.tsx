@@ -11,6 +11,7 @@ import { FileTypeIcon } from "./FileTypeIcon";
 import fileIconStyles from "./FileTypeIcon.module.css";
 import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
+import { ScrollRow } from "../../shared/design-system/ui/ScrollRow";
 import {
   AnimatePresence,
   motion,
@@ -74,15 +75,21 @@ export function ComposerAttachments({
     document.documentElement.hasAttribute("data-keyboard-navigation");
   // Items present when the composer mounts are a returning draft, not new picks.
   const shown = items.length + gifs.length > 0;
+  const [mounted, setMounted] = useState(shown);
+  if (shown && !mounted) setMounted(true);
   const [restored, setRestored] = useState(shown);
   if (restored && !shown) setRestored(false);
   if (selected && (!active || !items.some((item) => item.id === selected)))
     setSelected(undefined);
+  if (!mounted && !selected) return null;
   return (
     <>
       <AnimatePresence
-        initial={false}
-        {...(onExitComplete ? { onExitComplete } : {})}
+        initial={!restored}
+        onExitComplete={() => {
+          setMounted(false);
+          onExitComplete?.();
+        }}
       >
         {shown && (
           <motion.section
@@ -106,8 +113,9 @@ export function ComposerAttachments({
               ease: [0.23, 1, 0.32, 1],
             }}
           >
-            <ul
-              className={`${styles.list} buzz-thin-scrollbar`}
+            <ScrollRow
+              as="ul"
+              className={styles.list}
               data-compact-media={mixed || undefined}
             >
               <AnimatePresence initial={!instant && !restored} propagate>
@@ -136,7 +144,7 @@ export function ComposerAttachments({
                   />
                 ))}
               </AnimatePresence>
-            </ul>
+            </ScrollRow>
           </motion.section>
         )}
       </AnimatePresence>

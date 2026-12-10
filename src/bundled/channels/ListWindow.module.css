@@ -1,0 +1,42 @@
+@reference "../../shared/styles/globals.css";
+
+.layout {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.nav {
+  width: min(280px, 40%);
+  flex: none;
+  overflow-y: auto;
+  padding: var(--space-2);
+  border-inline-end: 1px solid var(--border-standard);
+  background: var(--surface-panel);
+}
+.heading {
+  display: flex;
+  align-items: center;
+  margin: var(--space-3) var(--space-1) var(--space-1) var(--space-2);
+}
+.title {
+  flex: 1;
+  margin: 0;
+  font-size: var(--text-label-sm);
+  color: var(--text-metadata);
+  font-weight: var(--type-weight-semibold);
+}
+.pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.empty {
+  margin: auto;
+  color: var(--text-metadata);
+  font-size: var(--text-label-sm);
+}
+.unread {
+  font-weight: var(--type-weight-semibold);
+}

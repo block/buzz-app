@@ -5,7 +5,6 @@ import { channelIcon } from "../../features/channels/channel-icon";
 import { sideWindowSections } from "../../features/popout/side-window";
 import { conversationWindows } from "../../features/popout/conversation-windows";
 import { ArrowsInIcon } from "../../shared/design-system/icons";
-import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import { useChannelList } from "../../features/relay/react";
@@ -16,6 +15,7 @@ import { sidebarSections } from "./sidebar-sections";
 import { UnreadBadge, useUnreadState } from "./UnreadBadge";
 import { useChannelLabels } from "./useChannelLabels";
 import { useNeedsYou } from "../../features/relay/useNeedsYou";
+import styles from "./ListWindow.module.css";
 
 type Section = ReturnType<typeof sidebarSections<ChannelSummary>>[number];
 
@@ -59,13 +59,7 @@ function Row({
       selected={selected}
       icon={<Icon size={16} aria-hidden="true" />}
       label={
-        <span
-          style={{
-            fontWeight: bold ? "var(--type-weight-semibold)" : undefined,
-          }}
-        >
-          {channel.name}
-        </span>
+        <span className={bold ? styles.unread : undefined}>{channel.name}</span>
       }
       trailing={
         <UnreadBadge
@@ -126,48 +120,17 @@ export function ListWindow({
   // Nothing opens until a row is picked, so opening the window marks nothing read.
   const selected = rows.find((row) => row.id === picked);
   return (
-    <div style={{ display: "flex", flex: 1, minHeight: 0 }}>
-      <nav
-        aria-label="Side window"
-        style={{
-          width: "min(280px, 40%)",
-          flex: "none",
-          overflowY: "auto",
-          padding: "var(--space-2)",
-          borderInlineEnd: "1px solid var(--border)",
-          background: "var(--surface-sidebar, var(--surface-panel))",
-        }}
-      >
-        <Button
-          variant="ghost"
-          size="sm"
+    <div className={styles.layout}>
+      <nav aria-label="Side window" className={styles.nav}>
+        <NavigationItem
+          icon={<ArrowsInIcon size={16} aria-hidden="true" />}
+          label="Pop back into main window"
           onClick={popBackIn}
-          style={{ width: "100%", justifyContent: "flex-start" }}
-        >
-          <ArrowsInIcon size={14} aria-hidden="true" />
-          Pop back into main window
-        </Button>
+        />
         {sections.map((section) => (
           <section key={section.key} data-side-section={section.key}>
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                margin:
-                  "var(--space-3) var(--space-1) var(--space-1) var(--space-2)",
-              }}
-            >
-              <h2
-                style={{
-                  flex: 1,
-                  margin: 0,
-                  fontSize: "var(--text-label-sm)",
-                  color: "var(--text-metadata)",
-                  fontWeight: "var(--type-weight-semibold)",
-                }}
-              >
-                {section.title}
-              </h2>
+            <div className={styles.heading}>
+              <h2 className={styles.title}>{section.title}</h2>
               <IconButton
                 size="compact"
                 variant="bare"
@@ -189,26 +152,8 @@ export function ListWindow({
           </section>
         ))}
       </nav>
-      <div
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          flex: 1,
-          minWidth: 0,
-          minHeight: 0,
-        }}
-      >
-        {!selected && (
-          <p
-            style={{
-              margin: "auto",
-              color: "var(--text-metadata)",
-              fontSize: "var(--text-label-sm)",
-            }}
-          >
-            Pick a conversation
-          </p>
-        )}
+      <div className={styles.pane}>
+        {!selected && <p className={styles.empty}>Pick a conversation</p>}
         {selected && (
           <ConversationWorkspace
             key={selected.id}

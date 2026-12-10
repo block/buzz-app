@@ -81,21 +81,16 @@ export function AvatarStack({
       setHidden(avatars.filter((avatar) => !fits(avatar)).length);
       setCountFits(!badge || fits(badge));
     };
-    measure();
-    let frame = 0;
-    const observer =
-      typeof ResizeObserver === "undefined"
-        ? undefined
-        : new ResizeObserver(() => {
-            cancelAnimationFrame(frame);
-            frame = requestAnimationFrame(measure);
-          });
-    observer?.observe(element);
-    if (badge) observer?.observe(badge);
-    return () => {
-      observer?.disconnect();
-      cancelAnimationFrame(frame);
-    };
+    if (typeof ResizeObserver === "undefined") {
+      measure();
+      return;
+    }
+    // Its first callback comes after layout and before paint, so mounting
+    // forces no extra layout and never paints an unmeasured stack.
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    if (badge) observer.observe(badge);
+    return () => observer.disconnect();
   }, [fit, shown, extra]);
   if (!items.length && !animateChanges) return null;
   const avatars = items.slice(0, max).map((item, index) => (

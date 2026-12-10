@@ -5,7 +5,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::utils::config::WindowConfig;
 use tauri::webview::{NewWindowFeatures, NewWindowResponse};
-use tauri::{AppHandle, Runtime, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, Runtime, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
@@ -53,6 +53,20 @@ fn open<R: Runtime>(
         Err(error) => {
             eprintln!("Could not open a Buzz window: {error}");
             NewWindowResponse::Deny
+        }
+    }
+}
+
+/// Closes the conversation windows with this title. WebKit's `window.close()`
+/// from the opener doesn't reach wry, so the native window would stay open.
+#[tauri::command]
+pub(crate) fn popout_window_close<R: Runtime>(window: WebviewWindow<R>, title: String) {
+    if window.label() != "main" {
+        return;
+    }
+    for (label, popout) in window.app_handle().webview_windows() {
+        if label.starts_with("popout-") && popout.title().is_ok_and(|shown| shown == title) {
+            let _ = popout.close();
         }
     }
 }

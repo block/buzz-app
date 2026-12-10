@@ -116,7 +116,7 @@ export function ListWindow({
     [channels, preferences, chosen],
   );
   const rows = sections.flatMap((section) => section.rows);
-  const closeWindow = () => conversationWindows.find("side")?.view.close();
+  const closeWindow = () => conversationWindows.close("side");
   const popBackIn = closeWindow;
   const moveBack = (key: string) => {
     sideWindowSections.remove(scope, key);

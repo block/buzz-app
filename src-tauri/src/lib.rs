@@ -775,6 +775,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         credential_service::credential_pairing_revoke,
         window_state::onboarding_preserve_window,
         huddle_window_reset_incoming,
+        popout_window::popout_window_close,
         huddle_window_open,
         huddle_window_update,
         huddle_window_watch,
@@ -1128,7 +1129,13 @@ pub fn run() {
         .manage(federated_identity::access::Registrations::default())
         .manage(federated_identity::socket::Sockets::default())
         .setup(move |app| {
-            let main = app.config().app.windows.iter().find(|window| window.label == "main").cloned();
+            let main = app
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|window| window.label == "main")
+                .cloned();
             if let Some(config) = main {
                 popout_window::build_main(app.handle(), &config)?;
             }

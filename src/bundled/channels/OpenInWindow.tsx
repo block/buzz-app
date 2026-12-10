@@ -99,7 +99,7 @@ export function SideWindowItem({
         if (shown) {
           sideWindowSections.remove(scope, sectionKey);
           if (!sideWindowSections.snapshot(scope).length)
-            conversationWindows.find("side")?.view.close();
+            conversationWindows.close("side");
           return;
         }
         sideWindowSections.add(scope, sectionKey);
@@ -174,7 +174,7 @@ export function SideWindowMenu({
           disabled={!open && !count}
           onClick={(event) => {
             if (open) {
-              conversationWindows.find("side")?.view.close();
+              conversationWindows.close("side");
               return;
             }
             const from =
@@ -206,7 +206,7 @@ export function SideWindowMenu({
                 }
                 sideWindowSections.remove(scope, section.key);
                 if (!sideWindowSections.snapshot(scope).length)
-                  conversationWindows.find("side")?.view.close();
+                  conversationWindows.close("side");
               }}
             >
               {section.title}

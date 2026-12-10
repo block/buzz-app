@@ -1,3 +1,5 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+
 /** Conversations shown in their own windows. The main page opens a blank
  * window and renders into it, so a window is another view of this app: its
  * relay, identity, plugins and agents stay here. A window ends with this page. */
@@ -42,7 +44,21 @@ export const conversationWindows = {
     listeners.add(listener);
     return () => listeners.delete(listener);
   },
+  /** Closes the window for `key`, if it's open. */
+  close(key: string) {
+    const entry = windows.find((candidate) => candidate.key === key);
+    if (entry) closeView(entry.view, entry.label);
+  },
 };
+
+// Tauri's macOS web view ignores `close()` on a window it opened, so the
+// native side closes it by the title the window was given.
+function closeView(view: Window, label: string) {
+  view.close();
+  if (isTauri())
+    invoke("popout_window_close", { title: label }).catch(() => {});
+  publish(windows.filter((entry) => entry.view !== view));
+}
 
 /** Copies the page's styles and root attributes, and keeps them in step, so
  * the window matches the theme, density and text size the main window shows. */
@@ -142,7 +158,7 @@ export function openConversationWindow(
   };
   const closeWithPage = () => {
     end();
-    view.close();
+    closeView(view, label);
   };
   // Closing a native window doesn't always run the page's unload handlers.
   const watch = setInterval(() => view.closed && end(), 1000);

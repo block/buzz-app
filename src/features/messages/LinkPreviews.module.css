@@ -36,12 +36,6 @@
 .previews[data-align="end"] {
   justify-content: safe flex-end;
 }
-/* The height never shrinks; a slot wider than the column is narrowed to it and
- * its media cropped, and the rail scrolls. */
-.slot[data-rail-slot="large"] {
-  width: calc(var(--rail-large-height) * var(--rail-ratio));
-  height: var(--rail-large-height);
-}
 .previews:not([data-drawn]) {
   margin: 0;
   padding: 0;

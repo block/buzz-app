@@ -1,5 +1,4 @@
 import {
-  type CSSProperties,
   type ReactNode,
   type SyntheticEvent,
   useCallback,
@@ -29,7 +28,6 @@ import { ScrollRow } from "../../shared/design-system/ui/ScrollRow";
 import { combineStatuses, linkPreviewStatus } from "./link-preview-status";
 import type { PreviewLink } from "./preview-links";
 import { briefOf } from "./live-media";
-import { linkMediaRatio, type RailSize } from "./rail-size";
 import styles from "./LinkPreviews.module.css";
 
 /** A message previews this many of its links; the rest stay plain links. */
@@ -43,16 +41,6 @@ const noRegistry: ContributionReader<LinkPreviewRenderer> = {
   snapshot: noSnapshot,
   subscribe: noSubscribe,
 };
-
-/** A link card's slot: small, or large and as wide as `ratio`, its width over
- * its height. */
-const slotOf = (ratio: number | undefined) => ({
-  "data-rail-slot": ratio === undefined ? "small" : "large",
-  style:
-    ratio === undefined
-      ? undefined
-      : ({ "--rail-ratio": ratio } as CSSProperties),
-});
 
 /** The small slot of a preview rail, which clips the card it holds. */
 export function RailSlot({
@@ -78,13 +66,11 @@ function LinkPreviewCard({
   open,
   dismiss,
   report,
-  size,
 }: {
   url: string;
   messageId: string | undefined;
   registry: ContributionReader<LinkPreviewRenderer>;
   renderer: Contribution<LinkPreviewRenderer>;
-  size: RailSize | undefined;
   open(): boolean;
   dismiss: (() => Promise<void>) | undefined;
   report(content: LinkPreviewContent): void;
@@ -96,7 +82,7 @@ function LinkPreviewCard({
     opener,
     dismiss,
     report,
-    ...(size ? { size } : {}),
+    ...(renderer.rail ? { size: "small" as const } : {}),
   };
   if (renderer.drafts) {
     const Preview = renderer.component;
@@ -190,7 +176,6 @@ export function LinkPreviews({
   onMedia,
   brief,
   onDrawn,
-  size = "small",
 }: {
   links: readonly PreviewLink[];
   /** Absent for a draft's links, which draw only renderers that set `drafts`. */
@@ -213,9 +198,6 @@ export function LinkPreviews({
   brief?: string | undefined;
   /** Told whether any card draws, for a host that lays out around the row. */
   onDrawn?: ((drawn: boolean) => void) | undefined;
-  /** From `railSize`: large draws media cards in large slots. The composer
-   * keeps the default, small. */
-  size?: RailSize | undefined;
 }) {
   const renderers = useSyncExternalStore(
     registry?.subscribe ?? noSubscribe,
@@ -449,8 +431,6 @@ export function LinkPreviews({
             />
           );
         }
-        const ratio =
-          size === "large" ? linkMediaRatio(renderer, url) : undefined;
         return (
           // Kept mounted while hidden, so the card goes on reporting.
           <div
@@ -461,7 +441,7 @@ export function LinkPreviews({
             }
             hidden={blanks.has(cardKey) || hidden.has(cardKey)}
             data-link-preview-card={cardKey}
-            {...(renderer.rail ? slotOf(ratio) : {})}
+            data-rail-slot={renderer.rail ? "small" : undefined}
           >
             <ContributionBoundary fallback={null} resetIdentity={key}>
               <LinkPreviewCard
@@ -480,7 +460,6 @@ export function LinkPreviews({
                     : undefined
                 }
                 report={reporter(cardKey)}
-                size={!renderer.rail ? undefined : ratio ? "large" : "small"}
               />
             </ContributionBoundary>
           </div>

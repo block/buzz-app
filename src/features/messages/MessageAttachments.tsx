@@ -21,7 +21,7 @@ import { FileAttachment } from "./FileAttachment";
 import { MediaAttachment, type MediaPlayback } from "./MediaAttachment";
 import { RailSlot } from "./LinkPreviews";
 import { PhotoMasonry } from "./PhotoMasonry";
-import { tileRatio } from "./rail-size";
+import { tileRatio } from "./tile-ratio";
 import styles from "./Messages.module.css";
 import { briefOf, quietBriefs } from "./live-media";
 

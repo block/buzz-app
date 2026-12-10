@@ -215,11 +215,8 @@ export type LinkPreviewProps = Readonly<{
    * sets `rail`. `small` is 58px tall at the default text size, scaling
    * with it, and at most 24rem wide, narrowing with the column: a 40px tile,
    * a one-line title and one caption line, as `ui.SmallCard` draws them.
-   * `large` is 15rem tall and as wide as the aspect `media` gave, held
-   * between 0.6 and 2 and narrowed to the column: the picture, with at most
-   * two lines of text. Absent on hosts that predate it; `large` is absent on
-   * hosts that predate `media`. */
-  size?: "small" | "large" | undefined;
+   * Absent on hosts that predate it. */
+  size?: "small" | undefined;
 }>;
 /** What a link preview has to show: `empty` when it adds nothing the link
  * doesn't already say, `loading` until it knows. */
@@ -264,15 +261,6 @@ export type LinkPreviewRenderer = Readonly<{
    * `dismiss` is present. `ui.SmallCard` follows all of this. Without `rail`,
    * the card keeps the size it draws itself. Hosts that predate it ignore it. */
   rail?: true | undefined;
-  /** Declares the card for `url` media, only for a card that is a picture of
-   * the thing, such as a video, an image or a design frame, with at most two
-   * lines of text. `aspect` is its width over its height. A message with no
-   * attachments whose cards are all media draws them in a large rail and
-   * passes `size: "large"`; beside attachments or other cards, or in the
-   * composer, the card is small. Synchronous and side-effect free, so the
-   * host knows the size on the first frame. Honoured only with `rail`;
-   * absent on hosts that predate it. */
-  media?: ((url: string) => { aspect: number } | undefined) | undefined;
 }> &
   (
     | Readonly<{

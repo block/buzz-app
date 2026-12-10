@@ -3193,7 +3193,7 @@ it("keeps six videos without a photo in a grid of four", () => {
   expect(links.at(-1)?.textContent).toBe("+3");
 });
 
-it("puts photos first, then files, and a media link card last and small", () => {
+it("puts photos first, then files, and link cards last", () => {
   const frames = {
     id: "frames",
     title: "Frames",
@@ -3202,8 +3202,7 @@ it("puts photos first, then files, and a media link card last and small", () => 
     revision: "1",
     matches: (url: string) => url.startsWith("https://frames.example/"),
     rail: true,
-    media: () => ({ aspect: 16 / 9 }),
-    component: ({ size }: { size?: string }) => <span>Frame card {size}</span>,
+    component: () => <span>Frame card</span>,
   };
   const html = renderToStaticMarkup(
     <MessageRow
@@ -3234,7 +3233,7 @@ it("puts photos first, then files, and a media link card last and small", () => 
   const rail = document.querySelector(
     '[aria-label="Link previews and attachments"]',
   );
-  expect(rail?.textContent).toContain("Frame card small");
+  expect(rail?.textContent).toContain("Frame card");
   expect(
     document
       .querySelector('[aria-label="1 image"]')
@@ -3243,39 +3242,6 @@ it("puts photos first, then files, and a media link card last and small", () => 
   expect(html.indexOf('href="https://files.test/notes.md"')).toBeLessThan(
     html.indexOf("Frame card"),
   );
-});
-
-it("gives media link cards large slots in a message without attachments", () => {
-  const frames = {
-    id: "frames",
-    title: "Frames",
-    key: "frames",
-    pluginId: "frames",
-    revision: "1",
-    matches: (url: string) => url.startsWith("https://frames.example/"),
-    rail: true,
-    media: () => ({ aspect: 16 / 9 }),
-    component: ({ size }: { size?: string }) => <span>Frame card {size}</span>,
-  };
-  const html = renderToStaticMarkup(
-    <MessageRow
-      row={{ ...row, content: "Latest frame https://frames.example/1" }}
-      extensions={
-        {
-          linkPreviews: { snapshot: () => [frames], subscribe: () => () => {} },
-          inline: { snapshot: () => [], subscribe: () => () => {} },
-          links: { snapshot: () => [], subscribe: () => () => {} },
-        } as never
-      }
-      profile={undefined}
-      media={(url) => url}
-      onOpenLink={() => false}
-      day={false}
-      retry={undefined}
-    />,
-  );
-  expect(html).toContain("Frame card large");
-  expect(html).toContain('data-rail-slot="large"');
 });
 
 it("keeps the image runs a file splits, moves the file to the rail, and counts unavailable images but not unsafe URLs", () => {

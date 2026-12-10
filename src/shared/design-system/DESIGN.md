@@ -134,10 +134,6 @@ beside them keep their full-size players, and a lone photo keeps its own
 frame, so a small one isn't enlarged nor a panorama cropped. Hosts with no
 gallery, forwards and the details reader keep the attachment list.
 
-A link card whose renderer declares `media` gets a large slot, 15rem tall and
-as wide as its shape, only in a message with no attachments; beside any, it
-stays small and last.
-
 ## Introductions
 
 Anything that opens without the person asking, such as a welcome or "what's

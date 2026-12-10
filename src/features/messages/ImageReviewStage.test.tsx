@@ -376,11 +376,13 @@ it("reads only proxy next and previous originals with no-referrer after load, sk
   const nativeUrl = `https://relay.test/media/${"a".repeat(64)}.png`;
   const media = (url: string) => {
     if (url.endsWith("external.png")) return url;
+    if (url.endsWith("protocol-relative.png"))
+      return `//other.example/api/relay/x/media?url=${encodeURIComponent(url)}`;
     if (url.endsWith("native.png"))
       return `buzz-media://localhost/${encodeURIComponent(nativeUrl)}`;
     return `/api/relay/media?url=${encodeURIComponent(url)}`;
   };
-  gallery(media, ["one", "two", "external", "native"]);
+  gallery(media, ["one", "two", "external", "protocol-relative", "native"]);
   expect(reads).toEqual([]);
   fireEvent.load(screen.getByRole("img"));
   expect(reads).toEqual([
@@ -402,7 +404,24 @@ it("reads only proxy next and previous originals with no-referrer after load, sk
       referrerPolicy: "no-referrer",
     },
   ]);
-  // Stepping to external has a native buzz-media:// next neighbor (skipped) and a proxy previous neighbor.
+  // Stepping to external has a protocol-relative //other.example next neighbor (skipped) and a proxy previous neighbor.
+  fireEvent.click(screen.getByRole("button", { name: "Next image" }));
+  fireEvent.load(screen.getByRole("img"));
+  expect(reads).toEqual([
+    {
+      src: media("https://fixture.test/two.png"),
+      referrerPolicy: "no-referrer",
+    },
+    {
+      src: media("https://fixture.test/one.png"),
+      referrerPolicy: "no-referrer",
+    },
+    {
+      src: media("https://fixture.test/two.png"),
+      referrerPolicy: "no-referrer",
+    },
+  ]);
+  // Stepping to protocol-relative has a native buzz-media:// next neighbor (skipped) and external previous (skipped).
   fireEvent.click(screen.getByRole("button", { name: "Next image" }));
   fireEvent.load(screen.getByRole("img"));
   expect(reads).toEqual([

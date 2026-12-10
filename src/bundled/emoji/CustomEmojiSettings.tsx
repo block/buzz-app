@@ -400,11 +400,12 @@ function Editor({
       ? community.filter((emoji) => emoji.shortcode.includes(needle))
       : catalog.mine;
     const page = pages[view];
-    const count = page?.needle === needle ? page.count : EMOJI_PAGE;
+    const viewNeedle = showingCommunity ? needle : "";
+    const count = page?.needle === viewNeedle ? page.count : EMOJI_PAGE;
     const showMore = () =>
       setPages((current) => ({
         ...current,
-        [view]: { needle, count: count + EMOJI_PAGE },
+        [view]: { needle: viewNeedle, count: count + EMOJI_PAGE },
       }));
     return (
       <fieldset

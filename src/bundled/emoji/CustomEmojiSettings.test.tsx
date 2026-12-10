@@ -559,3 +559,26 @@ it("lists a large community a page at a time, preserves focus on the last page, 
     vi.unstubAllGlobals();
   }
 });
+
+it("keeps My emojis paging independent of Community search", async () => {
+  const user = userEvent.setup();
+  const store = relayStore();
+  const mine = Array.from(
+    { length: 270 },
+    (_, i) => `own_${String(i).padStart(3, "0")}`,
+  );
+  store.stored.push(emojiSet(viewer, mine), emojiSet(keypair(), ["cat_001"]));
+  store.connect(null);
+  const mineGroup = () => screen.getByRole("group", { name: "My emojis" });
+  expect(
+    (await screen.findByRole("group", { name: "My emojis" })).querySelectorAll(
+      "li",
+    ),
+  ).toHaveLength(256);
+  await user.click(screen.getByRole("button", { name: "Show more emoji" }));
+  expect(mineGroup().querySelectorAll("li")).toHaveLength(270);
+  await user.click(screen.getByRole("tab", { name: "Community emoji (1)" }));
+  await user.type(screen.getByRole("searchbox", { name: "Search" }), "cat");
+  await user.click(screen.getByRole("tab", { name: "My emojis (270)" }));
+  expect(mineGroup().querySelectorAll("li")).toHaveLength(270);
+});

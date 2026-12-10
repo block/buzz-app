@@ -36,8 +36,10 @@ jobs:
           sudo apt-get install --no-install-recommends -y libwebkit2gtk-4.1-dev build-essential libssl-dev librsvg2-dev libayatana-appindicator3-dev
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: mesh-cross-node
+          key: mesh-cross-node-${{ hashFiles('Cargo.toml', 'vendor/crypto_box/**') }}
           save-if: ${{ github.event_name == 'push' }}
+      - name: Normalize vendored crate mtimes
+        run: TZ=UTC find vendor/crypto_box -type f -exec touch -t 202001010000 {} +
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache/mesh-cross-node

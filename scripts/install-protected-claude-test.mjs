@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { chmod, mkdir, readFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PROTECTED_CLAUDE_VERSION as version } from "../src/bundled/claude-code/security.ts";
 
 const platform = `darwin-${process.arch === "arm64" ? "arm64" : "x64"}`;
@@ -17,7 +17,10 @@ const plugin = JSON.parse(
 if (process.platform !== "darwin")
   throw new Error("This fixture requires macOS");
 const base = `https://downloads.claude.ai/claude-code-releases/${version}`;
-const root = join(process.cwd(), "target/protected-claude-test");
+const binary =
+  process.env.CLAUDE_PROTECTION_BIN ||
+  join(process.cwd(), "target/protected-claude-test/claude");
+const root = dirname(binary);
 await mkdir(root, { recursive: true });
 // CDN transfers can reset mid-stream (curl 92). curl discards a failed
 // attempt's partial -o output before retrying; the checksum gates the result.
@@ -79,7 +82,6 @@ for (const arch of ["arm64", "x64"]) {
       `The plugin's ${arch} Claude pin does not match the release`,
     );
 }
-const binary = join(root, "claude");
 console.log(`Downloading pinned Claude ${version} (${platform})`);
 download(`${platform}/claude`, binary, 300);
 const hash = createHash("sha256");

@@ -177,11 +177,7 @@ export function separateChatCards(
  * definitions and bare URLs in text, never link labels, code, quotes or
  * images. */
 export function buzzLinkDestinations(content: string): string[] {
-  if (
-    content.length > MAX_MARKDOWN_LENGTH ||
-    !/buzz:/i.test(content) ||
-    content.includes("||")
-  )
+  if (content.length > MAX_MARKDOWN_LENGTH || !/buzz:/i.test(content))
     return [];
   const scan = scanMarkdown(content);
   if (scan.tooDeep) return [];
@@ -226,6 +222,7 @@ export function chatLinkIds(
   content: string,
   channels: readonly ReferenceChannel[],
 ): string[] {
+  if (content.includes("||")) return [];
   const ids = new Set<string>();
   for (const url of buzzLinkDestinations(content)) {
     const target = parseBuzzLink(url);

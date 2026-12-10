@@ -5262,6 +5262,22 @@ it.each([
   },
 );
 
+it("still shares a linked source when the draft also holds a spoiler", async () => {
+  const test = linkedSourceDraft(
+      "grantable",
+      "See buzz://channel/design, but ||not the ending||",
+    ),
+    user = userEvent.setup();
+  await user.click(
+    await screen.findByRole("switch", {
+      name: "Share with Member agent when I send",
+    }),
+  );
+  await user.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() => expect(test.onStarted).toHaveBeenCalledOnce());
+  expect(test.share).toHaveBeenCalledOnce();
+});
+
 it("says it couldn't check an agent's access, offering no share, when the read fails", async () => {
   linkedSourceDraft("unreadable");
   expect(await screen.findByText(/Couldn't check whether/)).toHaveTextContent(

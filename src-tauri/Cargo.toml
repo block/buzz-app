@@ -101,8 +101,8 @@ portable-pty = "0.9"
 libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Pin the small upstream Origin rejection fix; released versions accept browser clients.
-tauri-plugin-mcp-bridge = { git = "https://github.com/hypothesi/mcp-server-tauri", rev = "1d5105e72835b28ca05a75bcd612b9127c12fe94", optional = true }
+# 0.13.3 is the first release that rejects browser WebSocket clients.
+tauri-plugin-mcp-bridge = { version = "0.13.3", optional = true }
 security-framework = { version = "3.7", features = ["OSX_10_15"] }
 security-framework-sys = "2"
 core-foundation = "0.10"

@@ -22,6 +22,25 @@ export const inSeveral = (agents: Agents, agent: Agent) =>
     .memberships(agent.pubkey)
     .some((membership) => membership.key !== agent.key && !membership.deleting);
 
+/** Whether Delete is offered for the agent. Offered until its provider says
+ * the owner can't delete it, so nothing changes where it can't say. */
+export function useCanDelete(agents: Agents, agent: Agent) {
+  const [denied, setDenied] = useState<string>();
+  useEffect(() => {
+    if (agent.place !== "hosted" || !agents.canDelete) return;
+    const controller = new AbortController();
+    void agents.canDelete(agent.key, controller.signal).then(
+      (allowed) => {
+        if (!controller.signal.aborted)
+          setDenied(allowed === false ? agent.key : undefined);
+      },
+      () => {},
+    );
+    return () => controller.abort();
+  }, [agents, agent.key, agent.place]);
+  return denied !== agent.key;
+}
+
 /** One field list for every surface explaining shared settings. */
 export const sharedAgentSettings =
   "Name, type and settings, including instructions, model and workspace, are shared across communities.";
@@ -60,6 +79,7 @@ export function AgentDelete({
   const busy = removing || dropping;
   const [error, setError] = useState("");
   const alert = error || agent.strandedError;
+  const allowed = useCanDelete(agents, agent);
   // Forgot where it couldn't reach, so Delete is what is left to press.
   const [forgot, setForgot] = useState(false);
   const memberships =
@@ -168,6 +188,7 @@ export function AgentDelete({
       : known?.complete
         ? ""
         : ` ${takesOver}`;
+  if (!allowed) return null;
   return (
     <>
       {trigger ? (

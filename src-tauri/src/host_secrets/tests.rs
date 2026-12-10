@@ -3,22 +3,22 @@ use buzz_credential_store::Error as StoreError;
 use std::collections::HashMap;
 use std::sync::Condvar;
 
-const PLUGIN: &str = "example.keys";
+pub(crate) const PLUGIN: &str = "example.keys";
 
 /// An in-memory key store whose reads can be held open, as an OS prompt would.
 #[derive(Default)]
-struct FakeKeys {
+pub(crate) struct FakeKeys {
     items: Mutex<HashMap<String, Vec<u8>>>,
     held: Mutex<bool>,
     released: Condvar,
     waiting: Mutex<usize>,
 }
 impl FakeKeys {
-    fn hold(&self, held: bool) {
+    pub(crate) fn hold(&self, held: bool) {
         *self.held.lock().unwrap() = held;
         self.released.notify_all();
     }
-    fn waiting(&self) -> usize {
+    pub(crate) fn waiting(&self) -> usize {
         *self.waiting.lock().unwrap()
     }
 }
@@ -53,22 +53,33 @@ impl secret_vault::Keys for FakeKeys {
     }
 }
 
-struct Fixture {
+pub(crate) struct Fixture {
     _temp: tempfile::TempDir,
-    manager: Manager,
-    revision: String,
-    identity: IdentityHost,
-    viewer: String,
-    keys: Arc<FakeKeys>,
-    vault: Arc<Vault>,
-    namespace: String,
-    slot: SecretSlot,
-    secrets: HostSecrets,
+    pub(crate) manager: Manager,
+    pub(crate) revision: String,
+    pub(crate) identity: IdentityHost,
+    pub(crate) viewer: String,
+    pub(crate) keys: Arc<FakeKeys>,
+    pub(crate) vault: Arc<Vault>,
+    pub(crate) namespace: String,
+    pub(crate) slot: SecretSlot,
+    pub(crate) secrets: HostSecrets,
 }
 fn fixture() -> Fixture {
     fixture_with(Mode::Packaged, DEADLINE)
 }
 fn fixture_with(mode: Mode, deadline: Duration) -> Fixture {
+    fixture_for(
+        mode,
+        deadline,
+        serde_json::json!({"networkOrigins": ["https://api.example.test"], "secrets": [{
+            "id": "api", "label": "API key", "origins": ["https://api.example.test"],
+            "header": "authorization", "scheme": "Bearer"}]}),
+    )
+}
+/// A temporary profile with plugin [`PLUGIN`] enabled under `host`, its
+/// vault on fake keys; the first slot is `api`.
+pub(crate) fn fixture_for(mode: Mode, deadline: Duration, host: serde_json::Value) -> Fixture {
     let temp = tempfile::tempdir().unwrap();
     let base = dunce::canonicalize(temp.path()).unwrap();
     let mut manager = Manager::open_test(base.join("plugins"), "test").unwrap();
@@ -86,10 +97,7 @@ fn fixture_with(mode: Mode, deadline: Duration) -> Fixture {
     std::fs::create_dir(&source).unwrap();
     std::fs::write(source.join("plugin.js"), "export function apply() {}").unwrap();
     let manifest = serde_json::json!({
-        "id": PLUGIN, "name": "Example keys", "apiVersion": 1,
-        "host": {"networkOrigins": ["https://api.example.test"], "secrets": [{
-            "id": "api", "label": "API key", "origins": ["https://api.example.test"],
-            "header": "authorization", "scheme": "Bearer"}]}
+        "id": PLUGIN, "name": "Example keys", "apiVersion": 1, "host": host
     });
     std::fs::write(source.join("manifest.json"), manifest.to_string()).unwrap();
     buzzodz_plugins::sign_release(&source, &nostr::key::SecretKey::generate().to_secret_hex())
@@ -123,7 +131,7 @@ fn fixture_with(mode: Mode, deadline: Duration) -> Fixture {
     }
 }
 impl Fixture {
-    async fn status(&self) -> Result<SlotState, String> {
+    pub(crate) async fn status(&self) -> Result<SlotState, String> {
         self.secrets
             .status(
                 self.manager.clone(),
@@ -173,14 +181,14 @@ impl Fixture {
             )
             .await
     }
-    fn saved(&self) -> Option<Vec<u8>> {
+    pub(crate) fn saved(&self) -> Option<Vec<u8>> {
         self.vault
             .read(&self.viewer, &self.namespace, PLUGIN, &self.slot)
             .ok()
             .map(|value| value.to_vec())
     }
     /// Status, Open or Reset on its own task, as the main view would call it.
-    fn status_task(&self) -> tokio::task::JoinHandle<Result<SlotState, String>> {
+    pub(crate) fn status_task(&self) -> tokio::task::JoinHandle<Result<SlotState, String>> {
         let (secrets, manager, identity, revision) = (
             self.secrets.clone(),
             self.manager.clone(),
@@ -220,8 +228,13 @@ impl Fixture {
                 .await
         })
     }
-    async fn key_waits(&self, readers: usize) {
+    pub(crate) async fn key_waits(&self, readers: usize) {
+        let until = tokio::time::Instant::now() + Duration::from_secs(10);
         while self.keys.waiting() < readers {
+            assert!(
+                tokio::time::Instant::now() < until,
+                "a key read never started"
+            );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
@@ -235,9 +248,23 @@ impl Fixture {
                 &self.viewer,
             ))
     }
-    async fn idle(&self) {
+    /// Blocking workers running.
+    pub(crate) fn running(&self) -> usize {
+        self.secrets.running()
+    }
+    /// Credential requests not yet ended, retired ones included.
+    pub(crate) fn requests(&self) -> usize {
+        self.secrets.0.state().unwrap().requests.len()
+    }
+    /// The plugin registry's file.
+    pub(crate) fn registry(&self) -> std::path::PathBuf {
+        dunce::canonicalize(self._temp.path())
+            .unwrap()
+            .join("plugins/profiles/test/registry.json")
+    }
+    async fn idle_workers(&self) {
         let until = tokio::time::Instant::now() + Duration::from_secs(10);
-        while self.secrets.running() > 0 {
+        while self.running() > 0 {
             assert!(
                 tokio::time::Instant::now() < until,
                 "a worker never returned"
@@ -245,6 +272,188 @@ impl Fixture {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
+    pub(crate) async fn idle(&self) {
+        let until = tokio::time::Instant::now() + Duration::from_secs(10);
+        while self.running() > 0 || self.requests() > 0 {
+            assert!(
+                tokio::time::Instant::now() < until,
+                "a worker or request never ended"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_admitted_before_a_reload_never_joins_the_new_page() {
+    let f = fixture();
+    let (viewer, page) = f.secrets.admit(&f.identity).unwrap();
+    // The reload lands after admission read the page, before registration.
+    f.secrets.page_load();
+    assert_eq!(
+        f.secrets
+            .register(viewer.clone(), page, PLUGIN)
+            .err()
+            .as_deref(),
+        Some(RETIRED)
+    );
+    assert_eq!(f.requests(), 0);
+    let (_, now) = f.secrets.admit(&f.identity).unwrap();
+    assert!(f.secrets.register(viewer, now, PLUGIN).is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_sees_its_retirement_whenever_it_starts_watching() {
+    let f = fixture();
+    let soon = Duration::from_secs(10);
+    let admit = || {
+        let (viewer, page) = f.secrets.admit(&f.identity).unwrap();
+        f.secrets.register(viewer, page, PLUGIN).unwrap()
+    };
+    // Retired before anything watched: a later watch still sees it.
+    let (live, _waiter) = admit();
+    f.secrets.retire(Retire::Plugin(PLUGIN));
+    tokio::time::timeout(soon, live.retired()).await.unwrap();
+    // A watch already waiting wakes, from every way a request is retired.
+    // Each returns the waiter it keeps, so only its own way retires.
+    type Retirement = Box<dyn Fn(&Fixture, Waiter) -> Option<Waiter>>;
+    let retirements: Vec<(&str, Retirement)> = vec![
+        (
+            "caller stopped waiting",
+            Box::new(|_, waiter| {
+                drop(waiter);
+                None
+            }),
+        ),
+        (
+            "caller timed out",
+            Box::new(|_, waiter| {
+                assert!(!waiter.settle());
+                Some(waiter)
+            }),
+        ),
+        (
+            "new main document",
+            Box::new(|f, waiter| {
+                f.secrets.page_load();
+                Some(waiter)
+            }),
+        ),
+    ];
+    for (case, retire) in retirements {
+        let (live, waiter) = admit();
+        // Subscribed here, before the retirement.
+        let watching = tokio::spawn(live.retired());
+        tokio::task::yield_now().await;
+        let _kept = retire(&f, waiter);
+        tokio::time::timeout(soon, watching)
+            .await
+            .expect(case)
+            .unwrap();
+        drop(live);
+    }
+    // Another plugin's retirement leaves it running.
+    let (live, _waiter) = admit();
+    f.secrets.retire(Retire::Plugin("example.other"));
+    assert!(!live.ticket.is_retired());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn clear_waits_for_the_requests_it_retires_and_no_others() {
+    let f = fixture();
+    f.vault
+        .save(&f.viewer, &f.namespace, PLUGIN, &f.slot, b"value")
+        .unwrap();
+    let (viewer, page) = f.secrets.admit(&f.identity).unwrap();
+    let unrelated = f
+        .secrets
+        .register(viewer.clone(), page, "example.other")
+        .unwrap();
+    let (live, _waiter) = f.secrets.register(viewer, page, PLUGIN).unwrap();
+    assert!(!f.secrets.retiring(PLUGIN).unwrap() && !f.secrets.retiring("example.other").unwrap());
+    // Every worker is stuck, so a Clear that didn't wait would be Busy at once.
+    f.keys.hold(true);
+    let stuck: Vec<_> = (0..WORKERS).map(|_| f.status_task()).collect();
+    f.key_waits(WORKERS).await;
+    let clear = {
+        let (secrets, manager, identity, revision) = (
+            f.secrets.clone(),
+            f.manager.clone(),
+            f.identity.clone(),
+            f.revision.clone(),
+        );
+        tokio::spawn(async move {
+            secrets
+                .clear(manager, &identity, PLUGIN.into(), revision, "api".into())
+                .await
+        })
+    };
+    // Clear retired this plugin's request, and waits for it before clearing.
+    let until = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !live.ticket.is_retired() {
+        assert!(tokio::time::Instant::now() < until, "never retired");
+        tokio::task::yield_now().await;
+    }
+    assert!(f.secrets.retiring(PLUGIN).unwrap());
+    f.keys.hold(false);
+    for status in stuck {
+        assert!(status.await.unwrap().is_ok());
+    }
+    f.idle_workers().await;
+    drop(live);
+    assert!(!f.secrets.retiring(PLUGIN).unwrap());
+    clear.await.unwrap().unwrap();
+    assert!(f.saved().is_none());
+    // The unrelated request was never retired or waited for. It holds no
+    // credential; one that does makes the Clear busy, as the next test shows.
+    assert!(!unrelated.0.ticket.is_retired());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unrelated_credential_read_for_a_request_makes_changes_busy_until_its_handoff() {
+    let f = fixture();
+    f.vault
+        .save(&f.viewer, &f.namespace, PLUGIN, &f.slot, b"value")
+        .unwrap();
+    f.vault
+        .save(&f.viewer, &f.namespace, "example.other", &f.slot, b"other")
+        .unwrap();
+    // What another plugin's running request holds until its handoff.
+    let retain = || {
+        f.vault
+            .read_retained(&f.viewer, &f.namespace, "example.other", &f.slot)
+            .unwrap()
+    };
+    let lease = retain();
+    assert_eq!(f.status().await, Ok(SlotState::Saved));
+    let clear = || {
+        f.secrets.clear(
+            f.manager.clone(),
+            &f.identity,
+            PLUGIN.into(),
+            f.revision.clone(),
+            "api".into(),
+        )
+    };
+    let busy = Err(secret_vault::Error::Busy.to_string());
+    assert_eq!(clear().await, busy);
+    let (session, context) = f.form().await;
+    assert_eq!(f.submit(&session, &context.token, "new").await, busy);
+    assert_eq!(f.saved().as_deref(), Some(&b"value"[..]));
+    // Once that request is handed off, the same form saves when tried again,
+    // while the request still runs.
+    let handed_off = lease.in_flight();
+    f.submit(&session, &context.token, "new").await.unwrap();
+    assert_eq!(f.saved().as_deref(), Some(&b"new"[..]));
+    // Management is busy the same way before a handoff, and goes through
+    // after it.
+    let lease = retain();
+    assert!(f.manager.change("disable", PLUGIN).is_err());
+    let also_handed_off = lease.in_flight();
+    clear().await.unwrap();
+    assert_eq!(f.saved(), None);
+    f.manager.change("disable", PLUGIN).unwrap();
+    drop((handed_off, also_handed_off));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -254,8 +463,12 @@ async fn only_the_current_forms_own_document_can_save_and_only_once() {
     let (session, context) = f.form().await;
     assert!(!context.replace);
     assert_eq!(
-        (context.plugin.as_str(), context.slot.id.as_str()),
-        ("Example keys", "api")
+        (
+            context.id.as_str(),
+            context.plugin.as_str(),
+            context.slot.id.as_str()
+        ),
+        (PLUGIN, "Example keys", "api")
     );
     // Opening the same form again shows it; nothing else may open meanwhile.
     assert!(matches!(f.open().await, Ok(Opened::Existing(label)) if label == session.label()));
@@ -663,17 +876,27 @@ async fn a_reset_retired_before_it_deletes_deletes_nothing() {
 
 type Answer = tokio::sync::oneshot::Receiver<Result<EntryOutcome, String>>;
 
-/// Holds a worker right after it changed the vault until released.
+/// Holds a blocking step at a test hook until released.
 #[derive(Default)]
-struct AfterCommit {
+pub(crate) struct Hold {
     held: Mutex<(bool, bool)>,
     changed: Condvar,
 }
-impl AfterCommit {
-    fn install(f: &Fixture) -> Arc<Self> {
+type Hook = Mutex<Option<Arc<dyn Fn() + Send + Sync>>>;
+impl Hold {
+    /// Right after a worker changed the vault.
+    fn after_commit(f: &Fixture) -> Arc<Self> {
+        Self::install(&f.secrets.0.after_commit)
+    }
+    /// Once a request's answer is chosen, before its admission is let go.
+    /// It blocks the request's own task, and so one runtime worker.
+    pub(crate) fn answer_chosen(f: &Fixture) -> Arc<Self> {
+        Self::install(&f.secrets.0.answer_chosen)
+    }
+    fn install(hook: &Hook) -> Arc<Self> {
         let gate = Arc::new(Self::default());
         let hold = gate.clone();
-        *f.secrets.0.after_commit.lock().unwrap() = Some(Arc::new(move || {
+        *hook.lock().unwrap() = Some(Arc::new(move || {
             let mut held = hold.held.lock().unwrap();
             held.0 = true;
             hold.changed.notify_all();
@@ -683,14 +906,17 @@ impl AfterCommit {
         }));
         gate
     }
-    async fn reached(&self) {
+    pub(crate) async fn reached(&self) {
         let until = tokio::time::Instant::now() + Duration::from_secs(10);
         while !self.held.lock().unwrap().0 {
-            assert!(tokio::time::Instant::now() < until, "nothing committed");
+            assert!(
+                tokio::time::Instant::now() < until,
+                "the hook wasn't reached"
+            );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
-    fn release(&self) {
+    pub(crate) fn release(&self) {
         self.held.lock().unwrap().1 = true;
         self.changed.notify_all();
     }
@@ -893,7 +1119,7 @@ async fn a_form_answers_its_opener_saved_or_cancelled_once() {
 async fn closing_a_committed_form_waits_for_its_save_and_management_can_still_refuse_it() {
     for retire in [false, true] {
         let f = fixture();
-        let gate = AfterCommit::install(&f);
+        let gate = Hold::after_commit(&f);
         let (session, context, mut answer) = f.request().await;
         let saving = f.submit_task(&session, &context.token, "new");
         gate.reached().await;
@@ -1052,7 +1278,7 @@ async fn every_form_ending_and_late_publication_asks_the_main_view_to_read_again
     // The form is retired after its rename but before the save ends: its
     // answer goes out at once, and the save's real end notices again, after
     // the value is in place.
-    let gate = AfterCommit::install(&f);
+    let gate = Hold::after_commit(&f);
     let saving = f.submit_task(&session, &context.token, "second");
     gate.reached().await;
     f.secrets.page_load();
@@ -1097,7 +1323,7 @@ async fn clear_and_reset_ask_the_main_view_to_read_again_when_they_really_end() 
     };
     // Its caller stops waiting first, so nothing says so yet; its worker
     // says so once it really ends.
-    let gate = AfterCommit::install(&f);
+    let gate = Hold::after_commit(&f);
     assert_eq!(clear().await, Err(LATE.into()));
     gate.reached().await;
     assert_eq!(take(), vec![]);
@@ -1113,7 +1339,7 @@ async fn clear_and_reset_ask_the_main_view_to_read_again_when_they_really_end() 
     f.vault
         .save(&f.viewer, &f.namespace, PLUGIN, &f.slot, b"old")
         .unwrap();
-    let gate = AfterCommit::install(&f);
+    let gate = Hold::after_commit(&f);
     assert_eq!(
         f.secrets.reset(&f.identity, &f.viewer).await,
         Err(LATE.into())

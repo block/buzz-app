@@ -177,7 +177,6 @@ function hostDeclarations(
         title: `Saved credential ${slot.id}:`,
         name: `Saved credential ${slot.id}`,
         label: `Use a saved credential for ${slot.label}`,
-        hint: "You can save a credential for these addresses in the plugin’s settings. Buzz doesn’t add it to requests yet.",
         icon: LockIcon,
         details: (
           <>
@@ -649,7 +648,9 @@ export function PluginAccessReview({
               {grant.label}
               {changeLabel}
             </span>
-            <span className="block text-muted">{grant.hint}</span>
+            {"hint" in grant && (
+              <span className="block text-muted">{grant.hint}</span>
+            )}
           </span>
         </span>
       ),

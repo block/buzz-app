@@ -722,6 +722,78 @@ fn intent(home: Option<&str>) -> Intent {
 }
 
 #[test]
+fn a_retained_read_holds_its_locks_until_it_drops() {
+    let f = fixture();
+    f.vault.save(A, &ns("p"), PLUGIN, &api(), VALUE).unwrap();
+    f.keys.calls();
+    let read = f.vault.read_retained(A, &ns("p"), PLUGIN, &api()).unwrap();
+    assert_eq!(read.value(), VALUE);
+    // Clear, management and a sign-out's cleanup of this home all wait for it.
+    assert_eq!(f.vault.clear(A, &ns("p"), PLUGIN, "api"), Err(Error::Busy));
+    assert_eq!(f.root.manage().err(), Some(Error::Busy));
+    assert!(matches!(
+        f.root.complete_for(&f.custodian),
+        Err(Error::Busy)
+    ));
+    // Other readers share it.
+    assert_eq!(
+        f.vault
+            .read(A, &ns("p"), PLUGIN, &api())
+            .unwrap()
+            .as_slice(),
+        VALUE
+    );
+    drop(read);
+    drop(f.root.complete_for(&f.custodian).unwrap().unwrap());
+    f.vault.clear(A, &ns("p"), PLUGIN, "api").unwrap();
+    assert_eq!(
+        f.vault.read_retained(A, &ns("p"), PLUGIN, &api()).err(),
+        Some(Error::Missing)
+    );
+    // Reading never creates a key.
+    assert!(f.keys.calls().iter().all(|call| call.starts_with("read ")));
+
+    // Once its request is handed off with a copy of the value, only the
+    // sign-out's cleanup stays fenced. Another handle's lock files are separate
+    // OS locks, as another process's would be.
+    f.vault.save(A, &ns("p"), PLUGIN, &api(), VALUE).unwrap();
+    let read = f.vault.read_retained(A, &ns("p"), PLUGIN, &api()).unwrap();
+    let sent = read.value().to_vec();
+    let in_flight = read.in_flight();
+    let other = f.reopen();
+    other
+        .save(A, &ns("p"), PLUGIN, &api(), b"replaced")
+        .unwrap();
+    assert_eq!(sent, VALUE);
+    assert_eq!(
+        other.read(A, &ns("p"), PLUGIN, &api()).unwrap().as_slice(),
+        b"replaced"
+    );
+    other.clear(A, &ns("p"), PLUGIN, "api").unwrap();
+    drop(f.root.manage().unwrap());
+    assert!(matches!(
+        f.root.complete_for(&f.custodian),
+        Err(Error::Busy)
+    ));
+    // Its answer is decided under shared admission again: management and the
+    // cleanup wait for that too, while Save shares it.
+    let admission = f.vault.admission().unwrap();
+    drop(in_flight);
+    assert_eq!(f.root.manage().err(), Some(Error::Busy));
+    assert!(matches!(
+        f.root.complete_for(&f.custodian),
+        Err(Error::Busy)
+    ));
+    other.save(A, &ns("p"), PLUGIN, &api(), VALUE).unwrap();
+    drop(admission);
+    drop(f.root.manage().unwrap());
+    drop(f.root.complete_for(&f.custodian).unwrap().unwrap());
+    // Refused, like a read, once a sign-out is pending.
+    assert!(f.custodian.commit(&intent(Some(f.root.home()))).unwrap());
+    assert_eq!(f.vault.admission().err(), Some(Error::SigningOut));
+}
+
+#[test]
 fn a_signed_out_or_signing_out_process_creates_nothing() {
     let f = fixture();
     let intent = intent(Some(f.root.home()));

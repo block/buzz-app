@@ -1375,10 +1375,24 @@ impl Vault {
         plugin: &str,
         slot: &SecretSlot,
     ) -> Result<Zeroizing<Vec<u8>>> {
-        let Some(_admitted) = self.admit()? else {
+        self.read_retained(viewer, namespace, plugin, slot)
+            .map(Retained::into_value)
+    }
+    /// As [`Self::read`], keeping the locks it was read under until the result
+    /// drops, so no management, Clear, Reset or sign-out can commit while the
+    /// value is in use. Once a request carrying it is handed off,
+    /// [`Retained::in_flight`] keeps only the sign-out's fence.
+    pub fn read_retained(
+        &self,
+        viewer: &str,
+        namespace: &str,
+        plugin: &str,
+        slot: &SecretSlot,
+    ) -> Result<Retained> {
+        let Some((native, catalog)) = self.admit()? else {
             return Err(Error::Missing);
         };
-        let Some(_owner) = self.owner(viewer, false, false)? else {
+        let Some((owner_lock, _)) = self.owner(viewer, false, false)? else {
             return Err(Error::Missing);
         };
         let owner = self.root.read_owner(viewer)?.ok_or(Error::Missing)?;
@@ -1390,11 +1404,33 @@ impl Vault {
             .ok_or(Error::Missing)?;
         let kek = self.read_key(viewer)?;
         owner.verify(&kek, self.scope())?;
-        kek.open(
+        let value = kek.open(
             &owner.entry_aad(entry, self.scope()),
             &entry.nonce,
             &entry.ciphertext,
-        )
+        )?;
+        Ok(Retained {
+            _native: native,
+            _catalog: catalog,
+            _owner: owner_lock,
+            value,
+        })
+    }
+
+    /// The admission a request's answer is decided under, after the request
+    /// was handed off: refused as a read is while a sign-out is pending or
+    /// after one finished, and held until the caller has checked the release
+    /// still stands and chosen the answer, so no management or sign-out
+    /// commits in between. Save, Clear and Reset share it. A home with
+    /// nothing saved has no answer to admit.
+    pub fn admission(&self) -> Result<Admission> {
+        let Some((native, catalog)) = self.admit()? else {
+            return Err(Error::Missing);
+        };
+        Ok(Admission {
+            _native: native,
+            _catalog: catalog,
+        })
     }
 
     /// What `slot` holds under its current policy, and what a save of it must
@@ -1844,6 +1880,50 @@ impl Kek {
             .map(Zeroizing::new)
             .map_err(|_| Error::Unreadable)
     }
+}
+
+/// A saved credential and the shared locks it was read under: `native.lock`,
+/// which a sign-out's cleanup waits for, the catalog and its owner's lock. Native-only; never printed.
+pub struct Retained {
+    _native: Lock,
+    _catalog: Lock,
+    _owner: Lock,
+    value: Zeroizing<Vec<u8>>,
+}
+impl Retained {
+    pub fn value(&self) -> &[u8] {
+        &self.value
+    }
+    fn into_value(self) -> Zeroizing<Vec<u8>> {
+        self.value
+    }
+    /// For a request handed off with copies of the value: lets go of the
+    /// catalog, the owner's lock and this copy, but moves `native.lock` over
+    /// without unlocking it, so Save, Clear, Reset and management can
+    /// commit while the request runs and a sign-out still waits for it.
+    pub fn in_flight(self) -> InFlight {
+        let Self {
+            _native: native,
+            _catalog: catalog,
+            _owner: owner,
+            value,
+        } = self;
+        drop((owner, catalog, value));
+        InFlight { _native: native }
+    }
+}
+
+/// The `native.lock` a handed-off request holds until it ends, so a
+/// sign-out's cleanup of this home waits for it.
+pub struct InFlight {
+    _native: Lock,
+}
+
+/// Shared admission for deciding a handed-off request's answer; see
+/// [`Vault::admission`].
+pub struct Admission {
+    _native: Lock,
+    _catalog: Lock,
 }
 
 struct Lock(File);

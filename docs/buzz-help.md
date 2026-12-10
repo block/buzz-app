@@ -580,10 +580,12 @@ one only if you trust its author with your account and your computer. An optiona
 publishers and can include plugins you sign with your own Buzz identity. Manage
 the policy with `buzzodz plugin trust`. Blocked plugins stay listed with the reason.
 
-A plugin that declares credentials lists them under **Credentials** in its
-details. **Set** or **Replace** opens a separate private window for the value;
-**Cancel** keeps the old one. Credentials are stored but not used by requests
-yet. The window opens only in a packaged build of Buzz, not the development
+A plugin that declares credentials can show a button, such as **Connect**,
+that opens a separate private window for one; only your own click or key press
+on it opens the window, and **Cancel** keeps the old one. They're also listed under **Credentials**
+in its details, where **Set** or **Replace** opens the same window. Buzz adds a credential only to that plugin's
+requests to the addresses it lists; replacing it doesn't change a
+request already sent. The window opens only in a packaged build of Buzz, not the development
 server. If a credential can't be read, **Reset saved credentials** deletes this
 identity's saved plugin credentials across its profiles in this plugin home
 and build.

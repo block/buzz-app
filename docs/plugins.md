@@ -78,10 +78,14 @@ publishers. Manage the file with `buzzodz plugin trust`.
 
 ### Saved credentials
 
-A plugin can declare credential slots in `host.secrets`. Each enabled plugin's
-details in Settings list them with **Set**, **Replace** and **Clear**. Buzz stores
-the values but doesn't add them to requests yet, so "Saved" means stored under the
-slot's current policy, not that the credential works.
+A plugin can declare credential slots in `host.secrets`. The plugin can show a
+host button that opens entry for one when the user activates it, and can clear
+it for a Disconnect. Each enabled plugin's
+details in Settings also list them with **Set**, **Replace** and **Clear**, for
+recovery or a plugin that doesn't ask. Buzz adds a
+value only to the plugin's requests that name its slot and match its origin,
+method and directory, then removes echoes of it from the text response. "Saved"
+means stored under the slot's current policy, not that the provider accepts it.
 
 The value is typed into a separate private window that Buzz opens itself. It
 loads only its own built page, with no plugins, app code or network access, and
@@ -145,8 +149,18 @@ only checked for shape until a row is decrypted.
   absent. Only an explicit reset clears it. Reading never creates a key.
 - Changing a slot's request policy, disabling, uninstalling or recovering a
   plugin removes its saved values before the change applies. Changing only a
-  label keeps them. While any credential is in use, plugin management may
-  briefly report it's busy, even for an unrelated plugin.
+  label keeps them. While a credential is read for a request, until Buzz hands
+  the request to the network, saving, Clear, Reset and plugin management report
+  that it's busy, even for an unrelated plugin. After that the request runs on
+  its own copy of the value, so they can go ahead, and a sign-out's cleanup of
+  that plugin home waits for the request to end. Settings can still show every
+  status. At most four requests run at once.
+- A plugin change, page reload, sign-out, Clear or Reset before a request is
+  handed to the network stops it, and nothing is sent. After that, Buzz stops
+  waiting for the response and discards it; the outcome is unknown and nothing
+  is undone. A value saved meanwhile doesn't change a request already sent:
+  echoes of the value it was sent with are still replaced. Any plugin change
+  before its answer is chosen discards that answer too.
 - Sign out is recorded beside the app's data, shared by every copy using that
   data folder, and the next launch finishes it: it removes the departing
   identity's key and saved values from the plugin home bound there, and Sign out

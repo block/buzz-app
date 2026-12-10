@@ -1,6 +1,7 @@
 import type { RelayEvent } from "./events";
 import { threadReference } from "./thread-reference";
 import { freezeArray } from "../../shared/freeze-array.ts";
+import { backgroundLane, channelsOf } from "./background-lane";
 
 const ACTIVITY_LIFETIME_MS = 8_000;
 const POST_MESSAGE_QUIET_MS = 2_000;
@@ -23,9 +24,16 @@ export function createTyping(
   viewer: string,
   canAccess: (channelId: string) => boolean,
   notify: (listener: () => void) => void,
+  /** Whether a conversation is shown. Typing elsewhere is folded at once but
+   * announced through the background lane. */
+  shown: (channelId: string) => boolean = () => true,
 ) {
   let closed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const lane = backgroundLane({ shown, fold: refresh, announce });
+  const publish = lane.now;
+  /** The snapshot changed since subscribers last heard. */
+  let owed = false;
   const records = new Map<string, ParticipantActivity>();
   const listeners = new Set<() => void>();
   let snapshot: readonly TypingEntry[] = freezeArray([]);
@@ -41,7 +49,7 @@ export function createTyping(
       if (retainUntil(record) <= now) records.delete(key);
     }
   }
-  function publish() {
+  function refresh() {
     clearTimeout(timer);
     timer = undefined;
     const now = Date.now();
@@ -63,6 +71,11 @@ export function createTyping(
     )
       return;
     snapshot = freezeArray(next);
+    owed = true;
+  }
+  function announce() {
+    if (!owed) return;
+    owed = false;
     for (const listener of listeners) notify(listener);
   }
   function receiveActivity(
@@ -176,7 +189,7 @@ export function createTyping(
         if (event.kind === 20002) receive(event, now);
       }
     }
-    publish();
+    lane.touched(channelsOf(events));
   }
   function clear() {
     records.clear();
@@ -184,7 +197,10 @@ export function createTyping(
   }
   return {
     capability: Object.freeze({
-      snapshot: () => snapshot,
+      snapshot: () => {
+        lane.read();
+        return snapshot;
+      },
       subscribe(listener: () => void) {
         if (closed) return () => {};
         listeners.add(listener);
@@ -198,6 +214,7 @@ export function createTyping(
     dispose() {
       closed = true;
       clear();
+      lane.stop();
       listeners.clear();
     },
   };

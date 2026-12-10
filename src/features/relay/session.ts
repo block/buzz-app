@@ -359,6 +359,10 @@ export function createRelaySession(
     }
   };
   let canAccess: (id: string) => boolean = () => true;
+  /** Open thread views per conversation. */
+  const threadChannels = new Map<string, number>();
+  /** Live evidence for any other conversation is announced at a fixed rate. */
+  const shown = (id: string) => channels.watched(id) || threadChannels.has(id);
   const typing = createTyping(
     transport?.viewer ?? "",
     (id) =>
@@ -366,6 +370,7 @@ export function createRelaySession(
       channels.canParticipate(id) &&
       channels.queries.list().channels.some((channel) => channel.id === id),
     notify,
+    shown,
   );
   const recent = new ByteLru<{
     event: RelayEvent;
@@ -1282,6 +1287,7 @@ export function createRelaySession(
     options.localAgents && transport
       ? { source: options.localAgents, scope: transportPartition(transport) }
       : undefined,
+    shown,
   );
   const channelActivity = createChannelActivity(
     transport?.channelActivity
@@ -3578,6 +3584,7 @@ export function createRelaySession(
             : undefined,
       });
       threads.add(thread);
+      threadChannels.set(channelId, (threadChannels.get(channelId) ?? 0) + 1);
       // Without its root retained, a first open admits none of these; a view
       // shown from a resume must not either, or a reply the relay no longer
       // returns would outlive its refresh.
@@ -3610,6 +3617,9 @@ export function createRelaySession(
         unsubscribeOwner();
         observations.delete(receive);
         threads.delete(thread);
+        const open = (threadChannels.get(channelId) ?? 1) - 1;
+        if (open) threadChannels.set(channelId, open);
+        else threadChannels.delete(channelId);
         views.delete(dispose);
         threadRecovery();
       };

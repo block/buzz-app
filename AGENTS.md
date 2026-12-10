@@ -102,7 +102,7 @@ The rule covers functionality, not only identifiers. Every feature here must be 
 
 Tests, fixtures, docs, and examples use example values (`example.org`, `example-org`, fictional names).
 
-The same goes for issues, PR text, commit messages and reviews: no quotes, links or attributions from internal discussions.
+The same goes for issues, PR text, commit messages and reviews: no quotes, links or attributions from internal discussions. The one exception is an agent's commit attribution: its address names the relay it runs on, bb-block hosts included (see [Commits and PRs](#commits-and-prs)).
 
 Reviewers treat a violation as a blocking finding.
 
@@ -122,8 +122,8 @@ Protocol changes (event kinds, NIPs) start in block/buzz; the apps follow its sp
 ## Commits and PRs
 
 Sign off every commit with `git commit --signoff`. An agent committing as its
-human adds a `Co-authored-by` trailer for itself, and an agent committing as
-itself credits its human.
+human adds a `Co-authored-by: <agent name> <<pubkey hex>@<relay host>>` trailer
+for itself, and an agent committing as itself credits its human.
 
 ## Inspect a live agent session
 

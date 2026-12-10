@@ -2,6 +2,14 @@
  * its subscribers hear of it. Shown conversations are told at once. */
 export const BACKGROUND_MS = 250;
 
+function isolated(run: () => void) {
+  try {
+    run();
+  } catch (error) {
+    console.error("Background announcement failed", error);
+  }
+}
+
 /** One timer for every background lane of a session, so their announcements
  * land in one task and the UI commits once per tick, not once per store. */
 export function backgroundClock() {
@@ -14,7 +22,8 @@ export function backgroundClock() {
         timer = undefined;
         const flushes = [...due];
         due.clear();
-        for (const run of flushes) run();
+        // One failing subscriber must not strand the other lanes' flushes.
+        for (const run of flushes) isolated(run);
       }, BACKGROUND_MS);
     },
     stop() {
@@ -147,7 +156,7 @@ export function quietListeners(
     {
       fold() {},
       announce() {
-        for (const listener of take()) call(listener);
+        for (const listener of take()) isolated(() => call(listener));
       },
     },
     { shown: () => false, clock },

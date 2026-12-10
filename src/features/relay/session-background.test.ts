@@ -220,3 +220,54 @@ it("tells background subscribers within one tick, while open threads, notificati
     h.dispose();
   }
 });
+
+it("tells plugin views and held conversations at once, and keeps announcing past a failing subscriber", () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(epoch * 1000);
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const h = background();
+  try {
+    // A plugin view of a background conversation hears its events at once.
+    const view = h.owner.session.observe([{ kinds: [9], "#h": ["c1"], limit: 20 }]);
+    let viewed = 0;
+    const stopView = view.subscribe(() => viewed++);
+    h.say(keypair(), "c1");
+    expect(viewed).toBeGreaterThan(0);
+    stopView();
+    view.dispose();
+    vi.advanceTimersByTime(BACKGROUND_MS);
+
+    // A held conversation, and every conversation under a hold without one,
+    // is told at once until the hold ends.
+    const releaseOne = h.owner.session.foreground("c2");
+    let before = h.heard.list;
+    h.say(keypair(), "c2");
+    expect(h.heard.list).toBeGreaterThan(before);
+    releaseOne();
+    before = h.heard.list;
+    h.say(keypair(), "c2", epoch + 1);
+    expect(h.heard.list).toBe(before);
+    vi.advanceTimersByTime(BACKGROUND_MS);
+    const releaseAll = h.owner.session.foreground();
+    before = h.heard.list;
+    h.say(keypair(), "c3");
+    expect(h.heard.list).toBeGreaterThan(before);
+    releaseAll();
+
+    // A subscriber that throws on a tick does not cost the others theirs.
+    const stopThrowing = h.owner.session.channels.subscribeList(() => {
+      throw new Error("subscriber failed");
+    });
+    let later = 0;
+    const stopLater = h.owner.session.channels.subscribeList(() => later++);
+    h.say(keypair(), "c4");
+    vi.advanceTimersByTime(BACKGROUND_MS);
+    expect(later).toBeGreaterThan(0);
+    expect(error).toHaveBeenCalled();
+    stopThrowing();
+    stopLater();
+  } finally {
+    h.dispose();
+    error.mockRestore();
+  }
+});

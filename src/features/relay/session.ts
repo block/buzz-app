@@ -361,12 +361,23 @@ export function createRelaySession(
   let batchLocal: readonly OutgoingEvent[] | undefined;
   /** Open thread views per conversation. */
   const threadChannels = new Map<string, number>();
+  /** Conversations held in the foreground without a mounted view, and holds
+   * on every conversation (the key `*`). */
+  const foregroundHolds = new Map<string, number>();
   /** Live evidence for any other conversation is announced at a fixed rate. */
   const shown = options.backgroundLane
-    ? (id: string) => channels.watched(id) || threadChannels.has(id)
+    ? (id: string) =>
+        foregroundHolds.has("*") ||
+        channels.watched(id) ||
+        threadChannels.has(id) ||
+        foregroundHolds.has(id)
     : () => true;
   const lanes: Background = { shown, clock: backgroundClock() };
   const quiet = quietListeners(lanes.clock, (listener) => notify(listener));
+  /** For listeners that act on what they hear (plugin views, artifact syncs):
+   * they are told at once even while a background batch folds. */
+  const notifyNow = (listener: () => void) =>
+    quiet.immediately(() => notify(listener));
   const notify = (listener: () => void) => {
     if (revoking) notifications.add(listener);
     else if (quiet.active()) quiet.owe(listener);
@@ -3140,6 +3151,21 @@ export function createRelaySession(
         channels.queries.subscribeList,
         ownsMessages,
       ),
+    /** Holds a conversation, or every conversation without `channelId`, in
+     * the foreground: its live evidence reaches subscribers at once, as for a
+     * shown conversation. For work that acts on what it hears (queued sends)
+     * and pages that show every conversation (Inbox). Returns the release. */
+    foreground(channelId = "*") {
+      foregroundHolds.set(channelId, (foregroundHolds.get(channelId) ?? 0) + 1);
+      let held = true;
+      return () => {
+        if (!held) return;
+        held = false;
+        const holds = (foregroundHolds.get(channelId) ?? 1) - 1;
+        if (holds) foregroundHolds.set(channelId, holds);
+        else foregroundHolds.delete(channelId);
+      };
+    },
     /** Verified new live-route messages, after reconciliation. Never history or local intent. */
     subscribeIncoming(listener: IncomingListener) {
       if (closed) return () => {};
@@ -3818,7 +3844,7 @@ export function createRelaySession(
               }
             : undefined,
           Math.random,
-          notify,
+          notifyNow,
         );
         artifactSyncs.add(view);
         return {
@@ -3946,7 +3972,7 @@ export function createRelaySession(
         )
           return;
         snapshot = Object.freeze(next);
-        for (const listener of listeners) notify(listener);
+        for (const listener of listeners) notifyNow(listener);
       };
       const receive = (incoming: readonly RelayEvent[]) => {
         const matching = incoming.filter((event) =>

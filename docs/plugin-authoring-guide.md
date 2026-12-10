@@ -394,18 +394,19 @@ own top-level message as one title line for everyone, as
 ```ts
 const { setThreadTitle } = ctx.relay.snapshot().session.messages;
 if (typeof setThreadTitle === "function") {
-  setThreadTitle(message, true); // show as one line
-  setThreadTitle(message, false); // undo
+  await setThreadTitle(message, true); // show as one line
+  await setThreadTitle(message, false); // undo
 }
 ```
 
-Buzz publishes an edit that keeps the content and attachments its open
-channel shows, so it is not marked edited and older clients keep the full
-message. The call throws for a reply or another person's message, for a
-message the title line can't show (attachments, a Send to channel copy,
-structured `message-data`), and while the channel is still loading the
-message's edits; try again once it settles. It returns the edit's event ID;
-delivery follows the outbox like any edit.
+Buzz reads the message's edits from the relay, then publishes an edit that
+copies what it shows, so it is not marked edited, older clients keep the full
+message, and an edit made on another device is never rolled back. The promise
+rejects for a reply or another person's message, for a claim on a message the
+title line can't show (attachments, a Send to channel copy, structured
+`message-data`), for a withdrawal that would drop `message-data`, and when the
+read fails. It resolves to the edit's event ID; delivery follows the outbox
+like any edit.
 
 ### Customize a thread-title gutter mark
 

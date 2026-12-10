@@ -18,7 +18,7 @@ import {
   MEDIA_TARGET_TAG,
   type ChannelMessage,
 } from "./contracts";
-import { messageAuthor } from "./fold";
+import { messageAuthor, threadTitleDecision } from "./fold";
 import { isThreadContent, threadReference } from "./thread-reference";
 import { reactionTarget as reactionTargetId } from "./reaction-target";
 import { safeMessageUrl } from "./message-content";
@@ -92,11 +92,13 @@ export function createMessages(
   /** Changes whenever `find` may answer differently. Without it, nothing
    * resolved from `find` is reused between calls. */
   evidenceRevision?: () => string,
-  /** The row a channel window shows for a message, with the edits it holds,
-   * once the window knows all its edits; undefined until then. */
-  settledMessage?: (
-    id: string,
-  ) => { row: ChannelMessage; edits: readonly EventData[] } | undefined,
+  /** A message as the relay holds it now, with this device's unsent edits of
+   * it: its row and the edits and deletions read. Undefined once deleted. */
+  currentMessage?: (
+    message: EventData,
+  ) => Promise<
+    { row: ChannelMessage; events: readonly EventData[] } | undefined
+  >,
 ) {
   const writer = (
     kind: number,
@@ -231,9 +233,6 @@ export function createMessages(
     content: string,
     attachmentSourceId: string,
     authorization?: AgentOwnerAuthorization,
-    /** Tags for this message alone, and the newest observed edit's created_at
-     * the edit must follow. */
-    only?: { tags: readonly string[][]; after?: number | undefined },
   ) => {
     const original = find(messageId);
     if (!original || ![9, 40002].includes(original.kind))
@@ -277,13 +276,9 @@ export function createMessages(
           ["e", targetId],
           ...attachmentSource.tags.filter((tag) => tag[0] === "imeta"),
           ...emojiTags(content),
-          ...(only?.tags ?? []),
         ],
-        ...(only?.after !== undefined ? { supersedes: only.after } : {}),
       });
     const id = sendEdit(messageId);
-    // These tags describe this message alone; its copies keep their own state.
-    if (only) return id;
     // A sent-to-channel copy and its thread reply are one message to the author:
     // mirror the edit onto the counterpart. Best effort; the primary edit stands.
     for (const other of linkedCopies(original, channelId)) {
@@ -862,14 +857,19 @@ export function createMessages(
     /** Supply the current folded attachmentSourceId, or the row ID for original media. */
     edit: (messageId: string, content: string, attachmentSourceId: string) =>
       edit(messageId, content, attachmentSourceId),
-    /** Makes (`true`) or withdraws (`false`) the NIP-TT thread-title claim on
-     * the viewer's own top-level message, in an edit that keeps its current
-     * content and attachments as the open channel's window shows them. Throws
-     * while that window is still loading the message's edits, and for a
-     * message the title line can't show. The line shows at once; delivery
-     * follows the outbox like any edit. Returns the edit's event ID. Hosts
-     * without this method do not read claims in edits. */
-    setThreadTitle(message: Pick<ChannelMessage, "id">, claimed: boolean) {
+    /** Makes (`true`) or withdraws (`false`) the NIP-TT thread-title claim
+     * on the viewer's own top-level message, in an edit that keeps the
+     * content, attachments and custom emoji the message shows. It reads the
+     * message's edits from the relay first, so an edit made on another device
+     * is never rolled back. Rejects for a reply, another person's message, a
+     * claim on a message the title line can't show, and a withdrawal that
+     * would drop structured `message-data`. Resolves to the edit's event ID;
+     * delivery follows the outbox like any edit. Hosts without this method do
+     * not read claims in edits. */
+    async setThreadTitle(
+      message: Pick<ChannelMessage, "id">,
+      claimed: boolean,
+    ): Promise<string> {
       const original = find(message.id);
       if (original?.kind !== 9 || threadReference(original))
         throw new Error(
@@ -878,28 +878,29 @@ export function createMessages(
       // A claim counts only from the key that signed the message.
       if (!viewer || original.pubkey !== viewer)
         throw new Error("Only your own messages can be thread titles");
-      // The body comes from the fold, never the caller: a stale row would roll
-      // back a newer edit.
-      const settled = settledMessage?.(message.id);
-      if (!settled)
-        throw new Error("Message history is still loading. Try again.");
-      const { row, edits } = settled;
-      // Withdrawing needs only an edit that keeps what the message shows.
-      if (claimed ? !canClaimThreadTitle(row) : row.messageData)
+      const channelId = original.tags.find((tag) => tag[0] === "h")?.[1];
+      if (!channelId) throw new Error("Message has no channel");
+      if (!currentMessage)
+        throw new Error("This connection can’t read the message’s edits");
+      // The body comes from the relay, never the caller or a window that may
+      // have missed an edit: a stale body would roll that edit back.
+      const current = await currentMessage(original);
+      if (!current) throw new Error("This message was deleted");
+      const { row, events } = current;
+      if (claimed && !canClaimThreadTitle(row))
         throw new Error("This message can’t be shown as a thread title");
-      const observed = edits
-        .filter((item) => item.pubkey === viewer)
-        .map((item) => item.created_at);
-      return edit(
-        message.id,
-        row.sourceContent ?? row.content,
-        row.attachmentSourceId ?? row.id,
-        undefined,
-        {
-          tags: [["thread-title", claimed ? "1" : "0"]],
-          after: observed.length ? Math.max(...observed) : undefined,
-        },
-      );
+      if (!claimed && row.messageData)
+        throw new Error(
+          "This message’s structured data can’t be kept in an edit",
+        );
+      const decision = threadTitleDecision(original, events, claimed);
+      if (!decision.content.trim()) throw new Error("Message is empty");
+      return writer(40003, channelId).send({
+        kind: 40003,
+        content: decision.content,
+        tags: [["h", channelId], ["e", original.id], ...decision.tags],
+        ...(decision.after !== undefined ? { supersedes: decision.after } : {}),
+      });
     },
     /** Verified owner edit. Empty text removes the message, as in the composer.
      * As a guest it signs only once `profiles.owner` names the viewer; an

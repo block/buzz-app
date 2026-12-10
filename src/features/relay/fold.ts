@@ -314,6 +314,53 @@ function titleDecisionOnly(
   );
 }
 
+/** The NIP-TT decision edit of `event` that changes nothing else the fold
+ * shows: the newest edit's content verbatim, the attachments and custom emoji
+ * the fold takes, and the newest observed edit's created_at, which the edit
+ * must follow. `events` holds the edits and deletions read for `event`; as in
+ * the fold, only edits by its signer count. */
+export function threadTitleDecision(
+  event: EventData,
+  events: readonly EventData[],
+  claimed: boolean,
+): { content: string; tags: string[][]; after: number | undefined } {
+  const about = (item: EventData, id: string) =>
+    item.tags.some(([name, value]) => name === "e" && value === id);
+  const has = (item: EventData, name: string) =>
+    item.tags.some((tag) => tag[0] === name);
+  const observed = events.filter(
+    (item) =>
+      item.kind === 40003 &&
+      item.pubkey === event.pubkey &&
+      about(item, event.id),
+  );
+  const edits = observed
+    .filter(
+      (edit) =>
+        !events.some(
+          (item) =>
+            (item.kind === 5 || item.kind === 9005) &&
+            about(item, edit.id) &&
+            deletionApplies(item, edit, undefined),
+        ),
+    )
+    .sort((a, b) => b.created_at - a.created_at || compareIds(a.id, b.id));
+  const newest = edits[0];
+  const media = edits.find((edit) => has(edit, "imeta")) ?? event;
+  const emoji = newest && has(newest, "emoji") ? newest : event;
+  return {
+    content: newest?.content ?? event.content,
+    tags: [
+      ...media.tags.filter((tag) => tag[0] === "imeta").map((tag) => [...tag]),
+      ...emoji.tags.filter((tag) => tag[0] === "emoji").map((tag) => [...tag]),
+      ["thread-title", claimed ? "1" : "0"],
+    ],
+    after: observed.length
+      ? Math.max(...observed.map((edit) => edit.created_at))
+      : undefined,
+  };
+}
+
 export function foldMessages(
   channelId: string,
   relayAuthor: string,

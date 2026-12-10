@@ -167,13 +167,7 @@ type WindowState = {
   /** A read-ahead page met the budget: no more until the reader pages. */
   aheadFull?: boolean | undefined;
   auxRead?:
-    | {
-        controller: AbortController;
-        generation: number;
-        dropped?: boolean;
-        /** The rows of the page being read, out of `auxPages` meanwhile. */
-        rows?: ReadonlySet<string>;
-      }
+    | { controller: AbortController; generation: number; dropped?: boolean }
     | undefined;
   /** Aux work waits while a head read may replace its rows (`reattach`). */
   auxPaused?: boolean | undefined;
@@ -1249,7 +1243,6 @@ export function createChannelStore(
         const held = rowIds(state);
         if (![...next.rows].some((id) => held.has(id))) continue;
         const page = next;
-        mine.rows = page.rows;
         const { cursor } = page;
         const chunk = Math.min(page.rows.size, page.limit ?? AUX_PAGE);
         let events: readonly RelayEvent[];
@@ -5651,36 +5644,6 @@ export function createChannelStore(
         if (!authorized(state.channelId)) continue;
         const event = eventIndex(state.events).get(id);
         if (event) return event;
-      }
-    },
-    /** The row a verified window shows for a message, with the edits it
-     * holds for it, once those are all its edits: undefined while the window
-     * is cached or loading, or the row's page still waits for its aux. */
-    settledMessage(
-      id: string,
-    ): { row: ChannelMessage; edits: readonly RelayEvent[] } | undefined {
-      for (const state of windows.values()) {
-        if (!authorized(state.channelId)) continue;
-        const row = state.snapshot.rows.find(
-          (candidate) => candidate.id === id,
-        );
-        if (!row) continue;
-        const reading = state.auxRead;
-        if (
-          state.snapshot.status !== "ready" ||
-          state.snapshot.freshness !== "verified" ||
-          state.auxPages.some((page) => page.rows.has(id)) ||
-          (reading?.generation === state.generation &&
-            !reading.controller.signal.aborted &&
-            reading.rows?.has(id))
-        )
-          return undefined;
-        const edits = [...state.events, ...state.traffic.values()].filter(
-          (event) =>
-            event.kind === 40003 &&
-            event.tags.some(([name, value]) => name === "e" && value === id),
-        );
-        return { row, edits };
       }
     },
     retainedEvents(): RelayEvent[] {

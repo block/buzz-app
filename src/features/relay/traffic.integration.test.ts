@@ -476,10 +476,14 @@ it("merges incoming traffic, stale reads, own echoes, and edit rollback through 
   expect(h.stop).toHaveBeenCalledTimes(1);
 });
 
-it("makes a thread title from the body the window shows, after the newest observed edit", async () => {
+it("makes a thread title from the body the relay holds, even an edit the window missed", async () => {
   const now = Math.floor(Date.now() / 1000);
   const root = message(viewer, "c", "Find the flaky test\n\nLogs", now - 100);
-  // Another device corrected it, with a clock ahead of this one.
+  const history = [root];
+  const h = fixture(history);
+  await h.open();
+  // Another device corrected it while this window's stream was down, with a
+  // clock ahead of this one.
   const corrected = signed(viewer, {
     kind: 40003,
     content: "Find the flaky login test\n\nLogs",
@@ -489,14 +493,14 @@ it("makes a thread title from the body the window shows, after the newest observ
       ["e", root.id],
     ],
   });
-  const h = fixture([root, corrected]);
-  await h.open();
-  // The caller's row is the original; the host edits what the window shows.
-  h.session.messages.setThreadTitle(root, true);
+  history.push(corrected);
   expect(
-    h.session.channels.window("c").rows.find((row) => row.id === root.id),
-  ).toMatchObject({ content: corrected.content, threadTitle: true });
+    h.session.channels.window("c").rows.find((row) => row.id === root.id)
+      ?.content,
+  ).toBe(root.content);
+  const claiming = h.session.messages.setThreadTitle(root, true);
   const claim = await h.sign();
+  await expect(claiming).resolves.toBe(claim.id);
   expect(claim).toMatchObject({
     kind: 40003,
     content: corrected.content,

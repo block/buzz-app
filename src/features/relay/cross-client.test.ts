@@ -148,18 +148,23 @@ describe("cross-client rich content compatibility", () => {
     );
   });
 
-  it("publishes a thread-title claim as an edit of the body the host shows", async () => {
+  it("publishes a thread-title claim that copies the body the relay holds", async () => {
     const now = Math.floor(Date.now() / 1000);
-    const original = message(alice, channel, "Find the flaky test\n\nLogs", 10);
-    // Another device corrected it, with a clock ahead of this one.
+    const party = ["emoji", "party", "https://example.org/party.png"];
+    const original = message(
+      alice,
+      channel,
+      "Find the flaky test :party:",
+      10,
+      [party],
+    );
+    // Another device corrected it, untrimmed and with a clock ahead of this
+    // one; the window here never saw it.
     const corrected = signed(alice, {
       kind: 40003,
-      content: "Find the flaky login test\n\nLogs",
+      content: "  Find the flaky login test :party:\n",
       created_at: now + 20,
-      tags: [
-        ["h", channel],
-        ["e", original.id],
-      ],
+      tags: [["h", channel], ["e", original.id], party],
     });
     const media = message(alice, channel, `Screenshot ${imageUrl}`, 11, [
       imageIMeta(),
@@ -168,14 +173,32 @@ describe("cross-client rich content compatibility", () => {
       ["e", original.id, "", "reply"],
     ]);
     const theirs = message(keypair(), channel, "Not mine", 13);
+    const gone = message(alice, channel, "Deleted", 14);
+    const removal = signed(alice, {
+      kind: 5,
+      content: "",
+      created_at: 15,
+      tags: [
+        ["h", channel],
+        ["e", gone.id],
+      ],
+    });
     const outbox = localOutbox(alice.pubkey);
     await outbox.ready();
-    const events = [original, corrected, media, reply, theirs];
-    let loading = true;
+    const relayHeld = [
+      original,
+      corrected,
+      media,
+      reply,
+      theirs,
+      gone,
+      removal,
+    ];
     const messages = createMessages(
       outbox,
       alice.pubkey,
-      (id) => events.find((event) => event.id === id),
+      (id) => [original, media, reply, theirs, gone].find((e) => e.id === id),
+      // The emoji catalog no longer has :party:.
       () => [],
       () => {},
       undefined,
@@ -186,46 +209,39 @@ describe("cross-client rich content compatibility", () => {
       undefined,
       undefined,
       undefined,
-      (id) => {
-        const row = foldMessages(channel, relay.pubkey, events, {
+      async (target) => {
+        const row = foldMessages(channel, relay.pubkey, relayHeld, {
           includeReplies: true,
-        }).find((item) => item.id === id);
-        return row && !loading
-          ? {
-              row,
-              edits: events.filter((event) =>
-                event.tags.some(
-                  ([name, value]) => name === "e" && value === id,
-                ),
-              ),
-            }
-          : undefined;
+        }).find((item) => item.id === target.id);
+        return row && { row, events: relayHeld };
       },
     );
-    // Until the window knows every edit, a claim could roll one back.
-    expect(() => messages.setThreadTitle(original, true)).toThrow(/loading/);
-    loading = false;
-    // A stale row from the caller: the host publishes the corrected body.
-    const id = messages.setThreadTitle(original, true);
+    // The caller's row is the original: the host publishes the corrected body.
+    const id = await messages.setThreadTitle(original, true);
     const claim = outbox.snapshot().find((item) => item.event.id === id)?.event;
     expect(claim).toMatchObject({
       kind: 40003,
       content: corrected.content,
-      tags: expect.arrayContaining([
-        ["e", original.id],
-        ["thread-title", "1"],
-      ]),
     });
+    expect(claim?.tags.filter(([name]) => name !== "client-id")).toEqual([
+      ["h", channel],
+      ["e", original.id],
+      party,
+      ["thread-title", "1"],
+    ]);
     if (!claim) throw new Error("missing claim");
     expect(claim.created_at).toBeGreaterThan(corrected.created_at);
-    expect(fold([original, corrected, claim as EventData])).toMatchObject({
-      content: corrected.content,
+    // The claimed row shows what the message showed, as a title.
+    expect(fold([original, corrected, claim as EventData])).toEqual({
+      ...fold([original, corrected]),
+      editId: claim.id,
       threadTitle: true,
       threadTitleFromEdit: true,
     });
-    // A row the title line can't show, a reply, or someone else's message.
-    for (const event of [media, reply, theirs])
-      expect(() => messages.setThreadTitle(event, true)).toThrow();
+    // A row the title line can't show, a reply, someone else's message, and
+    // one deleted since it loaded.
+    for (const event of [media, reply, theirs, gone])
+      await expect(messages.setThreadTitle(event, true)).rejects.toThrow();
   });
 });
 

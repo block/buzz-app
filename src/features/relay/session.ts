@@ -97,6 +97,7 @@ import { objectBody } from "./body";
 import { agentAudience, detailsBrief, messageAudience } from "./audience";
 import type {
   ChannelList,
+  ChannelMessage,
   ChannelReadOptions,
   ChannelSummary,
 } from "./contracts";
@@ -163,7 +164,7 @@ import {
 import { createMessages, replyInvocationIntents } from "./messages";
 import { createOwnerMentionStore } from "./owner-mentions";
 import { retryRead } from "./read-retry";
-import { messageAuthor } from "./fold";
+import { foldMessages, messageAuthor } from "./fold";
 import { createThreadView, resumeAfter, type ThreadResume } from "./threads";
 import { ByteLru } from "./budget";
 import { createRelayProfiler } from "./profiling";
@@ -3589,7 +3590,72 @@ export function createRelaySession(
         // find() also reads the local writes, which can change apart from the
         // outbox snapshot a caller holds.
         () => `${evidenceRevision()}:${localWritesRevision()}`,
-        channels.settledMessage,
+        transport
+          ? async (
+              original: EventData,
+            ): Promise<
+              { row: ChannelMessage; events: readonly EventData[] } | undefined
+            > => {
+              const channelId = original.tags.find(
+                ([name]) => name === "h",
+              )?.[1];
+              if (!channelId) return undefined;
+              const settings = {
+                signal: AbortSignal.any([
+                  lifetime.signal,
+                  AbortSignal.timeout(15_000),
+                ]),
+                priority: "foreground",
+              } as const;
+              // Strong reads: an edit made on another device a moment ago
+              // must be in the body a title decision republishes.
+              const scope = {
+                "#h": [channelId],
+                limit: 500,
+                consistency: "strong",
+              } as const;
+              const overlays: readonly EventData[] = await session.read(
+                [{ kinds: [5, 9005, 40003], "#e": [original.id], ...scope }],
+                settings,
+              );
+              const edits = overlays.filter((event) => event.kind === 40003);
+              const removals: readonly EventData[] = edits.length
+                ? await session.read(
+                    [
+                      {
+                        kinds: [5, 9005],
+                        "#e": edits.map((event) => event.id),
+                        ...scope,
+                      },
+                    ],
+                    settings,
+                  )
+                : [];
+              const unsent = local().flatMap(({ event, signed, refused }) =>
+                !refused &&
+                event.kind === 40003 &&
+                event.tags.some(
+                  ([name, value]) => name === "e" && value === original.id,
+                )
+                  ? [signed ?? event]
+                  : [],
+              );
+              const events = [
+                ...new Map(
+                  [original, ...overlays, ...removals, ...unsent].map(
+                    (event) => [event.id, event],
+                  ),
+                ).values(),
+              ];
+              const row = foldMessages(
+                channelId,
+                transport.relayAuthor,
+                events,
+                { signingAuthority: transport.archiveAuthority },
+              ).find((item) => item.id === original.id);
+              return row && { row, events };
+            }
+          : undefined,
       ),
       /** UI eligibility only; signing/publication recheck the same role proof. */
       canRetry(event: Pick<EventData, "kind" | "tags">) {

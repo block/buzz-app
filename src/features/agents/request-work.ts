@@ -74,7 +74,7 @@ function localRequests(
 ) {
   let byMessage = localByMessage.get(local);
   if (byMessage === undefined) {
-    localByMessage.set(local, null);
+    if (isStableArray(local)) localByMessage.set(local, null);
     return local.filter(
       (request) =>
         request.channelId === channelId && ids.has(request.messageId),

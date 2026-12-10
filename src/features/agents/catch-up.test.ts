@@ -9,6 +9,7 @@ import {
   delivered,
   finished,
   HEARD_LIMIT,
+  heardAfter,
   heardOf,
   readCheckpoints,
   readWindow,
@@ -532,4 +533,30 @@ it("lists what a cursor saved without an overlap passed, once a read with one go
   if (!again) throw new Error("no window");
   const done = finished(again, cut.heard, overlap);
   expect((await readWindow(all, done, 210, read))?.events ?? []).toEqual([]);
+});
+
+it("heardAfter matches heardOf at HEARD_LIMIT edges and equal-second id ties", () => {
+  const filled = heardOf(
+    { through: 100 },
+    Array.from({ length: HEARD_LIMIT - 1 }, (_, i) => ({
+      created_at: 200,
+      id: id(i + 1),
+    })),
+  );
+  // Equal created_at, higher id at HEARD_LIMIT - 1 (fast path).
+  const tieAfter = { created_at: 200, id: id(HEARD_LIMIT + 10) };
+  expect(heardAfter(filled, tieAfter)).toEqual(
+    heardOf(filled, [...(filled.heard ?? []), tieAfter]),
+  );
+  // Equal created_at, lower id at HEARD_LIMIT - 1 (fallback sort).
+  const tieBefore = { created_at: 200, id: id(0) };
+  expect(heardAfter(filled, tieBefore)).toEqual(
+    heardOf(filled, [...(filled.heard ?? []), tieBefore]),
+  );
+  // Reaching HEARD_LIMIT + 1 advances through via heardOf.
+  const full = heardAfter(filled, tieAfter);
+  const overflow = { created_at: 201, id: id(HEARD_LIMIT + 11) };
+  expect(heardAfter(full, overflow)).toEqual(
+    heardOf(full, [...(full.heard ?? []), overflow]),
+  );
 });

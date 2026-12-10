@@ -181,6 +181,7 @@ export class AppServer {
     };
   }
   private read(data: string) {
+    if (this.failure) return;
     // Always return to Tauri's channel handler, including malformed output or
     // a throwing consumer; otherwise the final exit event can be stranded.
     try {

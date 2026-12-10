@@ -1,3 +1,4 @@
+import { isStableArray } from "../../shared/freeze-array.ts";
 import type { ChannelSummary, Profile } from "../relay/contracts";
 import type { AgentLibrary } from "../agents/library";
 
@@ -10,61 +11,122 @@ export type MessageReference = {
   private?: true;
 };
 
-type ChannelIndex = {
-  /** Positions in the channels array of each open channel by exact name. */
-  byName: Map<string, number[]>;
-  /** The distinct name lengths, shortest first. */
-  lengths: number[];
-  /** The first code unit of every non-empty name. */
-  starts: Set<string>;
+const HASH_CODE = 35;
+
+type ChannelNode = {
+  next?: Map<number, ChannelNode>;
+  fail: ChannelNode;
+  out?: ChannelNode;
+  /** Positions in the channels array of open channels ending at this node. */
+  positions?: number[];
 };
+
+type ChannelIndex = {
+  root: ChannelNode;
+  hash: ChannelNode;
+};
+
 // The directory array stays the same object until a channel's name or state
-// changes, so the index is built once per directory, not once per keystroke.
+// changes, so the automaton is built once per stable directory, not per render.
 const channelIndexes = new WeakMap<readonly ChannelSummary[], ChannelIndex>();
-function channelIndex(channels: readonly ChannelSummary[]) {
+function channelIndex(channels: readonly ChannelSummary[]): ChannelIndex {
   const known = channelIndexes.get(channels);
   if (known) return known;
-  const byName = new Map<string, number[]>();
-  const starts = new Set<string>();
+  const rootNext = new Map<number, ChannelNode>();
+  const root = { next: rootNext } as ChannelNode;
+  root.fail = root;
+  const hash: ChannelNode = { fail: root };
+  rootNext.set(HASH_CODE, hash);
   channels.forEach((channel, position) => {
     if (channel.archived) return;
     // As `"#" + name` read it, so a channel without a name stays harmless.
     const name = String(channel.name);
-    const same = byName.get(name);
-    if (same) same.push(position);
-    else byName.set(name, [position]);
-    if (name) starts.add(name.charAt(0));
+    let node = hash;
+    for (let i = 0; i < name.length; i++) {
+      const code = name.charCodeAt(i);
+      let next = node.next;
+      if (!next) {
+        next = new Map();
+        node.next = next;
+      }
+      let child = next.get(code);
+      if (!child) {
+        child = { fail: root };
+        next.set(code, child);
+      }
+      node = child;
+    }
+    if (node.positions) node.positions.push(position);
+    else node.positions = [position];
   });
-  const lengths = [...new Set([...byName.keys()].map((name) => name.length))]
-    .filter((length) => length > 0)
-    .sort((a, b) => a - b);
-  const index = { byName, lengths, starts };
+  // Aho-Corasick failure and output links keep worst-case matching O(text.length)
+  // even on `#`-dense messages or channel names that contain `#`.
+  const queue: ChannelNode[] = [hash];
+  for (let head = 0; head < queue.length; head++) {
+    const current = queue[head];
+    if (!current?.next) continue;
+    for (const [code, child] of current.next) {
+      let fallback = current.fail;
+      while (fallback !== root && !fallback.next?.has(code))
+        fallback = fallback.fail;
+      const target = fallback.next?.get(code) ?? root;
+      child.fail = target === child ? root : target;
+      const out = child.fail.positions ? child.fail : child.fail.out;
+      if (out) child.out = out;
+      queue.push(child);
+    }
+  }
+  const index = { root, hash };
   channelIndexes.set(channels, index);
   return index;
 }
 
 /**
  * The open channels whose `#name` the text contains, in directory order. A name
- * can hold spaces and punctuation, so each `#` probes the names that start
- * right after it rather than splitting the text into slugs.
+ * can hold spaces and punctuation, so an Aho-Corasick automaton rooted at `#`
+ * jumps directly between `#` characters when idle and matches in O(text.length)
+ * without allocating substrings.
  */
 function mentionedChannels(text: string, channels: readonly ChannelSummary[]) {
-  if (!text.includes("#")) return [];
-  const { byName, lengths, starts } = channelIndex(channels);
+  if (!channels.length) return [];
+  let i = text.indexOf("#");
+  if (i < 0) return [];
+  if (!isStableArray(channels))
+    return channels.filter(
+      (channel) => !channel.archived && text.includes(`#${channel.name}`),
+    );
+  const { root, hash } = channelIndex(channels);
   const found = new Set<number>();
-  const empty = byName.get("");
-  for (
-    let hash = text.indexOf("#");
-    hash >= 0;
-    hash = text.indexOf("#", hash + 1)
-  ) {
-    const from = hash + 1;
-    for (const position of empty ?? []) found.add(position);
-    if (!starts.has(text.charAt(from))) continue;
-    for (const length of lengths) {
-      if (from + length > text.length) break;
-      for (const position of byName.get(text.slice(from, from + length)) ?? [])
-        found.add(position);
+  const seen = new Set<ChannelNode>();
+  if (hash.positions) {
+    for (const position of hash.positions) found.add(position);
+    seen.add(hash);
+  }
+  if (hash.next) {
+    let state = hash;
+    i++;
+    while (i < text.length) {
+      const code = text.charCodeAt(i);
+      while (state !== root && !state.next?.has(code)) state = state.fail;
+      const next = state.next?.get(code);
+      if (next) {
+        state = next;
+        i++;
+        for (
+          let out = state.positions ? state : state.out;
+          out && !seen.has(out);
+          out = out.out
+        ) {
+          seen.add(out);
+          if (out.positions)
+            for (const position of out.positions) found.add(position);
+        }
+      } else {
+        i = text.indexOf("#", i + 1);
+        if (i < 0) break;
+        state = hash;
+        i++;
+      }
     }
   }
   return [...found].sort((a, b) => a - b).flatMap((at) => channels[at] ?? []);

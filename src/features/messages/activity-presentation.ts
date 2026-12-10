@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { isStableArray } from "../../shared/freeze-array.ts";
 import type { ChannelMessage } from "../relay/contracts";
 import { useChannelActivitySubscription } from "../agents/use-channel-agent-activity";
 import type { RelaySession } from "../relay/session";
@@ -51,17 +52,19 @@ const publishedIndex = new WeakMap<
   Map<string, NonNullable<Snapshot["local"]>[number][]>
 >();
 function publishers(local: NonNullable<Snapshot["local"]>) {
-  let index = publishedIndex.get(local);
-  if (!index) {
-    index = new Map();
-    for (const entry of local)
-      for (const id of entry.publishedMessageIds ?? []) {
-        const entries = index.get(id);
-        if (!entries) index.set(id, [entry]);
-        else if (entries[entries.length - 1] !== entry) entries.push(entry);
-      }
-    publishedIndex.set(local, index);
+  const stable = isStableArray(local);
+  if (stable) {
+    const known = publishedIndex.get(local);
+    if (known) return known;
   }
+  const index = new Map<string, NonNullable<Snapshot["local"]>[number][]>();
+  for (const entry of local)
+    for (const id of entry.publishedMessageIds ?? []) {
+      const entries = index.get(id);
+      if (!entries) index.set(id, [entry]);
+      else if (entries[entries.length - 1] !== entry) entries.push(entry);
+    }
+  if (stable) publishedIndex.set(local, index);
   return index;
 }
 

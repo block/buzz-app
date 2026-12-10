@@ -318,11 +318,14 @@ export function liveContinuous(
   value: unknown,
   channels: readonly string[],
 ): string[] {
-  return Array.isArray(value)
-    ? [...new Set(value)].filter(
-        (id): id is string => typeof id === "string" && listHas(channels, id),
-      )
-    : [];
+  if (!Array.isArray(value)) return [];
+  const allowed =
+    channels.length < LIST_SET_MIN ? undefined : new Set(channels);
+  return [...new Set(value)].filter(
+    (id): id is string =>
+      typeof id === "string" &&
+      (allowed ? allowed.has(id) : channels.includes(id)),
+  );
 }
 export type LiveCallbacks = {
   /** Legacy/missing provenance reconciles quietly; it is never implicitly fresh. */

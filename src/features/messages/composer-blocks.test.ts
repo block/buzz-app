@@ -18,6 +18,7 @@ const {
   bullet_list,
   code_block,
   doc,
+  heading,
   list_item,
   ordered_list,
   paragraph,
@@ -283,5 +284,44 @@ it("lifts out of a list item or blockquote when Backspace starts at offset 0", (
   const unquoted = run(at(quoted, 2), composerJoinBackward);
   expect(unquoted?.doc.toJSON()).toEqual(
     doc.create(null, prose("hi")).toJSON(),
+  );
+});
+
+it("deletes a blank line above a heading or code block without stripping its format", () => {
+  const withHeading = doc.create(null, [
+    paragraph.create(),
+    heading.create({ level: 1 }, text("Title")),
+  ]);
+  const expectedHeading = doc.create(
+    null,
+    heading.create({ level: 1 }, text("Title")),
+  );
+  expect(run(at(withHeading, 3), composerJoinBackward)?.doc.toJSON()).toEqual(
+    expectedHeading.toJSON(),
+  );
+  expect(run(at(withHeading, 1), composerJoinForward)?.doc.toJSON()).toEqual(
+    expectedHeading.toJSON(),
+  );
+
+  const withCode = doc.create(null, [paragraph.create(), code("const x = 1;")]);
+  const expectedCode = doc.create(null, code("const x = 1;"));
+  expect(run(at(withCode, 1), composerJoinForward)?.doc.toJSON()).toEqual(
+    expectedCode.toJSON(),
+  );
+});
+
+it("joins a formatted paragraph into a preceding code block as plain text", () => {
+  const boldText = schema.text("bold", [schema.marks.bold.create()]);
+  const node = doc.create(null, [
+    code("code"),
+    paragraph.create(null, boldText),
+  ]);
+  const expected = doc.create(null, code("codebold"));
+
+  expect(run(at(node, 7), composerJoinBackward)?.doc.toJSON()).toEqual(
+    expected.toJSON(),
+  );
+  expect(run(at(node, 5), composerJoinForward)?.doc.toJSON()).toEqual(
+    expected.toJSON(),
   );
 });

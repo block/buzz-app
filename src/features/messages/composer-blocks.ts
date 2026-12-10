@@ -12,7 +12,8 @@ import {
   splitListItemKeepMarks,
 } from "prosemirror-schema-list";
 import {
-  chainCommands,
+  joinBackward,
+  joinForward,
   joinTextblockBackward,
   joinTextblockForward,
   lift,
@@ -23,6 +24,7 @@ import {
 } from "prosemirror-commands";
 import type { Command } from "prosemirror-state";
 import type { ResolvedPos } from "prosemirror-model";
+import type { EditorView } from "prosemirror-view";
 import {
   composerSchema as schema,
   projectComposerDocument,
@@ -544,14 +546,44 @@ export function composerCodeBlockExit(
     .setStoredMarks([]);
 }
 
-const liftBlockAtStart: Command = (state, dispatch, view) => {
+function atTextblockEdge(
+  state: EditorState,
+  forward: boolean,
+  view?: EditorView,
+): ResolvedPos | null {
   const { $from, empty } = state.selection;
-  if (
-    !empty ||
-    (view ? !view.endOfTextblock("backward", state) : $from.parentOffset > 0)
-  )
-    return false;
-  if ($from.depth < 2 || $from.index(-1) !== 0) return false;
+  if (!empty) return null;
+  const atEdge = view
+    ? view.endOfTextblock(forward ? "forward" : "backward", state)
+    : forward
+      ? $from.parentOffset === $from.parent.content.size
+      : $from.parentOffset === 0;
+  return atEdge ? $from : null;
+}
+
+function cutAcrossTextblocks($pos: ResolvedPos, forward: boolean): boolean {
+  if ($pos.parent.type.spec.isolating) return false;
+  for (let i = $pos.depth - 1; i >= 0; i--) {
+    const parent = $pos.node(i);
+    const hasSibling = forward
+      ? $pos.index(i) + 1 < parent.childCount
+      : $pos.index(i) > 0;
+    if (hasSibling) {
+      const $cut = $pos.doc.resolve(
+        forward ? $pos.after(i + 1) : $pos.before(i + 1),
+      );
+      return Boolean(
+        $cut.nodeBefore?.isTextblock && $cut.nodeAfter?.isTextblock,
+      );
+    }
+    if (parent.type.spec.isolating) break;
+  }
+  return false;
+}
+
+const liftBlockAtStart: Command = (state, dispatch, view) => {
+  const $from = atTextblockEdge(state, false, view);
+  if (!$from || $from.depth < 2 || $from.index(-1) !== 0) return false;
   const parent = $from.node(-1).type;
   if (parent === schema.nodes.list_item)
     return liftListItem(schema.nodes.list_item)(state, dispatch);
@@ -559,12 +591,22 @@ const liftBlockAtStart: Command = (state, dispatch, view) => {
   return false;
 };
 
-export const composerJoinBackward = chainCommands(
-  liftBlockAtStart,
-  joinTextblockBackward,
-);
+export const composerJoinBackward: Command = (state, dispatch, view) => {
+  if (liftBlockAtStart(state, dispatch, view)) return true;
+  const $from = atTextblockEdge(state, false, view);
+  if (!$from) return false;
+  return (
+    cutAcrossTextblocks($from, false) ? joinBackward : joinTextblockBackward
+  )(state, dispatch, view);
+};
 
-export const composerJoinForward = joinTextblockForward;
+export const composerJoinForward: Command = (state, dispatch, view) => {
+  const $from = atTextblockEdge(state, true, view);
+  if (!$from) return false;
+  return (
+    cutAcrossTextblocks($from, true) ? joinForward : joinTextblockForward
+  )(state, dispatch, view);
+};
 
 /** A line break continues the block; an empty last line exits it. The host
  * owns when Enter sends or requests a line break. */

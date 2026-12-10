@@ -1,10 +1,14 @@
-import { getEventHash, verifiedSymbol } from "nostr-tools";
 import { afterEach, expect, it, vi } from "vitest";
 import { BACKGROUND_MS } from "./background-lane";
-import type { RelayEvent } from "./events";
 import type { LiveCallbacks } from "./live";
 import { createRelaySession } from "./session";
-import { type Key, keypair, roster, scriptedTransport } from "./testing";
+import {
+  type Key,
+  keypair,
+  roster,
+  scriptedTransport,
+  unsigned,
+} from "./testing";
 
 // Messages in conversations that are not shown reach the session's
 // subscribers at a fixed rate. These cases send the same per-agent cadence
@@ -15,30 +19,6 @@ afterEach(() => vi.useRealTimers());
 
 const CHANNELS = 60;
 const epoch = 1_800_000_000;
-
-/** A message as the live callbacks receive it. The transport checks
- * signatures before those callbacks run, so these messages are not signed:
- * the fixed-rate case sends 1,750 of them, and signing took most of its time. */
-function message(
-  key: Key,
-  channelId: string,
-  at: number,
-  content: string,
-): RelayEvent {
-  const event = {
-    kind: 9,
-    pubkey: key.pubkey,
-    content,
-    created_at: at,
-    tags: [["h", channelId]],
-  };
-  return {
-    ...event,
-    id: getEventHash(event),
-    sig: "0".repeat(128),
-    [verifiedSymbol]: true,
-  };
-}
 
 function background() {
   const viewer = keypair(),
@@ -80,7 +60,14 @@ function background() {
     channelId: string,
     at = Math.floor(Date.now() / 1000),
   ) => {
-    const event = message(key, channelId, at, `message ${++serial}`);
+    // The fixed-rate case sends 1,750 messages; signing them would take
+    // most of its time.
+    const event = unsigned(key, {
+      kind: 9,
+      content: `message ${++serial}`,
+      created_at: at,
+      tags: [["h", channelId]],
+    });
     live.receive([event], { phase: "live", channelId });
     return event;
   };

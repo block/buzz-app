@@ -3,7 +3,7 @@ import { createAgentActivity } from "../agents/activity";
 import type { LiveSnapshot } from "./live";
 import { BACKGROUND_MS, backgroundClock } from "./background-lane";
 import { createTyping } from "./typing";
-import { keypair, signed } from "./testing";
+import { keypair, unsigned } from "./testing";
 
 // Live evidence for conversations that are not shown reaches subscribers at a
 // fixed rate. These cases send the same per-agent cadence from 50 and 300
@@ -20,7 +20,7 @@ const pulse = (
   at: number,
   key: ReturnType<typeof keypair>,
 ) =>
-  signed(key, {
+  unsigned(key, {
     kind: 20002,
     content: "",
     tags: [["h", channelId]],

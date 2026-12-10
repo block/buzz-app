@@ -5,7 +5,7 @@ import { Profiler } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { stubAvatarBrowserApis } from "../agents/avatar-testing";
 import type { RelaySession } from "../relay/session";
-import { keypair, signed } from "../relay/testing";
+import { keypair, unsigned } from "../relay/testing";
 import { createTyping } from "../relay/typing";
 import { TypingIndicator } from "./TypingIndicator";
 import { fixture } from "./typing-indicator-testing";
@@ -20,7 +20,7 @@ const pulse = (
   channelId: string,
   at: number,
 ) =>
-  signed(key, {
+  unsigned(key, {
     kind: 20002,
     content: "",
     tags: [["h", channelId]],

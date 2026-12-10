@@ -2,9 +2,12 @@ import { useLayoutEffect, type RefObject } from "react";
 
 /**
  * Preserve keyboard position when an activity owner retires or is replaced.
- * Controls marked `data-focus-handoff-skip` (an inline Stop that shows only on
- * hover or keyboard focus) never take focus, so Enter or Space can't act on a
- * hidden control.
+ * Focus moves to the nearest activity bubble, such as a queued request's,
+ * before any other button: agent avatars and names beside a bubble are
+ * profile buttons, and they often sit nearer. Controls marked
+ * `data-focus-handoff-skip` (an inline Stop that shows only on hover or
+ * keyboard focus) never take focus, so Enter or Space can't act on a hidden
+ * control.
  */
 export function useActivityFocusHandoff(owner: RefObject<HTMLElement | null>) {
   useLayoutEffect(() => {
@@ -25,7 +28,7 @@ export function useActivityFocusHandoff(owner: RefObject<HTMLElement | null>) {
             "[data-message-id] button:not([disabled])",
           ),
         ];
-        const target = buttons
+        const nearest = buttons
           .filter(
             (button) =>
               button.getClientRects().length &&
@@ -37,7 +40,10 @@ export function useActivityFocusHandoff(owner: RefObject<HTMLElement | null>) {
             (a, b) =>
               Math.abs(a.getBoundingClientRect().top - top) -
               Math.abs(b.getBoundingClientRect().top - top),
-          )[0];
+          );
+        const target =
+          nearest.find((button) => button.matches("[data-activity-summary]")) ??
+          nearest[0];
         (target ?? scope).focus({ preventScroll: true });
       });
     };

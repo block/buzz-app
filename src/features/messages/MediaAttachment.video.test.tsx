@@ -105,6 +105,37 @@ it.each([
   },
 );
 
+it.each(["loadedData", "playing"] as const)(
+  "keeps the poster overlay after play until %s arrives",
+  (readyEvent) => {
+    const posterUrl = "https://fixture.test/poster.jpg";
+    const { container } = render(
+      <MediaAttachment
+        attachment={{ ...videoAttachment, previewUrl: posterUrl }}
+        media={media}
+      />,
+    );
+    const video = container.querySelector("video");
+    const preview = container.querySelector("[data-video-preview]");
+    if (!video || !preview) throw new Error("Missing video preview");
+    Object.defineProperty(video, "readyState", {
+      configurable: true,
+      value: HTMLMediaElement.HAVE_METADATA,
+    });
+    const poster = () =>
+      container.querySelector(`img[src="${media(posterUrl)}"]`);
+    expect(poster()).not.toBeNull();
+
+    fireEvent.play(video);
+    expect(preview).toHaveAttribute("data-started", "true");
+    expect(preview).toHaveAttribute("data-playing", "true");
+    expect(poster()).not.toBeNull();
+
+    fireEvent[readyEvent](video);
+    expect(poster()).toBeNull();
+  },
+);
+
 it("tracks received video play, pause, time updates, and review handoff", () => {
   const onPlayback = vi.fn();
   const onOpenReview = vi.fn();

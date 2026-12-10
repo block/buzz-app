@@ -194,3 +194,56 @@ it("opens the reader's media menu on a right-click of the video it borrows", () 
     screen.getByRole("menuitem", { name: "Copy video URL" }),
   ).toBeInTheDocument();
 });
+
+it("keeps a borrowed postered video covered while buffering in the reader, and uncovers an already-decoded one", () => {
+  const postered = {
+    ...video,
+    previewUrl: "https://files.test/poster.jpg",
+  };
+  render(row([postered]));
+  const brief = document.querySelector("video");
+  if (!brief) throw new Error("Missing brief video");
+  Object.defineProperty(brief, "readyState", {
+    configurable: true,
+    value: HTMLMediaElement.HAVE_METADATA,
+  });
+
+  const reader = render(
+    <MediaAttachment
+      attachment={postered}
+      media={media}
+      handoff={{ messageId: "root", reader: true }}
+    />,
+  );
+  expect(
+    reader.container.querySelector('img[src*="poster.jpg"]'),
+  ).toBeInTheDocument();
+
+  fireEvent.click(
+    within(reader.container).getByRole("button", { name: "Play video" }),
+  );
+  expect(
+    reader.container.querySelector('img[src*="poster.jpg"]'),
+  ).toBeInTheDocument();
+
+  Object.defineProperty(brief, "readyState", {
+    configurable: true,
+    value: HTMLMediaElement.HAVE_CURRENT_DATA,
+  });
+  fireEvent.loadedData(brief);
+  expect(
+    reader.container.querySelector('img[src*="poster.jpg"]'),
+  ).not.toBeInTheDocument();
+  reader.unmount();
+
+  const secondReader = render(
+    <MediaAttachment
+      attachment={postered}
+      media={media}
+      handoff={{ messageId: "root", reader: true }}
+    />,
+  );
+  expect(
+    secondReader.container.querySelector('img[src*="poster.jpg"]'),
+  ).not.toBeInTheDocument();
+});

@@ -83,20 +83,24 @@ it.each([true, false])(
 );
 
 it.each([
-  [undefined, "auto"],
-  ["https://fixture.test/poster.jpg", "metadata"],
-])(
-  "preloads an inline video fully only without a poster (%s)",
-  (previewUrl, preload) => {
+  [undefined, undefined, false, "auto"],
+  ["https://fixture.test/poster.jpg", undefined, false, "metadata"],
+  ["https://fixture.test/poster.jpg", "none", false, "none"],
+  [undefined, "none", true, "none"],
+] as const)(
+  "caps auto preload to metadata without raising none (%s, %s, compact=%s)",
+  (previewUrl, preload, compact, expected) => {
     const { container } = render(
       <MediaAttachment
         attachment={{ ...videoAttachment, ...(previewUrl && { previewUrl }) }}
         media={media}
+        {...(preload && { preload })}
+        compact={compact}
       />,
     );
     expect(container.querySelector("video")).toHaveAttribute(
       "preload",
-      preload,
+      expected,
     );
   },
 );
@@ -748,10 +752,12 @@ it("reuses a captured opening frame when a virtualized preview remounts", async 
   const url = "https://fixture.test/remount.mp4";
   const first = mountCapturable(url);
   expect(first.video).not.toHaveAttribute("poster");
+  expect(first.video).toHaveAttribute("preload", "auto");
   fireEvent.loadedData(first.video);
   expect(first.seek).toHaveBeenCalledWith(0.1);
   fireEvent.seeked(first.video);
   await waitFor(() => expect(first.video).toHaveAttribute("poster", FRAME));
+  expect(first.video).toHaveAttribute("preload", "metadata");
   const poster = first.container.querySelector(`img[src="${FRAME}"]`);
   if (!poster) throw new Error("Missing poster");
   // jsdom decodes nothing; give the painted frame its size.
@@ -761,6 +767,7 @@ it("reuses a captured opening frame when a virtualized preview remounts", async 
 
   const second = mountCapturable(url);
   expect(second.video).toHaveAttribute("poster", FRAME);
+  expect(second.video).toHaveAttribute("preload", "metadata");
   // A new element would paint empty for a frame in WebKit.
   expect(second.container.querySelector(`img[src="${FRAME}"]`)).toBe(poster);
   expect(second.video.style.getPropertyValue("--media-ratio")).toBe(

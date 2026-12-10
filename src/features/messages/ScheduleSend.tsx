@@ -443,7 +443,7 @@ export function ScheduleSend({
               if (opened) setOpen(false);
               return opened;
             }}
-            items={here}
+            items={here.filter(needsAttention)}
             scheduled={scheduled}
             unavailable={state.unavailable === true}
             loading={state.status === "loading"}

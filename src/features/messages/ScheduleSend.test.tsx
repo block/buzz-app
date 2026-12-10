@@ -401,3 +401,25 @@ it("keeps the exact send time when a reschedule leaves the fields untouched", as
   await user.click(screen.getByRole("button", { name: "Reschedule" }));
   expect(confirm).toHaveBeenCalledWith(initial);
 });
+
+it("lists only rows that still need attention, not sent ones", async () => {
+  const user = userEvent.setup();
+  const pending = row({});
+  const sent = row({
+    id: "s".repeat(32),
+    state: "sent",
+    message: {
+      id: "m2",
+      pubkey: "p",
+      created_at: NOW,
+      kind: 9,
+      tags: [["h", "c1"]],
+      content: "already out",
+    },
+  });
+  render(<Schedule scheduled={scheduler([pending, sent])} />);
+
+  await openList(user, 1);
+  expect(screen.getByText("see you Monday")).toBeInTheDocument();
+  expect(screen.queryByText("already out")).not.toBeInTheDocument();
+});

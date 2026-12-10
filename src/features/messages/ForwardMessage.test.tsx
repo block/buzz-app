@@ -12,6 +12,8 @@ import {
 import userEvent from "@testing-library/user-event";
 import type { ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { composerDOMFixture } from "./composer-testing";
+import { writeView } from "../../shared/view-state";
 import {
   MenuItem,
   MenuPopup,
@@ -143,6 +145,9 @@ function pendingForward(note = "Saved note"): OutgoingEvent {
     delivery: "unknown",
   };
 }
+composerDOMFixture();
+const emptyEmoji = { status: "ready", entries: [] };
+const emptyLibrary = { status: "ready", definitions: [], identities: [] };
 function setup({
   saved = [] as OutgoingEvent[],
   nested = false,
@@ -215,6 +220,7 @@ function setup({
     acknowledge: vi.fn(async (id: string) =>
       publish(operations.filter((item) => item.event.id !== id)),
     ),
+    supports: () => true,
   };
   const messages = {
     forwardProblem: vi.fn<RelaySession["messages"]["forwardProblem"]>(
@@ -271,6 +277,16 @@ function setup({
     profiles: { snapshot: () => profiles, subscribe: () => () => {} },
     agentChoices: { snapshot: () => choices, subscribe: () => () => {} },
     media: (url: string) => url,
+    emoji: {
+      snapshot: () => emptyEmoji,
+      subscribe: () => () => {},
+      ensure: async () => {},
+    },
+    agentLibrary: {
+      snapshot: () => emptyLibrary,
+      subscribe: () => () => {},
+      refresh: async () => {},
+    },
     thread: () => {
       const snapshot = unavailable
         ? { status: "ready", replies: [], canLoadMore: false }
@@ -566,7 +582,7 @@ it("keeps an uncertain send locked and retries its exact event without another D
   ).not.toBeNull();
   expect(
     screen.getByRole("textbox", { name: "Note (optional)" }),
-  ).toBeDisabled();
+  ).toHaveAttribute("aria-disabled", "true");
   expect(retry).toBeEnabled();
   await user.click(screen.getByRole("button", { name: "Cancel" }));
   await user.click(screen.getByRole("button", { name: "Forward another" }));
@@ -603,7 +619,7 @@ it("restores a saved forward after reload and confirms its exact event instead o
   );
   expect(
     screen.getByRole("textbox", { name: "Note (optional)" }),
-  ).toBeDisabled();
+  ).toHaveAttribute("aria-disabled", "true");
   await user.click(retry);
   await waitFor(() =>
     expect(
@@ -748,7 +764,7 @@ it("keeps pending work through passive Back and completes without replay on Forw
     expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
     expect(
       screen.getByRole("textbox", { name: "Note (optional)" }),
-    ).toBeDisabled();
+    ).toHaveAttribute("aria-disabled", "true");
     act(() => navigation.back());
     await waitFor(() =>
       expect(
@@ -770,14 +786,43 @@ it("keeps pending work through passive Back and completes without replay on Forw
   expect(messages.send).toHaveBeenCalledTimes(1);
 });
 
-it("keeps the quoted snapshot renderable when a literal note contains an unclosed Markdown fence", async () => {
+it("tags the note's mentions on the forward, naming outsiders as references", async () => {
+  const user = userEvent.setup();
+  const { messages } = setup();
+  const morgan = "d".repeat(64);
+  // The note keeps its draft under the dialog's own key.
+  const id = "00000000-0000-4000-8000-000000000000";
+  vi.spyOn(crypto, "randomUUID").mockReturnValue(id);
+  writeView(scope, `message:forward-note:${id}`, {
+    text: "@Avery Chen and @Morgan Lee",
+    recipients: [
+      { pubkey: recipient, name: "Avery Chen", start: 0, end: 11 },
+      { pubkey: morgan, name: "Morgan Lee", start: 16, end: 27 },
+    ],
+  });
+  await choose(user);
+  await waitFor(() =>
+    expect(
+      screen.getByRole("textbox", { name: "Note (optional)" }),
+    ).toHaveTextContent("@Avery Chen and @Morgan Lee"),
+  );
+  await user.click(
+    screen.getByRole("button", { name: "Forward to Avery Chen" }),
+  );
+  await waitFor(() => expect(messages.forward).toHaveBeenCalledOnce());
+  expect(messages.forward.mock.calls[0]?.[5]).toEqual({
+    mentions: [recipient],
+    references: [morgan],
+  });
+});
+it("keeps the quoted snapshot renderable when the note holds a code block", async () => {
   const user = userEvent.setup();
   const { messages } = setup();
   await choose(user);
-  const note = "```\nPlease check this";
+  // The note is a composer: a fence starts a code block, closed on send.
   await user.type(
     screen.getByRole("textbox", { name: "Note (optional)" }),
-    note,
+    "```{Shift>}{Enter}{/Shift}Please check this",
   );
   await user.click(
     screen.getByRole("button", { name: "Forward to Avery Chen" }),
@@ -804,9 +849,7 @@ it("keeps the quoted snapshot renderable when a literal note contains an unclose
   expect(document.querySelector("blockquote")).toHaveTextContent(
     "Source message",
   );
-  expect(screen.getByText(/Please check this/).innerHTML).toBe(
-    "```<br>Please check this",
-  );
+  expect(screen.getByText(/Please check this/)).toBeVisible();
 });
 
 it.each([true, false])(

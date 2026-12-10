@@ -20,8 +20,6 @@ import {
 } from "react";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
-import { Field } from "../../shared/design-system/ui/Field";
-import { Textarea } from "../../shared/design-system/ui/Textarea";
 import { ToastNotice } from "../../shared/design-system/ui/Toast";
 import { useForwardSource } from "./use-forward-source";
 import { ForwardedMessage } from "./ForwardedMessage";
@@ -39,6 +37,11 @@ import {
   useVerifiedNames,
   withVerifiedNames,
 } from "../profiles/useVerifiedNames";
+import type {
+  ComposerTool,
+  ContributionReader,
+  ConversationExtensions,
+} from "../conversation/contracts";
 import type { Navigation } from "../navigation/controller";
 import type { OpenTarget } from "../navigation/targets";
 import type { ChannelMessage, ChannelSummary } from "../relay/contracts";
@@ -46,6 +49,17 @@ import type { OutgoingEvent } from "../relay/outbox";
 import { splitPartition } from "../relay/partition";
 import type { RelaySession } from "../relay/session";
 import styles from "./ForwardMessage.module.css";
+import { MessageComposer } from "./MessageComposer";
+import { composerMarkdown } from "./composer-markdown";
+import { ComposerScopeProvider } from "./composer-overlay";
+import { DraftMentionRoster } from "./draft-mention-roster";
+import { reserveDirectMessageMentions } from "./mention-admission";
+import {
+  hostComposerProvenance,
+  mentionDraft,
+  type MentionDraft,
+} from "./mention-draft";
+import { clearView, readView } from "../../shared/view-state";
 
 type Source = Extract<OpenTarget, { kind: "conversation" }> & {
   forward: string;
@@ -141,16 +155,24 @@ const isPendingSource = (
   target.forward === pending.source.forward &&
   target.channelId === pending.source.channelId;
 
+const toolless: readonly never[] = [];
+const noTools: ContributionReader<ComposerTool> = {
+  snapshot: () => toolless,
+  subscribe: () => () => {},
+};
+
 export function ForwardMessageProvider({
   session,
   scope,
   navigation,
+  extensions,
   renderDialog = false,
   children,
 }: {
   session: RelaySession;
   scope: string;
   navigation: Navigation | undefined;
+  extensions?: ConversationExtensions | undefined;
   renderDialog?: boolean;
   children: ReactNode;
 }) {
@@ -299,6 +321,7 @@ export function ForwardMessageProvider({
             session={session}
             scope={scope}
             navigation={navigation}
+            extensions={extensions}
             source={source}
             recovered={
               pending && isPendingSource(pending, source) ? pending : undefined
@@ -343,6 +366,7 @@ function ForwardMessageDialog({
   session,
   scope,
   navigation,
+  extensions,
   source,
   recovered,
   open,
@@ -353,6 +377,7 @@ function ForwardMessageDialog({
   session: RelaySession;
   scope: string;
   navigation: Navigation;
+  extensions: ConversationExtensions | undefined;
   source: Source;
   recovered: PendingForward | undefined;
   open: boolean;
@@ -366,14 +391,49 @@ function ForwardMessageDialog({
   const [channel, setChannel] = useState<RecipientChannel | undefined>(
     recovered?.channel,
   );
-  const [note, setNote] = useState(() => recovered?.note ?? "");
+  // The note is a composer, so it completes and tags mentions like any
+  // message. Its draft lives only as long as this dialog.
+  const [noteChannel] = useState(() => crypto.randomUUID());
+  const noteKey = `message:forward-note:${noteChannel}`;
+  const [draft, setDraft] = useState(() =>
+    mentionDraft(recovered?.note ?? readView<unknown>(scope, noteKey, "")),
+  );
+  const note = composerMarkdown(draft);
+  const [noteRevision, setNoteRevision] = useState(0);
+  const [noteFocus, setNoteFocus] = useState(0);
+  useEffect(() => {
+    // Mentions in a note to people follow the DM it opens.
+    const release = reserveDirectMessageMentions(noteChannel);
+    return () => {
+      release();
+      clearView(scope, noteKey);
+    };
+  }, [scope, noteChannel, noteKey]);
+  // A channel destination completes from its members; people from the picks.
+  const roster = useMemo(
+    () => (channel ? undefined : { recipients: people }),
+    [channel, people],
+  );
+  // Completions and their chips only: the forward carries no note attachments.
+  const noteExtensions = useMemo(
+    () =>
+      extensions && {
+        tools: noTools,
+        inline: extensions.inline,
+        ...(extensions.completions
+          ? { completions: extensions.completions }
+          : {}),
+      },
+    [extensions],
+  );
   const restored = useRef(recovered?.id);
   // The outbox can finish loading after the dialog mounts.
   if (recovered && restored.current !== recovered.id) {
     restored.current = recovered.id;
     setPeople(recovered.people);
     setChannel(recovered.channel);
-    setNote(recovered.note);
+    setDraft(mentionDraft(recovered.note));
+    setNoteRevision((revision) => revision + 1);
   }
   const [typed, setTyped] = useState(false);
   const [pending, setPending] = useState(false);
@@ -384,7 +444,6 @@ function ForwardMessageDialog({
     navigation?: { label: string; open(): void };
   }>();
   const fields = useRef<HTMLDivElement>(null);
-  const noteField = useRef<HTMLTextAreaElement>(null);
   const operation = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => operation.current?.abort(), []);
   // Labels follow current verification, then the current profile name.
@@ -467,7 +526,8 @@ function ForwardMessageDialog({
   };
 
   const locked = pending || !!recovered;
-  const submit = async () => {
+  const submit = async (current: MentionDraft = draft) => {
+    const note = composerMarkdown(current);
     if (
       !open ||
       (!channel && !people.length) ||
@@ -540,6 +600,17 @@ function ForwardMessageDialog({
         validateRecipient();
         if (!forwardRow)
           throw new Error("Couldn’t load this message. Try again.");
+        // Anyone named outside a DM is a reference, as in a DM.
+        const tagged = current.recipients.map((person) => person.pubkey);
+        const members = channel
+          ? undefined
+          : new Set([session.viewer, ...people.map((person) => person.pubkey)]);
+        const mentions = members
+          ? tagged.filter((key) => members.has(key))
+          : tagged;
+        const references = members
+          ? tagged.filter((key) => !members.has(key))
+          : [];
         sent = saved ?? {
           id: session.messages.forward(
             channelId,
@@ -564,6 +635,7 @@ function ForwardMessageDialog({
                 note,
               }),
             },
+            tagged.length ? { mentions, references } : undefined,
           ),
           channelId,
           people,
@@ -584,7 +656,9 @@ function ForwardMessageDialog({
       lock(false);
       setPeople([]);
       setChannel(undefined);
-      setNote("");
+      setDraft(mentionDraft(""));
+      clearView(scope, noteKey);
+      setNoteRevision((revision) => revision + 1);
       close();
       const { id, channelId } = sent;
       const to = sent.channel
@@ -723,19 +797,42 @@ function ForwardMessageDialog({
             searchOnly
             onChange={setPeople}
             onTyped={setTyped}
-            onComplete={() => noteField.current?.focus()}
+            onComplete={() => setNoteFocus((request) => request + 1)}
           />
-          <Field label="Note (optional)">
-            <Textarea
-              ref={noteField}
-              rows={2}
-              style={{ minHeight: 0, fieldSizing: "content" }}
-              maxLength={4096}
-              value={note}
-              disabled={locked}
-              onChange={(event) => setNote(event.target.value)}
-            />
-          </Field>
+          {/* Its own view: the note must not dock as the conversation's composer. */}
+          <div className={styles.note}>
+            <ComposerScopeProvider local>
+              <DraftMentionRoster.Provider value={roster}>
+                <MessageComposer
+                  evidenceOwner={hostComposerProvenance}
+                  key={`${noteKey}:${noteRevision}`}
+                  session={session}
+                  scope={scope}
+                  extensions={noteExtensions}
+                  channelId={channel?.id ?? noteChannel}
+                  channelName={destinationName || "recipients"}
+                  label="Note (optional)"
+                  placeholder="Add a note (optional)"
+                  focusRequest={noteFocus}
+                  submission={{
+                    draftKey: noteKey,
+                    recoveredDraft: recovered
+                      ? mentionDraft(recovered.note)
+                      : undefined,
+                    locked,
+                    disabled:
+                      locked ||
+                      !!forwardProblem ||
+                      (!channel && !people.length) ||
+                      (!row && !recovered) ||
+                      typed,
+                    onDraftChange: setDraft,
+                    submit: (next) => void submit(next),
+                  }}
+                />
+              </DraftMentionRoster.Provider>
+            </ComposerScopeProvider>
+          </div>
           {open &&
             (sourceSnapshot && row ? (
               <ForwardedMessage

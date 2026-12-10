@@ -100,6 +100,7 @@ export type {
   PluginSwitchProps,
   PluginTab,
   PluginTabsProps,
+  PluginToastOptions,
   PluginTooltipProps,
   PluginUi,
   PluginUserStatusProps,

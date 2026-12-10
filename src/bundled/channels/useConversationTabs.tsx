@@ -1204,7 +1204,6 @@ export function useConversationTabs({
           <div className={panelStyles.content}>
             <PanelView
               panel={entry.panel}
-              opening={entry}
               target={entry.target}
               context={{
                 channelId: entry.channelId,

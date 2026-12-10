@@ -493,4 +493,23 @@ mod tests {
             assert_eq!(ids, fi, "{mode}");
         }
     }
+
+    #[test]
+    fn federated_identity_servers_cover_added_and_opt_out_configs() {
+        let directory = tempfile::tempdir().unwrap();
+        let local = directory.path().join(".env.local");
+        let fixture = r#"{"version":1,"id":"ci-fi","identityOrigin":"https://identity.example.test","communityHosts":["relay.example.test"],"adapterBase":"https://identity.example.test/api/goose/nip-fa","apiBasePath":"/api/goose/"}"#;
+        let added = super::federated_identity_servers(&local, |key| match key {
+            super::FEDERATED_IDENTITY => Some(fixture.to_string()),
+            "BUZZ_BUILDERLAB_URL" => Some(String::new()),
+            _ => None,
+        });
+        let added_ids: Vec<_> = added.iter().map(|config| config.id.as_str()).collect();
+        assert_eq!(added_ids, ["ci-fi", "bb-public"]);
+
+        let opt_out = super::federated_identity_servers(&local, |key| {
+            (key == super::FEDERATED_IDENTITY).then(String::new)
+        });
+        assert!(opt_out.is_empty());
+    }
 }

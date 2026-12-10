@@ -214,12 +214,11 @@ jobs:
           ./bin/node scripts/check-vendored-advisories.mjs
       - name: Rust formatting
         run: ./bin/cargo fmt --all --check
-      - name: Rust lint
-        run: ./bin/cargo clippy --workspace --locked --all-targets -- -D warnings
-      # Stage resources before Cargo; verify the executable that the full test
-      # run builds, before FI variants change its configuration.
+      # Stage resources before Cargo so resources/bin stays stable across clippy and tests.
       - name: Stage bundled buzz CLI
         run: ./bin/node scripts/build-buzz-cli.mjs --dev
+      - name: Rust lint
+        run: ./bin/cargo clippy --workspace --locked --all-targets -- -D warnings
       # --workspace includes Tauri, unlike the default Cargo member selection.
       # nextest runs unit/integration binaries in parallel; cargo test covers
       # doctests for the library crates that define them (avoiding an extra
@@ -228,8 +227,17 @@ jobs:
         run: |
           ./bin/cargo nextest run --workspace --locked --no-tests=warn
           ./bin/cargo test -p ifc-core -p buzz-ifc -p buzz-pairing --locked --doc
+      # Verify executables built under the default configuration before FI variants
+      # change buzzodz-plugins's build environment.
       - name: Bundled buzz CLI
         run: ./bin/node scripts/test-buzz-cli.mjs --prebuilt
+      - name: Scheduled agent command identity
+        run: ./bin/node scripts/test-agent-command.mjs
+      - name: Native-backed Node integration tests
+        run: ./bin/node --test tests/integration/plugin-cli.test.mjs tests/integration/plugin-manager-lock.test.mjs
+      # buzzodz-plugins covers bundled Builderlab HostGrants under configured and
+      # opt-out FI env vars; src-tauri/build.rs's build_config tests cover Buzz's
+      # build-script FI resolution without recompiling the full Buzz crate twice.
       - name: FI Builderlab build and grant tests
         env:
           # Fixture authority only; never use a release's real configuration.
@@ -238,19 +246,12 @@ jobs:
           BUZZ_BUILDERLAB_URL: ""
         run: |
           ./bin/cargo nextest run -p buzzodz-plugins --lib --locked
-          ./bin/cargo nextest run -p Buzz --lib --locked host_request
           ./bin/pnpm exec vite build
       - name: FI opt-out build and grant tests
         env:
           # An empty value opts out of every sign-in server, the built-in one too.
           BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG: ""
-        run: |
-          ./bin/cargo nextest run -p buzzodz-plugins --lib --locked
-          ./bin/cargo nextest run -p Buzz --lib --locked host_request
-      - name: Scheduled agent command identity
-        run: ./bin/node scripts/test-agent-command.mjs
-      - name: Native-backed Node integration tests
-        run: ./bin/node --test tests/integration/plugin-cli.test.mjs tests/integration/plugin-manager-lock.test.mjs
+        run: ./bin/cargo nextest run -p buzzodz-plugins --lib --locked
 
   node_integration:
     if: github.event_name != 'workflow_dispatch'

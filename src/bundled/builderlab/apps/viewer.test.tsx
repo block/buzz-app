@@ -11,7 +11,12 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import type { BrowserViewProps } from "../../../features/browser/api";
-import type { PanelProps } from "../../../features/panels/service";
+import type {
+  PanelOpenRequest,
+  PanelProps,
+} from "../../../features/panels/service";
+import type { AddedTool } from "../../../buzz-mcp/session-tools";
+import type { BuzzClient } from "../../../buzz-mcp/client";
 import { applyApps } from "./index";
 import { deferred, createTestSession } from "../test-helpers";
 import type { Credential } from "../session";
@@ -30,6 +35,10 @@ afterEach(() => {
 function setup(loginAvailable = true, openSignIn?: () => void) {
   vi.stubEnv("VITE_BUZZ_BUILDERLAB_URL", "https://login.example");
   vi.stubEnv("VITE_BUZZ_BUILDERLAB_APPS_DOMAIN", "apps.example");
+  vi.stubEnv(
+    "VITE_BUZZ_BUILDERLAB_APPS_CONTROL_PLANE",
+    "https://control.example",
+  );
   const acquire = vi.fn(async () => ({
     revision: "first-private-token",
     account: {
@@ -46,13 +55,14 @@ function setup(loginAvailable = true, openSignIn?: () => void) {
     createElement("div", { "aria-label": "App website" }),
   );
   const register = vi.fn();
+  const tools = new Map<string, AddedTool>();
   const ctx = {
     browser: { available: true, View: viewed },
     panels: {
       register,
-      requestOpen: vi.fn(() => true),
+      requestOpen: ({ target }: PanelOpenRequest) => panel.matches(target),
     },
-    agents: { addTool: vi.fn() },
+    agents: { addTool: (tool: AddedTool) => tools.set(tool.name, tool) },
     host: {},
   };
   applyApps(ctx as never, session, loginAvailable, undefined, openSignIn);
@@ -60,11 +70,16 @@ function setup(loginAvailable = true, openSignIn?: () => void) {
     matches(target: string): boolean;
     component: ComponentType<PanelProps>;
   };
-  return { session, acquire, revoke, viewed, panel };
+  const openApp = () => {
+    const tool = tools.get("apps_open");
+    if (!tool) throw new Error("apps_open was not registered");
+    return tool.call({} as BuzzClient, { channel: "channel" }, { url: APP });
+  };
+  return { session, acquire, revoke, viewed, panel, openApp };
 }
 
 it("lets Builderlab links open externally immediately and remembers the choice", async () => {
-  const { session, panel } = setup();
+  const { session, panel, openApp } = setup();
   const settings = (
     <BuilderlabSettings
       active={() => true}
@@ -95,6 +110,9 @@ it("lets Builderlab links open externally immediately and remembers the choice",
   expect(fireEvent.click(link)).toBe(true);
   expect(link).toHaveAttribute("href", APP);
   expect(link).toHaveAttribute("target", "_blank");
+  await expect(openApp()).resolves.toBe(
+    "Not opened in Buzz. Post the URL so your owner can open it.",
+  );
   view.unmount();
   render(settings);
   const restored = screen.getByRole("switch");
@@ -104,6 +122,7 @@ it("lets Builderlab links open externally immediately and remembers the choice",
   await user.keyboard(" ");
   expect(restored).toBeChecked();
   expect(fireEvent.click(link)).toBe(false);
+  await expect(openApp()).resolves.toBe("Opened beside the conversation.");
   session.dispose();
 });
 

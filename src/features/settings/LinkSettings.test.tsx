@@ -4,10 +4,23 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { LinkSettings } from "./LinkSettings";
-import {
-  openGitHubLinksInBuzz,
-  setOpenGitHubLinksInBuzz,
-} from "./link-preference";
+import { createLinkPreference } from "./link-preference";
+
+const preference = createLinkPreference(
+  "test.link-preference",
+  "test-link-preference-changed",
+);
+function Settings({ active }: { active(): boolean }) {
+  return (
+    <LinkSettings
+      active={active}
+      preference={preference}
+      label="Open links in Buzz"
+      description="Use the browser when off."
+      regionLabel="Link settings"
+    />
+  );
+}
 
 afterEach(() => {
   cleanup();
@@ -17,27 +30,27 @@ afterEach(() => {
 
 it("defaults to Buzz and persists browser opening across settings remounts", async () => {
   const user = userEvent.setup();
-  const view = render(<LinkSettings active={() => true} />);
+  const view = render(<Settings active={() => true} />);
   const toggle = screen.getByRole("switch", {
-    name: "Open GitHub links in Buzz",
+    name: "Open links in Buzz",
   });
   expect(toggle).toBeChecked();
   await user.click(toggle);
   expect(toggle).not.toBeChecked();
-  expect(openGitHubLinksInBuzz()).toBe(false);
+  expect(preference.read()).toBe(false);
   view.unmount();
-  render(<LinkSettings active={() => true} />);
+  render(<Settings active={() => true} />);
   const restored = screen.getByRole("switch");
   expect(restored).not.toBeChecked();
   restored.focus();
   await user.keyboard(" ");
   expect(restored).toBeChecked();
-  expect(openGitHubLinksInBuzz()).toBe(true);
+  expect(preference.read()).toBe(true);
 });
 
 it("updates mounted controls for another window's saved choice and storage clear", () => {
-  render(<LinkSettings active={() => true} />);
-  act(() => setOpenGitHubLinksInBuzz(false));
+  render(<Settings active={() => true} />);
+  act(() => preference.set(false));
   expect(screen.getByRole("switch")).not.toBeChecked();
   const key = localStorage.key(0);
   if (!key) throw new Error("Preference was not saved");
@@ -48,7 +61,7 @@ it("updates mounted controls for another window's saved choice and storage clear
     );
   });
   expect(screen.getByRole("switch")).toBeChecked();
-  act(() => setOpenGitHubLinksInBuzz(false));
+  act(() => preference.set(false));
   act(() => {
     localStorage.clear();
     window.dispatchEvent(
@@ -59,7 +72,7 @@ it("updates mounted controls for another window's saved choice and storage clear
 });
 
 it("retains the saved choice on write failure and allows retry", async () => {
-  render(<LinkSettings active={() => true} />);
+  render(<Settings active={() => true} />);
   const write = vi
     .spyOn(Storage.prototype, "setItem")
     .mockImplementation(() => {
@@ -67,7 +80,7 @@ it("retains the saved choice on write failure and allows retry", async () => {
     });
   await userEvent.click(screen.getByRole("switch"));
   expect(screen.getByRole("switch")).toBeChecked();
-  expect(openGitHubLinksInBuzz()).toBe(true);
+  expect(preference.read()).toBe(true);
   expect(screen.getByRole("alert")).toHaveTextContent(
     "Your choice could not be saved",
   );
@@ -78,20 +91,20 @@ it("retains the saved choice on write failure and allows retry", async () => {
 });
 
 it("does not save through an inactive settings contribution", async () => {
-  render(<LinkSettings active={() => false} />);
+  render(<Settings active={() => false} />);
   await userEvent.click(screen.getByRole("switch"));
   expect(screen.getByRole("switch")).toBeChecked();
   expect(localStorage.length).toBe(0);
 });
 
 it("preserves the default when storage cannot be read or has an unknown value", () => {
-  setOpenGitHubLinksInBuzz(false);
+  preference.set(false);
   const key = localStorage.key(0);
   if (!key) throw new Error("Preference was not saved");
   localStorage.setItem(key, "invalid");
-  expect(openGitHubLinksInBuzz()).toBe(true);
+  expect(preference.read()).toBe(true);
   vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
     throw new Error("Storage unavailable");
   });
-  expect(openGitHubLinksInBuzz()).toBe(true);
+  expect(preference.read()).toBe(true);
 });

@@ -484,6 +484,8 @@ export type MessageComposerProps = {
     onDraftChange?: ((draft: MentionDraft) => void) | undefined;
     /** False when the host's own button submits: Enter still does. */
     sendButton?: false;
+    /** Below the composer's own limit when the host's payload is smaller. */
+    maxLength?: number;
     /** `addressed`: the toolbar's agents, when they are held apart from the text. */
     submit: (
       draft: MentionDraft,
@@ -2208,9 +2210,11 @@ function Composer({
     }
     if (!canAttach) {
       refuseAttachment(
-        submission
+        submission?.attachments
           ? "Create this conversation before attaching files."
-          : "Uploads are unavailable on this connection.",
+          : submission
+            ? "Files can’t be attached here."
+            : "Uploads are unavailable on this connection.",
       );
       return;
     }
@@ -5407,7 +5411,7 @@ function Composer({
                 data-tab-focus=""
                 maxLength={Math.max(
                   0,
-                  16000 -
+                  (submission?.maxLength ?? 16000) -
                     [...(chatCards ?? []), ...(gifs ?? [])].reduce(
                       (size, card) => size + card.length + 2,
                       0,

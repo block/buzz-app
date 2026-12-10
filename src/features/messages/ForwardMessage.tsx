@@ -600,17 +600,17 @@ function ForwardMessageDialog({
         validateRecipient();
         if (!forwardRow)
           throw new Error("Couldn’t load this message. Try again.");
-        // Anyone named outside a DM is a reference, as in a DM.
+        // Anyone named outside the destination is a reference, not a mention.
         const tagged = current.recipients.map((person) => person.pubkey);
-        const members = channel
-          ? undefined
-          : new Set([session.viewer, ...people.map((person) => person.pubkey)]);
-        const mentions = members
-          ? tagged.filter((key) => members.has(key))
-          : tagged;
-        const references = members
-          ? tagged.filter((key) => !members.has(key))
-          : [];
+        const members = new Set(
+          channel
+            ? (session.channels
+                .list()
+                .channels.find((item) => item.id === channel.id)?.members ?? [])
+            : [session.viewer, ...people.map((person) => person.pubkey)],
+        );
+        const mentions = tagged.filter((key) => members.has(key));
+        const references = tagged.filter((key) => !members.has(key));
         sent = saved ?? {
           id: session.messages.forward(
             channelId,
@@ -828,6 +828,8 @@ function ForwardMessageDialog({
                       typed,
                     onDraftChange: setDraft,
                     sendButton: false,
+                    // A pasted forward link carries at most 4,096 characters.
+                    maxLength: 4096,
                     submit: (next) => void submit(next),
                   }}
                 />

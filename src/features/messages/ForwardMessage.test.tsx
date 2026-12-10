@@ -815,6 +815,38 @@ it("tags the note's mentions on the forward, naming outsiders as references", as
     references: [morgan],
   });
 });
+it("tags a channel's members from the note, naming outsiders as references", async () => {
+  const user = userEvent.setup();
+  const { channels, messages } = setup();
+  const morgan = "d".repeat(64);
+  channels.channels.push({
+    id: destination,
+    name: "design",
+    channelType: "stream",
+    members: [viewer, recipient],
+  } as ChannelSummary);
+  const id = "00000000-0000-4000-8000-000000000001";
+  vi.spyOn(crypto, "randomUUID").mockReturnValue(id);
+  writeView(scope, `message:forward-note:${id}`, {
+    text: "@Avery Chen and @Morgan Lee",
+    recipients: [
+      { pubkey: recipient, name: "Avery Chen", start: 0, end: 11 },
+      { pubkey: morgan, name: "Morgan Lee", start: 16, end: 27 },
+    ],
+  });
+  await user.click(screen.getByRole("button", { name: "Forward source" }));
+  await user.type(
+    screen.getByRole("combobox", { name: "Message recipients" }),
+    "#",
+  );
+  await user.click(await screen.findByRole("option", { name: /design/ }));
+  await user.click(screen.getByRole("button", { name: "Forward to #design" }));
+  await waitFor(() => expect(messages.forward).toHaveBeenCalledOnce());
+  expect(messages.forward.mock.calls[0]?.[5]).toEqual({
+    mentions: [recipient],
+    references: [morgan],
+  });
+});
 it("keeps the quoted snapshot renderable when the note holds a code block", async () => {
   const user = userEvent.setup();
   const { messages } = setup();

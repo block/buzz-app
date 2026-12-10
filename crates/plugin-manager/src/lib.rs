@@ -2336,7 +2336,7 @@ fn valid_hash(s: &str) -> Result<()> {
     }
 }
 fn hash(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    hex::encode(Sha256::digest(bytes))
 }
 fn read_limited(path: &Path) -> Result<String> {
     if !fs::symlink_metadata(path)

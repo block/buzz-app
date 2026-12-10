@@ -71,18 +71,6 @@
       "allowedVersions": "<0.17"
     },
     {
-      "description": "sha2 0.11 removes the LowerHex implementation used for artifact revisions.",
-      "matchManagers": ["cargo"],
-      "matchPackageNames": ["sha2"],
-      "allowedVersions": "<0.11"
-    },
-    {
-      "description": "hmac and hkdf 0.13 need digest 0.11, which the sha2 hold above keeps out.",
-      "matchManagers": ["cargo"],
-      "matchPackageNames": ["hmac", "hkdf"],
-      "allowedVersions": "<0.13"
-    },
-    {
       "description": "Huddle audio passes WebSocket streams to buzz-audio-client, so tokio-tungstenite must match the version it uses.",
       "matchManagers": ["cargo"],
       "matchPackageNames": ["tokio-tungstenite"],

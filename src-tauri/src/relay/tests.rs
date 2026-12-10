@@ -279,7 +279,7 @@ async fn native_http_signs_exact_bytes_and_never_follows_redirects() {
     assert_eq!(event["tags"][1], serde_json::json!(["method", "POST"]));
     assert_eq!(
         event["tags"][2],
-        serde_json::json!(["payload", format!("{:x}", Sha256::digest(body.as_bytes()))])
+        serde_json::json!(["payload", hex::encode(Sha256::digest(body.as_bytes()))])
     );
     // A fresh credential per dispatched request: a nonce and the current time.
     assert_eq!(event["tags"][3][0], "nonce");
@@ -330,7 +330,7 @@ fn verify(event: &serde_json::Value) {
     ]))
     .unwrap();
     let hash = Sha256::digest(serialized);
-    assert_eq!(event["id"], format!("{hash:x}"));
+    assert_eq!(event["id"], hex::encode(hash));
     let signature: secp256k1::schnorr::Signature = event["sig"].as_str().unwrap().parse().unwrap();
     let public: secp256k1::XOnlyPublicKey = event["pubkey"].as_str().unwrap().parse().unwrap();
     secp256k1::Secp256k1::verification_only()
@@ -3410,7 +3410,7 @@ async fn upload(
 }
 
 fn upload_descriptor(bytes: &[u8]) -> serde_json::Value {
-    let hash = format!("{:x}", Sha256::digest(bytes));
+    let hash = hex::encode(Sha256::digest(bytes));
     serde_json::json!({
         "url": format!("/media/{hash}"),
         "type": "application/octet-stream",
@@ -3430,7 +3430,7 @@ fn upload_reply(status: &str, body: &str) -> String {
 async fn upload_signs_the_exact_bytes_it_sends() {
     // ASCII: the fixture server compares lengths on decoded text.
     let body = b"PNG fixture bytes".to_vec();
-    let hash = format!("{:x}", Sha256::digest(&body));
+    let hash = hex::encode(Sha256::digest(&body));
     let descriptor = upload_descriptor(&body).to_string();
     let (base, task) = fixture_server(upload_reply("201 Created", &descriptor));
     let url = base.join("/upload").unwrap();
@@ -3745,7 +3745,7 @@ async fn read_state_unread_v2_codec_is_its_own_paired_shape() {
         );
         let secp = secp256k1::Secp256k1::new();
         let keypair = secp256k1::Keypair::from_seckey_byte_array(&secp, [1; 32]).unwrap();
-        event["id"] = format!("{hash:x}").into();
+        event["id"] = hex::encode(hash).into();
         event["sig"] = secp
             .sign_schnorr_no_aux_rand(&hash, &keypair)
             .to_string()
@@ -3873,7 +3873,7 @@ async fn thread_follows_codec_is_a_separate_exact_shape() {
     );
     let secp = secp256k1::Secp256k1::new();
     let keypair = secp256k1::Keypair::from_seckey_byte_array(&secp, [1; 32]).unwrap();
-    unreadable["id"] = format!("{hash:x}").into();
+    unreadable["id"] = hex::encode(hash).into();
     unreadable["sig"] = secp
         .sign_schnorr_no_aux_rand(&hash, &keypair)
         .to_string()
@@ -3925,7 +3925,7 @@ fn upload_hash_reads_exact_bytes_from_disk() {
     std::fs::write(&path, b"upload bytes").unwrap();
     let (size, hash) = upload_spool::hash_file(&path).unwrap();
     assert_eq!(size, 12);
-    assert_eq!(hash, format!("{:x}", Sha256::digest(b"upload bytes")));
+    assert_eq!(hash, hex::encode(Sha256::digest(b"upload bytes")));
     std::fs::write(&path, []).unwrap();
     assert!(upload_spool::hash_file(&path).is_err());
     assert!(validate_upload_size(0).is_err());
@@ -4379,7 +4379,7 @@ async fn converted_spool_streams_signed_output_then_removes_both_files() {
     assert!(body.windows(4).any(|part| part == b"ftyp"));
     assert_ne!(body, bytes);
     assert!(header.lines().any(|line| line == "content-type: video/mp4"));
-    let hash = format!("{:x}", Sha256::digest(&body));
+    let hash = hex::encode(Sha256::digest(&body));
     assert_eq!(tag(&blossom_event(&header), "x"), [hash.as_str()]);
     assert_eq!(response.body, upload_descriptor(&body).to_string());
     assert!(!path.exists());
@@ -4534,7 +4534,7 @@ fn upload_ingress_commands_validate_raw_chunks_and_finalize_owned_bytes() {
     .unwrap();
     let (spool, _) = app.state::<Spools>().take("valid").unwrap();
     assert_eq!(std::fs::read(spool.source()).unwrap(), b"abc");
-    assert_eq!(spool.hash, format!("{:x}", Sha256::digest(b"abc")));
+    assert_eq!(spool.hash, hex::encode(Sha256::digest(b"abc")));
     app.state::<Uploads>().finish("valid");
 }
 
@@ -4776,7 +4776,7 @@ mod federated_header {
             match body {
                 Some(body) => assert_eq!(
                     payload.unwrap()[1],
-                    format!("{:x}", Sha256::digest(body.as_bytes()))
+                    hex::encode(Sha256::digest(body.as_bytes()))
                 ),
                 None => assert!(payload.is_none()),
             }

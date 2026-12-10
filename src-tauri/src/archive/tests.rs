@@ -41,7 +41,7 @@ pub(crate) fn envelope_at(viewer: &str, kind: u16, serial: u64, created: u64) ->
     let hash = Sha256::digest(
         serde_json::to_vec(&json!([0, agent, created, kind, tags, content])).unwrap(),
     );
-    serde_json::from_value(json!({"id":format!("{hash:x}"),"pubkey":agent,"sig":Secp256k1::signing_only().sign_schnorr_no_aux_rand(&hash,&pair).to_string(),"created_at":created,"kind":kind,"tags":tags,"content":content})).unwrap()
+    serde_json::from_value(json!({"id":hex::encode(hash),"pubkey":agent,"sig":Secp256k1::signing_only().sign_schnorr_no_aux_rand(&hash,&pair).to_string(),"created_at":created,"kind":kind,"tags":tags,"content":content})).unwrap()
 }
 fn viewer() -> String {
     Keypair::from_secret_key(

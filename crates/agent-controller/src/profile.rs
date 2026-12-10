@@ -65,7 +65,7 @@ pub(crate) fn current(events: &[Value], author: &str) -> Result<Option<CurrentPr
         let hash = Sha256::digest(bytes);
         let key: XOnlyPublicKey = author.parse().map_err(|_| "Invalid profile key")?;
         let sig: Signature = event.sig.parse().map_err(|_| "Invalid profile signature")?;
-        if event.id != format!("{hash:x}")
+        if event.id != hex::encode(hash)
             || Secp256k1::verification_only()
                 .verify_schnorr(&sig, &hash, &key)
                 .is_err()

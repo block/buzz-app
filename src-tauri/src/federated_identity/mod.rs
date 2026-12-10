@@ -606,14 +606,11 @@ impl FederatedIdentity {
         peers: Vec<FederatedIdentity>,
         customers: bool,
     ) -> Result<Self, String> {
-        let fingerprint = format!(
-            "{:x}",
-            Sha256::digest(
-                serde_json::to_vec(&config.as_ref().map(Config::identity))
-                    .map_err(|_| "Invalid federated identity configuration")?
-            )
-        );
-        let account = format!("{:x}", Sha256::digest(format!("{profile}\0{fingerprint}")));
+        let fingerprint = hex::encode(Sha256::digest(
+            serde_json::to_vec(&config.as_ref().map(Config::identity))
+                .map_err(|_| "Invalid federated identity configuration")?,
+        ));
+        let account = hex::encode(Sha256::digest(format!("{profile}\0{fingerprint}")));
         let root = store::root()?;
         let customers = customers.then(|| Customers {
             profile: profile.into(),

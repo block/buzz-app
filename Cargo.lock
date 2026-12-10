@@ -30,7 +30,7 @@ dependencies = [
  "getrandom 0.4.3",
  "gtk",
  "hex",
- "hmac 0.12.1",
+ "hmac 0.13.0",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -64,7 +64,7 @@ dependencies = [
  "security-framework-sys",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tar",
  "tauri",
  "tauri-build",
@@ -1079,13 +1079,14 @@ checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
 name = "buzz-agent-command"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "http-body-util",
  "hyper",
  "hyper-util",
  "libc",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tempfile",
  "tokio",
  "url",
@@ -1099,7 +1100,8 @@ dependencies = [
  "bech32",
  "buzz-credential-store",
  "getrandom 0.4.3",
- "hmac 0.12.1",
+ "hex",
+ "hmac 0.13.0",
  "libc",
  "nix 0.32.0",
  "nostr",
@@ -1108,7 +1110,7 @@ dependencies = [
  "security-framework",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tempfile",
  "url",
  "zeroize",
@@ -1132,10 +1134,11 @@ name = "buzz-credential-store"
 version = "0.1.0"
 dependencies = [
  "dirs 6.0.0",
+ "hex",
  "keyring 3.6.3",
  "nix 0.32.0",
  "security-framework",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tempfile",
  "zeroize",
 ]
@@ -1182,7 +1185,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tauri",
  "tempfile",
  "tokio",
@@ -1210,14 +1213,14 @@ name = "buzz-pairing"
 version = "0.0.0"
 dependencies = [
  "hex",
- "hkdf 0.12.4",
+ "hkdf 0.13.0",
  "nostr",
  "percent-encoding",
  "rand 0.10.4",
  "secp256k1 0.30.0",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "subtle",
  "thiserror 2.0.21",
  "url",
@@ -1251,13 +1254,14 @@ dependencies = [
  "dirs 6.0.0",
  "dotenvy",
  "flate2",
+ "hex",
  "image",
  "libc",
  "nostr",
  "reqwest",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tauri",
  "tempfile",
  "url",
@@ -2658,7 +2662,7 @@ dependencies = [
  "ed25519",
  "rand_core 0.10.1",
  "serde",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "signature",
  "subtle",
  "zeroize",
@@ -5298,7 +5302,7 @@ dependencies = [
  "schemars 1.2.2",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "skippy-api",
  "skippy-cache",
  "skippy-commands",
@@ -5354,7 +5358,7 @@ dependencies = [
  "rand 0.10.4",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "thiserror 2.0.21",
  "zeroize",
 ]
@@ -5371,7 +5375,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "uuid",
  "windows-sys 0.61.2",
 ]
@@ -5394,7 +5398,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "tokio",
  "tracing",
 ]
@@ -5458,7 +5462,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "tar",
  "tempfile",
  "toml 1.1.5+spec-1.1.0",
@@ -5475,7 +5479,7 @@ dependencies = [
  "iroh",
  "prost",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -5484,7 +5488,7 @@ version = "0.79.0"
 source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
 dependencies = [
  "hex",
- "sha2 0.11.1",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -5527,7 +5531,7 @@ dependencies = [
  "mesh-llm-config",
  "mesh-llm-events",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "skippy-api",
  "skippy-config",
  "skippy-hf-hub",
@@ -5560,7 +5564,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "skippy-config",
  "skippy-gpu-bench",
  "skippy-native-runtime",
@@ -5591,7 +5595,7 @@ dependencies = [
  "hex",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "skippy-model-artifact",
 ]
 
@@ -8621,7 +8625,7 @@ dependencies = [
  "schemars 1.2.2",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "sse-stream",
  "thiserror 2.0.21",
  "tokio",
@@ -9067,7 +9071,7 @@ dependencies = [
  "num",
  "once_cell",
  "serde",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "zbus 5.19.0",
 ]
 
@@ -9415,9 +9419,9 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.11.1"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47d7069beb7d6ac7b9acd1039986e73443f24234f41074da099d6f994ac9ad19"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -9569,7 +9573,7 @@ dependencies = [
  "same-file",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "skippy-cache",
  "skippy-config",
  "skippy-ffi",
@@ -9621,7 +9625,7 @@ dependencies = [
  "rustyline",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "skippy-api",
  "skippy-events",
  "skippy-hardware-profile",
@@ -9727,7 +9731,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "thiserror 2.0.21",
  "tokio",
  "tokio-retry",
@@ -9775,7 +9779,7 @@ dependencies = [
  "safetensors",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "skippy-package-format",
 ]
 
@@ -9806,7 +9810,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "skippy-hf-hub",
  "skippy-model-artifact",
  "skippy-model-ref",
@@ -9831,7 +9835,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "signal-hook-registry",
  "skippy-hf-hub",
  "skippy-model-hf",
@@ -9871,7 +9875,7 @@ dependencies = [
  "hex",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -9881,7 +9885,7 @@ source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a
 dependencies = [
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -9907,7 +9911,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "skippy-cache",
  "skippy-ffi",
  "skippy-model",
@@ -9930,7 +9934,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "skippy-ffi",
  "skippy-hardware-profile",
  "skippy-native-runtime",
@@ -9965,7 +9969,7 @@ dependencies = [
  "opentelemetry-proto",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "skippy-cache",
  "skippy-config",
  "skippy-events",
@@ -13376,7 +13380,7 @@ dependencies = [
  "rand 0.10.4",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

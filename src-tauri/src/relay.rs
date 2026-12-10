@@ -929,7 +929,7 @@ async fn send_authorized(
     if authenticated {
         let payload = body
             .as_ref()
-            .map(|body| format!("{:x}", Sha256::digest(body.as_bytes())));
+            .map(|body| hex::encode(Sha256::digest(body.as_bytes())));
         let auth = host
             .sign(EventTemplate {
                 kind: 27235,

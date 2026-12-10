@@ -4,7 +4,7 @@ use crate::federated_identity::FederatedIdentity;
 use crate::identity::{EventTemplate, IdentityHost};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use buzz_agent_controller::AppAgents;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use nostr::key::{PublicKey as NostrPublicKey, SecretKey as NostrSecretKey};
 use nostr::nips::nip44::{self, v2::ConversationKey};
 use secp256k1::{schnorr::Signature, Keypair, Secp256k1, XOnlyPublicKey};
@@ -83,9 +83,9 @@ pub(crate) async fn relay_agent_log_proof(
             || target.pubkey == viewer
             || target.id
                 != format!(
-                    "{}-{:x}",
+                    "{}-{}",
                     target.pubkey,
-                    Sha256::digest(expected.as_bytes())
+                    hex::encode(Sha256::digest(expected.as_bytes()))
                 )
             || target.nonce.len() != 36
             || target.nonce.bytes().enumerate().any(|(i, b)| {

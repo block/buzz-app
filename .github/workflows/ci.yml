@@ -280,10 +280,10 @@ jobs:
           test "${#files[@]}" -gt 0
           ./bin/node --test "${files[@]}"
 
-  # Whether a pull request changes what Windows builds natively: the host,
-  # its plugin manifests, or the Claude plugin that runs on it.
+  # Whether a pull request or main push changes what Windows builds natively:
+  # the host, its plugin manifests, the Claude plugin, or Rust dependency/toolchain pins.
   windows-changes:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     name: Windows native changes
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -293,13 +293,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          fetch-depth: 0
+          # On pull requests the merge commit's first parent is the base branch
+          # tip; on squash-merged main pushes HEAD^1 is the previous main commit.
+          fetch-depth: 2
       - id: diff
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
         run: |
-          if git diff --name-only "$BASE...$HEAD" | grep -qE '^(src-tauri|crates/plugin-manager|src/bundled/claude-code)/'; then
+          if ! git rev-parse --verify --quiet HEAD^1 >/dev/null; then
+            echo native=true >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] && [ "$(git rev-parse HEAD^1)" != "$BEFORE" ]; then
+            echo native=true >> "$GITHUB_OUTPUT"
+          elif git diff --name-only HEAD^1 HEAD | grep -qE '^(src-tauri|crates/plugin-manager|src/bundled/claude-code)/|^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml)$'; then
             echo native=true >> "$GITHUB_OUTPUT"
           else
             echo native=false >> "$GITHUB_OUTPUT"
@@ -307,9 +313,11 @@ jobs:
 
   windows-native:
     needs: [windows-changes]
-    # Manual dispatch, and pull requests that change native Windows code.
+    # Manual dispatch, Sunday's cache refresh, and PRs or main pushes that
+    # change native Windows code or Rust dependency/toolchain pins.
     if: >-
       !cancelled() && (github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'workflow_call' ||
       needs.windows-changes.outputs.native == 'true')
     name: Windows native validation
     runs-on: windows-2025
@@ -329,6 +337,10 @@ jobs:
           rustup toolchain install $version --profile minimal --component clippy
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "RUSTUP_TOOLCHAIN=$version" >> $env:GITHUB_ENV
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@0fd46367812ee04360509b4169d9f659d6892bb2 # v2.79.15
+        with:
+          tool: cargo-nextest@0.9.136
       - uses: $/.github/actions/rust-cache
         with:
           key: windows-native
@@ -338,8 +350,10 @@ jobs:
         run: cargo test -p Buzz --lib --locked ffmpeg_install::tests::host_installation -- --ignored --nocapture
       - name: Native lint including Windows backend
         run: cargo clippy -p Buzz -p buzzodz-plugins -p buzz-agent-controller -p buzz-credential-store -p buzz-mesh-compute --locked --all-targets -- -D warnings
+      # None of these five crates define doctests; nextest avoids compiling a
+      # separate non-test Buzz rlib for zero doctests and runs test binaries in parallel.
       - name: All native package tests
-        run: cargo test -p Buzz -p buzzodz-plugins -p buzz-agent-controller -p buzz-credential-store -p buzz-mesh-compute --locked --no-fail-fast
+        run: cargo nextest run -p Buzz -p buzzodz-plugins -p buzz-agent-controller -p buzz-credential-store -p buzz-mesh-compute --locked --no-fail-fast
 
   measurements:
     if: github.event_name != 'workflow_dispatch'

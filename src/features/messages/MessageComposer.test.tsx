@@ -18713,6 +18713,22 @@ it("keeps the separator typed after the words a pending chip extends over, so la
   expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([mira.pubkey]);
 });
 
+it("keeps Enter from sending while the mention popup is still searching", async () => {
+  const h = mountDirectoryMention();
+  await h.user.type(h.input(), "Hey @mira");
+  await screen.findByText("Searching community…");
+  expect(screen.queryByRole("option")).toBeNull();
+  await h.user.keyboard("{Enter}");
+  expect(h.messages.send).not.toHaveBeenCalled();
+  expect(h.input()).toHaveValue("Hey @mira");
+  await waitFor(() => expect(h.people).toHaveBeenCalled());
+  await h.release({ people: [mira], hasMore: false });
+  await screen.findByRole("option", { name: /Mira Example/ });
+  await h.user.keyboard("{Enter}");
+  expect(h.messages.send).not.toHaveBeenCalled();
+  expect(h.input()).toHaveValue("Hey @Mira Example ");
+});
+
 it("extends a chip held on punctuation over the rest of the longer member name it starts", async () => {
   // A member name still loading keeps `Pat O` from selecting, so `'` holds
   // it. The search then finds that member, `Pat O'Brien`; the words typed

@@ -28,6 +28,7 @@ type Props = Partial<Parameters<typeof ScheduleSend>[0]> & {
 };
 const noop = () => () => {};
 const noChannels = { channels: [] };
+const noProfiles = new Map();
 // Only what the rendered list reads: no channels, profiles or agents.
 const session = {
   channels: {
@@ -35,6 +36,7 @@ const session = {
     subscribeList: noop,
     list: () => noChannels,
   },
+  profiles: { subscribe: noop, snapshot: () => noProfiles },
   media: () => undefined,
 } as unknown as RelaySession;
 const Schedule = (props: Props) => (

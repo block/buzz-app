@@ -1,10 +1,13 @@
 import { useMemo, type ComponentProps } from "react";
+import { useChannelLabels } from "../../bundled/channels/useChannelLabels";
 import { channelIcon } from "../channels/channel-icon";
 import { MessageLink } from "../conversation/MessageLink";
 import { foldMessages } from "../relay/fold";
 import { useChannelList } from "../relay/react";
 import type { ScheduledSend } from "../relay/scheduled-sends";
+import type { ChannelMessage } from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
+import { MessageAttachments, useReaderAttachments } from "./MessageAttachments";
 import { MessageMarkdown } from "./MessageMarkdown";
 import { useReferenceDirectory } from "./ReferenceText";
 import { ScheduledList } from "./ScheduleSend";
@@ -23,7 +26,13 @@ export function ScheduledMessages({
   scope: string | undefined;
   onOpenLink(url: string): boolean;
 } & Omit<ComponentProps<typeof ScheduledList>, "place" | "body">) {
-  const { channels } = useChannelList(session.channels);
+  const roster = useChannelList(session.channels);
+  // DMs are named by their people, as in the sidebar.
+  const { joined: channels } = useChannelLabels(
+    roster.channels,
+    session.profiles,
+    session.names,
+  );
   const directory = useReferenceDirectory(session);
   const rows = useMemo(
     () =>
@@ -43,8 +52,7 @@ export function ScheduledMessages({
   const place = (item: ScheduledSend) => {
     const channel = channels.find((entry) => entry.id === item.channelId);
     if (!channel) return undefined;
-    const where =
-      channel.channelType === "dm" ? "Direct message" : channel.name;
+    const where = channel.name || "Direct message";
     const Icon = channelIcon(channel);
     const query = new URLSearchParams({ channel: channel.id });
     if (item.rootId) {
@@ -87,5 +95,47 @@ export function ScheduledMessages({
       )
     );
   };
-  return <ScheduledList {...list} place={place} body={body} />;
+  const attachments = (item: ScheduledSend) => {
+    const row = rows.get(item.id);
+    return (
+      row && (
+        <ScheduledAttachments
+          row={row}
+          session={session}
+          onOpenLink={onOpenLink}
+        />
+      )
+    );
+  };
+  return (
+    <ScheduledList
+      {...list}
+      place={place}
+      body={body}
+      attachments={attachments}
+    />
+  );
+}
+
+/** Its files, as its conversation will list them. */
+function ScheduledAttachments({
+  row,
+  session,
+  onOpenLink,
+}: {
+  row: ChannelMessage;
+  session: RelaySession;
+  onOpenLink(url: string): boolean;
+}) {
+  const { groups, drawn } = useReaderAttachments(row, undefined, false);
+  return (
+    <MessageAttachments
+      row={row}
+      groups={groups}
+      drawn={drawn}
+      session={session}
+      media={(url, size) => session.media(url, size, row.channelId)}
+      onOpenLink={onOpenLink}
+    />
+  );
 }

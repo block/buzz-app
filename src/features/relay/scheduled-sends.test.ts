@@ -840,11 +840,17 @@ describe("NIP-SL status trust, NIP-11 refresh, live delivery & refusals", () => 
     const root = "1".repeat(64);
     const parent = "2".repeat(64);
     const imeta = ["imeta", "url https://example.org/a.png", "m image/png"];
+    const other = [
+      "imeta",
+      "url https://example.org/b.pdf",
+      "m application/pdf",
+    ];
     const tags = [
       ["h", "c1"],
       ["e", root, "", "root"],
       ["e", parent, "", "reply"],
       imeta,
+      other,
     ];
     const inner = signAs(authorSk, {
       kind: 9,
@@ -865,6 +871,24 @@ describe("NIP-SL status trust, NIP-11 refresh, live delivery & refusals", () => 
     expect(
       openScheduledInstruction(edited, authorPk)?.message?.tags,
     ).toContainEqual(imeta);
+
+    // The composer removed one file: it goes, and the kept one stays as it was.
+    await h.client.edit(
+      id,
+      {
+        kind: 9,
+        content: "edited ![a.png](https://example.org/a.png)",
+        tags: tags.filter((value) => value[0] !== "imeta"),
+      },
+      ["https://example.org/a.png"],
+    );
+    const removed = h.published.at(-1);
+    if (!removed) throw new Error("Expected edited instruction");
+    expect(
+      openScheduledInstruction(removed, authorPk)?.message?.tags.filter(
+        ([name]) => name === "imeta",
+      ),
+    ).toEqual([imeta]);
 
     await expect(
       h.client.edit(id, {

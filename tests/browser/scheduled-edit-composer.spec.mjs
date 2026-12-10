@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { test, expect } from "./fixture.mjs";
 import { openPage } from "./navigation.mjs";
 
@@ -51,4 +53,110 @@ test("a scheduled message is edited in the composer", async ({ page, app }) => {
     .getByRole("button", { name: /^Scheduled/ })
     .click();
   await expect(page.getByText("and an edit")).toBeVisible();
+});
+
+test.describe("with an image", () => {
+  test.use({ scheduledSends: 4 });
+
+  test("a scheduled image shows in its row and edits as its file", async ({
+    page,
+    app,
+    context,
+  }) => {
+    await context.route("**/api/relay/primary/media?**", (route) =>
+      route.fulfill({
+        path: fileURLToPath(
+          new URL("../fixtures/attachment-media/portrait.png", import.meta.url),
+        ),
+        contentType: "image/png",
+      }),
+    );
+    const staged = Buffer.from("staged");
+    const stagedHash = createHash("sha256").update(staged).digest("hex");
+    await context.route("**/api/relay/primary/upload", (route) =>
+      route.fulfill({
+        json: {
+          name: "staged.txt",
+          url: `https://primary.example/media/${stagedHash}.txt`,
+          sha256: stagedHash,
+          type: "text/plain",
+          size: staged.length,
+        },
+      }),
+    );
+    await page.goto(app.origin);
+    // A file staged in the conversation's draft neither blocks nor joins it.
+    await page.getByRole("button", { name: "Alpha", exact: true }).click();
+    await page.getByLabel("Choose attachments").setInputFiles({
+      name: "staged.txt",
+      mimeType: "text/plain",
+      buffer: staged,
+    });
+    await expect(
+      page.getByRole("button", { name: "Remove staged.txt" }),
+    ).toBeVisible();
+    await openPage(page, "Messages");
+    await page
+      .getByRole("navigation", { name: "Pages" })
+      .getByRole("button", { name: /^Scheduled/ })
+      .click();
+    const row = page
+      .getByRole("listitem")
+      .filter({ hasText: /Sends / })
+      .last();
+    await expect(row.locator("img").first()).toBeVisible();
+    await row.getByRole("button", { name: "Message actions" }).click();
+    await page.getByRole("menuitem", { name: "Edit" }).click();
+
+    await expect(
+      page.getByText(/^Editing message scheduled for /),
+    ).toBeVisible();
+    const editor = page.getByRole("textbox", { name: /^Message/ });
+    await expect(editor).not.toContainText("primary.example");
+    await expect(
+      page.getByRole("button", { name: "Remove photo.png" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Remove staged.txt" }),
+    ).toHaveCount(0);
+    // A file pasted during the edit is refused, not staged out of sight.
+    await editor.evaluate((input) => {
+      const data = new DataTransfer();
+      data.items.add(new File(["x"], "pasted.png", { type: "image/png" }));
+      input.dispatchEvent(
+        new ClipboardEvent("paste", {
+          bubbles: true,
+          cancelable: true,
+          clipboardData: data,
+        }),
+      );
+    });
+    // A removed file leaves the message; the kept one goes out as it was.
+    await page.getByRole("button", { name: "Remove notes.pdf" }).click();
+    await editor.click();
+    await page.keyboard.type("a caption", { delay: 30 });
+    await page.keyboard.press("Enter");
+    await expect(page.getByText("Scheduled message updated")).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Remove staged.txt" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Remove pasted.png" }),
+    ).toHaveCount(0);
+
+    const photo = `https://primary.example/media/${"a".repeat(64)}.png`;
+    const [published] = app.report.scheduledPublications;
+    const inner = JSON.parse(published.content);
+    expect(inner.content).toBe(`a caption\n\n![photo.png](<${photo}>)`);
+    expect(inner.tags.filter(([name]) => name === "imeta")).toEqual([
+      [
+        "imeta",
+        `url ${photo}`,
+        "m image/png",
+        "size 68",
+        `x ${"a".repeat(64)}`,
+        "filename photo.png",
+      ],
+    ]);
+  });
 });

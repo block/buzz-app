@@ -117,16 +117,25 @@ import { ComposerAttachments } from "./ComposerAttachments";
 import { ComposerLinkPreviews } from "./ComposerLinkPreviews";
 import {
   attachmentDraft,
+  MAX_ATTACHMENT_FILES,
   unsupportedTypes,
+  uploadedItem,
   useAttachmentDraft,
   type AttachmentDraft,
+  type DraftAttachment,
 } from "./attachment-draft";
 import {
   sendInBackground,
   useBackgroundSendPending,
 } from "./background-upload";
 import { BackgroundUploadStatus } from "./BackgroundUploadStatus";
-import type { UploadedAttachment } from "../relay/attachments";
+import { splitPartition } from "../relay/partition";
+import {
+  attachmentMarkdown,
+  imetaAttachments,
+  validateUploadResult,
+  type UploadedAttachment,
+} from "../relay/attachments";
 import {
   useContext,
   useEffect,
@@ -1685,13 +1694,15 @@ function Composer({
     completion.invalidate();
   };
   const editing = useMessageEdit(session, restoreBeforeEdit);
-  /** The scheduled message the composer is rewriting, its send time, and the
-   * reply parent and media target it keeps. */
+  /** The scheduled message the composer is rewriting, its send time, the
+   * reply parent and media target it keeps, and the files it still carries
+   * when they show as chips rather than links in its text. */
   const [replacing, setReplacing] = useState<{
     id: string;
     at: number;
     parentId?: string;
     mediaTargetUrl?: string;
+    files?: readonly DraftAttachment[];
   }>();
   const replacingRef = useRef(replacing);
   replacingRef.current = replacing;
@@ -1980,6 +1991,8 @@ function Composer({
     !!submission?.attachments,
     host ? [scope, `${draftKey}:files`] : undefined,
   );
+  // A scheduled edit sends its own files; the draft's stay staged.
+  const sentFiles = replacing ? (replacing.files ?? []) : attachments.items;
   // The relay refuses a type only at upload, after the file's chip is shown.
   // Its notice names the files refused while this composer held them, until
   // dismissed. A file that arrives already refused is left to its chip: its
@@ -2112,6 +2125,7 @@ function Composer({
       !replyHeld &&
       !editingDisabled &&
       !editing.target &&
+      !replacing &&
       !voice.capturing,
     attachFiles,
   );
@@ -2123,7 +2137,7 @@ function Composer({
       !files.length
     )
       return;
-    if (editing.target) {
+    if (editing.target || replacingRef.current) {
       refuseAttachment("Finish editing before attaching new files.");
       return;
     }
@@ -2551,15 +2565,44 @@ function Composer({
     const [row] = foldMessages(channelId, "", [item.message], {
       includeReplies: true,
     });
-    const next = mentionDraft(
-      row
-        ? messageEditText(
-            row,
-            session.profiles.snapshot(),
-            session.agentLibrary.snapshot().identities,
-          )
-        : item.message.content,
-    );
+    const text = row
+      ? messageEditText(
+          row,
+          session.profiles.snapshot(),
+          session.agentLibrary.snapshot().identities,
+        )
+      : item.message.content;
+    // Its uploads show as chips, as they did before it was scheduled, when
+    // the text ends with exactly the links attachmentMessage appended for
+    // them; the rest of the text stays as written. Otherwise it is edited
+    // as text, links and all.
+    // Only uploads this community's relay holds, as a new send checks them.
+    const origin = splitPartition(session.scope)?.communityOrigin;
+    const uploads = imetaAttachments(item.message.tags);
+    const ours =
+      !!origin &&
+      uploads.length <= MAX_ATTACHMENT_FILES &&
+      uploads.length ===
+        item.message.tags.filter(([name]) => name === "imeta").length &&
+      uploads.every((upload) => {
+        try {
+          validateUploadResult(upload, origin, upload.size, upload.name);
+          return true;
+        } catch {
+          return false;
+        }
+      });
+    const links = uploads
+      .map((upload) => attachmentMarkdown(upload.name, upload))
+      .join("\n\n");
+    const caption = !(ours && uploads.length)
+      ? undefined
+      : text === links
+        ? ""
+        : text.endsWith(`\n\n${links}`)
+          ? text.slice(0, -links.length - 2)
+          : undefined;
+    const next = mentionDraft(caption ?? text);
     const at = item.sendAt ?? Math.floor(Date.now() / 1000);
     const kept = (name: string, marker?: string) =>
       item.message?.tags.find(
@@ -2572,6 +2615,7 @@ function Composer({
       at,
       ...(parentId ? { parentId } : {}),
       ...(media ? { mediaTargetUrl: media } : {}),
+      ...(caption === undefined ? {} : { files: uploads.map(uploadedItem) }),
     };
     setReplacing(replacingRef.current);
     valueRef.current = next;
@@ -2698,6 +2742,7 @@ function Composer({
     if (
       !gifPreview ||
       editing.target ||
+      replacingRef.current ||
       !stageableGif(text) ||
       !draftGif(text, session.media)
     )
@@ -3553,7 +3598,7 @@ function Composer({
       admission.current ||
       submission?.disabled ||
       (!submission && (input.current?.readOnly || input.current?.disabled)) ||
-      attachments.blocked ||
+      (!replaced && attachments.blocked) ||
       sendPending ||
       sendAttempt.current ||
       !outbox
@@ -3707,7 +3752,7 @@ function Composer({
       !value.forward &&
       !chatCards?.length &&
       ((!!submission && !submission.allowAttachmentOnly) ||
-        (!attachments.items.length && !gifs?.length))
+        (!sentFiles.length && !gifs?.length))
     )
       return;
     const recovering = !submission && recoveryFor(session).get(recoveryKey);
@@ -3773,6 +3818,8 @@ function Composer({
     const capturedRecipients = routing ? recipientsNow : captured.recipients;
     // A scheduled edit keeps its own attachments; staged files stay in the draft.
     const capturedAttachments = replaced ? [] : attachments.store.snapshot();
+    // A scheduled edit sends its kept files; the draft's stay staged.
+    const sendingFiles = () => (replaced ? [] : attachments.store.snapshot());
     // Mention resolution can update recipients before their picker commits.
     // Capture only a snapshot validated for the saved choices being sent.
     const capturedPicks = picksNow.picks;
@@ -3904,10 +3951,7 @@ function Composer({
             attempt.signal,
             () =>
               valueRef.current === captured &&
-              sameAttachmentSelection(
-                attachments.store.snapshot(),
-                capturedAttachments,
-              ) &&
+              sameAttachmentSelection(sendingFiles(), capturedAttachments) &&
               permitted.current,
           );
           if (decision === null) return;
@@ -3919,10 +3963,7 @@ function Composer({
         if (channel?.members && allowsOutsideMentions(channel)) {
           const current = () =>
             valueRef.current === captured &&
-            sameAttachmentSelection(
-              attachments.store.snapshot(),
-              capturedAttachments,
-            ) &&
+            sameAttachmentSelection(sendingFiles(), capturedAttachments) &&
             permitted.current;
           // The owner's agents from their other communities join first.
           let added: readonly string[] = [];
@@ -3979,14 +4020,10 @@ function Composer({
         }
       }
       attempt.signal.throwIfAborted();
-      if (attachments.store.snapshot().some((item) => item.status === "error"))
-        return;
+      if (sendingFiles().some((item) => item.status === "error")) return;
       if (
         valueRef.current !== captured ||
-        !sameAttachmentSelection(
-          attachments.store.snapshot(),
-          capturedAttachments,
-        )
+        !sameAttachmentSelection(sendingFiles(), capturedAttachments)
       )
         return;
       const preparedRevision = viewRevision(scope, draftKey);
@@ -4022,10 +4059,7 @@ function Composer({
           permitted.current &&
           valueRef.current === captured &&
           viewRevision(scope, draftKey) === savedRevision &&
-          sameAttachmentSelection(
-            attachments.store.snapshot(),
-            capturedAttachments,
-          );
+          sameAttachmentSelection(sendingFiles(), capturedAttachments);
         if (!(await linkSharing.prepare(linkedChats, attempt.signal, current)))
           return;
         attempt.signal.throwIfAborted();
@@ -4111,15 +4145,21 @@ function Composer({
                 sentPicks,
               );
           if (replaced)
-            return main.scheduledSends.edit(replaced.id, template).then(() => {
-              notify(
-                replaced.at <= Date.now() / 1000
-                  ? "Updated and sending now"
-                  : "Scheduled message updated",
-                "success",
-              );
-              return "";
-            });
+            return main.scheduledSends
+              .edit(
+                replaced.id,
+                template,
+                replaced.files && uploaded.map((file) => file.url),
+              )
+              .then(() => {
+                notify(
+                  replaced.at <= Date.now() / 1000
+                    ? "Updated and sending now"
+                    : "Scheduled message updated",
+                  "success",
+                );
+                return "";
+              });
           // No row appears until it is sent, so there is no id to report.
           return main.scheduledSends.schedule(template, at).then(
             () => {
@@ -4431,7 +4471,11 @@ function Composer({
         );
       } else {
         // prepareRecipients just refreshed membership; nothing awaited since.
-        const result = publish([], true);
+        // A scheduled edit sends the files it kept, never the draft's.
+        const result = publish(
+          replaced?.files?.flatMap((file) => file.uploaded ?? []) ?? [],
+          true,
+        );
         if (typeof result !== "string") setSending(true);
         id = typeof result === "string" ? result : await result;
         if (id)
@@ -4555,7 +4599,7 @@ function Composer({
   // The attachments section animates out over 150 ms; the form's gap and
   // padding (data-attachments) collapse when it has, not when the list empties.
   // An edit unmounts the section at once, so no exit completes during one.
-  const hasAttachments = attachments.items.length > 0 || !!gifs?.length;
+  const hasAttachments = sentFiles.length > 0 || (!replacing && !!gifs?.length);
   const [attachmentsExiting, setAttachmentsExiting] = useState(false);
   const [hadAttachments, setHadAttachments] = useState(hasAttachments);
   if (hadAttachments !== hasAttachments) {
@@ -4949,17 +4993,27 @@ function Composer({
                 }}
               />
             )}
-            {!editing.target && !replacing && (
+            {!editing.target && (
               <ComposerAttachments
-                media={session.media}
+                // A scheduled message's files are its conversation's media.
+                media={
+                  replacing
+                    ? (url: string) => session.media(url, undefined, channelId)
+                    : session.media
+                }
                 renderers={extensions?.attachments}
-                items={attachments.items}
-                gifs={gifs?.map((markdown) => ({
-                  markdown,
-                  // The alt text names the tile even when its media is unavailable.
-                  title: markdown.slice(2, markdown.indexOf("](")) || "GIF",
-                  source: draftGif(markdown, session.media)?.source,
-                }))}
+                items={sentFiles}
+                gifs={
+                  replacing
+                    ? undefined
+                    : gifs?.map((markdown) => ({
+                        markdown,
+                        // The alt text names the tile even when its media is unavailable.
+                        title:
+                          markdown.slice(2, markdown.indexOf("](")) || "GIF",
+                        source: draftGif(markdown, session.media)?.source,
+                      }))
+                }
                 removeGif={(markdown) => {
                   saveDraft({
                     ...valueRef.current,
@@ -4973,6 +5027,19 @@ function Composer({
                 disabled={editingDisabled}
                 onExitComplete={() => setAttachmentsExiting(false)}
                 remove={(id) => {
+                  if (replacing) {
+                    setReplacing(
+                      (current) =>
+                        current && {
+                          ...current,
+                          files: (current.files ?? []).filter(
+                            (file) => file.id !== id,
+                          ),
+                        },
+                    );
+                    input.current?.focus();
+                    return;
+                  }
                   const item = attachments.items.find(
                     (candidate) => candidate.id === id,
                   );
@@ -4983,7 +5050,7 @@ function Composer({
                 }}
                 // An upload waits for the release, as a new file does.
                 retry={
-                  replyHeld
+                  replyHeld || replacing
                     ? undefined
                     : (id) => {
                         if (sendHeld.current) return;
@@ -5420,7 +5487,7 @@ function Composer({
                   value.forward ||
                   chatCards?.length ||
                   gifs?.length ||
-                  attachments.items.length
+                  sentFiles.length
                     ? "primary"
                     : "ghost"
                 }
@@ -5472,12 +5539,12 @@ function Composer({
                   sending ||
                   submission?.disabled ||
                   (!editing.target && forwarded.blocked) ||
-                  (!editing.target && attachments.blocked) ||
+                  (!editing.target && !replacing && attachments.blocked) ||
                   (!draft.trim() &&
                     !value.forward &&
                     !chatCards?.length &&
                     ((!!submission && !submission.allowAttachmentOnly) ||
-                      (!attachments.items.length && !gifs?.length)) &&
+                      (!sentFiles.length && !gifs?.length)) &&
                     !(
                       editing.target &&
                       requestDeletion &&

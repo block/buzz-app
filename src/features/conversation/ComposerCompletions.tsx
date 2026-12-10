@@ -713,10 +713,14 @@ function OwnedCompletion({
         setSelected(rows[next]?.key);
         return true;
       }
-      if ((event.key === "Enter" || event.key === "Tab") && count) {
+      // While results are still arriving, plain Enter waits instead of sending.
+      if (
+        (event.key === "Enter" || event.key === "Tab") &&
+        (count || published?.spacePending)
+      ) {
         event.preventDefault();
         event.stopPropagation();
-        accept(selectedIndex, event.nativeEvent, event.key);
+        if (count) accept(selectedIndex, event.nativeEvent, event.key);
         return true;
       }
       return false;

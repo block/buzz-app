@@ -66,6 +66,10 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
+  .teamRow:not(:has(> [data-action-menu-open], :focus-visible)) {
+    --team-row-accessory-hold: var(--sidebar-action-hover-duration, 0s);
+  }
+
   .teamRowSlot > [data-solo-channel-new-task] {
     position: absolute;
     z-index: 2;
@@ -73,12 +77,21 @@
     inset-inline-end: var(--space-2);
     color: var(--text-subtle);
     opacity: 0;
+
+    @media (prefers-reduced-motion: no-preference) {
+      transition:
+        background-color var(--duration-state) var(--easing-state),
+        color var(--duration-state) var(--easing-state),
+        opacity
+        var(--team-row-task-fade-duration, var(--team-row-accessory-hold, 0s))
+        var(--easing-state);
+    }
   }
 
   /* New task follows Actions, as in group headings, so it keeps the edge and
      Actions moves in beside it. Narrow rows hide New task: Actions stays put. */
   @container solo-channel-group (width > 9rem) {
-    .teamRow:has(> :first-child > [data-channel-row-action])
+    :where(.teamRow:has(> :first-child > [data-channel-row-action]))
       > .teamRowSlot
       > [data-solo-channel-new-task] {
       inset-inline-end: var(--channel-row-fill-end, 0%);
@@ -144,31 +157,56 @@
     > .teamRowSlot > :not(.teamRowBody):hover,
     :focus-visible
   ) {
-    & [data-solo-channel-new-task],
-    & > .teamRowSlot > [data-solo-disclosure] {
+    & > .teamRowSlot > [data-solo-channel-new-task] {
+      --team-row-task-fade-duration: 0s;
       opacity: 1;
     }
 
-    /* The task action takes the place of the row's badges, where it shows. */
-    @container solo-channel-group (width > 9rem) {
-      &:has(> .teamRowSlot > [data-solo-channel-new-task]) > :first-child {
+    & > .teamRowSlot > [data-solo-disclosure] {
+      opacity: 1;
+    }
+  }
+
+  @container solo-channel-group (width > 9rem) {
+    .teamRow:has(> .teamRowSlot > [data-solo-channel-new-task]) {
+      /* Let the plus and ellipsis fade before restoring the title and badges. */
+      & > :first-child [data-channel-id] {
+        transition:
+          var(--navigation-item-transition),
+          padding-inline-end var(--team-row-accessory-hold, 0s) step-end;
+
+        /* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector. */
+        & :global(.navigation-item-trailing) {
+          transition:
+            visibility 0s var(--team-row-accessory-hold, 0s),
+            position 0s var(--team-row-accessory-hold, 0s) allow-discrete;
+        }
+      }
+
+      &:has(
+          > :first-child:hover,
+          > [data-action-menu-open],
+          > .teamRowSlot > :not(.teamRowBody):hover,
+          :focus-visible
+        )
+        > :first-child {
         & [data-channel-id] {
           padding-inline-end: calc(var(--size-control-sm) + var(--space-1));
+          transition: var(--navigation-item-transition);
 
-          /* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector; a class selector, not [class~=], because Chromium treats [class~=] as a class-attribute feature and this :has() rule would restyle every classed element in the sidebar on unread changes. */
+          /* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector; avoid an attribute selector in this :has() rule. */
           & :global(.navigation-item-trailing) {
-            display: none;
+            position: absolute;
+            visibility: hidden;
+            transition: none;
           }
         }
 
-        /* Fade before the portaled plus even while it holds the pointer. */
+        /* Clip immediately, even when only the portaled control is hovered. */
         /* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector. */
         &:has(> [data-channel-row-action]) :global(.navigation-item-label) {
-          mask-image: linear-gradient(
-            to left,
-            transparent calc(var(--size-control-sm) + var(--space-1)),
-            black calc(var(--size-control-sm) + var(--space-3))
-          );
+          clip-path: inset(0 calc(var(--size-control-sm) + var(--space-1)) 0 0);
+          transition: none;
         }
       }
     }

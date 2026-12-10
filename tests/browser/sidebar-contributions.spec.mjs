@@ -316,6 +316,99 @@ test.describe("plugin sidebar contributions", () => {
     },
   );
 
+  appTest(
+    "renders unpadded headerless and titled cards flush against the card edges",
+    async ({ page, app }) => {
+      await page.addInitScript(() => {
+        window.fixtureUnpaddedCards = true;
+      });
+      await page.goto(app.origin);
+      await openPage(page, "Messages");
+
+      const headerlessCard = page.locator(
+        '[data-sidebar-section="plugin:fixture.sidebar-sections/bleed-scene"]',
+      );
+      const headerlessBody = headerlessCard.locator(
+        '[data-bleed-body="headerless"]',
+      );
+      await headerlessBody.scrollIntoViewIfNeeded();
+      await expect(headerlessBody).toBeVisible();
+      const headerlessCardBox = await headerlessCard.boundingBox();
+      const headerlessBodyBox = await headerlessBody.boundingBox();
+      if (!headerlessCardBox || !headerlessBodyBox)
+        throw new Error("Headerless unpadded card bounds unavailable");
+      expect(Math.abs(headerlessBodyBox.x - headerlessCardBox.x)).toBeLessThan(
+        1,
+      );
+      expect(Math.abs(headerlessBodyBox.y - headerlessCardBox.y)).toBeLessThan(
+        1,
+      );
+      expect(
+        Math.abs(
+          headerlessBodyBox.x +
+            headerlessBodyBox.width -
+            (headerlessCardBox.x + headerlessCardBox.width),
+        ),
+      ).toBeLessThan(1);
+      expect(
+        Math.abs(
+          headerlessBodyBox.y +
+            headerlessBodyBox.height -
+            (headerlessCardBox.y + headerlessCardBox.height),
+        ),
+      ).toBeLessThan(1);
+
+      const titledCard = page.locator(
+        '[data-sidebar-section="plugin:fixture.sidebar-sections/bleed-titled"]',
+      );
+      const titledSummary = titledCard.locator("summary");
+      const titledBody = titledCard.locator('[data-bleed-body="titled"]');
+      await titledBody.scrollIntoViewIfNeeded();
+      await expect(titledSummary).toBeVisible();
+      await expect(titledBody).toBeVisible();
+      const titledCardBox = await titledCard.boundingBox();
+      const titledSummaryBox = await titledSummary.boundingBox();
+      const titledBodyBox = await titledBody.boundingBox();
+      if (!titledCardBox || !titledSummaryBox || !titledBodyBox)
+        throw new Error("Titled unpadded card bounds unavailable");
+      // Header stays inset from the card's top and side edges.
+      expect(titledSummaryBox.x).toBeGreaterThan(titledCardBox.x);
+      expect(titledSummaryBox.y).toBeGreaterThan(titledCardBox.y);
+      // Body sits below the header and flush with left, right, and bottom edges.
+      expect(titledBodyBox.y).toBeGreaterThan(
+        titledSummaryBox.y + titledSummaryBox.height,
+      );
+      expect(Math.abs(titledBodyBox.x - titledCardBox.x)).toBeLessThan(1);
+      expect(
+        Math.abs(
+          titledBodyBox.x +
+            titledBodyBox.width -
+            (titledCardBox.x + titledCardBox.width),
+        ),
+      ).toBeLessThan(1);
+      expect(
+        Math.abs(
+          titledBodyBox.y +
+            titledBodyBox.height -
+            (titledCardBox.y + titledCardBox.height),
+        ),
+      ).toBeLessThan(1);
+
+      // Collapsing hides the body while keeping the header framed.
+      await titledSummary.click();
+      await expect(titledBody).toBeHidden();
+      const collapsedCardBox = await titledCard.boundingBox();
+      const collapsedSummaryBox = await titledSummary.boundingBox();
+      if (!collapsedCardBox || !collapsedSummaryBox)
+        throw new Error("Collapsed titled card bounds unavailable");
+      expect(
+        collapsedCardBox.y +
+          collapsedCardBox.height -
+          (collapsedSummaryBox.y + collapsedSummaryBox.height),
+      ).toBeGreaterThan(0);
+    },
+  );
+
   appTest.describe("failed section icon recovery", () => {
     appTest.use({ expectedSidebarIconFailure: true });
 

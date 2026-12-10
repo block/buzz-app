@@ -96,10 +96,15 @@ function Editor({
   const [removing, setRemoving] = useState<string>();
   const [removeError, setRemoveError] = useState("");
   const [removed, setRemoved] = useState<string>();
-  const browseRef = useRef<HTMLFieldSetElement>(null);
-  const listRef = useRef<HTMLUListElement>(null);
+  const browseRefs = useRef<
+    Partial<Record<"mine" | "community", HTMLFieldSetElement | null>>
+  >({});
+  const listRefs = useRef<
+    Partial<Record<"mine" | "community", HTMLUListElement | null>>
+  >({});
   const removeFocus = useRef<HTMLButtonElement | null>(null);
   const moreFocus = useRef<{
+    view: "mine" | "community";
     trigger: HTMLButtonElement;
     index: number;
   } | null>(null);
@@ -137,7 +142,7 @@ function Editor({
         document.activeElement === document.body ||
         document.activeElement === trigger
       )
-        (trigger.isConnected ? trigger : browseRef.current)?.focus();
+        (trigger.isConnected ? trigger : browseRefs.current.mine)?.focus();
       removeFocus.current = null;
     }
     const more = moreFocus.current;
@@ -146,11 +151,11 @@ function Editor({
         !more.trigger.isConnected &&
         document.activeElement === document.body
       ) {
-        const row = listRef.current?.children[more.index];
+        const row = listRefs.current[more.view]?.children[more.index];
         const target =
           row instanceof HTMLElement
             ? (row.querySelector<HTMLElement>("button:not(:disabled)") ?? row)
-            : browseRef.current;
+            : browseRefs.current[more.view];
         target?.focus({ preventScroll: true });
       }
       moreFocus.current = null;
@@ -403,7 +408,9 @@ function Editor({
       }));
     return (
       <fieldset
-        ref={browseRef}
+        ref={(node) => {
+          browseRefs.current[view] = node;
+        }}
         tabIndex={-1}
         aria-label={showingCommunity ? "Community emoji" : "My emojis"}
         className="grid min-w-0 gap-2"
@@ -456,7 +463,12 @@ function Editor({
           )
         ) : (
           <SettingsGroup>
-            <ul ref={listRef} className="grid gap-2 py-3">
+            <ul
+              ref={(node) => {
+                listRefs.current[view] = node;
+              }}
+              className="grid gap-2 py-3"
+            >
               {entries.slice(0, count).map((emoji) => (
                 <li
                   key={emoji.shortcode}
@@ -485,7 +497,8 @@ function Editor({
               <MoreEmoji
                 more={showMore}
                 onPress={(trigger, focused) => {
-                  if (focused) moreFocus.current = { trigger, index: count };
+                  if (focused)
+                    moreFocus.current = { view, trigger, index: count };
                   showMore();
                 }}
               />

@@ -404,6 +404,7 @@ it("removes owned emoji without an uploader, preserves other sets and stays remo
   const remove = await screen.findByRole("button", { name: "Remove :mine:" });
   await user.click(remove);
   expect(await screen.findByText("Removed :mine:")).toBeVisible();
+  expect(screen.getByRole("group", { name: "My emojis" })).toHaveFocus();
   expect(screen.getByRole("heading", { name: "No emojis yet" })).toBeVisible();
   expect(screen.queryByRole("button", { name: "Remove :mine:" })).toBeNull();
   expect(store.stored).toContainEqual(other);

@@ -104,16 +104,27 @@ it("remembers a contributed pick, and falls back when its plugin is gone", async
   expect(
     screen.getByRole("button", { name: "New meeting notes in Work" }),
   ).toBeVisible();
-  // Older builds don't know contributed items and keep their own pick.
-  expect(readView(scope, "workspace-new-action:work", null)).toBe("channel");
   view.unmount();
   const docOnly = render(menu([doc]));
   expect(screen.getByRole("button", { name: "New doc in Work" })).toBeVisible();
   docOnly.unmount();
+  // Builds without the item, this one or an older one, show New chat.
   render(menu());
   expect(
-    screen.getByRole("button", { name: "New channel in Work" }),
+    screen.getByRole("button", { name: "New chat in Work" }),
   ).toBeVisible();
+});
+
+it("prefers a newer pick made without contributed items over a remembered item", async () => {
+  const user = userEvent.setup();
+  const view = render(menu([doc]));
+  await menuItems(user);
+  await user.click(screen.getByRole("menuitem", { name: "New doc" }));
+  view.unmount();
+  // An older build, or this one with the plugin off, saves only the last pick.
+  writeView(scope, "workspace-new-action:work", "dm");
+  render(menu([doc]));
+  expect(screen.getByRole("button", { name: "New DM in Work" })).toBeVisible();
 });
 
 it("keeps the latest built-in pick, even one made while no item was contributed", async () => {

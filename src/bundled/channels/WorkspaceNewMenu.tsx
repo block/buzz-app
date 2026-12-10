@@ -62,14 +62,16 @@ export function WorkspaceNewMenu({
   /** A built-in action, or a contributed item's key. */
   choose: (action: string, trigger: HTMLButtonElement) => void;
 }) {
-  // Stable reads only `legacyKey`, which holds built-in picks. Picks made
-  // while contributed items are listed also go under `key`, so a built-in
-  // pick saved before any contribution existed can't hide a preferred item.
-  const legacyKey = `workspace-new-action:${id}`;
+  // `lastKey` holds every pick, from this build or any other; builds without
+  // contributed items read an item's key there as New chat. Picks made while
+  // items are listed also go under `key`, so a pick saved before any item
+  // existed can't hide a preferred item, while a newer pick made without
+  // items (plugin off, or another build) still wins.
+  const lastKey = `workspace-new-action:${id}`;
   const key = `workspace-create-action:${id}`;
-  const [legacy, setLegacy] = useState<WorkspaceNewAction>(() => {
-    const saved = readView<unknown>(scope, legacyKey, "chat");
-    return saved === "channel" || saved === "dm" ? saved : "chat";
+  const [last, setLast] = useState<string>(() => {
+    const saved = readView<unknown>(scope, lastKey, "chat");
+    return typeof saved === "string" ? saved : "chat";
   });
   const [picked, setPicked] = useState<string | undefined>(() => {
     const saved = readView<unknown>(scope, key, null);
@@ -86,10 +88,8 @@ export function WorkspaceNewMenu({
       setPicked(choice);
       writeView(scope, key, choice);
     }
-    if (builtIn(choice)) {
-      setLegacy(choice);
-      writeView(scope, legacyKey, choice);
-    }
+    setLast(choice);
+    writeView(scope, lastKey, choice);
     choose(choice, trigger);
   };
   const items = [
@@ -109,14 +109,14 @@ export function WorkspaceNewMenu({
     )),
   ];
   if (menuAnchor) return <>{items}</>;
-  const remembered = createItems.length
-    ? (createItems.find((item) => item.key === picked) ??
-      // The legacy key holds the latest built-in pick, including ones made
-      // while no item was contributed.
-      (builtIn(picked)
-        ? legacy
-        : (createItems.find((item) => item.preferred) ?? legacy)))
-    : legacy;
+  const listed = (choice: string) =>
+    createItems.find((item) => item.key === choice) ??
+    (builtIn(choice) ? choice : undefined);
+  const preferred = createItems.find((item) => item.preferred);
+  const remembered =
+    (picked === undefined
+      ? (preferred ?? listed(last))
+      : (listed(last) ?? preferred)) ?? "chat";
   // An unavailable remembered action falls back to New chat, always enabled.
   const shown =
     typeof remembered !== "string"

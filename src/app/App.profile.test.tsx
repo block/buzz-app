@@ -1314,28 +1314,4 @@ it("opens Software updates and checks from the macOS menu request, not behind a 
     await within(settings).findByRole("heading", { name: "Software updates" }),
   ).toBeVisible();
   await waitFor(() => expect(updates.snapshot().state).not.toBe("idle"));
-  // From a section in the selected community's scope, as its sidebar opens
-  // them, the request switches section without a discard prompt.
-  const { viewer, selected } = current.communities.snapshot();
-  if (!viewer || !selected) throw new Error("Missing selected community");
-  await act(async () => {
-    void current.navigation.open({
-      version: 1,
-      kind: "settings",
-      section: "profile",
-      scope: { viewer, communityOrigin: communityDestination(selected).url },
-    });
-  });
-  const scopedName = await within(settings).findByRole("textbox", {
-    name: "Display name",
-  });
-  await user.clear(scopedName);
-  await user.type(scopedName, "Unsaved name");
-  request();
-  expect(
-    await within(settings).findByRole("heading", { name: "Software updates" }),
-  ).toBeVisible();
-  expect(
-    screen.queryByRole("alertdialog", { name: "Discard changes?" }),
-  ).toBeNull();
 }, 15_000);

@@ -523,11 +523,13 @@ function InboxList({
   const selectedId =
     selected?.id ?? (selectedReaction ? selectedTarget?.reaction : undefined);
   // A room reclassified as a Huddle belongs to its Huddle composer, not Inbox.
-  const selectedRetired = list.channels.some(
-    (channel) =>
-      channel.id === selectedTarget?.channelId &&
-      (channel.archived || channel.huddle || channel.metadataPending),
-  );
+  const selectedChannel =
+    selectedTarget && channelById.get(selectedTarget.channelId);
+  const selectedRetired =
+    !!selectedChannel &&
+    (selectedChannel.archived ||
+      selectedChannel.huddle ||
+      selectedChannel.metadataPending);
   useEffect(() => {
     if (
       selectedTarget &&
@@ -1159,9 +1161,7 @@ function InboxList({
                                 }),
                                 thread: !!item.message.threadRootId,
                               },
-                              list.channels.find(
-                                (channel) => channel.id === item.channelId,
-                              ),
+                              channelById.get(item.channelId),
                             ),
                             messageId: item.message.id,
                           };

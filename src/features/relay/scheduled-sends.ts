@@ -232,6 +232,9 @@ type Status = Readonly<{
 
 /** The most records, and marks, kept on the device; read and written alike. */
 const SAVED_CAP = 500;
+/** The longest a dismissal is kept, whatever status retention a relay
+ * advertises, so marks can't pile up for good. */
+const DISMISS_MAX_SECS = 400 * 86_400;
 /** Minimum interval between NIP-11 re-reads triggered by unrecognized status signers. */
 const UNKNOWN_SIGNER_REFRESH_COOLDOWN_MS = 30_000;
 const FOLLOW_DEADLINE_MS = 20_000;
@@ -1360,11 +1363,13 @@ export function createScheduledSends(options: {
       // already handled, and its mark is not this window's to lift.
       publishChange();
       if (!marked) throw untracked();
-      if (recovered.has(id)) return;
+      if (recovered.has(id))
+        throw new ScheduleEnded("This message was already handled.");
       // As long as the relay may still hold its status, so it doesn't come
       // back once the text expires. Counted from now: one counted from the
       // send time may already be over, and would be pruned unsaved.
-      const until = now() + currentLimits.statusRetention;
+      const until =
+        now() + Math.min(currentLimits.statusRetention, DISMISS_MAX_SECS);
       marking.set(id, until);
       publishChange();
       if (!marked) {
@@ -1381,7 +1386,8 @@ export function createScheduledSends(options: {
       // Only this window's own dismissal, still as it left it: any other
       // mark stops a second copy.
       publishChange();
-      if (recovered.get(id) !== until) return;
+      // Unreadable storage leaves `recovered` stale: lift nothing then.
+      if (!marked || recovered.get(id) !== until) return;
       marking.set(id, null);
       publishChange();
     },

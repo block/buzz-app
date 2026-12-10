@@ -1256,6 +1256,27 @@ describe("NIP-SL status trust, NIP-11 refresh, live delivery & refusals", () => 
     }
   });
 
+  it("keeps a dismissal no longer than a year and a bit, whatever the relay retains", async () => {
+    const saved = memoryStorage();
+    const h = makeHarness({
+      saved,
+      limits: { ...requireLimits(), statusRetention: Number.MAX_SAFE_INTEGER },
+    });
+    await h.client.refresh();
+    const id = await h.client.schedule(
+      { kind: 9, content: "kept forever?", tags: [["h", "c1"]] },
+      nowSec() + 300,
+    );
+    h.emitLive(makeStatus(relaySk, id, "failed", { reason: "archived" }));
+    const find = () => h.client.snapshot().schedules.find((s) => s.id === id);
+    await vi.waitFor(() => expect(find()?.state).toBe("failed"));
+    h.client.dismiss(id);
+    expect(find()?.recovered).toBe(true);
+    const until = (saved.read() as { recovered: Record<string, number> })
+      .recovered[id];
+    expect(until).toBeLessThanOrEqual(nowSec() + 400 * 86_400);
+  });
+
   it("rolls a dismissal back when this device can't keep it", async () => {
     let full = false;
     let unreadable = false;
@@ -1294,6 +1315,19 @@ describe("NIP-SL status trust, NIP-11 refresh, live delivery & refusals", () => 
     unreadable = false;
     expect(find()?.recovered).toBeUndefined();
     expect(marks()).not.toHaveProperty(id);
+
+    // Undo while storage can't be read lifts nothing, then or later.
+    h.client.dismiss(id);
+    unreadable = true;
+    h.client.restore(id);
+    unreadable = false;
+    // The next save, here by scheduling another.
+    await h.client.schedule(
+      { kind: 9, content: "next save", tags: [["h", "c1"]] },
+      nowSec() + 900,
+    );
+    expect(marks()).toHaveProperty(id);
+    expect(find()?.recovered).toBe(true);
   });
 
   it("leaves another window's schedule-again mark alone when a stale window dismisses and restores", async () => {
@@ -1329,7 +1363,8 @@ describe("NIP-SL status trust, NIP-11 refresh, live delivery & refusals", () => 
     await b.client.scheduleAgain(id, nowSec() + 600);
     // A hasn't saved since: its own marks are stale.
     expect(row(a)?.recovered).toBeUndefined();
-    a.client.dismiss(id);
+    // Already handled elsewhere: no "dismissed" with an Undo that does nothing.
+    expect(() => a.client.dismiss(id)).toThrow(/already handled/);
     a.client.restore(id);
     const marks = () =>
       (saved.read() as { recovered: Record<string, number> }).recovered;

@@ -490,3 +490,31 @@ it("searches the read-only community collection, clears the query and handles no
   expect(screen.getAllByRole("listitem")).toHaveLength(2);
   expect(store.stored).toHaveLength(2);
 });
+
+it("lists a large community a page at a time and starts a new search from the first page", async () => {
+  const user = userEvent.setup();
+  const store = relayStore();
+  const names = Array.from(
+    { length: 130 },
+    (_, i) => `${i % 2 ? "blob" : "cat"}_${String(i).padStart(3, "0")}`,
+  );
+  store.stored.push(emojiSet(keypair(), names));
+  store.connect(null);
+  await user.click(
+    await screen.findByRole("tab", { name: "Community emoji (130)" }),
+  );
+  expect(screen.getAllByRole("listitem")).toHaveLength(60);
+  await user.click(screen.getByRole("button", { name: "Show more emoji" }));
+  expect(screen.getAllByRole("listitem")).toHaveLength(120);
+  await user.click(screen.getByRole("button", { name: "Show more emoji" }));
+  expect(screen.getAllByRole("listitem")).toHaveLength(130);
+  expect(screen.queryByRole("button", { name: "Show more emoji" })).toBeNull();
+  const search = screen.getByRole("searchbox", { name: "Search" });
+  await user.type(search, "cat");
+  expect(screen.getAllByRole("listitem")).toHaveLength(60);
+  expect(screen.getByRole("img", { name: ":cat_000:" })).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Show more emoji" }));
+  expect(screen.getAllByRole("listitem")).toHaveLength(65);
+  await user.click(screen.getByRole("button", { name: "Clear search" }));
+  expect(screen.getAllByRole("listitem")).toHaveLength(60);
+});

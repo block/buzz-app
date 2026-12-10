@@ -356,6 +356,42 @@ it.each(["{Enter}", " "])(
   },
 );
 
+it("reads the next and previous originals only after the shown image loads, and not under Save-Data", () => {
+  // Detached images are reads ahead of display; the stage's own image is not.
+  const reads: string[] = [];
+  const src = Object.getOwnPropertyDescriptor(
+    HTMLImageElement.prototype,
+    "src",
+  );
+  vi.spyOn(HTMLImageElement.prototype, "src", "set").mockImplementation(
+    function (this: HTMLImageElement, value: string) {
+      if (!this.isConnected) reads.push(value);
+      src?.set?.call(this, value);
+    },
+  );
+  gallery();
+  expect(reads).toEqual([]);
+  fireEvent.load(screen.getByRole("img"));
+  expect(reads).toEqual(["https://fixture.test/two.png"]);
+  fireEvent.click(screen.getByRole("button", { name: "Next image" }));
+  fireEvent.load(screen.getByRole("img"));
+  expect(reads).toEqual([
+    "https://fixture.test/two.png",
+    "https://fixture.test/three.png",
+    "https://fixture.test/one.png",
+  ]);
+  cleanup();
+  reads.length = 0;
+  vi.stubGlobal("navigator", { ...navigator, connection: { saveData: true } });
+  try {
+    gallery();
+    fireEvent.load(screen.getByRole("img"));
+    expect(reads).toEqual([]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("leaves arrow keys to the comment editor, modifiers, and other overlays", () => {
   gallery();
   for (const target of [

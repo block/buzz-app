@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
   PanelHeading,
   usePanelHeading,
@@ -29,6 +29,8 @@ export function ChangesetPanel({
 }: Pick<PanelProps, "target"> & { turns: Turns }) {
   const link = useMemo(() => parseTarget(target), [target]);
   const panelHeading = usePanelHeading();
+  // Turns load and bind after the panel can open; follow them like the card does.
+  useSyncExternalStore(turns.subscribe, turns.version);
   const found = link && turns.find(link.turn, link.checkout);
   const [chosen, setChosen] = useState(link?.file);
   useEffect(() => setChosen(link?.file), [link?.file]);

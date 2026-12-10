@@ -3548,34 +3548,43 @@ function ChannelWorkspace({
   const pinsPanel = available.find(
     (panel) => panel.key === "buzz.channels/pins",
   );
+  const openPinnedMessagesNow = (channelId: string, trigger: HTMLElement) => {
+    const connection = relay.snapshot();
+    if (
+      !pinsPanel ||
+      !drawerContext ||
+      channelId !== drawerContext.channelId ||
+      connection.status !== "ready" ||
+      connection.scope !== drawerContext.scope ||
+      connection.session !== queries ||
+      !panels.snapshot().includes(pinsPanel) ||
+      !mounted.current ||
+      destination.current.navigation?.signal.aborted
+    )
+      return;
+    panelTrigger.current = trigger;
+    open(
+      {
+        panel: pinsPanel,
+        channelId,
+        target: channelId,
+        channelContext: drawerContext,
+      },
+      true,
+      "side",
+    );
+  };
+  // A memoized callback keeps the render scope that made it alive, and that
+  // scope holds the render's other memoized callbacks. Remade on its own
+  // deps, this one chained every earlier render's scope together, and with
+  // them each closed tab's portal host and its listeners. One stable callback
+  // reading the latest render keeps a single scope instead.
+  const openPinnedMessagesRef = useRef(openPinnedMessagesNow);
+  openPinnedMessagesRef.current = openPinnedMessagesNow;
   const openPinnedMessages = useCallback(
-    (channelId: string, trigger: HTMLElement) => {
-      const connection = relay.snapshot();
-      if (
-        !pinsPanel ||
-        !drawerContext ||
-        channelId !== drawerContext.channelId ||
-        connection.status !== "ready" ||
-        connection.scope !== drawerContext.scope ||
-        connection.session !== queries ||
-        !panels.snapshot().includes(pinsPanel) ||
-        !mounted.current ||
-        destination.current.navigation?.signal.aborted
-      )
-        return;
-      panelTrigger.current = trigger;
-      open(
-        {
-          panel: pinsPanel,
-          channelId,
-          target: channelId,
-          channelContext: drawerContext,
-        },
-        true,
-        "side",
-      );
-    },
-    [drawerContext, open, panelTrigger, panels, pinsPanel, queries, relay],
+    (channelId: string, trigger: HTMLElement) =>
+      openPinnedMessagesRef.current(channelId, trigger),
+    [],
   );
   const pinnedMessages = useMemo(
     () =>

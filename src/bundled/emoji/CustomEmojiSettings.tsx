@@ -28,8 +28,13 @@ import { Input } from "../../shared/design-system/ui/Input";
 import { InputGroup } from "../../shared/design-system/ui/InputGroup";
 import { Tabs } from "../../shared/design-system/ui/Tabs";
 import { ToastNotice } from "../../shared/design-system/ui/Toast";
+import { scrollParent } from "../diffs/LazyDiffViewer";
 import { CustomEmoji } from "./CustomEmoji";
 import styles from "./Emoji.module.css";
+
+/** Rows mounted at a time: each is an image, so a community's thousands at
+ * once stall the tab and every keystroke that widens the search. */
+const EMOJI_PAGE = 60;
 
 const message = (reason: unknown, fallback: string) =>
   reason instanceof Error && reason.message ? reason.message : fallback;
@@ -83,6 +88,10 @@ function Editor({
     canAuthor ? "add" : "mine",
   );
   const [query, setQuery] = useState("");
+  // Rows shown per view; a new search starts again from the first page.
+  const [pages, setPages] = useState<
+    Partial<Record<"mine" | "community", { needle: string; count: number }>>
+  >({});
   const [removing, setRemoving] = useState<string>();
   const [removeError, setRemoveError] = useState("");
   const [removed, setRemoved] = useState<string>();
@@ -364,6 +373,13 @@ function Editor({
     const entries = showingCommunity
       ? community.filter((emoji) => emoji.shortcode.includes(needle))
       : catalog.mine;
+    const page = pages[view];
+    const count = page?.needle === needle ? page.count : EMOJI_PAGE;
+    const showMore = () =>
+      setPages((current) => ({
+        ...current,
+        [view]: { needle, count: count + EMOJI_PAGE },
+      }));
     return (
       <fieldset
         ref={showingCommunity ? undefined : browseRef}
@@ -420,7 +436,7 @@ function Editor({
         ) : (
           <SettingsGroup>
             <ul className="grid gap-2 py-3">
-              {entries.map((emoji) => (
+              {entries.slice(0, count).map((emoji) => (
                 <li key={emoji.shortcode} className="flex items-center gap-3">
                   <CustomEmoji emoji={emoji} media={session.media} />
                   <span className="min-w-0 flex-1 truncate text-body-sm">
@@ -440,6 +456,7 @@ function Editor({
                 </li>
               ))}
             </ul>
+            {entries.length > count && <MoreEmoji more={showMore} />}
           </SettingsGroup>
         )}
       </fieldset>
@@ -486,5 +503,30 @@ function Editor({
         />
       )}
     </>
+  );
+}
+
+/** Shows the next page when pressed or when scrolled near. */
+function MoreEmoji({ more }: { more(): void }) {
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const element = button.current;
+    if (!element || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) more();
+      },
+      // A view ahead, so the next rows are usually there before they're seen.
+      { root: scrollParent(element), rootMargin: "100% 0px" },
+    );
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [more]);
+  return (
+    <div className="pb-3">
+      <Button ref={button} size="sm" onClick={more}>
+        Show more emoji
+      </Button>
+    </div>
   );
 }

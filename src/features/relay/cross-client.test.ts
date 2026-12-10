@@ -147,6 +147,57 @@ describe("cross-client rich content compatibility", () => {
       ]),
     );
   });
+
+  it("publishes a thread-title claim as an edit that keeps the content and media", async () => {
+    const original = message(
+      alice,
+      channel,
+      "Find the flaky test\n\nLogs",
+      10,
+      [imageIMeta()],
+    );
+    const reply = message(alice, channel, "On it", 11, [
+      ["e", original.id, "", "reply"],
+    ]);
+    const theirs = message(keypair(), channel, "Not mine", 12);
+    const outbox = localOutbox(alice.pubkey);
+    await outbox.ready();
+    const events = [original, reply, theirs];
+    const messages = createMessages(
+      outbox,
+      alice.pubkey,
+      (id) => events.find((event) => event.id === id),
+      () => [],
+      () => {},
+    );
+    const row = fold(original);
+    if (!row) throw new Error("missing row");
+    const id = messages.setThreadTitle(row, true);
+    const claim = outbox.snapshot().find((item) => item.event.id === id)?.event;
+    expect(claim).toMatchObject({
+      kind: 40003,
+      content: row.content,
+      tags: expect.arrayContaining([
+        ["e", original.id],
+        imageIMeta(),
+        ["thread-title", "1"],
+      ]),
+    });
+    if (!claim) throw new Error("missing claim");
+    expect(fold([original, claim as EventData])).toMatchObject({
+      threadTitle: true,
+      threadTitleFromEdit: true,
+      attachments: [{ url: imageUrl }],
+    });
+    expect(fold([original, claim as EventData])?.edited).toBeUndefined();
+    for (const event of [reply, theirs]) {
+      const shown = foldMessages(channel, relay.pubkey, [event], {
+        includeReplies: true,
+      })[0];
+      if (!shown) throw new Error("missing row");
+      expect(() => messages.setThreadTitle(shown, true)).toThrow();
+    }
+  });
 });
 
 it.each([9, 40002])(

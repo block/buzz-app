@@ -385,6 +385,25 @@ if (ctx.conversation.summaryAccessories)
   and `shape="capsule"`. Hosts with summary accessories also have these props
   and `ui.toast`.
 
+### Make a message a thread title
+
+On hosts with `session.messages.setThreadTitle`, a plugin can show the viewer's
+own top-level message as one title line for everyone, as
+[NIP-TT](nips/NIP-TT.md#claims-in-edits) describes, and undo that:
+
+```ts
+const { setThreadTitle } = ctx.relay.snapshot().session.messages;
+if (typeof setThreadTitle === "function") {
+  setThreadTitle(message, true); // show as one line
+  setThreadTitle(message, false); // undo
+}
+```
+
+Pass the message as the host shows it. Buzz publishes an edit that keeps its
+content and attachments, so it is not marked edited and older clients keep
+the full message. The call throws for a reply or another person's message.
+It returns the edit's event ID; delivery follows the outbox like any edit.
+
 ### Customize a thread-title gutter mark
 
 On hosts with `ctx.conversation.registerGutterMark`, a plugin can supply a kind

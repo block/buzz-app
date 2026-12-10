@@ -5,7 +5,7 @@ import { validatedBlurhash } from "./blurhash";
 import { threadReference } from "./thread-reference";
 import { messageAudience } from "./audience";
 import { relayedFromClaim, relayNotice } from "./relayed-from";
-import { threadTitleClaim } from "./thread-title";
+import { threadTitleSource } from "./thread-title";
 import { pluginRequestId } from "./plugin-request";
 import { emojiTags } from "./emoji";
 import { objectBody } from "./body";
@@ -498,7 +498,14 @@ export function foldMessages(
               }),
             }
           : {}),
-        ...(threadTitleClaim(event) ? { threadTitle: true as const } : {}),
+        ...(() => {
+          const source = threadTitleSource(event, edits);
+          return source === "edit"
+            ? { threadTitle: true as const, threadTitleFromEdit: true as const }
+            : source
+              ? { threadTitle: true as const }
+              : {};
+        })(),
         ...(() => {
           // One exact id, or none: conflicting claims bind no request.
           const ids = new Set(
@@ -554,6 +561,25 @@ export function foldMessages(
           };
           const before = shown(edits[index + 1] ?? event);
           const after = shown(edit);
+          // Making or withdrawing a thread-title claim with the same content
+          // and attachments changes how the message is shown, not what it says.
+          if (
+            after === before &&
+            edit.tags.some(([name]) => name === "thread-title")
+          ) {
+            const media = (item: EventData) =>
+              JSON.stringify(item.tags.filter(([name]) => name === "imeta"));
+            const previous =
+              edits
+                .slice(index + 1)
+                .find((item) => item.tags.some(([name]) => name === "imeta")) ??
+              event;
+            if (
+              !edit.tags.some(([name]) => name === "imeta") ||
+              media(edit) === media(previous)
+            )
+              return false;
+          }
           return after === before || !onlyPreviewsRemoved(before, after);
         })
           ? { edited: true as const }

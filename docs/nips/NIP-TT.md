@@ -43,6 +43,51 @@ Any other value, a tag with extra elements, or a repeated tag claims nothing,
 and the message shows as an ordinary message. The tag is part of the signed
 event, so only the author can make the claim.
 
+## Claims in edits
+
+The author can also make or withdraw the claim later, in a kind `40003` edit
+of the message. This lets the author turn a message whose thread became the
+real conversation into a title after the fact, and undo that.
+
+An edit carries a decision when it has exactly one `thread-title` tag with
+exactly two elements:
+
+- `["thread-title", "1"]` makes the claim;
+- `["thread-title", "0"]` withdraws it.
+
+For example, with placeholder IDs:
+
+```json
+{
+  "kind": 40003,
+  "pubkey": "<the original message's pubkey>",
+  "tags": [
+    ["h", "<channel ID>"],
+    ["e", "<original message ID>"],
+    ["thread-title", "1"]
+  ],
+  "content": "<the message's current content, unchanged>"
+}
+```
+
+The claim's state is the decision of the newest edit that carries one, signed
+by the same key that signed the original message. Without such an edit, the
+original's own tag decides, as above. The original must be a top-level kind
+`9` message for an edit to claim.
+
+- An edit without a `thread-title` tag, such as an ordinary text correction
+  from a client that does not know this tag, carries no decision and leaves
+  the claim as it was. Withdrawing therefore needs the explicit `"0"` value;
+  leaving the tag out is not enough.
+- An edit with any other value, extra elements or a repeated tag carries no
+  decision.
+- An edit signed by any other key never carries a decision, even where it may
+  replace the content, as an agent owner's edit of the agent's message can.
+- Edits are ordered as for content: newest `created_at` first, then by ID.
+
+An edit that claims the title should keep the content as it is, so readers
+that ignore the tag see the message unchanged.
+
 ## Presentation
 
 Buzz shows a thread title as one line: the author, a thread mark, the title
@@ -53,18 +98,29 @@ describe work the message started.
 The title text is the content with Markdown flattened and spoilers hidden, the
 same way notifications show it.
 
-The claim describes the content the author sent. Buzz shows the full message
-instead of the line when:
+A claim on the original message describes the content the author sent. Buzz
+shows the full message instead of the line when:
 
-- the current content, after an edit, holds more than one line;
+- the claim comes from the original, and the current content, after an edit,
+  holds more than one line;
 - the content would show as an empty title;
 - a message renderer handles the message.
+
+A claim made in an edit covers the content the author keeps, however many
+lines it has: the title is the whole content flattened onto one line and cut
+off where the line ends. Buzz derives it from the content rather than from a
+title the edit supplies, so the line can only show words the message itself
+holds. Opening the thread shows the message in full.
 
 ## Compatibility
 
 Clients that do not know the tag ignore it and show an ordinary message, which
 reads the same. Authors should therefore keep a thread title's content short
 and readable on its own.
+
+Clients that do not know claims in edits keep showing the message in full, or
+keep following only the original's tag. An ordinary edit from such a client
+leaves an edit's claim in place, since it carries no decision.
 
 A client may offer a viewer preference to fold consecutive title lines into
 gutter marks, with the title rows available in an inline tray. This changes

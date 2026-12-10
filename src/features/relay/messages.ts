@@ -225,6 +225,7 @@ export function createMessages(
     content: string,
     attachmentSourceId: string,
     authorization?: AgentOwnerAuthorization,
+    extraTags: readonly string[][] = [],
   ) => {
     const original = find(messageId);
     if (!original || ![9, 40002].includes(original.kind))
@@ -268,9 +269,12 @@ export function createMessages(
           ["e", targetId],
           ...attachmentSource.tags.filter((tag) => tag[0] === "imeta"),
           ...emojiTags(content),
+          ...extraTags,
         ],
       });
     const id = sendEdit(messageId);
+    // Extra tags describe this message alone; its copies keep their own state.
+    if (extraTags.length) return id;
     // A sent-to-channel copy and its thread reply are one message to the author:
     // mirror the edit onto the counterpart. Best effort; the primary edit stands.
     for (const other of linkedCopies(original, channelId)) {
@@ -849,6 +853,34 @@ export function createMessages(
     /** Supply the current folded attachmentSourceId, or the row ID for original media. */
     edit: (messageId: string, content: string, attachmentSourceId: string) =>
       edit(messageId, content, attachmentSourceId),
+    /** Makes (`true`) or withdraws (`false`) the NIP-TT thread-title claim on
+     * the viewer's own top-level message, in an edit that keeps its current
+     * content and attachments. Pass the message as currently shown. The line
+     * shows at once; delivery follows the outbox like any edit. Returns the
+     * edit's event ID. Hosts without this method do not read claims in edits. */
+    setThreadTitle(
+      message: Pick<
+        ChannelMessage,
+        "id" | "content" | "sourceContent" | "attachmentSourceId"
+      >,
+      claimed: boolean,
+    ) {
+      const original = find(message.id);
+      if (original?.kind !== 9 || threadReference(original))
+        throw new Error(
+          "Only a loaded top-level message can be a thread title",
+        );
+      // A claim counts only from the key that signed the message.
+      if (!viewer || original.pubkey !== viewer)
+        throw new Error("Only your own messages can be thread titles");
+      return edit(
+        message.id,
+        message.sourceContent ?? message.content,
+        message.attachmentSourceId ?? message.id,
+        undefined,
+        [["thread-title", claimed ? "1" : "0"]],
+      );
+    },
     /** Verified owner edit. Empty text removes the message, as in the composer.
      * As a guest it signs only once `profiles.owner` names the viewer; an
      * earlier call fails delivery as read-only, and `retry(id)` resends it.

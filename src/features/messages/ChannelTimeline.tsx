@@ -1873,11 +1873,15 @@ function Timeline({
     let lastScrollTop = element.scrollTop;
     let readerMoved = false;
     const consumeMovement = (offset = element.scrollTop) => {
-      // Browser clamping after shrink is layout, not reader movement.
-      const baseline = Math.min(
-        lastScrollTop,
-        Math.max(0, element.scrollHeight - element.clientHeight, offset),
-      );
+      // Browser clamping after shrink is layout, not reader movement. Only an
+      // offset at the new maximum was clamped: a shrink in the same frame as a
+      // smooth scroll step can put the maximum between the last sample and the
+      // reader's new offset, and all of that step is still the reader's.
+      const maximum = Math.max(0, element.scrollHeight - element.clientHeight);
+      const baseline =
+        offset < maximum - 1
+          ? lastScrollTop
+          : Math.min(lastScrollTop, Math.max(maximum, offset));
       const delta = offset - baseline;
       if (delta) readerMoved = true;
       anchor.y -= delta;

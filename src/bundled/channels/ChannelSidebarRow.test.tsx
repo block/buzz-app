@@ -154,12 +154,13 @@ it("opens the pressed Channels row when it moves away under a still pointer, nev
   );
   const row = screen.getByRole("button", { name: "engineering" });
   const movedIn = screen.getByTestId("moved-in");
-  const pointer = (type: string, target: Element, x = 10) => {
+  const pointer = (type: string, target: Element, x = 10, ctrlKey = false) => {
     const event = new MouseEvent(type, {
       bubbles: true,
       button: 0,
       clientX: x,
       clientY: 10,
+      ctrlKey,
     });
     Object.defineProperty(event, "isPrimary", { value: true });
     fireEvent(target, event);
@@ -184,6 +185,13 @@ it("opens the pressed Channels row when it moves away under a still pointer, nev
   pointer("pointerdown", row);
   pointer("pointermove", document.body, 30);
   pointer("pointerup", movedIn, 30);
+  await settle();
+  expect(onSelect).toHaveBeenCalledTimes(2);
+
+  // A macOS Control-click opens the row's context menu, whose backdrop takes the release.
+  pointer("pointerdown", row, 10, true);
+  fireEvent.contextMenu(row);
+  pointer("pointerup", movedIn, 10, true);
   await settle();
   expect(onSelect).toHaveBeenCalledTimes(2);
 

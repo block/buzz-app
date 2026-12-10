@@ -9,7 +9,8 @@ export const ROW_CLICK_SLOP = 10;
  * release can land on another element; the browser then clicks only their
  * common ancestor, and the pressed row never opens. A release within the
  * slop of the press clicks the pressed row instead. A pull past the slop, a
- * scroll, or a cancelled press keeps the browser's own outcome.
+ * scroll, a cancelled press, or a context menu (a macOS Control-click is a
+ * primary press) keeps the browser's own outcome.
  */
 export function keepPressedRowClick(event: PointerEvent<HTMLElement>) {
   if (!event.isPrimary || event.button !== 0) return;
@@ -31,6 +32,7 @@ export function keepPressedRowClick(event: PointerEvent<HTMLElement>) {
   );
   view.addEventListener("scroll", forget, listen);
   view.addEventListener("pointercancel", forget, listen);
+  view.addEventListener("contextmenu", forget, listen);
   view.addEventListener("pointerdown", forget, listen);
   view.addEventListener(
     "pointerup",

@@ -1,4 +1,5 @@
 import { FadingLabel } from "./FadingLabel";
+import { sidebarRowKind } from "./sidebar-sections";
 import { activeChannelRows } from "../../features/channel-navigation/active-channel-rows";
 import {
   TeamRowControlsContext,
@@ -197,9 +198,10 @@ export function ChannelSidebarRow({
         onPrepare(channel.id);
         if (rowButtonsLent) refresh();
       }}
-      {...(onRename
-        ? soloActivation
-        : { onClick: activate, onPointerDown: keepPressedRowClick })}
+      onPointerDown={
+        sidebarRowKind(channel) === "channel" ? keepPressedRowClick : undefined
+      }
+      {...(onRename ? soloActivation : { onClick: activate })}
       {...springLoaded}
       selected={selected === channel.id}
       variant={tile ? "avatar" : "row"}

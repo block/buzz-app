@@ -111,15 +111,15 @@ const rowSensorOptions = {
 
 /**
  * A channel row is a click target first: a press that drifts a few pixels as
- * the button goes down still selects the row instead of starting a move.
- * Cards keep the shorter pull, since their headers are drag handles.
+ * the button goes down still selects the channel instead of starting a move.
+ * Other rows and cards keep the shorter pull.
  */
 class SidebarPointerSensor extends PointerSensor {
   constructor(props: PointerSensorProps) {
     super(
-      props.activeNode.data.current?.group
-        ? props
-        : { ...props, options: rowSensorOptions },
+      props.activeNode.data.current?.rowKind === "channel"
+        ? { ...props, options: rowSensorOptions }
+        : props,
     );
   }
 }

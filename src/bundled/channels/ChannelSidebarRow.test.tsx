@@ -132,14 +132,21 @@ it("draws a tile as its identity alone, named and selectable, with its unread on
   expect(onSelect).toHaveBeenCalledWith("eng");
 });
 
-it("opens the pressed row when it moves away under a still pointer, never twice", async () => {
+it("opens the pressed channel row when it moves away under a still pointer, never twice", async () => {
   const onSelect = vi.fn();
+  const onSelectDm = vi.fn();
   render(
     <>
       <ChannelSidebarRow
         channel={{ id: "eng", name: "engineering", channelType: "stream" }}
         icon={<svg />}
         onSelect={onSelect}
+        onPrepare={() => {}}
+      />
+      <ChannelSidebarRow
+        channel={{ id: "dm", name: "Alice", channelType: "dm" }}
+        icon={<svg />}
+        onSelect={onSelectDm}
         onPrepare={() => {}}
       />
       <div data-testid="moved-in" />
@@ -179,6 +186,12 @@ it("opens the pressed row when it moves away under a still pointer, never twice"
   pointer("pointerup", movedIn, 30);
   await settle();
   expect(onSelect).toHaveBeenCalledTimes(2);
+
+  // Other rows keep the browser's outcome.
+  pointer("pointerdown", screen.getByRole("button", { name: "Alice" }));
+  pointer("pointerup", movedIn);
+  await settle();
+  expect(onSelectDm).not.toHaveBeenCalled();
 });
 
 it("opens its conversation when a file drag rests on it, unless already open", () => {

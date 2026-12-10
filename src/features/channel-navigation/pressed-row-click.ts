@@ -4,7 +4,7 @@ import type { PointerEvent } from "react";
 export const ROW_CLICK_SLOP = 10;
 
 /**
- * Give a pressed sidebar row its click when the row moved under a still
+ * Give a pressed channel row its click when the row moved under a still
  * pointer. Live activity reorders rows and new rows push others down, so the
  * release can land on another element; the browser then clicks only their
  * common ancestor, and the pressed row never opens. A release within the

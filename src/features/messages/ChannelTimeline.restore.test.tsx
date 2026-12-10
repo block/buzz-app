@@ -2147,6 +2147,75 @@ it.each(
     }
   },
 );
+it("a held reader reads no scroll geometry for a style change inside a row, and still holds through later moves", async () => {
+  const h = mount(true);
+  await frame();
+  const region = screen.getByRole("region", {
+    name: "Channel message history",
+  });
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: HTMLElement) {
+      return new DOMRect(
+        0,
+        this.closest("ol") ? 520 - region.scrollTop : 0,
+        800,
+        100,
+      );
+    },
+  );
+  region.scrollTop = 1400;
+  fireEvent.scroll(region);
+  fireEvent.pointerDown(region);
+  try {
+    region.scrollTop = 400;
+    fireEvent.scroll(region);
+    h.pageAroundAnchor();
+    await h.measured();
+    expect(region.scrollTop).toBe(400);
+    const list = screen.getByRole("list");
+    // Count the hold's scroll geometry reads from here on.
+    let inherited: PropertyDescriptor | undefined;
+    for (
+      let proto: object | null = region;
+      proto && !inherited;
+      proto = Object.getPrototypeOf(proto)
+    )
+      inherited = Object.getOwnPropertyDescriptor(proto, "scrollTop");
+    let reads = 0;
+    Object.defineProperty(region, "scrollTop", {
+      configurable: true,
+      get() {
+        reads++;
+        return inherited?.get?.call(this);
+      },
+      set(value: number) {
+        inherited?.set?.call(this, value);
+      },
+    });
+    // A row's content restyles itself, as an avatar or a progress bar does.
+    const inner = list.querySelector("[data-message-id] *") as HTMLElement;
+    expect(inner).not.toBeNull();
+    for (let index = 0; index < 5; index++)
+      await act(async () => {
+        inner.style.opacity = String(index / 10);
+        await Promise.resolve();
+      });
+    expect(reads).toBe(0);
+    expect(region.scrollTop).toBe(400);
+    // The reader's later movement and a real height change keep the hold.
+    region.scrollTop -= 50;
+    fireEvent.scroll(region);
+    await act(async () => {
+      scroll.size = 2500;
+      list.style.height = "2500px";
+      await Promise.resolve();
+    });
+    expect(region.scrollTop).toBe(350);
+  } finally {
+    fireEvent.pointerUp(region);
+    h.unmount();
+  }
+});
 it.each([
   [true, false],
   [false, true],

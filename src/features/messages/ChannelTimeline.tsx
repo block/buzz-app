@@ -1959,17 +1959,20 @@ function Timeline({
     measure();
     // Virtua committed sizes or offsets, or mounted rows.
     const listMutated = (rowsRestyled: boolean, rowsMounted = false) => {
-      consumeMovement();
-      // Ignore list-only pointer-events changes during input. A row's offsets
-      // can change even when the sum of its siblings' heights does not, and a
-      // held row the range had not mounted can mount at its index's size,
-      // changing neither.
+      // Ignore list-only pointer-events changes during input, and style
+      // changes inside a row. A row's offsets can change even when the sum of
+      // its siblings' heights does not, and a held row the range had not
+      // mounted can mount at its index's size, changing neither. A change that
+      // moves no row reads no geometry: reading scrollTop here would force a
+      // layout for each one. The next scroll event or correction takes up the
+      // reader's movement instead.
       if (
         list.style.height === height &&
         !rowsRestyled &&
         !(rowsMounted && !mounted)
       )
         return;
+      consumeMovement();
       height = list.style.height;
       measure();
       const row = top();

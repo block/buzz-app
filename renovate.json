@@ -103,12 +103,6 @@
       "allowedVersions": "<0.41"
     },
     {
-      "description": "Upgrade virtua only with a reviewed port of its WebKit scroll patch.",
-      "matchManagers": ["npm"],
-      "matchPackageNames": ["virtua"],
-      "allowedVersions": "0.54.2"
-    },
-    {
       "description": "Upgrade cordis only with a port of its patch, which pnpm-workspace.yaml applies to 4.0.2 by exact version.",
       "matchManagers": ["npm"],
       "matchPackageNames": ["@deepseek-ai/cordis"],

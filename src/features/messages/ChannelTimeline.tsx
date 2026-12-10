@@ -6,7 +6,9 @@ import { TypingIndicator, useLiveConversationAgents } from "./TypingIndicator";
 import { useLatestMessageName } from "../conversation/typing-presentation";
 import { ActivityGroupPreview } from "./ActivityGroupPreview";
 import { RelayedRunPreview } from "./RelayedRunPreview";
-import { relayedRuns } from "./activity-groups";
+import { relayedRuns, workflowRuns } from "./activity-groups";
+import { WorkflowRunPreview } from "./WorkflowRunPreview";
+import { withoutOthersWorkflowTriggers } from "./workflow-triggers";
 import { ActivityExpansion } from "./ActivityExpansion";
 import { useChannelIdentityNames } from "../identity-names/react";
 import { useMessageSelectionCopy } from "./selection-copy";
@@ -439,26 +441,31 @@ function Timeline({
     (channel) => !!channel?.readOnly || !!channel?.archived,
   );
   const agentPubkeys = useKnownAgentPubkeys(queries, profiles);
-  const visibleRows = useMemo(
-    () =>
-      chatPresentation
-        ? withoutStartingAgents(
-            window.rows,
-            viewer,
-            agentPubkeys,
-            // Live trimming can drop the chat's start without restoring hasMore.
-            !window.hasMore && !window.historyLimited,
-          )
-        : window.rows,
-    [
+  const visibleRows = useMemo(() => {
+    const rows = withoutOthersWorkflowTriggers(
       window.rows,
-      window.hasMore,
-      window.historyLimited,
-      chatPresentation,
-      viewer,
-      agentPubkeys,
-    ],
-  );
+      queries.viewer,
+      profiles,
+    );
+    return chatPresentation
+      ? withoutStartingAgents(
+          rows,
+          viewer,
+          agentPubkeys,
+          // Live trimming can drop the chat's start without restoring hasMore.
+          !window.hasMore && !window.historyLimited,
+        )
+      : rows;
+  }, [
+    window.rows,
+    window.hasMore,
+    window.historyLimited,
+    chatPresentation,
+    viewer,
+    agentPubkeys,
+    queries.viewer,
+    profiles,
+  ]);
   const chronologicalRows = useMemo(
     () => membershipRows(visibleRows),
     [visibleRows],
@@ -882,11 +889,13 @@ function Timeline({
     queries.agentActivity,
     agentPubkeys,
   );
-  // Relayed runs fold, focus and restore through the same disclosures as activity.
+  // Relayed and workflow runs fold, focus and restore through the same
+  // disclosures as activity.
   const activity = useMemo(
     () => [
       ...presentation.groups,
       ...relayedRuns(chronologicalRows, newMessageBoundaryId),
+      ...workflowRuns(chronologicalRows, newMessageBoundaryId),
     ],
     [presentation.groups, chronologicalRows, newMessageBoundaryId],
   );
@@ -1657,9 +1666,12 @@ function Timeline({
     scroller,
     settled,
     restoring,
-    latestMessageId: newestRow(
-      window.rows,
-      (row) => !row.membership && !row.huddle,
+    // The bottom row the reader can see: another's workflow message after it
+    // is hidden, and catching up below still reads through it. With none
+    // shown, the empty conversation stands in for the newest.
+    latestMessageId: (
+      newestRow(visibleRows, (row) => !row.membership && !row.huddle) ??
+      newestRow(window.rows, (row) => !row.membership && !row.huddle)
     )?.id,
     // The channel's read mark stops at its newest top-level post: an "Also
     // send to channel" reply at the bottom is not one.
@@ -2917,6 +2929,7 @@ function Timeline({
                   onAutoOpenDetails={openedDetails}
                   detailsState={detailsState}
                   latest={!inside && row.id === lastPublicMessage?.id}
+                  workflowLines
                   conversationKind={conversationKind}
                   day={!inside && day && !disclosure}
                 />
@@ -2930,18 +2943,21 @@ function Timeline({
                 </span>
               </div>
             );
-            // A relayed run starts at the first unread message, so the line goes above it.
-            const unreadRun = !!disclosure && "relayed" in disclosure;
+            // A relayed or workflow run is one line that starts at the first
+            // unread message, so the line goes above it.
+            const lineRun =
+              !!disclosure &&
+              ("relayed" in disclosure || "workflow" in disclosure);
             return (
               <Fragment key={row.id}>
-                {unreadRun && newMessages}
+                {lineRun && newMessages}
                 {disclosure && (
                   <div
                     className={styles.activityDisclosure}
                     data-activity-group-id={disclosure.ids[0]}
                   >
-                    {/* A relayed run lists its lines without their own dividers. */}
-                    {(!disclosure.expanded || "relayed" in disclosure) &&
+                    {/* A line run lists its lines without their own dividers. */}
+                    {(!disclosure.expanded || lineRun) &&
                       (() => {
                         const first = rows.findIndex(
                           (item) => item.id === disclosure.ids[0],
@@ -2955,7 +2971,14 @@ function Timeline({
                           )
                         );
                       })()}
-                    {"relayed" in disclosure ? (
+                    {"workflow" in disclosure ? (
+                      <WorkflowRunPreview
+                        run={disclosure}
+                        renderHistory={(entry) => renderMessage(entry, true)}
+                        expanded={disclosure.expanded}
+                        onToggle={toggleDisclosure}
+                      />
+                    ) : "relayed" in disclosure ? (
                       <RelayedRunPreview
                         session={queries}
                         run={disclosure}
@@ -2988,11 +3011,13 @@ function Timeline({
                     )}
                   </div>
                 )}
-                {!unreadRun && newMessages}
+                {!lineRun && newMessages}
                 <ActivityExpansion
                   open={!hidden && !containedOwners.has(row.id)}
                   enabled={
-                    row.audience === "agents" || !!row.relayedFrom?.verified
+                    row.audience === "agents" ||
+                    !!row.relayedFrom?.verified ||
+                    !!row.workflowOwnerId
                   }
                 >
                   {row.membership ? (
@@ -3023,7 +3048,13 @@ function Timeline({
         window.status === "ready" &&
         !window.error &&
         !window.loadingOlder && (
-          <div className={styles.emptyConversation}>
+          <div
+            className={styles.emptyConversation}
+            data-preview-message-id={
+              newestRow(window.rows, (row) => !row.membership && !row.huddle)
+                ?.id
+            }
+          >
             <EmptyState
               icon={<ChatCircleIcon />}
               title="No messages yet."

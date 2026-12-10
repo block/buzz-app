@@ -3357,6 +3357,36 @@ function renderWorkflowMessage(open = vi.fn(() => true)) {
   };
 }
 
+it("draws a workflow message as one line whose links work in place", () => {
+  const ownerId = "ab".repeat(32);
+  const open = vi.fn(() => true);
+  try {
+    renderMessage({
+      row: {
+        ...row,
+        authorId: "cd".repeat(32),
+        workflowOwnerId: ownerId,
+        content: "Check [the feed](https://example.org/feed)",
+      },
+      participantProfiles: new Map([[ownerId, { name: "Wes" }]]),
+      canOpenLink: () => true,
+      onOpenLink: open,
+      workflowLines: true,
+    });
+    // A quiet line with nothing to open, not a full message.
+    expect(document.querySelector("[data-audience='agents']")).not.toBeNull();
+    expect(document.querySelector("[aria-expanded]")).toBeNull();
+    expect(screen.getByText("Workflow · owned by Wes")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("link", { name: "the feed" }));
+    expect(open).toHaveBeenCalledWith(
+      "https://example.org/feed",
+      expect.anything(),
+    );
+  } finally {
+    cleanup();
+  }
+});
+
 it("presents automation, links the owner and explains the message without keys", async () => {
   const open = vi.fn(() => true);
   const user = userEvent.setup();

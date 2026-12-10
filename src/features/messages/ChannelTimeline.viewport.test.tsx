@@ -1868,3 +1868,38 @@ it("folds a run of relayed messages into one line that opens to each message", (
     owner.dispose();
   }
 });
+
+it("hides others' workflow messages and folds the reader's own into one line", () => {
+  const { owner, updates, content } = activityFixture();
+  try {
+    const viewer = owner.session.viewer;
+    const someone = keypair().pubkey;
+    const [first, ...rest] = updates(5).map(
+      ({ audience: _audience, ...row }) => ({
+        ...row,
+        authorId: "relay",
+        workflowOwnerId: viewer,
+      }),
+    );
+    if (!first) throw new Error("expected a first row");
+    const others = { ...first, workflowOwnerId: someone };
+    render(content([others, ...rest], undefined, false));
+    // Someone else's workflow message wakes their agent; it is not shown here.
+    expect(
+      screen.queryByRole("button", { name: "Retain activity-0" }),
+    ).toBeNull();
+    const toggle = screen.getByRole("button", {
+      name: /^Show 4 workflow messages\. Latest /,
+    });
+    expect(
+      screen.queryByRole("button", { name: "Retain activity-1" }),
+    ).toBeNull();
+    fireEvent.click(toggle);
+    for (const id of ["activity-1", "activity-2", "activity-3", "activity-4"])
+      expect(
+        screen.getByRole("button", { name: `Retain ${id}` }),
+      ).toBeVisible();
+  } finally {
+    owner.dispose();
+  }
+});

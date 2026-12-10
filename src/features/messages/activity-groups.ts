@@ -33,21 +33,24 @@ export function activityRuns(
 
 /** A run of messages relayed from other chats, folded into one line. */
 export type RelayedRun = { ids: string[]; relayed: ChannelMessage[] };
+/** A run of workflow messages, folded into one line. */
+export type WorkflowRun = { ids: string[]; workflow: ChannelMessage[] };
 
-/** Two or more consecutive verified relayed messages in one conversation, on
- * one local day, fold together. Any other row breaks the run. Agent-only rows
- * belong to activity runs, so they break it too, and a message with a thread
- * stays its own line so its replies stay in view. */
-export function relayedRuns(
+/** Two or more consecutive rows that `belongs` admits, in one conversation and
+ * on one local day, fold together. Any other row breaks the run. Agent-only
+ * rows belong to activity runs, so they break it too, and a message with a
+ * thread stays its own line so its replies stay in view. */
+function foldedRuns(
   rows: readonly ChannelMessage[],
+  belongs: (row: ChannelMessage) => boolean,
   /** The first unread message starts a run, so the New messages line stays above it. */
-  unreadBoundary?: string,
-): RelayedRun[] {
+  unreadBoundary: string | undefined,
+): ChannelMessage[][] {
   const runs: ChannelMessage[][] = [];
   let run: ChannelMessage[] | undefined;
   for (const row of rows) {
     if (
-      !row.relayedFrom?.verified ||
+      !belongs(row) ||
       row.audience === "agents" ||
       row.membership ||
       row.replyCount > 0
@@ -69,7 +72,27 @@ export function relayedRuns(
     }
     run.push(row);
   }
-  return runs
-    .filter((relayed) => relayed.length > 1)
-    .map((relayed) => ({ ids: relayed.map((row) => row.id), relayed }));
+  return runs.filter((items) => items.length > 1);
+}
+
+/** Consecutive verified relayed messages; see `foldedRuns`. */
+export function relayedRuns(
+  rows: readonly ChannelMessage[],
+  unreadBoundary?: string,
+): RelayedRun[] {
+  return foldedRuns(
+    rows,
+    (row) => !!row.relayedFrom?.verified,
+    unreadBoundary,
+  ).map((relayed) => ({ ids: relayed.map((row) => row.id), relayed }));
+}
+
+/** Consecutive workflow messages; see `foldedRuns`. */
+export function workflowRuns(
+  rows: readonly ChannelMessage[],
+  unreadBoundary?: string,
+): WorkflowRun[] {
+  return foldedRuns(rows, (row) => !!row.workflowOwnerId, unreadBoundary).map(
+    (workflow) => ({ ids: workflow.map((row) => row.id), workflow }),
+  );
 }

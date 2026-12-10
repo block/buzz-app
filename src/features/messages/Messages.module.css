@@ -4999,3 +4999,70 @@ html[data-keyboard-navigation]
   > .audiencePanel {
   grid-row: 2;
 }
+/* A workflow line is its icon and its text cut to one line. On its own it
+   takes the identity column a run of them gets from .standaloneActivity. */
+.workflowLine {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  border-radius: var(--radius-control);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  letter-spacing: var(--text-caption--letter-spacing);
+}
+.workflowLine > .audienceAvatar {
+  inline-size: var(--space-6);
+  block-size: var(--space-6);
+}
+.workflowBody {
+  min-inline-size: 0;
+  /* Its first line centres on the icon. */
+  padding-block-start: calc(
+    (var(--space-6) - var(--text-caption) * var(--text-caption--line-height)) /
+    2
+  );
+}
+.workflowTime {
+  flex: none;
+  white-space: nowrap;
+  color: var(--text-subtle);
+  padding-block-start: calc(
+    (var(--space-6) - var(--text-caption) * var(--text-caption--line-height)) /
+    2
+  );
+}
+.standaloneActivity .workflowLine {
+  font: inherit;
+  letter-spacing: inherit;
+}
+.standaloneActivity .workflowLine > .audienceAvatar {
+  inline-size: var(--space-4);
+  block-size: var(--space-4);
+  margin-block-start: calc(
+    (var(--text-message) * var(--text-message--line-height) - var(--space-4)) /
+    2
+  );
+}
+.standaloneActivity .workflowBody,
+.standaloneActivity .workflowTime {
+  padding-block-start: 0;
+}
+.audienceRow .workflowBody .message[data-layout="continuation"] {
+  container-type: normal;
+  width: auto;
+  margin: 0;
+  padding: 0;
+}
+.workflowBody .message[data-layout="continuation"] .messageGutter {
+  display: none;
+}
+.audienceRow .workflowBody .message[data-layout="continuation"] .text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  overflow: hidden;
+  font: inherit;
+  letter-spacing: inherit;
+}

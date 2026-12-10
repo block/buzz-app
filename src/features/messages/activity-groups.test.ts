@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { activityPresentation } from "./activity-presentation";
-import { activityRuns, relayedRuns } from "./activity-groups";
+import { activityRuns, relayedRuns, workflowRuns } from "./activity-groups";
 import type { ChannelMessage } from "../relay/contracts";
 
 const activity = (
@@ -512,5 +512,54 @@ it("folds two or more consecutive verified relayed messages in one conversation 
   ]);
   expect(
     ids([relayed("a"), relayed("b", { createdAt: 100 + 2 * 24 * 60 * 60 })]),
+  ).toEqual([]);
+});
+
+it("folds consecutive workflow messages like relayed ones, and only those", () => {
+  const workflow = (
+    id: string,
+    patch: Partial<ChannelMessage> = {},
+  ): ChannelMessage =>
+    publicMessage(id, {
+      authorId: "relay",
+      workflowOwnerId: "owner",
+      ...patch,
+    });
+  const ids = (rows: ChannelMessage[], unread?: string) =>
+    workflowRuns(rows, unread).map((run) => run.ids);
+  expect(ids([workflow("a"), workflow("b"), workflow("c")])).toEqual([
+    ["a", "b", "c"],
+  ]);
+  expect(ids([workflow("a")])).toEqual([]);
+  // A person's message, a relayed one or a workflow message with a thread
+  // breaks the run; the threaded one keeps its reply count in view.
+  for (const breaker of [
+    publicMessage("x"),
+    publicMessage("x", { relayedFrom: { agent: "zerk", verified: true } }),
+    workflow("x", { replyCount: 1 }),
+  ])
+    expect(
+      ids([
+        workflow("a"),
+        workflow("b"),
+        breaker,
+        workflow("c"),
+        workflow("d"),
+      ]),
+    ).toEqual([
+      ["a", "b"],
+      ["c", "d"],
+    ]);
+  expect(
+    ids([workflow("a"), workflow("b"), workflow("c"), workflow("d")], "c"),
+  ).toEqual([
+    ["a", "b"],
+    ["c", "d"],
+  ]);
+  expect(
+    ids([workflow("a"), workflow("b", { createdAt: 100 + 2 * 24 * 60 * 60 })]),
+  ).toEqual([]);
+  expect(
+    relayedRuns([workflow("a"), workflow("b")]).map((run) => run.ids),
   ).toEqual([]);
 });

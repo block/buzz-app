@@ -318,6 +318,7 @@ test.describe("scoped Members history", () => {
     );
     expect(entry.target).toEqual({ ...target, panel: "members" });
     await page.reload();
+    await page.waitForFunction(() => !!window.fixtureNavigation);
     await expect(dialog.getByRole("searchbox")).toBeFocused();
     await expect
       .poll(() =>
@@ -395,6 +396,7 @@ test.describe("Members on an unsupported Solo chat destination", () => {
       (await page.evaluate(() => history.state.buzzNavigationV1.entry)).target,
     ).toEqual(target);
     await page.reload();
+    await page.waitForFunction(() => !!window.fixtureNavigation);
     await expect
       .poll(() =>
         page.evaluate(() => window.fixtureNavigation.snapshot().status),

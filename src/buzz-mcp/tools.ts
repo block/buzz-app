@@ -597,7 +597,7 @@ export const TOOLS: readonly Tool[] = [
   ),
   tool(
     "repo",
-    "A channel's Git repository (default: current): its URL and a header that lets git clone, fetch and push it as you for 60 seconds. create starts one for the channel.",
+    "A channel's Git repository (default: current): its URL and how to access it as you. create starts one for the channel.",
     {
       channel: str,
       create: { type: "string", description: "The new repository's name." },
@@ -3901,9 +3901,18 @@ async function access(
   gitAuth: NonNullable<BuzzClient["gitAuth"]>,
   event: BuzzEvent,
 ) {
-  const { url, header } = await gitAuth(event.pubkey, tag(event, "d") ?? "");
+  const auth = await gitAuth(event.pubkey, tag(event, "d") ?? "");
+  const label = `${tag(event, "name") ?? tag(event, "d")}: ${auth.url}`;
+  if ("scoped" in auth) {
+    return [
+      label,
+      `buzz git clone '${auth.url}'`,
+      "Use buzz git fetch or buzz git push for later operations.",
+    ].join("\n");
+  }
+  const { url, header } = auth;
   return [
-    `${tag(event, "name") ?? tag(event, "d")}: ${url}`,
+    label,
     "For the next 60 seconds, pass these headers to each git command (call again for a new one; never save it):",
     `git ${header
       .split("\n")

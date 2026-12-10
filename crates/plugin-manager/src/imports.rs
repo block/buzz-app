@@ -720,6 +720,7 @@ struct Git {
     /// Repository URL and its NIP-98 token. Git sends the header only to that URL prefix.
     authorization: Option<(String, String)>,
     federated_header: Option<String>,
+    proxy_config: Option<[(String, String); 2]>,
     retired: Option<Box<dyn Fn() -> bool + Send>>,
     /// Blobs may be absent and are fetched on demand by Git's own follow-up fetches, which
     /// inherit this command's configuration and environment.
@@ -744,6 +745,7 @@ impl Git {
             ssh_auth_sock: None,
             authorization: None,
             federated_header: None,
+            proxy_config: None,
             retired: None,
             promisor: false,
             #[cfg(test)]
@@ -794,28 +796,34 @@ impl Git {
         for (key, value) in &self.config {
             command.args(["-c", &format!("{key}={value}")]);
         }
+        let mut settings = Vec::new();
         if let Some((url, token)) = &self.authorization {
             // Environment, not argv: other processes cannot read the token from `ps`.
             // No redirects, so the header never follows the request to another URL.
-            let mut settings = vec![
+            settings.extend([
                 (
                     format!("http.{url}.extraHeader"),
                     format!("Authorization: Nostr {token}"),
                 ),
                 ("http.followRedirects".into(), "false".into()),
-            ];
+            ]);
             if let Some(header) = &self.federated_header {
                 settings.push((
                     format!("http.{url}.extraHeader"),
                     format!("Nostr-Federated-Identity: {header}"),
                 ));
             }
-            command.env("GIT_CONFIG_COUNT", settings.len().to_string());
-            for (index, (key, value)) in settings.into_iter().enumerate() {
-                command
-                    .env(format!("GIT_CONFIG_KEY_{index}"), key)
-                    .env(format!("GIT_CONFIG_VALUE_{index}"), value);
-            }
+        }
+        if let Some(config) = &self.proxy_config {
+            command.args(["-c", "protocol.http.allow=always"]);
+            settings.extend(config.iter().cloned());
+            settings.push(("http.proxy".into(), String::new()));
+        }
+        command.env("GIT_CONFIG_COUNT", settings.len().to_string());
+        for (index, (key, value)) in settings.into_iter().enumerate() {
+            command
+                .env(format!("GIT_CONFIG_KEY_{index}"), key)
+                .env(format!("GIT_CONFIG_VALUE_{index}"), value);
         }
         command
     }
@@ -1320,6 +1328,67 @@ pub fn prepare_git_authorized(
     retired: Option<Box<dyn Fn() -> bool + Send>>,
     access: &AccessRules,
 ) -> Result<PreparedImport> {
+    prepare_git_transport(
+        repository,
+        reference,
+        path,
+        required,
+        authorization,
+        federated_header,
+        retired,
+        access,
+        None,
+    )
+}
+
+/// Read a community repository through the host's per-invocation loopback proxy.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_git_proxy(
+    repository: &str,
+    reference: &str,
+    path: Option<&str>,
+    required: Option<RequiredCommit<'_>>,
+    retired: Option<Box<dyn Fn() -> bool + Send>>,
+    access: &AccessRules,
+    local_url: &str,
+    config: [(String, String); 2],
+) -> Result<PreparedImport> {
+    let local = url::Url::parse(local_url).map_err(err)?;
+    if local.scheme() != "http"
+        || local.host_str() != Some("127.0.0.1")
+        || local.port().is_none()
+        || !local.username().is_empty()
+        || local.password().is_some()
+        || local.query().is_some()
+        || local.fragment().is_some()
+    {
+        return Err("Invalid local Git proxy URL".into());
+    }
+    prepare_git_transport(
+        repository,
+        reference,
+        path,
+        required,
+        None,
+        None,
+        retired,
+        access,
+        Some((local_url, config)),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_git_transport(
+    repository: &str,
+    reference: &str,
+    path: Option<&str>,
+    required: Option<RequiredCommit<'_>>,
+    authorization: Option<&str>,
+    federated_header: Option<&str>,
+    retired: Option<Box<dyn Fn() -> bool + Send>>,
+    access: &AccessRules,
+    proxy: Option<(&str, [(String, String); 2])>,
+) -> Result<PreparedImport> {
     let url = repository_url(repository)?;
     let reference = reference.trim();
     if !reference.is_empty() && !valid_reference(reference) {
@@ -1351,7 +1420,7 @@ pub fn prepare_git_authorized(
     git.retired = retired;
     // Without a home directory `~/` sockets cannot be found, so no rule applies.
     let transport = match dirs::home_dir() {
-        Some(home) => access.resolve(&url, authorization.is_some(), &home)?,
+        Some(home) => access.resolve(&url, authorization.is_some() || proxy.is_some(), &home)?,
         None => Transport {
             clone_url: url.clone(),
             ssh_auth_sock: None,
@@ -1366,21 +1435,22 @@ pub fn prepare_git_authorized(
         );
     }
     git.ssh_auth_sock = transport.ssh_auth_sock.clone();
-    let prepared = acquire(
-        &mut git,
-        &url,
-        &transport.clone_url,
-        reference,
-        scope,
-        required,
-    )
-    .map_err(|error| match &transport.rule {
-        Some(rule) => format!(
-            "{error} (repository access rule {rule}, agent socket {})",
-            agent_label(&transport)
-        ),
-        None => error,
-    })?;
+    let clone_url = if let Some((local_url, config)) = proxy {
+        git.proxy_config = Some(config);
+        local_url
+    } else {
+        &transport.clone_url
+    };
+    let prepared =
+        acquire(&mut git, &url, clone_url, reference, scope, required).map_err(|error| {
+            match &transport.rule {
+                Some(rule) => format!(
+                    "{error} (repository access rule {rule}, agent socket {})",
+                    agent_label(&transport)
+                ),
+                None => error,
+            }
+        })?;
     if git.retired.as_ref().is_some_and(|retired| retired()) {
         return Err("Repository authorization retired".into());
     }

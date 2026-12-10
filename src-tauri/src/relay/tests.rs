@@ -534,9 +534,16 @@ fn isolated_agent_ipc_probe() {
     // The probe owns the spool dir, so it is removed when the probe returns
     // or panics.
     let spools = tempfile::tempdir().unwrap();
+    let identity = IdentityHost::fixture();
+    let session = FederatedIdentity::new().unwrap();
+    let credentials = crate::credential_service::CredentialService::test_fixture(
+        identity.clone(),
+        session.clone(),
+    );
     let app = mock_builder()
-        .manage(IdentityHost::fixture())
-        .manage(FederatedIdentity::new().unwrap())
+        .manage(identity)
+        .manage(session)
+        .manage(credentials)
         .manage(Uploads::default())
         .manage(Spools::new(Ok(spools.path().to_owned())))
         .manage(crate::archive::ArchiveHost::default())

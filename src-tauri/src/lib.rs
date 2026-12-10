@@ -445,6 +445,7 @@ async fn plugin_update_preview(
 async fn plugin_import_git(
     identity: tauri::State<'_, IdentityHost>,
     fi: tauri::State<'_, federated_identity::FederatedIdentity>,
+    credentials: tauri::State<'_, credential_service::CredentialService>,
     imports: tauri::State<'_, Imports>,
     manager: tauri::State<'_, PluginManager>,
     repository: String,
@@ -472,11 +473,6 @@ async fn plugin_import_git(
     } else {
         None
     };
-    let authorization = if is_community {
-        Some(relay::git_authorization(identity.inner(), &url).await?)
-    } else {
-        authorization
-    };
     if let Some(assertion) = &assertion {
         fi.admit_authorization(identity.inner(), assertion).await?;
     }
@@ -484,57 +480,49 @@ async fn plugin_import_git(
     let viewer = identity.inner().clone();
     let admitted = assertion.clone();
     let access = repository_access(&manager.0);
-    let result = if check_only == Some(true) {
-        // Checks own only their clone; they must never lock or replace Add's preview.
-        tauri::async_runtime::spawn_blocking(move || {
-            let required = commit
-                .as_deref()
-                .map(buzzodz_plugins::imports::RequiredCommit::parse)
-                .transpose()?;
+    let credentials = credentials.inner().clone();
+    let runtime = tokio::runtime::Handle::current();
+    let operation = move || {
+        let required = commit
+            .as_deref()
+            .map(buzzodz_plugins::imports::RequiredCommit::parse)
+            .transpose()?;
+        if let Some(assertion) = assertion {
+            let proxy = runtime.block_on(credentials.native_git_read(url, assertion.clone()))?;
+            let retired = Box::new(move || !host.authorization_session_current(&assertion));
+            buzzodz_plugins::imports::prepare_git_proxy(
+                &repository,
+                &reference,
+                path.as_deref(),
+                required,
+                Some(retired),
+                &access,
+                &proxy.local_url(),
+                proxy.git_config(),
+            )
+        } else {
             buzzodz_plugins::imports::prepare_git_authorized(
                 &repository,
                 &reference,
                 path.as_deref(),
                 required,
                 authorization.as_deref(),
-                assertion
-                    .as_ref()
-                    .and_then(|authorization| authorization.header()),
+                None,
                 None,
                 &access,
             )
-            .map(|prepared| Some(prepared.preview))
+        }
+    };
+    let result = if check_only == Some(true) {
+        // Checks own only their clone; they must never lock or replace Add's preview.
+        tauri::async_runtime::spawn_blocking(move || {
+            operation().map(|prepared| Some(prepared.preview))
         })
         .await
         .map_err(|error| error.to_string())
         .and_then(|result| result)
     } else {
-        prepare_import(imports.inner().clone(), move || {
-            let captured = assertion.clone();
-            let guard = host.clone();
-            let retired: Option<Box<dyn Fn() -> bool + Send>> = captured.map(|authorization| {
-                Box::new(move || !guard.authorization_session_current(&authorization))
-                    as Box<dyn Fn() -> bool + Send>
-            });
-            let required = commit
-                .as_deref()
-                .map(buzzodz_plugins::imports::RequiredCommit::parse)
-                .transpose()?;
-            buzzodz_plugins::imports::prepare_git_authorized(
-                &repository,
-                &reference,
-                path.as_deref(),
-                required,
-                authorization.as_deref(),
-                assertion
-                    .as_ref()
-                    .and_then(|authorization| authorization.header()),
-                retired,
-                &access,
-            )
-            .map(Some)
-        })
-        .await
+        prepare_import(imports.inner().clone(), move || operation().map(Some)).await
     };
     admit_git_result(
         fi.inner(),
@@ -1639,10 +1627,17 @@ mod tests {
     #[test]
     fn git_checks_never_acquire_or_replace_the_import_slot() {
         use tauri::Manager as _;
+        let identity = super::IdentityHost::default();
+        let session = super::federated_identity::FederatedIdentity::unconfigured();
+        let credentials = super::credential_service::CredentialService::test_fixture(
+            identity.clone(),
+            session.clone(),
+        );
         let app = tauri::test::mock_builder()
             .manage(super::Imports::default())
-            .manage(super::IdentityHost::default())
-            .manage(super::federated_identity::FederatedIdentity::new().unwrap())
+            .manage(identity)
+            .manage(session)
+            .manage(credentials)
             .manage(super::PluginManager(Err("No plugin storage".into())))
             .build(super::app_context())
             .unwrap();
@@ -1655,6 +1650,7 @@ mod tests {
         // Invalid references fail before network access, after reaching Git validation.
         let check = |check_only| {
             tauri::async_runtime::block_on(super::plugin_import_git(
+                app.state(),
                 app.state(),
                 app.state(),
                 app.state(),
@@ -1679,6 +1675,7 @@ mod tests {
                 app.state(),
                 app.state(),
                 app.state(),
+                app.state(),
                 "https://example.invalid/plugins".into(),
                 "main".into(),
                 None,
@@ -1691,6 +1688,7 @@ mod tests {
         };
         let folder = |path: &str, check_only| {
             tauri::async_runtime::block_on(super::plugin_import_git(
+                app.state(),
                 app.state(),
                 app.state(),
                 app.state(),

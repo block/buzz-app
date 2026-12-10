@@ -159,15 +159,6 @@ fn certificate() -> &'static rcgen::CertifiedKey<rcgen::KeyPair> {
 pub(crate) fn trusted_root() -> reqwest::Certificate {
     reqwest::Certificate::from_der(certificate().cert.der()).unwrap()
 }
-/// The same root as a PEM file, for Git's `http.sslCAInfo`.
-pub(crate) fn trusted_root_file() -> &'static std::path::Path {
-    static FILE: std::sync::OnceLock<tempfile::TempPath> = std::sync::OnceLock::new();
-    FILE.get_or_init(|| {
-        let mut file = tempfile::NamedTempFile::new().unwrap();
-        std::io::Write::write_all(&mut file, certificate().cert.pem().as_bytes()).unwrap();
-        file.into_temp_path()
-    })
-}
 pub(crate) fn trusted_connector() -> tokio_tungstenite::Connector {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(certificate().cert.der().clone()).unwrap();

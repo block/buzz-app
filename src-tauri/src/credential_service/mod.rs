@@ -15,6 +15,7 @@
 //!   that sends `Origin` (a web page) is refused, and nothing is logged.
 //! - Windows has no transport in version 1, so no token is issued there.
 mod advertise;
+mod git;
 mod keychain;
 mod owner;
 mod pairing;
@@ -69,7 +70,7 @@ const BURST: f64 = 120.0;
 const REFILL: f64 = 20.0;
 /// Evidence handed out stays valid at least this long, for the caller's request.
 const EVIDENCE: Duration = Duration::from_secs(60);
-const METHODS: [&str; 9] = [
+const METHODS: [&str; 11] = [
     "describe",
     "get_public_key",
     "sign_event",
@@ -78,6 +79,8 @@ const METHODS: [&str; 9] = [
     "engram_d_tag",
     "federated_identity",
     "auth_tag",
+    git::SCOPE,
+    git::AUTH,
     "pair",
 ];
 
@@ -93,6 +96,8 @@ struct Inner {
     artifact_limits: RelayArtifactLimits,
     /// By the SHA-256 of their token, so a lookup reveals nothing of it.
     callers: Mutex<HashMap<[u8; 32], Caller>>,
+    git_scopes: Mutex<HashMap<[u8; 32], git::Scope>>,
+    git_trace: git::Trace,
     /// Paired tools act as the human: its key and its NIP-FI session.
     identity: IdentityHost,
     session: FederatedIdentity,
@@ -194,6 +199,24 @@ impl Drop for Releasing {
 }
 
 impl CredentialService {
+    #[cfg(test)]
+    pub(crate) fn test_fixture(identity: IdentityHost, session: FederatedIdentity) -> Self {
+        let agents = AppAgentHost::new(
+            Err("No agent storage".into()),
+            Err("No previous agent storage".into()),
+            false,
+            crate::federated_identity::agent::AgentTokens::in_memory(session.clone()),
+        );
+        Self::new(
+            agents,
+            "xyz.buzz.test".into(),
+            identity,
+            session,
+            Arc::new(Arc::new(keychain::Memory::default())),
+            Arc::new(|_| {}),
+        )
+    }
+
     pub(crate) fn new(
         agents: AppAgentHost,
         instance: String,
@@ -208,6 +231,8 @@ impl CredentialService {
             endpoint: OnceCell::new(),
             artifact_limits: Mutex::default(),
             callers: Mutex::default(),
+            git_scopes: Mutex::default(),
+            git_trace: git::Trace::default(),
             identity,
             session,
             pairings: Pairings::new(keychain, notify),
@@ -518,10 +543,10 @@ impl CredentialService {
     fn acting<'a>(
         &self,
         callers: &'a mut HashMap<[u8; 32], Caller>,
-        token: &str,
+        token: &[u8; 32],
     ) -> Result<(&'a mut Caller, Bound), Failure> {
         let caller = callers
-            .get_mut(&digest(token))
+            .get_mut(token)
             .filter(|caller| !caller.revoked)
             .ok_or(Failure::revoked())?;
         // A spare issued before its owner signed out, or before the identity
@@ -552,7 +577,7 @@ impl CredentialService {
 
     /// The caller `token` names, once it is bound and still acts, after one
     /// request of its rate.
-    fn admit(&self, token: &str, method: &str) -> Result<Bound, Failure> {
+    fn admit(&self, token: &[u8; 32], method: &str) -> Result<Bound, Failure> {
         let mut callers = self.callers();
         let (caller, bound) = self.acting(&mut callers, token)?;
         spend(&mut caller.budgets, method)?;
@@ -589,9 +614,20 @@ impl CredentialService {
     async fn call(
         &self,
         caller: &Bound,
-        method: &str,
-        params: &[String],
-    ) -> Result<String, Failure> {
+        parent: [u8; 32],
+        operation: Operation<'_>,
+    ) -> Result<Reply, Failure> {
+        let (method, params) = match operation {
+            Operation::Provider(method, params) => (method, params),
+            Operation::GitScope(params) => {
+                return self
+                    .issue_git_scope(parent, &caller.relay, params)
+                    .map(Reply::Text)
+            }
+            Operation::GitAuth(proof) => {
+                return self.agent_git_proof(caller, proof).await.map(Reply::Git)
+            }
+        };
         let agents = &self.0.agents;
         let key = || agents.caller_key(caller.pubkey.clone(), caller.relay.clone());
         match (method, params) {
@@ -660,6 +696,7 @@ impl CredentialService {
             }
             (method, _) => Err(unsupported(method)),
         }
+        .map(Reply::Text)
     }
 }
 
@@ -672,7 +709,7 @@ impl CredentialService {
             "pubkey": pubkey,
             "role": if owner.is_some() { "agent" } else { "owner" },
             "relays": [relay],
-            "methods": METHODS.iter().filter(|method| **method != "pair").collect::<Vec<_>>(),
+            "methods": METHODS.iter().filter(|method| !matches!(**method, "pair" | git::AUTH)).collect::<Vec<_>>(),
         });
         if let Some(owner) = owner {
             described["owner_pubkey"] = owner.into();
@@ -873,6 +910,27 @@ async fn answer(
         .unwrap_or_default())
 }
 
+enum Reply {
+    Text(String),
+    Git(git::Headers),
+}
+
+enum Operation<'a> {
+    Provider(&'a str, &'a [String]),
+    GitScope(&'a [String]),
+    GitAuth(git::Proof<'a>),
+}
+
+impl Operation<'_> {
+    fn method(&self) -> &str {
+        match self {
+            Self::Provider(method, _) => method,
+            Self::GitScope(_) => git::SCOPE,
+            Self::GitAuth(_) => git::AUTH,
+        }
+    }
+}
+
 /// The envelope answering one request body from the holder of `token`.
 async fn respond(
     service: &CredentialService,
@@ -901,26 +959,50 @@ async fn respond(
             ));
         }
         let message = message.map_err(|_| Failure::new("invalid_request", "Invalid request"))?;
-        if message.method == "pair" {
-            return service.pair(&message.params, connection).await;
+        let scope = token
+            .filter(|token| token.starts_with(git::TOKEN_PREFIX))
+            .map(|token| service.git_scope(&digest(token)))
+            .transpose()?;
+        let (parent, operation) = if let Some(scope) = &scope {
+            if message.method != git::AUTH {
+                return Err(Failure::new(
+                    "denied",
+                    "This token only authorizes Git requests",
+                ));
+            }
+            (
+                scope.parent,
+                Operation::GitAuth(scope.proof(&message.params)?),
+            )
+        } else {
+            let operation = match message.method.as_str() {
+                "pair" => return service.pair(&message.params, connection).await,
+                git::AUTH => return Err(Failure::new("denied", "A scoped Git token is required")),
+                git::SCOPE => Operation::GitScope(&message.params),
+                method => Operation::Provider(method, &message.params),
+            };
+            (digest(token.ok_or_else(Failure::revoked)?), operation)
+        };
+        let result = if service.callers().contains_key(&parent) {
+            let caller = service.admit(&parent, operation.method())?;
+            service.still_protected(&parent, &caller).await?;
+            let result = service.call(&caller, parent, operation).await;
+            // Check again before returning anything signed with this identity.
+            service.acting(&mut service.callers(), &parent)?;
+            service.still_protected(&parent, &caller).await?;
+            result
+        } else {
+            service.owner_request(parent, operation).await
+        };
+        match result? {
+            Reply::Text(text) => Ok(text),
+            Reply::Git(headers) => {
+                let scope = scope.ok_or_else(Failure::revoked)?;
+                scope.current()?;
+                service.0.git_trace.record(&scope, &headers.event_id)?;
+                Ok(headers.encode())
+            }
         }
-        let token = token.ok_or(Failure::revoked())?;
-        if !service.callers().contains_key(&digest(token)) {
-            return service
-                .owner_request(token, &message.method, &message.params)
-                .await;
-        }
-        let caller = service.admit(token, &message.method)?;
-        service.still_protected(&digest(token), &caller).await?;
-        let result = service
-            .call(&caller, &message.method, &message.params)
-            .await;
-        // Its process may have exited, or its agent or owner been retired, or
-        // its protection changed, while the key was read: then it is revoked,
-        // whatever it made.
-        service.acting(&mut service.callers(), token)?;
-        service.still_protected(&digest(token), &caller).await?;
-        result
     }
     .await;
     match result {

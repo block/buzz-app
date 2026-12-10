@@ -323,15 +323,8 @@ impl AppAgent {
         }
         key.profile_auth(url, body)
     }
-    /// NIP-98 authorization for Git over HTTP to repository `repo` of `owner`
-    /// in its community, and the URL it is bound to. Git reuses it for every
-    /// request of one clone, fetch or push; the community honors it for a minute.
-    pub fn git_auth(
-        &self,
-        key: &Secret,
-        owner: &str,
-        repo: &str,
-    ) -> Result<(String, serde_json::Value)> {
+    /// The smart HTTP URL of this repository in the agent's own community.
+    pub fn git_repository_url(&self, owner: &str, repo: &str) -> Result<String> {
         let name = repo.len() <= 64
             && !repo.starts_with('.')
             && !repo.contains("..")
@@ -341,7 +334,19 @@ impl AppAgent {
         if repo.is_empty() || !name || !crate::config::canonical_key(owner) {
             return Err("Invalid repository".into());
         }
-        let url = self.endpoint(&format!("/git/{owner}/{repo}.git"));
+        Ok(self.endpoint(&format!("/git/{owner}/{repo}.git")))
+    }
+
+    /// NIP-98 authorization for Git over HTTP to repository `repo` of `owner`
+    /// in its community, and the URL it is bound to. Git reuses it for every
+    /// request of one clone, fetch or push; the community honors it for a minute.
+    pub fn git_auth(
+        &self,
+        key: &Secret,
+        owner: &str,
+        repo: &str,
+    ) -> Result<(String, serde_json::Value)> {
+        let url = self.git_repository_url(owner, repo)?;
         let tags = self.attested(
             key,
             vec![

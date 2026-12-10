@@ -33,7 +33,10 @@ test("a manifest without a pinned revision is rejected", () => {
     `buzz-audio-client = { git = "https://example.com/buzz.git", rev = "${rev}" }`,
     'buzz-audio-client = { git = "https://github.com/block/buzz.git", rev = "main" }',
   ])
-    assert.throws(() => buzzPin(manifest), /no buzz-audio-client git revision/);
+    assert.throws(
+      () => buzzPin(manifest),
+      /buzz-git-carrier or buzz-audio-client git revision/,
+    );
 });
 
 test("linked worktrees share the main checkout's buzz CLI build", (t) => {

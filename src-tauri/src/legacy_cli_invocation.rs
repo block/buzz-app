@@ -25,11 +25,14 @@ pub(crate) fn is_legacy_cli_arg(arg: &OsStr) -> bool {
             | "huddles"
             | "dms"
             | "users"
+            | "groups"
+            | "gov"
             | "workflows"
             | "feed"
             | "social"
             | "notes"
             | "repos"
+            | "git"
             | "projects"
             | "raw"
             | "patches"
@@ -70,11 +73,14 @@ mod tests {
             "huddles",
             "dms",
             "users",
+            "groups",
+            "gov",
             "workflows",
             "feed",
             "social",
             "notes",
             "repos",
+            "git",
             "projects",
             "raw",
             "patches",

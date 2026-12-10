@@ -33,11 +33,23 @@ fn production_git(directory: &Path) -> Git {
     static STOP: OnceLock<watch::Sender<bool>> = OnceLock::new();
     Git::new(
         directory,
-        "Authorization: Nostr test",
-        "https://example.test/repo.git",
+        Vec::new(),
         Instant::now() + DEADLINE,
         STOP.get_or_init(|| watch::channel(false).0).subscribe(),
     )
+}
+
+fn fixture_transport(url: String, assertion: Option<&Authorization>) -> ReadTransport {
+    let key = format!("http.{url}.extraHeader");
+    let mut config = vec![(key.clone(), "Authorization: Nostr fixture-proof".into())];
+    if let Some(header) = assertion.and_then(Authorization::header) {
+        config.push((key, format!("{}: {header}", super::super::HEADER)));
+    }
+    ReadTransport {
+        url,
+        config,
+        _proxy: None,
+    }
 }
 
 /// Production configuration with only file transport re-enabled, so the full read runs offline.
@@ -416,15 +428,9 @@ async fn git_read_outlives_assertion_expiry_and_stops_on_session_retirement() {
     let task = tokio::spawn(async move {
         let proof_authorization = authorization.clone();
         serve(
-            &url,
             &read,
             cancelled,
-            async move {
-                Ok(git_headers(
-                    "Authorization: Nostr fixture-proof".into(),
-                    Some(&proof_authorization),
-                ))
-            },
+            async move { Ok(fixture_transport(url, Some(&proof_authorization))) },
             Some(lease),
         )
         .await
@@ -467,15 +473,9 @@ async fn completed_git_result_survives_assertion_expiry_and_discovery_retirement
     let task = tokio::spawn(async move {
         let lease = (result_fi.clone(), result_authorization.clone());
         let response = serve(
-            &url,
             &read,
             cancelled,
-            async move {
-                Ok(git_headers(
-                    "Authorization: Nostr fixture-proof".into(),
-                    Some(&proof_authorization),
-                ))
-            },
+            async move { Ok(fixture_transport(url, Some(&proof_authorization))) },
             Some(lease),
         )
         .await?;
@@ -525,10 +525,9 @@ async fn cancelled_reads_release_slots_after_killing_remote_helpers() {
         let (cancel, cancelled) = oneshot::channel();
         let task = tokio::spawn(async move {
             serve(
-                &url,
                 &base,
                 cancelled,
-                async { Ok("Authorization: Nostr test".into()) },
+                async { Ok(fixture_transport(url, None)) },
                 None,
             )
             .await
@@ -617,37 +616,4 @@ async fn cancelled_reads_remove_repositories_held_by_descendants() {
         !path.exists(),
         "a cancelled read left its repository behind"
     );
-}
-
-/// Git's own requests carry exactly the issued assertion to a community that
-/// requires NIP-FI, and nothing to one that does not.
-async fn federated_read(required: bool) {
-    use crate::federated_identity::testing::{community, reply};
-    let community = community(required).await;
-    let server = community.serve(vec![reply("404 Not Found", "{}")]);
-    let url = community
-        .origin
-        .join(&format!("/git/{OWNER}/repo.git"))
-        .unwrap();
-    let read = read(json!({ "owner": OWNER, "dtag": "repo" })).unwrap();
-    let (_cancel, cancelled) = oneshot::channel();
-    let _ = read_repository(
-        &community.host,
-        &community.fi,
-        url.as_str(),
-        &read,
-        cancelled,
-    )
-    .await;
-    let heads = server.heads().await;
-    assert!(heads[0].contains("/info/refs"), "{}", heads[0]);
-    community.assert_carried(&heads[0]);
-}
-#[tokio::test]
-async fn git_read_attaches_for_required_discovery() {
-    federated_read(true).await;
-}
-#[tokio::test]
-async fn git_read_omits_for_ordinary_discovery() {
-    federated_read(false).await;
 }

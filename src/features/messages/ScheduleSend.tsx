@@ -443,7 +443,11 @@ export function ScheduleSend({
               if (opened) setOpen(false);
               return opened;
             }}
-            items={here.filter(needsAttention)}
+            // Sent and cancelled are final. Others stay, even mid-retry, so a
+            // failed retry can still show its error.
+            items={here.filter(
+              (item) => item.state !== "sent" && item.state !== "cancelled",
+            )}
             scheduled={scheduled}
             unavailable={state.unavailable === true}
             loading={state.status === "loading"}

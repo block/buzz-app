@@ -402,7 +402,7 @@ it("keeps the exact send time when a reschedule leaves the fields untouched", as
   expect(confirm).toHaveBeenCalledWith(initial);
 });
 
-it("lists only rows that still need attention, not sent ones", async () => {
+it("drops sent rows but keeps a failed one while it is scheduled again", async () => {
   const user = userEvent.setup();
   const pending = row({});
   const sent = row({
@@ -417,9 +417,23 @@ it("lists only rows that still need attention, not sent ones", async () => {
       content: "already out",
     },
   });
-  render(<Schedule scheduled={scheduler([pending, sent])} />);
+  const retrying = row({
+    id: "f".repeat(32),
+    state: "failed",
+    recovered: true,
+    message: {
+      id: "m3",
+      pubkey: "p",
+      created_at: NOW,
+      kind: 9,
+      tags: [["h", "c1"]],
+      content: "being retried",
+    },
+  });
+  render(<Schedule scheduled={scheduler([pending, sent, retrying])} />);
 
   await openList(user, 1);
   expect(screen.getByText("see you Monday")).toBeInTheDocument();
+  expect(screen.getByText("being retried")).toBeInTheDocument();
   expect(screen.queryByText("already out")).not.toBeInTheDocument();
 });

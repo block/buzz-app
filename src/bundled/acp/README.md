@@ -36,5 +36,6 @@ Create agents that run any harness speaking the Agent Client Protocol (ACP) and 
 | Gateway forwarding | Not supported |
 | Voice in huddles | Not supported |
 | Device-wide environment list | Not used: only the agent's own environment variables |
+| Agent credential | Supported: a turn's harness gets the agent's `BUZZ_CREDENTIAL_PROVIDER`, as goose's does; Check and history reads get none |
 | Sign-in | Done outside Buzz; a signed-out harness gets a fresh process on the next message |
 | Permission prompts | During a turn, "allow once", or "allow always" when that is all it offers; refused otherwise |

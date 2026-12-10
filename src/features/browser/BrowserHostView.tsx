@@ -108,6 +108,7 @@ export function BrowserHostView({
   label,
   actions,
   openSignIn,
+  openRequest,
   platform,
   sessions,
   pollInterval = 300,
@@ -458,6 +459,21 @@ export function BrowserHostView({
       platform.navigate(sessionId, target.url, target.fallbackToHttp),
     );
   }
+
+  // A link opened again to this page's tab shows the link, not wherever the
+  // page went from it. A guest closed to make room reopens there too.
+  const shownRequest = useRef(openRequest);
+  const showLink = useEffectEvent(() => {
+    editing.current = false;
+    resumeUrl.current = url;
+    setDraft(url);
+    void run((sessionId) => platform.navigate(sessionId, url));
+  });
+  useEffect(() => {
+    if (openRequest === shownRequest.current) return;
+    shownRequest.current = openRequest;
+    showLink();
+  }, [openRequest]);
 
   function action(value: BrowserAction) {
     if (value === "reload" && !session.current) {

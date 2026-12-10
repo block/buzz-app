@@ -433,6 +433,8 @@ export function useConversationTabs({
       pane?: TabPane,
       /** The pane of the tab it was opened from, when it was from one. */
       from?: TabPane,
+      /** A link's opening, which asks a tab that shows it to show it again. */
+      fromLink = false,
     ) => {
       const found = next
         ? entryList.current.find(
@@ -450,7 +452,11 @@ export function useConversationTabs({
         existing && wanted && !sameContext(existing, wanted)
           ? wanted
           : undefined;
-      const selected = retarget || existing || wanted;
+      const chosen = retarget || existing || wanted;
+      const selected =
+        fromLink && found && chosen
+          ? { ...chosen, openRequest: (found.openRequest ?? 0) + 1 }
+          : chosen;
       // Timeline actions replace transient details, never retained channel tools.
       const retained = append
         ? entryList.current
@@ -462,17 +468,17 @@ export function useConversationTabs({
           );
       // A version address and its bare profile share a tab. Reopening
       // from a thread must preserve its position and unrelated tabs.
-      const replace = retarget
-        ? existing
-        : append && selected && !existing
+      const replace =
+        existing ??
+        (append && selected
           ? retained.find((entry) => panelTabId(entry) === panelTabId(selected))
-          : undefined;
+          : undefined);
       const updated =
-        replace && selected
-          ? retained.map((entry) => (entry === replace ? selected : entry))
-          : selected && !existing
-            ? [...retained, selected]
-            : retained;
+        !selected || selected === existing
+          ? retained
+          : replace
+            ? retained.map((entry) => (entry === replace ? selected : entry))
+            : [...retained, selected];
       entryList.current = updated;
       if (selected && historyPanel(selected))
         panelHistory.current.onVisitPanel?.(selected);
@@ -1300,6 +1306,7 @@ export function useConversationTabs({
             contentKey={panelContentTarget(entry)}
             opening={entry}
             target={entry.target}
+            openRequest={entry.openRequest}
             context={panelContext(entry)}
             channelContext={entry.channelContext}
             close={() => closeTab(entry)}

@@ -33,7 +33,7 @@ import type {
 import {
   AgentArchiveRetry,
   AgentDelete,
-  useCanDelete,
+  useDeletion,
   AgentRemoveHere,
   inSeveral,
 } from "../../features/agents/AgentManage";
@@ -147,7 +147,7 @@ export function AgentDetails({
   communities?: CommunityReader | undefined;
   openSettings?: ((section: string) => void) | undefined;
 }) {
-  const canDelete = useCanDelete(agents, agent);
+  const deletion = useDeletion(agents, agent);
   const ProfileActions = type?.ProfileActions ?? Fragment;
   const { pack, src: backdrop } = useAgentPortraitSource(agent, agent.relay);
   // An animated picture plays once behind the portrait as well as in it, when
@@ -647,7 +647,7 @@ export function AgentDetails({
                         }
                       />
                     )}
-                    {canDelete && (
+                    {deletion !== "denied" && (
                       <PreferenceRow
                         title="Delete agent"
                         subtitle={
@@ -660,11 +660,12 @@ export function AgentDetails({
                             agents={agents}
                             agent={agent}
                             onRemoved={onRemoved}
-                            trigger={(open) => (
+                            trigger={(open, state) => (
                               <Button
                                 size="compact"
                                 variant="destructive"
                                 aria-label="Delete agent"
+                                disabled={state === "pending"}
                                 onClick={open}
                               >
                                 Delete

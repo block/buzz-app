@@ -5,6 +5,7 @@
      the slot grows with enlarged text instead of clipping it. */
   --rail-small-height: calc(3.5rem + 2px);
   --rail-small-width: min(100%, 24rem);
+  --rail-large-height: 15rem;
 }
 /* Scrolling sideways clips the block axis too, so the inset gives focus rings
    room and the negative margin keeps the row where the cards sit. */
@@ -34,6 +35,12 @@
    fit still starts at its first card. */
 .previews[data-align="end"] {
   justify-content: safe flex-end;
+}
+/* The height never shrinks; a slot wider than the column is narrowed to it and
+ * its media cropped, and the rail scrolls. */
+.slot[data-rail-slot="large"] {
+  width: calc(var(--rail-large-height) * var(--rail-ratio));
+  height: var(--rail-large-height);
 }
 .previews:not([data-drawn]) {
   margin: 0;

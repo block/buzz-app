@@ -102,6 +102,38 @@ it("tells only cards whose renderer opts into the rail which slot they get", () 
   expect(screen.getByText("https://free.example/ own size")).toBeTruthy();
 });
 
+it("gives a media card the large slot only in a large rail", () => {
+  const sized = ({ url, size }: LinkPreviewProps) => (
+    <span>
+      {url} {size}
+    </span>
+  );
+  const registry = reader([
+    {
+      ...entry("frames", () => true, 0, sized),
+      rail: true,
+      drafts: true,
+      media: () => ({ aspect: 16 / 9 }),
+    } as Contribution<LinkPreviewRenderer>,
+  ]);
+  const links = [{ url: "https://frames.example/1" }];
+  const view = render(
+    <LinkPreviews
+      links={links}
+      messageId="m"
+      registry={registry}
+      onOpenLink={() => true}
+      size="large"
+    />,
+  );
+  expect(screen.getByText("https://frames.example/1 large")).toBeTruthy();
+  // The composer's draft rail is always small.
+  view.rerender(
+    <LinkPreviews links={links} registry={registry} onOpenLink={() => true} />,
+  );
+  expect(screen.getByText("https://frames.example/1 small")).toBeTruthy();
+});
+
 it("draws every link's card and opens links through the host", () => {
   const onOpenLink = vi.fn(() => true);
   const urls = [1, 2, 3, 4, 5].map((n) => `https://${n}.example/`);

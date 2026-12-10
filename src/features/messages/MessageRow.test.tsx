@@ -3201,6 +3201,39 @@ it.each([
   );
 });
 
+it("gives media link cards large slots in a message without attachments", () => {
+  const frames = {
+    id: "frames",
+    title: "Frames",
+    key: "frames",
+    pluginId: "frames",
+    revision: "1",
+    matches: (url: string) => url.startsWith("https://frames.example/"),
+    rail: true,
+    media: () => ({ aspect: 16 / 9 }),
+    component: ({ size }: { size?: string }) => <span>Frame card {size}</span>,
+  };
+  const html = renderToStaticMarkup(
+    <MessageRow
+      row={{ ...row, content: "Latest frame https://frames.example/1" }}
+      extensions={
+        {
+          linkPreviews: { snapshot: () => [frames], subscribe: () => () => {} },
+          inline: { snapshot: () => [], subscribe: () => () => {} },
+          links: { snapshot: () => [], subscribe: () => () => {} },
+        } as never
+      }
+      profile={undefined}
+      media={(url) => url}
+      onOpenLink={() => false}
+      day={false}
+      retry={undefined}
+    />,
+  );
+  expect(html).toContain("Frame card large");
+  expect(html).toContain('data-rail-slot="large"');
+});
+
 it("keeps the image runs a file splits, moves the file to the rail, and counts unavailable images but not unsafe URLs", () => {
   const html = renderToStaticMarkup(
     <MessageRow

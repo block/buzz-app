@@ -116,6 +116,10 @@ it, so its error and recovery fit.
   Clicking the card opens it.
 - Renderers without `rail` keep the size they draw.
 
+A link card whose renderer declares `media` gets a large slot, 15rem
+(`--rail-large-height`) tall and as wide as its shape held between 0.6 and 2,
+only in a message with no attachments; beside any, it stays small.
+
 ## Introductions
 
 Anything that opens without the person asking, such as a welcome or "what's

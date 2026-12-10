@@ -5,7 +5,7 @@ const animation = new Uint8Array(
   readFileSync("tests/fixtures/attachment-media/animated.webp"),
 );
 
-/** Exercise the real animation parser with a small, encoded WebP fixture. */
+/** Serve a small, encoded WebP to the real playback check. */
 export function stubAvatarAnimationFetch() {
   const fetch = vi.fn<typeof globalThis.fetch>(
     async () =>
@@ -16,19 +16,6 @@ export function stubAvatarAnimationFetch() {
         },
       }),
   );
-  let serial = 0;
-  const create = vi.fn<typeof URL.createObjectURL>(
-    () => `blob:avatar-${++serial}`,
-  );
-  const revoke = vi.fn<typeof URL.revokeObjectURL>();
-  const NativeURL = URL;
   vi.stubGlobal("fetch", fetch);
-  vi.stubGlobal(
-    "URL",
-    class extends NativeURL {
-      static createObjectURL = create;
-      static revokeObjectURL = revoke;
-    },
-  );
-  return { fetch, create, revoke };
+  return { fetch };
 }

@@ -404,7 +404,10 @@ if that desktop app is up and running.
   **Load earlier activity** to see more history.
 - **Animated picture**: in an agent's avatar picker choose **Upload image**
   and pick an animated GIF or WebP. It plays on the agent's card and details
-  page and in Attention. It keeps its transparent background, and Reduce Motion
+  page, in Attention, beside the agent's current response (including in compact
+  conversations) and in its expanded profile. Hover or focus a conversation
+  avatar to play it and its open profile preview. Sidebar entries and idle
+  replies show a still. It keeps its transparent background, and Reduce Motion
   keeps it still. The still stays visible while an animation loads or if it
   can't load. Animations can be up to 512 × 512 pixels, 3.5 MB and 64 frames at
   full size (smaller ones can have more frames); a larger WebP, or GIF up to

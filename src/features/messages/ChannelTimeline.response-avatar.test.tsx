@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { stubAvatarBrowserApis } from "../agents/avatar-testing";
@@ -59,7 +59,7 @@ afterEach(() => {
 });
 
 it("plays the visible compact retry portrait after a folded public failure", async () => {
-  const transfer = stubAvatarAnimationFetch();
+  stubAvatarAnimationFetch();
   document.documentElement.dataset.messageDensity = "compact";
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
@@ -73,12 +73,12 @@ it("plays the visible compact retry portrait after a folded public failure", asy
     addEventListener() {},
     removeEventListener() {},
   }));
-  const loads: Array<{ src: string; onload: (() => void) | null }> = [];
+  const loads: unknown[] = [];
   vi.stubGlobal(
     "Image",
     class {
       src = "";
-      onload = null;
+      decode = () => Promise.resolve();
       constructor() {
         loads.push(this);
       }
@@ -166,7 +166,7 @@ it("plays the visible compact retry portrait after a folded public failure", asy
   );
   const view = render(timeline("last-retry"));
   const animations = () =>
-    view.container.querySelectorAll('img[src^="blob:avatar-"]');
+    view.container.querySelectorAll(`img[src="protected:${source}"]`);
   try {
     expect(
       screen.getByRole("button", { name: /Show activity history/ }),
@@ -214,20 +214,11 @@ it("plays the visible compact retry portrait after a folded public failure", asy
         "[data-conversation-activity] [data-agent-response-preview]",
       ),
     ).toBeTruthy();
-    await waitFor(() => expect(loads).toHaveLength(1));
-    expect(transfer.fetch).toHaveBeenCalledWith(`protected:${source}`, {
-      signal: expect.any(AbortSignal),
-    });
-    expect(loads[0]?.src).toBe("blob:avatar-1");
-    expect(animations()).toHaveLength(0);
-    act(() => loads[0]?.onload?.());
-    expect(animations()).toHaveLength(1);
+    await waitFor(() => expect(animations()).toHaveLength(1));
     expect(animations()[0]?.closest("[data-message-id]")).toBe(first);
-    expect(first?.querySelector('img[src="blob:avatar-1"]')).toBeVisible();
-    expect(last?.querySelector('img[src^="blob:avatar-"]')).toBeNull();
+    expect(animations()[0]).toBeVisible();
     live.update([], { local: [] });
     await waitFor(() => expect(animations()).toHaveLength(0));
-    expect(transfer.revoke).toHaveBeenCalledWith("blob:avatar-1");
     expect(first?.querySelector('img[src="still"]')).toBeVisible();
   } finally {
     view.unmount();

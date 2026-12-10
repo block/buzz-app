@@ -189,7 +189,7 @@ function uploadedAvatarFixture(
   const media = vi.fn((url: string, size?: "small") =>
     size ? `still:${url.split("#")[0]}` : `protected:${url}`,
   );
-  const loads: Array<{ src: string; onload: (() => void) | null }> = [];
+  const loads: unknown[] = [];
   vi.stubGlobal("matchMedia", (query: string) => ({
     matches: query === "(prefers-reduced-motion: no-preference)",
     addEventListener() {},
@@ -199,7 +199,7 @@ function uploadedAvatarFixture(
     "Image",
     class {
       src = "";
-      onload = null;
+      decode = () => Promise.resolve();
       constructor() {
         loads.push(this);
       }
@@ -224,7 +224,7 @@ it.each(["done", "error", "stopped"] as const)(
     const f = uploadedAvatarFixture(local);
     const view = render(<ActivityAccessory {...f.props} />);
     const animations = () =>
-      view.container.querySelectorAll('img[src^="blob:avatar-"]');
+      view.container.querySelectorAll(`img[src="protected:${f.original}"]`);
     try {
       let work!: ReturnType<typeof local.begin>;
       act(() => {
@@ -257,17 +257,7 @@ it.each(["done", "error", "stopped"] as const)(
         }),
       ).toBeVisible();
       expect(f.media).toHaveBeenCalledWith(f.original);
-      await vi.waitFor(() => expect(f.loads).toHaveLength(1));
-      expect(f.transfer.fetch).toHaveBeenCalledWith(`protected:${f.original}`, {
-        signal: expect.any(AbortSignal),
-      });
-      expect(f.loads[0]?.src).toBe("blob:avatar-1");
-      expect(animations()).toHaveLength(0);
-      expect(
-        view.container.querySelector(`img[src="still:${f.poster}"]`),
-      ).toBeVisible();
-      act(() => f.loads[0]?.onload?.());
-      expect(animations()).toHaveLength(1);
+      await vi.waitFor(() => expect(animations()).toHaveLength(1));
       expect(animations()[0]?.closest("[data-message-activity]")).toBe(
         screen.getByLabelText("Agent activity on this message"),
       );
@@ -280,10 +270,6 @@ it.each(["done", "error", "stopped"] as const)(
         }),
       );
       expect(animations()).toHaveLength(0);
-      expect(f.loads[0]?.onload).toBeNull();
-      expect(f.loads[0]?.src).toBe("");
-      expect(f.transfer.revoke).toHaveBeenCalledWith("blob:avatar-1");
-      expect(f.loads).toHaveLength(1);
       if (outcome !== "done")
         expect(
           view.container.querySelector(`img[src="still:${f.poster}"]`),
@@ -310,10 +296,15 @@ it("keeps a message-owned multiagent portrait cluster still", () => {
   }
   const view = render(<ActivityAccessory {...f.props} />);
   try {
-    expect(screen.getByRole("img", { name: "Blossom, Bubbles" })).toBeVisible();
+    for (const name of ["Blossom", "Bubbles"])
+      expect(
+        screen.getByRole("button", { name: `View ${name} profile` }),
+      ).toBeVisible();
     expect(f.loads).toHaveLength(0);
     expect(f.transfer.fetch).not.toHaveBeenCalled();
-    expect(view.container.querySelector('img[src^="blob:avatar-"]')).toBeNull();
+    expect(
+      view.container.querySelector(`img[src="protected:${f.original}"]`),
+    ).toBeNull();
   } finally {
     view.unmount();
     f.dispose();

@@ -14,9 +14,9 @@ const animationBytes = Buffer.from(
   ).arrayBuffer(),
 );
 
-// jsdom cannot prove native blob image decoding or the shared Avatar's visible
+// jsdom cannot prove native image decoding or the shared Avatar's visible
 // still/foreground switching. Container and budget permutations stay in Vitest.
-test("decodes a validated avatar blob and restores the still when motion stops", async ({
+test("plays a checked avatar animation and restores the still when motion stops", async ({
   page,
 }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
@@ -37,19 +37,21 @@ test("decodes a validated avatar blob and restores the still when motion stops",
   await expect(still).toHaveAttribute("data-loaded", "true");
   await expect(still).toHaveCSS("opacity", "1");
 
-  const originalRequested = page.waitForRequest(
+  const original = 'img[src$="/avatar-animation-original.webp"]';
+  const checkRequested = page.waitForRequest(
     "**/avatar-animation-original.webp",
   );
   try {
     await page.getByRole("button", { name: "Start response" }).click();
-    expect((await originalRequested).resourceType()).toBe("fetch");
-    await expect(avatar.locator('img[src^="blob:"]')).toHaveCount(0);
+    // The playback check reads the bytes before any image decodes them.
+    expect((await checkRequested).resourceType()).toBe("fetch");
+    await expect(avatar.locator(original)).toHaveCount(0);
     await expect(still).toHaveCSS("opacity", "1");
   } finally {
     release();
   }
 
-  const animation = avatar.locator('img[src^="blob:"]');
+  const animation = avatar.locator(original);
   await expect(animation).toHaveAttribute("data-loaded", "true");
   await expect(animation).toHaveAttribute("data-avatar-foreground", "true");
   await expect

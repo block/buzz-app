@@ -7,6 +7,8 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
+import { avatarMedia } from "../../shared/avatar-source";
+import { useChatAvatar } from "../profiles/use-chat-avatar";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { RobotIcon } from "../../shared/design-system/icons";
 import { useMessageDensity } from "../../shared/theme/message-density";
@@ -50,8 +52,15 @@ export function AgentResponsePreview({
   bylineHint,
   canOpenProfile,
   openProfile,
+  responding,
 }: {
   bylineHint?: ReactNode;
+  responding?:
+    | {
+        source: string | undefined;
+        media: (url: string, size?: "small") => string | undefined;
+      }
+    | undefined;
   stackPrevious?: boolean;
   /** This preview is under a message of the sender it names, in a row that
    * offers its group. It continues that group: no byline, the spacing of a
@@ -147,6 +156,13 @@ export function AgentResponsePreview({
     ...agent,
     onClick: hiddenAvatar ? undefined : profileClick(agent.id),
   }));
+  const showLoop =
+    !!responding &&
+    !hiddenAvatar &&
+    avatars.length === 1 &&
+    !!avatars[0]?.picture &&
+    avatarMedia(responding.source, responding.media) === avatars[0].picture;
+  const loop = useChatAvatar(responding?.source, responding?.media, showLoop);
   return (
     <div
       className={styles.message}
@@ -202,7 +218,8 @@ export function AgentResponsePreview({
                       onClick={onClick}
                     >
                       <Avatar
-                        src={agent.picture}
+                        src={showLoop ? (loop ?? agent.picture) : agent.picture}
+                        fallbackSrc={showLoop ? agent.picture : undefined}
                         alt=""
                         fallback={agent.name}
                         shape="squircle"

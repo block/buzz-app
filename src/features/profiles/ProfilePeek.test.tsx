@@ -50,29 +50,32 @@ it.each(["escape", "blur", "pointer-leave"])(
     const source = `https://community.test/media/${"1".repeat(64)}.webp`;
     const media = (url: string, size?: "small") =>
       size ? "still" : `protected:${url}`;
-    const transfer = stubAvatarAnimationFetch();
-    const loads: Array<{ src: string; onload: (() => void) | null }> = [];
-    let motion = true;
+    stubAvatarAnimationFetch();
+    let reduced = false;
     const motionListeners = new Set<() => void>();
     vi.stubGlobal("matchMedia", () => ({
       get matches() {
-        return motion;
+        return reduced;
       },
       addEventListener: (_event: string, listener: () => void) =>
         motionListeners.add(listener),
       removeEventListener: (_event: string, listener: () => void) =>
         motionListeners.delete(listener),
     }));
+    const setReduced = (value: boolean) =>
+      act(() => {
+        reduced = value;
+        for (const listener of motionListeners) listener();
+      });
     vi.stubGlobal(
       "Image",
       class {
         src = "";
-        onload = null;
-        constructor() {
-          loads.push(this);
-        }
+        decode = () => Promise.resolve();
       },
     );
+    const playing = () =>
+      document.querySelectorAll(`img[src="protected:${source}"]`);
     const view = render(
       <>
         <ProfilePeek
@@ -100,33 +103,17 @@ it.each(["escape", "blur", "pointer-leave"])(
       vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue(
         new DOMRect(100, 100, 40, 40),
       );
-      expect(loads).toHaveLength(0);
+      expect(playing()).toHaveLength(0);
       const user = userEvent.setup();
       if (dismissal === "pointer-leave") await user.hover(trigger);
       else await user.tab();
       await screen.findByRole("dialog", { name: "Agent profile preview" });
-      await waitFor(() => expect(loads).toHaveLength(1));
-      expect(transfer.fetch).toHaveBeenCalledWith(`protected:${source}`, {
-        signal: expect.any(AbortSignal),
-      });
-      expect(loads[0]?.src).toBe("blob:avatar-1");
-      expect(document.querySelector('img[src^="blob:avatar-"]')).toBeNull();
-      act(() => loads[0]?.onload?.());
-      expect(
-        document.querySelectorAll('img[src="blob:avatar-1"]'),
-      ).toHaveLength(2);
-      act(() => {
-        motion = false;
-        for (const listener of motionListeners) listener();
-      });
-      expect(document.querySelector('img[src^="blob:avatar-"]')).toBeNull();
-      expect(transfer.revoke).toHaveBeenCalledWith("blob:avatar-1");
-      act(() => {
-        motion = true;
-        for (const listener of motionListeners) listener();
-      });
-      await waitFor(() => expect(loads).toHaveLength(2));
-      expect(loads[1]?.src).toBe("blob:avatar-2");
+      // The trigger and the open preview both play it.
+      await waitFor(() => expect(playing()).toHaveLength(2));
+      setReduced(true);
+      expect(playing()).toHaveLength(0);
+      setReduced(false);
+      await waitFor(() => expect(playing()).toHaveLength(2));
       // A missing or failed animation never replaces the still.
       expect(trigger.querySelector('img[src="still"]')).not.toBeNull();
       if (dismissal === "escape") await user.keyboard("{Escape}");
@@ -136,10 +123,7 @@ it.each(["escape", "blur", "pointer-leave"])(
         await user.tab();
       }
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-      expect(loads[1]?.onload).toBeNull();
-      expect(loads[1]?.src).toBe("");
-      expect(transfer.revoke).toHaveBeenCalledWith("blob:avatar-2");
-      expect(document.querySelector('img[src^="blob:avatar-"]')).toBeNull();
+      expect(playing()).toHaveLength(0);
       expect(trigger.querySelector('img[src="still"]')).not.toBeNull();
     } finally {
       view.unmount();

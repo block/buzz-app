@@ -72,17 +72,17 @@ it.each(["timeline", "thread", "thread title"])(
         ...(title && { threadTitle: true as const }),
       },
     ];
-    const loads: Array<{ src: string; onload: (() => void) | null }> = [];
     vi.stubGlobal("matchMedia", () => ({
-      matches: true,
+      matches: false,
       addEventListener() {},
       removeEventListener() {},
     }));
+    const loads: unknown[] = [];
     vi.stubGlobal(
       "Image",
       class {
         src = "";
-        onload = null;
+        decode = () => Promise.resolve();
         constructor() {
           loads.push(this);
         }
@@ -145,12 +145,17 @@ it.each(["timeline", "thread", "thread title"])(
       </ActivityIndicatorPresentation>,
     );
     const animations = () => [
-      ...view.container.querySelectorAll('img[src^="blob:avatar-"]'),
+      ...view.container.querySelectorAll(`img[src="protected:${source}"]`),
     ];
     try {
       live.update([
         { pubkey: agent, channelId: "channel", threadRootId: "other-thread" },
       ]);
+      await act(async () => {});
+      expect(transfer.fetch).not.toHaveBeenCalledWith(
+        `protected:${source}`,
+        expect.anything(),
+      );
       expect(loads).toHaveLength(0);
       live.update([
         {
@@ -159,14 +164,7 @@ it.each(["timeline", "thread", "thread title"])(
           ...(thread ? { threadRootId: root } : {}),
         },
       ]);
-      await waitFor(() => expect(loads).toHaveLength(1));
-      expect(transfer.fetch).toHaveBeenCalledWith(`protected:${source}`, {
-        signal: expect.any(AbortSignal),
-      });
-      expect(loads[0]?.src).toBe("blob:avatar-1");
-      expect(animations()).toHaveLength(0);
-      act(() => loads[0]?.onload?.());
-      expect(animations()).toHaveLength(1);
+      await waitFor(() => expect(animations()).toHaveLength(1));
       expect(animations()[0]?.closest("[data-message-id]")).toHaveAttribute(
         "data-message-id",
         title ? "last" : "first",
@@ -201,7 +199,6 @@ it.each(["timeline", "thread", "thread title"])(
       expect(animations()).toHaveLength(0);
       live.update([], { local: [] });
       await waitFor(() => expect(animations()).toHaveLength(0));
-      expect(transfer.revoke).toHaveBeenCalledWith("blob:avatar-1");
       expect(
         view.container.querySelector(
           `[data-message-id="${title ? "last" : "first"}"] img[src="still"]`,

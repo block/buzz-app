@@ -1,4 +1,5 @@
 // biome-ignore-all lint/a11y/noNoninteractiveTabindex: The thread region supports keyboard scrolling and Escape.
+import { quiet } from "../relay/audience";
 import { DialogBarMaterial } from "../../shared/design-system/ui/DialogBarMaterial";
 import { hostComposerProvenance } from "./mention-draft";
 import { useComposerScope } from "./composer-overlay";
@@ -1767,7 +1768,7 @@ function ThreadMessages({
   const rootPresentation = useMemo(
     () =>
       activityPresentation(
-        snapshot.root?.audience === "agents"
+        quiet(snapshot.root?.audience)
           ? [snapshot.root, ...snapshot.replies]
           : snapshot.replies,
         activitySnapshot,
@@ -1853,7 +1854,7 @@ function ThreadMessages({
   const joinsLive =
     !!lastMessage &&
     !lastMessage.membership &&
-    lastMessage.audience !== "agents" &&
+    !quiet(lastMessage.audience) &&
     lastMessage.authorId === liveAgents[0];
   const hasMediaComments =
     (snapshot.root?.replyCount ?? 0) > 0 ||
@@ -2488,17 +2489,16 @@ function ThreadMessages({
     return siblings.map((row, index) => {
       const group = groupsByFirst.get(row.id);
       if (hidden.has(row.id) && !group) return null;
-      const nextRow =
-        row.audience === "agents"
-          ? siblings[index + 1]
-          : publicMessageNeighbor(siblings, index, 1);
+      const nextRow = quiet(row.audience)
+        ? siblings[index + 1]
+        : publicMessageNeighbor(siblings, index, 1);
       const children = tree.children.get(row.id);
       const continuation =
         !!previousReply &&
         previousReply !== snapshot.root &&
         previousParent === parent &&
         continuesMessageGroup(
-          row.audience === "agents"
+          quiet(row.audience)
             ? previousReply
             : publicMessageNeighbor(siblings, index, -1),
           row,
@@ -2610,7 +2610,7 @@ function ThreadMessages({
       const message = (
         <ActivityExpansion
           open={!hidden.has(row.id) && !groupedIds.has(row.id)}
-          enabled={row.audience === "agents" || !!row.relayedFrom?.verified}
+          enabled={quiet(row.audience) || !!row.relayedFrom?.verified}
         >
           {renderMessage(row)}
         </ActivityExpansion>

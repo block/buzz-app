@@ -83,6 +83,7 @@ function liveMessage(
     createdAt = Math.floor(Date.now() / 1000) - age,
     replyTo,
     mentioned = true,
+    community = "primary",
   } = {},
 ) {
   const event = finalizeEvent(
@@ -98,8 +99,8 @@ function liveMessage(
     },
     generateSecretKey(),
   );
-  app.histories.get("primary/beta").push(event);
-  app.relay.publish("primary", event);
+  app.histories.get(`${community}/beta`).push(event);
+  app.relay.publish(community, event);
   return event;
 }
 
@@ -467,6 +468,28 @@ test("a community that is not selected still alerts, even for the conversation l
   expect(
     await page.evaluate(() => window.notificationEvents[0].options.body),
   ).toBe("Mention after switching away");
+});
+
+// The journey above visits Secondary first. This one never does, so only the
+// connection the host opens in the background can deliver the message.
+test("a community never selected in the run alerts", async ({ page, app }) => {
+  await ready(page, app);
+  // Secondary's own session has asked the relay for Beta's live messages.
+  await expect
+    .poll(() =>
+      app.report.liveRequests.some(
+        (request) =>
+          request.community === "secondary" && request.routes.includes("beta"),
+      ),
+    )
+    .toBe(true);
+  liveMessage(app, "Mention in a community never opened", {
+    community: "secondary",
+  });
+  await expect.poll(() => systemCount(page)).toBe(1);
+  expect(
+    await page.evaluate(() => window.notificationEvents[0].options.body),
+  ).toBe("Mention in a community never opened");
 });
 
 for (const kind of ["mention", "thread reply"]) {

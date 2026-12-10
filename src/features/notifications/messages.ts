@@ -370,7 +370,8 @@ export function bindMessageNotifications(
       changed = true;
     }
     // A community bound while it was not selected has not asked yet.
-    if (reselected) for (const entry of bound.values()) askAhead(entry.session);
+    const current = client.selected ? bound.get(client.selected) : undefined;
+    if (reselected && current) askAhead(current.session);
     if (!changed) return;
     notifications.revalidate();
     notifications.revalidateDockBadge();

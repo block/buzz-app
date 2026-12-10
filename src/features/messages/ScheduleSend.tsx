@@ -19,8 +19,11 @@ import type {
   ScheduledSends,
 } from "../relay/scheduled-sends";
 import { writeClipboardText } from "../../shared/clipboard";
-import { ClockIcon, DotsThreeIcon } from "../../shared/design-system/icons";
-import { CountBadge } from "../../shared/design-system/ui/CountBadge";
+import {
+  ClockIcon,
+  ClockUpIcon,
+  DotsThreeIcon,
+} from "../../shared/design-system/icons";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
 import { InlineHeader } from "../../shared/design-system/ui/Header";
@@ -28,11 +31,12 @@ import { Field } from "../../shared/design-system/ui/Field";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { Input } from "../../shared/design-system/ui/Input";
 import {
+  MenuGroup,
+  MenuGroupLabel,
   MenuItem,
   MenuPopup,
   MenuRoot,
   MenuSection,
-  MenuSeparator,
   MenuTrailing,
   MenuTrigger,
 } from "../../shared/design-system/ui/Menu";
@@ -254,9 +258,28 @@ function outcome(item: ScheduledSend, now: number) {
   }
 }
 
+/** Prefix a reminder time preset so every menu item reads as a send action. */
+function schedulePresetLabel(label: string) {
+  return label ? `Send ${label[0]?.toLowerCase() ?? ""}${label.slice(1)}` : "";
+}
+
+function conversationSchedules(
+  schedules: readonly ScheduledSend[],
+  channelId: string,
+  rootId?: string,
+) {
+  return schedules
+    .filter(
+      (item) =>
+        item.channelId === channelId &&
+        (rootId ? item.rootId === rootId : !item.rootId),
+    )
+    .sort(bySendTime);
+}
+
 /**
- * The clock beside Send: preset times or a custom one, and, with a count on
- * the clock, this conversation's scheduled messages.
+ * The schedule-send trigger in the composer toolbar: preset times or a custom
+ * one, each clearly framed as sending the current draft.
  */
 export function ScheduleSend({
   scheduled,
@@ -264,35 +287,19 @@ export function ScheduleSend({
   rootId,
   disabled,
   onSchedule,
-  notify,
-  session,
-  scope,
-  onOpenLink,
 }: {
   scheduled: ScheduledSends;
-  /** Renders the list as the Scheduled page does. */
-  session: RelaySession;
-  scope: string;
-  onOpenLink(url: string): boolean;
   channelId: string;
   rootId?: string;
   /** Scheduling the current draft is not possible right now. */
   disabled: boolean;
   onSchedule(at: number): void;
-  notify(title: string): void;
 }) {
   const state = useScheduled(scheduled);
-  const [open, setOpen] = useState(false);
   const [custom, setCustom] = useState(false);
   const { limits } = scheduled;
   const [, tick] = useState(0);
-  const here = state.schedules
-    .filter(
-      (item) =>
-        item.channelId === channelId &&
-        (rootId ? item.rootId === rootId : !item.rootId),
-    )
-    .sort(bySendTime);
+  const here = conversationSchedules(state.schedules, channelId, rootId);
   const accepting = scheduled.limits.accepting;
   useEffect(() => {
     if (!loaded.has(scheduled)) {
@@ -344,7 +351,6 @@ export function ScheduleSend({
     }, delay);
     return () => clearTimeout(timer);
   }, [next, scheduled]);
-  const attention = here.filter(needsAttention).length;
   const pendingCount = state.schedules.filter(
     (item) => item.state === "pending",
   ).length;
@@ -360,58 +366,45 @@ export function ScheduleSend({
       ? `You have the most scheduled messages this community allows (${limits.maxPending}).`
       : undefined;
   const cannotSchedule = disabled || !!blocked;
-  const label = attention ? `${attention} scheduled` : "Schedule message";
-  const openList = () => {
-    setOpen(true);
-    void scheduled.refresh();
-  };
   return (
     <>
+      <span className={styles.divider} aria-hidden="true" />
       <MenuRoot>
-        <span className={styles.trigger}>
-          <MenuTrigger
-            disabled={cannotSchedule && !attention}
-            render={
-              <IconButton
-                size="sm"
-                aria-label={label}
-                title={attention ? label : (blocked ?? label)}
-                focusableWhenDisabled={(!!blocked && !attention) || undefined}
-                icon={<ClockIcon size={16} />}
-              />
-            }
-          />
-          <CountBadge count={attention} label={label} placement="corner" />
-        </span>
+        <MenuTrigger
+          disabled={cannotSchedule}
+          render={
+            <IconButton
+              size="sm"
+              aria-label="Schedule send"
+              title={blocked ?? "Schedule send"}
+              focusableWhenDisabled={!!blocked || undefined}
+              icon={<ClockUpIcon size={16} />}
+            />
+          }
+        />
         <MenuPopup align="start">
-          {attention > 0 && (
-            <>
-              <MenuItem onClick={openList}>
-                Scheduled messages
-                <MenuTrailing>{attention}</MenuTrailing>
+          <MenuGroup>
+            <MenuGroupLabel>Schedule send</MenuGroupLabel>
+            {presets.map(({ preset, at: presetAt }) => (
+              <MenuItem
+                key={preset.label}
+                disabled={cannotSchedule}
+                onClick={() => onSchedule(preset.at())}
+              >
+                {schedulePresetLabel(preset.label)}
+                <MenuTrailing>{presetHint(presetAt, now)}</MenuTrailing>
               </MenuItem>
-              <MenuSeparator />
-            </>
-          )}
-          {presets.map(({ preset, at: presetAt }) => (
-            <MenuItem
-              key={preset.label}
-              disabled={cannotSchedule}
-              onClick={() => onSchedule(preset.at())}
-            >
-              {preset.label}
-              <MenuTrailing>{presetHint(presetAt, now)}</MenuTrailing>
+            ))}
+            <MenuItem disabled={cannotSchedule} onClick={() => setCustom(true)}>
+              Send at custom time…
             </MenuItem>
-          ))}
-          <MenuItem disabled={cannotSchedule} onClick={() => setCustom(true)}>
-            Custom time…
-          </MenuItem>
+          </MenuGroup>
         </MenuPopup>
       </MenuRoot>
       {custom && (
         <ScheduleTimeDialog
-          title="Schedule message"
-          confirmLabel="Schedule"
+          title="Schedule send"
+          confirmLabel="Schedule send"
           maxAhead={limits.maxAhead}
           close={() => setCustom(false)}
           confirm={async (scheduledAt) => {
@@ -419,6 +412,66 @@ export function ScheduleSend({
             onSchedule(scheduledAt);
           }}
         />
+      )}
+    </>
+  );
+}
+
+/**
+ * Compact line above the composer when this conversation has pending or
+ * attention-needing scheduled messages, with a direct trigger to view them.
+ */
+export function ComposerScheduledBar({
+  scheduled,
+  channelId,
+  rootId,
+  notify,
+  session,
+  scope,
+  onOpenLink,
+}: {
+  scheduled: ScheduledSends;
+  session: RelaySession;
+  scope: string;
+  onOpenLink(url: string): boolean;
+  channelId: string;
+  rootId?: string;
+  notify(title: string): void;
+}) {
+  const state = useScheduled(scheduled);
+  const [open, setOpen] = useState(false);
+  const here = conversationSchedules(state.schedules, channelId, rootId);
+  const visible = here.filter(needsAttention);
+  if (!visible.length && !open) return null;
+  const nextPending = visible.find(
+    (item) => item.state === "pending" && item.sendAt !== undefined,
+  );
+  const countLabel =
+    visible.length === 1
+      ? "1 scheduled message"
+      : `${visible.length} scheduled messages`;
+  const summary = nextPending?.sendAt
+    ? `${countLabel} · ${visible.length === 1 ? "Sends" : "Next"} ${formatDue(nextPending.sendAt)}`
+    : countLabel;
+  const openList = () => {
+    setOpen(true);
+    void scheduled.refresh();
+  };
+  return (
+    <>
+      {visible.length > 0 && (
+        <div className={`${styles.bar} text-caption`} data-scheduled-bar="">
+          <ClockIcon size={12} aria-hidden="true" />
+          <span className={styles.barText}>{summary}</span>
+          <Button
+            type="button"
+            variant="link"
+            size="caption"
+            onClick={openList}
+          >
+            View
+          </Button>
+        </div>
       )}
       {open && (
         <Dialog

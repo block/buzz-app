@@ -245,12 +245,12 @@ if that desktop app is up and running.
   emoji when you press Space or Enter. ⌘Z brings back what you typed.
   Emoticons in code and links stay as typed. Turn this off in
   **Settings → Appearance → Convert emoticons to emoji**.
-- **Schedule send.** Where the community supports it, the clock beside the
-  formatting button posts the message later, even if your devices are off then.
-  A count on the clock means that conversation has scheduled messages:
-  **Scheduled messages** in its menu lists them by day to edit, reschedule,
-  send now or cancel, and shows ones that didn't send. **Scheduled** in the
-  sidebar lists them from every conversation.
+- **Schedule send.** Where the community supports it, the schedule-send button
+  beside the formatting button posts the message later, even if your devices are
+  off then. When that conversation has scheduled messages, a line above the
+  message box shows the count and next send time with **View** to edit,
+  reschedule, send now or cancel them, and shows ones that didn't send.
+  **Scheduled** in the sidebar lists them from every conversation.
 - **Drafts.** Every message box open on a conversation shares its draft. A box
   you aren't working in follows a draft edited, sent or cleared elsewhere. If
   that could lose your work, **This draft changed elsewhere** offers **Keep my

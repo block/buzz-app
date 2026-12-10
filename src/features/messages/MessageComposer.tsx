@@ -243,7 +243,12 @@ import {
   StillHeld,
   useReplyHold,
 } from "./reply-hold";
-import { ScheduleSend, useScheduledEditRequest } from "./ScheduleSend";
+import {
+  ComposerScheduledBar,
+  requestScheduledEdit,
+  ScheduleSend,
+  useScheduledEditRequest,
+} from "./ScheduleSend";
 import { formatDue } from "../../bundled/reminders/model";
 import { foldMessages } from "../relay/fold";
 import {
@@ -4174,8 +4179,16 @@ function Composer({
               });
           // No row appears until it is sent, so there is no id to report.
           return main.scheduledSends.schedule(template, at).then(
-            () => {
-              notify(`Message scheduled for ${formatDue(at)}`, "success");
+            (id) => {
+              notify(`Message scheduled for ${formatDue(at)}`, "success", {
+                label: "Edit",
+                onClick: () => {
+                  const item = main.scheduledSends
+                    ?.snapshot()
+                    .schedules.find((entry) => entry.id === id);
+                  if (item) requestScheduledEdit(item);
+                },
+              });
               return "";
             },
             (error: unknown) => {
@@ -4829,6 +4842,22 @@ function Composer({
           <OutsideReferenceNotice people={namedOnly} place={outsidePlace} />
         ) : null}
         {active && <ComposerRecoveryNotice recovery={session.recovery} />}
+        {active &&
+          !editing.target &&
+          !replacing &&
+          schedulingSession?.scheduledSends && (
+            <ComposerScheduledBar
+              scheduled={schedulingSession.scheduledSends}
+              session={schedulingSession}
+              scope={scope}
+              onOpenLink={(url) => onOpenLink?.(url) ?? false}
+              channelId={channelId}
+              {...(threadRootId
+                ? { rootId: sourceRootId ?? threadRootId }
+                : {})}
+              notify={(title) => notify(title, "success")}
+            />
+          )}
         <form
           ref={form}
           className={styles.composer}
@@ -5391,17 +5420,13 @@ function Composer({
                   trailing={
                     !editing.target ? (
                       <>
-                        {schedulingSession?.scheduledSends && (
+                        {!replacing && schedulingSession?.scheduledSends && (
                           <ScheduleSend
                             scheduled={schedulingSession.scheduledSends}
-                            session={schedulingSession}
-                            scope={scope}
-                            onOpenLink={(url) => onOpenLink?.(url) ?? false}
                             channelId={channelId}
                             {...(threadRootId
                               ? { rootId: sourceRootId ?? threadRootId }
                               : {})}
-                            notify={(title) => notify(title, "success")}
                             disabled={
                               disabled ||
                               replyHeld ||

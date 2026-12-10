@@ -115,12 +115,6 @@
       "allowedVersions": "<0.41"
     },
     {
-      "description": "mdast-util-to-markdown 2.1.3 drops the attentionEncodeSurroundingInfo state the composer's strikethrough serializer sets.",
-      "matchManagers": ["npm"],
-      "matchPackageNames": ["mdast-util-to-markdown"],
-      "allowedVersions": "<2.1.3"
-    },
-    {
       "description": "Upgrade virtua only with a reviewed port of its WebKit scroll patch.",
       "matchManagers": ["npm"],
       "matchPackageNames": ["virtua"],

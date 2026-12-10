@@ -726,7 +726,14 @@ describe("inline formatting batch", () => {
     expect(
       serialize(marked("hi ", "italic"), chip("italic"), schema.text(" there")),
     ).toBe("*hi @Honey* there");
-    expect(serialize(chip("bold", "italic"))).toBe("***@Honey***");
+    // The serializer nests the spans as authored, strong around emphasis, where
+    // ***@Honey*** reads as emphasis around strong.
+    expect(serialize(chip("bold", "italic"))).toBe("__*@Honey*__");
+    expect(
+      fromMarkdown(serialize(chip("bold", "italic"))).children[0],
+    ).toMatchObject({
+      children: [{ type: "strong", children: [{ type: "emphasis" }] }],
+    });
     // Only the span holding the recipient changes marker.
     expect(
       serialize(marked("x", "italic"), schema.text(" "), chip("italic")),

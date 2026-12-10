@@ -140,6 +140,8 @@ jobs:
     needs: purge_caches
     if: ${{ !cancelled() && needs.purge_caches.result != 'skipped' }}
     uses: $/.github/workflows/ci.yml
+    with:
+      refresh_caches: true
     permissions:
       contents: read
       # The called workflow declares OIDC for its main-push reporting job.

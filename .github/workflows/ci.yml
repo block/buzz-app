@@ -10,6 +10,11 @@ on:
         default: false
   # Sunday's preview (release.yml) calls this to rebuild main's caches.
   workflow_call:
+    inputs:
+      refresh_caches:
+        description: Rebuild main's caches including Windows native validation
+        type: boolean
+        default: false
   pull_request:
   push:
     branches: [main]
@@ -305,7 +310,7 @@ jobs:
             echo native=true >> "$GITHUB_OUTPUT"
           elif [ "$EVENT_NAME" = "push" ] && [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] && [ "$(git rev-parse HEAD^1)" != "$BEFORE" ]; then
             echo native=true >> "$GITHUB_OUTPUT"
-          elif git diff --name-only HEAD^1 HEAD | grep -qE '^(src-tauri|crates/plugin-manager|src/bundled/claude-code)/|^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml)$'; then
+          elif git diff --name-only HEAD^1 HEAD | grep -qE '^(src-tauri|crates/plugin-manager|crates/agent-controller|crates/credential-store|src/bundled/mesh-compute/compute|src/bundled/claude-code)/|^(\.cargo/config\.toml|Cargo\.toml|Cargo\.lock|rust-toolchain\.toml)$'; then
             echo native=true >> "$GITHUB_OUTPUT"
           else
             echo native=false >> "$GITHUB_OUTPUT"
@@ -317,7 +322,7 @@ jobs:
     # change native Windows code or Rust dependency/toolchain pins.
     if: >-
       !cancelled() && (github.event_name == 'workflow_dispatch' ||
-      github.event_name == 'workflow_call' ||
+      inputs.refresh_caches == true ||
       needs.windows-changes.outputs.native == 'true')
     name: Windows native validation
     runs-on: windows-2025

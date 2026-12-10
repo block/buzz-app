@@ -41,10 +41,17 @@ export type SettingState<K extends string = string> = Readonly<{
   problem?: string;
 }>;
 export type DeviceSettings<K extends string = string> = Readonly<{
-  list(): SettingState<K>[];
-  subscribe(listener: () => void): () => void;
-  get(key: unknown): SettingState<K>;
-  set(key: unknown, value: unknown): SettingState<K>;
+  list: () => SettingState<K>[];
+  /** Calls `listener`, with no arguments, when any setting may have
+   * changed; read the new values with `list` or `get`. Each call is its own
+   * subscription, and a listener that throws is reported without stopping
+   * the others. Returns an unsubscribe. */
+  subscribe: (listener: () => void) => () => void;
+  get: (key: unknown) => SettingState<K>;
+  /** Sets `key` to `value` when it is exactly one of its values and reads
+   * it back; throws otherwise, having changed nothing. Synchronous, so a
+   * check just before it holds until it returns. */
+  set: (key: unknown, value: unknown) => SettingState<K>;
 }>;
 
 const KEY = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
@@ -63,12 +70,11 @@ type Entry<K extends string = string> = Readonly<{
   schema: SettingSchema;
 }>;
 
-export function createDeviceSettings<const T extends readonly DeviceSetting[]>(
-  definitions: T,
-): DeviceSettings<T[number]["key"]> {
-  type Key = T[number]["key"];
-  const byKey = new Map<string, Entry<Key>>();
-  for (const definition of definitions as readonly DeviceSetting<Key>[]) {
+export function createDeviceSettings<const K extends string>(
+  definitions: readonly DeviceSetting<K>[],
+): DeviceSettings<K> {
+  const byKey = new Map<string, Entry<K>>();
+  for (const definition of definitions) {
     if (!KEY.test(definition.key) || byKey.has(definition.key))
       throw new Error(`Device setting ${definition.key} needs a unique key`);
     byKey.set(definition.key, {
@@ -82,7 +88,7 @@ export function createDeviceSettings<const T extends readonly DeviceSetting[]>(
       [...byKey.values()].map(({ definition }) => definition.subscribe),
     ),
   ];
-  const state = ({ definition, schema }: Entry<Key>): SettingState<Key> => {
+  const state = ({ definition, schema }: Entry<K>): SettingState<K> => {
     const { value, unsaved } = definition.read();
     return {
       key: definition.key,
@@ -105,10 +111,6 @@ export function createDeviceSettings<const T extends readonly DeviceSetting[]>(
   // Frozen: plugins and agents share this one object.
   return Object.freeze({
     list: () => [...byKey.values()].map(state),
-    /** Calls `listener`, with no arguments, when any setting may have
-     * changed; read the new values with `list` or `get`. Each call is its own
-     * subscription, and a listener that throws is reported without stopping
-     * the others. Returns an unsubscribe. */
     subscribe(listener: () => void): () => void {
       if (typeof listener !== "function")
         throw new TypeError("subscribe takes a function");
@@ -125,10 +127,7 @@ export function createDeviceSettings<const T extends readonly DeviceSetting[]>(
       };
     },
     get: (key: unknown) => state(find(key)),
-    /** Sets `key` to `value` when it is exactly one of its values and reads
-     * it back; throws otherwise, having changed nothing. Synchronous, so a
-     * check just before it holds until it returns. */
-    set(key: unknown, value: unknown): SettingState<Key> {
+    set(key: unknown, value: unknown): SettingState<K> {
       const entry = find(key);
       const { definition, schema } = entry;
       const ok =

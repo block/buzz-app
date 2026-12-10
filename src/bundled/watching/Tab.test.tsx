@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
 import * as React from "react";
 import {
   act,
@@ -1807,6 +1808,35 @@ it("does not repeat consecutive sonar messages across sweeps", () => {
     }
   } finally {
     random.mockRestore();
+  }
+});
+
+it("shows an uploaded Gloopie through its community's media access, animated once it decodes", async () => {
+  const apng = readFileSync("tests/fixtures/attachment-media/animated.png");
+  // Registration, then the playback check reads the animation.
+  vi.stubGlobal("fetch", async (url: string) =>
+    url.includes("/media?") ? new Response(apng) : Response.json({}),
+  );
+  HTMLImageElement.prototype.decode = () => Promise.resolve();
+  try {
+    const relay = "https://relay.example.test";
+    const animation = `${relay}/media/${"b".repeat(64)}.png`;
+    const picture = `${relay}/media/${"a".repeat(64)}.png#buzz-anim=${encodeURIComponent(animation)}`;
+    const { container } = render(
+      <AttentionSonar name="Ada" picture={picture} community={relay} />,
+    );
+    await waitFor(() =>
+      expect(
+        container
+          .querySelector(".attention-sonar-portrait img")
+          ?.getAttribute("src"),
+      ).toBe(
+        `/api/relay/${encodeURIComponent(relay)}/media?url=${encodeURIComponent(animation)}`,
+      ),
+    );
+  } finally {
+    Reflect.deleteProperty(HTMLImageElement.prototype, "decode");
+    vi.unstubAllGlobals();
   }
 });
 

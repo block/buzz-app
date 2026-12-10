@@ -36,9 +36,15 @@ import {
   emojiAvatarScale,
   avatarCropBox,
   uncropped,
+  readAnimatedAvatarImage,
+  prepareAvatarStill,
+  uploadAnimatedAvatar,
   uploadAvatar,
 } from "../../features/profiles/avatar-upload";
-import { useAvatarPreview } from "../../features/profiles/use-avatar-preview";
+import {
+  useAvatarAnimation,
+  useAvatarPreview,
+} from "../../features/profiles/use-avatar-preview";
 import {
   CircleIcon,
   ImageIcon,
@@ -46,6 +52,7 @@ import {
   XIcon,
 } from "../../shared/design-system/icons";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
+import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { Tabs } from "../../shared/design-system/ui/Tabs";
 import {
@@ -191,6 +198,7 @@ export const avatarSourceName = (name: string) =>
   name.normalize("NFKC").trim().replace(/\s+/g, " ");
 
 const sourceTab = (key: string) => `source:${key}`;
+const uploadTabLabel = "Upload image";
 // A pick must display wherever the draft shows (picker, intro), so it obeys
 // the shared avatar parser's inline cap: 512 KiB of base64 text.
 const maxPickBytes = 380 * 1024;
@@ -410,7 +418,12 @@ export function AgentAvatarPicker({
         : value,
     });
   };
-  const uploading = local && local.picture === undefined ? local : null;
+  const [reading, setReading] = useState(false);
+  const uploading = reading
+    ? { url: undefined, progress: undefined }
+    : local && local.picture === undefined
+      ? local
+      : null;
   const busy = !!uploading;
   const localUrl = local?.url;
   useEffect(
@@ -420,12 +433,12 @@ export function AgentAvatarPicker({
     },
     [localUrl],
   );
-  // Upload errors and the FFmpeg retry stay until the next upload or choice;
-  // a source's failure belongs to its pick and shows only while it is
-  // selected.
-  const [error, setError] = useState<string | { file: File; retry(): void }>(
-    "",
-  );
+  // Upload errors, the FFmpeg retry and the still-only offer stay until the
+  // next upload or choice; a source's failure belongs to its pick and shows
+  // only while it is selected.
+  const [error, setError] = useState<
+    string | { file: File; retry(): void } | { still: File }
+  >("");
   const sourceAlert =
     selection.kind === "source" && !selection.failed?.reported
       ? (selection.failed?.message ?? "")
@@ -575,6 +588,11 @@ export function AgentAvatarPicker({
     return () => surface.removeEventListener("wheel", wheel);
   }, []);
   const preview = useAvatarPreview(selected ? "" : picture, community, "small");
+  // Uploaded animations play here once they have decoded.
+  const animation = useAvatarAnimation(
+    selected ? undefined : picture,
+    community,
+  );
   useEffect(() => {
     // Strict Mode runs this setup again after a cleanup: the picker is open.
     closed.current = false;
@@ -721,30 +739,49 @@ export function AgentAvatarPicker({
       }
     },
   }));
-  const upload = async (file: File) => {
+  const upload = async (file: File, stillOnly = false) => {
     if (!community || pending.current || disabled) return;
     const request = new AbortController();
     pending.current = request;
-    const url = URL.createObjectURL(file);
     kept.current = local;
-    setLocal({ url });
+    setReading(true);
     onBusyChange(true);
     setError("");
     try {
-      const value = await uploadAvatar(
-        file,
-        community,
-        request.signal,
-        (sent, total) => {
-          if (!request.signal.aborted && total)
-            setLocal({ url, progress: sent / total });
-        },
-      );
+      const parts = stillOnly
+        ? undefined
+        : await readAnimatedAvatarImage(file, request.signal);
+      request.signal.throwIfAborted();
+      if (parts === "still-only") {
+        kept.current = null;
+        setError({ still: file });
+        return;
+      }
+      const image = stillOnly
+        ? await prepareAvatarStill(file, request.signal)
+        : file;
+      const url = URL.createObjectURL(parts?.poster ?? image);
+      setLocal({ url });
+      setReading(false);
+      const onProgress = (sent: number, total: number) => {
+        if (!request.signal.aborted && total)
+          setLocal({ url, progress: sent / total });
+      };
+      const value = parts
+        ? await uploadAnimatedAvatar(
+            parts,
+            community,
+            request.signal,
+            onProgress,
+          )
+        : await uploadAvatar(image, community, request.signal, onProgress);
       // Uploads stay as chosen when painting would keep only an animation's
       // first frame, or when this browser can't decode them (HEIC outside
       // WebKit, which the host converts).
       const fixed =
-        (await animatedImage(file).catch(() => true)) || !(await decodes(url));
+        !!parts ||
+        (await animatedImage(image).catch(() => true)) ||
+        !(await decodes(url));
       if (request.signal.aborted) return;
       if (kept.current) URL.revokeObjectURL(kept.current.url);
       kept.current = null;
@@ -761,6 +798,7 @@ export function AgentAvatarPicker({
     } finally {
       if (!request.signal.aborted) {
         pending.current = null;
+        setReading(false);
         onBusyChange(false);
       }
     }
@@ -772,6 +810,7 @@ export function AgentAvatarPicker({
   const cancelUpload = () => {
     pending.current?.abort();
     pending.current = null;
+    setReading(false);
     restore();
     onBusyChange(false);
   };
@@ -925,7 +964,7 @@ export function AgentAvatarPicker({
               },
               {
                 value: "image",
-                label: "Upload image",
+                label: uploadTabLabel,
                 icon: <ImageIcon />,
                 disabled: locked,
               },
@@ -999,11 +1038,12 @@ export function AgentAvatarPicker({
               {uploading ? (
                 <div className={styles.avatarUploading}>
                   <Avatar
-                    src={uploading.url}
+                    src={uploading.url ?? selected?.preview ?? shown ?? preview}
                     alt="Uploading avatar"
                     fallback={name}
                     size="fill"
                     shape="squircle"
+                    artworkSurface="transparent"
                   />
                   <span className={styles.uploadCancel}>
                     <IconButton
@@ -1127,11 +1167,12 @@ export function AgentAvatarPicker({
                 />
               ) : (
                 <Avatar
-                  src={shown ?? preview}
+                  src={animation ?? shown ?? preview}
                   alt="Selected avatar"
                   fallback={name}
                   size="fill"
                   shape="squircle"
+                  artworkSurface="transparent"
                 />
               )}
               {/* Floats over the artwork so showing it never moves the card. */}
@@ -1310,11 +1351,37 @@ export function AgentAvatarPicker({
           </p>
         )}
         {typeof error !== "string" ? (
-          <FfmpegInstall
-            file={error.file}
-            disabled={!!disabled}
-            retry={error.retry}
-          />
+          "still" in error ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <p role="status" className="m-0 text-body-sm text-secondary">
+                Too large to animate. Animations can be up to 512 × 512 pixels,
+                3.5 MB and 64 frames at full size; smaller ones can have more
+                frames.
+              </p>
+              <Button
+                size="sm"
+                disabled={locked}
+                onClick={() => {
+                  // This offer goes away once pressed, so focus moves to the
+                  // upload control rather than falling to the dialog.
+                  tabList.current
+                    ?.querySelector<HTMLElement>(
+                      `[role="tab"][title="${uploadTabLabel}"]`,
+                    )
+                    ?.focus();
+                  void upload(error.still, true);
+                }}
+              >
+                Use still picture
+              </Button>
+            </div>
+          ) : (
+            <FfmpegInstall
+              file={error.file}
+              disabled={!!disabled}
+              retry={error.retry}
+            />
+          )
         ) : (
           error && (
             <p role="alert" className="m-0 text-body-sm text-danger">

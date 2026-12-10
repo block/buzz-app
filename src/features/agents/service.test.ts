@@ -85,7 +85,7 @@ import { createRelayReader } from "../relay/reader";
 import type { LiveBatch } from "../relay/incoming";
 import type { RelaySession } from "../relay/session";
 import { huddleDescription } from "../huddle/lifecycle";
-import type { AgentIdentity } from "./native";
+import type { AgentIdentity, AgentsNative } from "./native";
 import {
   type Agent,
   type AgentAvatarSource,
@@ -6664,6 +6664,64 @@ describe("an agent in several communities", () => {
     const { agent } = await service.join(bot);
     return { ...ready, agent };
   }
+
+  it.each([
+    ["GIF", "gif", 0],
+    ["WebP", "webp", 0],
+    ["PNG after one retry", "png", 1],
+    ["PNG never", "png", 2],
+  ] as const)(
+    "copies an animated avatar's poster, and its animation when that comes (%s)",
+    async (_when, format, failures) => {
+      let failing: number = failures;
+      const comes = failures < 2;
+      const media = (origin: string, hex: string, ext = "png") =>
+        `${origin}/media/${hex.repeat(64)}.${ext}`;
+      const poster = media("https://relay.example.test", "a");
+      const animation = media("https://relay.example.test", "b", format);
+      const copied = {
+        poster: media("https://other.example.test", "c"),
+        animation: media("https://other.example.test", "d", format),
+      };
+      const { service, native, select, second } = await setup();
+      await service.create({
+        type: "example/echo",
+        name: "Echo",
+        picture: `${poster}#buzz-anim=${encodeURIComponent(animation)}`,
+      });
+      select(second.origin);
+      await vi.waitFor(() =>
+        expect(service.joinable().map((agent) => agent.key)).toEqual([bot]),
+      );
+      vi.mocked<AgentsNative["media"]>(native.media).mockImplementation(
+        async (_member, url) => {
+          if (url === animation && failing-- > 0) throw new Error("Not found");
+          return {
+            path: "",
+            type: url === animation ? `image/${format}` : "image/png",
+            size: 1,
+            data: btoa(url),
+          };
+        },
+      );
+      vi.mocked<AgentsNative["upload"]>(native.upload).mockImplementation(
+        async (_member, data, type) => ({
+          url: atob(data) === poster ? copied.poster : copied.animation,
+          sha256: "",
+          size: 1,
+          type,
+        }),
+      );
+      const { notes } = await service.join(bot);
+      expect(notes).toHaveLength(comes ? 0 : 1);
+      expect(native.setPicture).toHaveBeenLastCalledWith(
+        expect.objectContaining({ relay: "wss://other.example.test" }),
+        comes
+          ? `${copied.poster}#buzz-anim=${encodeURIComponent(copied.animation)}`
+          : copied.poster,
+      );
+    },
+  );
 
   it("joins with the same key, shares its settings, and keeps its own attention and runs", async () => {
     const { service, native, run, emit, second, select, agent } =

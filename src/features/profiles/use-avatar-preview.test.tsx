@@ -7,19 +7,24 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
 } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { URL as FileURL } from "node:url";
 import { createServer, type RequestListener } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { ViteDevServer } from "vite";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { relayBrokerPlugin } from "../../../browser-host/relay-broker.mjs";
 import { keypair } from "../relay/testing";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
+import { retryFailedImages } from "../../shared/design-system/useReadyImage";
 import { AvatarEditor } from "./AvatarEditor";
-import { useAvatarPreview } from "./use-avatar-preview";
+import { webpChunks } from "../messages/image-metadata";
+import { useAvatarAnimation, useAvatarPreview } from "./use-avatar-preview";
 
 const community = "https://unjoined.example";
 const picture = `${community}/media/${"a".repeat(64)}.png`;
@@ -198,4 +203,408 @@ it("keeps initials after rejected registration and never registers public artwor
     "https://images.example/public.png",
   );
   expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+describe("an animated avatar", () => {
+  const animation = `${community}/media/${"b".repeat(64)}.png`;
+  const descriptor = `${picture}#buzz-anim=${encodeURIComponent(animation)}`;
+  const fixture = (name: string) =>
+    readFileSync(
+      new FileURL(
+        `../../../tests/fixtures/attachment-media/${name}`,
+        import.meta.url,
+      ),
+    );
+  /** The relay serves every animation as a fitting APNG. */
+  const serve = async (url: string) =>
+    url.includes("/media?")
+      ? new Response(fixture("animated.png"))
+      : Response.json({});
+  /** Images the hook preloads, each decoding as `decode` says. */
+  function preloads(decode: () => Promise<void>) {
+    const sources: string[] = [];
+    vi.stubGlobal(
+      "Image",
+      class {
+        set src(value: string) {
+          sources.push(value);
+        }
+        decode = decode;
+      },
+    );
+    vi.stubGlobal("fetch", serve);
+    return sources;
+  }
+
+  it("plays the full-size animation once it has decoded, keeping the poster until then", async () => {
+    const decoded = deferred();
+    const sources = preloads(() => decoded.promise);
+    const { result } = renderHook(() =>
+      useAvatarAnimation(descriptor, community),
+    );
+    // The relay's thumbnail is only the first frame.
+    const full = `/api/relay/${encodeURIComponent(community)}/media?url=${encodeURIComponent(animation)}`;
+    await waitFor(() => expect(sources).toEqual([full]));
+    expect(result.current).toBeUndefined();
+    await act(async () => {
+      decoded.resolve();
+      await decoded.promise;
+    });
+    expect(result.current).toBe(full);
+  });
+
+  const full = (url: string) =>
+    `/api/relay/${encodeURIComponent(community)}/media?url=${encodeURIComponent(url)}`;
+
+  it("plays a GIF saved before descriptors, but keeps animations over the playback budget still", async () => {
+    const small = `${community}/media/${"c".repeat(64)}.gif`;
+    const large = `${community}/media/${"d".repeat(64)}.gif`;
+    const wide = `${community}/media/${"e".repeat(64)}.webp`;
+    const elsewhere = `https://other.example/media/${"f".repeat(64)}.gif`;
+    const webp = fixture("animated.webp");
+    const canvas = webpChunks(webp).find(({ kind }) => kind === "VP8X");
+    canvas?.payload.set([0, 2, 0], 4); // 513 pixels wide.
+    let largeCancelled = false;
+    let wideRead = false;
+    const requests: { url: string; range: string | null }[] = [];
+    const sources = preloads(() => Promise.resolve());
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      requests.push({ url, range: new Headers(init?.headers).get("range") });
+      if (url === full(small)) return new Response(fixture("animated.gif"));
+      if (url === full(large))
+        // No length up front, so only the byte cap stops it.
+        return new Response(
+          new ReadableStream({
+            start: (stream) => stream.enqueue(fixture("animated.gif")),
+            pull: (stream) => stream.enqueue(new Uint8Array(1024 * 1024)),
+            cancel: () => {
+              largeCancelled = true;
+            },
+          }),
+        );
+      if (url === full(wide))
+        return new Response(
+          new ReadableStream({
+            start: (stream) => stream.enqueue(webp),
+            pull: (stream) => {
+              wideRead = true;
+              stream.close();
+            },
+          }),
+        );
+      return Response.json({});
+    });
+    // An uploaded descriptor meets the same check.
+    const described = `${picture}#buzz-anim=${encodeURIComponent(wide)}`;
+    const views = [small, large, wide, elsewhere, described].map((saved) =>
+      renderHook(() => useAvatarAnimation(saved, community)),
+    );
+    await waitFor(() => expect(views[0]?.result.current).toBe(full(small)));
+    await waitFor(() => expect(largeCancelled && wideRead).toBe(true));
+    await act(() => new Promise((settled) => setTimeout(settled, 0)));
+    expect(views.slice(1).map((view) => view.result.current)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(sources).toEqual([full(small)]);
+    // Never more than the budget is asked for, and never from another host.
+    expect(requests.filter(({ url }) => url.includes("media"))).toEqual(
+      [small, large, wide].map((saved) => ({
+        url: full(saved),
+        range: "bytes=0-29",
+      })),
+    );
+  });
+
+  it("keeps a saved GIF still after a failed download, then plays once a recovered connection serves it", async () => {
+    const saved = `${community}/media/${"1".repeat(64)}.gif`;
+    let online = false;
+    preloads(() => Promise.resolve());
+    vi.stubGlobal("fetch", async (url: string) =>
+      url !== full(saved)
+        ? Response.json({})
+        : online
+          ? new Response(fixture("animated.gif"))
+          : new Response(null, { status: 503 }),
+    );
+    const { result } = renderHook(() => useAvatarAnimation(saved, community));
+    await act(() => new Promise((settled) => setTimeout(settled, 0)));
+    expect(result.current).toBeUndefined();
+    online = true;
+    act(() => retryFailedImages());
+    await waitFor(() => expect(result.current).toBe(full(saved)));
+  });
+
+  it("cancels a saved animation's download once no avatar shows it", async () => {
+    const saved = `${community}/media/${"2".repeat(64)}.gif`;
+    let download: AbortSignal | undefined;
+    preloads(() => Promise.resolve());
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+      if (url !== full(saved)) return Promise.resolve(Response.json({}));
+      download = init?.signal ?? undefined;
+      return new Promise<Response>((_, reject) => {
+        download?.addEventListener("abort", () => reject(download?.reason), {
+          once: true,
+        });
+      });
+    });
+    const { unmount } = renderHook(() => useAvatarAnimation(saved, community));
+    await waitFor(() => expect(download).toBeDefined());
+    unmount();
+    expect(download?.aborted).toBe(true);
+  });
+
+  it("lets a healthy avatar play after two stalled downloads, and retries on recovery", async () => {
+    vi.useFakeTimers();
+    try {
+      const first = `${community}/media/${"5".repeat(64)}.gif`;
+      const second = `${community}/media/${"6".repeat(64)}.gif`;
+      const healthy = `${community}/media/${"7".repeat(64)}.gif`;
+      const signals: AbortSignal[] = [];
+      let recovered = false;
+      preloads(() => Promise.resolve());
+      vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+        if (!url.includes("/media?")) return Promise.resolve(Response.json({}));
+        if (url === full(healthy) || (url === full(first) && recovered))
+          return Promise.resolve(new Response(fixture("animated.gif")));
+        const signal = init?.signal;
+        if (!signal) throw new Error("Expected an abortable avatar download");
+        signals.push(signal);
+        if (url === full(second)) {
+          // The response can stall after headers, too.
+          return Promise.resolve(
+            new Response(
+              new ReadableStream({
+                start(stream) {
+                  signal.addEventListener(
+                    "abort",
+                    () => stream.error(signal.reason),
+                    {
+                      once: true,
+                    },
+                  );
+                },
+              }),
+            ),
+          );
+        }
+        return new Promise<Response>((_, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), {
+            once: true,
+          });
+        });
+      });
+      const views = [first, second, healthy].map((avatar) =>
+        renderHook(() => useAvatarAnimation(avatar, community)),
+      );
+      await act(async () => {});
+      expect(signals).toHaveLength(2);
+      expect(views[2]?.result.current).toBeUndefined();
+
+      recovered = true;
+      act(() => retryFailedImages());
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(signals.every((signal) => signal.aborted)).toBe(true);
+      expect(views[2]?.result.current).toBe(full(healthy));
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(views[0]?.result.current).toBe(full(first));
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
+  it("plays an avatar whose slow download keeps making progress", async () => {
+    vi.useFakeTimers();
+    try {
+      const saved = `${community}/media/${"8".repeat(64)}.gif`;
+      const gif = fixture("animated.gif");
+      preloads(() => Promise.resolve());
+      vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+        if (url !== full(saved)) return Response.json({});
+        const signal = init?.signal;
+        return new Response(
+          new ReadableStream({
+            start(stream) {
+              const first = setTimeout(
+                () => stream.enqueue(gif.subarray(0, 100)),
+                6_000,
+              );
+              const last = setTimeout(() => {
+                stream.enqueue(gif.subarray(100));
+                stream.close();
+              }, 12_000);
+              signal?.addEventListener(
+                "abort",
+                () => {
+                  clearTimeout(first);
+                  clearTimeout(last);
+                  stream.error(signal.reason);
+                },
+                { once: true },
+              );
+            },
+          }),
+        );
+      });
+      const { result } = renderHook(() => useAvatarAnimation(saved, community));
+      await act(async () => {});
+      await act(() => vi.advanceTimersByTimeAsync(6_000));
+      expect(result.current).toBeUndefined();
+      await act(() => vi.advanceTimersByTimeAsync(6_000));
+      expect(result.current).toBe(full(saved));
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
+  /** The system's reduced-motion setting, changeable while mounted. */
+  function motionSetting(reduced: boolean) {
+    const listeners = new Set<() => void>();
+    vi.stubGlobal("matchMedia", () => ({
+      get matches() {
+        return reduced;
+      },
+      addEventListener: (_: string, listener: () => void) =>
+        listeners.add(listener),
+      removeEventListener: (_: string, listener: () => void) =>
+        listeners.delete(listener),
+    }));
+    return (next: boolean) =>
+      act(() => {
+        reduced = next;
+        for (const listener of listeners) listener();
+      });
+  }
+
+  it("never fetches the animation under reduced motion, and follows the setting live", async () => {
+    const setReduced = motionSetting(true);
+    const sources = preloads(() => Promise.resolve());
+    const fetcher = vi.fn(serve);
+    vi.stubGlobal("fetch", fetcher);
+    const saved = `${community}/media/${"3".repeat(64)}.gif`;
+    renderHook(() => useAvatarAnimation(saved, community));
+    const { result } = renderHook(() =>
+      useAvatarAnimation(descriptor, community),
+    );
+    await act(async () => {});
+    expect(sources).toEqual([]);
+    expect(fetcher).not.toHaveBeenCalledWith(full(saved), expect.anything());
+    setReduced(false);
+    await waitFor(() => expect(result.current).toBe(sources[0]));
+    setReduced(true);
+    expect(result.current).toBeUndefined();
+  });
+
+  it("keeps the poster after a failed decode, then plays once a recovered connection serves it", async () => {
+    let fail = true;
+    const sources = preloads(() =>
+      fail ? Promise.reject(new Error("Unavailable")) : Promise.resolve(),
+    );
+    const { result } = renderHook(() =>
+      useAvatarAnimation(descriptor, community),
+    );
+    await waitFor(() => expect(sources).toHaveLength(1));
+    await act(async () => {});
+    expect(result.current).toBeUndefined();
+    fail = false;
+    act(() => retryFailedImages());
+    await waitFor(() => expect(result.current).toBe(sources[0]));
+    expect(sources).toHaveLength(2);
+  });
+
+  it("never starts a second request while one is pending, and retries at once if a recovery came during it", async () => {
+    const attempts: {
+      promise: Promise<void>;
+      resolve: () => void;
+      reject: (reason: Error) => void;
+    }[] = [];
+    const sources = preloads(() => {
+      let resolve!: () => void;
+      let reject!: (reason: Error) => void;
+      const promise = new Promise<void>((done, fail) => {
+        resolve = done;
+        reject = fail;
+      });
+      attempts.push({ promise, resolve, reject });
+      return promise;
+    });
+    const { result } = renderHook(() =>
+      useAvatarAnimation(descriptor, community),
+    );
+    await waitFor(() => expect(sources).toHaveLength(1));
+    act(() => retryFailedImages());
+    expect(sources).toHaveLength(1);
+    await act(async () => {
+      attempts[0]?.reject(new Error("Unavailable"));
+      await attempts[0]?.promise.catch(() => {});
+    });
+    await waitFor(() => expect(sources).toHaveLength(2));
+    await act(async () => {
+      attempts[1]?.resolve();
+      await attempts[1]?.promise;
+    });
+    expect(result.current).toBe(sources[0]);
+  });
+
+  it("plays in a waiting mount as soon as another mount of the same animation loads it", async () => {
+    let calls = 0;
+    const sources = preloads(() =>
+      calls++ === 0
+        ? Promise.reject(new Error("Unavailable"))
+        : Promise.resolve(),
+    );
+    const card = renderHook(() => useAvatarAnimation(descriptor, community));
+    await waitFor(() => expect(sources).toHaveLength(1));
+    await act(async () => {});
+    expect(card.result.current).toBeUndefined();
+    // Long before the card's own 2 s retry.
+    const details = renderHook(() => useAvatarAnimation(descriptor, community));
+    await waitFor(() => expect(details.result.current).toBe(sources[0]));
+    await waitFor(() => expect(card.result.current).toBe(sources[0]));
+  });
+
+  it("makes no request after unmounting, even with a retry scheduled", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const sources = preloads(() => Promise.reject(new Error("Unavailable")));
+      const { unmount } = renderHook(() =>
+        useAvatarAnimation(descriptor, community),
+      );
+      await waitFor(() => expect(sources).toHaveLength(1));
+      await act(async () => {});
+      unmount();
+      act(() => retryFailedImages());
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(sources).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("retries a failed decode on the mounted-image schedule", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let failures = 2;
+      const sources = preloads(() =>
+        failures-- > 0
+          ? Promise.reject(new Error("Unavailable"))
+          : Promise.resolve(),
+      );
+      const { result } = renderHook(() =>
+        useAvatarAnimation(descriptor, community),
+      );
+      await waitFor(() => expect(sources).toHaveLength(1));
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
+      expect(sources).toHaveLength(2);
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      await waitFor(() => expect(result.current).toBe(sources[0]));
+      expect(sources).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

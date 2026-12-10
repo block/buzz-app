@@ -15,6 +15,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { readFileSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
 import { useId, useState, useSyncExternalStore, type ReactNode } from "react";
 import type {
@@ -749,6 +750,73 @@ it("shows every affected community with unsaved shared settings and submits the 
   ).not.toBeInTheDocument();
   view.unmount();
   expect(listeners.size).toBe(0);
+});
+
+it("plays an uploaded Gloopie behind the portrait as well as in it", async () => {
+  // The relay serves the animation as a fitting APNG.
+  const apng = readFileSync("tests/fixtures/attachment-media/animated.png");
+  vi.stubGlobal("fetch", async (url: string) =>
+    url.includes(encodeURIComponent("b".repeat(64)))
+      ? new Response(apng)
+      : Response.json({}),
+  );
+  HTMLImageElement.prototype.decode = () => Promise.resolve();
+  try {
+    const origin = "https://current.example";
+    const animation = `${origin}/media/${"b".repeat(64)}.png`;
+    const agent = {
+      key: "a".repeat(64),
+      pubkey: "a".repeat(64),
+      owner: "f".repeat(64),
+      name: "Ada",
+      type: "test/hosted",
+      place: "hosted",
+      relay: "wss://current.example",
+      picture: `${origin}/media/${"a".repeat(64)}.png#buzz-anim=${encodeURIComponent(animation)}`,
+      config: {},
+      attention: {},
+      skipped: {},
+      timers: {},
+      attentionEnabled: true,
+    } satisfies Agent;
+    const type = {
+      key: agent.type,
+      pluginId: "test",
+      revision: "1",
+      id: "hosted",
+      title: "Hosted",
+      defaults: () => ({ config: {} }),
+      tabs: [],
+    } as unknown as RegisteredAgentType;
+    const agents = {
+      subscribe: () => () => {},
+      snapshot: () => ({ agents: [agent] }),
+      configHistory: () => undefined,
+      agentSync: () => undefined,
+      addedTabs: () => [],
+      memberships: () => [],
+    } as unknown as Agents;
+    const { container } = render(
+      <AgentDetails
+        agents={agents}
+        agent={agent}
+        type={type}
+        types={[type]}
+        channels={[]}
+        memories={undefined}
+        onRemoved={vi.fn()}
+        messageAction={() => <Button>Message</Button>}
+      />,
+    );
+    const playing = () =>
+      [...container.querySelectorAll("img")].filter((image) =>
+        image.getAttribute("src")?.endsWith(encodeURIComponent(animation)),
+      );
+    // The portrait and the backdrop behind it.
+    await waitFor(() => expect(playing()).toHaveLength(2));
+  } finally {
+    Reflect.deleteProperty(HTMLImageElement.prototype, "decode");
+  }
 });
 
 it("retains the inline save action outside an agent pane", () => {

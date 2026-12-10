@@ -134,6 +134,7 @@ import {
   MessageReadStateItem,
 } from "./MessageManagement";
 import { MessageActionBar } from "./MessageActionBar";
+import { useIdentityContextMenu } from "./IdentityContextMenu";
 import { useForwardMessage } from "./ForwardMessage";
 import { useReplyHold } from "./reply-hold";
 import {
@@ -675,6 +676,13 @@ function MessageRowContent({
     });
   }, []);
   const active = useConversationPresentation();
+  const { popup: authorMenu, ...authorMenuEvents } = useIdentityContextMenu(
+    active && clickable && !row.workflowOwnerId
+      ? extensions?.identityContextActions
+      : undefined,
+    row.authorId,
+    session?.profiles,
+  );
   const forward = useForwardMessage();
   const replyHeld = useReplyHold().held;
   const openReport = useReportMessage();
@@ -1097,6 +1105,7 @@ function MessageRowContent({
       onFocusChange={setAvatarFocused}
       trigger={
         <IconButton
+          {...authorMenuEvents}
           size={
             avatarSize === "xlarge"
               ? "lg"
@@ -1551,6 +1560,7 @@ function MessageRowContent({
       data-huddle-row={row.huddle ? "" : undefined}
     >
       {day && <DayDivider createdAt={row.createdAt} />}
+      {authorMenu}
       <div
         ref={rowRef}
         className={styles.message}
@@ -1630,6 +1640,7 @@ function MessageRowContent({
                         // plain prose (no profile target).
                         // biome-ignore lint/a11y/useSemanticElements: a <button> would block starting a text selection on the name
                         <span
+                          {...authorMenuEvents}
                           role="button"
                           tabIndex={-1}
                           data-message-author=""
@@ -1648,6 +1659,8 @@ function MessageRowContent({
                             openLink(target);
                           }}
                           onKeyDown={(event) => {
+                            authorMenuEvents.onKeyDown(event);
+                            if (event.defaultPrevented) return;
                             if (event.key !== "Enter" && event.key !== " ")
                               return;
                             event.preventDefault();

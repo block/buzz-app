@@ -332,6 +332,7 @@ function buildCandidates(
               profiles.get(recipient.pubkey)?.name ||
                 listed.get(recipient.pubkey) ||
                 rostered.get(recipient.pubkey),
+              profiles.get(recipient.pubkey)?.username,
               ...(agentNames.get(recipient.pubkey) ?? []),
               hosts.has(recipient.pubkey) ? recipient.name : undefined,
               fullName,

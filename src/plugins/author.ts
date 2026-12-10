@@ -192,6 +192,8 @@ export type {
   LinkRenderer,
   MessageRenderer,
   MessageAction,
+  IdentityContextAction,
+  IdentityContextTarget,
   IdentityMark,
   ConversationKind,
   DetailsPolicy,

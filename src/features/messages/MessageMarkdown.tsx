@@ -750,6 +750,10 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
         <ProfileMention
           text={text}
           target={target}
+          contextActions={
+            interactive ? extensions?.identityContextActions : undefined
+          }
+          actionProfiles={session?.profiles}
           reference={
             // A forwarded copy's names are all display labels: not this case.
             // Nor is a thread reply's channel copy, which keeps every name as

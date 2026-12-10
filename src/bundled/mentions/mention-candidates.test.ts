@@ -192,6 +192,7 @@ it("shows the verified name each row is not, and matches every verified name", (
     const session = fresh();
     const verifiedProfiles = new Map<string, unknown>([
       ...profiles,
+      [key(1), { name: "Ada Lovelace", username: "ada-l" }],
       [
         key(4),
         {
@@ -225,6 +226,7 @@ it("shows the verified name each row is not, and matches every verified name", (
     // A member's names come from the shared verified profile.
     expect(byUsername.get(key(4))?.otherName).toBe("Cy Test");
     expect(byUsername.get(key(1))).not.toHaveProperty("otherName");
+    expect(byUsername.get(key(1))?.aliases).toContain("ada-l");
     const byFullName = found("full-name");
     expect(byFullName.get(key(8))).toMatchObject({
       recipient: { name: "Fake Name" },

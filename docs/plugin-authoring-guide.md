@@ -438,6 +438,15 @@ items: [
 ]
 ```
 
+### Identity context actions
+
+Use `conversation.registerIdentityContextAction?.(action)` to add a native
+context-menu item to names, avatars, and mention chips in messages and drafts.
+The action supplies an `id`, a `title`, `matches(target)` and `run(target)`.
+The target exposes the resolved `pubkey` and the current session's `profiles`.
+Buzz calls `run` in the user gesture and shows a confirmation toast if it
+returns text. The method is absent on older hosts.
+
 ## Sidebar cards
 
 A card appears in a community's sidebar. Buzz draws its frame: title, icon,

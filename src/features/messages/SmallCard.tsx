@@ -79,8 +79,9 @@ export function SmallCard({
   const frame = useRef<HTMLSpanElement>(null);
   const actionBox = useRef<HTMLSpanElement>(null);
   const hasAction = !!action;
+  const hasDismiss = !!dismiss;
   // The action sits over the link, so the text stops where it begins.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: hasAction mounts and unmounts the measured box.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: hasAction mounts and unmounts the measured box, and hasDismiss shifts it without resizing it.
   useLayoutEffect(() => {
     const root = frame.current;
     const node = actionBox.current;
@@ -95,7 +96,7 @@ export function SmallCard({
     const observer = new ResizeObserver(clear);
     observer.observe(node);
     return () => observer.disconnect();
-  }, [hasAction]);
+  }, [hasAction, hasDismiss]);
   return (
     <span
       ref={frame}

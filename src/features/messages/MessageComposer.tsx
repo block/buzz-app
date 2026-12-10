@@ -1,4 +1,5 @@
 import { createPortal } from "react-dom";
+import type { MessageViewContext } from "../relay/message-view-context";
 import { ForwardDisclosure } from "./ForwardDisclosure";
 import { pastedForward } from "./forward-clipboard";
 import {
@@ -439,6 +440,8 @@ export type MessageComposerProps = {
   compactPresentation?: boolean | undefined;
   externalAudiencePicker?: boolean | undefined;
   onSend?: (id: string) => void;
+  /** Ask supplies the underlying view; capture once before async preparation. */
+  getViewContext?: (() => MessageViewContext | undefined) | undefined;
   /** A plain slash command with no recipients or attachments may be consumed by
    * its conversation owner. Return false to send it as an ordinary message. */
   onCommand?:
@@ -504,6 +507,7 @@ export type MessageComposerProps = {
       draftPicks?: DraftPicks,
       draftPicksRevision?: string | null,
       explicitRecipientIds?: readonly string[],
+      viewContext?: MessageViewContext,
     ) => void;
   };
 };
@@ -735,6 +739,7 @@ function Composer({
   label: customLabel,
   placeholder,
   onSend,
+  getViewContext,
   onCommand,
   onDraftSaved,
   onFocusedRemoval,
@@ -3731,6 +3736,7 @@ function Composer({
   async function send(human = false, at?: number) {
     const replaced = replacingRef.current;
     if (replaced) at = replaced.at;
+    const viewContext = getViewContext?.();
     if (
       !permitted.current ||
       sendHeld.current ||
@@ -4104,7 +4110,8 @@ function Composer({
           ownSoloConversation ? capturedRunPicks : undefined,
           ownSoloConversation ? capturedPicks : undefined,
           ownSoloConversation ? capturedPicksRevision : undefined,
-          ...(explicit ? [explicit] : []),
+          ...(explicit || viewContext ? [explicit] : []),
+          ...(viewContext ? [viewContext] : []),
         );
         return;
       }
@@ -4430,6 +4437,7 @@ function Composer({
               ...(replyParentId ? { parentId: replyParentId } : {}),
               ...(mediaTargetUrl ? { mediaTargetUrl } : {}),
               mentions: recipients,
+              ...(viewContext ? { viewContext } : {}),
               references,
               attachments: uploaded,
               picks: sentPicks,
@@ -4452,7 +4460,7 @@ function Composer({
               ...(tuned || mediaTargetUrl ? [sentPicks] : []),
               ...(mediaTargetUrl ? [mediaTargetUrl] : []),
             )
-          : references.length || tuned
+          : references.length || tuned || viewContext
             ? sender.messages.send(
                 channelId,
                 content,
@@ -4460,7 +4468,8 @@ function Composer({
                 uploaded,
                 undefined,
                 references,
-                ...(tuned ? [sentPicks] : []),
+                ...(tuned || viewContext ? [sentPicks] : []),
+                ...(viewContext ? [viewContext] : []),
               )
             : sender.messages.send(channelId, content, recipients, uploaded);
       }

@@ -1,0 +1,155 @@
+import { useId, useRef } from "react";
+import { Calendar } from "./Calendar";
+import { Field } from "./Field";
+import { FieldButton } from "./FieldButton";
+import {
+  MenuPopup,
+  MenuRadioGroup,
+  MenuRadioItem,
+  MenuRoot,
+  MenuTrigger,
+} from "./Menu";
+
+const MINUTES_PER_DAY = 24 * 60;
+
+const startOfDay = (date: Date) => {
+  const day = new Date(date);
+  day.setHours(0, 0, 0, 0);
+  return day;
+};
+
+const timeLabel = (date: Date) =>
+  date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+
+const slotKey = (date: Date) =>
+  `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+
+/** `date`'s day at every `step` minutes. A time daylight saving skips is
+ * left out rather than offered twice. */
+function slotsOf(date: Date, step: number) {
+  const day = startOfDay(date);
+  const slots = new Map<string, Date>();
+  for (let i = 0; i < Math.ceil(MINUTES_PER_DAY / step); i++) {
+    const slot = new Date(day);
+    slot.setMinutes(i * step);
+    if (slot.getDate() === day.getDate() && !slots.has(slotKey(slot)))
+      slots.set(slotKey(slot), slot);
+  }
+  return [...slots.values()];
+}
+
+/** `date`, moved inside `[min, max]` onto a whole `step` when it falls out. */
+function clamp(date: Date, step: number, min?: Date, max?: Date) {
+  if (min && date < min) {
+    const next = new Date(min);
+    const minutes = next.getHours() * 60 + next.getMinutes();
+    const rounded = Math.ceil((minutes + (next.getSeconds() ? 1 : 0)) / step);
+    next.setHours(0, rounded * step, 0, 0);
+    return max && next > max ? new Date(max) : next;
+  }
+  if (max && date > max) {
+    const next = new Date(max);
+    const minutes = next.getHours() * 60 + next.getMinutes();
+    next.setHours(0, Math.floor(minutes / step) * step, 0, 0);
+    return min && next < min ? new Date(min) : next;
+  }
+  return date;
+}
+
+/**
+ * Choose a day on a calendar and a time from a list, inside `[min, max]`.
+ * Days and times out of range can't be chosen, so there is no late error.
+ * The caller owns presets, confirmation and the summary of what was chosen.
+ */
+export function DateTimePicker({
+  value,
+  onChange,
+  min,
+  max,
+  step = 30,
+  label = "Date and time",
+  disabled = false,
+}: {
+  value: Date;
+  onChange(value: Date): void;
+  min?: Date | undefined;
+  max?: Date | undefined;
+  /** Minutes between the times offered. */
+  step?: number;
+  /** Names the calendar and time controls, such as "Send time". */
+  label?: string;
+  disabled?: boolean;
+}) {
+  const timeId = useId();
+  const options = useRef<HTMLDivElement>(null);
+  const selected = slotKey(value);
+  const slots = slotsOf(value, step);
+  const outOfRange = (date: Date) =>
+    (!!min && date < min) || (!!max && date > max);
+  return (
+    <div className="buzz-date-time-picker" data-buzz-ui="">
+      <Calendar
+        mode="single"
+        required
+        selected={value}
+        defaultMonth={value}
+        // Always six rows, so the picker keeps its size from month to month.
+        fixedWeeks
+        aria-label={`${label} date`}
+        disabled={[
+          ...(disabled ? [() => true] : []),
+          ...(min ? [{ before: startOfDay(min) }] : []),
+          ...(max ? [{ after: max }] : []),
+        ]}
+        onSelect={(day) => {
+          const next = new Date(day);
+          next.setHours(value.getHours(), value.getMinutes(), 0, 0);
+          onChange(clamp(next, step, min, max));
+        }}
+      />
+      <Field label="Time" controlId={timeId}>
+        <MenuRoot
+          onOpenChange={(open) => {
+            if (!open) return;
+            // Open on the chosen time rather than at midnight.
+            requestAnimationFrame(() =>
+              options.current
+                ?.querySelector('[aria-checked="true"]')
+                ?.scrollIntoView?.({ block: "center" }),
+            );
+          }}
+        >
+          <MenuTrigger
+            disabled={disabled}
+            render={<FieldButton id={timeId} aria-label={`${label} time`} />}
+          >
+            {timeLabel(value)}
+          </MenuTrigger>
+          <MenuPopup align="start">
+            <div ref={options} className="buzz-date-time-options">
+              <MenuRadioGroup
+                value={selected}
+                aria-label={`${label} time`}
+                onValueChange={(key: string) => {
+                  const slot = slots.find((entry) => slotKey(entry) === key);
+                  if (slot) onChange(slot);
+                }}
+              >
+                {slots.map((slot) => (
+                  <MenuRadioItem
+                    key={slotKey(slot)}
+                    value={slotKey(slot)}
+                    disabled={outOfRange(slot)}
+                    closeOnClick
+                  >
+                    {timeLabel(slot)}
+                  </MenuRadioItem>
+                ))}
+              </MenuRadioGroup>
+            </div>
+          </MenuPopup>
+        </MenuRoot>
+      </Field>
+    </div>
+  );
+}

@@ -91,7 +91,7 @@ export type ScheduledSend = Readonly<{
   byRelay?: boolean;
   /** A change was sent but the relay's answer was lost; it is being checked. */
   unconfirmed?: true;
-  /** Scheduled again or sent from here already; it offers that once. */
+  /** Scheduled again, sent or dismissed from here already: it is handled. */
   recovered?: true;
 }>;
 
@@ -128,6 +128,10 @@ export type ScheduledSends = Readonly<{
   cancel(id: string): Promise<void>;
   /** A failed, missed or unknown message, scheduled again under a new id. */
   scheduleAgain(id: string, at: number): Promise<string>;
+  /** Stop listing a failed, missed or unknown message on this device, as
+   * scheduling it again does; `restore` lists it again. */
+  dismiss(id: string): void;
+  restore(id: string): void;
 }>;
 
 /** Reason codes a relay may report; an unknown code is no reason (NIP-SL §Status). */
@@ -349,6 +353,8 @@ export function createScheduledSends(options: {
   const lost = new Set<string>();
   /** Ended sends already scheduled again from here, until their text expires. */
   const recovered = new Map<string, number>();
+  /** Recovery marks this window set by dismissing, which it may lift. */
+  const dismissed = new Set<string>();
   const listeners = new Set<() => void>();
   let state: ScheduledSendsState = Object.freeze({
     status: "loading",
@@ -1342,6 +1348,27 @@ export function createScheduledSends(options: {
         return;
       }
       void completeRead();
+    },
+    dismiss(id) {
+      const current = project(id);
+      if (!current || !RECOVERABLE_STATES.includes(current.state))
+        throw new ScheduleEnded("This message can't be dismissed now.");
+      if (recovered.has(id)) return;
+      // Kept as long as a recovery mark: it only hides what can't send.
+      marking.set(id, expiry(current.sendAt ?? now()));
+      publishChange();
+      if (!marked) {
+        marking.delete(id);
+        publishChange();
+        throw new Error("This device couldn't keep track of it. Try again.");
+      }
+      dismissed.add(id);
+    },
+    restore(id) {
+      // Only what this window dismissed: a recovery mark stops a second copy.
+      if (!dismissed.delete(id)) return;
+      marking.set(id, null);
+      publishChange();
     },
     async scheduleAgain(id, at) {
       requireAccepting();

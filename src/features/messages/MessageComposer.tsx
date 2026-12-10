@@ -247,10 +247,11 @@ import {
 import {
   ComposerScheduledBar,
   requestScheduledEdit,
+  SchedulePopover,
   ScheduleSend,
+  sendTimePhrase,
   useScheduledEditRequest,
 } from "./ScheduleSend";
-import { formatDue } from "../../bundled/reminders/model";
 import { foldMessages } from "../relay/fold";
 import {
   ScheduleUnconfirmed,
@@ -1736,6 +1737,9 @@ function Composer({
   }>();
   const replacingRef = useRef(replacing);
   replacingRef.current = replacing;
+  /** The banner's send time, which opens the picker to change it. */
+  const [replacingTime, setReplacingTime] = useState<HTMLElement | null>(null);
+  const [retiming, setRetiming] = useState(false);
   const closeScheduledEdit = () => {
     replacingRef.current = undefined;
     setReplacing(undefined);
@@ -4252,7 +4256,7 @@ function Composer({
           // No row appears until it is sent, so there is no id to report.
           return main.scheduledSends.schedule(template, at).then(
             (id) => {
-              notify(`Message scheduled for ${formatDue(at)}`, "success", {
+              notify(`Message scheduled for ${sendTimePhrase(at)}`, "success", {
                 label: "Edit",
                 onClick: () => {
                   const scheduled = main.scheduledSends;
@@ -4710,6 +4714,8 @@ function Composer({
     !valueRef.current.forward &&
     !valueRef.current.gifs?.length &&
     !attachments.items.length;
+  // A scheduled message being edited changes its time from the banner.
+  const retimeable = replacing && fullSession(session)?.scheduledSends;
   // Forum posts, forwards, edits and a Solo chat not yet started are not
   // scheduled.
   const schedulingSession =
@@ -4946,13 +4952,11 @@ function Composer({
             <ComposerScheduledBar
               scheduled={schedulingSession.scheduledSends}
               session={schedulingSession}
-              scope={scope}
-              onOpenLink={(url) => onOpenLink?.(url) ?? false}
               channelId={channelId}
               {...(threadRootId
                 ? { rootId: sourceRootId ?? threadRootId }
                 : {})}
-              notify={(title) => notify(title, "success")}
+              notify={notify}
             />
           )}
         <form
@@ -5108,8 +5112,41 @@ function Composer({
               <div className={styles.replyContext}>
                 <PencilSimpleIcon size={18} aria-hidden="true" />
                 <div>
-                  Editing message scheduled for {formatDue(replacing.at)}
+                  Editing message scheduled for{" "}
+                  <Button
+                    ref={setReplacingTime}
+                    variant="link"
+                    size="inline"
+                    aria-label={`Change time, ${sendTimePhrase(replacing.at)}`}
+                    disabled={sending || !retimeable?.limits.accepting}
+                    onClick={() => setRetiming(true)}
+                  >
+                    {sendTimePhrase(replacing.at)}
+                  </Button>
                 </div>
+                {retimeable && (
+                  <SchedulePopover
+                    anchor={replacingTime}
+                    open={retiming}
+                    onOpenChange={setRetiming}
+                    title="Change time"
+                    confirmLabel="Save"
+                    initial={
+                      replacing.at > Date.now() / 1000
+                        ? replacing.at
+                        : undefined
+                    }
+                    maxAhead={retimeable.limits.maxAhead}
+                    confirm={async (at) => {
+                      // The new time saves now; the text saves with Save changes.
+                      await retimeable.reschedule(replacing.id, at);
+                      if (replacingRef.current?.id === replacing.id)
+                        setReplacing({ ...replacingRef.current, at });
+                      setRetiming(false);
+                      notify(`Scheduled for ${sendTimePhrase(at)}`, "success");
+                    }}
+                  />
+                )}
                 <IconButton
                   type="button"
                   size="sm"

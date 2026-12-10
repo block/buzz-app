@@ -1191,6 +1191,41 @@ describe("NIP-SL status trust, NIP-11 refresh, live delivery & refusals", () => 
     expect(cancel.tags.find(([k]) => k === "generation")?.[1]).toBe("2");
   });
 
+  it("dismisses a failed message on this device, across a restart, until it is restored", async () => {
+    const saved = memoryStorage();
+    const h = makeHarness({ saved });
+    await h.client.refresh();
+    const id = await h.client.schedule(
+      { kind: 9, content: "never went", tags: [["h", "c1"]] },
+      nowSec() + 300,
+    );
+    // A waiting message is cancelled, not dismissed.
+    expect(() => h.client.dismiss(id)).toThrow(/can't be dismissed/);
+    h.emitLive(makeStatus(relaySk, id, "failed", { reason: "archived" }));
+    const find = () => h.client.snapshot().schedules.find((s) => s.id === id);
+    await vi.waitFor(() => expect(find()?.state).toBe("failed"));
+    const published = h.published.length;
+
+    h.client.dismiss(id);
+    expect(find()).toMatchObject({ state: "failed", recovered: true });
+    // Only this device forgets it: nothing goes to the relay.
+    expect(h.published).toHaveLength(published);
+    // The mark is kept on this device, so it outlasts a restart.
+    expect(
+      (saved.read() as { recovered: Record<string, number> }).recovered,
+    ).toHaveProperty(id);
+    // Once dismissed, it is not scheduled again.
+    await expect(h.client.scheduleAgain(id, nowSec() + 600)).rejects.toThrow(
+      /already scheduled again/,
+    );
+
+    h.client.restore(id);
+    expect(find()?.recovered).toBeUndefined();
+    // Restore lifts only a dismissal.
+    h.client.restore(id);
+    expect(find()?.recovered).toBeUndefined();
+  });
+
   it("persists unconfirmed sends across restart and refuses duplicate recovery when storage is unreadable", async () => {
     const saved = deviceScheduledSends("test-scope");
     let failPublish = true;

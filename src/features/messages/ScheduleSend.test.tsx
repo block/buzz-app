@@ -7,6 +7,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -19,14 +20,15 @@ import type { RelaySession } from "../relay/session";
 import {
   ComposerScheduledBar,
   requestScheduledEdit,
+  ScheduledList,
   ScheduleSend,
-  ScheduleTimeDialog,
   useScheduledEditRequest,
+  type ScheduledNotify,
 } from "./ScheduleSend";
 
 type Props = Partial<Parameters<typeof ScheduleSend>[0]> & {
   scheduled: ScheduledSends;
-  notify?: (title: string) => void;
+  notify?: ScheduledNotify;
 };
 const noop = () => () => {};
 const noChannels = { channels: [] };
@@ -38,15 +40,17 @@ const session = {
     subscribeList: noop,
     list: () => noChannels,
   },
-  profiles: { subscribe: noop, snapshot: () => noProfiles },
+  profiles: {
+    subscribe: noop,
+    snapshot: () => noProfiles,
+    ensure: async () => {},
+  },
   media: () => undefined,
 } as unknown as RelaySession;
 const Schedule = ({ notify = () => {}, ...props }: Props) => (
   <>
     <ComposerScheduledBar
       session={session}
-      scope="test"
-      onOpenLink={() => false}
       channelId={props.channelId ?? "c1"}
       {...(props.rootId ? { rootId: props.rootId } : {})}
       scheduled={props.scheduled}
@@ -63,16 +67,10 @@ const Schedule = ({ notify = () => {}, ...props }: Props) => (
 
 async function openList(
   user: ReturnType<typeof userEvent.setup>,
-  count: number,
+  summary: RegExp,
 ) {
-  expect(
-    screen.getByText(
-      new RegExp(`^${count} scheduled ${count === 1 ? "message" : "messages"}`),
-    ),
-  ).toBeInTheDocument();
-  await user.click(
-    screen.getByRole("button", { name: "View scheduled messages" }),
-  );
+  await user.click(screen.getByRole("button", { name: summary }));
+  await screen.findByRole("dialog", { name: "Scheduled messages" });
 }
 
 async function rowAction(
@@ -135,6 +133,8 @@ function scheduler(
     sendNow: vi.fn(async () => {}),
     cancel: vi.fn(async () => {}),
     scheduleAgain: vi.fn(async () => "d2"),
+    dismiss: vi.fn(),
+    restore: vi.fn(),
     ...overrides,
   } satisfies ScheduledSends;
 }
@@ -158,54 +158,65 @@ const row = (partial: Partial<ScheduledSend>): ScheduledSend => ({
   ...partial,
 });
 
-it("schedules from a custom local time chosen with the keyboard", async () => {
-  const user = userEvent.setup();
+/** A Wednesday morning in June, local time, so the calendar and the
+ * suggestions read the same whenever the test runs. */
+const WEDNESDAY = new Date(2026, 5, 10, 10, 0, 0);
+
+function atWednesday() {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  vi.setSystemTime(WEDNESDAY);
+  return userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+}
+
+it("schedules a day and time picked beside the button", async () => {
+  const user = atWednesday();
   const onSchedule = vi.fn();
   render(<Schedule scheduled={scheduler()} onSchedule={onSchedule} />);
   screen.getByRole("button", { name: "Schedule send" }).focus();
   await user.keyboard("{Enter}");
   await user.click(
-    await screen.findByRole("menuitem", { name: "Send at custom time…" }),
+    await screen.findByRole("menuitem", { name: "Pick date & time…" }),
   );
-  const dialog = await screen.findByRole("dialog", {
-    name: "Schedule send",
-  });
-  expect(dialog).toHaveTextContent(
-    Intl.DateTimeFormat().resolvedOptions().timeZone,
+  const picker = await screen.findByRole("dialog", { name: "Schedule send" });
+  await user.click(within(picker).getByRole("button", { name: /June 12/ }));
+  await user.click(within(picker).getByRole("button", { name: "Send time" }));
+  await user.click(
+    await screen.findByRole("menuitemradio", { name: "9:30 AM" }),
   );
-  const date = screen.getByLabelText("Date");
-  const time = screen.getByLabelText("Time");
-  const later = new Date((NOW + 2 * 86_400) * 1000);
-  const pad = (value: number) => String(value).padStart(2, "0");
-  await user.clear(date);
-  await user.type(
-    date,
-    `${later.getFullYear()}-${pad(later.getMonth() + 1)}-${pad(later.getDate())}`,
+  expect(picker).toHaveTextContent(/Sends Fri, Jun 12.*9:30/);
+  await user.click(within(picker).getByRole("button", { name: "Schedule" }));
+  expect(onSchedule).toHaveBeenCalledWith(
+    new Date(2026, 5, 12, 9, 30).getTime() / 1000,
   );
-  await user.clear(time);
-  await user.type(time, "09:30");
-  await user.click(screen.getByRole("button", { name: "Schedule send" }));
-  expect(onSchedule).toHaveBeenCalledOnce();
-  const at = new Date(onSchedule.mock.calls[0]?.[0] * 1000);
-  expect([at.getDate(), at.getHours(), at.getMinutes()]).toEqual([
-    later.getDate(),
-    9,
-    30,
-  ]);
 });
 
-it("refuses a time beyond the community's limit", async () => {
-  const user = userEvent.setup();
-  render(<Schedule scheduled={scheduler()} />);
+it("offers suggestions and no day or time past the community's limit", async () => {
+  const user = atWednesday();
+  const onSchedule = vi.fn();
+  const s = scheduler([], { limits: { ...limits, maxAhead: 2 * 86_400 } });
+  render(<Schedule scheduled={s} onSchedule={onSchedule} />);
+  await user.click(screen.getByRole("button", { name: "Schedule send" }));
+  // A week is past the limit, so only an hour and a day ahead are offered.
+  const suggestions = await screen.findAllByRole("menuitem");
+  expect(suggestions.map((item) => item.textContent)).toEqual([
+    expect.stringMatching(/^In 1 hour11:00/),
+    expect.stringMatching(/^TomorrowThu 10:00/),
+    "Pick date & time…",
+  ]);
+  await user.click(suggestions[1] as HTMLElement);
+  expect(onSchedule).toHaveBeenCalledWith(
+    new Date(2026, 5, 11, 10).getTime() / 1000,
+  );
   await user.click(screen.getByRole("button", { name: "Schedule send" }));
   await user.click(
-    await screen.findByRole("menuitem", { name: "Send at custom time…" }),
+    await screen.findByRole("menuitem", { name: "Pick date & time…" }),
   );
-  const date = screen.getByLabelText("Date");
-  await user.clear(date);
-  await user.type(date, "2999-01-01");
-  expect(screen.getByRole("button", { name: "Schedule send" })).toBeDisabled();
-  expect(screen.getByText(/within 120 days/)).toBeInTheDocument();
+  const picker = await screen.findByRole("dialog", { name: "Schedule send" });
+  expect(within(picker).getByRole("button", { name: /June 12/ })).toBeEnabled();
+  expect(
+    within(picker).getByRole("button", { name: /June 13/ }),
+  ).toBeDisabled();
+  expect(within(picker).getByRole("button", { name: /June 9/ })).toBeDisabled();
 });
 
 it("is unavailable while the community is not accepting schedules, while cancel stays available", async () => {
@@ -216,14 +227,14 @@ it("is unavailable while the community is not accepting schedules, while cancel 
     "aria-disabled",
     "true",
   );
-  await openList(user, 1);
+  await openList(user, /^1 scheduled/);
+  expect(
+    screen.queryByRole("button", { name: "Send now" }),
+  ).not.toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Message actions" }));
   await screen.findByRole("menuitem", { name: "Cancel scheduled message" });
   expect(
     screen.queryByRole("menuitem", { name: "Edit" }),
-  ).not.toBeInTheDocument();
-  expect(
-    screen.queryByRole("menuitem", { name: "Send now" }),
   ).not.toBeInTheDocument();
   await user.click(
     screen.getByRole("menuitem", { name: "Cancel scheduled message" }),
@@ -243,7 +254,10 @@ it("hides cancel when the relay stops serving the send-later descriptor while ke
     snapshot: () => unavailableState,
   });
   render(<Schedule scheduled={s} />);
-  await openList(user, 1);
+  await openList(user, /^1 not sent/);
+  expect(
+    screen.getByText("Status unknown. Check the conversation."),
+  ).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Message actions" }));
   expect(
     await screen.findByRole("menuitem", { name: "Copy text" }),
@@ -289,17 +303,40 @@ it("copies, recovers failed rows, and hands edits to the composer from their act
     </>,
   );
 
-  await openList(user, 2);
+  await openList(user, /^1 not sent · 1 scheduled · Review/);
+  // What didn't send comes first, with why.
   expect(
-    screen.getByText("Not sent. The conversation was archived."),
+    screen.getByText("The conversation was archived."),
   ).toBeInTheDocument();
 
-  await rowAction(user, "Copy text", 1);
+  await rowAction(user, "Copy text", 0);
   await waitFor(() => expect(writeText).toHaveBeenCalledWith("archived note"));
-  expect(notify).toHaveBeenCalledWith("Copied");
+  expect(notify).toHaveBeenCalledWith("Copied", "success");
+
+  // One that can't send is dismissed, with a way back; a waiting one isn't.
+  await user.click(
+    screen.getAllByRole("button", {
+      name: "Message actions",
+    })[1] as HTMLElement,
+  );
+  expect(
+    await screen.findByRole("menuitem", { name: "Copy text" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByRole("menuitem", { name: "Dismiss" }),
+  ).not.toBeInTheDocument();
+  await user.click(screen.getByRole("menuitem", { name: "Copy text" }));
+  await rowAction(user, "Dismiss", 0);
+  expect(s.dismiss).toHaveBeenCalledWith("b".repeat(32));
+  const dismissed = notify.mock.calls.find(
+    ([text]) => text === "Message dismissed",
+  );
+  dismissed?.[2]?.onClick();
+  expect(s.restore).toHaveBeenCalledWith("b".repeat(32));
 
   // Send now on the failed row schedules it again for now.
-  await rowAction(user, "Send now", 1);
+  const [sendFailed] = screen.getAllByRole("button", { name: "Send now" });
+  await user.click(sendFailed as HTMLElement);
   await waitFor(() =>
     expect(s.scheduleAgain).toHaveBeenCalledWith(
       "b".repeat(32),
@@ -307,11 +344,65 @@ it("copies, recovers failed rows, and hands edits to the composer from their act
     ),
   );
 
-  // Edit closes the list and gives the message to this conversation's composer.
-  await rowAction(user, "Edit");
+  // Choosing the waiting message closes the list and gives it to this
+  // conversation's composer.
+  await user.click(
+    screen.getByRole("button", {
+      name: /^Edit scheduled message: see you Monday/,
+    }),
+  );
   expect(start).toHaveBeenCalledWith(pendingRow);
   await waitFor(() =>
     expect(screen.queryByText("see you Monday")).not.toBeInTheDocument(),
+  );
+});
+
+it("opens a message's conversation from a list spanning conversations, and edits it from its menu", async () => {
+  const user = userEvent.setup();
+  const pending = row({});
+  const open = vi.fn();
+  const edit = vi.fn();
+  render(
+    <ScheduledList
+      items={[pending]}
+      scheduled={scheduler([pending])}
+      unavailable={false}
+      loading={false}
+      empty="Nothing yet"
+      notify={() => {}}
+      identity={() => ({ avatar: null, title: "#design", where: "#design" })}
+      line={(item) => item.message?.content ?? ""}
+      open={open}
+      edit={edit}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: /^Open #design: / }));
+  expect(open).toHaveBeenCalledWith(pending);
+  expect(edit).not.toHaveBeenCalled();
+  await rowAction(user, "Edit");
+  expect(edit).toHaveBeenCalledWith(pending);
+});
+
+it("cancels with an Undo that puts back the same message at the same time", async () => {
+  const user = userEvent.setup();
+  const pending = row({});
+  const s = scheduler([pending]);
+  const notify = vi.fn();
+  render(<Schedule scheduled={s} notify={notify} />);
+  await openList(user, /^1 scheduled/);
+  await rowAction(user, "Cancel scheduled message");
+  await waitFor(() => expect(s.cancel).toHaveBeenCalledWith(pending.id));
+  await waitFor(() =>
+    expect(notify).toHaveBeenCalledWith(
+      "Scheduled message cancelled",
+      "success",
+      expect.objectContaining({ label: "Undo" }),
+    ),
+  );
+  act(() => notify.mock.calls[0]?.[2].onClick());
+  expect(s.schedule).toHaveBeenCalledWith(
+    { kind: 9, content: "see you Monday", tags: [["h", "c1"]] },
+    pending.sendAt,
   );
 });
 
@@ -355,9 +446,7 @@ it("refreshes through the release window without re-renders postponing the timer
     vi.advanceTimersByTime(45_000);
   });
   expect(s.refresh).toHaveBeenCalledTimes(2);
-  fireEvent.click(
-    screen.getByRole("button", { name: "View scheduled messages" }),
-  );
+  fireEvent.click(screen.getByRole("button", { name: /^1 scheduled/ }));
   expect(s.refresh).toHaveBeenCalledTimes(3);
 });
 
@@ -370,8 +459,8 @@ it("labels past-due pending rows as sending now", async () => {
   const s = scheduler([pastDue]);
   render(<Schedule scheduled={s} />);
 
-  await openList(user, 1);
-  expect(screen.getByText("Sending now…")).toBeInTheDocument();
+  await openList(user, /^1 scheduled/);
+  expect(screen.getByText("Sending…")).toBeInTheDocument();
 });
 
 it("re-checks limits on channel switch and window focus only while not accepting", () => {
@@ -393,23 +482,21 @@ it("re-checks limits on channel switch and window focus only while not accepting
   expect(active.refresh).toHaveBeenCalledTimes(1);
 });
 
-it("keeps the exact send time when a reschedule leaves the fields untouched", async () => {
+it("keeps the exact send time when a change of time leaves the fields untouched", async () => {
   const user = userEvent.setup();
   const initial = Math.floor((NOW + 3600) / 60) * 60 + 37;
-  const confirm = vi.fn(async () => {});
-  render(
-    <ScheduleTimeDialog
-      title="Reschedule"
-      confirmLabel="Reschedule"
-      initial={initial}
-      maxAhead={limits.maxAhead}
-      close={() => {}}
-      confirm={confirm}
-    />,
+  const pending = row({ sendAt: initial });
+  const s = scheduler([pending]);
+  render(<Schedule scheduled={s} />);
+  await openList(user, /^1 scheduled/);
+  await rowAction(user, "Change time…");
+  const picker = await screen.findByRole("dialog", { name: "Change time" });
+  await user.click(within(picker).getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(s.reschedule).toHaveBeenCalledWith(pending.id, initial),
   );
-  await user.click(screen.getByRole("button", { name: "Reschedule" }));
-  expect(confirm).toHaveBeenCalledWith(initial);
 });
+
 it("drops sent and cancelled rows but keeps a failed one while it is scheduled again", async () => {
   const user = userEvent.setup();
   const pending = row({});
@@ -454,7 +541,7 @@ it("drops sent and cancelled rows but keeps a failed one while it is scheduled a
     <Schedule scheduled={scheduler([pending, sent, cancelled, retrying])} />,
   );
 
-  await openList(user, 1);
+  await openList(user, /^1 scheduled/);
   expect(screen.getByText("see you Monday")).toBeInTheDocument();
   expect(screen.getByText("being retried")).toBeInTheDocument();
   expect(screen.queryByText("already out")).not.toBeInTheDocument();

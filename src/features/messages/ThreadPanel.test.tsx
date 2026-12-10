@@ -3550,6 +3550,55 @@ it("a withdrawn reader shown again records where it then reads", async () => {
   expect(h.element.scrollTop).toBe(2000);
 });
 
+it("a covered reader reads no layout for live replies and is shown again at its place", () => {
+  const replies = ["d", "e", "f"].map((id) => threadReply(id, row.id));
+  layOutRows([row.id, ...replies.map((reply) => reply.id)]);
+  const h = messagesHarness(ordinaryNavigation());
+  h.snapshot.replies = replies.slice(0, 1);
+  h.render();
+  h.scroll(1000);
+  // Layout reads on the reader's own rows are the cost a covered tab, which
+  // the browser skips, must not pay for each live reply.
+  const reads = () =>
+    [
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect"),
+      vi.spyOn(HTMLElement.prototype, "clientHeight", "get"),
+      vi.spyOn(HTMLElement.prototype, "scrollHeight", "get"),
+    ].flatMap((spy) =>
+      spy.mock.contexts.filter((element) =>
+        h.element.contains(element as Node),
+      ),
+    );
+  const clearReads = () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockClear();
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockClear();
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockClear();
+  };
+  clearReads();
+  h.snapshot.replies = replies.slice(0, 2);
+  h.render();
+  expect(reads().length).toBeGreaterThan(0);
+
+  const pane = h.element.parentElement as HTMLElement;
+  pane.setAttribute("data-covered", "");
+  h.props.active = false;
+  h.rerenderProps();
+  clearReads();
+  h.snapshot.replies = replies;
+  h.render();
+  expect(
+    h.element.querySelector(`[data-message-id="${replies[2]?.id}"]`),
+  ).not.toBeNull();
+  expect(reads()).toEqual([]);
+
+  // WebKit drops the covered reader's scroll offset.
+  h.element.scrollTop = 0;
+  pane.removeAttribute("data-covered");
+  h.props.active = true;
+  h.rerenderProps();
+  expect(h.element.scrollTop).toBe(1000);
+});
+
 it("a reader first shown while its route retargets stays hidden until the route restores its place", async () => {
   const { places, visit } = visitPlaces();
   places.set("thread-visit:thread", {

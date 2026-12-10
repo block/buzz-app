@@ -2055,6 +2055,27 @@ function ThreadMessages({
       (!positioned.current && unreadBoundary === undefined && !openLatest)
     )
       return;
+    // A covered tab is skipped by layout (content-visibility), and any
+    // geometry read here lays out its whole thread again on every live reply.
+    // Its reading is saved from when it was last shown, and showing it again
+    // restores that reading first, so a settled covered reader waits.
+    if (
+      !active &&
+      positioned.current &&
+      initialPositioned &&
+      element.closest("[data-covered]:not([data-leaving])") &&
+      !(
+        navigation &&
+        returning &&
+        restoredVisit.current !== navigation.signal
+      ) &&
+      !olderAnchor.current &&
+      targetAnchor.current === undefined &&
+      !(unreadBoundary !== undefined && placed.current !== boundary)
+    ) {
+      shown.current = false;
+      return;
+    }
     // Native scroll anchoring is off here, so this panel owns ordinary reading
     // too. With no explicit anchor, keep the saved first visible row in place
     // through this commit's layout shift. A scroll since that save is newer

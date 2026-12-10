@@ -966,7 +966,7 @@ it("keeps a thread title's spoilers hidden, and the full row when it holds more 
     cleanup();
   }
 });
-it("keeps a thread title's Reply, reactions and accessories on its line, and summary accessories after a full row's summary", () => {
+it("keeps a thread title's Reply, reactions and accessories on its line, and summary accessories after a full row's summary", async () => {
   const subscribe = () => () => {};
   const channels = { channels: [], status: "ready" };
   const noTyping: never[] = [];
@@ -1093,6 +1093,25 @@ it("keeps a thread title's Reply, reactions and accessories on its line, and sum
     open.mockClear();
     fireEvent.click(screen.getByRole("button", { name: "Remind me" }));
     expect(open).toHaveBeenCalledWith("root", "root");
+    // When the summary leaves, a focused accessory hands focus to the menu.
+    screen.getByRole("button", { name: "Remind me" }).focus();
+    view.rerender(
+      <MessageRow
+        row={{ ...full, replyCount: 0 }}
+        profile={{ name: "Alex" }}
+        media={() => undefined}
+        onOpenLink={() => false}
+        day={false}
+        retry={undefined}
+        {...props}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Remind me" })).toBeNull();
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "More message actions" }),
+      ).toHaveFocus(),
+    );
   } finally {
     view.unmount();
   }

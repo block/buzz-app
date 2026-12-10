@@ -673,8 +673,9 @@ function MessageRowContent({
   const rowRef = useRef<HTMLDivElement>(null);
   const menuTrigger = useRef<HTMLButtonElement>(null);
   // The summary leaves when its thread's last work ends with no reply; a
-  // focused one hands focus to the row's menu, as its activity bubble did.
-  const handBackSummaryFocus = useCallback((node: HTMLButtonElement) => {
+  // focused one, or a focused accessory on its line, hands focus to the row's
+  // menu, as its activity bubble did.
+  const handBackSummaryFocus = useCallback((node: HTMLElement) => {
     const document = node.ownerDocument;
     if (!node.contains(document.activeElement)) return;
     queueMicrotask(() => {
@@ -682,6 +683,11 @@ function MessageRowContent({
         menuTrigger.current?.focus({ preventScroll: true });
     });
   }, []);
+  const summaryLineRef = useCallback(
+    (node: HTMLDivElement | null) =>
+      node ? () => handBackSummaryFocus(node) : undefined,
+    [handBackSummaryFocus],
+  );
   const active = useConversationPresentation();
   const forward = useForwardMessage();
   const replyHeld = useReplyHold().held;
@@ -1451,7 +1457,11 @@ function MessageRowContent({
   const renderSummaryLine = (activity?: MessageSummaryActivity) => {
     const summary = renderMessageSummary(activity);
     return summary && session && scope && extensions?.accessories ? (
-      <div className={styles.summaryLine} data-summary-line="">
+      <div
+        ref={summaryLineRef}
+        className={styles.summaryLine}
+        data-summary-line=""
+      >
         {summary}
         <ComposerAccessories
           registry={extensions.accessories}

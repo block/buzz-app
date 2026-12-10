@@ -133,13 +133,11 @@ jobs:
           PI_DEPS: ${{ github.workspace }}/src/bundled/pi/deps
         run: ./bin/node scripts/ci-test-report.mjs kind=vitest report=test-results/protection/vitest.json evidence=test-results/protection/timing.json title="Protected Pi" -- ./bin/pnpm exec vitest run src/bundled/pi/protection.live.test.ts src/bundled/pi/host.live.test.ts src/bundled/pi/gateway.live.test.ts src/bundled/pi/mcp.live.test.ts --reporter=default --reporter=json --outputFile=test-results/protection/vitest.json
       - name: Install exact protected Claude fixture
-        env:
-          CLAUDE_PROTECTION_BIN: ${{ runner.temp }}/protected-claude-test/claude
         run: ./bin/node scripts/install-protected-claude-test.mjs
       - name: Native Claude protection boundary
         env:
           BUZZ_TEST_WORKERS: "2"
-          CLAUDE_PROTECTION_BIN: ${{ runner.temp }}/protected-claude-test/claude
+          CLAUDE_PROTECTION_BIN: ${{ github.workspace }}/target/protected-claude-test/claude
         run: ./bin/node scripts/ci-test-report.mjs kind=vitest report=test-results/protection/native-vitest.json evidence=test-results/protection/native-timing.json title="Native security hooks" -- ./bin/pnpm exec vitest run src/bundled/claude-code/protection.live.test.ts --reporter=default --reporter=json --outputFile=test-results/protection/native-vitest.json
       - uses: $/.github/actions/rust-cache
         with:

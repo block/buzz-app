@@ -7,14 +7,9 @@ use std::{collections::BTreeMap, path::Path};
 #[cfg_attr(test, allow(dead_code))]
 pub fn watch_local_env(path: &Path) {
     println!("cargo:rerun-if-env-changed=CI");
-    if should_watch_local_env(path.exists(), std::env::var("CI").ok().as_deref()) {
+    if path.exists() || std::env::var("CI").as_deref() != Ok("true") {
         println!("cargo:rerun-if-changed={}", path.display());
     }
-}
-
-#[cfg_attr(test, allow(dead_code))]
-pub fn should_watch_local_env(exists: bool, ci: Option<&str>) -> bool {
-    exists || ci != Some("true")
 }
 
 // Parse without mutating the process environment. Never propagate dotenv errors:

@@ -1,15 +1,30 @@
 import { ArrowSquareOutIcon } from "../../shared/design-system/icons";
-import { MenuIcon, MenuItem } from "../../shared/design-system/ui/Menu";
+import {
+  MenuCheckboxItem,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuIcon,
+  MenuItem,
+  MenuPopup,
+  MenuRoot,
+  MenuSeparator,
+  MenuTrigger,
+} from "../../shared/design-system/ui/Menu";
+import { Button } from "../../shared/design-system/ui/Button";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import type { ChannelMessage } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
-import { useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import {
   conversationWindows,
   openConversationWindow,
   type WindowTarget,
 } from "../../features/popout/conversation-windows";
-import { sideWindowSections } from "../../features/popout/side-window";
+import {
+  sideWindowCapable,
+  sideWindowSections,
+} from "../../features/popout/side-window";
+import { sidebarSections } from "./sidebar-sections";
 
 /** Windows open only on a gesture, so the item opens it in its own click. */
 export function OpenInWindowItem({
@@ -104,5 +119,101 @@ export function SideWindowItem({
           ? "Open side window"
           : "Show in side window"}
     </MenuItem>
+  );
+}
+
+/** Picks the side window's sections in one place, and pops them all out or back in. */
+export function SideWindowMenu({
+  session,
+  scope,
+}: {
+  session: RelaySession;
+  scope: string;
+}) {
+  const toast = useToastNotification();
+  const preferences = useSyncExternalStore(
+    session.sidebarPreferences.subscribe,
+    session.sidebarPreferences.snapshot,
+  );
+  const sections = useMemo(
+    () =>
+      sidebarSections([], preferences.data).filter((section) =>
+        sideWindowCapable(section.key),
+      ),
+    [preferences],
+  );
+  const chosen = useSyncExternalStore(sideWindowSections.subscribe, () =>
+    sideWindowSections.snapshot(scope),
+  );
+  const open = useSyncExternalStore(
+    conversationWindows.subscribe,
+    () => !!conversationWindows.find("side"),
+  );
+  // Picks for sections since deleted stay saved but aren't counted.
+  const count = sections.filter((section) =>
+    chosen.includes(section.key),
+  ).length;
+  return (
+    <MenuRoot>
+      <MenuTrigger
+        render={
+          <Button
+            variant={open ? "outline" : "ghost"}
+            size="sm"
+            aria-label={
+              open ? "Side window, popped out" : "Side window, popped in"
+            }
+          >
+            <ArrowSquareOutIcon size={14} aria-hidden="true" />
+            {count ? `Side window · ${count}` : "Side window"}
+          </Button>
+        }
+      />
+      <MenuPopup align="start">
+        <MenuItem
+          disabled={!open && !count}
+          onClick={(event) => {
+            if (open) {
+              conversationWindows.find("side")?.view.close();
+              return;
+            }
+            const from =
+              event.currentTarget.ownerDocument.defaultView ?? window;
+            if (!openConversationWindow({ side: true }, "Side window", from))
+              toast("Couldn't open a new window", "error");
+          }}
+        >
+          <MenuIcon>
+            <ArrowSquareOutIcon size={16} aria-hidden="true" />
+          </MenuIcon>
+          {open
+            ? "Pop back into main window"
+            : count
+              ? `Pop out ${count} ${count === 1 ? "section" : "sections"}`
+              : "Pick sections to pop out"}
+        </MenuItem>
+        <MenuSeparator />
+        <MenuGroup>
+          <MenuGroupLabel>In the side window</MenuGroupLabel>
+          {sections.map((section) => (
+            <MenuCheckboxItem
+              key={section.key}
+              checked={chosen.includes(section.key)}
+              onCheckedChange={(checked) => {
+                if (checked) {
+                  sideWindowSections.add(scope, section.key);
+                  return;
+                }
+                sideWindowSections.remove(scope, section.key);
+                if (!sideWindowSections.snapshot(scope).length)
+                  conversationWindows.find("side")?.view.close();
+              }}
+            >
+              {section.title}
+            </MenuCheckboxItem>
+          ))}
+        </MenuGroup>
+      </MenuPopup>
+    </MenuRoot>
   );
 }

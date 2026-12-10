@@ -111,6 +111,9 @@ export async function readGloopieZip(
     let total = 0;
     try {
       for (;;) {
+        // A cancelled pick stops inflating rather than finishing in the
+        // background.
+        signal.throwIfAborted();
         const { done, value } = await reader.read();
         if (done) break;
         total += value.length;

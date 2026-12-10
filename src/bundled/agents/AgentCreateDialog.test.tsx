@@ -821,6 +821,10 @@ it("offers to install FFmpeg when a Gloopie ZIP can't convert without it, then r
       name: "Retry upload for gloopie.zip",
     }),
   );
+  // The offer goes away once pressed; focus lands on the upload control.
+  expect(
+    within(dialog).getByRole("tab", { name: "Upload image or Gloopie ZIP" }),
+  ).toHaveFocus();
   await waitFor(() => expect(uploadAnimatedAvatar).toHaveBeenCalledTimes(2));
   await waitFor(() => expect(createButton()).toBeEnabled());
   await user.click(createButton());

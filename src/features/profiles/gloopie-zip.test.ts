@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { deflateRawSync } from "node:zlib";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { readGloopieZip } from "./gloopie-zip";
 
 /** A PNG's chunk layout (CRCs unchecked): IHDR, then `extra`, then IEND. */
@@ -153,4 +153,50 @@ it("rejects a poster with only a PNG's signature", async () => {
       ]),
     ),
   ).rejects.toThrow("isn't an animated Gloopie");
+});
+
+it("stops inflating once the pick is cancelled", async () => {
+  // Zeros deflate to almost nothing but inflate in many chunks.
+  const large = new Uint8Array(8 * 1024 * 1024);
+  large.set(webm);
+  const file = zip(
+    [
+      ["gloopie.png", png],
+      ["gloopie.webm", large],
+    ],
+    { deflate: true },
+  );
+  const cancel = new AbortController();
+  const Inflate = DecompressionStream;
+  let streams = 0;
+  let inflated = 0;
+  vi.stubGlobal(
+    "DecompressionStream",
+    class {
+      readonly writable: WritableStream<BufferSource>;
+      readonly readable: ReadableStream<Uint8Array>;
+      constructor(format: CompressionFormat) {
+        const inner = new Inflate(format);
+        const webmStream = ++streams === 2;
+        this.writable = inner.writable;
+        this.readable = inner.readable.pipeThrough(
+          new TransformStream<Uint8Array, Uint8Array>({
+            transform(chunk, out) {
+              if (webmStream && ++inflated === 1) cancel.abort();
+              out.enqueue(chunk);
+            },
+          }),
+        );
+      }
+    },
+  );
+  try {
+    await expect(readGloopieZip(file, cancel.signal)).rejects.toMatchObject({
+      name: "AbortError",
+    });
+    // Only what was already in flight, not the rest of the 8 MiB.
+    expect(inflated).toBeLessThan(5);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

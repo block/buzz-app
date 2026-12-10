@@ -1,4 +1,5 @@
 import { pngChunks, webpChunks } from "../messages/image-metadata";
+import { isNativeMediaSource } from "../messages/attachment-source";
 import { imageType } from "../relay/attachment-limits";
 import { ANIMATION_MAX } from "../relay/video-preparation";
 
@@ -246,7 +247,9 @@ async function readAnimationRange(
   type: SavedAnimationType | undefined,
   signal: AbortSignal,
   progress: () => void,
+  requesting: () => void,
 ) {
+  requesting();
   const response = await fetch(source, {
     headers: { Range: `bytes=0-${end}` },
     signal,
@@ -315,10 +318,15 @@ async function readAnimationFits(
     clearTimeout(timer);
     timer = setTimeout(() => timeout.abort(), CHECK_STALL_MS);
   };
+  // Desktop's media scheme answers only once Rust holds the whole range, so a
+  // request there shows no progress until its response. Until then only the
+  // caller's signal ends the check, once no avatar still shows this source; a
+  // request that never answers holds its check slot until then.
+  const native = isNativeMediaSource(source);
+  const requesting = () => (native ? clearTimeout(timer) : progress());
   try {
     const readSignal = AbortSignal.any([signal, timeout.signal]);
     readSignal.throwIfAborted();
-    progress();
     if (type) {
       const head = await readAnimationRange(
         source,
@@ -326,6 +334,7 @@ async function readAnimationFits(
         type,
         readSignal,
         progress,
+        requesting,
       );
       if (!head) return false;
       if (head.complete)
@@ -341,6 +350,7 @@ async function readAnimationFits(
       type,
       readSignal,
       progress,
+      requesting,
     );
     return (
       !!full &&

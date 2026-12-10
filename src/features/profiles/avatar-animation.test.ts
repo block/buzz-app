@@ -214,3 +214,43 @@ it("uses the first range to skip still WebPs and oversized avatars", async () =>
     vi.unstubAllGlobals();
   }
 });
+
+it("waits for desktop's whole-range response before watching for a stall", async () => {
+  vi.useFakeTimers();
+  const gif = fixture("gif");
+  const relay = (name: string) =>
+    `https://relay.example/media/${name.repeat(64)}.gif`;
+  // Desktop's scheme answers once Rust holds the whole range; a browser
+  // response that sends nothing for as long has stalled.
+  const desktop = `buzz-media://localhost/${encodeURIComponent(relay("9"))}`;
+  const browser = relay("8");
+  vi.stubGlobal(
+    "fetch",
+    (_: string, init: RequestInit) =>
+      new Promise<Response>((resolve, reject) => {
+        const answer = setTimeout(() => resolve(new Response(gif)), 15_000);
+        init.signal?.addEventListener(
+          "abort",
+          () => {
+            clearTimeout(answer);
+            reject(init.signal?.reason);
+          },
+          { once: true },
+        );
+      }),
+  );
+  try {
+    const checks = Promise.allSettled(
+      [desktop, browser].map((source) =>
+        avatarAnimationFits(source, "image/gif", new AbortController().signal),
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(15_000);
+    const [native, web] = await checks;
+    expect(native).toEqual({ status: "fulfilled", value: true });
+    expect(web?.status).toBe("rejected");
+  } finally {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});

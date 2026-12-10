@@ -3,6 +3,10 @@ import type { ConversationExtensions } from "../../features/conversation/contrac
 import type { ConversationHostServices } from "../../features/conversation/ConversationHost";
 import { channelIcon } from "../../features/channels/channel-icon";
 import { sideWindowSections } from "../../features/popout/side-window";
+import { conversationWindows } from "../../features/popout/conversation-windows";
+import { ArrowsInIcon } from "../../shared/design-system/icons";
+import { Button } from "../../shared/design-system/ui/Button";
+import { IconButton } from "../../shared/design-system/ui/IconButton";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import { useChannelList } from "../../features/relay/react";
 import type { RelaySession } from "../../features/relay/session";
@@ -112,6 +116,12 @@ export function ListWindow({
     [channels, preferences, chosen],
   );
   const rows = sections.flatMap((section) => section.rows);
+  const closeWindow = () => conversationWindows.find("side")?.view.close();
+  const popBackIn = closeWindow;
+  const moveBack = (key: string) => {
+    sideWindowSections.remove(scope, key);
+    if (!sideWindowSections.snapshot(scope).length) closeWindow();
+  };
   const [picked, setPicked] = useState<string>();
   // Nothing opens until a row is picked, so opening the window marks nothing read.
   const selected = rows.find((row) => row.id === picked);
@@ -128,18 +138,45 @@ export function ListWindow({
           background: "var(--surface-sidebar, var(--surface-panel))",
         }}
       >
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={popBackIn}
+          style={{ width: "100%", justifyContent: "flex-start" }}
+        >
+          <ArrowsInIcon size={14} aria-hidden="true" />
+          Pop back into main window
+        </Button>
         {sections.map((section) => (
           <section key={section.key} data-side-section={section.key}>
-            <h2
+            <div
               style={{
-                margin: "var(--space-3) var(--space-2) var(--space-1)",
-                fontSize: "var(--text-label-sm)",
-                color: "var(--text-metadata)",
-                fontWeight: "var(--type-weight-semibold)",
+                display: "flex",
+                alignItems: "center",
+                margin:
+                  "var(--space-3) var(--space-1) var(--space-1) var(--space-2)",
               }}
             >
-              {section.title}
-            </h2>
+              <h2
+                style={{
+                  flex: 1,
+                  margin: 0,
+                  fontSize: "var(--text-label-sm)",
+                  color: "var(--text-metadata)",
+                  fontWeight: "var(--type-weight-semibold)",
+                }}
+              >
+                {section.title}
+              </h2>
+              <IconButton
+                size="compact"
+                variant="bare"
+                aria-label={`Move ${section.title} back to main window`}
+                title="Move back to main window"
+                icon={<ArrowsInIcon size={14} aria-hidden="true" />}
+                onClick={() => moveBack(section.key)}
+              />
+            </div>
             {section.rows.map((channel) => (
               <Row
                 key={channel.id}

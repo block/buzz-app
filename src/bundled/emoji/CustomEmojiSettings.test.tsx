@@ -491,30 +491,57 @@ it("searches the read-only community collection, clears the query and handles no
   expect(store.stored).toHaveLength(2);
 });
 
-it("lists a large community a page at a time and starts a new search from the first page", async () => {
-  const user = userEvent.setup();
-  const store = relayStore();
-  const names = Array.from(
-    { length: 130 },
-    (_, i) => `${i % 2 ? "blob" : "cat"}_${String(i).padStart(3, "0")}`,
+it("lists a large community a page at a time, preserves focus on the last page, and keeps the observer across keystrokes", async () => {
+  let observers = 0;
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor() {
+        observers += 1;
+      }
+      observe() {}
+      disconnect() {}
+    },
   );
-  store.stored.push(emojiSet(keypair(), names));
-  store.connect(null);
-  await user.click(
-    await screen.findByRole("tab", { name: "Community emoji (130)" }),
-  );
-  expect(screen.getAllByRole("listitem")).toHaveLength(60);
-  await user.click(screen.getByRole("button", { name: "Show more emoji" }));
-  expect(screen.getAllByRole("listitem")).toHaveLength(120);
-  await user.click(screen.getByRole("button", { name: "Show more emoji" }));
-  expect(screen.getAllByRole("listitem")).toHaveLength(130);
-  expect(screen.queryByRole("button", { name: "Show more emoji" })).toBeNull();
-  const search = screen.getByRole("searchbox", { name: "Search" });
-  await user.type(search, "cat");
-  expect(screen.getAllByRole("listitem")).toHaveLength(60);
-  expect(screen.getByRole("img", { name: ":cat_000:" })).toBeVisible();
-  await user.click(screen.getByRole("button", { name: "Show more emoji" }));
-  expect(screen.getAllByRole("listitem")).toHaveLength(65);
-  await user.click(screen.getByRole("button", { name: "Clear search" }));
-  expect(screen.getAllByRole("listitem")).toHaveLength(60);
+  try {
+    const user = userEvent.setup();
+    const store = relayStore();
+    const names = Array.from(
+      { length: 520 },
+      (_, i) => `${i % 2 ? "blob" : "cat"}_${String(i).padStart(3, "0")}`,
+    );
+    store.stored.push(emojiSet(keypair(), names));
+    store.connect(null);
+    await user.click(
+      await screen.findByRole("tab", { name: "Community emoji (520)" }),
+    );
+    expect(screen.getAllByRole("listitem")).toHaveLength(256);
+    expect(observers).toBe(1);
+    const search = screen.getByRole("searchbox", { name: "Search" });
+    await user.type(search, "cat");
+    expect(screen.getAllByRole("listitem")).toHaveLength(256);
+    expect(screen.getByRole("img", { name: ":cat_000:" })).toBeVisible();
+    // Typing in search keeps the same observer mounted instead of rebuilding it on every keystroke.
+    expect(observers).toBe(1);
+    const more = screen.getByRole("button", { name: "Show more emoji" });
+    await user.click(more);
+    expect(screen.getAllByRole("listitem")).toHaveLength(260);
+    expect(
+      screen.queryByRole("button", { name: "Show more emoji" }),
+    ).toBeNull();
+    // Loading the last page moves focus to the first newly revealed row instead of dropping to body.
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement).toHaveTextContent(":cat_512:");
+    await user.click(screen.getByRole("button", { name: "Clear search" }));
+    expect(screen.getAllByRole("listitem")).toHaveLength(256);
+    await user.click(screen.getByRole("button", { name: "Show more emoji" }));
+    expect(screen.getAllByRole("listitem")).toHaveLength(512);
+    await user.click(screen.getByRole("button", { name: "Show more emoji" }));
+    expect(screen.getAllByRole("listitem")).toHaveLength(520);
+    expect(
+      screen.queryByRole("button", { name: "Show more emoji" }),
+    ).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

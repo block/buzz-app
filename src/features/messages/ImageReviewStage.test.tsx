@@ -270,8 +270,11 @@ it("does not re-render the viewer for unchanged resize measurements", () => {
   expect(onRender).toHaveBeenCalledTimes(commits);
 });
 
-function gallery() {
-  const photos = ["one", "two", "three"].map((name) => ({
+function gallery(
+  media: (url: string) => string = (url) => url,
+  names = ["one", "two", "three"],
+) {
+  const photos = names.map((name) => ({
     url: `https://fixture.test/${name}.png`,
     kind: "image" as const,
   }));
@@ -284,7 +287,7 @@ function gallery() {
           attachments={photos}
           selectedUrl={selectedUrl}
           select={select}
-          media={(url) => url}
+          media={media}
           onOpenLink={() => false}
         />
         <input aria-label="Comment" />
@@ -356,35 +359,51 @@ it.each(["{Enter}", " "])(
   },
 );
 
-it("reads the next and previous originals only after the shown image loads, and not under Save-Data", () => {
+it("reads only relay-hosted next and previous originals with no-referrer after load, and not under Save-Data", () => {
   // Detached images are reads ahead of display; the stage's own image is not.
-  const reads: string[] = [];
+  const reads: Array<{ src: string; referrerPolicy: string }> = [];
   const src = Object.getOwnPropertyDescriptor(
     HTMLImageElement.prototype,
     "src",
   );
   vi.spyOn(HTMLImageElement.prototype, "src", "set").mockImplementation(
     function (this: HTMLImageElement, value: string) {
-      if (!this.isConnected) reads.push(value);
+      if (!this.isConnected)
+        reads.push({ src: value, referrerPolicy: this.referrerPolicy });
       src?.set?.call(this, value);
     },
   );
-  gallery();
+  const proxy = (url: string) =>
+    url.endsWith("external.png")
+      ? url
+      : `/api/relay/media?url=${encodeURIComponent(url)}`;
+  gallery(proxy, ["one", "two", "external"]);
   expect(reads).toEqual([]);
   fireEvent.load(screen.getByRole("img"));
-  expect(reads).toEqual(["https://fixture.test/two.png"]);
+  expect(reads).toEqual([
+    {
+      src: proxy("https://fixture.test/two.png"),
+      referrerPolicy: "no-referrer",
+    },
+  ]);
+  // Stepping to two has a third-party next neighbor (skipped) and a relay previous neighbor.
   fireEvent.click(screen.getByRole("button", { name: "Next image" }));
   fireEvent.load(screen.getByRole("img"));
   expect(reads).toEqual([
-    "https://fixture.test/two.png",
-    "https://fixture.test/three.png",
-    "https://fixture.test/one.png",
+    {
+      src: proxy("https://fixture.test/two.png"),
+      referrerPolicy: "no-referrer",
+    },
+    {
+      src: proxy("https://fixture.test/one.png"),
+      referrerPolicy: "no-referrer",
+    },
   ]);
   cleanup();
   reads.length = 0;
   vi.stubGlobal("navigator", { ...navigator, connection: { saveData: true } });
   try {
-    gallery();
+    gallery(proxy, ["one", "two", "three"]);
     fireEvent.load(screen.getByRole("img"));
     expect(reads).toEqual([]);
   } finally {

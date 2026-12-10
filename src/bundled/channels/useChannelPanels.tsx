@@ -1,5 +1,6 @@
 import {
   type RefObject,
+  useCallback,
   useLayoutEffect,
   useRef,
   useState,
@@ -143,9 +144,14 @@ export function useChannelPanels(
     if (target?.closest("[inert]")) focusUncovered.current = resolve;
     else target?.focus();
   };
+  const openerCanOpen = opener?.canOpen;
+  const canOpen = useCallback(
+    (target: string) => !!openerCanOpen?.(target),
+    [openerCanOpen],
+  );
   const openingContext = (opening: Opening): PanelContext => ({
     channelId: opening.context.channelId,
-    canOpen: (target) => !!opener?.canOpen(target),
+    canOpen,
     open: (target) =>
       activeOpening.current === opening &&
       !!(opening.panel.channelPlacement === "side"

@@ -4,6 +4,7 @@ import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
 import {
   useCallback,
   useEffect,
+  useInsertionEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -34,7 +35,7 @@ import styles from "./Emoji.module.css";
 
 /** Rows mounted at a time: each is an image, so a community's thousands at
  * once stall the tab and every keystroke that widens the search. */
-const EMOJI_PAGE = 60;
+const EMOJI_PAGE = 256;
 
 const message = (reason: unknown, fallback: string) =>
   reason instanceof Error && reason.message ? reason.message : fallback;
@@ -96,7 +97,12 @@ function Editor({
   const [removeError, setRemoveError] = useState("");
   const [removed, setRemoved] = useState<string>();
   const browseRef = useRef<HTMLFieldSetElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
   const removeFocus = useRef<HTMLButtonElement | null>(null);
+  const moreFocus = useRef<{
+    trigger: HTMLButtonElement;
+    index: number;
+  } | null>(null);
   const [name, setName] = useState("");
   const [image, setImage] = useState<{ url: string; filename: string }>();
   const [uploading, setUploading] = useState(false);
@@ -133,6 +139,21 @@ function Editor({
       )
         (trigger.isConnected ? trigger : browseRef.current)?.focus();
       removeFocus.current = null;
+    }
+    const more = moreFocus.current;
+    if (more) {
+      if (
+        !more.trigger.isConnected &&
+        document.activeElement === document.body
+      ) {
+        const row = listRef.current?.children[more.index];
+        const target =
+          row instanceof HTMLElement
+            ? (row.querySelector<HTMLElement>("button:not(:disabled)") ?? row)
+            : browseRef.current;
+        target?.focus({ preventScroll: true });
+      }
+      moreFocus.current = null;
     }
   });
   const nameRef = useRef(name);
@@ -382,7 +403,7 @@ function Editor({
       }));
     return (
       <fieldset
-        ref={showingCommunity ? undefined : browseRef}
+        ref={browseRef}
         tabIndex={-1}
         aria-label={showingCommunity ? "Community emoji" : "My emojis"}
         className="grid min-w-0 gap-2"
@@ -435,9 +456,13 @@ function Editor({
           )
         ) : (
           <SettingsGroup>
-            <ul className="grid gap-2 py-3">
+            <ul ref={listRef} className="grid gap-2 py-3">
               {entries.slice(0, count).map((emoji) => (
-                <li key={emoji.shortcode} className="flex items-center gap-3">
+                <li
+                  key={emoji.shortcode}
+                  tabIndex={-1}
+                  className="flex items-center gap-3"
+                >
                   <CustomEmoji emoji={emoji} media={session.media} />
                   <span className="min-w-0 flex-1 truncate text-body-sm">
                     :{emoji.shortcode}:
@@ -456,7 +481,15 @@ function Editor({
                 </li>
               ))}
             </ul>
-            {entries.length > count && <MoreEmoji more={showMore} />}
+            {entries.length > count && (
+              <MoreEmoji
+                more={showMore}
+                onPress={(trigger, focused) => {
+                  if (focused) moreFocus.current = { trigger, index: count };
+                  showMore();
+                }}
+              />
+            )}
           </SettingsGroup>
         )}
       </fieldset>
@@ -507,24 +540,43 @@ function Editor({
 }
 
 /** Shows the next page when pressed or when scrolled near. */
-function MoreEmoji({ more }: { more(): void }) {
+function MoreEmoji({
+  more,
+  onPress,
+}: {
+  more(): void;
+  onPress(trigger: HTMLButtonElement, focused: boolean): void;
+}) {
   const button = useRef<HTMLButtonElement>(null);
+  const onMore = useRef(more);
+  useInsertionEffect(() => {
+    onMore.current = more;
+  });
   useEffect(() => {
     const element = button.current;
     if (!element || typeof IntersectionObserver === "undefined") return;
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) more();
+        if (entries.some((entry) => entry.isIntersecting)) onMore.current();
       },
       // A view ahead, so the next rows are usually there before they're seen.
       { root: scrollParent(element), rootMargin: "100% 0px" },
     );
     observer.observe(element);
     return () => observer.disconnect();
-  }, [more]);
+  }, []);
   return (
     <div className="pb-3">
-      <Button ref={button} size="sm" onClick={more}>
+      <Button
+        ref={button}
+        size="sm"
+        onClick={(event) =>
+          onPress(
+            event.currentTarget,
+            document.activeElement === event.currentTarget,
+          )
+        }
+      >
         Show more emoji
       </Button>
     </div>

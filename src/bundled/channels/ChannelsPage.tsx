@@ -139,6 +139,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useInsertionEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -3580,7 +3581,9 @@ function ChannelWorkspace({
   // them each closed tab's portal host and its listeners. One stable callback
   // reading the latest render keeps a single scope instead.
   const openPinnedMessagesRef = useRef(openPinnedMessagesNow);
-  openPinnedMessagesRef.current = openPinnedMessagesNow;
+  useInsertionEffect(() => {
+    openPinnedMessagesRef.current = openPinnedMessagesNow;
+  });
   const openPinnedMessages = useCallback(
     (channelId: string, trigger: HTMLElement) =>
       openPinnedMessagesRef.current(channelId, trigger),

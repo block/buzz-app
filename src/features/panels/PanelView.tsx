@@ -17,9 +17,10 @@ type ViewProps = PanelProps & {
 };
 
 // Pages own placement and closing; this boundary contains a plugin's render errors.
-// Hosts rebuild `close` and `context` on every render, as when tabs change. The
-// panel gets stable stand-ins that call the newest ones, so a panel re-renders
-// for its own state or a real change of target or context, not for its host.
+// Hosts rebuild `close` and event handlers on every render, as when tabs change.
+// The panel gets stable stand-ins for event callbacks while passing `canOpen`
+// directly (since panels read it during render), so a panel re-renders for its
+// own state or a real change of target, panel availability, or context.
 export function PanelView({
   panel,
   contentKey,
@@ -35,17 +36,17 @@ export function PanelView({
   const stableClose = useCallback(() => latest.current.close(), []);
   const channelId = context?.channelId;
   const rootId = context?.rootId;
+  const canOpen = context?.canOpen;
   const push = !!context?.push;
   const openMedia = !!context?.openMedia;
   const stableContext = useMemo(
     () =>
-      channelId === undefined
+      channelId === undefined || !canOpen
         ? undefined
         : {
             channelId,
             ...(rootId !== undefined && { rootId }),
-            canOpen: (next: string) =>
-              latest.current.context?.canOpen(next) ?? false,
+            canOpen,
             open: (next: string) => latest.current.context?.open(next) ?? false,
             ...(push && {
               push: (next: string) =>
@@ -57,7 +58,7 @@ export function PanelView({
                 false,
             }),
           },
-    [channelId, rootId, push, openMedia],
+    [channelId, rootId, canOpen, push, openMedia],
   );
   // Compared by value: hosts may build this object inline.
   const scope = channelContext?.scope;

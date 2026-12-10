@@ -11,9 +11,11 @@ function counting() {
   const seen: PanelProps[] = [];
   function Content(props: PanelProps) {
     seen.push(props);
+    const linkable = props.context?.canOpen("next") ?? false;
     return (
       <>
-        <p>{props.target}</p>
+        <p>{`${props.target}:${linkable}`}</p>
+        <p>{props.context?.rootId ?? "no-root"}</p>
         <button type="button" onClick={props.close}>
           Close
         </button>
@@ -26,6 +28,18 @@ function counting() {
           disabled={!props.context?.push}
         >
           Push
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            props.context?.openMedia?.("m1", {
+              url: "https://example.test/photo.png",
+              kind: "image",
+            })
+          }
+          disabled={!props.context?.openMedia}
+        >
+          Media
         </button>
       </>
     );
@@ -48,9 +62,13 @@ const channel = () => ({
   viewer: "a".repeat(64),
   relayUrl: "https://relay.test",
 });
-const context = (open = vi.fn(() => true)) => ({
+const stableCanOpen = () => true;
+const context = (
+  open = vi.fn(() => true),
+  canOpen: (target: string) => boolean = stableCanOpen,
+) => ({
   channelId: "alpha",
-  canOpen: () => true,
+  canOpen,
   open,
 });
 
@@ -101,7 +119,7 @@ it("renders again when the target, channel or offered capabilities change", () =
   const view = render(<PanelView {...props} target="t" />);
   view.rerender(<PanelView {...props} target="u" />);
   expect(seen).toHaveLength(2);
-  expect(screen.getByText("u")).toBeInTheDocument();
+  expect(screen.getByText("u:true")).toBeInTheDocument();
   view.rerender(
     <PanelView
       {...props}
@@ -112,21 +130,49 @@ it("renders again when the target, channel or offered capabilities change", () =
   expect(seen).toHaveLength(3);
   expect(seen[2]?.channelContext?.channelName).toBe("Renamed");
   expect(screen.getByRole("button", { name: "Push" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Media" })).toBeDisabled();
   const push = vi.fn(() => true);
+  const openMedia = vi.fn(() => true);
   view.rerender(
     <PanelView
       {...props}
       target="u"
       channelContext={{ ...channel(), channelName: "Renamed" }}
-      context={{ ...context(), push }}
+      context={{ ...context(), rootId: "r1", push, openMedia }}
     />,
   );
   expect(seen).toHaveLength(4);
+  expect(screen.getByText("r1")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Push" }));
   expect(push).toHaveBeenCalledWith("child");
-  view.rerender(<PanelView {...props} target="u" channelContext={undefined} />);
+  fireEvent.click(screen.getByRole("button", { name: "Media" }));
+  expect(openMedia).toHaveBeenCalledWith("m1", {
+    url: "https://example.test/photo.png",
+    kind: "image",
+  });
+  // Panel availability changes reach render-time `canOpen` immediately, both
+  // alone and in the same render as a target change.
+  view.rerender(
+    <PanelView
+      {...props}
+      target="u"
+      context={context(undefined, () => false)}
+    />,
+  );
   expect(seen).toHaveLength(5);
-  expect(seen[4]?.channelContext).toBeUndefined();
+  expect(screen.getByText("u:false")).toBeInTheDocument();
+  view.rerender(
+    <PanelView
+      {...props}
+      target="v"
+      context={context(undefined, () => true)}
+    />,
+  );
+  expect(seen).toHaveLength(6);
+  expect(screen.getByText("v:true")).toBeInTheDocument();
+  view.rerender(<PanelView {...props} target="v" channelContext={undefined} />);
+  expect(seen).toHaveLength(7);
+  expect(seen[6]?.channelContext).toBeUndefined();
 });
 
 it("still contains a panel's render error", () => {

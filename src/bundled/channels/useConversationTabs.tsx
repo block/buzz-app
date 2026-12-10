@@ -464,7 +464,7 @@ export function useConversationTabs({
   const panelContext = (entry: Opening) => ({
     channelId: entry.channelId,
     ...(entry.rootId && { rootId: entry.rootId }),
-    canOpen: (target: string) => !!panels.resolve(target),
+    canOpen: canOpenLink,
     open: (target: string) => {
       if (!panelActive(entry)) return false;
       const next = panels.resolve(target);

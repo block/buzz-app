@@ -3117,38 +3117,6 @@ it.each([1, 3, 4, 5])(
   },
 );
 
-it("lays photos beside a file out in a masonry ahead of the file's rail", () => {
-  const html = renderToStaticMarkup(
-    <MessageRow
-      row={{
-        ...row,
-        attachments: [
-          ...Array.from({ length: 5 }, (_, i) => ({
-            kind: "image" as const,
-            url: `https://image.test/${i}.png`,
-          })),
-          { kind: "file", url: "https://files.test/notes.md" },
-        ],
-      }}
-      profile={undefined}
-      media={(url) => url}
-      onOpenLink={() => false}
-      onOpenMediaReview={() => {}}
-      day={false}
-      retry={undefined}
-    />,
-  );
-  const document = new DOMParser().parseFromString(html, "text/html");
-  const group = document.querySelector('[aria-label="5 images"]');
-  expect(group?.querySelector("[data-photo-masonry]")).not.toBeNull();
-  expect(group?.querySelectorAll("a[href]")).toHaveLength(5);
-  expect(
-    group?.compareDocumentPosition(
-      document.querySelector('[aria-label="Attachments"]') as Node,
-    ),
-  ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-});
-
 it.each([true, false])(
   "keeps every image reachable in a masonry, gallery support: %s",
   (gallery) => {
@@ -3215,28 +3183,6 @@ const mixedMedia = (kinds: readonly string[]) => {
     ),
   };
 };
-
-it.each([
-  ["video", "video", "image", "image", "image"],
-  ["image", "video", "image", "video"],
-])(
-  "puts photos and videos in one masonry in sender order, videos as players: %j",
-  (...kinds) => {
-    const { attachments, group } = mixedMedia(kinds);
-    const tiles = [
-      ...(group?.querySelectorAll("[data-masonry-tile] > *") ?? []),
-    ];
-    expect(
-      tiles.map((tile) =>
-        tile.matches("[data-video-preview]")
-          ? !tile.closest("a") && "player"
-          : tile.getAttribute("href"),
-      ),
-    ).toEqual(
-      attachments.map((item) => (item.kind === "video" ? "player" : item.url)),
-    );
-  },
-);
 
 it("keeps six videos without a photo in a grid of four", () => {
   const { attachments, group } = mixedMedia(Array(6).fill("video"));

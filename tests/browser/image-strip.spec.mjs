@@ -25,7 +25,9 @@ const recordFirstMasonry = (page) =>
     const frame = () => {
       const box = document.querySelector("[data-photo-masonry]");
       if (!box) return requestAnimationFrame(frame);
-      window.firstMasonry = [...box.querySelectorAll("[data-masonry-tile]")]
+      window.firstMasonry = [
+        ...box.querySelectorAll("[data-masonry-tile]:not([hidden])"),
+      ]
         .map((tile) => JSON.stringify(tile.getBoundingClientRect()))
         .join();
     };
@@ -196,7 +198,7 @@ test("a video beside photos plays in its masonry tile, and the photos open the g
     const group = page
       .getByRole("region", { name: "Channel message history", exact: true })
       .getByRole("group", { name: "5 photos and videos", exact: true });
-    const tiles = group.locator("[data-masonry-tile]");
+    const tiles = group.locator("[data-masonry-tile]:not([hidden])");
     await expect(tiles).toHaveCount(5);
     const links = group.getByRole("link");
     await expect(links).toHaveCount(4);
@@ -330,7 +332,7 @@ test("posted photos beside documents lay out in a masonry that keeps every one r
       name: "8 images",
       exact: true,
     });
-    const tiles = images.locator("[data-masonry-tile]");
+    const tiles = images.locator("[data-masonry-tile]:not([hidden])");
     const links = images.getByRole("link");
     await expect
       .poll(() =>

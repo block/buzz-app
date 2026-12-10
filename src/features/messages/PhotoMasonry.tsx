@@ -39,6 +39,29 @@ function useBox() {
   return [ref, box] as const;
 }
 
+type Placement = Readonly<{
+  top: number;
+  start: number;
+  width: number;
+  height: number;
+}>;
+
+/** Each laid-out tile's offset in the box, by its photo's index. */
+function placements(layout: ReturnType<typeof masonry>, gap: number) {
+  const placed = new Map<number, Placement>();
+  let top = 0;
+  for (const { indexes, widths, height } of layout.rows) {
+    let start = 0;
+    indexes.forEach((index, place) => {
+      const width = widths[place] ?? 0;
+      placed.set(index, { top, start, width, height });
+      start += width + gap;
+    });
+    top += height + gap;
+  }
+  return placed;
+}
+
 /** A message's photos and videos in rows of a fixed-height box, laid out by
  * `masonry` from their tile ratios, so the box never changes height as they
  * load. The last tile shown is `covered` when some don't fit. It lays out
@@ -51,11 +74,22 @@ export function PhotoMasonry({
   tile(index: number, covered: boolean): ReactNode;
 }) {
   const [ref, box] = useBox();
-  // Until measured, and in a box not laid out such as in a hidden panel,
-  // there is no width to fit: one row, which the first measure replaces
-  // before it paints.
+  // In a box not laid out, such as in a hidden panel, there is no width to
+  // fit: one row.
   const layout = masonry(ratios, box?.width || Infinity, box ?? unmeasured);
   const last = layout.rows.at(-1)?.indexes.at(-1);
+  const placed = placements(layout, box?.gap ?? 0);
+  // Tiles are the box's own children, placed by offset, and a photo once
+  // shown stays mounted, hidden while it folds into "+N". A new layout then
+  // never remounts a tile: focus, a playing video and the downloaded picture
+  // survive a resize. Nothing mounts before the first measure, so a photo
+  // that never shows is never fetched.
+  const [kept, setKept] = useState<ReadonlySet<number>>(() => new Set());
+  const shown = box ? new Set([...kept, ...placed.keys()]) : kept;
+  if (shown.size > kept.size) setKept(shown);
+  const mounted = [...shown]
+    .filter((index) => index < ratios.length)
+    .sort((a, b) => a - b);
   return (
     <div
       ref={ref}
@@ -68,24 +102,27 @@ export function PhotoMasonry({
       }
       data-photo-masonry=""
     >
-      {layout.rows.map((row) => (
-        <div
-          key={row.indexes[0]}
-          className={styles.masonryRow}
-          style={{ height: row.height }}
-        >
-          {row.indexes.map((index, place) => (
-            <div
-              key={index}
-              className={styles.masonryTile}
-              data-masonry-tile=""
-              style={{ width: row.widths[place] }}
-            >
-              {tile(index, !!layout.hidden && index === last)}
-            </div>
-          ))}
-        </div>
-      ))}
+      {mounted.map((index) => {
+        const placement = placed.get(index);
+        return (
+          <div
+            key={index}
+            className={styles.masonryTile}
+            data-masonry-tile=""
+            hidden={!placement}
+            style={
+              placement && {
+                top: placement.top,
+                insetInlineStart: placement.start,
+                width: placement.width,
+                height: placement.height,
+              }
+            }
+          >
+            {tile(index, !!layout.hidden && index === last)}
+          </div>
+        );
+      })}
     </div>
   );
 }

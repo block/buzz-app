@@ -5189,11 +5189,10 @@ html[data-keyboard-navigation]
    never changes with the column's width or as they load. As wide as they are
    in one row at that height, which a narrower column cuts to its width, so a
    row that fits keeps its photos' widths and an own message's ends at its
-   end edge. The tiles' widths are laid out in script; each crops its media
-   to its shape. */
+   end edge. The tiles are placed in script, which reads the gap back; each
+   crops its media to its shape. */
 .masonry {
-  display: flex;
-  flex-direction: column;
+  position: relative;
   gap: var(--space-half);
   width: calc(
     var(--rail-large-height) *
@@ -5204,13 +5203,8 @@ html[data-keyboard-navigation]
   max-width: 100%;
   height: var(--rail-large-height);
 }
-.masonryRow {
-  display: flex;
-  gap: var(--space-half);
-}
 .masonryTile {
-  flex: none;
-  min-width: 0;
+  position: absolute;
 }
 .masonryTile > .attachmentImage {
   margin: 0;

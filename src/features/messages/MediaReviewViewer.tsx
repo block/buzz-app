@@ -997,6 +997,7 @@ function ReviewComments({
           parent ?? threadRootId,
           (failure) => !tree.children.get(failure.id)?.length,
           loadedRows,
+          session.viewer,
         ),
       );
     };
@@ -1010,6 +1011,7 @@ function ReviewComments({
     agentPubkeys,
     threadRootId,
     loadedRows,
+    session.viewer,
   ]);
   const topLevel = tree.children.get(undefined) ?? [];
   const lastTop = topLevel.at(-1);

@@ -921,10 +921,12 @@ function Timeline({
     chronologicalRows,
     queries.agentActivity,
     agentPubkeys,
+    undefined,
+    queries.viewer,
   );
   const followingAgents = useMemo(
-    () => agentsPostingAfter(chronologicalRows, agentPubkeys),
-    [chronologicalRows, agentPubkeys],
+    () => agentsPostingAfter(chronologicalRows, agentPubkeys, queries.viewer),
+    [chronologicalRows, agentPubkeys, queries.viewer],
   );
   // Relayed runs fold, focus and restore through the same disclosures as activity.
   const activity = useMemo(

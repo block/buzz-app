@@ -24,12 +24,15 @@ import type { ThreadClaims } from "../../features/pages/message-link";
 import { reactionRows } from "./reaction-rows";
 import { routeOf } from "./route";
 import {
+  agentUpdateProfileIds,
+  AgentUpdatesRowButton,
   hasUnread,
   InboxRowButton,
   ReactionRowButton,
   rowIdentity,
   rowProfileIds,
 } from "./InboxRow";
+import { useAgentUpdatesPreference } from "../../features/relay/agent-updates-preference";
 import { withMentionedIds } from "../../features/messages/PreviewText";
 import { activityConversation, useActivityMutes } from "./useActivityMutes";
 import {
@@ -578,6 +581,8 @@ function InboxList({
   }, []);
 
   const [pending, setPending] = useState(false);
+  const foldAgentUpdates = useAgentUpdatesPreference().enabled;
+  const [agentUpdatesOpen, setAgentUpdatesOpen] = useState(false);
   const [refreshAfterRoster, setRefreshAfterRoster] = useState(false);
   const [error, setError] = useState<string>();
   /** `unread` is the row's read state when its menu opened, which fixes the
@@ -724,6 +729,16 @@ function InboxList({
   );
   const candidateIds = [
     ...activityItems.slice(0, 50).map((item) => item.authorId),
+    // Every unread sender of a thread decides whether it is an agent update.
+    ...activityItems
+      .slice(0, 50)
+      .flatMap((item) =>
+        item.thread
+          ? (item.moreUnread?.senders ?? []).flatMap((sender) =>
+              sender.workflowOwnerId ? [] : [sender.authorId],
+            )
+          : [],
+      ),
     ...activityReactions
       .slice(0, 50)
       .flatMap((item) => item.events.map((event) => event.pubkey)),
@@ -790,6 +805,40 @@ function InboxList({
     (a, b) =>
       b.item.createdAt - a.item.createdAt || a.item.id.localeCompare(b.item.id),
   );
+  // Agent updates fold into one row where the newest of them would sort, in
+  // All and Threads from anyone. From Agents or People lists them as they
+  // are, and the selected row stays listed.
+  const folding =
+    foldAgentUpdates &&
+    senderFilter === "everyone" &&
+    (activity === "all" || activity === "threads");
+  const folded = (row: (typeof rows)[number]) =>
+    folding &&
+    row.kind === "conversation" &&
+    !!row.item.agentUpdate &&
+    row.item.id !== selectedId;
+  const foldedRows = rows.filter(folded);
+  const foldedItems = foldedRows.flatMap((row) =>
+    row.kind === "conversation" ? [row.item] : [],
+  );
+  const listRows: (
+    | (typeof rows)[number]
+    | { kind: "agent-updates"; item: { id: string } }
+  )[] = foldedRows.length
+    ? rows.flatMap((row) =>
+        !folded(row)
+          ? [row]
+          : row === foldedRows[0]
+            ? [
+                {
+                  kind: "agent-updates" as const,
+                  item: { id: "agent-updates" },
+                },
+                ...(agentUpdatesOpen ? foldedRows : []),
+              ]
+            : [],
+      )
+    : rows;
   const listView = useRef(visible);
   // The view a read's success is judged against, not the one it was clicked in.
   const readView = useRef({ unreadOnly, selectedId });
@@ -833,6 +882,7 @@ function InboxList({
         .flatMap((item) =>
           rowProfileIds(item, channelById.get(item.channelId)),
         ),
+      ...agentUpdateProfileIds(foldedItems),
     ],
     [
       ...reactionItems.slice(0, 50).map((item) => item.message),
@@ -1273,7 +1323,28 @@ function InboxList({
               aria-label="Activity"
               aria-busy={pending}
             >
-              {rows.map((row) => {
+              {listRows.map((row) => {
+                if (row.kind === "agent-updates")
+                  return (
+                    <li
+                      key={row.item.id}
+                      className={styles.row}
+                      data-unread
+                      data-agent-updates
+                    >
+                      <div className={styles.rowSurface}>
+                        <AgentUpdatesRowButton
+                          items={foldedItems}
+                          channels={list.channels}
+                          profiles={profiles}
+                          resolveName={name}
+                          session={session}
+                          expanded={agentUpdatesOpen}
+                          onClick={() => setAgentUpdatesOpen((open) => !open)}
+                        />
+                      </div>
+                    </li>
+                  );
                 if (row.kind === "reaction") {
                   const item = row.item;
                   return (

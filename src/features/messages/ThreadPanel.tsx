@@ -1773,8 +1773,18 @@ function ThreadMessages({
         activitySnapshot,
         agentPubkeys,
         rootId,
+        undefined,
+        undefined,
+        session.viewer,
       ),
-    [snapshot.root, snapshot.replies, activitySnapshot, agentPubkeys, rootId],
+    [
+      snapshot.root,
+      snapshot.replies,
+      activitySnapshot,
+      agentPubkeys,
+      rootId,
+      session.viewer,
+    ],
   );
   const rootActivity = rootId ? rootPresentation.byRow.get(rootId) : undefined;
   // A stopped note may follow only a reply that is always shown: collapsed
@@ -1795,8 +1805,9 @@ function ThreadMessages({
         rootId,
         undefined,
         loadedRows,
+        session.viewer,
       ),
-    [tree, activitySnapshot, agentPubkeys, rootId, loadedRows],
+    [tree, activitySnapshot, agentPubkeys, rootId, loadedRows, session.viewer],
   );
   // The rows this thread mounts, from top to bottom, as `renderReplies` draws
   // them: a branch under its parent while it is open, and none of a folded
@@ -1829,8 +1840,8 @@ function ThreadMessages({
   // request in a branch is followed by a reply at the top level, and a
   // request there by a reply in its branch.
   const workPlaces = useMemo(
-    () => workAnchors(loadedRows, agentPubkeys, displayedRows),
-    [loadedRows, agentPubkeys, displayedRows],
+    () => workAnchors(loadedRows, agentPubkeys, displayedRows, session.viewer),
+    [loadedRows, agentPubkeys, displayedRows, session.viewer],
   );
   useWorkPlaces(session, channelId, rootId, workPlaces.places);
   const liveAgents = useLiveConversationAgents(session, channelId, rootId);
@@ -2456,6 +2467,7 @@ function ThreadMessages({
       // A failure with replies needs its own visible branch controls.
       (failure) => !tree.children.get(failure.id)?.length,
       loadedRows,
+      session.viewer,
     );
     const groups = [
       ...presentation.groups,

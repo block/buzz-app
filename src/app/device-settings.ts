@@ -10,6 +10,7 @@ import { smoothWheelSetting } from "../features/messages/smooth-wheel-preference
 import { threadPlacementSetting } from "../features/messages/thread-preferences";
 import { messageSortSetting } from "../features/search/message-sort-preference";
 import { unreadFirstSetting } from "../features/search/unread-first-preference";
+import { agentUpdatesSetting } from "../features/relay/agent-updates-preference";
 import { namePreferenceSetting } from "../features/profiles/name-preference";
 import { clockSettings } from "../shared/clock-preference";
 import {
@@ -39,6 +40,7 @@ export const deviceSettings = (appearance: Appearance) =>
     rememberAgentsSetting,
     unreadFirstSetting,
     messageSortSetting,
+    agentUpdatesSetting,
   ]);
 
 /** The exact literal union of registered Buzz device setting keys. */

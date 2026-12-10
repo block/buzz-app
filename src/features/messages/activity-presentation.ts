@@ -172,11 +172,18 @@ function activityStatus(
   return { retired, working, outcomes };
 }
 
-/** Authors that loaded evidence shows acting as an agent. */
-const authorsOf = (list: readonly ChannelMessage[]) =>
+/** Authors that loaded evidence shows acting as an agent. The viewer is
+ * never one: an app can post `audience: agents` automation with the viewer's
+ * key (a relay or a brief), and the viewer's own typed messages beside it
+ * still ask agents for work. */
+const authorsOf = (list: readonly ChannelMessage[], viewer?: string) =>
   new Set(
     list
-      .filter((row) => row.audience === "agents" || row.agentEnvelope)
+      .filter(
+        (row) =>
+          (row.audience === "agents" || row.agentEnvelope) &&
+          row.authorId !== viewer,
+      )
       .map((row) => row.authorId),
   );
 
@@ -193,8 +200,10 @@ const failureCaption = (row: ChannelMessage) =>
 export function agentsPostingAfter(
   rows: readonly ChannelMessage[],
   agents: ReadonlySet<string> | undefined,
+  /** The person viewing, never an agent posting after. */
+  viewer?: string,
 ) {
-  const authors = authorsOf(rows);
+  const authors = authorsOf(rows, viewer);
   const after = new Map<string, readonly string[]>();
   let following: readonly string[] = [];
   for (let index = rows.length - 1; index >= 0; index--) {
@@ -227,8 +236,9 @@ export function workAnchors(
   rows: readonly ChannelMessage[],
   agents: ReadonlySet<string> | undefined,
   displayed: readonly string[],
+  viewer?: string,
 ) {
-  const after = agentsPostingAfter(rows, agents);
+  const after = agentsPostingAfter(rows, agents, viewer);
   const position = new Map(displayed.map((id, index) => [id, index]));
   const places = new Map<string, ReadonlyMap<string, string>>();
   const anchors = new Set<string>();
@@ -278,6 +288,8 @@ export function activityPresentation(
   /** The whole loaded conversation, when rows are one displayed level of it:
    * a signed claim may name a request loaded at another level. */
   loaded: readonly ChannelMessage[] = rows,
+  /** The person viewing, whose messages stay requests. */
+  viewer?: string,
 ) {
   if (
     !rows.some(
@@ -319,7 +331,7 @@ export function activityPresentation(
   const representedAgents = new Map<string, string[]>();
   // Each request's latest public reply row per agent.
   const publicReplies = new Map<string, Map<string, string>>();
-  const activityAuthors = authorsOf(rows);
+  const activityAuthors = authorsOf(rows, viewer);
   const isAgent = (row: ChannelMessage) =>
     activityAuthors.has(row.authorId) || agents?.has(row.authorId);
   const isRequest = (row: ChannelMessage) =>
@@ -330,7 +342,8 @@ export function activityPresentation(
     !agents.has(row.authorId);
   // Indexed up front: a skewed clock can order a claim before its request.
   // An author is an agent if loaded evidence anywhere shows it acting as one.
-  const loadedAuthors = loaded === rows ? activityAuthors : authorsOf(loaded);
+  const loadedAuthors =
+    loaded === rows ? activityAuthors : authorsOf(loaded, viewer);
   const humanRequests = new Map(
     loaded
       .filter((row) => isRequest(row) && !loadedAuthors.has(row.authorId))
@@ -536,11 +549,21 @@ export function useActivityPresentation(
   activity: Activity | undefined,
   agents: ReadonlySet<string> | undefined,
   rootId?: string,
+  viewer?: string,
 ) {
   const snapshot = useActivityHistorySnapshot(activity, rows[0]?.channelId);
   return useMemo(
-    () => activityPresentation(rows, snapshot, agents, rootId),
-    [rows, snapshot, agents, rootId],
+    () =>
+      activityPresentation(
+        rows,
+        snapshot,
+        agents,
+        rootId,
+        undefined,
+        rows,
+        viewer,
+      ),
+    [rows, snapshot, agents, rootId, viewer],
   );
 }
 

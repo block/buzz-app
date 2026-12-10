@@ -102,6 +102,14 @@ export async function setup(
       : ([] as ReturnType<typeof message>[]),
   );
   const saved = sidebar?.saved;
+  const identityNames = {
+    register() {},
+    bind: (source: Parameters<typeof bindNames>[0]) =>
+      bindNames(source, {
+        snapshot: () => [createAgentDirectory()],
+        subscribe: () => () => {},
+      }),
+  };
   const owner = createRelaySession(
     {
       viewer: viewer.pubkey,
@@ -144,14 +152,7 @@ export async function setup(
     },
     {
       readStateFloor: () => 0,
-      identityNames: {
-        register() {},
-        bind: (source) =>
-          bindNames(source, {
-            snapshot: () => [createAgentDirectory()],
-            subscribe: () => () => {},
-          }),
-      },
+      identityNames,
       ...(readIntent
         ? {
             readPublisherLock: async (
@@ -209,31 +210,39 @@ export async function setup(
   });
   const permission = vi.fn(async (): Promise<"granted"> => "granted");
   const listeners = new Set<() => void>();
+  const changed = () => {
+    for (const listener of listeners) listener();
+  };
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  };
   let selected: string | null = origin;
-  const snapshot = {
+  const ready = (session: typeof owner.session) => ({
     status: "ready" as const,
     generation: 1,
     viewer: viewer.pubkey,
-    session: owner.session,
-  };
+    session,
+  });
+  const snapshot = ready(owner.session);
+  // Sessions held, by community: the selected one, and any `other` adds.
+  const held = new Map([[origin, snapshot]]);
+  const memberships = [{ id: origin, name: "Example" }];
   const communities = {
     snapshot: () => ({
       status: "ready",
       viewer: viewer.pubkey,
       selected,
-      memberships: [{ id: origin, name: "Example" }],
+      memberships,
     }),
-    subscribe(listener: () => void) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    relay: {
-      snapshot: () => snapshot,
-      subscribe(listener: () => void) {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
-      },
-    },
+    subscribe,
+    held: () => [...held.keys()],
+    subscribeHeld: subscribe,
+    retained: (scope: { viewer: string; communityOrigin: string }) =>
+      scope.viewer === viewer.pubkey
+        ? held.get(scope.communityOrigin)
+        : undefined,
+    relay: { snapshot: () => snapshot, subscribe },
   } as unknown as Communities;
   const notifications = new NotificationsService(
     ctx,
@@ -299,9 +308,65 @@ export async function setup(
     relay,
     viewer,
     click: () => click(),
+    /** Selects no community; every session stays held. */
     deselect() {
       selected = null;
-      for (const listener of listeners) listener();
+      changed();
+    },
+    /** The selected community's session stops being held, as when it is
+     * closed for another's socket. */
+    release() {
+      held.delete(origin);
+      changed();
+    },
+    /** A second joined community with a held session that is not selected,
+     * and a "room" channel of its own. */
+    other() {
+      const origin = "https://other.example.com";
+      let live!: LiveCallbacks;
+      let journal: ReadJournal | undefined;
+      const owner = createRelaySession(
+        {
+          viewer: viewer.pubkey,
+          relayAuthor: relay.pubkey,
+          query: async () => [],
+          media: () => undefined,
+          subscribe(value) {
+            live = value;
+            return { update() {}, retry() {}, dispose() {} };
+          },
+        },
+        {
+          readStateFloor: () => 0,
+          identityNames,
+          readStateStorage: {
+            capture: async () => structuredClone(journal),
+            async update(change) {
+              journal = readJournal(change(journal), viewer.pubkey);
+              return journal;
+            },
+            close() {},
+          },
+        },
+      );
+      cleanups.push(owner.dispose);
+      memberships.push({ id: origin, name: "Other" });
+      held.set(origin, ready(owner.session));
+      changed();
+      live.receive([
+        roster(relay, "room", [viewer.pubkey]),
+        metadata(relay, "room", "Room"),
+      ]);
+      return {
+        origin,
+        session: owner.session,
+        emit: (events: ReturnType<typeof message>[]) =>
+          live.receive(events, { phase: "live", channelId: "room" }),
+        release() {
+          held.delete(origin);
+          changed();
+        },
+      };
     },
   };
 }

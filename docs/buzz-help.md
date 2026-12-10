@@ -343,7 +343,10 @@ if that desktop app is up and running.
   **Mute** on a conversation silences everything but mentions.
 - **Message alerts.** Clicking a mention, DM, thread reply or Solo chat alert
   opens the message with the cursor in its composer, or in the thread's reply
-  box for a thread reply.
+  box for a thread reply. Alerts come from every community Buzz is connected
+  to, not only the one on screen: the first 24 in the community picker, any
+  you have opened since Buzz started, and those your agents work in. Clicking
+  one switches to its community.
 - **Search** supports `from:people` (messages people wrote, leaving out agents
   and workflows; `from:agents` for the reverse), `from:`, `in:#channel`, `in:@person`, `after:`, `before:`,
   `"exact phrase"` and `-word`; type `?` for the full list. `ask:`

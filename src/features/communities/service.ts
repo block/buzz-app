@@ -134,6 +134,7 @@ export function createCommunities(
   const membershipVersions = new Map<string, number>();
   const listeners = new Set<() => void>();
   const relayListeners = new Set<() => void>();
+  const heldListeners = new Set<() => void>();
   const sessions = new Map<string, ReturnType<typeof provideRelay>>();
   const sessionLimit = live ? BROKER_SESSION_LIMIT : SESSION_LIMIT;
   // Each session owns a scope so leaving can dispose exactly that one.
@@ -156,6 +157,9 @@ export function createCommunities(
       : disconnected;
   const emitRelay = () => {
     for (const fn of relayListeners) fn();
+  };
+  const emitHeld = () => {
+    for (const fn of heldListeners) fn();
   };
   const update = (
     patch: Partial<ClientSnapshot>,
@@ -244,9 +248,11 @@ export function createCommunities(
       sessions.set(id, session);
       sessionScopes.set(id, scope);
       session.subscribe(() => {
+        emitHeld();
         if (state.selected === id) emitRelay();
       });
       // Only once the slot is held: listeners open sessions themselves.
+      emitHeld();
       if (evicted) for (const fn of listeners) fn();
     }
     return session;
@@ -449,6 +455,7 @@ export function createCommunities(
     presenceActivity.dispose();
     listeners.clear();
     relayListeners.clear();
+    heldListeners.clear();
     return Promise.all(scopes.map((scope) => scope.fiber.dispose()));
   });
   // The picker and Settings share the old bounded icon read, now including names.
@@ -613,6 +620,18 @@ export function createCommunities(
         ? sessions.get(id)?.snapshot()
         : undefined;
     },
+    /** The communities a session is held for now, whoever opened it and
+     * for whatever reason, oldest first. For following those sessions, each
+     * read with `retained`: it never connects, promotes or keeps one. */
+    held: (): readonly string[] => [...sessions.keys()],
+    /** Runs `fn` when a session starts or stops being held, and when a held
+     * session's state changes. */
+    subscribeHeld(fn: () => void) {
+      heldListeners.add(fn);
+      return () => {
+        heldListeners.delete(fn);
+      };
+    },
     /** A joined community's session, connected without selecting it, for
      * background work such as agents; it lives until the community is left.
      * `badge` asks only for unread: it never takes the last socket, yields it
@@ -699,7 +718,9 @@ export function createCommunities(
       membershipVersions.set(id, (membershipVersions.get(id) ?? 0) + 1);
       refreshPresentation();
       closed.delete(id);
-      const failures = await dispose(id);
+      const disposing = dispose(id);
+      emitHeld();
+      const failures = await disposing;
       // The session is gone (or at least detached), so nothing below can
       // refill the purged stores.
       if (purge && viewer)

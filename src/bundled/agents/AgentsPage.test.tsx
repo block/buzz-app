@@ -488,6 +488,7 @@ function setup(
     join: vi.fn(),
     ensure: vi.fn(),
     leave: vi.fn(),
+    requestCreation: vi.fn(),
     creationRequests: () => [],
     dismissCreation: vi.fn(),
     approveCreation: vi.fn(),

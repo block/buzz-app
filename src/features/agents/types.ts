@@ -1419,7 +1419,7 @@ export type RetypePreview = Readonly<{
 /** A proposal's picture: uploads it once the proposal is valid, giving its
  * HTTPS image URL. */
 export type ProposedPicture = () => Promise<string>;
-type AgentCreation = Readonly<{
+export type AgentCreation = Readonly<{
   type: string;
   name: string;
   instructions?: string;
@@ -1438,6 +1438,11 @@ export type AgentCreationRequest = AgentCreation &
     owner: string;
     community: string;
   }>;
+/** How a plugin's creation request ended: the agent the owner created, or
+ * the owner closed the review without creating one. */
+export type AgentCreationOutcome =
+  | Readonly<{ status: "created"; agent: Agent }>
+  | Readonly<{ status: "dismissed" }>;
 /** Proposed changes; absent fields stay as they are. `picture` is an HTTPS
  * image URL. */
 export type AgentUpdate = Readonly<{
@@ -1942,6 +1947,15 @@ export type Agents = {
    * hosted type at its provider. A hosted one whose setup then fails is kept
    * as `unfinished`. */
   create(input: NewAgent): Promise<Agent>;
+  /** Asks the owner to create an agent, in the same review form as one an
+   * agent requests, shown as asked by the calling plugin. Nothing is created
+   * until the owner approves; `outcome` settles with the agent they create,
+   * or when they close the review, and never rejects. Throws for an invalid
+   * request or when too many requests are pending. */
+  requestCreation(input: AgentCreation): Readonly<{
+    requestId: string;
+    outcome: Promise<AgentCreationOutcome>;
+  }>;
   /** Local, unsaved requests; closing a review discards its request. */
   creationRequests(): readonly AgentCreationRequest[];
   dismissCreation(id: string): void;

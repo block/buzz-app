@@ -97,10 +97,12 @@ async function nearEnd(page, gap) {
   expect(Math.abs(at - gap)).toBeLessThan(2);
 }
 
-// Wheel one notch toward older rows. Right after the glide's fourth scrollTop
-// write, in the same frame, swap the block for a shorter one, as a content
-// change would, so the new scroll end lands between the last scroll event's
-// offset and that write. Returns the write and the scroll maximum at Virtua's
+// Wheel one notch toward older rows. Right after the glide's sixth scrollTop
+// write, its longest step, in the same frame, swap the block for a shorter
+// one, as a content change would, so the new scroll end lands halfway between
+// the last scroll event's offset and that write. Measuring the step from the
+// end undoes half of it; the scroll range caps any larger error. Returns the
+// last sampled offset, the write and the scroll maximum at Virtua's
 // list-height commit.
 const glideAndShrink = (page, id) =>
   history(page).evaluate(
@@ -119,6 +121,7 @@ const glideAndShrink = (page, id) =>
         if (written !== undefined && !commit && list.style.height !== before)
           commit = {
             scrolls,
+            sampled,
             written,
             maximum: e.scrollHeight - e.clientHeight,
           };
@@ -137,7 +140,7 @@ const glideAndShrink = (page, id) =>
         // Registered after the glide's own callback each frame: runs after
         // its write.
         const step = () => {
-          if (++frames < 4) return requestAnimationFrame(step);
+          if (++frames < 6) return requestAnimationFrame(step);
           const block = e.querySelector("[data-test-block]");
           const shrink =
             e.scrollHeight - e.clientHeight - (sampled + e.scrollTop) / 2;
@@ -168,10 +171,12 @@ test("a held reader keeps a smooth scroll toward older rows when a row shrinks i
     const reader = await anchor(page);
     const { prevented, commit } = await glideAndShrink(page, reader.id);
     expect(prevented).toBe(true);
-    // Virtua committed the shorter list before the step's scroll event, and
-    // the new end stayed past the step's offset.
+    // Virtua committed the shorter list before the step's scroll event. The
+    // new end stayed past the step's offset, and far enough below the last
+    // scroll event's offset that measuring from the end would move the row.
     expect(commit.scrolls).toBe(0);
     expect(commit.written).toBeLessThan(commit.maximum - 1);
+    expect(commit.sampled - commit.maximum).toBeGreaterThan(5);
     await settle(page);
     // The whole notch moves the reader's row down.
     await expectAnchor(page, { ...reader, y: reader.y + NOTCH });

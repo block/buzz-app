@@ -1145,7 +1145,11 @@ it.each([
     expect(h.show.mock.calls.map(([alert]) => alert.body)).toEqual(
       alerts ? ["new post", "barrier"] : ["barrier"],
     );
-    if (alerts) expect(h.show.mock.calls[0]?.[0].title).toMatch(/ posted in #/);
+    if (alerts)
+      expect(h.show.mock.calls[0]?.[0].title).toBe(
+        // No profile is held, so the sender shows as its key's first 10 characters.
+        `${h.peer.pubkey.slice(0, 10)} posted in #Room`,
+      );
   },
 );
 

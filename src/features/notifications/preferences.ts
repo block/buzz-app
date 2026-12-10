@@ -35,7 +35,6 @@ export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences =
       mention: true,
       direct: true,
       thread: true,
-      // Opt-in: starring a channel never starts alerts by itself.
       favorite: false,
       agent: true,
     }),

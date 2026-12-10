@@ -100,7 +100,6 @@ it("restore keeps alerts on for an unknown sound name and leaves storage untouch
   } as unknown as Window;
   const service = createNotificationPreferences(host);
   service.selectViewer(viewer);
-  // A value saved before New posts in Favorites existed keeps it off.
   const restored = {
     ...stored,
     categories: { ...stored.categories, favorite: false },

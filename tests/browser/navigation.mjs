@@ -349,11 +349,3 @@ export async function chooseViewOption(page, title, name, scope = page) {
   await menu.getByRole("menuitemradio", { name, exact: true }).click();
   await closeMenus(page);
 }
-
-/** Lists working agents in sidebar activity cards, which hide them by default.
- * Call before the page loads. */
-export function showWorkingInPreviews(page) {
-  return page.addInitScript(() =>
-    localStorage.setItem("buzz-channel-preview-working-agents.v1", "on"),
-  );
-}

@@ -287,7 +287,8 @@ if that desktop app is up and running.
 - **Channel previews.** Hover a channel in the sidebar to see its unread
   mentions and threads. Threads where only agents replied since you last read
   them, without mentioning you, fold into one row at the end; open it to list
-  them. They stay unread. To list working agents there too, turn on
+  them. They stay unread. Agents working in the channel are listed too; to
+  hide them, turn off
   **Settings → Appearance → Show working agents in channel previews**.
 - **Draft titles.** A plugin can show a workspace and parent in its draft title.
   These labels describe the draft. They do not set its destination.

@@ -35,7 +35,6 @@ const settled: InboxFeedSnapshot = { status: "ready", incomplete: [] };
 const settledFeed = { snapshot: () => settled, subscribe: () => () => {} };
 
 test("closes activity while its row exits and does not reopen on re-entry", async () => {
-  setWorkingPreviewPreference(true);
   const user = userEvent.setup();
   const snapshot: ThreadActivitySnapshot = {
     channelId: "studio",
@@ -443,7 +442,8 @@ test("unread mentions open activity alone, list above threads, open by message a
   expect(ensure).toHaveBeenLastCalledWith(["sam", "alex"], "background");
 });
 
-test("threads only agents replied to fold into one row that expands in place, and working agents stay out", async () => {
+test("threads only agents replied to fold into one row that expands in place, and hidden working agents stay out", async () => {
+  setWorkingPreviewPreference(false);
   const user = userEvent.setup();
   const agent = "a".repeat(64);
   const thread = (
@@ -778,7 +778,8 @@ test("working agents open their thread when linked, otherwise the conversation",
       onOpenMention={vi.fn()}
     />,
   );
-  // Working agents alone open no card until the viewer lists them there.
+  // Working agents alone open no card while the viewer hides them there.
+  setWorkingPreviewPreference(false);
   screen.getByRole("button", { name: "Activity" }).focus();
   await user.keyboard("{Enter}");
   expect(screen.queryByRole("dialog")).toBeNull();
@@ -834,7 +835,6 @@ test("working agents open their thread when linked, otherwise the conversation",
 });
 
 test("a typing agent still opens its profile activity while Agent Activity is off", async () => {
-  setWorkingPreviewPreference(true);
   const user = userEvent.setup();
   const agent = "a".repeat(64);
   const openWorkingAgent = vi.fn();

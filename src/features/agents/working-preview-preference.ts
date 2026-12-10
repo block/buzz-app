@@ -6,13 +6,13 @@ const changedEvent = "buzz-channel-preview-working-agents-changed";
 let unsavedPreference: boolean | undefined;
 
 /** Device-local choice to list the agents working in a channel in its sidebar
- * activity card. Off unless turned on: the row's badge already shows them. */
+ * activity card. On unless turned off; the row's badge shows them either way. */
 export function workingPreviewPreference(): boolean {
   if (unsavedPreference !== undefined) return unsavedPreference;
   try {
-    return localStorage.getItem(preferenceKey) === "on";
+    return localStorage.getItem(preferenceKey) !== "off";
   } catch {
-    return false;
+    return true;
   }
 }
 function subscribe(listener: () => void) {

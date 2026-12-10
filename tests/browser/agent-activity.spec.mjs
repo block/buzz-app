@@ -1,7 +1,7 @@
 import { pluginAction } from "./plugin-settings.mjs";
 import { test, expect } from "./fixture.mjs";
 import { open } from "./timeline.mjs";
-import { closeSettings, showWorkingInPreviews } from "./navigation.mjs";
+import { closeSettings } from "./navigation.mjs";
 import { npubEncode } from "nostr-tools/nip19";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools";
 import { animationsSettled } from "./animations.mjs";
@@ -85,7 +85,6 @@ test("sidebar activity opens the working agent's profile", async ({
   page,
   app,
 }) => {
-  await showWorkingInPreviews(page);
   await open(page, app);
   await expect.poll(() => app.relay.hasRoute("primary", "observer")).toBe(true);
   const key = generateSecretKey();

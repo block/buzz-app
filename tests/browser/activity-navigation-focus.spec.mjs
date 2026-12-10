@@ -3,7 +3,6 @@ import { test, expect } from "./fixture.mjs";
 import { open } from "./timeline.mjs";
 import { generateSecretKey } from "nostr-tools";
 import { channelUnread } from "./unread-state.mjs";
-import { showWorkingInPreviews } from "./navigation.mjs";
 
 test.use({
   productionBroker: true,
@@ -117,7 +116,6 @@ for (const destination of ["reply", "off-window root"]) {
     page,
     app,
   }) => {
-    await showWorkingInPreviews(page);
     await open(page, app);
     await expect
       .poll(() => app.relay.hasRoute("primary", "observer"))

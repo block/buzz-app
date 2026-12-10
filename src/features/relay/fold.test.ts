@@ -1612,8 +1612,27 @@ it("follows the newest thread-title decision in the original signer's edits", ()
       ["thread-title", "0"],
       ["thread-title", "0"],
     ],
-  ])
-    expect(fold(claim, edit(alice, 12, tags))?.threadTitle).toBe(true);
+  ]) {
+    const malformed = fold(claim, edit(alice, 12, tags));
+    expect(malformed).toMatchObject({ threadTitle: true, edited: true });
+  }
+  // A decision that also changes custom emoji or message-data is an edit.
+  expect(
+    fold(
+      edit(alice, 11, [
+        ["thread-title", "1"],
+        ["emoji", "party", "https://relay.test/party.png"],
+      ]),
+    )?.edited,
+  ).toBe(true);
+  expect(
+    fold(
+      edit(alice, 11, [
+        ["thread-title", "1"],
+        ["message-data", "{}"],
+      ]),
+    )?.edited,
+  ).toBe(true);
   // An explicit withdrawal undoes it, and a newer claim restores it.
   const withdrawn = edit(alice, 12, [["thread-title", "0"]]);
   expect(fold(claim, withdrawn)?.threadTitle).toBeUndefined();
@@ -1622,7 +1641,11 @@ it("follows the newest thread-title decision in the original signer's edits", ()
     fold(claim, withdrawn, edit(alice, 13, [["thread-title", "1"]]))
       ?.threadTitleFromEdit,
   ).toBe(true);
-  // Another key never decides, even one whose edit replaces the content.
+  // Another key never decides, even one whose edit replaces the content, and
+  // its edit is marked.
+  expect(fold(edit(bob, 11, [["thread-title", "1"]]))).toMatchObject({
+    edited: true,
+  });
   expect(
     fold(edit(bob, 11, [["thread-title", "1"]]))?.threadTitle,
   ).toBeUndefined();

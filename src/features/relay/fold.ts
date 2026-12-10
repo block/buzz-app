@@ -275,6 +275,45 @@ export function deletionApplies(
  * of a root layer on top of its summary: they add to `replyCount` and their authors lead
  * `participants`, so an own reply counts and shows before the relay's summary round trip.
  * Output is ascending by time; ties break on id so windows merge deterministically. */
+/** Whether `edits[index]` only decides the message's thread-title claim: a
+ * well-formed decision by the original's signer on a kind 9, keeping the
+ * attachments, custom emoji and `message-data` the message showed before it.
+ * The caller compares the content. `edits` are newest first. */
+function titleDecisionOnly(
+  event: EventData,
+  edits: readonly EventData[],
+  index: number,
+) {
+  const edit = edits[index];
+  if (!edit || event.kind !== 9 || edit.pubkey !== event.pubkey) return false;
+  const decisions = edit.tags.filter(([name]) => name === "thread-title");
+  if (
+    decisions.length !== 1 ||
+    decisions[0]?.length !== 2 ||
+    (decisions[0][1] !== "1" && decisions[0][1] !== "0")
+  )
+    return false;
+  const older = edits.slice(index + 1);
+  const previous = older[0] ?? event;
+  const tags = (item: EventData, name: string) =>
+    JSON.stringify(item.tags.filter((tag) => tag[0] === name));
+  const has = (item: EventData, name: string) =>
+    item.tags.some((tag) => tag[0] === name);
+  // Attachments come from the newest event with imeta; custom emoji from the
+  // newest event if it has any, else the original; message-data from the
+  // newest event when the original's key signed it.
+  const media = older.find((item) => has(item, "imeta")) ?? event;
+  const emoji = (item: EventData) =>
+    tags(has(item, "emoji") ? item : event, "emoji");
+  const data = (item: EventData) =>
+    item.pubkey === event.pubkey ? tags(item, "message-data") : "[]";
+  return (
+    (!has(edit, "imeta") || tags(edit, "imeta") === tags(media, "imeta")) &&
+    emoji(edit) === emoji(previous) &&
+    data(edit) === data(previous)
+  );
+}
+
 export function foldMessages(
   channelId: string,
   relayAuthor: string,
@@ -561,25 +600,11 @@ export function foldMessages(
           };
           const before = shown(edits[index + 1] ?? event);
           const after = shown(edit);
-          // Making or withdrawing a thread-title claim with the same content
-          // and attachments changes how the message is shown, not what it says.
-          if (
-            after === before &&
-            edit.tags.some(([name]) => name === "thread-title")
-          ) {
-            const media = (item: EventData) =>
-              JSON.stringify(item.tags.filter(([name]) => name === "imeta"));
-            const previous =
-              edits
-                .slice(index + 1)
-                .find((item) => item.tags.some(([name]) => name === "imeta")) ??
-              event;
-            if (
-              !edit.tags.some(([name]) => name === "imeta") ||
-              media(edit) === media(previous)
-            )
-              return false;
-          }
+          // The author making or withdrawing a thread-title claim, with what
+          // the message shows unchanged, changes how it is laid out, not what
+          // it says.
+          if (after === before && titleDecisionOnly(event, edits, index))
+            return false;
           return after === before || !onlyPreviewsRemoved(before, after);
         })
           ? { edited: true as const }

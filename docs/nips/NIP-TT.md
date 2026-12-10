@@ -85,8 +85,12 @@ original's own tag decides, as above. The original must be a top-level kind
   replace the content, as an agent owner's edit of the agent's message can.
 - Edits are ordered as for content: newest `created_at` first, then by ID.
 
-An edit that claims the title should keep the content as it is, so readers
-that ignore the tag see the message unchanged.
+An edit that claims the title should keep the content, attachments, custom
+emoji and other display tags as they are, so readers that ignore the tag see
+the message unchanged. A client should write it only once it holds the
+message's newest edit, with a `created_at` after that edit's. Readers do not
+mark such an edit as an edit when it is a well-formed decision by the
+original's signer that changes nothing else the message shows.
 
 ## Presentation
 

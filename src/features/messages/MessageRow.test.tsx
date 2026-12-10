@@ -733,6 +733,14 @@ it("draws a thread-title root as one line that opens its thread, and in full in 
     // A failed send keeps its full row, so its Retry stays in the timeline.
     rerender(<MessageRow row={{ ...title, delivery: "failed" }} {...props} />);
     expect(screen.queryByRole("button", { name: /^Thread by/ })).toBeNull();
+    // A Send to channel copy keeps its full row, which opens its source thread.
+    rerender(
+      <MessageRow
+        row={{ ...title, sentFromThread: { rootId: "source" } }}
+        {...props}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: /^Thread by/ })).toBeNull();
   } finally {
     cleanup();
   }

@@ -476,6 +476,35 @@ it("merges incoming traffic, stale reads, own echoes, and edit rollback through 
   expect(h.stop).toHaveBeenCalledTimes(1);
 });
 
+it("makes a thread title from the body the window shows, after the newest observed edit", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const root = message(viewer, "c", "Find the flaky test\n\nLogs", now - 100);
+  // Another device corrected it, with a clock ahead of this one.
+  const corrected = signed(viewer, {
+    kind: 40003,
+    content: "Find the flaky login test\n\nLogs",
+    created_at: now + 20,
+    tags: [
+      ["h", "c"],
+      ["e", root.id],
+    ],
+  });
+  const h = fixture([root, corrected]);
+  await h.open();
+  // The caller's row is the original; the host edits what the window shows.
+  h.session.messages.setThreadTitle(root, true);
+  expect(
+    h.session.channels.window("c").rows.find((row) => row.id === root.id),
+  ).toMatchObject({ content: corrected.content, threadTitle: true });
+  const claim = await h.sign();
+  expect(claim).toMatchObject({
+    kind: 40003,
+    content: corrected.content,
+    tags: expect.arrayContaining([["thread-title", "1"]]),
+  });
+  expect(claim.created_at).toBeGreaterThan(corrected.created_at);
+});
+
 it("removes a visible h-less reaction when its owner deletion arrives from live traffic", async () => {
   const root = message(other, "c", "reacted", 1);
   const reactor = keypair();

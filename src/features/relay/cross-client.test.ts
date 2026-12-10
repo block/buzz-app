@@ -148,55 +148,84 @@ describe("cross-client rich content compatibility", () => {
     );
   });
 
-  it("publishes a thread-title claim as an edit that keeps the content and media", async () => {
-    const original = message(
-      alice,
-      channel,
-      "Find the flaky test\n\nLogs",
-      10,
-      [imageIMeta()],
-    );
-    const reply = message(alice, channel, "On it", 11, [
+  it("publishes a thread-title claim as an edit of the body the host shows", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const original = message(alice, channel, "Find the flaky test\n\nLogs", 10);
+    // Another device corrected it, with a clock ahead of this one.
+    const corrected = signed(alice, {
+      kind: 40003,
+      content: "Find the flaky login test\n\nLogs",
+      created_at: now + 20,
+      tags: [
+        ["h", channel],
+        ["e", original.id],
+      ],
+    });
+    const media = message(alice, channel, `Screenshot ${imageUrl}`, 11, [
+      imageIMeta(),
+    ]);
+    const reply = message(alice, channel, "On it", 12, [
       ["e", original.id, "", "reply"],
     ]);
-    const theirs = message(keypair(), channel, "Not mine", 12);
+    const theirs = message(keypair(), channel, "Not mine", 13);
     const outbox = localOutbox(alice.pubkey);
     await outbox.ready();
-    const events = [original, reply, theirs];
+    const events = [original, corrected, media, reply, theirs];
+    let loading = true;
     const messages = createMessages(
       outbox,
       alice.pubkey,
       (id) => events.find((event) => event.id === id),
       () => [],
       () => {},
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      (id) => {
+        const row = foldMessages(channel, relay.pubkey, events, {
+          includeReplies: true,
+        }).find((item) => item.id === id);
+        return row && !loading
+          ? {
+              row,
+              edits: events.filter((event) =>
+                event.tags.some(
+                  ([name, value]) => name === "e" && value === id,
+                ),
+              ),
+            }
+          : undefined;
+      },
     );
-    const row = fold(original);
-    if (!row) throw new Error("missing row");
-    const id = messages.setThreadTitle(row, true);
+    // Until the window knows every edit, a claim could roll one back.
+    expect(() => messages.setThreadTitle(original, true)).toThrow(/loading/);
+    loading = false;
+    // A stale row from the caller: the host publishes the corrected body.
+    const id = messages.setThreadTitle(original, true);
     const claim = outbox.snapshot().find((item) => item.event.id === id)?.event;
     expect(claim).toMatchObject({
       kind: 40003,
-      content: row.content,
+      content: corrected.content,
       tags: expect.arrayContaining([
         ["e", original.id],
-        imageIMeta(),
         ["thread-title", "1"],
       ]),
     });
     if (!claim) throw new Error("missing claim");
-    expect(fold([original, claim as EventData])).toMatchObject({
+    expect(claim.created_at).toBeGreaterThan(corrected.created_at);
+    expect(fold([original, corrected, claim as EventData])).toMatchObject({
+      content: corrected.content,
       threadTitle: true,
       threadTitleFromEdit: true,
-      attachments: [{ url: imageUrl }],
     });
-    expect(fold([original, claim as EventData])?.edited).toBeUndefined();
-    for (const event of [reply, theirs]) {
-      const shown = foldMessages(channel, relay.pubkey, [event], {
-        includeReplies: true,
-      })[0];
-      if (!shown) throw new Error("missing row");
-      expect(() => messages.setThreadTitle(shown, true)).toThrow();
-    }
+    // A row the title line can't show, a reply, or someone else's message.
+    for (const event of [media, reply, theirs])
+      expect(() => messages.setThreadTitle(event, true)).toThrow();
   });
 });
 

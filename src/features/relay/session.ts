@@ -3589,6 +3589,7 @@ export function createRelaySession(
         // find() also reads the local writes, which can change apart from the
         // outbox snapshot a caller holds.
         () => `${evidenceRevision()}:${localWritesRevision()}`,
+        channels.settledMessage,
       ),
       /** UI eligibility only; signing/publication recheck the same role proof. */
       canRetry(event: Pick<EventData, "kind" | "tags">) {

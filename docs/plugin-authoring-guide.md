@@ -399,10 +399,13 @@ if (typeof setThreadTitle === "function") {
 }
 ```
 
-Pass the message as the host shows it. Buzz publishes an edit that keeps its
-content and attachments, so it is not marked edited and older clients keep
-the full message. The call throws for a reply or another person's message.
-It returns the edit's event ID; delivery follows the outbox like any edit.
+Buzz publishes an edit that keeps the content and attachments its open
+channel shows, so it is not marked edited and older clients keep the full
+message. The call throws for a reply or another person's message, for a
+message the title line can't show (attachments, a Send to channel copy,
+structured `message-data`), and while the channel is still loading the
+message's edits; try again once it settles. It returns the edit's event ID;
+delivery follows the outbox like any edit.
 
 ### Customize a thread-title gutter mark
 

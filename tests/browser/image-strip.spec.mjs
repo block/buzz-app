@@ -120,6 +120,12 @@ async function stepToLast(page, viewer, from, count) {
 
 /** A held pointer press must not move the preview under the pointer. */
 async function expectPressHoldsStill(page, link) {
+  // Virtua holds the list's pointer events off for 150ms after each scroll.
+  // A press must not scroll: on a slow runner the scroll event lands after
+  // Playwright's hit check, and the release reaches the scroller. Being in
+  // view is reported after the frame that delivers that event.
+  await link.scrollIntoViewIfNeeded();
+  await expect(link).toBeInViewport({ ratio: 1 });
   await link.hover();
   await expect
     .poll(() =>
@@ -442,7 +448,7 @@ test("posted photos beside documents lay out in a masonry that keeps every one r
         return animate.call(this, frames, options);
       };
     });
-    await links.first().click();
+    await expectPressHoldsStill(page, links.first());
     await expect(viewer).toBeVisible();
     await expect
       .poll(() => page.evaluate(() => window.imageMotionFrames.length))

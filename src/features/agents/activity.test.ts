@@ -7,7 +7,7 @@ import {
 } from "./activity";
 import type { LiveSnapshot } from "../relay/live";
 import { requestWork } from "./request-work";
-import { isStableArray } from "../../shared/freeze-array";
+import { isStableArray, publishStable } from "../../shared/freeze-array";
 const agent = "a".repeat(64);
 const connected: LiveSnapshot = {
   status: "connected",
@@ -924,8 +924,10 @@ it("picks a request's local run in snapshot order, among many runs", () => {
     startedAt: index,
     detail: `run ${index}`,
   });
-  const local = Array.from({ length: 900 }, (_, index) =>
-    run(index, `message-${index % 300}`, index % 7 === 0 ? "b" : "a"),
+  const local = publishStable(
+    Array.from({ length: 900 }, (_, index) =>
+      run(index, `message-${index % 300}`, index % 7 === 0 ? "b" : "a"),
+    ),
   );
   const snapshot = {
     status: "listening" as const,

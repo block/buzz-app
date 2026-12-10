@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
+import { publishStable } from "../../shared/freeze-array";
 import { createAgentActivity } from "../agents/activity";
 import type { ChannelMessage } from "../relay/contracts";
 import {
@@ -607,13 +608,15 @@ it("binds each agent row to the first local run that published it, among many", 
     status: "listening",
     records: [],
     turns: [],
-    local: local.map(({ published, ...work }) => ({
-      scope: "scope",
-      state: "ended",
-      startedAt: 0,
-      ...work,
-      publishedMessageIds: published,
-    })),
+    local: publishStable(
+      local.map(({ published, ...work }) => ({
+        scope: "scope",
+        state: "ended",
+        startedAt: 0,
+        ...work,
+        publishedMessageIds: published,
+      })),
+    ),
     typing: [],
     trimmed: 0,
   } as unknown as Parameters<typeof activityPresentation>[1];

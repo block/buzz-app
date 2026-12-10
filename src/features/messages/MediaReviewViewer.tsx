@@ -317,15 +317,17 @@ function ReviewShell({
   }, [rootId, loading, replies.length]);
   const prepareSidebarMotion = useReviewSidebarMotion(frame, commentsOpen);
   const [commentsMotion, setCommentsMotion] = useState(false);
+  const selectionCounter = useRef(0);
   const [selectedComment, setSelectedComment] = useState<{
     id: string;
+    attachmentUrl: string;
     request: number;
   }>();
   const [revealedBranch, setRevealedBranch] = useState<{
-    id: string;
+    id?: string | undefined;
     request: number;
   }>();
-  const revealBranch = (id: string) =>
+  const revealBranch = (id?: string) =>
     setRevealedBranch((current) => ({
       id,
       request: (current?.request ?? 0) + 1,
@@ -394,6 +396,15 @@ function ReviewShell({
   const displayedOwner = editMessages.find((row) =>
     row.attachments.some((item) => item.url === displayedAttachment.url),
   );
+  if (
+    selectedComment &&
+    selectedComment.attachmentUrl !== displayedAttachment.url
+  )
+    setSelectedComment(undefined);
+  const activeSelectedComment =
+    selectedComment?.attachmentUrl === displayedAttachment.url
+      ? selectedComment
+      : undefined;
   const mediaTitle =
     displayedAttachment.name?.trim() ||
     (displayedAttachment.kind === "video" ? "Video" : "Image");
@@ -533,10 +544,11 @@ function ReviewShell({
                       ? displayedOwner?.id
                       : undefined
                   }
-                  selectedComment={selectedComment}
+                  selectedComment={activeSelectedComment}
                   revealedBranch={revealedBranch}
                   readingAnchor={readingAnchor}
                   replies={replies}
+                  loadedRows={editMessages}
                   limited={limited}
                   session={session}
                   scope={scope}
@@ -573,14 +585,21 @@ function ReviewShell({
                     channelName={channelName}
                     threadRootId={rootId}
                     editMessages={editMessages}
+                    onSend={() =>
+                      revealBranch(
+                        attachment.kind === "video" &&
+                          includeTime &&
+                          attachmentOwner &&
+                          attachmentOwner.id !== rootId
+                          ? attachmentOwner.id
+                          : undefined,
+                      )
+                    }
                     {...(attachment.kind === "video" && includeTime
                       ? {
                           mediaTimeSeconds: currentTime,
                           replyParentId: attachmentOwner?.id ?? rootId,
                           mediaTargetUrl: attachment.url,
-                          ...(attachmentOwner && attachmentOwner.id !== rootId
-                            ? { onSend: () => revealBranch(attachmentOwner.id) }
-                            : {}),
                         }
                       : {})}
                     hideMediaTimeIndicator
@@ -635,10 +654,12 @@ function ReviewShell({
           initialTime={initialTime}
           markers={markers}
           onMarker={(id) => {
-            setSelectedComment((current) => ({
+            selectionCounter.current += 1;
+            setSelectedComment({
               id,
-              request: (current?.request ?? 0) + 1,
-            }));
+              attachmentUrl: displayedAttachment.url,
+              request: selectionCounter.current,
+            });
             setCommentsOpen(true);
           }}
           onError={() => setMediaFailed(true)}
@@ -654,9 +675,13 @@ function ReviewShell({
               mediaTargetUrl={attachment.url}
               videoRef={video}
               extensions={extensions}
-              {...(attachmentOwner && attachmentOwner.id !== rootId
-                ? { onSend: () => revealBranch(attachmentOwner.id) }
-                : {})}
+              onSend={() =>
+                revealBranch(
+                  attachmentOwner && attachmentOwner.id !== rootId
+                    ? attachmentOwner.id
+                    : undefined,
+                )
+              }
             />
           )}
         </VideoPlayer>
@@ -683,6 +708,7 @@ function ReviewComments({
   threadRootId,
   attachmentOwnerId,
   replies,
+  loadedRows,
   selectedComment,
   revealedBranch,
   readingAnchor,
@@ -698,8 +724,9 @@ function ReviewComments({
   threadRootId: string;
   attachmentOwnerId?: string | undefined;
   replies: ReturnType<ThreadView["snapshot"]>["replies"];
+  loadedRows: readonly ChannelMessage[];
   selectedComment?: { id: string; request: number } | undefined;
-  revealedBranch?: { id: string; request: number } | undefined;
+  revealedBranch?: { id?: string | undefined; request: number } | undefined;
   readingAnchor: string | undefined;
   limited: boolean;
   session: RelaySession;
@@ -725,6 +752,20 @@ function ReviewComments({
     () => new Set(),
   );
   const anchorLoaded = replies.some((row) => row.id === readingAnchor);
+  const comments = useRef<HTMLElement>(null);
+  const listRef = useRef<HTMLOListElement>(null);
+  const selectionScroll = useRef<{
+    request: number | undefined;
+    parent: string | undefined;
+    stopped: boolean;
+    teardown?: (() => void) | undefined;
+  }>({ request: undefined, parent: undefined, stopped: false });
+  const anchorScroll = useRef<{
+    anchor: string | undefined;
+    parent: string | undefined;
+    placed: boolean;
+    stopped: boolean;
+  }>({ anchor: undefined, parent: undefined, placed: false, stopped: false });
   // Auto-expand each trigger's ancestors as they arrive (owning attachment,
   // reading anchor, timeline marker, or newly sent nested reply) without
   // fighting a manual collapse.
@@ -736,6 +777,20 @@ function ReviewComments({
   });
   useLayoutEffect(() => {
     const state = revealed.current;
+    // Tear down any previous selection scroll observer before branch expansion
+    // resizes the list (for example after switching attachments or sending).
+    if (
+      selectionScroll.current.request !== undefined &&
+      selectionScroll.current.request !== selectedComment?.request
+    ) {
+      selectionScroll.current.teardown?.();
+    }
+    if (revealedBranch && state.sent.key !== revealedBranch.request) {
+      if (selectionScroll.current.request === selectedComment?.request)
+        selectionScroll.current.stopped = true;
+      selectionScroll.current.teardown?.();
+      anchorScroll.current.stopped = true;
+    }
     const next: string[] = [];
     const reveal = <Key extends string | number>(
       track: { key: Key | undefined; ids: Set<string> },
@@ -779,7 +834,7 @@ function ReviewComments({
     reveal(
       state.sent,
       revealedBranch?.request,
-      revealedBranch
+      revealedBranch?.id
         ? (() => {
             const ancestors = tree.ancestors(revealedBranch.id);
             return ancestors.length ? ancestors : [revealedBranch.id];
@@ -800,7 +855,6 @@ function ReviewComments({
     revealedBranch,
     tree,
   ]);
-  const comments = useRef<HTMLElement>(null);
   const selectedLoaded =
     !!selectedComment && replies.some((row) => row.id === selectedComment.id);
   const selectedParent = selectedComment
@@ -809,11 +863,6 @@ function ReviewComments({
   const selectedVisible =
     selectedLoaded &&
     tree.ancestors(selectedComment.id).every((id) => expanded.has(id));
-  const selectionScroll = useRef<{
-    request: number | undefined;
-    parent: string | undefined;
-    stopped: boolean;
-  }>({ request: undefined, parent: undefined, stopped: false });
   useEffect(() => {
     const section = comments.current;
     const state = selectionScroll.current;
@@ -835,6 +884,7 @@ function ReviewComments({
       observer = undefined;
       for (const type of stopSelectionScrollEvents)
         section.removeEventListener(type, stopByUser);
+      if (state.teardown === teardown) state.teardown = undefined;
     };
     const stopByUser = () => {
       state.stopped = true;
@@ -852,8 +902,9 @@ function ReviewComments({
     // Media without declared dimensions in any expanded branch can load after
     // the first scroll and shift the selected comment. Stop signals tear down
     // the observer before focus, keyboard, pointer, or wheel input acts.
-    const list = section.firstElementChild;
+    const list = listRef.current;
     if (typeof ResizeObserver === "undefined" || !list) return;
+    state.teardown = teardown;
     observer = new ResizeObserver(scrollToTarget);
     observer.observe(list);
     for (const type of stopSelectionScrollEvents)
@@ -870,12 +921,6 @@ function ReviewComments({
     anchorLoaded &&
     !!readingAnchor &&
     tree.ancestors(readingAnchor).every((id) => expanded.has(id));
-  const anchorScroll = useRef<{
-    anchor: string | undefined;
-    parent: string | undefined;
-    placed: boolean;
-    stopped: boolean;
-  }>({ anchor: undefined, parent: undefined, placed: false, stopped: false });
   useEffect(() => {
     const section = comments.current;
     if (!readingAnchor || !section) return;
@@ -950,15 +995,22 @@ function ReviewComments({
           activitySnapshot,
           agentPubkeys,
           parent ?? threadRootId,
-          undefined,
-          replies,
+          (failure) => !tree.children.get(failure.id)?.length,
+          loadedRows,
         ),
       );
     };
     compute(undefined);
     for (const id of expanded) compute(id);
     return map;
-  }, [tree, expanded, activitySnapshot, agentPubkeys, threadRootId, replies]);
+  }, [
+    tree,
+    expanded,
+    activitySnapshot,
+    agentPubkeys,
+    threadRootId,
+    loadedRows,
+  ]);
   const topLevel = tree.children.get(undefined) ?? [];
   const lastTop = topLevel.at(-1);
   const lastVisible =
@@ -1083,7 +1135,9 @@ function ReviewComments({
         aria-label="Media comments"
       >
         {topLevel.length > 0 && (
-          <ol className={styles.threadList}>{renderReplies(undefined)}</ol>
+          <ol ref={listRef} className={styles.threadList}>
+            {renderReplies(undefined)}
+          </ol>
         )}
         <TypingIndicator
           session={session}

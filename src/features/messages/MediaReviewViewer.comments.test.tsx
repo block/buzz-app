@@ -1404,10 +1404,19 @@ it("expands a collapsed branch when clicking a video timeline marker or sending 
     }),
   );
   expect(within(comments).queryByText("Initial note")).toBeNull();
+  // Re-select the marker so its scroll observer is active, then quick-react
+  // without touching the comments section: the observer must stop immediately
+  // instead of pulling the list back to the old marker when the owner expands.
+  await user.click(nestedMarkerButton);
+  const activeBeforeReact = [...resizeCallbacks]
+    .reverse()
+    .find((entry) => entry.target === comments.firstElementChild);
+  assert.exists(activeBeforeReact);
   await user.click(
     within(dialog).getByRole("button", { name: "React 👍 at current frame" }),
   );
   expect(await within(comments).findByText("👍")).toBeVisible();
+  expect(activeBeforeReact.target).toBeUndefined();
   await user.click(
     within(ownerBranch as HTMLElement).getByRole("button", {
       name: "Collapse 2 replies",
@@ -1416,6 +1425,89 @@ it("expands a collapsed branch when clicking a video timeline marker or sending 
   expect(within(comments).queryByText("👍")).toBeNull();
   await typeAndSend(user, "Frame follow-up");
   expect(await within(comments).findByText("Frame follow-up")).toBeVisible();
+});
+
+it("clears marker selection and stops scroll-keeping when switching attachments in a mixed gallery", async () => {
+  const peer = keypair();
+  const imageUrl = "https://fixture.test/gallery-second.png";
+  const resizeCallbacks: {
+    cb: ResizeObserverCallback;
+    target?: Element | undefined;
+  }[] = [];
+  const { user } = await setupReview({
+    kind: "video",
+    replies: (_viewer, root) => {
+      const markerBranch = message(peer, "one", "Marker topic", 2, [
+        ["e", root.id, "", "reply"],
+      ]);
+      const nestedMarker = message(
+        peer,
+        "one",
+        "⏱ 0:12 — First video marker",
+        3,
+        [
+          ["e", root.id, "", "root"],
+          ["e", markerBranch.id, "", "reply"],
+          ["buzz:media", "https://fixture.test/video.mp4"],
+        ],
+      );
+      const imageBranch = message(peer, "one", "Image topic", 4, [
+        ["e", root.id, "", "reply"],
+      ]);
+      const nestedImage = message(peer, "one", "Second gallery image", 5, [
+        ["e", root.id, "", "root"],
+        ["e", imageBranch.id, "", "reply"],
+        ["imeta", `url ${imageUrl}`, "m image/png"],
+      ]);
+      return [markerBranch, nestedMarker, imageBranch, nestedImage];
+    },
+  });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      entry: { cb: ResizeObserverCallback; target?: Element | undefined };
+      constructor(cb: ResizeObserverCallback) {
+        this.entry = { cb };
+        resizeCallbacks.push(this.entry);
+      }
+      observe(target: Element) {
+        this.entry.target = target;
+      }
+      disconnect() {
+        this.entry.target = undefined;
+      }
+    },
+  );
+
+  const dialog = await screen.findByRole("dialog", { name: "Video review" });
+  const comments = await within(dialog).findByRole("region", {
+    name: "Media comments",
+  });
+  const video = dialog.querySelector("video");
+  assert.exists(video);
+  Object.defineProperty(video, "duration", { configurable: true, value: 60 });
+  fireEvent.durationChange(video);
+
+  await user.click(
+    within(dialog).getByRole("button", {
+      name: `Seek to 0:12, ${peer.pubkey.slice(0, 10)}`,
+    }),
+  );
+  const selectedRow = (
+    await within(comments).findByText("First video marker")
+  ).closest("[data-review-comment]");
+  expect(selectedRow).toHaveAttribute("data-selected", "true");
+  const activeObserver = [...resizeCallbacks]
+    .reverse()
+    .find((entry) => entry.target === comments.firstElementChild);
+  assert.exists(activeObserver);
+
+  await user.click(within(dialog).getByRole("button", { name: "Next media" }));
+  expect(
+    await within(comments).findByText("Second gallery image"),
+  ).toBeVisible();
+  expect(selectedRow).not.toHaveAttribute("data-selected");
+  expect(activeObserver.target).toBeUndefined();
 });
 
 it("keeps a reading anchor and marker selection expanded and scrolled when their parents arrive later", async () => {

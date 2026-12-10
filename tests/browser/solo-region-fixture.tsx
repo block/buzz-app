@@ -112,11 +112,13 @@ export const soloRegionFixture: BundledPlugin = {
         "team-row-tiles",
       );
       // A plugin that hides a row, as one does for channels it shows itself.
+      const hiddenRow =
+        new URL(location.href).searchParams.get("team-row-hide") ?? "beta";
       if (teamRowTiles)
         ctx.reflect.get("sidebarRows")?.register({
           version: 1,
-          id: "hide-beta",
-          render: (row, Default) => (row.id === "beta" ? null : Default),
+          id: "hide-row",
+          render: (row, Default) => (row.id === hiddenRow ? null : Default),
         });
       const channelMenuAction = new URL(location.href).searchParams.has(
         "channel-menu-action",

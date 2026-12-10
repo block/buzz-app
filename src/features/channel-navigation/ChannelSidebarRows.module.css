@@ -23,7 +23,8 @@
 }
 
 /* A row a contribution hides keeps its empty wrapper. A list gives it no
-   height; a tile grid would give it a cell. */
+   height; a tile grid would give it a cell. SidebarCardResize skips these
+   wrappers when it counts and measures rows, so keep the two in step. */
 [data-card-display="icons"] .rows > .row:empty {
   display: none;
 }

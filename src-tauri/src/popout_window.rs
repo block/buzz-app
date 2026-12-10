@@ -41,7 +41,7 @@ fn open<R: Runtime>(
         .on_new_window(move |url, features| open(&handle, &url, features))
         .title("Buzz")
         .inner_size(560.0, 760.0)
-        .min_inner_size(360.0, 400.0)
+        .min_inner_size(520.0, 400.0)
         .window_features(features)
         .disable_drag_drop_handler()
         .on_document_title_changed(|window, title| {

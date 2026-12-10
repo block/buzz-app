@@ -10,6 +10,7 @@ import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
 import { ConversationWorkspace } from "./PageTabs";
 import { sidebarSections } from "./sidebar-sections";
 import { UnreadBadge, useUnreadState } from "./UnreadBadge";
+import { useChannelLabels } from "./useChannelLabels";
 import { useNeedsYou } from "../../features/relay/useNeedsYou";
 
 type Section = ReturnType<typeof sidebarSections<ChannelSummary>>[number];
@@ -87,7 +88,12 @@ export function ListWindow({
   host: ConversationHostServices;
   extensions: ConversationExtensions;
 }) {
-  const { channels: roster } = useChannelList(session.channels);
+  const list = useChannelList(session.channels);
+  const { channels: roster } = useChannelLabels(
+    list.channels,
+    session.profiles,
+    session.names,
+  );
   // As the main sidebar lists them: no huddles or channels still loading.
   const channels = useMemo(
     () =>

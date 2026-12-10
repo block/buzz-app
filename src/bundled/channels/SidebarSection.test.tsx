@@ -41,7 +41,7 @@ it("offers Sort and a new window in the card's menu, with Unreads first enabled"
     within(menu)
       .getAllByRole("menuitem")
       .map((item) => item.textContent),
-  ).toEqual(["Sort", "Open workspaces in new window"]);
+  ).toEqual(["Sort", "Show in side window"]);
   await user.click(within(menu).getByRole("menuitem", { name: "Sort" }));
   const sort = await screen.findByRole("menu", { name: "Sort Channels" });
   const first = within(sort).getByRole("menuitemcheckbox", {

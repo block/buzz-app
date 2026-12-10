@@ -3,10 +3,13 @@ import { MenuIcon, MenuItem } from "../../shared/design-system/ui/Menu";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import type { ChannelMessage } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
+import { useSyncExternalStore } from "react";
 import {
+  conversationWindows,
   openConversationWindow,
   type WindowTarget,
 } from "../../features/popout/conversation-windows";
+import { sideWindowSections } from "../../features/popout/side-window";
 
 /** Windows open only on a gesture, so the item opens it in its own click. */
 export function OpenInWindowItem({
@@ -54,31 +57,52 @@ export function threadWindowLabel(
   return name ? `Thread in #${name}` : "Thread";
 }
 
-/** Opens a second window with its own sidebar: Solo chats, or everything else. */
-export function OpenListWindowItem({
-  list,
-  onOpened,
+/** Moves a sidebar section into the side window, opening it, or brings it back to main. */
+export function SideWindowItem({
+  scope,
+  sectionKey,
+  onDone,
 }: {
-  list: "solo" | "rest";
-  onOpened?: () => void;
+  scope: string;
+  sectionKey: string;
+  onDone?: () => void;
 }) {
   const toast = useToastNotification();
-  const label = list === "solo" ? "Solo chats" : "Workspaces and channels";
+  const inSide = useSyncExternalStore(sideWindowSections.subscribe, () =>
+    sideWindowSections.has(scope, sectionKey),
+  );
+  const open = useSyncExternalStore(
+    conversationWindows.subscribe,
+    () => !!conversationWindows.find("side"),
+  );
+  // Set aside while the window is closed: the item reopens it.
+  const shown = inSide && open;
   return (
     <MenuItem
       onClick={(event) => {
+        onDone?.();
+        if (shown) {
+          sideWindowSections.remove(scope, sectionKey);
+          if (!sideWindowSections.snapshot(scope).length)
+            conversationWindows.find("side")?.view.close();
+          return;
+        }
+        sideWindowSections.add(scope, sectionKey);
         const from = event.currentTarget.ownerDocument.defaultView ?? window;
-        if (!openConversationWindow({ list }, label, from))
+        if (!openConversationWindow({ side: true }, "Side window", from)) {
+          if (!inSide) sideWindowSections.remove(scope, sectionKey);
           toast("Couldn't open a new window", "error");
-        onOpened?.();
+        }
       }}
     >
       <MenuIcon>
         <ArrowSquareOutIcon size={16} aria-hidden="true" />
       </MenuIcon>
-      {list === "solo"
-        ? "Open Solo chats in new window"
-        : "Open workspaces in new window"}
+      {shown
+        ? "Move back to main window"
+        : inSide
+          ? "Open side window"
+          : "Show in side window"}
     </MenuItem>
   );
 }

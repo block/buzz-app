@@ -5,11 +5,11 @@ export type ConversationTarget = Readonly<{
   channelId: string;
   threadId?: string;
 }>;
-/** A window with its own sidebar: Solo chats only, or every other conversation. */
-export type ListTarget = Readonly<{ list: "solo" | "rest" }>;
+/** The side window: the sidebar sections moved out of main, with their own conversation pane. */
+export type ListTarget = Readonly<{ side: true }>;
 export type WindowTarget = ConversationTarget | ListTarget;
 export const isListTarget = (target: WindowTarget): target is ListTarget =>
-  "list" in target;
+  "side" in target;
 export type ConversationWindow = Readonly<{
   key: string;
   target: WindowTarget;
@@ -25,7 +25,7 @@ let windows: readonly ConversationWindow[] = [];
 
 const keyOf = (target: WindowTarget) =>
   isListTarget(target)
-    ? `list:${target.list}`
+    ? "side"
     : `${target.channelId}:${target.threadId ?? ""}`;
 
 function publish(next: readonly ConversationWindow[]) {
@@ -35,6 +35,9 @@ function publish(next: readonly ConversationWindow[]) {
 
 export const conversationWindows = {
   snapshot: () => windows,
+  /** The open window for `key`, if any. */
+  find: (key: string) =>
+    windows.find((entry) => entry.key === key && !entry.view.closed),
   subscribe(listener: Listener) {
     listeners.add(listener);
     return () => listeners.delete(listener);

@@ -30,7 +30,6 @@ export function ConversationWindows({
       <PortalContainer.Provider value={entry.view.document.body}>
         {isListTarget(entry.target) ? (
           <ListWindow
-            list={entry.target.list}
             session={relay.session}
             scope={relay.scope ?? ""}
             host={host}

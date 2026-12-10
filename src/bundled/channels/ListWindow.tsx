@@ -1,28 +1,25 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 import type { ConversationExtensions } from "../../features/conversation/contracts";
 import type { ConversationHostServices } from "../../features/conversation/ConversationHost";
 import { channelIcon } from "../../features/channels/channel-icon";
+import { sideWindowSections } from "../../features/popout/side-window";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import { useChannelList } from "../../features/relay/react";
 import type { RelaySession } from "../../features/relay/session";
 import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
 import { ConversationWorkspace } from "./PageTabs";
-import { compareRecent } from "./sidebar-sections";
+import { sidebarSections } from "./sidebar-sections";
 import { UnreadBadge, useUnreadState } from "./UnreadBadge";
+import { useNeedsYou } from "../../features/relay/useNeedsYou";
 
-/** Which conversations a list window shows. */
-export function listMembers(
-  channels: readonly ChannelSummary[],
-  list: "solo" | "rest",
+type Section = ReturnType<typeof sidebarSections<ChannelSummary>>[number];
+
+/** The chosen sections, as the main sidebar files, names, orders and sorts them. */
+export function sideSections(
+  sections: readonly Section[],
+  chosen: readonly string[],
 ) {
-  return channels
-    .filter((channel) => !channel.archived)
-    .filter((channel) =>
-      list === "solo"
-        ? channel.channelType === "solo"
-        : channel.channelType !== "solo",
-    )
-    .sort(compareRecent);
+  return sections.filter((section) => chosen.includes(section.key));
 }
 
 function Row({
@@ -37,10 +34,18 @@ function Row({
   onSelect: () => void;
 }) {
   const dm = channel.channelType === "dm";
-  const { ordinary, count, manual } = useUnreadState(session, channel.id, dm);
-  // Solo labels bold every unread message, as Buzz's own Solo rows do.
+  const { ordinary, count, manual, muted } = useUnreadState(
+    session,
+    channel.id,
+    dm,
+  );
+  const needs = useNeedsYou(session, channel.id);
+  // Solo labels bold every unread message and anything waiting on you, as
+  // Buzz's own Solo rows do; mute quiets everything but a manual mark.
   const bold =
-    channel.channelType === "solo" ? manual || (count ?? 0) > 0 : ordinary;
+    channel.channelType === "solo"
+      ? manual || (!muted && ((count ?? 0) > 0 || needs.waiting))
+      : ordinary;
   const Icon = channelIcon(channel);
   return (
     <NavigationItem
@@ -70,30 +75,46 @@ function Row({
   );
 }
 
-/** A second window with its own sidebar: one list and the conversation picked from it. */
+/** The side window: the sidebar sections moved out of main, and the conversation picked from them. */
 export function ListWindow({
-  list,
   session,
   scope,
   host,
   extensions,
 }: {
-  list: "solo" | "rest";
   session: RelaySession;
   scope: string;
   host: ConversationHostServices;
   extensions: ConversationExtensions;
 }) {
-  const { channels } = useChannelList(session.channels);
-  const rows = useMemo(() => listMembers(channels, list), [channels, list]);
+  const { channels: roster } = useChannelList(session.channels);
+  // As the main sidebar lists them: no huddles or channels still loading.
+  const channels = useMemo(
+    () =>
+      roster.filter((channel) => !channel.huddle && !channel.metadataPending),
+    [roster],
+  );
+  const preferences = useSyncExternalStore(
+    session.sidebarPreferences.subscribe,
+    session.sidebarPreferences.snapshot,
+  );
+  const chosen = useSyncExternalStore(sideWindowSections.subscribe, () =>
+    sideWindowSections.snapshot(scope),
+  );
+  const sections = useMemo(
+    () => sideSections(sidebarSections(channels, preferences.data), chosen),
+    [channels, preferences, chosen],
+  );
+  const rows = sections.flatMap((section) => section.rows);
   const [picked, setPicked] = useState<string>();
-  const selected = rows.find((row) => row.id === picked) ?? rows[0];
+  // Nothing opens until a row is picked, so opening the window marks nothing read.
+  const selected = rows.find((row) => row.id === picked);
   return (
     <div style={{ display: "flex", flex: 1, minHeight: 0 }}>
       <nav
-        aria-label={list === "solo" ? "Solo chats" : "Conversations"}
+        aria-label="Side window"
         style={{
-          width: 260,
+          width: "min(280px, 40%)",
           flex: "none",
           overflowY: "auto",
           padding: "var(--space-2)",
@@ -101,24 +122,28 @@ export function ListWindow({
           background: "var(--surface-sidebar, var(--surface-panel))",
         }}
       >
-        <h2
-          style={{
-            margin: "var(--space-2) var(--space-2) var(--space-3)",
-            fontSize: "var(--text-label-sm)",
-            color: "var(--text-metadata)",
-            fontWeight: "var(--type-weight-semibold)",
-          }}
-        >
-          {list === "solo" ? "Solo chats" : "Workspaces and channels"}
-        </h2>
-        {rows.map((channel) => (
-          <Row
-            key={channel.id}
-            session={session}
-            channel={channel}
-            selected={channel.id === selected?.id}
-            onSelect={() => setPicked(channel.id)}
-          />
+        {sections.map((section) => (
+          <section key={section.key} data-side-section={section.key}>
+            <h2
+              style={{
+                margin: "var(--space-3) var(--space-2) var(--space-1)",
+                fontSize: "var(--text-label-sm)",
+                color: "var(--text-metadata)",
+                fontWeight: "var(--type-weight-semibold)",
+              }}
+            >
+              {section.title}
+            </h2>
+            {section.rows.map((channel) => (
+              <Row
+                key={channel.id}
+                session={session}
+                channel={channel}
+                selected={channel.id === selected?.id}
+                onSelect={() => setPicked(channel.id)}
+              />
+            ))}
+          </section>
         ))}
       </nav>
       <div
@@ -130,10 +155,21 @@ export function ListWindow({
           minHeight: 0,
         }}
       >
+        {!selected && (
+          <p
+            style={{
+              margin: "auto",
+              color: "var(--text-metadata)",
+              fontSize: "var(--text-label-sm)",
+            }}
+          >
+            Pick a conversation
+          </p>
+        )}
         {selected && (
           <ConversationWorkspace
             key={selected.id}
-            id={`list-window:${list}:${selected.id}`}
+            id={`side-window:${selected.id}`}
             session={session}
             scope={scope}
             target={{ channelId: selected.id }}

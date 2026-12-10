@@ -12,6 +12,7 @@ import {
   useId,
   useRef,
   useState,
+  useSyncExternalStore,
   type DOMAttributes,
   type ReactNode,
   type Ref,
@@ -27,6 +28,7 @@ import {
 } from "../../shared/design-system/ui/Menu";
 import {
   ArrowDownIcon,
+  ArrowSquareOutIcon,
   ArrowUpIcon,
   CaretDownIcon,
   DotsThreeIcon,
@@ -41,8 +43,13 @@ import { Input } from "../../shared/design-system/ui/Input";
 import { NavigationSectionHeading } from "../../shared/design-system/ui/NavigationSection";
 import type { RelaySession } from "../../features/relay/session";
 import { SidebarGroupIcon } from "./SidebarGroupIcon";
-import { OpenListWindowItem } from "./OpenInWindow";
-import { SIDEBAR_PAGES_SECTION } from "../../features/relay/sidebar-sort";
+import { SideWindowItem } from "./OpenInWindow";
+import { conversationWindows } from "../../features/popout/conversation-windows";
+import {
+  sideWindowCapable,
+  sideWindowSections,
+} from "../../features/popout/side-window";
+import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
 import { SidebarStarIcon } from "./SidebarStarIcon";
 import { SidebarCardResize, useSidebarCardSize } from "./SidebarCardResize";
 import {
@@ -213,6 +220,17 @@ export function SidebarSection({
     }
   };
   const subnav = useSidebarSubnav();
+  // A section shown in an open side window leaves main with a pointer to it.
+  const sideScope =
+    heightScope && sideWindowCapable(sectionKey) ? heightScope : undefined;
+  const inSide = useSyncExternalStore(sideWindowSections.subscribe, () =>
+    sideScope ? sideWindowSections.has(sideScope, sectionKey) : false,
+  );
+  const sideOpen = useSyncExternalStore(
+    conversationWindows.subscribe,
+    () => !!conversationWindows.find("side"),
+  );
+  const moved = inSide && sideOpen;
   const inSubnav = subnav?.card === sectionKey;
   const titleLabel = (
     <span className={styles.sectionLabel}>
@@ -295,10 +313,11 @@ export function SidebarSection({
             {viewChoices &&
               !hideMoreActions &&
               (createSection || move || menuActions) && <MenuSeparator />}
-            {!hideMoreActions && sectionKey !== SIDEBAR_PAGES_SECTION && (
-              <OpenListWindowItem
-                list={sectionKey === "solo" ? "solo" : "rest"}
-                onOpened={() => setMenuOpen(false)}
+            {!hideMoreActions && sideScope && (
+              <SideWindowItem
+                scope={sideScope}
+                sectionKey={sectionKey}
+                onDone={() => setMenuOpen(false)}
               />
             )}
             {!hideMoreActions && createSection && (
@@ -522,7 +541,14 @@ export function SidebarSection({
         inert={!open}
         hidden={!open}
       >
-        {display === "icons" ? (
+        {moved ? (
+          <NavigationItem
+            data-side-window-note=""
+            label="In side window"
+            icon={<ArrowSquareOutIcon size={14} aria-hidden="true" />}
+            onClick={() => conversationWindows.find("side")?.view.focus()}
+          />
+        ) : display === "icons" ? (
           // Tiles keep the list's size, rounded up to fill their last row.
           <div className={styles.cardTiles} data-card-display="icons">
             <SidebarCardDisplayContext.Provider value="icons">
@@ -547,7 +573,7 @@ export function SidebarSection({
           <div>{children}</div>
         )}
       </div>
-      {heightScope && open && (
+      {heightScope && open && !moved && (
         <SidebarSectionSubnav
           card={sectionKey}
           title={title}

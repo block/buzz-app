@@ -120,7 +120,9 @@ export function openConversationWindow(
   const size = isListTarget(target)
     ? "width=1000,height=800"
     : "width=560,height=760";
-  const view = from.open("", "", size);
+  // WebKit hands Tauri an empty URL for open(""), which Tauri can't parse
+  // and so denies; about:blank is the one URL the native side admits.
+  const view = from.open("about:blank", "", size);
   if (!view) return false;
   view.document.title = label;
   const root = view.document.createElement("div");

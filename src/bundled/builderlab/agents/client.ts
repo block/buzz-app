@@ -1,5 +1,8 @@
-import { enrollGroupAgent, type GroupEnrollment } from "./group-enrollment";
 import { transientStatus } from "../../../features/relay/errors";
+import {
+  readSharedAttestation,
+  SHARED_AGENT_NOT_READY,
+} from "./shared-attestation";
 import { terminalOutcome } from "../../../features/agents/observer";
 import { retryRead } from "../../../features/relay/read-retry";
 import { invoke } from "@tauri-apps/api/core";
@@ -22,7 +25,6 @@ import {
 import {
   clearRegistration,
   registrationIntent,
-  registrationRequestWasRefused,
   type RegistrationIntent,
 } from "./registration";
 
@@ -32,6 +34,11 @@ export type RemoteAgent = Readonly<{
   pubkey: string;
   status: "Active" | "Unattested" | "Revoked" | "Unknown";
   createdAt?: number;
+  /** One its owner shares with groups, rather than keeps for themself. */
+  shared?: true;
+  /** False for a shared agent its caller manages but didn't register: the
+   * server refuses their Delete. Absent from older servers, which allow it. */
+  canDelete?: false;
   instructions?: string;
   modelId?: string;
   reasoningEffort?: string;
@@ -193,14 +200,12 @@ export function createAgentClient(
     path: string,
     body: unknown,
     signal: AbortSignal,
-    expected?: Credential,
   ): Promise<Record<string, unknown>> {
     signal.throwIfAborted();
     const credential = await remoteCredential(
       signal,
       path === "cancel-agent-turn",
     );
-    if (expected) check(expected, signal);
     let response: HostResponse;
     try {
       response = await session.request(credential, {
@@ -406,7 +411,33 @@ export function createAgentClient(
         }). Retry setup in Agents.`,
       );
   }
+  /** Has Beekeeper make the shared agent's two groups and bind it to them.
+   * The owner signs nothing. Resolves once the agent is ACTIVE and both
+   * receipts are `relay`'s; a 503 says the setup is still going. */
+  async function activateShared(
+    pubkey: string,
+    relay: string | undefined,
+    signal: AbortSignal,
+  ) {
+    await link(signal);
+    let attested: Record<string, unknown>;
+    try {
+      attested = await request(
+        "attest-agent",
+        { agent_pubkey: pubkey },
+        signal,
+      );
+    } catch (error) {
+      if (error instanceof Error && "status" in error && error.status === 503)
+        throw Object.assign(new Error(SHARED_AGENT_NOT_READY), {
+          status: 503,
+        });
+      throw error;
+    }
+    return readSharedAttestation(attested, pubkey, relay);
+  }
   return {
+    activateShared,
     /** Reads only terminal outcomes for exact tasks in the owner's agent session. */
     async turnStatus(
       sessionId: string,
@@ -687,30 +718,6 @@ export function createAgentClient(
           : "Builderlab did not stop the agent. Try again.",
       );
     },
-    async createGroupAgent(input: GroupEnrollment) {
-      const signal = AbortSignal.any([
-        input.signal,
-        input.session.lifetimeSignal,
-      ]);
-      const name = input.name.trim();
-      if (!AGENT_NAME.test(name)) throw new Error(INVALID_NAME);
-      await session.ensureSignedIn(signal);
-      const credential = await remoteCredential(signal);
-      const target = sessionTarget(session);
-      await link(signal);
-      check(credential, signal);
-      return enrollGroupAgent(
-        { ...input, name, signal },
-        () => {
-          check(credential, signal);
-          return registrationIntent(target, credential.account.subject, name, {
-            community: input.community,
-            group: input.owner.group,
-          });
-        },
-        (path, body) => request(path, body, signal, credential),
-      );
-    },
     async register(
       name: string,
       signal: AbortSignal,
@@ -721,6 +728,8 @@ export function createAgentClient(
         intent: RegistrationIntent,
       ) => void,
       picture?: string,
+      /** The `wss://` community of a shared agent, which Beekeeper owns. */
+      shared?: string,
     ): Promise<RemoteAgent & Readonly<{ picture?: string }>> {
       signal.throwIfAborted();
       const agentName = name.trim();
@@ -729,11 +738,13 @@ export function createAgentClient(
       const { account } = credential;
       // The server this account is on, read with it.
       check(credential, signal);
+      const sharedHost = shared ? communityHost(shared) : undefined;
       const intent = registrationIntent(
         sessionTarget(session),
         account.subject,
         agentName,
         picture,
+        sharedHost,
       );
       let result: Record<string, unknown>;
       try {
@@ -743,11 +754,22 @@ export function createAgentClient(
             agent_name: agentName,
             ...(intent.picture ? { agent_picture_url: intent.picture } : {}),
             idempotency_key: intent.key,
+            ...(sharedHost
+              ? {
+                  runtime: "AGENT_RUNTIME_KGOOSE",
+                  shared: true,
+                  community: sharedHost,
+                }
+              : {}),
           },
           signal,
         );
       } catch (error) {
-        if (registrationRequestWasRefused(error)) {
+        if (
+          error instanceof Error &&
+          "status" in error &&
+          [400, 401, 403, 404, 409, 422].includes(Number(error.status))
+        ) {
           clearRegistration(intent);
         } else if (error instanceof Error && error.name !== "AbortError") {
           throw new Error(
@@ -792,6 +814,7 @@ export function createAgentClient(
         name: agentName,
         pubkey: result.agent_pubkey,
         status: "Unattested",
+        ...(sharedHost ? { shared: true as const } : {}),
       };
       // Hosted provisioning keeps replay until Agents has durably saved setup.
       check(credential, signal);
@@ -802,10 +825,15 @@ export function createAgentClient(
         ...(intent.picture ? { picture: intent.picture } : {}),
       };
     },
-    async list(signal: AbortSignal): Promise<readonly RemoteAgent[]> {
+    /** The account's agents. A read that only needs who can do what can leave
+     * out the instructions, which are most of the response. */
+    async list(
+      signal: AbortSignal,
+      options: Readonly<{ instructions?: boolean }> = {},
+    ): Promise<readonly RemoteAgent[]> {
       const result = await readRequest(
         "list-agents",
-        { include_instructions: true },
+        { include_instructions: options.instructions !== false },
         signal,
       );
       if (![1, "SUCCESS"].includes(resultStatus(result.status)))
@@ -835,6 +863,8 @@ export function createAgentClient(
           pubkey: row.agent_pubkey,
           status: agentStatus(row.status),
           ...(createdAt === undefined ? {} : { createdAt }),
+          ...(row.shared === true ? { shared: true as const } : {}),
+          ...(row.can_delete === false ? { canDelete: false as const } : {}),
           instructions: row.agent_instructions ?? "",
           ...(typeof row.model_id === "string"
             ? { modelId: row.model_id }

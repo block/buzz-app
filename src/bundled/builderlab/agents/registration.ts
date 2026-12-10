@@ -9,7 +9,6 @@ export type RegistrationIntent = Readonly<{
   storageKey: string;
   key: string;
   picture?: string;
-  replayed?: true;
 }>;
 
 /** Persist only the intent, never the credential or owner proof. */
@@ -17,14 +16,18 @@ export function registrationIntent(
   target: string,
   subject: string,
   name: string,
-  input?: string | Readonly<{ community: string; group: string }>,
+  picture?: string,
+  /** The community host of a shared agent, which Beekeeper registers apart
+   * from the owner's own agents of the same name. */
+  shared?: string,
 ): RegistrationIntent {
-  const picture = typeof input === "string" ? input : undefined;
-  const scope =
-    typeof input === "object"
-      ? [target, subject, name, input]
-      : [target, subject, name];
-  const storageKey = PREFIX + JSON.stringify(scope);
+  const storageKey =
+    PREFIX +
+    JSON.stringify(
+      shared
+        ? [target, subject, name, "shared", shared]
+        : [target, subject, name],
+    );
   let saved: { key: string; createdAt: number; picture?: unknown } | null;
   try {
     saved = JSON.parse(localStorage.getItem(storageKey) ?? "null");
@@ -49,7 +52,6 @@ export function registrationIntent(
     return {
       storageKey,
       key: saved.key,
-      ...(typeof input === "object" ? { replayed: true as const } : {}),
       ...(saved.picture ? { picture: saved.picture } : {}),
     };
   }
@@ -74,12 +76,4 @@ export function clearRegistration(intent: RegistrationIntent) {
   } catch {
     // Retaining a completed key is safe: the server replays the same identity.
   }
-}
-
-export function registrationRequestWasRefused(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    "status" in error &&
-    [400, 401, 403, 404, 409, 422].includes(Number(error.status))
-  );
 }

@@ -1,9 +1,19 @@
 import { createTestSession } from "../test-helpers";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { Host, HostResponse } from "../../../features/host/service";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  Host,
+  HostRequest,
+  HostResponse,
+} from "../../../features/host/service";
 import { createAgentClient, type OwnerIdentity } from "../agents/client";
 import type { BuilderlabSession } from "../session";
 import type { RelayData } from "../../../features/relay/service";
+import { keypair } from "../../../features/relay/testing";
+import {
+  adminGroup,
+  groupReceipt,
+  useGroup,
+} from "../../../features/shared-agents/testing";
 import { builderlabType } from "./index";
 
 const pubkey = "ab".repeat(32);
@@ -37,7 +47,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function fixture(subject = "account-a") {
+async function fixture(subject = "account-a", community: RelayData = relay) {
   const session = createTestSession(
     async () => ({
       revision: "credential",
@@ -70,7 +80,7 @@ async function fixture(subject = "account-a") {
         : request(input),
   };
   const client = createAgentClient(session);
-  const type = builderlabType(client, session, relay);
+  const type = builderlabType(client, session, community);
   if (!type.remote) throw new Error("Missing hosted adapter");
   return {
     request,
@@ -518,4 +528,273 @@ it("refuses instructions the provider cannot take, and an agent it does not list
   await expect(h.remote.instructions?.get(edit)).rejects.toThrow(
     "Agent not found in this Builderlab account.",
   );
+});
+
+const relayKey = keypair();
+/** The community in view, whose relay offers shared agents unless it says not. */
+const community = (agentDelegation = true) => {
+  const snapshot = {
+    status: "ready",
+    generation: 1,
+    origin: "https://agent.example",
+    session: { agentDelegation, workflowAuthority: relayKey.pubkey },
+  };
+  return {
+    snapshot: () => snapshot,
+    subscribe: () => () => {},
+  } as unknown as RelayData;
+};
+const sharedConfig = { ...config, shared: true as const };
+const sharedActivation = {
+  pubkey,
+  name: "Helper",
+  community: provision.community,
+  config: sharedConfig,
+  signal: provision.signal,
+};
+const activeShared = response({
+  status: "ATTEST_AGENT_STATUS_ACTIVE",
+  binding_receipts_json: [
+    JSON.stringify(
+      groupReceipt(relayKey, {
+        agent: pubkey,
+        group: adminGroup,
+        role: "admin",
+      }),
+    ),
+    JSON.stringify(
+      groupReceipt(relayKey, { agent: pubkey, group: useGroup, role: "use" }),
+    ),
+  ],
+});
+
+it("keeps a shared agent's registration until its provider ends the setup", async () => {
+  const h = await fixture("account-a", community());
+  const register = async () => {
+    h.request.mockResolvedValueOnce(response(registration));
+    return h.remote.provision({ ...provision, config: sharedConfig });
+  };
+  expect(await register()).toMatchObject({ pubkey, shared: true });
+  expect(h.bodies()[0]).toMatchObject({
+    runtime: "AGENT_RUNTIME_KGOOSE",
+    shared: true,
+    community: "agent.example",
+  });
+  const key = h.bodies()[0]?.idempotency_key;
+  const activate = h.remote.activateShared;
+  if (!activate) throw new Error("Missing shared activation");
+  // Still being set up, bound but not active, or the user isn't a member:
+  // a retry recovers the same registration.
+  for (const reply of [
+    { status: 503, headers: {}, body: "{}" },
+    response({ status: 17, binding_receipts_json: [] }),
+    response({ status: 18 }),
+  ]) {
+    h.request.mockResolvedValueOnce(reply);
+    await expect(activate(sharedActivation)).rejects.toThrow();
+    expect((await register()) && h.bodies().at(-1)?.idempotency_key).toBe(key);
+  }
+  h.request
+    .mockResolvedValueOnce(activeShared)
+    .mockImplementation(providerHolding(pubkey));
+  await activate(sharedActivation);
+  const sent = (endpoint: string) =>
+    h.request.mock.calls
+      .filter(([input]) => input.url.endsWith(endpoint))
+      .map(([input]) => JSON.parse(input.body ?? "{}"));
+  expect(sent("/attest-agent").at(-1)).toEqual({ agent_pubkey: pubkey });
+  // Which way to finish was known before asking the provider anything.
+  expect(sent("/list-agents")).toEqual([]);
+  // Its settings are saved to this agent, not another.
+  expect(sent("/update-agent")).toEqual([
+    expect.objectContaining({ agent_pubkey: pubkey, model_id: "one" }),
+  ]);
+  // Active: the registration is spent.
+  await register();
+  expect(h.bodies().at(-1)?.idempotency_key).not.toBe(key);
+});
+
+/** A provider that updates only the agent it holds for the account. */
+const providerHolding = (held: string) => async (input: HostRequest) => {
+  const body = JSON.parse(input.body ?? "{}");
+  return input.url.endsWith("/update-agent") && body.agent_pubkey !== held
+    ? { status: 404, headers: {}, body: "{}" }
+    : response({});
+};
+
+it.each([
+  [{ status: 3 }, "no longer exists"],
+  [
+    { status: "ATTEST_AGENT_STATUS_INVALID_AUTHORIZATION" },
+    "refused to set up",
+  ],
+])(
+  "drops a shared agent's registration once its setup can't succeed: %o",
+  async (reply, message) => {
+    const h = await fixture("account-a", community());
+    h.request.mockResolvedValueOnce(response(registration));
+    await h.remote.provision({ ...provision, config: sharedConfig });
+    const key = h.bodies()[0]?.idempotency_key;
+    h.request.mockResolvedValueOnce(response(reply));
+    await expect(h.remote.activateShared?.(sharedActivation)).rejects.toThrow(
+      message,
+    );
+    h.request.mockResolvedValueOnce(response(registration));
+    await h.remote.provision({ ...provision, config: sharedConfig });
+    expect(h.bodies().at(-1)?.idempotency_key).not.toBe(key);
+  },
+);
+
+it("keeps a shared agent unfinished with a retryable message when saving its settings fails", async () => {
+  const h = await fixture("account-a", community());
+  const activate = h.remote.activateShared;
+  if (!activate) throw new Error("Missing shared activation");
+  h.request
+    .mockResolvedValueOnce(activeShared)
+    .mockResolvedValueOnce({ status: 403, headers: {}, body: "{}" });
+  await expect(activate(sharedActivation)).rejects.toThrow(
+    "settings weren't saved. Try again.",
+  );
+  // The retry attests the active agent again and saves them.
+  h.request
+    .mockResolvedValueOnce(activeShared)
+    .mockImplementation(providerHolding(pubkey));
+  await activate(sharedActivation);
+  expect(h.request.mock.calls.at(-1)?.[0].url).toMatch(/\/update-agent$/);
+});
+
+const agentList = (...rows: Record<string, unknown>[]) =>
+  response({
+    status: 1,
+    agents: rows.map((row, index) => ({
+      agent_id: `id-${index}`,
+      agent_name: `Helper ${index}`,
+      status: 2,
+      ...row,
+    })),
+  });
+const asked = (h: Awaited<ReturnType<typeof fixture>>, key: string) =>
+  h.remote.canDelete?.({
+    pubkey: key,
+    community: provision.community,
+    signal: new AbortController().signal,
+  });
+
+it.each([
+  [{ can_delete: false }, false],
+  [{ can_delete: true }, true],
+  [{}, true],
+])(
+  "tells core whether the account can delete an agent from %j",
+  async (field, expected) => {
+    const h = await fixture();
+    h.request.mockResolvedValueOnce(
+      agentList({ agent_pubkey: pubkey, ...field }),
+    );
+    await expect(asked(h, pubkey)).resolves.toBe(expected);
+  },
+);
+
+it("answers every card from one read without instructions, and asks again for a new sign-in", async () => {
+  const h = await fixture();
+  const others = ["cd", "ef", "12"].map((byte) => byte.repeat(32));
+  h.request.mockResolvedValue(
+    agentList(
+      { agent_pubkey: pubkey },
+      ...others.map((agent_pubkey) => ({ agent_pubkey, can_delete: false })),
+    ),
+  );
+  await expect(
+    Promise.all([pubkey, ...others].map((key) => asked(h, key))),
+  ).resolves.toEqual([true, false, false, false]);
+  expect(h.bodies()).toEqual([{ include_instructions: false }]);
+  // A later card in the same moment still shares it.
+  await asked(h, pubkey);
+  expect(h.request).toHaveBeenCalledOnce();
+  // Signing in again is a new credential: it is read again.
+  h.session.signOut();
+  await h.session.signIn();
+  await expect(asked(h, others[0] ?? "")).resolves.toBe(false);
+  expect(h.request).toHaveBeenCalledTimes(2);
+});
+
+it("remembers no failed read, and says nothing without a sign-in", async () => {
+  const h = await fixture();
+  h.request.mockRejectedValueOnce(new Error("offline"));
+  await expect(asked(h, pubkey)).resolves.toBeUndefined();
+  h.request.mockResolvedValueOnce(
+    agentList({ agent_pubkey: pubkey, can_delete: false }),
+  );
+  await expect(asked(h, pubkey)).resolves.toBe(false);
+  h.session.signOut();
+  await expect(asked(h, pubkey)).resolves.toBeUndefined();
+});
+
+it("drops an answer read for an account that is no longer signed in", async () => {
+  const h = await fixture();
+  let release = (_response: HostResponse) => {};
+  h.request.mockReturnValueOnce(
+    new Promise<HostResponse>((resolve) => {
+      release = resolve;
+    }),
+  );
+  const settled = expect(asked(h, pubkey)).rejects.toMatchObject({
+    name: "AbortError",
+  });
+  h.session.signOut();
+  await h.session.signIn();
+  release(agentList({ agent_pubkey: pubkey, can_delete: false }));
+  await settled;
+});
+
+it("tells core when the sign-in behind its answers changes", async () => {
+  const h = await fixture();
+  const changed = vi.fn();
+  const stop = h.remote.canDeleteChanges?.(pubkey, changed);
+  h.session.signOut();
+  // Every answer is forgotten: ask again.
+  expect(changed).toHaveBeenCalledExactlyOnceWith(undefined);
+  stop?.();
+  await h.session.signIn();
+  expect(changed).toHaveBeenCalledOnce();
+});
+
+describe("a slow read of who can delete", () => {
+  afterEach(() => vi.useRealTimers());
+  const held = () => {
+    let release = (_response: HostResponse) => {};
+    const pending = new Promise<HostResponse>((resolve) => {
+      release = resolve;
+    });
+    return { pending, release: (value: HostResponse) => release(value) };
+  };
+
+  it("is shared with a card that asks after the read has outlasted its reuse time", async () => {
+    const h = await fixture();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const slow = held();
+    h.request.mockReturnValueOnce(slow.pending);
+    const early = asked(h, pubkey);
+    await vi.advanceTimersByTimeAsync(4_000);
+    const late = asked(h, pubkey);
+    slow.release(agentList({ agent_pubkey: pubkey, can_delete: false }));
+    await expect(Promise.all([early, late])).resolves.toEqual([false, false]);
+    expect(h.request).toHaveBeenCalledOnce();
+  });
+
+  it("leaves Delete offered when the read never answers", async () => {
+    const h = await fixture();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    h.request.mockReturnValueOnce(held().pending);
+    const answer = asked(h, pubkey);
+    await vi.advanceTimersByTimeAsync(7_999);
+    let settled = false;
+    void answer?.then(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(answer).resolves.toBeUndefined();
+  });
 });

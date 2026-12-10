@@ -10,4 +10,4 @@ Named lists of people in a community. Off by default: turn it on in **All plugin
 
 Everyone in the community can see who's in a group, and a group's page names whom to ask to join. Groups never appear in the channel list. The Groups page requires a relay that supports groups.
 
-The **Members** list is for people. In communities that support shared agents, agents the group owns appear under **Shared agents**.
+The **Members** list is for people.

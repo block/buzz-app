@@ -16253,7 +16253,7 @@ function cloud() {
         name: string;
         picture?: string;
         community: string;
-      }): Promise<{ pubkey: string; picture?: string }> => ({
+      }): Promise<{ pubkey: string; picture?: string; shared?: true }> => ({
         pubkey: hostedKey,
         ...(picture ? { picture } : {}),
       }),
@@ -16408,6 +16408,192 @@ it("shows hosted agents while a slow background read holds the relay's backgroun
     release?.([]);
     await background;
   }
+});
+
+/** What a hosted type says of a creation that asks for a shared agent. */
+const asksShared = (config: unknown) =>
+  (config as { shared?: boolean } | undefined)?.shared === true;
+
+it("keeps a shared setup under its own key, apart from what an older build reads, and finishes it without signing", async () => {
+  const storage = memoryStorage();
+  const activateShared = vi.fn(async (_: { pubkey: string }) => {});
+  {
+    const { service, plugin } = await setup({ storage });
+    const { type, remote } = cloud();
+    remote.provision.mockResolvedValue({ pubkey: hostedKey, shared: true });
+    activateShared.mockRejectedValueOnce(new Error("not ready"));
+    plugin.agents.register({
+      ...type,
+      remote: { ...remote, activateShared, asksShared },
+    });
+    await expect(
+      service.create({
+        type: "example/cloud",
+        name: "Sky",
+        config: { shared: true },
+      }),
+    ).rejects.toThrow("not ready");
+  }
+  // What an older build reads is untouched; the shared setup is elsewhere.
+  expect(storage.get("buzz.agents.unfinished.v1")).toBeNull();
+  const kept = JSON.parse(
+    storage.get("buzz.agents.unfinished.shared.v1") ?? "{}",
+  );
+  expect(kept.agents).toEqual([
+    expect.objectContaining({ pubkey: hostedKey, name: "Sky" }),
+  ]);
+  expect(kept.agents[0]).not.toHaveProperty("shared");
+  // After a restart it finishes from that key: nothing is signed.
+  const { service, plugin, authorize } = await setup({ storage });
+  const { type, remote } = cloud();
+  plugin.agents.register({
+    ...type,
+    remote: { ...remote, activateShared, asksShared },
+  });
+  expect(service.find(hostedKey)).toMatchObject({ unfinished: true });
+  await service.create({
+    type: "example/cloud",
+    name: "Sky",
+    config: { shared: true },
+  });
+  expect(activateShared).toHaveBeenCalledTimes(2);
+  expect(authorize).not.toHaveBeenCalled();
+  expect(remote.activate).not.toHaveBeenCalled();
+  expect(service.find(hostedKey)?.unfinished).toBeUndefined();
+  expect(
+    JSON.parse(storage.get("buzz.agents.unfinished.shared.v1") ?? "{}"),
+  ).toEqual({ version: 1, agents: [] });
+  expect(storage.get("buzz.agents.unfinished.v1")).toBeNull();
+});
+
+it("keeps an owner's own setup where an older build reads it, and finishes it by signing", async () => {
+  const storage = memoryStorage();
+  {
+    const { service, plugin } = await setup({ storage });
+    const { type, remote } = cloud();
+    remote.activate.mockRejectedValueOnce(new Error("not ready"));
+    plugin.agents.register(type);
+    await expect(
+      service.create({ type: "example/cloud", name: "Sky" }),
+    ).rejects.toThrow("not ready");
+  }
+  expect(storage.get("buzz.agents.unfinished.shared.v1")).toBeNull();
+  expect(
+    JSON.parse(storage.get("buzz.agents.unfinished.v1") ?? "{}").agents,
+  ).toEqual([expect.objectContaining({ pubkey: hostedKey })]);
+  const { service, plugin, authorize } = await setup({ storage });
+  const { type, remote } = cloud();
+  plugin.agents.register(type);
+  await service.create({ type: "example/cloud", name: "Sky" });
+  expect(authorize).toHaveBeenCalledWith(hostedKey, expect.any(AbortSignal));
+  expect(remote.activate).toHaveBeenCalledOnce();
+});
+
+describe("a new hosted creation beside an unfinished setup of the other kind", () => {
+  const other = "5".repeat(64);
+  async function pending(first: "shared" | "personal") {
+    const storage = memoryStorage();
+    const { service, plugin, authorize } = await setup({ storage });
+    const { type, remote } = cloud();
+    const activateShared = vi.fn(async (_: { pubkey: string }) => {});
+    plugin.agents.register({
+      ...type,
+      remote: { ...remote, asksShared, activateShared },
+    });
+    const sharedFirst = first === "shared";
+    remote.provision.mockResolvedValueOnce({
+      pubkey: hostedKey,
+      ...(sharedFirst ? { shared: true as const } : {}),
+    });
+    (sharedFirst ? activateShared : remote.activate).mockRejectedValueOnce(
+      new Error("not ready"),
+    );
+    await expect(
+      service.create({
+        type: "example/cloud",
+        name: "Helper",
+        config: sharedFirst ? { shared: true } : {},
+      }),
+    ).rejects.toThrow("not ready");
+    authorize.mockClear();
+    activateShared.mockClear();
+    remote.activate.mockClear();
+    return { service, remote, authorize, activateShared, storage };
+  }
+
+  it("makes a personal agent beside a pending shared one, signing for it, and leaves the shared one alone", async () => {
+    const { service, remote, authorize, activateShared, storage } =
+      await pending("shared");
+    remote.provision.mockResolvedValueOnce({ pubkey: other });
+    await service.create({
+      type: "example/cloud",
+      name: "Helper",
+      config: {},
+    });
+    expect(remote.provision).toHaveBeenCalledTimes(2);
+    expect(authorize).toHaveBeenCalledWith(other, expect.any(AbortSignal));
+    expect(remote.activate).toHaveBeenCalledOnce();
+    expect(activateShared).not.toHaveBeenCalled();
+    expect(service.find(other)?.unfinished).toBeUndefined();
+    expect(service.find(hostedKey)).toMatchObject({ unfinished: true });
+    expect(storage.get("buzz.agents.unfinished.shared.v1")).toContain(
+      hostedKey,
+    );
+  });
+
+  it("makes a shared agent beside a pending personal one, signing nothing, and leaves the personal one alone", async () => {
+    const { service, remote, authorize, activateShared, storage } =
+      await pending("personal");
+    remote.provision.mockResolvedValueOnce({ pubkey: other, shared: true });
+    await service.create({
+      type: "example/cloud",
+      name: "Helper",
+      config: { shared: true },
+    });
+    expect(remote.provision).toHaveBeenCalledTimes(2);
+    expect(authorize).not.toHaveBeenCalled();
+    expect(activateShared).toHaveBeenCalledOnce();
+    expect(remote.activate).not.toHaveBeenCalled();
+    expect(service.find(other)?.unfinished).toBeUndefined();
+    expect(service.find(hostedKey)).toMatchObject({ unfinished: true });
+    expect(storage.get("buzz.agents.unfinished.v1")).toContain(hostedKey);
+  });
+});
+
+it.each([
+  [false, false],
+  [true, true],
+  [undefined, true],
+])(
+  "asks a hosted agent's provider whether it can be deleted: %s",
+  async (answer, expected) => {
+    const { service, plugin } = await setup();
+    const { type, remote } = cloud();
+    const canDelete = vi.fn(async (_: { pubkey: string }) => answer);
+    plugin.agents.register({ ...type, remote: { ...remote, canDelete } });
+    await service.create({ type: "example/cloud", name: "Sky" });
+    const check = service.deletion(hostedKey);
+    await expect(check?.ask(new AbortController().signal)).resolves.toBe(
+      expected,
+    );
+    expect(canDelete).toHaveBeenCalledWith(
+      expect.objectContaining({ pubkey: hostedKey }),
+    );
+    canDelete.mockRejectedValueOnce(new Error("offline"));
+    await expect(check?.ask(new AbortController().signal)).resolves.toBe(true);
+    // A stale answer is dropped, not read as "can delete".
+    canDelete.mockRejectedValueOnce(new DOMException("changed", "AbortError"));
+    await expect(check?.ask(new AbortController().signal)).rejects.toThrow(
+      "changed",
+    );
+  },
+);
+
+it("asks nothing of a provider that can't say whether an agent can be deleted", async () => {
+  const { service, plugin } = await setup();
+  plugin.agents.register(cloud().type);
+  await service.create({ type: "example/cloud", name: "Sky" });
+  expect(service.deletion(hostedKey)).toBeUndefined();
 });
 
 it("creates a hosted agent through its provider, attesting the key it returns", async () => {

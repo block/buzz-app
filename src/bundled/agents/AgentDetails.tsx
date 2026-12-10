@@ -33,6 +33,7 @@ import type {
 import {
   AgentArchiveRetry,
   AgentDelete,
+  useDeletion,
   AgentRemoveHere,
   inSeveral,
 } from "../../features/agents/AgentManage";
@@ -143,6 +144,7 @@ export function AgentDetails({
   communities?: CommunityReader | undefined;
   openSettings?: ((section: string) => void) | undefined;
 }) {
+  const deletion = useDeletion(agents, agent);
   const ProfileActions = type?.ProfileActions ?? Fragment;
   const { pack, src: backdrop } = useAgentPortraitSource(agent, agent.relay);
   const reducedMotion = useReducedMotion();
@@ -614,31 +616,34 @@ export function AgentDetails({
                         }
                       />
                     )}
-                    <PreferenceRow
-                      title="Delete agent"
-                      subtitle={
-                        agent.deleting &&
-                        !inSeveral(agents, agent) &&
-                        "Its Delete didn't finish, so it stays stopped. Delete it again to finish."
-                      }
-                      trailing={
-                        <AgentDelete
-                          agents={agents}
-                          agent={agent}
-                          onRemoved={onRemoved}
-                          trigger={(open) => (
-                            <Button
-                              size="compact"
-                              variant="destructive"
-                              aria-label="Delete agent"
-                              onClick={open}
-                            >
-                              Delete
-                            </Button>
-                          )}
-                        />
-                      }
-                    />
+                    {deletion !== "denied" && (
+                      <PreferenceRow
+                        title="Delete agent"
+                        subtitle={
+                          agent.deleting &&
+                          !inSeveral(agents, agent) &&
+                          "Its Delete didn't finish, so it stays stopped. Delete it again to finish."
+                        }
+                        trailing={
+                          <AgentDelete
+                            agents={agents}
+                            agent={agent}
+                            onRemoved={onRemoved}
+                            trigger={(open, state) => (
+                              <Button
+                                size="compact"
+                                variant="destructive"
+                                aria-label="Delete agent"
+                                disabled={state === "pending"}
+                                onClick={open}
+                              >
+                                Delete
+                              </Button>
+                            )}
+                          />
+                        }
+                      />
+                    )}
                   </SettingsGroup>
                   {copyError && (
                     <p role="alert" className="mt-2 text-body-sm text-danger">

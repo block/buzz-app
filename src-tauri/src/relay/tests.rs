@@ -72,30 +72,6 @@ fn websocket_auth_is_bound_to_the_captured_community() {
 }
 
 #[test]
-fn group_binding_requests_are_bound_to_the_community() {
-    let agent = "a".repeat(64);
-    let relay = "b".repeat(64);
-    let group = "33333333-3333-4333-8333-333333333333";
-    let registration = "55555555-5555-4555-8555-555555555555";
-    let mut event = EventTemplate {
-        kind: 24246,
-        created_at: 1,
-        content: String::new(),
-        tags: vec![
-            vec!["op".into(), "bind".into()],
-            vec!["p".into(), agent],
-            vec!["a".into(), format!("39000:{relay}:{group}")],
-            vec!["u".into(), "https://relay.test/agent-bindings".into()],
-            vec!["ref".into(), registration.into()],
-        ],
-    };
-    assert!(validate_event("https://relay.test", &event).is_ok());
-    assert!(validate_event("https://other.test", &event).is_err());
-    event.tags.push(vec!["op".into(), "retire".into()]);
-    assert!(validate_event("https://relay.test", &event).is_err());
-}
-
-#[test]
 fn leave_requests_sign_only_the_protected_empty_shape() {
     let leave = |content: &str, tags: Vec<Vec<String>>| EventTemplate {
         kind: 28936,

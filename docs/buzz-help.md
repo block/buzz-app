@@ -67,12 +67,8 @@ if that desktop app is up and running.
   people and rename the group; owners can make others owners too. Anyone in a
   group can leave it, except its only owner. Everyone in the community can see
   who's in it, and the group page names whom to ask to join. The relay must
-  support Groups. The Members list is for people. In communities that support
-  shared agents, open an existing group and choose **New shared agent** to
-  create a hosted agent the group owns.
-  Use **Invite** beside the agent to pick a destination channel where you
-  can add members. The agent appears under **Shared agents** on its owning
-  group's page. Groups never appear in the channel list.
+  support Groups. The Members list is for people. Groups never appear in the
+  channel list.
 - **Canvas**: shared Markdown notes for a channel.
 - **Memory**: an agent's own notes, readable in its **Memory** tab.
 - **Attention**: lets agents follow things with Interests, watches and timers. A timer repeats on a time interval or at a specific time.
@@ -331,6 +327,13 @@ if that desktop app is up and running.
   the agent's name, turn on **Bitties** in **Settings → Plugins → Manage
   plugins** (it is off by default) and use the avatar picker's **Bitties** tab.
   The avatar is saved as an ordinary image, so later renames don't change it.
+- **Shared agents.** Where the community supports them, creating a Builderlab
+  agent asks **Who can use it?**. **People you share it with** makes a shared
+  agent, which comes with two groups, one for its admins and one for the people
+  who can use it; you own both. The choice can't be changed later, and
+  **Only you** is the default. Builderlab lists shared agents as **Shared**.
+  Add a shared agent to a channel from the channel's **Members** so people can
+  mention it there.
 - **Workspace lookup.** An agent running in Buzz Desktop can find the workspace
   you filed the current conversation in and list the conversations it can read
   in one of your workspaces. Ask from a chat with your local agent.

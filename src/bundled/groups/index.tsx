@@ -14,12 +14,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     primary: true,
     route: { version: 1, validate: isGroupsRoute },
     component: ({ navigation }) => (
-      <GroupsPage
-        relay={relay}
-        navigator={navigator}
-        navigation={navigation}
-        createGroupAgent={ctx.reflect.get("builderlab")?.createGroupAgent}
-      />
+      <GroupsPage relay={relay} navigator={navigator} navigation={navigation} />
     ),
   });
 };

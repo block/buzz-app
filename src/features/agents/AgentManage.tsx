@@ -1,6 +1,6 @@
 // Owner actions on an agent that every surface showing it offers: the
 // Agents Build view and the profile panel.
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { TrashIcon } from "../../shared/design-system/icons";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
@@ -20,6 +20,47 @@ export const inSeveral = (agents: Agents, agent: Agent) =>
   agents
     .memberships(agent.pubkey)
     .some((membership) => membership.key !== agent.key && !membership.deleting);
+
+/** Whether Delete is offered: `allowed`, `pending` while the provider is
+ * still being asked, which holds Delete unavailable so a click can't start a
+ * Delete it would refuse, or `denied` when it says the owner can't. Where
+ * nothing is asked, as for a provider that can't say, it is `allowed`. */
+export type Deletion = "pending" | "allowed" | "denied";
+export function useDeletion(agents: Agents, agent: Agent): Deletion {
+  const asked = !!agents.deletion?.(agent.key);
+  const [epoch, setEpoch] = useState(0);
+  const [answer, setAnswer] = useState<{ key: string; allowed: boolean }>();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: epoch asks again after the account changed.
+  useEffect(() => {
+    const check = agents.deletion?.(agent.key);
+    if (!check) return;
+    const controller = new AbortController();
+    // Another account answers for itself: wait for it.
+    const stop = check.watch((allowed) => {
+      // A new answer for this agent applies as it is; only another account
+      // needs asking again.
+      if (allowed !== undefined) {
+        setAnswer({ key: agent.key, allowed });
+        return;
+      }
+      setAnswer(undefined);
+      setEpoch((count) => count + 1);
+    });
+    void check.ask(controller.signal).then(
+      (allowed) => {
+        if (!controller.signal.aborted) setAnswer({ key: agent.key, allowed });
+      },
+      () => {},
+    );
+    return () => {
+      controller.abort();
+      stop();
+    };
+  }, [agents, agent.key, asked, epoch]);
+  if (!asked) return "allowed";
+  if (answer?.key !== agent.key) return "pending";
+  return answer.allowed ? "allowed" : "denied";
+}
 
 /** One field list for every surface explaining shared settings. */
 export const sharedAgentSettings =
@@ -44,7 +85,9 @@ export function AgentDelete({
   agents: Agents;
   agent: Agent;
   onRemoved(): void;
-  trigger?: (open: () => void) => ReactNode;
+  /** Draws Delete's trigger. `deletion` says whether it may be used: a
+   * `pending` or `denied` one must not open. */
+  trigger?: (open: () => void, deletion: Deletion) => ReactNode;
 }) {
   const cancel = useRef<HTMLButtonElement>(null);
   const [confirming, setConfirming] = useState(false);
@@ -54,6 +97,7 @@ export function AgentDelete({
   const busy = removing || dropping;
   const [error, setError] = useState("");
   const alert = error || agent.strandedError;
+  const deletion = useDeletion(agents, agent);
   // Forgot where it couldn't reach, so Delete is what is left to press.
   const [forgot, setForgot] = useState(false);
   const memberships =
@@ -64,6 +108,8 @@ export function AgentDelete({
     (membership) => membership.deleting && !membership.connected,
   );
   const remove = async () => {
+    // Only for the account the provider has just allowed.
+    if (deletion !== "allowed") return;
     setRemoving(true);
     setError("");
     setForgot(false);
@@ -105,15 +151,25 @@ export function AgentDelete({
       setRemoving(false);
     }
   };
+  const open = () => {
+    if (deletion === "allowed") setConfirming(true);
+  };
+  // An account change or a refusal ends a confirmation already open, unless
+  // its Delete has started.
+  useEffect(() => {
+    if (deletion !== "allowed" && !busy) setConfirming(false);
+  }, [deletion, busy]);
+  if (!trigger && deletion === "denied") return null;
   return (
     <>
       {trigger ? (
-        trigger(() => setConfirming(true))
+        trigger(open, deletion)
       ) : (
         <Button
           size="compact"
           variant="ghost"
-          onClick={() => setConfirming(true)}
+          disabled={deletion === "pending"}
+          onClick={open}
         >
           <TrashIcon size={14} aria-hidden="true" /> Delete agent
         </Button>
@@ -150,7 +206,7 @@ export function AgentDelete({
             <Button
               variant="destructive"
               loading={removing}
-              disabled={dropping}
+              disabled={dropping || deletion !== "allowed"}
               onClick={() => void remove()}
             >
               Delete

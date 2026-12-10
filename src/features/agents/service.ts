@@ -1558,7 +1558,9 @@ export type AgentType<Config = unknown> = {
  * must be safe to repeat. `community` is the agent's `wss://` community. */
 export type RemoteAgentType = Readonly<{
   /** Makes the agent and resolves with its pubkey and the picture it was
-   * made with, which a retried creation keeps. Not yet its owner's. */
+   * made with, which a retried creation keeps. Not yet its owner's. A shared
+   * agent is the provider's own, so its owner signs nothing for it: it says
+   * `shared`, and `activateShared` finishes it. */
   provision(
     input: Readonly<{
       name: string;
@@ -1568,7 +1570,7 @@ export type RemoteAgentType = Readonly<{
       config?: unknown;
       signal: AbortSignal;
     }>,
-  ): Promise<Readonly<{ pubkey: string; picture?: string }>>;
+  ): Promise<Readonly<{ pubkey: string; picture?: string; shared?: true }>>;
   /** Hands over the owner's attestation (NIP-OA), which the agent attaches to
    * what it signs. The provider publishes its profile with the name and
    * picture it was made with, and starts it. */
@@ -1578,6 +1580,20 @@ export type RemoteAgentType = Readonly<{
       name: string;
       community: string;
       auth: NipOaAuthorization;
+      config?: unknown;
+      signal: AbortSignal;
+    }>,
+  ): Promise<void>;
+  /** Whether creating with `config` asks for a shared agent. A new creation
+   * resumes only an unfinished setup of the same kind. */
+  asksShared?(config: unknown): boolean;
+  /** Activates an agent `provision` made `shared`, which its owner signs
+   * nothing for. Without it, a provider cannot make shared agents. */
+  activateShared?(
+    input: Readonly<{
+      pubkey: string;
+      name: string;
+      community: string;
       config?: unknown;
       signal: AbortSignal;
     }>,
@@ -1625,6 +1641,19 @@ export type RemoteAgentType = Readonly<{
       }>,
     ): Promise<void>;
   }>;
+  /** Whether its provider lets the signed-in owner delete the agent. False
+   * hides Delete; undefined, as from a provider that can't say, leaves it. */
+  canDelete?(
+    input: Readonly<{ pubkey: string; community: string; signal: AbortSignal }>,
+  ): Promise<boolean | undefined>;
+  /** Calls `listener` with what the provider now says of the agent `pubkey`
+   * whenever a read of it settles with a different answer than before, and
+   * with undefined when the owner signs in or switches account, which
+   * forgets every answer: ask again. Returns how to stop. */
+  canDeleteChanges?(
+    pubkey: string,
+    listener: (allowed: boolean | undefined) => void,
+  ): () => void;
   /** Stops it and deletes its key. An agent already gone counts as removed. */
   remove(
     input: Readonly<{ pubkey: string; community: string; signal: AbortSignal }>,
@@ -1642,6 +1671,13 @@ export type HostedInstructions = Readonly<{
 export const HOSTED_INSTRUCTIONS_CHANGED =
   "Its instructions were changed elsewhere. Check the latest, then try again.";
 export type RegisteredAgentType = Contribution<HostedAgentType>;
+/** A hosted provider's say on whether its owner can delete an agent. */
+export type DeletionCheck = Readonly<{
+  ask(signal: AbortSignal): Promise<boolean>;
+  /** `listener` gets the agent's new answer, or undefined once the account
+   * changed and `ask` must be called again. */
+  watch(listener: (allowed: boolean | undefined) => void): () => void;
+}>;
 export type RetypePreview = Readonly<{
   /** Destination settings after applying the target type's migration policy. */
   config: unknown;
@@ -2398,6 +2434,12 @@ export type Agents = {
    * community it is in this way, one at a time; one whose community cannot
    * be reached stays, and the rejection names it. */
   remove(agent: AgentKey): Promise<void>;
+  /** How to ask whether Delete is offered for a hosted agent whose provider
+   * can say; undefined for any other. Until `ask` answers, Delete waits. It
+   * answers false only when the provider says its owner can't delete the
+   * agent, and true for any doubt. A change to the account the provider
+   * answers for rejects `ask` with an AbortError and calls `watch`ers. */
+  deletion?(agent: AgentKey): DeletionCheck | undefined;
   /** The communities the owner's agent `pubkey` is in on this device, as
    * Delete leaves them: each one's origin, whether it is connected, and
    * whether a Delete or Remove there started and hasn't finished. */
@@ -6330,9 +6372,12 @@ export class AgentsService extends Service implements Agents {
       if (picture && !listed)
         console.warn(`Agent ${name.trim()} picture is not an HTTPS image URL`);
       const binding = this.selectedBinding();
+      const shared = remote.asksShared?.(config) === true;
       const pending = this.unfinished.find(
         (setup) =>
           setup.type === type &&
+          // A shared setup is never finished as the owner's own, or back.
+          !!setup.shared === shared &&
           setup.name === name.trim() &&
           setup.relay === wssOf(binding.origin) &&
           setup.owner === binding.viewer,
@@ -6777,7 +6822,11 @@ export class AgentsService extends Service implements Agents {
   ) {
     const binding = this.selectedBinding();
     const community = wssOf(binding.origin);
-    const { pubkey, picture: made } = await remote.provision({
+    const {
+      pubkey,
+      picture: made,
+      shared,
+    } = await remote.provision({
       name,
       ...(picture ? { picture } : {}),
       community,
@@ -6806,6 +6855,7 @@ export class AgentsService extends Service implements Agents {
         relay: community,
         owner: binding.viewer,
         ...(made ? { picture: made } : {}),
+        ...(shared ? { shared: true as const } : {}),
         ...(config !== undefined ? { config } : {}),
       },
     ]);
@@ -6826,17 +6876,27 @@ export class AgentsService extends Service implements Agents {
     const binding = this.bindingOf(setup);
     if (!origin || !binding) throw new Error("Connect to its community first");
     const { signal } = binding.controller;
-    const auth = await this.authorize(pubkey, signal);
-    if (auth[1] !== setup.owner)
-      throw new Error("Sign in as the agent's owner to finish its setup");
-    await remote.activate({
+    const { config } = setup;
+    const input = {
       pubkey,
       name: setup.name,
       community: setup.relay,
-      auth,
-      ...(setup.config !== undefined ? { config: setup.config } : {}),
+      ...(config !== undefined ? { config } : {}),
       signal,
-    });
+    };
+    // Shared setups are kept apart (`SHARED_UNFINISHED_KEY`), so this is
+    // known before anything is signed.
+    if (setup.shared) {
+      // The provider owns it: nothing of its creator's is signed.
+      if (!remote.activateShared)
+        throw new Error("That agent type can't make shared agents");
+      await remote.activateShared(input);
+    } else {
+      const auth = await this.authorize(pubkey, signal);
+      if (auth[1] !== setup.owner)
+        throw new Error("Sign in as the agent's owner to finish its setup");
+      await remote.activate({ ...input, auth });
+    }
     // Live at its provider, it no longer offers what a failed Delete did.
     this.strand(binding.scope, pubkey);
     const { picture } = setup;
@@ -8109,6 +8169,34 @@ export class AgentsService extends Service implements Agents {
     if (agent.unfinished) throw new Error("Finish the agent's setup first");
     if (!remote) throw new Error("No such agent on this device");
     return { agent, remote, origin, binding };
+  }
+  deletion(key: AgentKey): DeletionCheck | undefined {
+    const agent = this.find(key);
+    if (agent?.place !== "hosted") return undefined;
+    const remote = this.types().find(
+      (entry) => entry.key === agent.type,
+    )?.remote;
+    const canDelete = remote?.canDelete;
+    if (!remote || !canDelete) return undefined;
+    return {
+      ask: async (signal) => {
+        try {
+          const answer = await canDelete.call(remote, {
+            pubkey: agent.pubkey,
+            community: agent.relay,
+            signal,
+          });
+          return answer !== false;
+        } catch (error) {
+          // A stale answer is dropped, not turned into "can delete".
+          if (error instanceof Error && error.name === "AbortError")
+            throw error;
+          return true;
+        }
+      },
+      watch: (listener) =>
+        remote.canDeleteChanges?.(agent.pubkey, listener) ?? (() => {}),
+    };
   }
   /** A hosted agent shown now, finished or not, and its provider when its
    * type is installed: an unfinished setup's may not be. */

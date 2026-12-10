@@ -2993,7 +2993,8 @@ export function createRelaySession(
           })) satisfies SnapshotRead)
       : undefined,
     configArtifactWriter: transport?.configArtifacts,
-    signGroupBinding: transport?.signGroupBinding,
+    /** The relay advertises `buzz-agent-delegation`: hosted agents can be shared. */
+    agentDelegation: transport?.agentDelegation === true,
     workflowAuthority: transport?.archiveAuthority,
     authorizeAgentLog: transport?.authorizeAgentLog,
     authorizeGit: transport?.authorizeGit,

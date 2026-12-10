@@ -16,9 +16,38 @@ import {
   clearRegistration,
   type RegistrationIntent,
 } from "../agents/registration";
-import { sessionTarget, type BuilderlabSession } from "../session";
+import { SharedAttestationError } from "../agents/shared-attestation";
+import {
+  sessionTarget,
+  type BuilderlabSession,
+  type Credential,
+} from "../session";
 
 const PREFIX = "buzz.builderlab.adapter-identity.v1:";
+const DELETION_READ_MS = 3_000;
+const DELETION_WAIT_MS = 8_000;
+/** A read still unanswered by now is given up on. */
+const DELETION_CAP_MS = 30_000;
+
+/** `work`'s result, or undefined once `ms` has passed without one. */
+function withinTime<T>(work: Promise<T>, ms: number) {
+  return new Promise<T | undefined>((resolve, reject) => {
+    const timer = setTimeout(() => resolve(undefined), ms);
+    work.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
+
+/** `read`'s result, or the rejection of `signal` first. */
+function abortable<T>(read: Promise<T>, signal: AbortSignal) {
+  return new Promise<T>((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason);
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    read
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener("abort", abort));
+  });
+}
 type Identity = {
   target: string;
   subject: string;
@@ -122,6 +151,166 @@ export function builderlabType(
       stop();
     }
   }
+  /** The community relay's key, when `community` is the one in view and its
+   * relay lets hosted agents be shared: the key signs a shared agent's
+   * receipts. */
+  function sharingRelay(community: string) {
+    const current = relay.snapshot();
+    const origin = current.origin;
+    if (
+      current.status !== "ready" ||
+      !origin ||
+      !current.session.agentDelegation ||
+      !current.session.workflowAuthority ||
+      new URL(origin).host !== new URL(community).host
+    )
+      throw new Error(
+        "Shared agents aren't available here. Open the agent's community and try again.",
+      );
+    return current.session.workflowAuthority;
+  }
+  /** Has Beekeeper attest a shared agent, then saves its settings. Its
+   * registration stays until Beekeeper has ended the setup: a retry before
+   * then recovers the same agent. */
+  async function finishShared(
+    pubkey: string,
+    community: string,
+    draft: CreationConfig | undefined,
+    saved: Identity | undefined,
+    signal: AbortSignal,
+  ) {
+    try {
+      await client.activateShared(pubkey, sharingRelay(community), signal);
+    } catch (error) {
+      if (
+        saved?.registration &&
+        error instanceof SharedAttestationError &&
+        error.terminal
+      )
+        clearRegistration(saved.registration);
+      throw error;
+    }
+    if (saved?.registration) clearRegistration(saved.registration);
+    if (!draft) return;
+    try {
+      await client.configure(pubkey, draft, signal);
+    } catch (error) {
+      if (signal.aborted) throw error;
+      // The agent is active: it stays unfinished here, to save these again.
+      throw new Error(
+        "The shared agent is ready, but its settings weren't saved. Try again.",
+      );
+    }
+  }
+  /** The sign-in's credential, or undefined without one. */
+  function signedIn() {
+    try {
+      return session.snapshot().status === "signed-in"
+        ? session.credential()
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  /** Which agents their owner can delete, for every card at once: one read
+   * without instructions for each sign-in. A read still under way is shared
+   * by whoever asks, however long it takes; one that finished is reused for a
+   * few seconds. It belongs to no card, so a card going away doesn't cancel
+   * it, and only another sign-in does. */
+  let deletionRead:
+    | {
+        credential: Credential;
+        /** When it settled; undefined while it is under way. */
+        settled?: number;
+        read: Promise<ReadonlyMap<string, boolean>>;
+        stop(): void;
+      }
+    | undefined;
+  /** The latest settled answer for each agent, under one sign-in. Every read
+   * that settles fills it, whoever started it, and every control shows its
+   * agent's entry, so what a control shows never depends on which read it
+   * waited for. */
+  const deletionAnswers = {
+    credential: undefined as Credential | undefined,
+    byKey: new Map<string, boolean>(),
+  };
+  const deletionWatchers = new Map<
+    string,
+    Set<(allowed: boolean | undefined) => void>
+  >();
+  /** Forgets every answer unless they are the sign-in's own. */
+  function ownAnswers(credential: Credential | undefined) {
+    if (deletionAnswers.credential !== credential) {
+      deletionAnswers.credential = credential;
+      deletionAnswers.byKey.clear();
+    }
+  }
+  /** The agent's last settled answer under this sign-in, if there is one. */
+  function lastKnown(credential: Credential, key: string) {
+    return deletionAnswers.credential === credential
+      ? deletionAnswers.byKey.get(key)
+      : undefined;
+  }
+  /** Takes a settled read's answers, telling only the controls of agents
+   * whose answer is new or changed. */
+  function settleDeletions(
+    credential: Credential,
+    found: ReadonlyMap<string, boolean>,
+  ) {
+    // An account that has gone has no say.
+    if (signedIn() !== credential) return;
+    ownAnswers(credential);
+    const changed: [string, boolean][] = [];
+    for (const [key, allowed] of found)
+      if (deletionAnswers.byKey.get(key) !== allowed) {
+        deletionAnswers.byKey.set(key, allowed);
+        changed.push([key, allowed]);
+      }
+    for (const [key, allowed] of changed)
+      for (const listener of [...(deletionWatchers.get(key) ?? [])])
+        listener(allowed);
+  }
+  function deletions(credential: Credential) {
+    const held = deletionRead;
+    if (
+      held?.credential === credential &&
+      (held.settled === undefined ||
+        Date.now() - held.settled < DELETION_READ_MS)
+    )
+      return held.read;
+    held?.stop();
+    const controller = new AbortController();
+    const read = client
+      .list(controller.signal, { instructions: false })
+      .then(
+        (rows) =>
+          new Map(rows.map((row) => [row.pubkey, row.canDelete !== false])),
+      );
+    const next = {
+      credential,
+      read,
+      stop: () => controller.abort(),
+    } as NonNullable<typeof deletionRead>;
+    deletionRead = next;
+    // A read that never settles is dropped, so the next ask starts another.
+    const cap = setTimeout(() => {
+      if (deletionRead === next) deletionRead = undefined;
+      controller.abort();
+    }, DELETION_CAP_MS);
+    read.then(
+      (found) => {
+        clearTimeout(cap);
+        next.settled = Date.now();
+        settleDeletions(credential, found);
+      },
+      () => {
+        clearTimeout(cap);
+        // A failed read is asked again, not remembered.
+        if (deletionRead === next) deletionRead = undefined;
+      },
+    );
+    return read;
+  }
   async function validateCreation(config: unknown, signal: AbortSignal) {
     await session.ensureSignedIn(signal);
     const catalog = await client.modelCatalog(signal);
@@ -152,7 +341,7 @@ export function builderlabType(
       instructions:
         carry.instructions ?? (saved as CreationConfig).instructions,
     }),
-    ...createCreationFields(client, session),
+    ...createCreationFields(client, session, relay),
     CreateAction: createCreationAction(session),
     ProfileActions: createProfileActions(session),
     tabs: [
@@ -176,18 +365,23 @@ export function builderlabType(
       },
     ],
     remote: {
-      provision: ({ name, picture, config, signal }) =>
+      asksShared: (config) =>
+        (config as CreationConfig | undefined)?.shared === true,
+      provision: ({ name, picture, community, config, signal }) =>
         pinned(signal, async (signal) => {
-          await validateCreation(config, signal);
+          const { shared } = await validateCreation(config, signal);
+          if (shared) sharingRelay(community);
           const agent = await client.register(
             name,
             signal,
             ({ pubkey, id }, intent) => remember(pubkey, id, intent),
             picture,
+            shared ? community : undefined,
           );
           return {
             pubkey: agent.pubkey,
             ...(agent.picture ? { picture: agent.picture } : {}),
+            ...(agent.shared ? { shared: true as const } : {}),
           };
         }),
       activate: ({ pubkey, auth, community, config, signal }) =>
@@ -205,6 +399,63 @@ export function builderlabType(
           await client.activate(pubkey, auth, community, signal);
           if (draft) await client.configure(pubkey, draft, signal);
         }),
+      activateShared: ({ pubkey, community, config, signal }) =>
+        pinned(signal, async (signal) => {
+          await session.ensureSignedIn(signal);
+          const saved = identity(pubkey);
+          const draft =
+            config === undefined
+              ? undefined
+              : await validateCreation(config, signal);
+          return finishShared(pubkey, community, draft, saved, signal);
+        }),
+      canDelete: async ({ pubkey, signal }) => {
+        const credential = signedIn();
+        // With no sign-in, Delete is left as it was; the server decides.
+        if (!credential) return undefined;
+        // A read that hangs must not hold Delete back for good: the server
+        // refuses what isn't allowed, so no answer in time leaves it offered.
+        let found: ReadonlyMap<string, boolean> | undefined;
+        try {
+          found = await withinTime(
+            abortable(deletions(credential), signal),
+            DELETION_WAIT_MS,
+          );
+        } catch (error) {
+          // A read that failed or was capped says nothing; a card or sign-in
+          // that went away says so.
+          if (signal.aborted || signedIn() !== credential) throw error;
+          return lastKnown(credential, pubkey);
+        }
+        // Until a read settles, the control shows what was last known for
+        // this sign-in, else the offered fallback.
+        if (!found) return lastKnown(credential, pubkey);
+        // Another account's answer is no answer here.
+        if (signedIn() !== credential)
+          throw new DOMException("Builderlab session changed.", "AbortError");
+        return found.get(pubkey);
+      },
+      canDeleteChanges: (pubkey, listener) => {
+        let last = signedIn();
+        const watchers =
+          deletionWatchers.get(pubkey) ??
+          new Set<(allowed: boolean | undefined) => void>();
+        deletionWatchers.set(pubkey, watchers);
+        watchers.add(listener);
+        const stop = session.subscribe(() => {
+          const now = signedIn();
+          if (now === last) return;
+          last = now;
+          ownAnswers(now);
+          listener(undefined);
+        });
+        return () => {
+          watchers.delete(listener);
+          if (!watchers.size && deletionWatchers.get(pubkey) === watchers)
+            deletionWatchers.delete(pubkey);
+          stop();
+        };
+      },
       profile: ({ signal, ...profile }) =>
         pinned(signal, async (signal) => {
           await session.ensureSignedIn(signal);

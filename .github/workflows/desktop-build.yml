@@ -112,7 +112,9 @@ jobs:
           key: macos-prerelease-${{ matrix.arch }}
           cache-all-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: $/.github/actions/buzz-cli-cache
+      # Stable/beta tag builds always compile buzz-cli fresh from source.
+      - if: inputs.release_version == ''
+        uses: $/.github/actions/buzz-cli-cache
         with:
           target: ${{ matrix.target }}
           profile: release
@@ -366,7 +368,9 @@ jobs:
         with:
           key: windows-release
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: $/.github/actions/buzz-cli-cache
+      # Stable/beta tag builds always compile buzz-cli fresh from source.
+      - if: inputs.release_version == ''
+        uses: $/.github/actions/buzz-cli-cache
         with:
           target: x86_64-pc-windows-msvc
           profile: release
@@ -464,7 +468,9 @@ jobs:
         with:
           key: linux-release
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: $/.github/actions/buzz-cli-cache
+      # Stable/beta tag builds always compile buzz-cli fresh from source.
+      - if: inputs.release_version == ''
+        uses: $/.github/actions/buzz-cli-cache
         with:
           target: x86_64-unknown-linux-gnu
           profile: release

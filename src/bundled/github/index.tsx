@@ -20,6 +20,8 @@ import {
   GitHubIssueIcon,
   GitCommitIcon,
   FolderSimpleIcon,
+  StarFilledIcon,
+  CodeIcon,
   GithubLogoIcon,
 } from "../../shared/design-system/icons/index";
 import type { PluginModule } from "../../plugins/api";
@@ -465,6 +467,7 @@ function ObjectPanel({
   retry(): void;
 }) {
   const isPull = reference.kind === "pull";
+  const isRepository = reference.kind === "repository";
   const panelHeading = usePanelHeading();
   const pull = usePullPanel(states, reference.url, isPull);
   const [openFailed, setOpenFailed] = useState(false);
@@ -594,12 +597,28 @@ function ObjectPanel({
         opening.catch(() => setOpenFailed(true));
       }}
     >
-      <div className={styles.identity}>
+      <div
+        className={styles.identity}
+        data-repository={isRepository || undefined}
+      >
         <span className={styles.icon}>
           <Icon size={22} aria-hidden="true" />
         </span>
         <div>
-          {reference.kind === "pull" ? (
+          {isRepository ? (
+            <h2 className="m-0 text-heading break-words">
+              <a
+                className={inlineStyles.link}
+                href={`https://github.com/${owner}`}
+                target="_blank"
+                rel="noreferrer"
+              >
+                {owner}
+              </a>
+              <span className={styles.repositorySeparator}> / </span>
+              {repositoryName}
+            </h2>
+          ) : reference.kind === "pull" ? (
             <>
               <div className={styles.repository}>
                 <a
@@ -631,6 +650,16 @@ function ObjectPanel({
             </>
           )}
         </div>
+        {isRepository && (
+          <a
+            className={styles.repositoryLink}
+            href={reference.url}
+            target="_blank"
+            rel="noreferrer"
+          >
+            Open on GitHub <ArrowSquareOutIcon size={16} aria-hidden="true" />
+          </a>
+        )}
         {/* Pull requests someone else opened take reviews. */}
         {gh &&
           typeof loaded === "object" &&
@@ -693,7 +722,7 @@ function ObjectPanel({
           />
         </div>
       )}
-      {reference.kind !== "pull" && (
+      {!isRepository && reference.kind !== "pull" && (
         <a
           className={styles.external}
           href={reference.url}
@@ -736,44 +765,68 @@ function ObjectPanel({
             </div>
           ) : (
             <>
-              <div className={styles.byline}>
-                {result.state && (
-                  <span
-                    className={styles.state}
-                    data-pr-state={
-                      reference.kind === "pull"
-                        ? result.state.toLowerCase()
-                        : undefined
-                    }
-                  >
-                    {StateIcon && <StateIcon size={12} aria-hidden="true" />}
-                    {result.state}
-                  </span>
-                )}
-                {result.author && (
-                  <span>
-                    by{" "}
-                    {result.authorUrl ? (
-                      <a
-                        className={inlineStyles.link}
-                        href={result.authorUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        {result.author}
-                      </a>
-                    ) : (
-                      result.author
-                    )}
-                  </span>
-                )}
-              </div>
-              {!isPull && title}
+              {!isRepository && (
+                <div className={styles.byline}>
+                  {result.state && (
+                    <span
+                      className={styles.state}
+                      data-pr-state={
+                        reference.kind === "pull"
+                          ? result.state.toLowerCase()
+                          : undefined
+                      }
+                    >
+                      {StateIcon && <StateIcon size={12} aria-hidden="true" />}
+                      {result.state}
+                    </span>
+                  )}
+                  {result.author && (
+                    <span>
+                      by{" "}
+                      {result.authorUrl ? (
+                        <a
+                          className={inlineStyles.link}
+                          href={result.authorUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          {result.author}
+                        </a>
+                      ) : (
+                        result.author
+                      )}
+                    </span>
+                  )}
+                </div>
+              )}
+              {!isPull && !isRepository && title}
+              {isRepository && result.body && (
+                <div className={styles.repositoryDescription}>
+                  <GitHubBody
+                    body={result.body}
+                    bodyHtml={result.bodyHtml}
+                    url={reference.url}
+                    refresh={load}
+                  />
+                </div>
+              )}
               {(!!result.facts.length || reference.kind === "pull") && (
-                <dl className={styles.facts}>
+                <dl
+                  className={
+                    isRepository ? styles.repositoryFacts : styles.facts
+                  }
+                >
                   {result.facts.map(([label, value]) => (
                     <div key={label}>
-                      <dt>{label}</dt>
+                      <dt>
+                        {isRepository && label === "Stars" && (
+                          <StarFilledIcon size={14} aria-hidden="true" />
+                        )}
+                        {isRepository && label === "Language" && (
+                          <CodeIcon size={16} aria-hidden="true" />
+                        )}
+                        {label}
+                      </dt>
                       <dd>
                         {typeof value !== "object" ? (
                           value
@@ -901,6 +954,7 @@ function ObjectPanel({
                   )}
                 </>
               ) : (
+                !isRepository &&
                 result.body && (
                   <GitHubBody
                     body={result.body}
@@ -938,7 +992,9 @@ function ObjectPanel({
         <p className={styles.note}>
           {loaded.signedIn
             ? "Read with your gh sign-in."
-            : "Public GitHub data · Sign in to the gh CLI to see private repositories and merge from here."}
+            : isRepository
+              ? "Public GitHub data"
+              : "Public GitHub data · Sign in to the gh CLI to see private repositories and merge from here."}
         </p>
       )}
       {openFailed && (

@@ -386,8 +386,38 @@ it("opens Command-clicked panel links in the desktop browser", async () => {
   ).toBeVisible();
 });
 
+it("keeps the repository owner and project together, with a single external action", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          owner: { login: "example" },
+          description: "Agent command center",
+          stargazers_count: 2,
+          default_branch: "main",
+        }),
+      ),
+    ),
+  );
+  const target = "https://github.com/example/project";
+  render(<GitHubPanel target={target} close={() => {}} />);
+  expect(await screen.findByText("Agent command center")).toBeVisible();
+  expect(
+    screen.getByRole("heading", { name: /example.*project/ }),
+  ).toBeVisible();
+  expect(screen.getByRole("link", { name: "example" })).toHaveAttribute(
+    "href",
+    "https://github.com/example",
+  );
+  expect(screen.getByRole("link", { name: "Open on GitHub" })).toHaveAttribute(
+    "href",
+    target,
+  );
+  expect(screen.getByText("main")).toBeVisible();
+});
+
 it.each([
-  ["https://github.com/example/project", "Repository project"],
   ["https://github.com/example/project/issues/2", "Issue #2"],
   ["https://github.com/example/project/commit/abcdef1", "Commit abcdef1"],
 ])(
@@ -1540,7 +1570,6 @@ it.each([
     "Improve the docs",
     { commit: { message: "Improve the docs", author: { name: "Fixture" } } },
   ],
-  ["", "Repository project", "example/project", {}],
 ])(
   "shows inline GitHub metadata above the title for %s",
   async (path, identity, title, details) => {

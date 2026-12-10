@@ -176,6 +176,7 @@ function setup({
   stops.push(controller.dispose);
   const channels = { status: "ready", channels: [] as ChannelSummary[] },
     profiles = new Map();
+  const ensureProfiles = vi.fn(async (_ids: readonly string[]) => {});
   const choices = {
     identities: [] as { pubkey: string; managed: boolean }[],
     // None is archived or being deleted.
@@ -268,7 +269,11 @@ function setup({
         joined: true,
       }),
     },
-    profiles: { snapshot: () => profiles, subscribe: () => () => {} },
+    profiles: {
+      snapshot: () => profiles,
+      subscribe: () => () => {},
+      ensure: ensureProfiles,
+    },
     agentChoices: { snapshot: () => choices, subscribe: () => () => {} },
     media: (url: string) => url,
     thread: () => {
@@ -322,6 +327,7 @@ function setup({
     choices,
     profiles,
     channels,
+    ensureProfiles,
   };
 }
 async function choose(user: ReturnType<typeof userEvent.setup>) {
@@ -1258,6 +1264,178 @@ it("reports a refused Copy as forward in a toast, and leaves the button's label 
   expect(refusal.closest(".buzz-toast")).not.toBeNull();
   expect(copy).toHaveTextContent(/^Copy as forward$/);
   expect(copyStatus()).toBe("");
+});
+it("mentions channel members picked from the note's @ list", async () => {
+  const user = userEvent.setup();
+  const { channels, messages, profiles } = setup();
+  const morgan = "d".repeat(64);
+  profiles.set(recipient, { name: "Avery Chen" });
+  profiles.set(morgan, { name: "Morgan Lee" });
+  channels.channels.push({
+    id: destination,
+    name: "design",
+    channelType: "stream",
+    members: [viewer, recipient, morgan],
+  } as ChannelSummary);
+  await user.click(screen.getByRole("button", { name: "Forward source" }));
+  await user.type(
+    screen.getByRole("combobox", { name: "Message recipients" }),
+    "#",
+  );
+  await user.click(await screen.findByRole("option", { name: /design/ }));
+  const note = screen.getByRole("textbox", { name: "Note (optional)" });
+  await user.type(note, "Hi @av");
+  const list = screen.getByRole("listbox", { name: "People to mention" });
+  expect(
+    within(list)
+      .getAllByRole("option")
+      .map((o) => o.textContent),
+  ).toEqual(["Avery Chen"]);
+  await user.keyboard("{Enter}");
+  expect(note).toHaveValue("Hi @Avery Chen ");
+  await user.type(note, "and @mor");
+  await user.keyboard("{Escape}");
+  expect(
+    screen.queryByRole("listbox", { name: "People to mention" }),
+  ).toBeNull();
+  expect(screen.getByRole("dialog", { name: "Forward message" })).toBeVisible();
+  await user.type(note, "gan. look (now)");
+  await user.click(screen.getByRole("button", { name: "Forward to #design" }));
+  await waitFor(() => expect(messages.forward).toHaveBeenCalledOnce());
+  const [, , , sentNote, , options] = messages.forward.mock.calls[0] ?? [];
+  // Only a picked name is a mention; the rest of the note stays literal.
+  expect(sentNote).toBe("Hi @Avery Chen and @morgan\\. look \\(now\\)");
+  expect(options).toEqual({ mentions: [recipient] });
+});
+it("forwards without mentions when the note no longer names the picked person", async () => {
+  const user = userEvent.setup();
+  const { channels, messages, profiles } = setup();
+  profiles.set(recipient, { name: "Avery Chen" });
+  channels.channels.push({
+    id: destination,
+    name: "design",
+    channelType: "stream",
+    members: [viewer, recipient],
+  } as ChannelSummary);
+  await user.click(screen.getByRole("button", { name: "Forward source" }));
+  await user.type(
+    screen.getByRole("combobox", { name: "Message recipients" }),
+    "#",
+  );
+  await user.click(await screen.findByRole("option", { name: /design/ }));
+  const note = screen.getByRole("textbox", { name: "Note (optional)" });
+  await user.type(note, "@Av");
+  await user.click(await screen.findByRole("option", { name: "Avery Chen" }));
+  await user.clear(note);
+  await user.type(note, "FYI");
+  await user.click(screen.getByRole("button", { name: "Forward to #design" }));
+  await waitFor(() => expect(messages.forward).toHaveBeenCalledOnce());
+  expect(messages.forward.mock.calls[0]?.[3]).toBe("FYI");
+  expect(messages.forward.mock.calls[0]).toHaveLength(5);
+});
+it("mentions the namesake picked at each label, and loads members it can't name yet", async () => {
+  const user = userEvent.setup();
+  const { channels, messages, profiles, ensureProfiles } = setup();
+  const first = "1".repeat(64);
+  const second = "2".repeat(64);
+  const unnamed = "3".repeat(64);
+  profiles.set(first, { name: "Sam Lee" });
+  profiles.set(second, { name: "Sam Lee" });
+  channels.channels.push({
+    id: destination,
+    name: "design",
+    channelType: "stream",
+    members: [viewer, first, second, unnamed],
+  } as ChannelSummary);
+  await user.click(screen.getByRole("button", { name: "Forward source" }));
+  await user.type(
+    screen.getByRole("combobox", { name: "Message recipients" }),
+    "#",
+  );
+  await user.click(await screen.findByRole("option", { name: /design/ }));
+  await waitFor(() => expect(ensureProfiles).toHaveBeenCalled());
+  expect(ensureProfiles.mock.calls.at(-1)?.[0]).toEqual([unnamed]);
+  const note = screen.getByRole("textbox", { name: "Note (optional)" });
+  await user.type(note, "@sam");
+  const options = within(
+    screen.getByRole("listbox", { name: "People to mention" }),
+  ).getAllByRole("option");
+  // Identical names carry distinguishing labels.
+  expect(
+    new Set(options.map((option) => option.getAttribute("aria-label"))).size,
+  ).toBe(2);
+  await user.keyboard("{Enter}");
+  await user.type(note, "and @sam");
+  await user.keyboard("{ArrowDown}{Enter}");
+  expect(note).toHaveValue("@Sam Lee and @Sam Lee ");
+  // Delete the first label; only the second person picked remains.
+  await user.click(note);
+  (note as HTMLTextAreaElement).setSelectionRange(0, 9);
+  await user.keyboard("{Backspace}");
+  expect(note).toHaveValue("and @Sam Lee ");
+  await user.click(screen.getByRole("button", { name: "Forward to #design" }));
+  await waitFor(() => expect(messages.forward).toHaveBeenCalledOnce());
+  expect(messages.forward.mock.calls[0]?.[5]).toEqual({ mentions: [second] });
+});
+it("lets Shift+Tab and IME composition pass through the @ list", async () => {
+  const user = userEvent.setup();
+  const { channels, profiles } = setup();
+  profiles.set(recipient, { name: "Avery Chen" });
+  channels.channels.push({
+    id: destination,
+    name: "design",
+    channelType: "stream",
+    members: [viewer, recipient],
+  } as ChannelSummary);
+  await user.click(screen.getByRole("button", { name: "Forward source" }));
+  await user.type(
+    screen.getByRole("combobox", { name: "Message recipients" }),
+    "#",
+  );
+  await user.click(await screen.findByRole("option", { name: /design/ }));
+  const note = screen.getByRole("textbox", { name: "Note (optional)" });
+  await user.type(note, "@av");
+  expect(note).toHaveAttribute("aria-haspopup", "listbox");
+  fireEvent.keyDown(note, { key: "Enter", isComposing: true });
+  expect(note).toHaveValue("@av");
+  const shiftTab = fireEvent.keyDown(note, { key: "Tab", shiftKey: true });
+  expect(shiftTab).toBe(true);
+  expect(note).toHaveValue("@av");
+});
+it("keeps the second of two adjacent namesakes when the first is deleted", async () => {
+  const user = userEvent.setup();
+  const { channels, messages, profiles } = setup();
+  const first = "1".repeat(64);
+  const second = "2".repeat(64);
+  profiles.set(first, { name: "Sam Lee" });
+  profiles.set(second, { name: "Sam Lee" });
+  channels.channels.push({
+    id: destination,
+    name: "design",
+    channelType: "stream",
+    members: [viewer, first, second],
+  } as ChannelSummary);
+  await user.click(screen.getByRole("button", { name: "Forward source" }));
+  await user.type(
+    screen.getByRole("combobox", { name: "Message recipients" }),
+    "#",
+  );
+  await user.click(await screen.findByRole("option", { name: /design/ }));
+  const note = screen.getByRole("textbox", {
+    name: "Note (optional)",
+  }) as HTMLTextAreaElement;
+  await user.type(note, "@sam");
+  await user.keyboard("{Enter}");
+  await user.type(note, "@sam");
+  await user.keyboard("{ArrowDown}{Enter}");
+  expect(note).toHaveValue("@Sam Lee @Sam Lee ");
+  note.setSelectionRange(0, 9);
+  fireEvent.select(note);
+  await user.keyboard("{Backspace}");
+  expect(note).toHaveValue("@Sam Lee ");
+  await user.click(screen.getByRole("button", { name: "Forward to #design" }));
+  await waitFor(() => expect(messages.forward).toHaveBeenCalledOnce());
+  expect(messages.forward.mock.calls[0]?.[5]).toEqual({ mentions: [second] });
 });
 
 it("forwards in place on a non-conversation page without leaving it, and retires on Cancel or send", async () => {

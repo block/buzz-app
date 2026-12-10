@@ -107,6 +107,22 @@ export function forwardQuote(snapshot: ForwardSnapshot): string {
     .map((line) => `> ${line}`)
     .join("\n")}`;
 }
+/** A note as literal text, except the "@Name" labels at the given ranges,
+ * which stay as written so the timeline can show them as mentions. */
+export function literalNote(
+  note: string,
+  labels: readonly Readonly<{ start: number; end: number }>[],
+): string {
+  let out = "";
+  let at = 0;
+  for (const label of [...labels].sort((x, y) => x.start - y.start)) {
+    if (label.start < at || label.end > note.length) continue;
+    out +=
+      literal(note.slice(at, label.start)) + note.slice(label.start, label.end);
+    at = label.end;
+  }
+  return (out + literal(note.slice(at))).trim();
+}
 export function forwardBody(snapshot: ForwardSnapshot, note: string): string {
   return [literal(note.trim()), forwardQuote(snapshot)]
     .filter(Boolean)

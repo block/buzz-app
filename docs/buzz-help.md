@@ -831,5 +831,7 @@ started with, plus `%USERPROFILE%\.local\bin`.
 - DMs hold up to nine people; agents don't count.
 - No one can remove a person from a DM, but anyone in it can remove any agent.
 - 10 attachments per message. Paste long text as a file.
+  On the macOS desktop app, you can also paste HEIC or TIFF screenshots as
+  image attachments.
 - A canvas holds up to 256 KiB.
 - Agents only see conversations they're in.

@@ -13895,3 +13895,74 @@ it("keeps a chosen plugin group in Peek while it answers again for the same text
     owner.dispose();
   }
 });
+
+it("disambiguates colliding DMs in Cmd-K with their unnamed agents and marks archived ones", async () => {
+  const relay = keypair(),
+    viewer = keypair(),
+    alice = keypair(),
+    archivedBot = keypair();
+  const dmPeople = "dm-alice-1to1";
+  const dmWithBot = "dm-alice-bot";
+  const events = [
+    metadata(relay, dmPeople, "DM", 1700000100, [
+      ["t", "dm"],
+      ["p", viewer.pubkey],
+      ["p", alice.pubkey],
+    ]),
+    roster(relay, dmPeople, [viewer.pubkey, alice.pubkey]),
+    metadata(relay, dmWithBot, "Group DM (3)", 1700000200, [
+      ["t", "dm"],
+      ["p", viewer.pubkey],
+      ["p", alice.pubkey],
+      ["p", archivedBot.pubkey],
+    ]),
+    roster(relay, dmWithBot, [viewer.pubkey, alice.pubkey, archivedBot.pubkey]),
+    profile(alice, { display_name: "Alice" }),
+    profile(archivedBot, { display_name: "OldBot", is_agent: true }),
+  ];
+  const owner = createRelaySession({
+    ...scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+    query(filters) {
+      return Promise.resolve(
+        events.filter((event) =>
+          filters.some((filter) => matchFilter(filter as Filter, event)),
+        ),
+      );
+    },
+  });
+  const known = { status: "ready" as const, archived: [archivedBot.pubkey] };
+  const session = {
+    ...owner.session,
+    archives: {
+      ...owner.session.archives,
+      state: (key: string) =>
+        key === archivedBot.pubkey
+          ? ("archived" as const)
+          : ("active" as const),
+      snapshot: () => known,
+    },
+  } as typeof owner.session;
+  try {
+    render(
+      <SearchResults
+        session={session}
+        query="Alice"
+        onQueryChange={() => {}}
+        input={createRef()}
+        pages={[]}
+        openNewMessage={() => {}}
+        openConversation={() => {}}
+      />,
+    );
+    const archivedOption = await screen.findByRole("option", {
+      name: /Alice · OldBot \(archived\)/,
+    });
+    expect(archivedOption).toBeVisible();
+    expect(
+      screen.getByRole("option", { name: /^Alice\s*Direct message$/ }),
+    ).toBeVisible();
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});

@@ -851,3 +851,27 @@ it("keeps cached mute from quieting unread but retains confirmed mute through re
     store.dispose();
   }
 });
+
+it("renders disambiguating live and archived agent names on colliding DM rows", () => {
+  const { session } = owner();
+  const channel: ChannelSummary = {
+    id: "dm-colliding",
+    name: "Alice, Carol",
+    channelType: "dm",
+    participants: ["alice", "carol", "bot-live", "bot-old"],
+  };
+  render(
+    <ChannelSidebarItem
+      {...itemProps(session, false, channel)}
+      dmAgents={[
+        { id: "bot-live", name: "LiveBot", archived: false },
+        { id: "bot-old", name: "OldBot", archived: true },
+      ]}
+    />,
+  );
+  expect(
+    screen.getByRole("button", {
+      name: /Alice, Carol · LiveBot, OldBot \(archived\)/,
+    }),
+  ).toBeInTheDocument();
+});

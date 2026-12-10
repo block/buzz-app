@@ -52,7 +52,11 @@ import {
   type RegisteredSidebarRows,
 } from "../../features/channel-navigation/sidebar-rows-service";
 import { avatarMedia } from "../../shared/avatar-source";
-import { dmIdentity } from "../../features/identity-names/participant-order";
+import { DmAgentSuffix } from "../../features/identity-names/DmAgentSuffix";
+import {
+  dmIdentity,
+  type DmDisambiguatingAgent,
+} from "../../features/identity-names/participant-order";
 import {
   sidebarHome,
   sidebarRowKind,
@@ -64,6 +68,7 @@ type ItemProps = {
   rowContributions?: readonly RegisteredSidebarRows[] | undefined;
   onHiddenChange?: ((id: string, hidden: boolean) => () => void) | undefined;
   channel: ChannelSummary;
+  dmAgents?: readonly DmDisambiguatingAgent[] | undefined;
   profile?: Profile | undefined;
   session: RelaySession;
   working: boolean;
@@ -171,6 +176,7 @@ function ChannelSidebarItemCore({
   chatIcon: ChatIconComponent,
   onHiddenChange,
   channel,
+  dmAgents,
   profile,
   session,
   selected,
@@ -277,6 +283,10 @@ function ChannelSidebarItemCore({
             title={channel.name}
             details={session.channelDetails}
           />
+        ) : channel.channelType === "dm" && dmAgents?.length ? (
+          <>
+            {channel.name} <DmAgentSuffix agents={dmAgents} />
+          </>
         ) : undefined
       }
       menuAction={menuAction}

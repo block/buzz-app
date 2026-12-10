@@ -17,6 +17,7 @@ const labels = {
   mention: "Mentions",
   direct: "Direct messages",
   thread: "Thread replies",
+  favorite: "New posts in Favorites",
 };
 /** A local Solo run owns its completion feedback; its reply is not a mention alert. */
 export function localSoloAgentReply(
@@ -169,6 +170,13 @@ export function bindMessageNotifications(
       !closed &&
       generation === current &&
       communities.relay.snapshot().session === owned;
+    /** Starred in the synced sidebar preferences. Before they load, a post
+     * may still qualify; its alert waits for them. */
+    const favorite = (channelId: string, settled: boolean) => {
+      const preferences = owned.sidebarPreferences.snapshot();
+      if (preferences.status !== "ready" || preferences.cached) return !settled;
+      return !!preferences.data?.starred.includes(channelId);
+    };
     const receive: IncomingListener = (messages) => {
       for (const message of messages) {
         if (!valid()) return;
@@ -180,9 +188,19 @@ export function bindMessageNotifications(
           message.messageId,
         );
         // A reply whose conversation lookup is pending may become thread
-        // attention; admission waits until the lookup decides it.
+        // attention; admission waits until the lookup decides it. A plain
+        // top-level post alerts only in a starred channel, when the viewer
+        // turned on New posts in Favorites.
         const category =
-          attention.category ?? (attention.pending ? "thread" : undefined);
+          attention.category ??
+          (attention.pending
+            ? "thread"
+            : attention.post &&
+                notifications.snapshot().preferences.categories.favorite !==
+                  false &&
+                favorite(message.channelId, false)
+              ? "favorite"
+              : undefined);
         const soloReply =
           category === "mention"
             ? localSoloAgentReply(
@@ -193,7 +211,9 @@ export function bindMessageNotifications(
             : undefined;
         if (
           !category ||
-          (attention.status !== "eligible" && !attention.pending) ||
+          (attention.status !== "eligible" &&
+            !attention.pending &&
+            category !== "favorite") ||
           soloReply === "reply"
         )
           continue;
@@ -266,9 +286,15 @@ export function bindMessageNotifications(
             }
             const whileViewing =
               notifications.snapshot().preferences.notifyWhileViewing;
+            // Preferences are settled here: an unmentioned post waited above.
+            const kind =
+              attention.category ??
+              (attention.post && favorite(message.channelId, true)
+                ? "favorite"
+                : undefined);
             if (
-              attention.status === "ineligible" ||
-              (!attention.pending && attention.category !== category) ||
+              (attention.status === "ineligible" && kind !== "favorite") ||
+              (!attention.pending && kind !== category) ||
               (!whileViewing && attention.viewing)
             )
               return false;

@@ -19,12 +19,30 @@ it("values saved before per-category sounds restore with the defaults", () => {
   );
 });
 
+it("New posts in Favorites stays off for values saved before it existed, and a saved choice is kept", () => {
+  expect(parsePreferences(stored).categories.favorite).toBe(false);
+  expect(DEFAULT_NOTIFICATION_PREFERENCES.categories.favorite).toBe(false);
+  expect(
+    parsePreferences({
+      ...stored,
+      categories: { ...stored.categories, favorite: true },
+    }).categories.favorite,
+  ).toBe(true);
+});
+
 it.each([
-  { mention: "ping", direct: "unison", thread: "doop", agent: "doodone" },
+  {
+    mention: "ping",
+    direct: "unison",
+    thread: "doop",
+    favorite: "soft",
+    agent: "doodone",
+  },
   {
     mention: "silent",
     direct: "silent",
     thread: "silent",
+    favorite: "silent",
     agent: "silent",
   },
 ])("saved sound choices round-trip: %j", (sounds) => {
@@ -53,6 +71,7 @@ it("a sound name this build lacks falls back to the default for its category onl
     mention: DEFAULT_SOUND,
     direct: DEFAULT_SOUND,
     thread: DEFAULT_SOUND,
+    favorite: DEFAULT_SOUND,
     agent: "doodone",
   });
   expect(Object.isFrozen(sounds)).toBe(true);
@@ -81,17 +100,17 @@ it("restore keeps alerts on for an unknown sound name and leaves storage untouch
   } as unknown as Window;
   const service = createNotificationPreferences(host);
   service.selectViewer(viewer);
-  expect(service.snapshot()).toEqual({
-    preferences: { ...stored, sounds: DEFAULT_NOTIFICATION_PREFERENCES.sounds },
-    error: null,
-  });
+  // A value saved before New posts in Favorites existed keeps it off.
+  const restored = {
+    ...stored,
+    categories: { ...stored.categories, favorite: false },
+    sounds: DEFAULT_NOTIFICATION_PREFERENCES.sounds,
+  };
+  expect(service.snapshot()).toEqual({ preferences: restored, error: null });
   expect(setItem).not.toHaveBeenCalled();
   expect(store.get(key)).toBe(saved);
   expect(service.update({})).toBe(true);
-  expect(JSON.parse(store.get(key) ?? "")).toEqual({
-    ...stored,
-    sounds: DEFAULT_NOTIFICATION_PREFERENCES.sounds,
-  });
+  expect(JSON.parse(store.get(key) ?? "")).toEqual(restored);
   service.dispose();
 });
 

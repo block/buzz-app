@@ -2182,9 +2182,9 @@ it("a held reader stays in place through style changes inside a row, and still h
         await Promise.resolve();
       });
     expect(region.scrollTop).toBe(400);
-    // The reader's later movement and a real height change keep the hold.
+    // The reader moves, and a real height change lands before that move's
+    // scroll event: the hold still keeps the move.
     region.scrollTop -= 50;
-    fireEvent.scroll(region);
     await act(async () => {
       scroll.size = 2500;
       list.style.height = "2500px";

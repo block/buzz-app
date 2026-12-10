@@ -38,8 +38,9 @@ const history = (page) =>
 // One mouse wheel notch, about 124px.
 const NOTCH = 6554 * 31 * (40 / 65536);
 const BLOCK = 400;
-// A step whose half is clearly past expectAnchor's 4px tolerance.
-const STEP = 14;
+// The glide frame after whose write the row shrinks. On fixed 16ms frames its
+// step is about 17px, so half of it is far past expectAnchor's 4px tolerance.
+const SHRINK_FRAME = 6;
 
 // A pointer held over history holds the row the reader reads while an older
 // page lands above it.
@@ -99,18 +100,19 @@ async function nearEnd(page, gap) {
   expect(Math.abs(at - gap)).toBeLessThan(2);
 }
 
-// Wheel one notch toward older rows. Right after the first glide write that
-// moves at least STEP px from the last scroll event's offset, in the same
-// frame, swap the block for a shorter one, as a content change would, so the
-// new scroll end lands halfway between that offset and the write. Measuring
-// the step from the end undoes half of it; the scroll range caps any larger
-// error. Steps depend on frame timing, so this waits for one long enough
-// rather than counting frames. Returns the last sampled offset, the write and
-// the scroll maximum at Virtua's list-height commit, or no commit when no
-// step was long enough.
+// Wheel one notch toward older rows and run the glide's frames 16ms apart,
+// however slow the runner's real frames are, as wheel-smoothing.spec.mjs does,
+// so every step is the same on every run. Between glide frames a real frame
+// delivers the last write's scroll event. Right after the write in
+// SHRINK_FRAME, in the same task, swap the block for a shorter one, as a
+// content change would, so the new scroll end lands halfway between the last
+// scroll event's offset and the write. Measuring the step from the end undoes
+// half of it; the scroll range caps any larger error. The rest of the glide
+// runs on real frames. Returns the last sampled offset, the write and the
+// scroll maximum at Virtua's list-height commit.
 const glideAndShrink = (page, id) =>
   history(page).evaluate(
-    async (e, [id, deltaY, height, minimum]) => {
+    async (e, [id, deltaY, height, frames]) => {
       const list = e.querySelector("ol");
       let sampled = e.scrollTop;
       let written;
@@ -130,6 +132,17 @@ const glideAndShrink = (page, id) =>
             maximum: e.scrollHeight - e.clientHeight,
           };
       }).observe(list, { attributes: true, attributeFilter: ["style"] });
+      // Hold only the frame requests made while the glide runs: its own.
+      const held = [];
+      const raf = window.requestAnimationFrame;
+      const holding = (run) => {
+        window.requestAnimationFrame = (callback) => held.push(callback);
+        try {
+          run();
+        } finally {
+          window.requestAnimationFrame = raf;
+        }
+      };
       const event = new WheelEvent("wheel", {
         bubbles: true,
         cancelable: true,
@@ -138,32 +151,31 @@ const glideAndShrink = (page, id) =>
       Object.defineProperty(event, "timeStamp", {
         value: window.__wheelGesture(),
       });
-      e.querySelector(`[data-message-id="${id}"] p`).dispatchEvent(event);
-      await new Promise((resolve) => {
-        let frames = 0;
-        // Registered after the glide's own callback each frame: runs after
-        // its write.
-        const step = () => {
-          if (sampled - e.scrollTop < minimum)
-            return ++frames < 30 ? requestAnimationFrame(step) : resolve();
-          const block = e.querySelector("[data-test-block]");
-          const shrink =
-            e.scrollHeight - e.clientHeight - (sampled + e.scrollTop) / 2;
-          const shorter = document.createElement("div");
-          shorter.style.height = `${height - shrink}px`;
-          before = list.style.height;
-          written = e.scrollTop;
-          block.replaceWith(shorter);
-          resolve();
-        };
-        requestAnimationFrame(step);
-      });
+      holding(() =>
+        e.querySelector(`[data-message-id="${id}"] p`).dispatchEvent(event),
+      );
+      const start = performance.now();
+      for (let frame = 1; frame <= frames; frame++) {
+        if (frame > 1) await new Promise(raf);
+        holding(() => {
+          for (const callback of held.splice(0)) callback(start + 16 * frame);
+        });
+      }
+      const block = e.querySelector("[data-test-block]");
+      const shrink =
+        e.scrollHeight - e.clientHeight - (sampled + e.scrollTop) / 2;
+      const shorter = document.createElement("div");
+      shorter.style.height = `${height - shrink}px`;
+      before = list.style.height;
+      written = e.scrollTop;
+      block.replaceWith(shorter);
+      for (const callback of held.splice(0)) raf(callback);
       // Virtua commits the new height from a ResizeObserver callback.
       for (let frame = 0; !commit && frame < 10; frame++)
-        await new Promise(requestAnimationFrame);
+        await new Promise(raf);
       return { prevented: event.defaultPrevented, commit };
     },
-    [id, -NOTCH, BLOCK, STEP],
+    [id, -NOTCH, BLOCK, SHRINK_FRAME],
   );
 
 test("a held reader keeps a smooth scroll toward older rows when a row shrinks in its frame", async ({
@@ -176,10 +188,7 @@ test("a held reader keeps a smooth scroll toward older rows when a row shrinks i
     const reader = await anchor(page);
     const { prevented, commit } = await glideAndShrink(page, reader.id);
     expect(prevented).toBe(true);
-    expect(
-      commit,
-      `a glide step of ${STEP}px, then a list commit`,
-    ).toBeTruthy();
+    expect(commit, "a list commit after the shrink").toBeTruthy();
     // Virtua committed the shorter list before the step's scroll event. The
     // new end stayed past the step's offset, and far enough below the last
     // scroll event's offset that measuring from the end would move the row.

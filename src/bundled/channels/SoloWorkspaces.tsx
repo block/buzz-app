@@ -705,7 +705,6 @@ export function SoloWorkspaces({
             }
             actions={
               <>
-                {trailing?.hasInteractiveDecoration && newTask}
                 {overflow}
                 {newTask == null &&
                   (trailing?.metadata == null ||
@@ -729,7 +728,7 @@ export function SoloWorkspaces({
                         )}
                     </>
                   )}
-                {!trailing?.hasInteractiveDecoration && newTask}
+                {newTask}
               </>
             }
           >
@@ -737,6 +736,7 @@ export function SoloWorkspaces({
               sectionKey={projectKey}
               groupIndex={groupIndex}
               reorderable={reorderable}
+              groupScope={sharedFrame ? "workspace" : undefined}
             >
               {primary}
             </WorkspaceDragHandle>
@@ -1365,6 +1365,7 @@ function DropProject({
     data: {
       group: reorderable,
       groupIndex,
+      groupScope: shared ? "workspace" : undefined,
       accepts: shared ? sidebarDropRowKinds(projectKey) : undefined,
     },
     disabled,
@@ -1400,6 +1401,7 @@ function WorkspaceDragHandle({
   sectionKey: string;
   groupIndex: number;
   reorderable: boolean;
+  groupScope?: string | undefined;
 }) {
   const drag = useSidebarSectionDrag(options);
   // Preserve the heading recipe's direct trigger and the composed workspace's
@@ -1472,7 +1474,8 @@ function ChatActionsMenu({
       />
       <MenuPopup
         aria-label={`Actions for ${title}`}
-        align="end"
+        side="right"
+        align="start"
         finalFocus={restoreFocus}
       >
         {menuContent}

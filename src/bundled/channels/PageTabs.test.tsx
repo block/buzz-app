@@ -437,8 +437,7 @@ it("names a thread's conversation inside it, linking where the menu's Open in ch
     kind: "conversation",
     scope: { viewer: "viewer", communityOrigin: "origin" },
     channelId: "alpha",
-    messageId: "reply",
-    threadRootId: "root",
+    messageId: "root",
     context: "channel",
   });
   page.open({ channelId: "dm", threadId: "root" });
@@ -475,8 +474,7 @@ it("opens a tab's conversation in its channel from the tab's menu", async () => 
     kind: "conversation",
     scope,
     channelId: "alpha",
-    messageId: "reply",
-    threadRootId: "root",
+    messageId: "root",
     context: "channel",
   });
   page.open({ channelId: "beta" });
@@ -493,6 +491,21 @@ it("opens a tab's conversation in its channel from the tab's menu", async () => 
       kind: "conversation",
       scope,
       channelId: "beta",
+    }),
+  );
+  // A DM's menu names where it goes.
+  page.open({ channelId: "dm" });
+  await user.pointer({
+    keys: "[MouseRight]",
+    target: screen.getByRole("tab", { name: /Alice/ }),
+  });
+  await user.click(await screen.findByRole("menuitem", { name: "Open in DM" }));
+  await vi.waitFor(() =>
+    expect(page.navigation.open).toHaveBeenLastCalledWith({
+      version: 1,
+      kind: "conversation",
+      scope,
+      channelId: "dm",
     }),
   );
 });

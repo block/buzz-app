@@ -404,6 +404,21 @@ export function useFloatingActionBar(
       const pin = row
         .querySelector("[data-message-pin]")
         ?.getBoundingClientRect();
+      const messageId =
+        row.closest<HTMLElement>("[data-message-id]")?.dataset.messageId;
+      const seamMarks =
+        compact && messageId
+          ? [
+              ...(scroller?.querySelectorAll<HTMLElement>(
+                "[data-gutter-next-message]",
+              ) ?? []),
+            ]
+              .filter((run) => run.dataset.gutterNextMessage === messageId)
+              .flatMap((run) => [
+                ...run.querySelectorAll('[data-gutter-side="right"]'),
+              ])
+              .map((mark) => mark.getBoundingClientRect())
+          : [];
       if (covered(anchor)) {
         hide();
         return;
@@ -424,17 +439,28 @@ export function useFloatingActionBar(
       }
       const start =
         Math.max(0, viewport?.left ?? rowBounds.left) + (viewport ? gap : 0);
-      const end =
+      let end =
         Math.min(
           document.documentElement.clientWidth,
           viewport?.right ?? rowBounds.right,
         ) - (viewport ? gap : 0);
-      const maxWidth = `${Math.max(0, end - start)}px`;
-      // Update the constraint only when the toolbar layout changes.
-      if (bar.style.maxWidth !== maxWidth || !bar.matches(":popover-open")) {
-        bar.style.maxWidth = maxWidth;
+      // A closed popover has no measurable size. Reveal it once to measure;
+      // an already open bar keeps its constraint through positioning frames.
+      if (!bar.matches(":popover-open")) {
+        bar.style.maxWidth = `${Math.max(0, end - start)}px`;
         bar.showPopover?.();
       }
+      // Compact actions sit above their row, beside its preceding seam. Give
+      // that mark room in the top layer without covering or clipping controls.
+      // An expanded tray moves the mark away, so it reserves nothing here.
+      const seamBottom = rowBounds.top + overlap;
+      const initialHeight = bar.offsetHeight;
+      for (const mark of seamMarks) {
+        if (mark.top < seamBottom && mark.bottom > seamBottom - initialHeight)
+          end = Math.max(start, Math.min(end, mark.left - 6));
+      }
+      const maxWidth = `${Math.max(0, end - start)}px`;
+      if (bar.style.maxWidth !== maxWidth) bar.style.maxWidth = maxWidth;
       const width = bar.offsetWidth;
       // Layout height: an opening scale transition must not move the bar.
       const height = bar.offsetHeight;

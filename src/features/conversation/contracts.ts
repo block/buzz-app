@@ -4,6 +4,7 @@ import type { Contribution, MatchOrder } from "../../plugins/contributions";
 import type { VoiceRecording } from "../relay/voice-media";
 import type { Attachment, ChannelMessage } from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
+import type { PageNavigation } from "../navigation/service";
 import type { ComposerSession } from "../messages/composer-session";
 import type { OutgoingMessage } from "../messages/outgoing-message";
 import type { Panels } from "../panels/service";
@@ -56,11 +57,18 @@ export type ComposerToolProps = Readonly<{
   insertText(text: string): boolean;
   /** Atomically insert display text and explicit notification intent at the caret.
    * Prose never resolves to identities. Membership is checked by session delivery.
-   * Like insertText, this command is revoked with the tool/destination lifetime. */
-  insertMention(recipient: Readonly<{ pubkey: string; name: string }>): boolean;
+   * Like insertText, this command is revoked with the tool/destination lifetime.
+   * `agent` says the chooser offered the recipient as an agent. */
+  insertMention(
+    recipient: Readonly<{ pubkey: string; name: string; agent?: true }>,
+  ): boolean;
   /** All-or-nothing insertion of a saved selection as individual mentions. */
   insertMentions(
-    recipients: readonly Readonly<{ pubkey: string; name: string }>[],
+    recipients: readonly Readonly<{
+      pubkey: string;
+      name: string;
+      agent?: true;
+    }>[],
   ): boolean;
   /** Replace all selected mentions in one undoable edit, preserving prose and focus.
    * An empty selection clears mentions. Rejected while editing a sent message. */
@@ -182,6 +190,11 @@ export type LinkPreviewProps = Readonly<{
   /** The message's `TargetOpener`, for targets other than `url`, such as the
    * plugin's own panel. Absent on hosts that predate it. */
   opener?: TargetOpener | undefined;
+  /** Tells the host what the card has to show. Among a message's cards the
+   * host hides the empty ones, keeping only the first when every card is
+   * empty. A card that never reports counts as `found`. Absent on hosts that
+   * predate it. */
+  report?: ((content: LinkPreviewContent) => void) | undefined;
   /** Present only when the viewer may edit the message and the link that
    * earned this card can be rewritten without losing anything the author wrote.
    * Publishes one edit that rewrites that link to `<url>`, which asks for no
@@ -189,19 +202,31 @@ export type LinkPreviewProps = Readonly<{
    * link is no longer there as drawn. */
   dismiss?: (() => Promise<void>) | undefined;
 }>;
+/** What a link preview has to show: `empty` when it adds nothing the link
+ * doesn't already say, `loading` until it knows. */
+export type LinkPreviewContent = "loading" | "found" | "empty";
+/** What a renderer that sets `drafts` gets: `messageId` is absent while the
+ * card previews a link in the composer's draft, which no message holds yet. */
+export type DraftLinkPreviewProps = Omit<LinkPreviewProps, "messageId"> &
+  Readonly<{ messageId?: string | undefined }>;
 /** Whether a link preview renderer can draw its cards. */
 export type LinkPreviewStatus = "checking" | "ready" | "needs-setup";
 /** A card below a message for one of its links. The lowest `order` among
  * matches draws it, so a plugin can claim its own URLs ahead of the default
- * web card; a component that renders nothing leaves the link without a card.
- * Links written `<url>`, in code, or naming an attachment get no card. */
+ * web card; a component that renders nothing, or only hidden elements, leaves
+ * the link without a card and takes no place among the three shown before the
+ * rest fold. Draw a placeholder while loading, so a card keeps its place.
+ * Links written `<url>`, in code, or naming an attachment get no card.
+ *
+ * With `drafts`, the card also previews the link while it is still in the
+ * composer, so the author can remove it before sending. A card for a link
+ * whose winning renderer doesn't set it waits until the message is sent. */
 export type LinkPreviewRenderer = Readonly<{
   id: string;
   title: string;
   matches(url: string): boolean;
   /** Claim strength when several renderers match a URL; see `MatchOrder`. */
   order?: MatchOrder | undefined;
-  component: ComponentType<LinkPreviewProps>;
   /** Side-effect free, like a decision provider's `status()`. While it is
    * `checking` the link has no card; while it is `needs-setup` the host draws
    * a card that opens `settings`. Absent means always `ready`. Needs
@@ -211,7 +236,17 @@ export type LinkPreviewRenderer = Readonly<{
   subscribe?: ((listener: () => void) => () => void) | undefined;
   /** The id of a Settings card this plugin registers, where setup happens. */
   settings?: string | undefined;
-}>;
+}> &
+  (
+    | Readonly<{
+        drafts?: false | undefined;
+        component: ComponentType<LinkPreviewProps>;
+      }>
+    | Readonly<{
+        drafts: true;
+        component: ComponentType<DraftLinkPreviewProps>;
+      }>
+  );
 /** Presentation for a fenced code block, chosen by its info-string language.
  * The host retains the frame and copy action; failure or removal restores the code. */
 /** Renders a language-tagged fenced code block in conversations. To also reject
@@ -296,16 +331,48 @@ export type MessageRenderer = Readonly<{
     attachment: ChannelMessage["attachments"][number],
   ): boolean;
   component: ComponentType<TargetOpener & { message: ChannelMessage }>;
+  /** True when the component is the whole message and draws its own surface:
+   * the host leaves out the message bubble's padding and fill, as it does for
+   * a diff. The bubble returns if the component fails and the text shows. */
+  ownsSurface?: boolean;
 }>;
+/** The message menu groups a message action can join. */
+export type MessageActionGroup = "primary" | "share" | "more";
 /** A message action. The host owns placement, focus and row lifetime. */
 export type MessageAction = Readonly<{
   id: string;
   title: string;
   icon?: ComponentType;
   matches(message: ChannelMessage, session: RelaySession): boolean;
+  /** Notifies rendered rows when `matches` may give a different answer for an
+   * already visible message, such as after an asynchronous check settles. */
+  subscribe?: (listener: () => void) => () => void;
   /** `menu` mounts inside the menu. `toolbar` uses a host icon button.
+   * `open` takes over the tap on a message row that opens its thread, such as
+   * a one-line thread title: the host mounts the component instead of
+   * opening the thread, and keeps Reply and the reply count opening the
+   * thread. The first matching `open` action by `order`, then contribution
+   * key, wins; it shows in no menu or toolbar there. Elsewhere it shows only
+   * at `openFallback`. Hosts that support it set
+   * `conversation.messageOpenActions`; older hosts list it in the menu.
    * Without a placement, the host adds a menu entry that opens the component. */
-  placement?: "menu" | "toolbar";
+  placement?: "menu" | "toolbar" | "open";
+  /** Where an `open` action shows on rows whose tap it does not claim, such
+   * as a title shown in full in its thread, a reply, or a title row another
+   * `open` action claims. `toolbar` uses a host icon button; `menuItem` adds
+   * a menu entry that opens the component, as an action without a placement
+   * does. Without it, the action shows nowhere on those rows. */
+  openFallback?: "toolbar" | "menuItem";
+  /** Where the action sits in the message menu, beside the host's items:
+   * `primary`, the first and most prominent group (mark as unread), `share`
+   * (reply, forward, copy) or `more` (follow thread, pin, view activity),
+   * shown in that order, with the host's edit and delete items between
+   * `share` and `more`. Defaults to `more`, as does a group the host does
+   * not know. */
+  group?: MessageActionGroup;
+  /** Sorts the action among the other plugin actions of its group, and among
+   * toolbar actions; lower first, then by contribution key. Defaults to 0. */
+  order?: number;
   /** Mounted on activation, or inside the menu for `menu`; call close() to dismiss. */
   component: ComponentType<
     TargetOpener & {
@@ -357,6 +424,7 @@ export type ConversationExtensions = Readonly<{
   codeBlocks?: ContributionReader<CodeBlockRenderer>;
   annotators?: ContributionReader<ComposerAnnotator>;
   sendGates?: ContributionReader<SendGate>;
+  detailsPolicies?: ContributionReader<DetailsPolicy>;
 }>;
 /** Decides whether a message a conversation composer is about to publish
  * goes out now. The host asks gates in contribution-key order, after the
@@ -378,6 +446,34 @@ export type SendGate = Readonly<{
   ): boolean | Readonly<{ refuse: string }>;
 }>;
 export type { OutgoingMessage };
+/** The kind of conversation a message shows in. */
+export type ConversationKind = "solo" | "dm" | "channel";
+/** Where a details message shows, for a `DetailsPolicy`. */
+export type DetailsPolicyContext = Readonly<{
+  /** A Solo chat, a DM or any other channel. */
+  conversationKind: ConversationKind;
+  /** Whether it is the last public message in this view, a channel's or a
+   * thread's. In a thread without replies, that is the root. It is not the
+   * latest details message. */
+  isLatest: boolean;
+}>;
+/** Opens a details message in full where it first shows, instead of its
+ * opening brief with Show more. Answer true to open it; any other answer,
+ * including a throw, leaves it to the host and to other policies, and any one
+ * policy that answers true opens it. Policies can only open: once one opens a
+ * message, it stays open as newer messages arrive, until the reader folds it,
+ * and the reader's own Show more or Show less always wins. Asked only in a
+ * conversation's timeline or thread, never elsewhere a message shows, and on
+ * renders until one opens it, so answer at once. The message is a frozen
+ * copy. */
+export type DetailsPolicy = Readonly<{
+  id: string;
+  title: string;
+  opensByDefault(
+    message: ChannelMessage,
+    context: DetailsPolicyContext,
+  ): true | undefined;
+}>;
 
 /** One document revision of the draft an annotator may mark: the projected text
  * completion providers observe, without the selection. `prose` lists its
@@ -523,6 +619,28 @@ export type ComposerCompletion = Readonly<{
   id: string;
   title: string;
   order?: number;
+  /** Typed keys that accept this provider's exact match (`spaceId`), as `:`
+   * closes `:tada:`. Each is Space or one punctuation or symbol character, as
+   * `KeyboardEvent.key` reports it; the host ignores any other entry. Absent,
+   * Space alone; empty, none, so only Enter, Tab or a click picks a row. Shift
+   * may type any of them; Alt (Option) may too when one is outside ASCII, as
+   * curly quotes are. A supplement's end keys are ignored.
+   *
+   * What becomes of the key depends on the picked row's edit. After a
+   * `mention` it takes the place of the space that follows the name, so
+   * `@Ann,` keeps its comma. A `text` or `mentions` edit replaces the query,
+   * followed by a space, and the key is dropped; when `:` picks a `text`
+   * edit, it is typed before the swap so Undo brings back what was typed.
+   * Inside Markdown code nothing is picked and the key is typed as usual. */
+  endKeys?: readonly string[];
+  /** How the host draws this provider's popup; absent, the plain list. Each
+   * value means "draw like Buzz's own X picker", whatever the rows are. The
+   * set is closed: a new look is a host change, and any other value is
+   * ignored. `channel` does not include the prose-only `#` gating, so a
+   * plugin's matcher must skip code and links itself. Only presentation: the
+   * agent mark, identity marks and `group` headings stay with Buzz's own
+   * providers. */
+  style?: "emoji" | "mention" | "channel";
   /** Set only by `registerCompletionSupplement`; `registerCompletion` refuses
    * it. Adds rows beside the provider that owns the caret when this one's match
    * has the same `start`; never owns it, so never opens alone. Its rows sit
@@ -563,6 +681,16 @@ export type WorkspaceSlots = Readonly<{
   trailing?: true;
   aside?: true;
   replyHold?: true;
+}>;
+/** The ordinary Solo New chat editor in a plugin-owned page. */
+export type NewChatProps = Readonly<{
+  visit: PageNavigation;
+  initialWorkspaceId?: string | undefined;
+  initialAgentPubkey?: string | undefined;
+  onCreated(result: {
+    channelId: string;
+    requestedWorkspaceId?: string | undefined;
+  }): void;
 }>;
 /** A page-owned conversation with the host's reader, composer, and side pane. */
 export type ConversationWorkspaceProps = {
@@ -647,4 +775,9 @@ export type PageTabsProps = {
   /** `false` keeps showing a tab out of its channel visit, so the page decides
    * what is read; tabs visit as Channels tabs do by default. */
   visits?: boolean | undefined;
+  /** The page's visit. While given, the tab in view, a chat or thread the
+   * viewer can read, is published as `conversationFocus` until the visit
+   * ends or another page, Settings for one, covers it. Without it the tabs
+   * publish nothing, as the host can't tell when the page leaves view. */
+  navigation?: PageNavigation | undefined;
 };

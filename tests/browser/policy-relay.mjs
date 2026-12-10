@@ -17,6 +17,7 @@ export function policyRelay({
   pending,
   discovery,
   acceptPublication,
+  newChatCreation = false,
   latencyMs = 0,
   holdOlder = true,
   holdThreadPages = false,
@@ -108,6 +109,7 @@ export function policyRelay({
   report.startupFrames = [];
   let emptyRoster = false;
   let heldContent = false;
+  const contentWaiters = [];
   const communityOf = (url) =>
     String(url).includes("secondary") ? "secondary" : "primary";
   const fault = (error) => {
@@ -140,6 +142,10 @@ export function policyRelay({
     },
     holdContent() {
       heldContent = true;
+    },
+    releaseContent() {
+      heldContent = false;
+      for (const release of contentWaiters.splice(0)) release();
     },
     holdProfiles(authors) {
       heldAuthors = new Set(authors);
@@ -318,27 +324,45 @@ export function policyRelay({
           );
         }
         if (filters.length === 2 && filters[0].kinds?.includes(39000)) {
-          // Exact channel authority lookup, distinct from sidebar preferences.
+          // Exact authority lookup or fresh write preflight, not sidebar preferences.
           const ids = filters[0]["#d"];
           expect(Array.isArray(ids)).toBe(true);
           expect(ids.length).toBeGreaterThan(0);
           expect(ids.length).toBeLessThanOrEqual(128);
           expect(new Set(ids).size).toBe(ids.length);
-          expect(filters).toEqual([
-            {
-              kinds: [39000],
-              authors: [relayAuthor],
-              "#d": ids,
-              limit: ids.length + 1,
-            },
-            {
-              kinds: [39002],
-              authors: [relayAuthor],
-              "#d": ids,
-              "#p": [viewer],
-              limit: ids.length + 1,
-            },
-          ]);
+          if (filters[0].consistency === "strong" && !filters[1]["#p"])
+            expect(filters).toEqual(
+              [39000, 39002].map((kind) => ({
+                kinds: [kind],
+                authors: [relayAuthor],
+                "#d": ids,
+                limit: 1,
+                consistency: "strong",
+              })),
+            );
+          else {
+            const consistency =
+              newChatCreation && filters[0].consistency === "strong"
+                ? { consistency: "strong" }
+                : {};
+            expect(filters).toEqual([
+              {
+                kinds: [39000],
+                authors: [relayAuthor],
+                "#d": ids,
+                limit: ids.length + 1,
+                ...consistency,
+              },
+              {
+                kinds: [39002],
+                authors: [relayAuthor],
+                "#d": ids,
+                "#p": [viewer],
+                limit: ids.length + 1,
+                ...consistency,
+              },
+            ]);
+          }
           const community = communityOf(url);
           for (const filter of filters)
             report.queries.push({ community, filter, at: performance.now() });
@@ -492,6 +516,12 @@ export function policyRelay({
         }
         const filter = filters[0],
           community = communityOf(url);
+        if (
+          newChatCreation &&
+          filter.artifact === "current" &&
+          filter.kinds?.includes(45010)
+        )
+          return Response.json([]);
         report.queries.push({ community, filter, at: performance.now() });
         if (filter.kinds?.includes(20001)) {
           expect(Object.keys(filter).sort()).toEqual([
@@ -530,15 +560,17 @@ export function policyRelay({
             });
           return Response.json(answer(community, filter));
         }
+        // Return the pending fetch (see the presence hold); a release
+        // answers it as a fresh read.
         if (heldContent && filter.kinds?.includes(9))
-          return new Promise((_resolve, reject) => {
-            if (init.signal.aborted) reject(init.signal.reason);
-            else
-              init.signal.addEventListener(
-                "abort",
-                () => reject(init.signal.reason),
-                { once: true },
-              );
+          return new Promise((resolve, reject) => {
+            const abort = () => reject(init.signal.reason);
+            if (init.signal.aborted) return abort();
+            init.signal.addEventListener("abort", abort, { once: true });
+            contentWaiters.push(() => {
+              init.signal.removeEventListener("abort", abort);
+              if (!init.signal.aborted) resolve(api.fetch(url, init));
+            });
           });
         const channel = filter["#h"]?.[0];
         // Head catch-up is an exact top-level channel window, not a batched
@@ -763,8 +795,10 @@ export function policyRelay({
                 expect(filter["#p"]).toEqual([viewer]);
                 expect(filter["#h"]).toBeUndefined();
                 expect(filter.limit).toBeUndefined();
+                // Live only, allowing for an agent's clock running behind
+                // (`OBSERVER_SKEW_SECS` in live.ts, which plain Node can't load).
                 expect(filter.since).toBeGreaterThanOrEqual(
-                  Math.floor(Date.now() / 1000) - 1,
+                  Math.floor(Date.now() / 1000) - 300 - 1,
                 );
               }
             }

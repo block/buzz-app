@@ -33,7 +33,14 @@ import {
   compareChannelAge,
 } from "./channel-labels";
 import { foldMessages } from "./fold";
-import { eventDto, hasTag, newer, tag, type RelayEvent } from "./events";
+import {
+  eventDto,
+  hasEventProof,
+  hasTag,
+  newer,
+  tag,
+  type RelayEvent,
+} from "./events";
 import { USER_STATUS_KIND } from "./user-status-policy";
 import {
   LARGE_READ_DEADLINE_MS,
@@ -62,7 +69,7 @@ import type {
 import { createMediaPreparation, saveData } from "./media";
 import { relayDebug } from "./debug";
 import { clientMetrics } from "../developer/client-metrics";
-import { MessageClock } from "./message-order";
+import { compareIds, MessageClock } from "./message-order";
 import { yieldToHost } from "./yield";
 import { locate, SEEK_PAGE, type SeekRead } from "./history-seek";
 import type { WindowPage } from "./window";
@@ -290,9 +297,16 @@ function retainAbout(events: readonly RelayEvent[], ids: ReadonlySet<string>) {
     for (const event of about.get(id) ?? []) kept.add(event.id);
   return events.filter((event) => kept.has(event.id));
 }
+/** Whether more than `limit` of `events` are row kinds. */
+function rowEventsOver(events: readonly RelayEvent[], limit: number) {
+  let count = 0;
+  for (const event of events)
+    if (channelRowKind(event.kind) && ++count > limit) return true;
+  return false;
+}
 /** Relay query order: time descending, then ID ascending at ties. */
 const newestFirst = (a: RelayEvent, b: RelayEvent) =>
-  b.created_at - a.created_at || a.id.localeCompare(b.id);
+  b.created_at - a.created_at || compareIds(a.id, b.id);
 /** Whether `event` sorts below `cursor` in relay order: unread by its page. */
 const belowCursor = (event: RelayEvent, cursor: WindowCursor) =>
   event.created_at < cursor.createdAt ||
@@ -340,6 +354,8 @@ export function createChannelStore(
         };
         /** `ids` names the channels that lost access when known; omitted means any. */
         revokeAccess(commit: () => void, ids?: readonly string[]): void;
+        /** Discard evidence of an abandoned pending chat before publishing the list. */
+        abandonAccess?(commit: () => void): void;
         previewAccessRestored?(): void;
         /** A complete roster read applied. A replica can lag, so a channel it
          * left out may still list the viewer; `unlisted` asks the writer. */
@@ -350,6 +366,10 @@ export function createChannelStore(
         verifyStored?: ReadTransport["verifyStored"];
         /** Returns true when session post-subscribe catch-up owns this demand. */
         demand?(channelId: string): boolean;
+        /** Where the relay advertises a scheduled-send release window, how
+         * much later than its created_at it may store an event (the live
+         * replay overlap); a catch-up reads that far below its kept rows. */
+        liveLag?: number;
         rosterChanged?(strong?: boolean): void;
         /** The relay advertises NIP-CL; label lookups are refused without it. */
         channelIdentity?: true | undefined;
@@ -368,11 +388,45 @@ export function createChannelStore(
     readonly ChannelMessage[],
     ReadonlyMap<string, string | undefined>
   >();
+  // What each fold read, so a fold of the same events returns its rows again.
+  const foldInputs = new WeakMap<
+    readonly ChannelMessage[],
+    Readonly<{
+      channelId: string;
+      author: string;
+      events: readonly import("./events").EventData[];
+    }>
+  >();
+  // A read returns new objects for the events it read before. The same id
+  // with a checked hash is the same signed content.
+  const sameEvent = (
+    a: import("./events").EventData | undefined,
+    b: import("./events").EventData,
+  ) => a === b || (a?.id === b.id && hasEventProof(a) && hasEventProof(b));
+  const sameEvents = (
+    a: readonly import("./events").EventData[],
+    b: readonly import("./events").EventData[],
+  ) =>
+    a.length === b.length &&
+    b.every((event, index) => sameEvent(a[index], event));
+  /** Fold a channel's events. `previous` rows, from an earlier fold, come
+   * back as they are when that fold read the same events in the same order
+   * and no owner answer it used has changed. */
   const foldChannelMessages = (
     channelId: string,
     author: string,
     events: readonly import("./events").EventData[],
-  ) => {
+    previous?: readonly ChannelMessage[],
+  ): readonly ChannelMessage[] => {
+    const input = previous && foldInputs.get(previous);
+    if (
+      previous &&
+      input?.channelId === channelId &&
+      input.author === author &&
+      sameEvents(input.events, events) &&
+      !ownersChanged(foldOwners.get(previous))
+    )
+      return previous;
     const started = performance.now();
     const owners = new Map<string, string | undefined>();
     const rows = foldMessages(channelId, author, events, {
@@ -384,6 +438,7 @@ export function createChannelStore(
       },
     });
     foldOwners.set(rows, owners);
+    foldInputs.set(rows, { channelId, author, events });
     clientMetrics.cpu("fold", performance.now() - started, events.length);
     return rows;
   };
@@ -394,6 +449,24 @@ export function createChannelStore(
     [...owners].some(
       ([pubkey, owner]) => directory.queries.owner?.(pubkey) !== owner,
     );
+  // What each tail preview fold depended on: its owner answers and which head
+  // events it included. Marks, not the events, so a tail does not keep an
+  // evicted head alive.
+  const previewFolds = new WeakMap<
+    object,
+    {
+      owners: ReadonlyMap<string, string | undefined> | undefined;
+      head: number | undefined;
+    }
+  >();
+  const headMarks = new WeakMap<readonly RelayEvent[], number>();
+  let headMark = 0;
+  const markHead = (events: readonly RelayEvent[] | undefined) => {
+    if (!events) return;
+    const mark = headMarks.get(events) ?? ++headMark;
+    headMarks.set(events, mark);
+    return mark;
+  };
   const {
     maxWindows = 3,
     unavailableReason,
@@ -456,6 +529,7 @@ export function createChannelStore(
         options.maxDiscoveryBytes,
       )
     : null;
+  let publishedDiscoveryRevision = discovery?.revision ?? 0;
   // Restored metadata needs confirmation independently of roster progress/retries.
   const pendingMetadata = new Set<string>();
   /** A `confirmMetadata` read is in flight; one that failed left its
@@ -463,7 +537,24 @@ export function createChannelStore(
   let confirmingMetadata = false,
     metadataOwed = false;
   const checkedMetadata = new Set<string>();
-  const heads = new ByteLru<Head>(maxHeads, maxHeadBytes);
+  // `byteSize` of a head, without serializing its retained events and rows
+  // again: each list is sized once per member.
+  const heads = new ByteLru<Head>(
+    maxHeads,
+    maxHeadBytes,
+    undefined,
+    (head) =>
+      byteSize({
+        ...head,
+        rows: [],
+        events: [],
+        ...(head.notices ? { notices: [] } : {}),
+      }) -
+      (head.notices ? 6 : 4) +
+      listByteSize(head.rows) +
+      listByteSize(head.events) +
+      (head.notices ? listByteSize(head.notices) : 0),
+  );
   const windows = new Map<string, WindowState>();
   const tails = new ByteLru<{
     events: readonly RelayEvent[];
@@ -588,8 +679,10 @@ export function createChannelStore(
     const sameChannels =
       channels.length === list.channels.length &&
       channels.every((channel, index) => channel === list.channels[index]);
+    const discoveryRevision = discovery?.revision ?? 0;
     if (
       !discoveryChanged &&
+      discoveryRevision === publishedDiscoveryRevision &&
       sameChannels &&
       next.status === list.status &&
       next.coverage === list.coverage &&
@@ -605,6 +698,7 @@ export function createChannelStore(
       directory.protect(
         list.channels.flatMap((channel) => channel.participants ?? []),
       );
+    publishedDiscoveryRevision = discoveryRevision;
     notify(listListeners);
   }
   /** A head read replaces a detached segment: its rows and floor go with it.
@@ -760,10 +854,13 @@ export function createChannelStore(
     state.snapshot = idleWindow(state.channelId);
     notify(windowListeners.get(state.channelId));
   }
-  function trim() {
+  function trim(protectedWindow?: WindowState) {
     while (windows.size > maxWindows) {
       const oldest = [...windows.values()].find(
-        (state) => !prepared || !windowListeners.get(state.channelId)?.size,
+        (state) =>
+          !prepared ||
+          (state !== protectedWindow &&
+            !windowListeners.get(state.channelId)?.size),
       );
       if (!oldest) break; // Never discard a mounted reader's anchor for speculation.
       evict(oldest);
@@ -799,7 +896,9 @@ export function createChannelStore(
       generation: 0,
     };
     windows.set(channelId, state);
-    trim();
+    // A reader can ensure its window before attaching its listener. Keep the
+    // new window through insertion so live demand can find it.
+    trim(state);
     return state;
   }
   const authorized = (id: string) => discovery?.canAccess(id) ?? false;
@@ -1427,13 +1526,32 @@ export function createChannelStore(
         throw new DOMException("Stale request", "AbortError");
       const retained = heads.peek(channelId);
       if (retained?.events === events) return retained;
-      head = {
-        rows: freezeArray(
-          foldChannelMessages(channelId, transport.relayAuthor, page.events),
+      const rows = freezeArray(
+        foldChannelMessages(
+          channelId,
+          transport.relayAuthor,
+          page.events,
+          retained?.rows,
         ),
+      );
+      // The reused rows share text with the events they came from. Keep those
+      // events and take the new signed bounds for the current cursor.
+      const retainedPage =
+        retained && rows === retained.rows
+          ? retained.events.filter((event) => event.kind !== 39006)
+          : undefined;
+      let retainedIndex = 0;
+      head = {
+        rows,
         cursor: page.cursor,
         hasMore: page.hasMore,
-        events,
+        events: retainedPage
+          ? events.map((event) =>
+              event.kind === 39006
+                ? event
+                : (retainedPage[retainedIndex++] ?? event),
+            )
+          : events,
         // Notices outside the channel are left to the window's own read,
         // which rejects them (see `fillNotices`).
         ...(notices?.every(
@@ -1456,7 +1574,7 @@ export function createChannelStore(
       };
       if (
         head.rows.length > maxHistoryRows ||
-        byteSize(head.rows) > maxHistoryBytes
+        listByteSize(head.rows) > maxHistoryBytes
       )
         throw new Error("Channel head exceeds the read budget");
     } catch (error) {
@@ -1570,9 +1688,15 @@ export function createChannelStore(
         freezeArray(
           foldChannelMessages(state.channelId, transport.relayAuthor, events),
         );
-      const over = (events: readonly RelayEvent[], folded = fold(events)) =>
-        folded.length > maxHistoryRows ||
-        listByteSize(events) > maxHistoryBytes;
+      // A fold makes at most one row per row event, so a slide's trial
+      // windows fold only when their row events pass the row limit.
+      const over = (
+        events: readonly RelayEvent[],
+        folded?: readonly ChannelMessage[],
+      ) =>
+        listByteSize(events) > maxHistoryBytes ||
+        (rowEventsOver(events, maxHistoryRows) &&
+          (folded ?? fold(events)).length > maxHistoryRows);
       let rows = fold(retained);
       // An older page past the budget slides the window down to it.
       let ceiling: number | undefined;
@@ -2728,7 +2852,7 @@ export function createChannelStore(
                 tag(event, "d"),
             )
             .sort(
-              (a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id),
+              (a, b) => b.created_at - a.created_at || compareIds(a.id, b.id),
             );
           const last = members.at(-1);
           if (
@@ -2785,7 +2909,7 @@ export function createChannelStore(
               tag(event, "d"),
           )
           .sort(
-            (a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id),
+            (a, b) => b.created_at - a.created_at || compareIds(a.id, b.id),
           );
         for (const event of members) {
           const id = tag(event, "d");
@@ -3335,7 +3459,7 @@ export function createChannelStore(
       landed();
       // Relay query order is time descending, then ID ascending (also at ties).
       const last = [...page]
-        .sort((a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id))
+        .sort((a, b) => b.created_at - a.created_at || compareIds(a.id, b.id))
         .at(-1);
       if (
         !last ||
@@ -4326,6 +4450,7 @@ export function createChannelStore(
   }
   const queries: ChannelQueries = Object.freeze({
     list: () => list,
+    discoveryRevision: () => publishedDiscoveryRevision,
     get: (id: string) => {
       const channel = discovery?.get(id);
       const metadataCached = savedMetadata(id);
@@ -4358,14 +4483,22 @@ export function createChannelStore(
       setList({ ...list, channels: discovery.channels() }, true);
     },
     abandon(channelId: string) {
+      const wasAuthorized = authorized(channelId);
       if (!discovery?.abandon(channelId)) return;
-      const state = windows.get(channelId);
-      if (state && !authorized(channelId)) evict(state);
-      setList({ ...list, channels: discovery.channels() }, true);
+      const commit = () => {
+        const state = windows.get(channelId);
+        if (state && !authorized(channelId)) evict(state);
+        setList({ ...list, channels: discovery.channels() }, true);
+      };
+      if (wasAuthorized && !authorized(channelId) && transport?.abandonAccess)
+        transport.abandonAccess(commit);
+      else commit();
     },
     resolve,
     searchPublic,
     findLabeled,
+    channelIdentity: () =>
+      transport ? transport.channelIdentity === true : undefined,
     matchPublic,
     readDirectory,
     anyChannel,
@@ -4697,24 +4830,6 @@ export function createChannelStore(
   let previousLocal = new Map(
     (local?.snapshot() ?? []).map((item) => [item.event.id, item]),
   );
-  // What each tail preview this listener computed depended on: its fold's
-  // owner answers and which head events it included. Marks, not the events,
-  // so a tail does not keep an evicted head alive.
-  const previewFolds = new WeakMap<
-    object,
-    {
-      owners: ReadonlyMap<string, string | undefined> | undefined;
-      head: number | undefined;
-    }
-  >();
-  const headMarks = new WeakMap<readonly RelayEvent[], number>();
-  let headMark = 0;
-  const markHead = (events: readonly RelayEvent[] | undefined) => {
-    if (!events) return;
-    const mark = headMarks.get(events) ?? ++headMark;
-    headMarks.set(events, mark);
-    return mark;
-  };
   const unsubscribeStatuses = transport?.statuses?.subscribe(() => {
     profileSave ??= setTimeout(saveProfiles, 1000);
   });
@@ -4822,20 +4937,31 @@ export function createChannelStore(
         if (event.tags.some((tag) => tag[0] === "h" && tag[1] === channelId))
           merged.set(event.id, event);
       const retained = [...merged.values()]
-        .sort((a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id))
+        .sort((a, b) => b.created_at - a.created_at || compareIds(a.id, b.id))
         .slice(0, 256);
-      const preview = windows.has(channelId)
-        ? tails.peek(channelId)?.preview
-        : messagePreview(
-            foldChannelMessages(channelId, transport.relayAuthor, [
-              ...new Map(
-                [...(heads.peek(channelId)?.events ?? []), ...retained].map(
-                  (event) => [event.id, event],
-                ),
-              ).values(),
-            ]),
-          );
+      const previous = tails.peek(channelId);
+      const head = heads.peek(channelId)?.events;
+      const folded = previous && previewFolds.get(previous);
+      // Events seen before leave the preview as their last fold found it.
+      let inputs =
+        folded &&
+        folded.head === markHead(head) &&
+        !ownersChanged(folded.owners) &&
+        sameEvents(previous.events, retained)
+          ? folded
+          : undefined;
+      let preview = previous?.preview;
+      if (!windows.has(channelId) && !inputs) {
+        const rows = foldChannelMessages(channelId, transport.relayAuthor, [
+          ...new Map(
+            [...(head ?? []), ...retained].map((event) => [event.id, event]),
+          ).values(),
+        ]);
+        preview = messagePreview(rows);
+        inputs = { owners: foldOwners.get(rows), head: markHead(head) };
+      }
       const tail = { events: retained, preview };
+      if (inputs) previewFolds.set(tail, inputs);
       tails.set(channelId, tail, tailBytes(tail));
     }
     for (const state of windows.values()) {
@@ -5316,6 +5442,45 @@ export function createChannelStore(
             throw new DOMException("Stale live catch-up", "AbortError");
           accept(page.events);
           contiguous = reached(page);
+        }
+        // A late event (a scheduled send released within its window) keeps an
+        // older created_at, so it can sit below the kept row reached, where no
+        // older page goes. Read on through the overlap below the newest kept
+        // row, within the kept rows; the window's cursor stays where it was.
+        // Continuity is already settled, so its own page bound only stops it.
+        const keptAt = retained.events
+          .filter((event) => kept.has(event.id))
+          .map((event) => event.created_at);
+        const lag = transport?.liveLag;
+        if (contiguous && keptAt.length && lag !== undefined) {
+          const floor = Math.max(
+            Math.max(...keptAt) - lag,
+            Math.min(...keptAt),
+          );
+          let gap: Page = page;
+          let oldest = Math.min(...gap.events.map((event) => event.created_at));
+          for (
+            let pages = 0;
+            gap.hasMore &&
+            gap.cursor &&
+            oldest > floor &&
+            pages < CATCH_UP_PAGES;
+            pages++
+          ) {
+            gap = (
+              await readPage(channelId, gap.cursor, {
+                signal: controller.signal,
+                priority,
+              })
+            ).page;
+            if (!valid())
+              throw new DOMException("Stale live catch-up", "AbortError");
+            accept(gap.events);
+            oldest = Math.min(
+              oldest,
+              ...gap.events.map((event) => event.created_at),
+            );
+          }
         }
         if (!valid())
           throw new DOMException("Stale live catch-up", "AbortError");

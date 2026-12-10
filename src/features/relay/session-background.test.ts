@@ -160,3 +160,63 @@ it("tells subscribers at once of access changes and the viewer's own messages in
     h.dispose();
   }
 });
+
+it("tells background subscribers within one tick, while open threads, notifications, live listeners and revocations stay immediate", () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(epoch * 1000);
+  const h = background();
+  const incoming: string[] = [];
+  const live: string[] = [];
+  h.owner.session.subscribeIncoming((messages) => {
+    for (const message of messages) incoming.push(message.messageId);
+  });
+  h.owner.session.subscribeLive((batch) => {
+    for (const event of batch.events) live.push(event.id);
+  });
+  try {
+    // A background message waits at most one tick, and steady traffic does
+    // not push that tick back.
+    const before = h.heard.list;
+    const first = h.say(keypair(), "c1");
+    expect(incoming).toEqual([first.id]);
+    expect(live).toEqual([first.id]);
+    vi.advanceTimersByTime(BACKGROUND_MS - 10);
+    h.say(keypair(), "c2");
+    expect(h.heard.list).toBe(before);
+    vi.advanceTimersByTime(10);
+    expect(h.heard.list).toBeGreaterThan(before);
+
+    // An open thread shows its conversation until it closes. Each message
+    // here is a second newer, so it leads the preview.
+    const root = h.say(keypair(), "c5");
+    vi.advanceTimersByTime(1000);
+    const thread = h.owner.session.thread("c5", root.id);
+    const opened = h.heard.list;
+    h.say(keypair(), "c5");
+    expect(h.heard.list).toBeGreaterThan(opened);
+    thread.dispose();
+    vi.advanceTimersByTime(1000);
+    const closed = h.heard.list;
+    h.say(keypair(), "c5");
+    expect(h.heard.list).toBe(closed);
+    vi.advanceTimersByTime(BACKGROUND_MS);
+    expect(h.heard.list).toBeGreaterThan(closed);
+
+    // A revocation tells what background batches still owe, at once, and the
+    // next tick owes nothing more.
+    h.say(keypair(), "c6");
+    const owed = h.heard.list;
+    h.live.receive([roster(h.relay, "c7", [], epoch + 60)]);
+    expect(h.heard.list).toBeGreaterThan(owed);
+    expect(
+      h.owner.session.channels
+        .list()
+        .channels.some((channel) => channel.id === "c7"),
+    ).toBe(false);
+    const settled = h.heard.list;
+    vi.advanceTimersByTime(BACKGROUND_MS);
+    expect(h.heard.list).toBe(settled);
+  } finally {
+    h.dispose();
+  }
+});

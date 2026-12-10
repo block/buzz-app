@@ -11,6 +11,7 @@ import {
   type ReactNode,
   type ComponentProps,
 } from "react";
+import { flushSync } from "react-dom";
 import { Avatar } from "./Avatar";
 import styles from "./AvatarStack.module.css";
 import { oneOf, pluginProps, records, str, validator } from "../plugin-props";
@@ -85,9 +86,15 @@ export function AvatarStack({
       measure();
       return;
     }
-    // Its first callback comes after layout and before paint, so mounting
-    // forces no extra layout and never paints an unmeasured stack.
-    const observer = new ResizeObserver(measure);
+    // Its first callback comes after layout and before paint, but React
+    // renders state set there after paint. Flush that first measure so the
+    // stack paints measured; flushing later ones would loop the observer.
+    let first = true;
+    const observer = new ResizeObserver(() => {
+      if (first) flushSync(measure);
+      else measure();
+      first = false;
+    });
     observer.observe(element);
     if (badge) observer.observe(badge);
     return () => observer.disconnect();

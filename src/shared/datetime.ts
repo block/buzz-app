@@ -98,7 +98,11 @@ function dateFormats() {
 
 /** `date` as "Dec 9", or "Dec 9, 2025" with `year`, in US English. */
 export const formatUsMonthDay = (date: Date, year: boolean) =>
-  (year ? dateFormats().usMonthDayYear : dateFormats().usMonthDay).format(date);
+  Number.isNaN(date.getTime())
+    ? "Invalid Date"
+    : (year ? dateFormats().usMonthDayYear : dateFormats().usMonthDay).format(
+        date,
+      );
 
 const days = new Map<number, string>();
 let daysZone: string | undefined;

@@ -54,9 +54,9 @@ export function soloChannelMetadata(event: RelayEvent): boolean {
   );
 }
 
-/** Explicit signed public metadata: readable and joinable by any viewer. */
 // Per signed metadata event: every access check of a public channel asks.
 const opens = new WeakMap<RelayEvent, boolean>();
+/** Explicit signed public metadata: readable and joinable by any viewer. */
 export function openMetadata(event: RelayEvent): boolean {
   let open = opens.get(event);
   if (open === undefined) {

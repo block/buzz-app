@@ -220,7 +220,9 @@ if that desktop app is up and running.
   keep all handles literal. Use Paste as plain text to keep all pasted handles literal.
 - **Messages.** Hover or right-click a message to react, **Reply**, copy a link,
   forward it, or start a chat about it. On an agent's reply, **View activity**
-  shows what it did. **Reply** on a reply copied to the channel with **Send to
+  shows what it did. Collapsed agent activity shows its first message’s time,
+  following your timestamp settings; expand it for individual message times.
+  **Reply** on a reply copied to the channel with **Send to
   channel** continues the thread it came from, unless the copy has replies or a
   draft reply of its own, or its original thread was found deleted. A link
   written as `<https://…>`, or `[label](<https://…>)`, gets no preview. **Link

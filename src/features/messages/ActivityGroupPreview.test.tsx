@@ -660,8 +660,11 @@ it("opens contained history and keeps focus on the collapse control", () => {
   expect(screen.queryByText("Checking the layout")).toBeNull();
 });
 
-it("keeps the primary avatar on the activity bubble without repeating an anchored byline", () => {
-  const history = [{ ...step, id: "one" }, step];
+it("keeps the primary avatar and activity start time without repeating an anchored byline", () => {
+  const history = [
+    { ...step, id: "one" },
+    { ...step, createdAt: step.createdAt + 120 },
+  ];
   const renderGroup = (rows: ChannelMessage[]) => {
     const group = activityPresentation(rows, undefined, new Set(["agent"]))
       .groups[0];
@@ -677,12 +680,29 @@ it("keeps the primary avatar on the activity bubble without repeating an anchore
     );
   };
   const view = render(renderGroup(history));
+  const expectStartTime = () => {
+    expect(view.container.querySelector("time")).toHaveAttribute(
+      "datetime",
+      new Date(step.createdAt * 1000).toISOString(),
+    );
+    expect(
+      view.container.querySelector('time [aria-hidden="true"]'),
+    ).toBeVisible();
+  };
+  expectStartTime();
   expect(screen.getByRole("img", { name: "Studio assistant" })).toBeVisible();
   expect(screen.getByText("Studio assistant", { exact: true })).toBeVisible();
   const { audience: _, ...reply } = step;
-  view.rerender(renderGroup([{ ...reply, id: "reply" }, ...history]));
+  view.rerender(
+    renderGroup([
+      { ...reply, id: "reply", createdAt: step.createdAt - 60 },
+      ...history,
+      { ...step, id: "appended", createdAt: step.createdAt + 600 },
+    ]),
+  );
   expect(screen.queryByText("Studio assistant", { exact: true })).toBeNull();
   expect(screen.getByRole("img", { name: "Studio assistant" })).toBeVisible();
+  expectStartTime();
   view.rerender(
     renderGroup([
       { ...reply, id: "reply" },
@@ -706,6 +726,54 @@ it("keeps the primary avatar on the activity bubble without repeating an anchore
   );
   expect(screen.getByText("Studio assistant", { exact: true })).toBeVisible();
 });
+
+it.each(["solo", "stream"] as const)(
+  "keeps the activity start accessible while following timestamp visibility in %s chats",
+  (channelType) => {
+    const owner = createRelaySession(null);
+    const list = {
+      ...owner.session.channels.list(),
+      channels: [{ id: step.channelId, name: "Activity", channelType }],
+    };
+    const session = {
+      ...owner.session,
+      channels: { ...owner.session.channels, list: () => list },
+    };
+    const group = activityPresentation([step], undefined, new Set(["agent"]))
+      .groups[0];
+    if (!group) throw new Error("Missing activity group");
+    const view = render(
+      <ActivityGroupPreview
+        session={session}
+        group={group}
+        profiles={new Map()}
+        media={() => undefined}
+        expanded={false}
+        onToggle={() => {}}
+      />,
+    );
+    try {
+      const time = () => view.container.querySelector("time");
+      const visibleTime = () => time()?.querySelector('[aria-hidden="true"]');
+      expect(visibleTime()).toBeVisible();
+      act(() => setClockPreference({ messageTimestamps: "hide-solo" }));
+      expect(!!visibleTime()).toBe(channelType !== "solo");
+      act(() => setClockPreference({ messageTimestamps: "hide" }));
+      expect(visibleTime()).toBeNull();
+      expect(time()).toHaveAttribute(
+        "datetime",
+        new Date(step.createdAt * 1000).toISOString(),
+      );
+      expect(time()?.querySelector(".sr-only")).not.toBeEmptyDOMElement();
+      act(() => setClockPreference({ messageTimestamps: "show" }));
+      expect(visibleTime()).toBeVisible();
+    } finally {
+      view.unmount();
+      owner.dispose();
+      setClockPreference({ messageTimestamps: "show" });
+    }
+  },
+);
 
 it("uses channel-qualified names for the excerpt and participant avatars", () => {
   const primary = keypair().pubkey;

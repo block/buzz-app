@@ -15,10 +15,12 @@ export function AgentResponsePreview({
   children,
   stackPrevious = false,
   bylineHint,
+  timestamp,
   canOpenProfile,
   openProfile,
 }: {
   bylineHint?: ReactNode;
+  timestamp?: ReactNode;
   stackPrevious?: boolean;
   name: string;
   pubkey: string;
@@ -105,28 +107,33 @@ export function AgentResponsePreview({
               })}
             </span>
           </div>
-          {!stackPrevious && (
+          {(!stackPrevious || timestamp) && (
             <div className={styles.messageHeader}>
               <div className={styles.byline}>
-                <strong className={styles.author}>
-                  <Author
-                    type={nameClick ? "button" : undefined}
-                    className={
-                      nameClick
-                        ? `${styles.agentProfileButton} ${styles.authorLink}`
-                        : undefined
-                    }
-                    data-buzz-ui={nameClick ? "" : undefined}
-                    onClick={nameClick}
-                  >
-                    <RobotIcon
-                      aria-hidden="true"
-                      className={styles.authorAgentIcon}
-                    />
-                    {name}
-                  </Author>
-                </strong>
-                {bylineHint}
+                {!stackPrevious && (
+                  <>
+                    <strong className={styles.author}>
+                      <Author
+                        type={nameClick ? "button" : undefined}
+                        className={
+                          nameClick
+                            ? `${styles.agentProfileButton} ${styles.authorLink}`
+                            : undefined
+                        }
+                        data-buzz-ui={nameClick ? "" : undefined}
+                        onClick={nameClick}
+                      >
+                        <RobotIcon
+                          aria-hidden="true"
+                          className={styles.authorAgentIcon}
+                        />
+                        {name}
+                      </Author>
+                    </strong>
+                    {bylineHint}
+                  </>
+                )}
+                {timestamp}
               </div>
             </div>
           )}

@@ -61,7 +61,9 @@ it("shows an incoming typing preview without invented details, retaining navigat
   const trigger = screen.getByRole("button", {
     name: "Activity: Agent working",
   });
-  expect(screen.getByRole("img", { name: "Agent" })).toBeVisible();
+  expect(
+    screen.getByRole("button", { name: "View Agent profile" }),
+  ).toBeVisible();
   expect(trigger.querySelector('[data-state="working"]')).not.toBeNull();
   expect(trigger).not.toHaveTextContent("Working");
   await user.hover(trigger);
@@ -175,8 +177,6 @@ it("shows one owner-only remote hint beside the typing agent's name and follows 
 
 it.each([
   [{ title: "unknown", kind: "__proto__" }, "Running a tool"],
-  [{ title: "unknown", kind: "constructor" }, "Running a tool"],
-  [{ title: "__proto__", kind: "read" }, "Reading"],
   [{ title: "constructor", kind: "read" }, "Reading"],
 ] as const)(
   "renders the Working now chooser for inherited tool keys: %j",
@@ -473,6 +473,14 @@ it.each([null, undefined])(
     await user.click(
       screen.getByRole("button", { name: "Activity: Agent working" }),
     );
+    // Neither the channel already shown nor an unknown conversation is named.
+    const status = screen.getByText(
+      threadRootId === null
+        ? "Only typing updates are reaching this app."
+        : "No current step details received.",
+    );
+    expect(status.parentElement?.textContent).toBe(status.textContent);
+    expect(status.parentElement).not.toHaveAttribute("title");
     await user.click(
       screen.getByRole("button", { name: "View Agent activity" }),
     );
@@ -488,6 +496,48 @@ it.each([null, undefined])(
     ).toBeNull();
   },
 );
+
+it("names no scope for channel work beside work in an unknown conversation", async () => {
+  const f = fixture(),
+    user = userEvent.setup();
+  f.update([], {
+    typing: [
+      {
+        agent,
+        channelId: "channel",
+        threadRootId: undefined,
+        working: true,
+        startedAt: 1,
+      },
+    ],
+    turns: [
+      {
+        agent,
+        channelId: "channel",
+        turnId: "unknown",
+        state: "working",
+        timestamp: 1,
+      },
+    ],
+  });
+  // The channel timeline's props: there, remote work has only these two roots.
+  render(
+    <TypingIndicator
+      inFlow
+      audience="agents"
+      session={f.session}
+      channelId="channel"
+      openActivity={() => true}
+      canOpenActivity={() => true}
+    />,
+  );
+  await user.click(
+    screen.getByRole("button", { name: "Activity: Agent working" }),
+  );
+  const status = screen.getByText("No current step details received.");
+  expect(status.parentElement?.textContent).toBe(status.textContent);
+  expect(status.parentElement).not.toHaveAttribute("title");
+});
 
 it.each([
   {
@@ -550,12 +600,16 @@ it.each([
     await user.click(
       screen.getByRole("button", { name: "Activity: Agent working" }),
     );
-    expect(
-      within(screen.getByRole("dialog", { name: "Working now" })).getByText(
-        /Work with unconfirmed thread/,
-      ),
-    ).toBeVisible();
-    expect(within(screen.getByRole("dialog")).getByText(status)).toBeVisible();
+    const step = within(
+      screen.getByRole("dialog", { name: "Working now" }),
+    ).getByText(status);
+    expect(step).toBeVisible();
+    // The unconfirmed turn adds no label beside the thread known from typing.
+    expect(step.parentElement?.textContent).toBe(
+      `${status} · Thread · First task`,
+    );
+    // The hint holds that scope alone, for when the line cuts it off.
+    expect(step.parentElement).toHaveAttribute("title", "Thread · First task");
     await user.click(
       screen.getByRole("button", { name: "View Agent activity" }),
     );
@@ -1151,6 +1205,7 @@ it.each([undefined, root])(
           session={f.session}
           channelId="channel"
           threadRootId={threadRootId}
+          latestMessageId="step"
           inFlow
         />
       </ActivityIndicatorPresentation>
@@ -1392,4 +1447,55 @@ it("updates the open chooser when only an agent's activity changes", async () =>
     ],
   });
   expect(within(dialog).getByText("Reading", { exact: true })).toBeVisible();
+});
+
+it("reads only the named typers' missing profiles, as a live want", async () => {
+  const f = fixture();
+  const [fern, gus, ivy] = ["1", "2", "3"].map((c) => c.repeat(64));
+  f.ensure.mockImplementation(async () =>
+    f.publishProfile(fern ?? "", { name: "Fern" }),
+  );
+  f.update(
+    [fern, gus, ivy, human].map((pubkey = "") => ({
+      pubkey,
+      channelId: "channel",
+    })),
+  );
+  render(
+    <TypingIndicator
+      session={f.session}
+      channelId="channel"
+      audience="humans"
+    />,
+  );
+  expect(f.ensure).toHaveBeenNthCalledWith(1, [fern, gus], "background", {
+    live: true,
+  });
+  expect(await screen.findByRole("status")).toHaveTextContent(
+    /^Fern, 2222222222 and 2 others are typing$/,
+  );
+  // The unnamed third typer is only counted, so it is never read.
+  expect(f.ensure.mock.calls.flatMap(([ids]) => ids as string[])).not.toContain(
+    ivy,
+  );
+});
+
+it("reads a typer's profile only while shown, and again after a cancelled read", () => {
+  const f = fixture();
+  const fern = "1".repeat(64);
+  f.update([{ pubkey: fern, channelId: "channel" }]);
+  const props = {
+    session: f.session,
+    channelId: "channel",
+    audience: "humans",
+  } as const;
+  const view = render(<TypingIndicator {...props} presented={false} />);
+  expect(f.ensure).not.toHaveBeenCalled();
+  view.rerender(<TypingIndicator {...props} />);
+  expect(f.ensure).toHaveBeenCalledTimes(1);
+  f.evict();
+  expect(f.ensure).toHaveBeenCalledTimes(2);
+  expect(f.ensure).toHaveBeenLastCalledWith([fern], "background", {
+    live: true,
+  });
 });

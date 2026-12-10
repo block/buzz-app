@@ -17,12 +17,18 @@ import {
   regionLabels,
   soloRegionLabel,
 } from "../solo/region-labels";
+import {
+  registerSoloRegionHandleToken,
+  soloRegionHandleToken,
+} from "./solo-navigation-handle";
 import { soloDraft, soloDraftTarget } from "./routes";
+import type { SidebarSections } from "./sidebar-sections-service";
 import { createSoloWorkspaces } from "./solo-workspaces";
 import {
   projectSoloRegions,
   type RegisteredSoloSource,
   type SoloPlacement,
+  type SoloRegion,
 } from "./solo-navigation-model";
 import type {
   SoloNavigation,
@@ -60,9 +66,29 @@ const sameBinding = (a: SoloRegionBinding | undefined, b: SoloRegionBinding) =>
   a.viewer === b.viewer &&
   a.incarnation === b.incarnation;
 
+// Excluded, managed and live follow from each region's chats and reason.
+const sameRegion = (a: SoloRegion, b: SoloRegion) =>
+  a.key === b.key &&
+  a.label === b.label &&
+  a.title === b.title &&
+  a.source === b.source &&
+  a.snapshot === b.snapshot &&
+  a.reason === b.reason &&
+  a.hidden === b.hidden &&
+  a.channels.length === b.channels.length &&
+  a.channels.every((channel, index) => channel === b.channels[index]);
+const samePlacement = (a: SoloNavigationSnapshot, b: SoloNavigationSnapshot) =>
+  a.binding === b.binding &&
+  a.regions.length === b.regions.length &&
+  a.regions.every((region, index) => {
+    const other = b.regions[index];
+    return other !== undefined && sameRegion(region, other);
+  });
+
 /** The connection owns source binding even while the sidebar is unmounted. */
 export class SoloNavigationService extends Service implements SoloNavigation {
   readonly version = 2 as const;
+  readonly independentWorkspaces = true as const;
   readonly workspaces;
   private readonly contributions;
   private readonly listeners = new Set<() => void>();
@@ -85,17 +111,27 @@ export class SoloNavigationService extends Service implements SoloNavigation {
   >();
   private refreshing = false;
   private refreshAgain = false;
+  private readonly plugins:
+    | Pick<PluginManager, "snapshot" | "subscribe">
+    | undefined;
 
   constructor(
     ctx: Context,
     private readonly relay: RelayData,
-    private readonly plugins?: Pick<PluginManager, "snapshot" | "subscribe">,
+    plugins?: Pick<PluginManager, "snapshot" | "subscribe">,
   ) {
     super(ctx, "soloNavigation");
+    // Only these two: cordis hands plugins a proxy that reads any data
+    // property, so a field holding the whole manager would give any plugin
+    // its install, enable and remove methods.
+    this.plugins = plugins && {
+      snapshot: () => plugins.snapshot(),
+      subscribe: (listener) => plugins.subscribe(listener),
+    };
     this.workspaces = createSoloWorkspaces(
       (binding) =>
         sameBinding(this.binding, binding)
-          ? this.session?.soloPreferences
+          ? this.session?.sidebarPreferences
           : undefined,
       relay.subscribe,
     );
@@ -132,6 +168,21 @@ export class SoloNavigationService extends Service implements SoloNavigation {
   }
   snapshot = () => this.value;
   sources = () => this.contributions.snapshot();
+  private sidebarSections(): SidebarSections | undefined {
+    return this.ctx.reflect.get("sidebarSections") as
+      | SidebarSections
+      | undefined;
+  }
+  hostedCardKey = (identity: object | undefined): string | undefined => {
+    if (!identity) return undefined;
+    const cards = this.sidebarSections()?.snapshot() ?? [];
+    const match = cards.find(
+      (card) => soloRegionHandleToken(card.soloRegion)?.identity === identity,
+    );
+    return match ? `plugin:${match.key}` : undefined;
+  };
+  subscribeCards = (listener: () => void) =>
+    this.sidebarSections()?.subscribe(listener) ?? (() => {});
   reveal = (channelId: string, explicit = true) => {
     const target = this.ctx.navigation?.snapshot().entry.target;
     if (
@@ -245,15 +296,19 @@ export class SoloNavigationService extends Service implements SoloNavigation {
         const signal = this.runtimes.get(source)?.controller.signal;
         if (!signal || signal.aborted)
           throw new Error("This Solo region binding has ended");
-        const stopView = subscribeView(binding.scope, (changedKey) => {
-          if (active() && (changedKey === undefined || changedKey === key)) {
-            try {
-              listener();
-            } catch {
-              /* A source listener cannot reject an accepted storage write. */
+        const stopView = subscribeView(
+          binding.scope,
+          () => {
+            if (active()) {
+              try {
+                listener();
+              } catch {
+                /* A source listener cannot reject an accepted storage write. */
+              }
             }
-          }
-        });
+          },
+          key,
+        );
         const stop = () => {
           stopView();
           signal.removeEventListener("abort", stop);
@@ -407,6 +462,7 @@ export class SoloNavigationService extends Service implements SoloNavigation {
           binding
             ? [...this.runtimes.values()]
             : entries.map((source) => ({ source, failed: false })),
+          this.value.binding === binding ? this.value.regions : [],
           (label, title) => {
             const key = `solo-region-title:${label}`;
             const scope = connection.scope;
@@ -449,7 +505,10 @@ export class SoloNavigationService extends Service implements SoloNavigation {
           }),
           ...(binding ? { binding } : {}),
         };
-        this.value = next;
+        // The roster changes on every message; keep the snapshot when the
+        // placement did not, so the sidebar does not re-render for it.
+        const previous = this.value;
+        this.value = samePlacement(previous, next) ? previous : next;
         const isDisabledChat = (id: string | undefined) =>
           id !== undefined &&
           next.regions.some(
@@ -474,13 +533,75 @@ export class SoloNavigationService extends Service implements SoloNavigation {
       ? { source: region.source, binding }
       : undefined;
   }
-  async openCreatedWorkspace(workspaceId: string): Promise<boolean> {
-    const region = this.value.regions.find(
-      (item) => item.source && !item.hidden && item.reason !== "disabled",
+  private orderedVisibleRegions(composition = false): readonly SoloRegion[] {
+    const visible = this.value.regions.filter(
+      (item) => !item.hidden && item.reason !== "disabled",
     );
-    const source = region?.source;
-    if (!source?.composeWorkspaces || !source.openWorkspace) return false;
+    const scope = this.value.binding?.scope ?? this.session?.scope;
+    if (!scope) return visible;
+    const saved = readView<unknown>(scope, "channel-sidebar", null);
+    const savedOrder =
+      saved && typeof saved === "object"
+        ? composition &&
+          "soloRegionOrder" in saved &&
+          Array.isArray(saved.soloRegionOrder)
+          ? saved.soloRegionOrder
+          : "contributionOrder" in saved &&
+              Array.isArray(saved.contributionOrder)
+            ? saved.contributionOrder
+            : []
+        : [];
+    const order = savedOrder.filter(
+      (key): key is string => typeof key === "string",
+    );
+    if (!order.length) return visible;
+    const cards = this.sidebarSections()?.snapshot() ?? [];
+    const cardKeyByIdentity = new Map<object, string>();
+    for (const card of cards) {
+      const token = soloRegionHandleToken(card.soloRegion);
+      if (token) cardKeyByIdentity.set(token.identity, `plugin:${card.key}`);
+    }
+    const position = new Map(order.map((key, index) => [key, index]));
+    const rank = (region: SoloRegion) => {
+      const cardKey = region.source
+        ? cardKeyByIdentity.get(region.source.identity)
+        : undefined;
+      if (cardKey !== undefined) {
+        const cardPos = position.get(cardKey);
+        if (cardPos !== undefined) return cardPos;
+      }
+      return (
+        position.get(`solo-region:${region.key}`) ?? Number.MAX_SAFE_INTEGER
+      );
+    };
+    return visible
+      .map((region, index) => ({ region, index }))
+      .sort((a, b) => rank(a.region) - rank(b.region) || a.index - b.index)
+      .map(({ region }) => region);
+  }
+  async openCreatedWorkspace(workspaceId: string): Promise<boolean> {
+    const visible = this.orderedVisibleRegions();
+    const primary = this.orderedVisibleRegions(true).find(
+      (item) => item.source && !this.hostedCardKey(item.source.identity),
+    );
+    const compositionOwner = primary?.source?.composeWorkspaces
+      ? primary
+      : undefined;
+    const candidates = visible.filter(
+      (item) =>
+        typeof item.source?.openWorkspace === "function" &&
+        (!item.source.composeWorkspaces || item === compositionOwner),
+    );
     const binding = this.value.binding;
+    const ready = binding ? candidates.find((item) => !item.reason) : undefined;
+    const region =
+      ready ??
+      (compositionOwner &&
+      typeof compositionOwner.source?.openWorkspace === "function"
+        ? compositionOwner
+        : undefined);
+    const source = region?.source;
+    if (!source?.openWorkspace) return false;
     if (!binding || region?.reason)
       throw new Error("Workspace selection is not ready. Try again.");
     await source.openWorkspace(binding, workspaceId);
@@ -550,9 +671,11 @@ export class SoloNavigationService extends Service implements SoloNavigation {
       };
     };
     this.contributions.register(this.ctx, { ...source, identity });
-    return Object.freeze({
+    const handle: SoloRegionHandle = Object.freeze({
       label,
       draftContext: true,
+      teamRowChannelGroups: true,
+      teamRowControls: true,
       state(binding) {
         current(binding);
         const registered = host
@@ -658,6 +781,15 @@ export class SoloNavigationService extends Service implements SoloNavigation {
           );
       },
     });
+    registerSoloRegionHandleToken(handle, {
+      pluginId: owner.id,
+      key: `${owner.id}/${source.id}`,
+      label,
+      identity,
+      title: source.title,
+      composeWorkspaces: Boolean(source.composeWorkspaces),
+    });
+    return handle;
   }
 }
 

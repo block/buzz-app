@@ -1,9 +1,15 @@
 // FOUNDATION: Target-based panel contributions, independent of page layout.
 import { Service, type Context } from "@deepseek-ai/cordis";
 import type { ComponentType } from "react";
-import type { ChannelSummary } from "../relay/contracts";
+import {
+  PanelWorkspace,
+  usePanelTabTitle,
+  type PanelWorkspaceProps as HostPanelWorkspaceProps,
+  type PanelWorkspaceItem as HostPanelWorkspaceItem,
+} from "./PanelWorkspace";
+import { usePluginPanelSplit } from "./usePanelSplit";
+import type { Attachment, ChannelSummary } from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
-import { usePanelTabTitle } from "./PanelWorkspace";
 import {
   createContributions,
   resolveMatch,
@@ -11,11 +17,23 @@ import {
   type MatchOrder,
 } from "../../plugins/contributions";
 
+/** Plugin tab data; host opening, drag and menu lifetimes stay private. */
+export type PanelWorkspaceItem = Pick<
+  HostPanelWorkspaceItem,
+  "id" | "label" | "icon" | "content" | "close" | "toolbar"
+>;
+export type PanelWorkspaceProps = Pick<
+  HostPanelWorkspaceProps,
+  "value" | "select" | "actions" | "label" | "focusOnMount"
+> & { items: PanelWorkspaceItem[] };
+
 export type PanelContext = Readonly<{
   /** Originating conversation, not a claim of thread-level scope or access. */
   channelId: string;
   /** Thread root of the message the panel was opened from, when there is one. */
   rootId?: string;
+  /** Open an image or video in the host conversation viewer. False when retired. */
+  openMedia?(messageId: string, attachment: Attachment): boolean;
   canOpen(target: string): boolean;
   /**
    * Open a target through the host. A tab replaces itself; a channel drawer or
@@ -59,6 +77,8 @@ export type PanelProps = {
 export type Panel = Readonly<{
   id: string;
   title: string;
+  /** Optional decorative icon for channel tabs. */
+  tabIcon?: ComponentType;
   matches: (url: string) => boolean;
   /** Claim strength when several panels match a target; see `MatchOrder`. */
   order?: MatchOrder | undefined;
@@ -72,6 +92,20 @@ export type Panel = Readonly<{
   channelMenu?: Readonly<{
     label: string;
     eligible(channel: ChannelSummary, session: RelaySession): boolean;
+    /** Optional button on the selected channel's sidebar row, shown while
+     * the row is pointed at or holds focus. The host draws a plus before
+     * `text`; `label` stays its accessible name. It opens like the item and
+     * shows only where both `eligible` and its own `eligible` (default true)
+     * hold. */
+    rowButton?: Readonly<{
+      text: string;
+      eligible?(channel: ChannelSummary, session: RelaySession): boolean;
+    }>;
+  }>;
+  /** Optional context menu action for links to this panel. */
+  linkMenu?: Readonly<{
+    label: string;
+    icon?: ComponentType;
   }>;
   /**
    * Channel launchers default to the bottom drawer; side reuses the companion
@@ -83,6 +117,12 @@ export type Panel = Readonly<{
   keepOpen?: boolean;
   /** Opt into conversation detail addresses and Back/Forward/Close behavior. */
   addressable?: true;
+  /**
+   * False keeps it a tab when the viewer opens things inline. A dialog
+   * unmounts on Back and Close, so a panel with a live lifetime (a call, an
+   * editor, a running app) stays a tab until that lifetime survives it.
+   */
+  inline?: false;
   /** Mount tab content on first selection, then retain it for the workspace visit.
    * Component-provided titles and local detail tabs are also deferred. */
   deferUntilShown?: boolean;
@@ -90,9 +130,13 @@ export type Panel = Readonly<{
 }>;
 export type RegisteredPanel = Contribution<Panel>;
 export type PanelOpening = {
+  /** The conversation it was opened in, where the panel acts. */
   channelId: string;
   /** Thread root of the message the opening link was in. */
   rootId?: string;
+  /** The conversation its tab is beside, and its visit addresses, when that
+   * is not the one it was opened in; see `panelBeside`. */
+  beside?: string;
   panel: RegisteredPanel;
   target: string;
   channelContext?: ChannelPanelContext;
@@ -107,6 +151,24 @@ export const panelOpening = (
   const panel = panels.resolve(target);
   return panel && { channelId, ...(rootId && { rootId }), panel, target };
 };
+/** `opening` as a tab beside `channelId`'s conversation, the one on screen.
+ * A panel opened in a thread of another conversation, read inline over this
+ * one, keeps the reader here: its tab, and the visit that addresses it,
+ * belong to the conversation it is beside. It still acts where it was
+ * opened, in that thread. */
+export const panelBeside = (
+  opening: PanelOpening,
+  channelId: string,
+): PanelOpening => {
+  const { beside: _beside, ...origin } = opening;
+  return origin.channelId === channelId
+    ? origin
+    : { ...origin, beside: channelId };
+};
+/** The conversation `opening`'s tab is beside. */
+export const panelSide = (
+  opening: Pick<PanelOpening, "channelId" | "beside">,
+) => opening.beside ?? opening.channelId;
 /** A target to open beside a conversation, as if the viewer clicked a link
  * to it there. */
 export type PanelOpenRequest = Readonly<{
@@ -116,6 +178,12 @@ export type PanelOpenRequest = Readonly<{
   rootId?: string;
 }>;
 export type Panels = {
+  /** Host presentation, available to installed modules through injection. */
+  ui: {
+    Workspace: ComponentType<PanelWorkspaceProps>;
+    /** Stable names should include the plugin ID; scope is the session workspace. */
+    useSplit: typeof usePluginPanelSplit;
+  };
   register(panel: Panel): void;
   resolve(target: string): RegisteredPanel | undefined;
   snapshot(): readonly RegisteredPanel[];
@@ -128,9 +196,10 @@ export type Panels = {
     handler: (request: PanelOpenRequest) => boolean,
   ): () => void;
   /** React hook for a panel component: names its tab, in place of the static
-   * `title`, while mounted. Does nothing outside a panel tab. Absent on hosts
+   * `title`, while mounted, with an optional icon. Also works in a host workspace.
+   * Does nothing outside a tab. Absent on hosts
    * that predate it, so feature-detect before calling. */
-  useTabTitle?(label: string): void;
+  useTabTitle?: typeof usePanelTabTitle;
 };
 declare module "@deepseek-ai/cordis" {
   interface Context {
@@ -138,6 +207,10 @@ declare module "@deepseek-ai/cordis" {
   }
 }
 export class PanelsService extends Service implements Panels {
+  readonly ui: Panels["ui"] = Object.freeze({
+    Workspace: PanelWorkspace,
+    useSplit: usePluginPanelSplit,
+  });
   private readonly panels;
   constructor(ctx: Context) {
     super(ctx, "panels");
@@ -146,7 +219,7 @@ export class PanelsService extends Service implements Panels {
   private readonly openHandlers = new Set<
     (request: PanelOpenRequest) => boolean
   >();
-  useTabTitle = (label: string) => usePanelTabTitle(label);
+  useTabTitle = usePanelTabTitle;
   snapshot = () => this.panels.snapshot();
   subscribe = (listener: () => void) => this.panels.subscribe(listener);
   requestOpen = (request: PanelOpenRequest) => {
@@ -205,6 +278,36 @@ export class PanelsService extends Service implements Panels {
       throw new Error(
         "A channel menu launcher needs a label and eligibility predicate",
       );
+    const rowButton = panel.channelMenu?.rowButton;
+    if (
+      rowButton !== undefined &&
+      (!rowButton ||
+        typeof rowButton.text !== "string" ||
+        !rowButton.text.trim() ||
+        [...rowButton.text].length > 40 ||
+        /[\p{Cc}\p{Bidi_Control}]/u.test(rowButton.text) ||
+        (rowButton.eligible !== undefined &&
+          typeof rowButton.eligible !== "function"))
+    )
+      throw new Error(
+        "A channel menu row button needs short, plain text and an optional eligibility predicate",
+      );
+    const { linkMenu, ...definition } = panel;
+    let menuAction: Panel["linkMenu"];
+    if (linkMenu !== undefined) {
+      const { label, icon } = linkMenu ?? {};
+      if (
+        typeof label !== "string" ||
+        !label.trim() ||
+        [...label].length > 120 ||
+        /[\p{Cc}\p{Bidi_Control}]/u.test(label) ||
+        (icon !== undefined && typeof icon !== "function")
+      )
+        throw new Error(
+          "A link menu action needs a short, plain-text label and optional icon component",
+        );
+      menuAction = Object.freeze({ label, ...(icon && { icon }) });
+    }
     if (
       panel.channelPlacement !== undefined &&
       panel.channelPlacement !== "bottom" &&
@@ -222,10 +325,19 @@ export class PanelsService extends Service implements Panels {
     )
       throw new Error("A panel's deferUntilShown must be a boolean");
     this.panels.register(this.ctx, {
-      ...panel,
+      ...definition,
+      ...(menuAction && { linkMenu: menuAction }),
       ...(panel.launcher && { launcher: Object.freeze({ ...panel.launcher }) }),
       ...(panel.channelMenu && {
-        channelMenu: Object.freeze({ ...panel.channelMenu }),
+        channelMenu: Object.freeze({
+          ...panel.channelMenu,
+          ...(rowButton && {
+            rowButton: Object.freeze({
+              text: rowButton.text,
+              ...(rowButton.eligible && { eligible: rowButton.eligible }),
+            }),
+          }),
+        }),
       }),
     });
   }

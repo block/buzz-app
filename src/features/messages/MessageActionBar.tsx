@@ -13,13 +13,17 @@ import {
   type RefObject,
 } from "react";
 import {
+  CheckIcon,
   HashArrowInIcon,
   ThreadIcon,
   CopyIcon,
   DotsThreeIcon,
   LinkIcon,
   ForwardIcon,
+  QuotesIcon,
 } from "../../shared/design-system/icons";
+import { behindActiveOverlay } from "../../shared/design-system/overlayLayer";
+import { focusMovedAwayFromPopup } from "../../shared/design-system/ui/finalFocus";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
   ContextMenuRoot,
@@ -29,6 +33,8 @@ import {
   MenuPopup,
   MenuItem,
   MenuIcon,
+  MenuSection,
+  type MenuPosition,
 } from "../../shared/design-system/ui/Menu";
 import { ToastNotice } from "../../shared/design-system/ui/Toast";
 import styles from "./Messages.module.css";
@@ -36,15 +42,20 @@ import {
   useFloatingActionBar,
   useMessageActionBarReady,
 } from "./useFloatingActionBar";
-import { writeClipboardText } from "../../shared/clipboard";
+import {
+  writeClipboardRichText,
+  writeClipboardText,
+} from "../../shared/clipboard";
+import { useCopyFeedback } from "../../shared/CopyFeedback";
+import { captureSelectedQuote, quoteSelection } from "./selection-quote";
 
 const AfterMenuClose = createContext<
   ((action: () => void) => void) | undefined
 >(undefined);
 export const useAfterMessageMenuClose = () => useContext(AfterMenuClose);
 
-// Links, media, editable content and text the reader had already selected
-// keep the browser's own menu.
+// Links, media, editable content and selections that cannot be quoted keep
+// their own menus. A quotable selection takes precedence in the capture phase.
 const nativeMenuTarget =
   "a[href], img, video, audio, input, textarea, select, [contenteditable]:not([contenteditable='false'])";
 // Read at the press: macOS selects the word under a secondary click before
@@ -60,6 +71,11 @@ const selectionHolds = ({ target, clientX: x, clientY: y }: MouseEvent) => {
 };
 const keepsNativeMenu = (target: EventTarget, selected?: boolean) =>
   selected || (target instanceof Element && !!target.closest(nativeMenuTarget));
+
+/** The message menu's groups, in display order, after any text-selection
+ * items. `primary` holds the most important items, so it comes first. A
+ * divider separates the groups that have items. */
+export type MessageMenuGroup = "primary" | "share" | "edit" | "more" | "report";
 
 type Props = {
   /** A coordination row is the context-menu target instead of a toolbar. */
@@ -78,9 +94,9 @@ type Props = {
   copyText(): string;
   quickControls?: ReactNode;
   toolbarItems?: ReactNode;
-  /** Menu items rendered above the built-in actions. */
-  leadingItems?: ReactNode;
-  overflowItems?: ReactNode;
+  /** Menu items by group. `share` sits between the group's built-in reply
+   * and forward items and its copy items, which end the group. */
+  menuItems?: Partial<Record<MessageMenuGroup, ReactNode>> | undefined;
 };
 
 // A Base UI context menu on every message row made list renders and scrolling
@@ -89,6 +105,7 @@ type Props = {
 // row under the press.
 type RowMenus = { rows: Map<string, Props>; changed: (id: string) => void };
 const RowMenus = createContext<RowMenus | undefined>(undefined);
+const SELECTION_HIGHLIGHT = "buzz-message-highlight";
 
 /** The context menu of the toolbar message rows rendered inside `children`. */
 export function MessageContextMenus({ children }: { children: ReactElement }) {
@@ -126,7 +143,7 @@ export function MessageContextMenus({ children }: { children: ReactElement }) {
           select: (element) => {
             const id = rowAt(element);
             if (id) setTarget(id);
-            return !!id;
+            return id;
           },
           release: () => setTarget(undefined),
         }}
@@ -188,37 +205,64 @@ function MessageActionBarControls({
   copyText,
   quickControls,
   toolbarItems,
-  leadingItems,
-  overflowItems,
+  menuItems,
   messageId,
   menuTriggerRef,
   rowRef,
   host,
 }: Props & {
   /** A list's menu: selects the row under a press and releases it on close. */
-  host?: { select: (element: Element) => boolean; release: () => void };
+  host?: {
+    select: (element: Element) => string | undefined;
+    release: () => void;
+  };
 }) {
   const active = useConversationPresentation();
   const [open, setOpen] = useState(false);
+  const [selection, setSelection] =
+    useState<ReturnType<typeof captureSelectedQuote>>();
+  const [contextLink, setContextLink] = useState<string>();
   // A hidden conversation, or a list's removed row, retires its open menu.
   if (open && (!active || (host && !messageId))) setOpen(false);
   const barRef = useRef<HTMLDivElement>(null);
   const slotRef = useRef<HTMLDivElement>(null);
+  const toolbarLink = useCopyFeedback();
   const floating = useFloatingActionBar(
     children ? undefined : rowRef,
     barRef,
     slotRef,
-    open,
+    // The bar's own Copy link holds it open as its menu does, from the press
+    // until the check reverts, so a slow write's result lands in an open bar
+    // and is seen out wherever the pointer or focus goes meanwhile. A refused
+    // write releases it: the toast reports that. A menu copy never holds it.
+    open || toolbarLink.pending || toolbarLink.copied,
   );
   const [copying, setCopying] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error: boolean }>();
   const busy = useRef(false);
   const afterClose = useRef<(() => void) | undefined>(undefined);
-  // A list's removed row also drops the item it queued for after close.
   const removed = !!host && !messageId;
   useLayoutEffect(() => {
-    if (removed) afterClose.current = undefined;
-  }, [removed]);
+    const highlights = globalThis.CSS?.highlights;
+    if (!open || !selection || !active || removed || !highlights) return;
+    // Paint the saved ranges while the menu owns focus. Fresh range objects
+    // also avoid WebKit sharing paint state with Find on screen.
+    const highlight = new Highlight(
+      ...selection.ranges.map((range) => range.cloneRange()),
+    );
+    highlights.set(SELECTION_HIGHLIGHT, highlight);
+    document.documentElement.dataset.messageHighlight = "";
+    return () => {
+      if (highlights.get(SELECTION_HIGHLIGHT) !== highlight) return;
+      highlight.clear();
+      highlights.delete(SELECTION_HIGHLIGHT);
+      delete document.documentElement.dataset.messageHighlight;
+    };
+  }, [open, selection, active, removed]);
+  // Retiring the conversation or source row cancels any queued handoff.
+  useLayoutEffect(() => {
+    if (removed || !active) afterClose.current = undefined;
+  }, [removed, active]);
   const live = useRef(true);
   useLayoutEffect(() => {
     live.current = true;
@@ -229,45 +273,70 @@ function MessageActionBarControls({
   }, []);
   const [handingOffFocus, setHandingOffFocus] = useState(false);
   const [openedByPointer, setOpenedByPointer] = useState(false);
-  const [contextAnchor, setContextAnchor] = useState<HTMLElement>();
+  const [contextAnchor, setContextAnchor] = useState<MenuPosition["anchor"]>();
   const contextFocus = useRef<HTMLElement | null>(null);
-  const selectedAtPress = useRef<boolean>(undefined);
+  const selectedAtPress = useRef<boolean | "touch">(undefined);
+  const overflowSelection =
+    useRef<ReturnType<typeof captureSelectedQuote>>(undefined);
   const ownTrigger = useRef<HTMLButtonElement>(null);
   const trigger = menuTriggerRef ?? ownTrigger;
-  const copy = async (text: () => string, label: string) => {
+  const popupRef = useRef<HTMLDivElement | null>(null);
+  /** A menu item closes, so a toast naming `label` confirms its copy. The
+   * toolbar's Copy link stays in view and passes no label: its own icon shows
+   * the copy. A refusal raises a toast either way. */
+  const copy = async (text: () => string, label?: string, html?: string) => {
     if (busy.current) return;
     busy.current = true;
     setCopying(true);
     setNotice(undefined);
-    try {
-      await writeClipboardText(text());
-      setNotice({ text: `${label} copied`, error: false });
-    } catch {
+    const refused = () =>
       setNotice({
         text: "Couldn’t copy. Try again from the message menu.",
         error: true,
       });
-    } finally {
-      busy.current = false;
-      setCopying(false);
-    }
+    if (label)
+      try {
+        await (html === undefined
+          ? writeClipboardText(text())
+          : writeClipboardRichText(text(), html, {
+              fallbackToPlainText: true,
+            }));
+        setNotice({ text: `${label} copied`, error: false });
+      } catch {
+        refused();
+      }
+    else if (
+      (await toolbarLink.copy(() => writeClipboardText(text()))) === "failed"
+    )
+      refused();
+    busy.current = false;
+    setCopying(false);
   };
   const popup = (
     <MenuPopup
+      ref={(element) => {
+        if (element) popupRef.current = element;
+      }}
       align={children ? "start" : "end"}
       anchor={contextAnchor}
       data-message-id={messageId}
       // The shared popup preserves moved focus; retirement also revokes
       // return-focus ownership, including a retained hidden source row.
-      finalFocus={() =>
-        live.current && !handingOffFocus
-          ? children
-            ? contextFocus.current?.isConnected
-              ? contextFocus.current
-              : false
-            : !openedByPointer
-          : false
-      }
+      finalFocus={() => {
+        if (!live.current || handingOffFocus) return false;
+        if (!children) return !openedByPointer;
+        const target = contextFocus.current;
+        if (!target?.isConnected) return false;
+        // Base UI refines a landing to its first tabbable descendant, which
+        // would move a selected message's focus to its author. Unless the
+        // close moved focus elsewhere, the message takes it back itself.
+        if (rowRef?.current && target === rowRef.current) {
+          if (!focusMovedAwayFromPopup(popupRef.current, target))
+            target.focus({ preventScroll: true });
+          return false;
+        }
+        return target;
+      }}
     >
       <AfterMenuClose.Provider
         value={(action) => {
@@ -275,94 +344,151 @@ function MessageActionBarControls({
           afterClose.current = action;
         }}
       >
-        {leadingItems}
-        <MenuItem
-          disabled={copying}
-          onClick={() => void copy(copyText, "Message")}
-        >
-          <MenuIcon>
-            <CopyIcon />
-          </MenuIcon>
-          Copy message
-        </MenuItem>
-        {onSendToChannel && (
+        <MenuSection>
+          {selection && (
+            <>
+              <MenuItem
+                disabled={copying}
+                onClick={() =>
+                  void copy(() => selection.text, "Text", selection.html)
+                }
+              >
+                <MenuIcon>
+                  <CopyIcon />
+                </MenuIcon>
+                Copy highlight
+              </MenuItem>
+              <MenuItem
+                onClick={() => {
+                  setHandingOffFocus(true);
+                  afterClose.current = () => {
+                    if (!quoteSelection(selection)) {
+                      const target = contextFocus.current;
+                      if (target?.isConnected)
+                        target.focus({ preventScroll: true });
+                      setNotice({
+                        text: "Couldn’t quote. Select the text and try again.",
+                        error: true,
+                      });
+                    }
+                  };
+                }}
+              >
+                <MenuIcon>
+                  <QuotesIcon />
+                </MenuIcon>
+                Quote highlight
+              </MenuItem>
+              {contextLink && (
+                <MenuItem
+                  disabled={copying}
+                  onClick={() => void copy(() => contextLink, "Link URL")}
+                >
+                  <MenuIcon>
+                    <LinkIcon />
+                  </MenuIcon>
+                  Copy link URL
+                </MenuItem>
+              )}
+            </>
+          )}
+        </MenuSection>
+        <MenuSection>{menuItems?.primary}</MenuSection>
+        <MenuSection>
+          {children && onReply && (
+            <MenuItem
+              disabled={replyDisabled}
+              onClick={() => {
+                setHandingOffFocus(true);
+                afterClose.current = onReply;
+              }}
+            >
+              <MenuIcon>
+                <ThreadIcon />
+              </MenuIcon>
+              Reply
+            </MenuItem>
+          )}
+          {onForward && (
+            <MenuItem
+              disabled={!link}
+              title={!link ? "Message link unavailable" : undefined}
+              onClick={() => {
+                setHandingOffFocus(true);
+                // Forward returns focus to what is focused when it opens. So
+                // focus this menu's target first (⋯, however it opened, or the
+                // context menu's target); a press need not have focused ⋯.
+                afterClose.current = () => {
+                  const target =
+                    (children && contextFocus.current) || trigger.current;
+                  if (target?.isConnected)
+                    target.focus({ preventScroll: true });
+                  onForward();
+                };
+              }}
+            >
+              <MenuIcon>
+                <ForwardIcon />
+              </MenuIcon>
+              Forward message
+            </MenuItem>
+          )}
+          {onSendToChannel && (
+            <MenuItem
+              onClick={() => {
+                try {
+                  onSendToChannel();
+                  setNotice({ text: "Sending to channel", error: false });
+                } catch (error) {
+                  setNotice({
+                    text:
+                      error instanceof Error
+                        ? error.message
+                        : "Couldn’t send to channel",
+                    error: true,
+                  });
+                }
+              }}
+            >
+              <MenuIcon>
+                <HashArrowInIcon />
+              </MenuIcon>
+              Send to channel
+            </MenuItem>
+          )}
+          {menuItems?.share}
           <MenuItem
+            disabled={copying}
+            onClick={() => void copy(copyText, "Message")}
+          >
+            <MenuIcon>
+              <CopyIcon />
+            </MenuIcon>
+            Copy message
+          </MenuItem>
+          <MenuItem
+            disabled={!link || copying}
             onClick={() => {
-              try {
-                onSendToChannel();
-                setNotice({ text: "Sending to channel", error: false });
-              } catch (error) {
-                setNotice({
-                  text:
-                    error instanceof Error
-                      ? error.message
-                      : "Couldn’t send to channel",
-                  error: true,
-                });
-              }
+              if (link) void copy(() => link, "Link");
             }}
           >
             <MenuIcon>
-              <HashArrowInIcon />
+              <LinkIcon />
             </MenuIcon>
-            Send to channel
+            {contextLink ? "Copy message link" : "Copy link"}
           </MenuItem>
-        )}
-        {children && onReply && (
-          <MenuItem
-            disabled={replyDisabled}
-            onClick={() => {
-              setHandingOffFocus(true);
-              afterClose.current = onReply;
-            }}
-          >
-            <MenuIcon>
-              <ThreadIcon />
-            </MenuIcon>
-            Reply
-          </MenuItem>
-        )}
-        <MenuItem
-          disabled={!link || copying}
-          onClick={() => {
-            if (link) void copy(() => link, "Link");
-          }}
-        >
-          <MenuIcon>
-            <LinkIcon />
-          </MenuIcon>
-          Copy link
-        </MenuItem>
-        {onForward && (
-          <MenuItem
-            disabled={!link}
-            title={!link ? "Message link unavailable" : undefined}
-            onClick={() => {
-              setHandingOffFocus(true);
-              // Forward returns focus to what is focused when it opens. So
-              // focus this menu's target first (⋯, however it opened, or the
-              // context menu's target); a press need not have focused ⋯.
-              afterClose.current = () => {
-                const target =
-                  (children && contextFocus.current) || trigger.current;
-                if (target?.isConnected) target.focus({ preventScroll: true });
-                onForward();
-              };
-            }}
-          >
-            <MenuIcon>
-              <ForwardIcon />
-            </MenuIcon>
-            Forward message
-          </MenuItem>
-        )}
-        {overflowItems}
+        </MenuSection>
+        <MenuSection>{menuItems?.edit}</MenuSection>
+        <MenuSection>{menuItems?.more}</MenuSection>
+        <MenuSection>{menuItems?.report}</MenuSection>
       </AfterMenuClose.Provider>
     </MenuPopup>
   );
   const closed = (opened: boolean) => {
     if (!opened) {
       host?.release();
+      setSelection(undefined);
+      setContextLink(undefined);
       const action = afterClose.current;
       afterClose.current = undefined;
       action?.();
@@ -398,7 +524,50 @@ function MessageActionBarControls({
                 : children
             }
             onPointerDown={(event) => {
-              selectedAtPress.current = selectionHolds(event.nativeEvent);
+              selectedAtPress.current =
+                event.pointerType === "touch"
+                  ? withToolbar
+                    ? "touch"
+                    : false
+                  : selectionHolds(event.nativeEvent);
+            }}
+            onContextMenuCapture={(event) => {
+              if (
+                !active ||
+                !event.currentTarget.contains(event.target as Node) ||
+                (event.target as Element).closest?.(
+                  "[data-message-actions], input, textarea, select, [contenteditable]:not([contenteditable='false'])",
+                ) ||
+                selectedAtPress.current === "touch" ||
+                !(selectedAtPress.current ?? selectionHolds(event.nativeEvent))
+              )
+                return;
+              const quote = captureSelectedQuote();
+              if (
+                !quote?.element.contains(event.target as Node) ||
+                behindActiveOverlay(event.currentTarget)
+              )
+                return;
+              const id = host
+                ? host.select(event.target as Element)
+                : messageId;
+              if (!id || !quote.messageIds.has(id)) return;
+              // Own a selected link's event before its separate menu can open.
+              event.preventDefault();
+              event.stopPropagation();
+              selectedAtPress.current = undefined;
+              setSelection(quote);
+              setContextLink(
+                (event.target as Element)
+                  .closest<HTMLAnchorElement>("a[data-link-label]")
+                  ?.getAttribute("href") ?? undefined,
+              );
+              setHandingOffFocus(false);
+              afterClose.current = undefined;
+              const rect = new DOMRect(event.clientX, event.clientY, 0, 0);
+              setContextAnchor({ getBoundingClientRect: () => rect });
+              contextFocus.current = quote.element;
+              setOpen(true);
             }}
             onContextMenu={(event) => {
               const selected = selectedAtPress.current;
@@ -412,6 +581,7 @@ function MessageActionBarControls({
                 return;
               }
               if (
+                selected === "touch" ||
                 keepsNativeMenu(event.target, selected) ||
                 (host && !host.select(event.target as Element))
               ) {
@@ -420,6 +590,7 @@ function MessageActionBarControls({
                 event.stopPropagation();
                 return;
               }
+              setSelection(undefined);
               setContextAnchor(undefined);
               contextFocus.current = withToolbar
                 ? null
@@ -436,6 +607,7 @@ function MessageActionBarControls({
                 event.preventBaseUIHandler();
                 return;
               }
+              setSelection(undefined);
               setContextAnchor(undefined);
               contextFocus.current =
                 event.currentTarget.querySelector("button");
@@ -453,6 +625,7 @@ function MessageActionBarControls({
               ) {
                 if (host && !host.select(event.target as Element)) return;
                 event.preventDefault();
+                setSelection(undefined);
                 contextFocus.current = event.target as HTMLElement;
                 setContextAnchor(contextFocus.current);
                 setHandingOffFocus(false);
@@ -497,15 +670,24 @@ function MessageActionBarControls({
               title="Copy link"
               size="sm"
               disabled={!link || copying}
-              icon={<LinkIcon />}
+              // Disabling it natively mid-copy would drop keyboard focus to
+              // the page and close the bar before its check shows.
+              focusableWhenDisabled={!!link}
+              icon={toolbarLink.copied ? <CheckIcon /> : <LinkIcon />}
               onClick={() => {
-                if (link) void copy(() => link, "Link");
+                if (link) void copy(() => link);
               }}
             />
+            {toolbarLink.status}
             <MenuRoot
               open={open}
               onOpenChange={(next, details) => {
                 if (next) {
+                  const quote = overflowSelection.current;
+                  overflowSelection.current = undefined;
+                  setSelection(quote);
+                  setContextLink(undefined);
+                  if (quote) contextFocus.current = quote.element;
                   setHandingOffFocus(false);
                   // Base UI opens on mousedown, so a real pointer press carries a
                   // click count; keyboard and assistive presses arrive as a click
@@ -527,6 +709,19 @@ function MessageActionBarControls({
               onOpenChangeComplete={closed}
             >
               <MenuTrigger
+                onPointerDownCapture={(event) => {
+                  // Save the same conversation's highlight before ⋯ takes focus.
+                  const quote = captureSelectedQuote();
+                  overflowSelection.current =
+                    messageId &&
+                    quote?.messageIds.has(messageId) &&
+                    quote.element.contains(event.currentTarget)
+                      ? quote
+                      : undefined;
+                }}
+                onKeyDownCapture={() => {
+                  overflowSelection.current = undefined;
+                }}
                 render={
                   <IconButton
                     hint="familiar"

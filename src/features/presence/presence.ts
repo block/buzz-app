@@ -12,6 +12,12 @@ type Subject = {
   revision: number;
 };
 const minute = () => 60000 + Math.random() * 5000;
+const startGate = () => 5000 + Math.random() * 1000;
+/** Headroom past a failure's next scheduled read for that read's transit. */
+const TRANSIT = 15000;
+/** Unexpired evidence kept for subjects no longer shown, so a remount paints
+ * it immediately instead of waiting for the next gated read. */
+const RETAINED = 1024;
 /** Volatile session-owned evidence. No event retention or outbox. */
 export function createPresence(
   transport: ReadTransport | null,
@@ -21,6 +27,14 @@ export function createPresence(
 ) {
   const subjects = new Map<string, Subject>();
   const profiles = new Map<string, Subject>();
+  const retained = new Map<
+    string,
+    { status: PresenceStatus; expires: number }
+  >();
+  const remembered = (key: string) => {
+    const evidence = retained.get(key);
+    return evidence && evidence.expires > Date.now() ? evidence : undefined;
+  };
   let selected = new Map<string, Subject>();
   /** Told when demand moves subjects within or past the limit. */
   const selectionListeners = new Set<() => void>();
@@ -28,7 +42,8 @@ export function createPresence(
     closed = false,
     reading = false;
   let nextRead = Infinity,
-    readGate = 0;
+    readGate = 0,
+    failedUntil = -Infinity;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let controller: AbortController | undefined;
   let publisher: AbortController | undefined;
@@ -168,10 +183,7 @@ export function createPresence(
       );
       if (closed || owned.signal.aborted || controller !== owned) return;
       if (values === null)
-        readGate = nextRead = Math.max(
-          readGate,
-          Date.now() + 5000 + Math.random() * 1000,
-        );
+        readGate = nextRead = Math.max(readGate, Date.now() + startGate());
       else {
         for (const [key, subject] of captured)
           if (
@@ -187,20 +199,31 @@ export function createPresence(
                 : "unknown",
             );
           }
+        failedUntil = -Infinity;
         nextRead = Math.min(nextRead, Date.now() + minute());
       }
     } catch (error) {
       if (closed || owned.signal.aborted || controller !== owned) return;
-      for (const [key, subject] of captured)
-        if (revisions.get(key) === subject.revision) change(subject, "unknown");
+      // A failed read is not evidence: unexpired statuses stay until their
+      // lease ends. One failure retries at the start gate, which lands inside
+      // the lease when it fails fast; a failure that takes the 10s timeout can
+      // still leave a few seconds unknown. A read that starts before the
+      // previous failure's window ends and fails again waits a minute,
+      // however it was started; the window covers the next scheduled read.
+      const repeated = now < failedUntil;
       const retry =
         error &&
         typeof error === "object" &&
         "retryAfterMs" in error &&
-        typeof error.retryAfterMs === "number"
+        typeof error.retryAfterMs === "number" &&
+        Number.isFinite(error.retryAfterMs) &&
+        error.retryAfterMs >= 0
           ? error.retryAfterMs
           : 0;
-      readGate = nextRead = Date.now() + Math.max(minute(), retry);
+      const settled = Date.now();
+      readGate = nextRead =
+        settled + Math.max(repeated ? minute() : startGate(), retry);
+      failedUntil = Math.max(readGate, settled + 60000) + TRANSIT;
     } finally {
       // The broker starts its gate after transit. Measure from settlement so
       // shorter transit on the next read cannot spend a second busy interval.
@@ -212,6 +235,7 @@ export function createPresence(
     }
   }
   function clear(publication = true) {
+    retained.clear();
     stopObservation?.();
     stopObservation = undefined;
     observedKeys = "";
@@ -321,7 +345,7 @@ export function createPresence(
   });
   return {
     status(key: string): PresenceStatus {
-      return subjects.get(key)?.status ?? "unknown";
+      return subjects.get(key)?.status ?? remembered(key)?.status ?? "unknown";
     },
     limited: (key: string) => subjects.has(key) && !selected.has(key),
     /** Notifies when demand moves subjects within or past the limit, so a
@@ -335,6 +359,7 @@ export function createPresence(
     subscribe(key: string, listener: () => void, profile = false) {
       if (closed || !/^[0-9a-f]{64}$/.test(key)) return () => {};
       let subject = subjects.get(key);
+      const fresh = !subject;
       if (!subject) {
         subject = {
           listeners: new Map(),
@@ -342,7 +367,9 @@ export function createPresence(
           status: "unknown",
           expires: 0,
           revision: 0,
+          ...remembered(key),
         };
+        retained.delete(key);
         subjects.set(key, subject);
       }
       const priority = subject.profiles > 0;
@@ -357,6 +384,8 @@ export function createPresence(
         priority !== subject.profiles > 0
       )
         demand();
+      // Past the demand limit, nothing would renew or expire retained evidence.
+      if (fresh && !selected.has(key)) change(subject, "unknown");
       return () => {
         if (subjects.get(key) !== subject || !subject.listeners.has(listener))
           return;
@@ -366,7 +395,22 @@ export function createPresence(
         if (!subject.profiles) profiles.delete(key);
         if (!subject.listeners.size) {
           subjects.delete(key);
-          selected.delete(key);
+          // The viewer's own status changes by publication, which skips an
+          // unmounted subject, so only other authors' evidence is retained.
+          if (
+            selected.delete(key) &&
+            subject.status !== "unknown" &&
+            key !== transport?.viewer
+          ) {
+            retained.set(key, {
+              status: subject.status,
+              expires: subject.expires,
+            });
+            for (const old of retained.keys()) {
+              if (retained.size <= RETAINED) break;
+              retained.delete(old);
+            }
+          }
         }
         if (!subjects.size) {
           nextRead = Infinity;
@@ -394,6 +438,7 @@ export function createPresence(
       subjects.clear();
       profiles.clear();
       selected.clear();
+      retained.clear();
       selectionListeners.clear();
     },
   };

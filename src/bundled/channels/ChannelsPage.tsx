@@ -1,3 +1,4 @@
+import { viewerMember } from "../../features/relay/membership";
 import { useChannelHistoryFocus } from "./useChannelHistoryFocus";
 import type { Conversation } from "../../features/conversation/service";
 import { StartLinkedChat, canStartLinkedChat } from "./StartLinkedChat";
@@ -17,6 +18,8 @@ import { SoloDraft } from "../../features/solo/SoloDraft";
 import { useChannelNavigation } from "../../features/channel-navigation/ChannelNavigationState";
 import { soloSuccessor } from "../../features/channel-navigation/solo-successor";
 import { historyPanel, useConversationTabs } from "./useConversationTabs";
+import type { MessageLinkOrigin } from "../../features/messages/MessageRow";
+import { useComposerWrites } from "../../features/messages/composer-writes";
 import { focusDock, useCoveredByDock } from "./useCoveredByDock";
 import tabStyles from "./ChannelTabs.module.css";
 import panelStyles from "../../features/panels/Panels.module.css";
@@ -24,18 +27,63 @@ import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { useReturnHighlight } from "../../features/messages/use-return-highlight";
 import { useMessageOpening } from "../../features/messages/use-message-opening";
-import { ChannelBody } from "./ChannelBody";
 import {
+  useOpeningFocus,
+  usePendingRequest,
+} from "../../features/messages/use-pending-request";
+import { ChannelBody } from "./ChannelBody";
+import { InlineThreadSheet } from "./InlineThreadSheet";
+import {
+  canonicalInline,
+  type ConversationTarget,
+  inlineDismissal,
+  inlineToTab,
+  layerDismissal,
+  layerVisit,
+  linkedInline,
+  panelVisit,
+  routedInline,
+  sameScope,
+  threadTabVisit,
+} from "./inline-address";
+import {
+  LayerAddressContext,
+  type LayerAddress,
+  type OpenLayer,
+  type PanelLayer as PanelLayerAddress,
+} from "../../features/messages/view-layer";
+import { LayerReader } from "../../features/messages/LayerReader";
+import {
+  setReplyTarget,
+  threadDraftKey,
+} from "../../features/messages/reply-target";
+import {
+  canHoldInline,
+  composesIn,
+  type InlineHost,
+  placeIn,
+  placeLinkedThread,
+} from "./placement";
+import {
+  openedFromSide,
+  openFromTab,
+  repeatedOpening,
+} from "../../features/panels/opening-pane";
+import type { Seen } from "../../features/seen/service";
+import {
+  type ConversationTab,
   entryPane,
   panelTabId,
   rootOfTab,
   tabPane,
+  threadTab,
   useChannelTabState,
 } from "./useChannelTabState";
 import { ChannelMembersDialog } from "./ChannelMembersDialog";
 import { ChannelHeaderIdentity, memberAccess } from "./ChannelHeaderIdentity";
 import {
   matchesConversation,
+  newMessage,
   openEmptyChannels,
   soloDraft,
   soloDraftTarget,
@@ -50,23 +98,29 @@ import type { CommunityMembership } from "../moderation/membership";
 import { useFirstChannel } from "./first-channel";
 import { SoloHeading, SoloToolbar, useSoloMoveRecovery } from "./SoloHeading";
 import { NewMessage } from "../../features/direct-messages/NewMessage";
-import { ForwardMessageProvider } from "../../features/messages/ForwardMessage";
 import { Panel } from "../../shared/design-system/ui/Panel";
 import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { ChannelHeaderMenu } from "./ChannelHeaderMenu";
 import { ChannelSettingsPanel } from "./ChannelSettingsPanel";
 import { ChannelJoinNotice } from "../../features/messages/ChannelJoinNotice";
+import { ComposerRecoveryNotice } from "../../features/messages/ComposerRecoveryNotice";
+import { ChannelStateNotice, ChannelStateRegion } from "./ChannelStateNotice";
 import {
-  ArchivedChannelNotice,
-  ChannelStateNotice,
-  ChannelStateRegion,
-} from "./ChannelStateNotice";
-import { ChannelLifecycleActions } from "./ChannelLifecycleActions";
+  ChannelLifecycleActions,
+  ChannelUnarchiveButton,
+} from "./ChannelLifecycleActions";
 import { lifecycleNoun } from "./ChannelLifecycleDialog";
-import type { PageNavigation } from "../../features/navigation/service";
+import {
+  messageLinkOffer,
+  type PageNavigation,
+} from "../../features/navigation/service";
 import type { Navigation } from "../../features/navigation/controller";
 import { targetKey, type OpenTarget } from "../../features/navigation/targets";
+import {
+  dismissalOf,
+  type DismissedVisits,
+} from "../../features/navigation/history";
 import {
   buzzLinkTarget,
   isBuzzLink,
@@ -76,8 +130,10 @@ import { useChatConversions } from "../../features/solo/conversion";
 import { ConvertToChannel } from "../../features/solo/ConvertToChannel";
 import { UnreadOptions } from "./UnreadBadge";
 import type { ConversationExtensions } from "../../features/conversation/contracts";
+import { OpenPinnedMessagesContext } from "../../features/messages/use-pins";
 import { LinkThreadTabContext } from "../../features/conversation/LinkLabelContext";
 import { placeExactOpening } from "../../features/conversation/exact-opening";
+import { confirmedChannel } from "../../features/conversation/ConfirmedChannel";
 import { flushSync } from "react-dom";
 import {
   useCallback,
@@ -89,6 +145,7 @@ import {
   useState,
   useSyncExternalStore,
   type ReactNode,
+  type RefObject,
 } from "react";
 import {
   SidebarRightIcon,
@@ -108,14 +165,18 @@ import {
   useRelayConnection,
 } from "../../features/relay/react";
 import {
+  panelBeside,
   panelOpening,
+  panelSide,
   type PanelOpening,
   type Panels,
+  type RegisteredPanel,
 } from "../../features/panels/service";
 import { PanelWorkspace } from "../../features/panels/PanelWorkspace";
 import { usePanelSplit } from "../../features/panels/usePanelSplit";
 import { PanelDock } from "../../features/panels/PanelDock";
 import { COMPANION_SPLIT, PanelFrame } from "../../features/panels/PanelFrame";
+import { diagnosticsAvailable } from "../../features/developer/mode";
 import { OutboxStatus } from "./OutboxStatus";
 import { RelayTimings } from "./RelayTimings";
 import { LiveStatus } from "./LiveStatus";
@@ -136,8 +197,13 @@ import { useSidebarPreferences } from "./useSidebarPreferences";
 import { channelHasUnread } from "./useSidebarFilters";
 import { inFieldOutsideComposer } from "./conversation-rows";
 import styles from "./Channels.module.css";
+import { BOARD_MAIN_MIN_REM } from "./panel-split";
 import type { CommunityReader } from "../../features/communities/service";
 import { avatarMedia } from "../../shared/avatar-source";
+import {
+  type FocusPublisher,
+  useConversationFocus,
+} from "./useConversationFocus";
 
 /** The open Solo conversation's Archive, published for the shortcut while its visit is live. */
 export type ArchiveShortcut = {
@@ -162,6 +228,9 @@ export function ChannelsPage({
   archive,
   read,
   membership,
+  seen,
+  focus,
+  claimsMessageLinks,
 }: {
   extensions?: ConversationExtensions | undefined;
   chatMenus?: Conversation["chatMenus"] | undefined;
@@ -178,7 +247,14 @@ export function ChannelsPage({
   archive?: ArchiveShortcut | undefined;
   /** The open conversation's Mark as read, for the Escape shortcut. */
   read?: ReadShortcut | undefined;
+  /** Publishes the conversation in view for the `conversationFocus` service. */
+  focus?: FocusPublisher | undefined;
   companion?: ReactNode;
+  /** Records one-time experiences, such as the inline thread intro. */
+  seen?: Seen | undefined;
+  /** Whether a page may claim a message link, which it is offered in the
+   * link's conversation. */
+  claimsMessageLinks?: (() => boolean) | undefined;
 }) {
   const session = useRelayConnection(relay);
   const openSwitcher = useContext(OpenCommunitySwitcher);
@@ -328,10 +404,13 @@ export function ChannelsPage({
           panels={panels}
           archive={archive}
           read={read}
+          focus={focus}
           companion={companion}
           agents={agents}
           communities={communities}
           membership={membership}
+          seen={seen}
+          claimsMessageLinks={claimsMessageLinks}
         />
       )}
     </section>
@@ -362,7 +441,10 @@ function ChannelWorkspace({
   communities,
   archive,
   read,
+  focus,
   membership,
+  seen,
+  claimsMessageLinks,
 }: {
   extensions?: ConversationExtensions | undefined;
   chatMenus?: Conversation["chatMenus"] | undefined;
@@ -380,10 +462,15 @@ function ChannelWorkspace({
   panels: Panels;
   archive?: ArchiveShortcut | undefined;
   read?: ReadShortcut | undefined;
+  focus?: FocusPublisher | undefined;
+  seen?: Seen | undefined;
+  claimsMessageLinks?: (() => boolean) | undefined;
 }) {
-  const composingMessage =
-    navigation?.target.kind === "page" &&
-    navigation.target.route?.params === "new-message";
+  const messageDraft =
+    navigation?.target.kind === "page"
+      ? newMessage(navigation.target.route?.params)
+      : undefined;
+  const composingMessage = messageDraft !== undefined;
   const draftTarget = navigation?.target;
   const draft = useMemo(
     () =>
@@ -413,6 +500,8 @@ function ChannelWorkspace({
   const [joinNoticeHeight, setJoinNoticeHeight] = useState(0);
   const [contentReadyChannel, setContentReadyChannel] = useState<string>();
   const [composerFocus, setComposerFocus] = useState(0);
+  // A request lapses at the next input, so a later composer mount cannot replay it.
+  const pendingComposerFocus = usePendingRequest(composerFocus);
   const [trackSoloMove, soloMoveNotices] = useSoloMoveRecovery(queries);
   const historyContainer = useRef<HTMLElement>(null);
   // The channel whose lost membership took focus from the conversation.
@@ -489,7 +578,7 @@ function ChannelWorkspace({
   );
   const threadTrigger = useRef<HTMLElement | null>(null);
   const [sent, setSent] = useState<{ channelId: string; id: string }>();
-  const { channels, profiles } = useChannelLabels(
+  const { channels, joined, profiles } = useChannelLabels(
     list.channels.filter(
       (channel) =>
         // Wait for metadata so temporary rooms never flash as unnamed channels.
@@ -501,10 +590,22 @@ function ChannelWorkspace({
   const metadataPending = list.channels.some(
     (channel) => channel.metadataPending,
   );
-  const requestedChannel =
-    navigation?.target.kind === "conversation"
-      ? navigation.target.channelId
+  const conversationAddress =
+    navigation?.target.kind === "conversation" ? navigation.target : undefined;
+  const requestedChannel = conversationAddress?.channelId;
+  const presentedAddress = useRef<ConversationTarget>(undefined);
+  // The next visit to this conversation may bind after the previous request
+  // is withdrawn. Keep its channel and sheets visible during that handoff.
+  const pendingAddress = navigation ? undefined : navigator.snapshot();
+  const previousAddress = presentedAddress.current;
+  const retainedAddress =
+    previousAddress &&
+    pendingAddress &&
+    !pendingAddress.ingress &&
+    sameScope(pendingAddress.entry.target, previousAddress)
+      ? previousAddress
       : undefined;
+  const destinationChannel = requestedChannel ?? retainedAddress?.channelId;
   const [resolved, setResolved] = useState<{
     request: PageNavigation;
     available: boolean;
@@ -565,12 +666,14 @@ function ChannelWorkspace({
   }>(undefined);
   // The last resolved channel, saved or computed; see `requestedDestination`.
   const chosen = useRef<string>(undefined);
+  const visiblePreviewChannel =
+    !cached && visiblePreview.current?.queries === queries
+      ? visiblePreview.current.channelId
+      : undefined;
   const previewAvailable =
-    resolved?.request === navigation
-      ? resolved?.available
-      : !cached &&
-        visiblePreview.current?.channelId === requestedChannel &&
-        visiblePreview.current?.queries === queries;
+    navigation && resolved?.request === navigation
+      ? resolved.available
+      : visiblePreviewChannel === destinationChannel;
   // Lifecycle completion must not reopen retained archived/hidden membership
   // through the mounted workspace's saved selection or first-channel fallback.
   const emptyDestination =
@@ -579,15 +682,15 @@ function ChannelWorkspace({
       navigation.target.route?.params === "empty");
   const requestedDestination = emptyDestination
     ? undefined
-    : requestedChannel
-      ? (channels.find((channel) => channel.id === requestedChannel) ??
-        // Sidebar visibility is not access: retain a joined archived selection.
-        list.channels.find((channel) => channel.id === requestedChannel) ??
+    : destinationChannel
+      ? (channels.find((channel) => channel.id === destinationChannel) ??
+        // The sidebar omits some joined channels that can still be opened.
+        list.channels.find((channel) => channel.id === destinationChannel) ??
         (previewAvailable
-          ? queries.channels.get?.(requestedChannel)
+          ? queries.channels.get?.(destinationChannel)
           : undefined))
-      : ((!navigation && !cached && visiblePreview.current?.queries === queries
-          ? queries.channels.get?.(visiblePreview.current.channelId)
+      : ((!navigation && visiblePreviewChannel
+          ? queries.channels.get?.(visiblePreviewChannel)
           : undefined) ??
         channels.find((channel) => channel.id === selected) ??
         // A computed choice stays put while its channel is listed, so a channel
@@ -770,6 +873,21 @@ function ChannelWorkspace({
     navigation?.target.kind === "conversation"
       ? navigation.target.threadRootId
       : undefined;
+  // The inline thread an opening draws over the conversation.
+  const requestedInline =
+    navigation?.target.kind === "conversation"
+      ? navigation.target.inline
+      : undefined;
+  // The bound request arrives after the composer's first render.
+  const openingFocus = navigation?.focus ?? navigator?.snapshot().attempt.focus;
+  // A thread's channel link names its root alone: the message is shown in
+  // the channel's timeline with its thread closed, whatever replies it has.
+  const requestedInChannel =
+    navigation?.target.kind === "conversation" &&
+    navigation.target.context === "channel" &&
+    !requestedThread
+      ? requestedMessage
+      : undefined;
   const membersRequested =
     navigation?.target.kind === "conversation" &&
     navigation.target.panel === "members";
@@ -794,6 +912,30 @@ function ChannelWorkspace({
     }
   }, [cached, current, navigation]);
   const currentId = current?.id;
+  const addressed =
+    conversationAddress ??
+    (retainedAddress?.channelId === currentId ? retainedAddress : undefined);
+  useLayoutEffect(() => {
+    presentedAddress.current = addressed;
+  }, [addressed]);
+  // Inline threads draw over the composer, which these conversations lack,
+  // as does a connection that can only read: its composer has no box.
+  const { readingOnly } = useComposerWrites(
+    queries,
+    currentId,
+    current?.channelType === "solo",
+  );
+  const composes = composesIn(current, readingOnly);
+  const inlineRoot =
+    addressed?.inline &&
+    addressed.channelId === currentId &&
+    composes &&
+    current?.channelType !== "solo"
+      ? addressed.inline
+      : undefined;
+  // The conversation that thread belongs to: this one, unless a link to
+  // another's thread opened it here.
+  const inlineChannelId = addressed?.inlineChannel ?? currentId;
   useEffect(() => {
     setMembersChannel((id) => (id === currentId ? id : undefined));
   }, [currentId]);
@@ -842,6 +984,16 @@ function ChannelWorkspace({
     currentId,
     "messages",
     navigator,
+  );
+  useConversationFocus(
+    focus,
+    navigation,
+    navigator,
+    viewer && scope.endsWith(`:${viewer}`)
+      ? { viewer, communityOrigin: scope.slice(0, -(viewer.length + 1)) }
+      : undefined,
+    composingMessage ? undefined : currentId,
+    tabState,
   );
   const { settings, setSettings } = tabState;
   useEffect(() => {
@@ -936,8 +1088,29 @@ function ChannelWorkspace({
       },
     });
   };
+  const mute = handoff?.session === queries ? handoff.mute : undefined;
+  // `/mute` toggles the same optimistic sidebar mute as the row menu, which
+  // owns failure recovery.
+  const toggleMute = (channel: ChannelSummary) => {
+    if (!mute || !queries.sidebarPreferences.muteWritable || channel.cached)
+      throw new Error("You can’t mute this conversation here.");
+    if (!preferences.data)
+      throw new Error("Mute settings aren’t loaded yet. Try /mute again.");
+    const intent = mute.intents.get(channel.id);
+    const muted = intent?.pending
+      ? intent.muted
+      : preferences.data.muted.includes(channel.id);
+    // Confirmed only once saved; a failed save shows the failure notice alone.
+    mute.change(channel.id, channel.name, !muted, () =>
+      notify(`${muted ? "Unmuted" : "Muted"} ${channel.name}`, "success"),
+    );
+    return true;
+  };
   const handleCommand = (command: string, signal: AbortSignal) => {
-    if (command.toLowerCase() !== "/leave" || !current || solo) return false;
+    if (!current || solo) return false;
+    const name = command.toLowerCase();
+    if (name === "/mute") return toggleMute(current);
+    if (name !== "/leave") return false;
     return (async () => {
       const permissions = await queries.channelLifecycle.load(
         current.id,
@@ -1060,6 +1233,7 @@ function ChannelWorkspace({
       !navigation ||
       !requestedMessage ||
       requestedThread === requestedMessage ||
+      requestedInChannel ||
       !currentId ||
       navigation.signal.aborted
     )
@@ -1086,6 +1260,7 @@ function ChannelWorkspace({
     navigation,
     requestedMessage,
     requestedThread,
+    requestedInChannel,
     currentId,
     queries,
   ]);
@@ -1095,17 +1270,22 @@ function ChannelWorkspace({
     () =>
       cached || current?.cached
         ? undefined
-        : navigation && requestedMessage && requestedThread === requestedMessage
-          ? { request: navigation, inTimeline: false }
-          : exactOpening?.request === navigation
-            ? exactOpening
-            : undefined,
+        : navigation && requestedInChannel
+          ? { request: navigation, inTimeline: true }
+          : navigation &&
+              requestedMessage &&
+              requestedThread === requestedMessage
+            ? { request: navigation, inTimeline: false }
+            : exactOpening?.request === navigation
+              ? exactOpening
+              : undefined,
     [
       cached,
       current?.cached,
       navigation,
       requestedMessage,
       requestedThread,
+      requestedInChannel,
       exactOpening,
     ],
   );
@@ -1144,20 +1324,38 @@ function ChannelWorkspace({
       detailReply,
     ],
   );
-  // Open in channel also shows the thread's root in the timeline, reading
-  // older pages to find it. The thread keeps focus; Members covers both.
-  // The target alone decides, so the list is held from the visit's start.
-  // Like exact opening, it waits for a live session: cached rows decide
+  // A composer-focused opening focuses the conversation composer unless its
+  // message opens in a thread, inline or not, which then owns focus, or the connection can
+  // only read, leaving no box to focus. A live reader waits for the exact
+  // placement; a cached one uses what it has.
+  const composerOwnsOpening =
+    !requestedThread &&
+    !requestedInline &&
+    !routedThread &&
+    !readingOnly &&
+    (!requestedMessage || cached || !!current?.cached || !!exact);
+  // The conversation already shown keeps its composer mounted, so autofocus
+  // cannot take it; request it once per opening.
+  useOpeningFocus(
+    navigation,
+    !!currentId && currentId === requestedChannel && composerOwnsOpening,
+    () => setComposerFocus((value) => value + 1),
+  );
+  // A visit in the channel's context shows its root in the timeline, reading
+  // older pages to find it: the root alone, which the timeline reveals as any
+  // exact message, or beside its thread, which keeps focus. Members covers
+  // both. The target alone decides, so the list is held from the visit's
+  // start. Like exact opening, it waits for a live session: cached rows decide
   // nothing, so they stay shown, and the seek runs beside them on connecting.
   const contextRoot =
     !cached &&
     current &&
     !current.cached &&
     !membersRequested &&
-    !exact?.inTimeline &&
     navigation?.target.kind === "conversation" &&
     navigation.target.context === "channel"
-      ? requestedThread
+      ? (requestedInChannel ??
+        (exact?.inTimeline ? undefined : requestedThread))
       : undefined;
   // Each visit seeks again, Back and Forward included: the channel may have
   // dropped the older pages an earlier visit read.
@@ -1173,6 +1371,24 @@ function ChannelWorkspace({
     contextRoot,
     contextVisit.current.request,
   );
+  // A root its channel's history no longer holds has no place to show: the
+  // visit becomes the channel alone, which opens where the reader left it.
+  useLayoutEffect(() => {
+    if (
+      requestedInChannel &&
+      contextRoot === requestedInChannel &&
+      contextInTimeline === false &&
+      navigation?.target.kind === "conversation" &&
+      !navigation.signal.aborted
+    ) {
+      const {
+        messageId: _message,
+        context: _context,
+        ...target
+      } = navigation.target;
+      navigation.resolve(target);
+    }
+  }, [requestedInChannel, contextRoot, contextInTimeline, navigation]);
   const contextRouted = !!routedThread;
   const contextSignal = navigation?.signal;
   const contextTarget = useMemo(
@@ -1230,23 +1446,16 @@ function ChannelWorkspace({
         pendingReturn.current.reopen = entry;
         return;
       }
+      const visit = panelVisit(target, entry);
       if (
-        target.channelId === entry.channelId &&
+        target.channelId === visit.channelId &&
         target.detail?.target === entry.target &&
-        target.detail.rootId === entry.rootId
+        target.detail.rootId === entry.rootId &&
+        target.detail.channelId === visit.detail.channelId
       )
         return;
       tabState.leaveVisit();
-      void navigator.open({
-        version: 1,
-        kind: "conversation",
-        scope: target.scope,
-        channelId: entry.channelId,
-        detail: {
-          target: entry.target,
-          ...(entry.rootId ? { rootId: entry.rootId } : {}),
-        },
-      });
+      void navigator.open(visit);
     },
     [navigator, tabState.leaveVisit],
   );
@@ -1255,19 +1464,44 @@ function ChannelWorkspace({
   const closeTarget = (
     pane: "main" | "side",
     entries = tabState.entries,
+    closing: readonly ConversationTab[] = [],
   ): OpenTarget | undefined => {
     const target = navigator?.snapshot().entry.target;
     if (target?.kind !== "conversation") return;
+    // A tab's visit can hold the thread read inline over the conversation.
+    // Closing the tab leaves that thread open, unless it is the one closing.
+    const inline =
+      target.channelId === currentId &&
+      target.inline &&
+      !closing.some(
+        (tab) =>
+          tab.kind === "thread" &&
+          tab.channelId === (target.inlineChannel ?? currentId) &&
+          rootOfTab(tab) === target.inline,
+      )
+        ? target.inline
+        : undefined;
     const selected =
       pane === "main" ? tabState.getMainSelected() : tabState.getSelected();
-    const detail = entries.find(
+    const panel = entries.find(
       (entry) => panelTabId(entry) === selected && historyPanel(entry),
     );
-    const thread =
+    const detail = panel && panelVisit(target, panel);
+    const shown =
       tabState.tabs.find((tab) => tab.id === selected) ??
       (pane === "side"
         ? tabState.tabs.find((tab) => tab.id === tabState.getMainSelected())
         : undefined);
+    // A side tab of another channel's thread is beside this conversation,
+    // not its address: the conversation and its sheet stay, and the tab is
+    // reselected locally (dismissContent).
+    const thread =
+      pane === "side" &&
+      shown?.kind === "thread" &&
+      currentId &&
+      shown.channelId !== currentId
+        ? undefined
+        : shown;
     return {
       version: 1,
       kind: "conversation",
@@ -1279,10 +1513,7 @@ function ChannelWorkspace({
         target.channelId,
       ...(detail
         ? {
-            detail: {
-              target: detail.target,
-              ...(detail.rootId ? { rootId: detail.rootId } : {}),
-            },
+            detail: detail.detail,
           }
         : thread?.kind === "thread"
           ? {
@@ -1290,6 +1521,20 @@ function ChannelWorkspace({
               threadRootId: rootOfTab(thread),
             }
           : {}),
+      ...(inline &&
+      !detail &&
+      (thread?.kind !== "thread" ||
+        (thread.channelId === currentId && rootOfTab(thread) !== inline))
+        ? {
+            inline,
+            ...(target.inlineMessage
+              ? { inlineMessage: target.inlineMessage }
+              : {}),
+            ...(target.inlineChannel
+              ? { inlineChannel: target.inlineChannel }
+              : {}),
+          }
+        : {}),
     };
   };
   const keptTabReturn = useRef<{
@@ -1301,8 +1546,51 @@ function ChannelWorkspace({
      * launcher's side panel keeps the visibility it had before the close. */
     paneOpen: boolean;
   }>(undefined);
+  /** A local tab has no routed address, so the return of the dismissal made
+   * from visit `from` would restore the selection `fallback` had over it.
+   * Keep it for that matching return only, never for later navigation. */
+  const keepTabForReturn = (
+    from: string,
+    fallback: OpenTarget,
+    id: string,
+    pane: "main" | "side",
+    paneOpen: boolean,
+  ) => {
+    keptTabReturn.current = {
+      from,
+      target: targetKey(fallback),
+      id,
+      pane,
+      paneOpen,
+    };
+  };
+  // A thread's visits are the ones whose address selected it: those this page
+  // entered, by ID, and those restored after a reload, which it never
+  // entered, by address. `also` names more visits to retire with them.
+  const threadDismissal = (
+    tabs: readonly ConversationTab[],
+    also: readonly string[] = [],
+  ): DismissedVisits => {
+    const threads = tabs.filter(
+      (tab): tab is Extract<ConversationTab, { kind: "thread" }> =>
+        tab.kind === "thread",
+    );
+    const ids = [
+      ...threads.flatMap((tab) =>
+        tabState.threadVisits(tab.channelId, rootOfTab(tab)),
+      ),
+      ...also,
+    ];
+    const target = navigator?.snapshot().entry.target;
+    if (!threads.length || target?.kind !== "conversation") return ids;
+    return (visit, id) =>
+      ids.includes(id) ||
+      threads.some((tab) =>
+        threadTabVisit(visit, target, tab.channelId, rootOfTab(tab)),
+      );
+  };
   const dismissContent = (
-    visits: readonly string[],
+    visits: DismissedVisits,
     fallback: OpenTarget,
     pane: "main" | "side",
     entries = tabState.entries,
@@ -1314,27 +1602,25 @@ function ChannelWorkspace({
     const keptTab = tabState.tabs.find((tab) => tab.id === keep);
     const keptEntry = entries.find((entry) => panelTabId(entry) === keep);
     const current = navigator.snapshot().entry;
+    const closesCurrent = dismissalOf([current], visits)(current);
     if (
       keep !== undefined &&
       (keptTab ||
         keptEntry ||
         keep === "settings" ||
         (pane === "side" && tabState.sidePanel)) &&
-      visits.includes(current.id) &&
-      keptTab?.kind !== "thread" &&
+      closesCurrent &&
+      (keptTab?.kind !== "thread" ||
+        (pane === "side" && keptTab.channelId !== currentId)) &&
       !(keptEntry && historyPanel(keptEntry))
-    ) {
-      // A local survivor has no routed address. Preserve it only for this
-      // dismissal's matching return, never for unrelated later navigation.
-      keptTabReturn.current = {
-        from: current.id,
-        target: targetKey(fallback),
-        id: keep,
+    )
+      keepTabForReturn(
+        current.id,
+        fallback,
+        keep,
         pane,
-        paneOpen:
-          !!(keptTab || keptEntry || keep === "settings") || tabState.paneOpen,
-      };
-    }
+        !!(keptTab || keptEntry || keep === "settings") || tabState.paneOpen,
+      );
     navigator.dismiss(visits, fallback);
     // A later close can retire more visits before the return lands, moving
     // where it lands.
@@ -1343,7 +1629,7 @@ function ChannelWorkspace({
         ? pendingReturn.current
         : undefined;
     if (
-      (pending || visits.includes(current.id)) &&
+      (pending || closesCurrent) &&
       navigator.snapshot().entry.id === current.id
     )
       pendingReturn.current = {
@@ -1370,14 +1656,43 @@ function ChannelWorkspace({
   useEffect(() => {
     if (mediaReview && !showingMediaReview) setMediaReview(undefined);
   }, [mediaReview, showingMediaReview]);
+  // The fullscreen media viewer takes over the page.
+  const fullscreenMedia = showingMediaReview;
+  // What this page can hold inline, the one input to every opening's
+  // placement. Read when something opens, so it never re-renders rows.
+  const inlineHost = useRef<InlineHost>({
+    addressed: false,
+    channelId: undefined,
+    composes: false,
+    threadsInPane: false,
+  });
+  inlineHost.current = {
+    addressed:
+      !!conversationAddress && conversationAddress.channelId === currentId,
+    channelId: currentId,
+    composes: !!composes && current?.channelType !== "solo",
+    threadsInPane: !!threadPane,
+  };
+  // Panels a thread tab's links open can become dialogs on that tab's view;
+  // `openInView`, below, decides.
+  const inView =
+    useRef<
+      (
+        opening: PanelOpening,
+        view: Readonly<{ channelId: string; rootId?: string | undefined }>,
+      ) => boolean
+    >(undefined);
   const secondary = useConversationTabs({
+    openInView: (opening, view) => inView.current?.(opening, view) ?? false,
     state: tabState,
     relay,
     session: queries,
     panels,
     current,
     scope,
-    channels,
+    // Sidebar visibility is not access: a tab shows an archived or hidden
+    // channel the viewer has joined.
+    channels: joined,
     profiles,
     conversationIcon,
     // A Solo chat beside another conversation keeps its own header actions.
@@ -1408,7 +1723,7 @@ function ChannelWorkspace({
     // composer reads a draft only when it mounts, so a side thread kept
     // mounted under the hidden dock would still show the text the viewer
     // replaced. Main-pane threads keep their place and state, as before.
-    hostPanes: showingMediaReview ? ["main"] : undefined,
+    hostPanes: fullscreenMedia ? ["main"] : undefined,
     navigation: navigator,
     routed: routedThread,
     onVisitPanel: visitPanel,
@@ -1428,20 +1743,16 @@ function ChannelWorkspace({
           : tabState.sidePanel
             ? "side"
             : "main";
-      const fallback = closeTarget(pane, remaining);
+      const fallback = closeTarget(pane, remaining, tabs);
       if (!navigator || !fallback) return;
-      const visits = [
-        ...tabs.flatMap((tab) =>
-          tab.kind === "thread"
-            ? tabState.threadVisits(tab.channelId, rootOfTab(tab))
-            : [],
-        ),
-        ...entries.flatMap((entry) =>
+      const visits = threadDismissal(
+        tabs,
+        entries.flatMap((entry) =>
           historyPanel(entry)
-            ? tabState.detailVisits(entry.channelId, entry.target)
+            ? tabState.detailVisits(panelSide(entry), entry.target)
             : [],
         ),
-      ];
+      );
       dismissContent(
         visits,
         fallback,
@@ -1455,7 +1766,7 @@ function ChannelWorkspace({
       const fallback = closeTarget(pane, remaining);
       if (fallback)
         dismissContent(
-          tabState.detailVisits(entry.channelId, entry.target),
+          tabState.detailVisits(panelSide(entry), entry.target),
           fallback,
           pane,
           remaining,
@@ -1464,13 +1775,9 @@ function ChannelWorkspace({
     onCloseThread: (tab, active, last) => {
       // X is explicit dismissal; Back/Forward never comes through this path.
       // Retire this tab's addressed visits, including ones behind the cursor.
-      const fallback = closeTarget(tabPane(tab));
+      const fallback = closeTarget(tabPane(tab), undefined, [tab]);
       if (navigator && fallback) {
-        dismissContent(
-          tabState.threadVisits(tab.channelId, rootOfTab(tab)),
-          fallback,
-          tabPane(tab),
-        );
+        dismissContent(threadDismissal([tab]), fallback, tabPane(tab));
       }
       const trigger = threadTrigger.current;
       // While tabs remain, the opener takes focus only from within their pane.
@@ -1488,12 +1795,49 @@ function ChannelWorkspace({
         returnFocus.current = { trigger, channelId: currentId };
       if (active && tab.channelId === currentId) highlightReturn(tab.rootId);
     },
+    // The way back from Move to side panel: the tab's visits retire and the
+    // conversation's, with the thread inline, takes their place. The draft is
+    // keyed by thread, so it follows, with the reply it is aimed at.
+    moveThreadInline: {
+      can: (tab) =>
+        tab.channelId === currentId &&
+        canHoldInline({ kind: "thread" }, inlineHost.current, {
+          channelId: tab.channelId,
+        }),
+      run: (tab) => {
+        const current = navigator?.snapshot().entry;
+        const target = current?.target;
+        if (!navigator || target?.kind !== "conversation" || !currentId) return;
+        const pane = tabPane(tab);
+        // The sheet reads over the conversation, so the main pane shows it,
+        // whichever tab it showed before.
+        tabState.selectMain(undefined);
+        const rootId = rootOfTab(tab);
+        const inline: OpenTarget = {
+          version: 1,
+          kind: "conversation",
+          scope: target.scope,
+          channelId: currentId,
+          inline: rootId,
+          ...(tab.messageId && tab.messageId !== rootId
+            ? { inlineMessage: tab.messageId }
+            : {}),
+        };
+        const visits = threadDismissal([tab]);
+        dismissContent(visits, inline, pane);
+        // A tab selected locally is not the visit on screen, so retiring its
+        // visits leaves that visit where it is: the thread opens as a row's
+        // View thread does.
+        if (!dismissalOf([current], visits)(current))
+          void navigator.open(inline);
+      },
+    },
     onRetryNavigation: () => void navigator?.retry(),
     onOpenDrawer: () => setSettings(undefined),
     continuingVisit,
     navigationSignal: navigation?.signal,
     isLive: () => !destination.current.navigation?.signal.aborted,
-    openLink: (url) => openLink(url, { fromThread: true }),
+    openLink: (url, pane) => openLink(url, { fromThread: true, pane }),
     // A Solo conversation has no channel menu; its history takes focus instead.
     fallbackFocus: solo ? historyContainer : settingsTrigger,
     openMembers: () => setMembersOpen(true),
@@ -1610,11 +1954,57 @@ function ChannelWorkspace({
     panelTrigger,
     splitTrigger,
   } = secondary;
+  // The repeated opening whose thread was last reselected: once each.
+  const reselected = useRef<string>(undefined);
+  // Read as a visit is applied, so tab changes don't reapply it.
+  const routingTabs = useRef(tabState.tabs);
+  routingTabs.current = tabState.tabs;
   useLayoutEffect(() => {
     // Navigation temporarily withdraws the old presentation while preparing
     // the next destination. That handoff must not dismiss saved thread tabs.
     if (!navigation || navigation.signal.aborted) return;
     if (draft || composingMessage) open(undefined);
+    // A thread opened by its address, as from a link to it or the sidebar,
+    // reads inline over this conversation as one opened from its row does,
+    // unless a tab already shows it or the visit began in a side-pane tab,
+    // which opens the thread's tab; Open in channel reads it inline too. The
+    // visit becomes that conversation with the thread inline, opened at the
+    // reply it named. The address needn't know the root: a bare link names
+    // its message as the thread until the sheet reads it and finds the root
+    // (`resolveInlineRoot`), or says it's gone. So every link follows the
+    // setting, whatever its sender knew.
+    const routedTarget = navigation.target;
+    if (
+      routedThread &&
+      routedTarget.kind === "conversation" &&
+      // A visit that names an inline thread already is not asking for another.
+      !routedTarget.inline &&
+      !routedTarget.detail &&
+      !routedTarget.panel &&
+      !routedTarget.forward &&
+      !routedTarget.layer &&
+      placeIn(
+        { kind: "thread" },
+        inlineHost.current,
+        {
+          channelId: routedThread.channelId,
+          fromSide: openedFromSide(navigator, navigation.entryId),
+        },
+        routingTabs.current.some(
+          (tab) =>
+            tab.kind === "thread" &&
+            tab.channelId === routedThread.channelId &&
+            rootOfTab(tab) === routedThread.rootId,
+        ),
+      ) === "inline"
+    ) {
+      const target = routedInline(routedTarget, routedThread.rootId);
+      const offer = messageLinkOffer(navigation);
+      const placed = offer?.available()
+        ? offer.projectInline(target)
+        : navigation.resolve(target);
+      if (placed) return;
+    }
     // Each visit is applied once: Back/Forward switch tabs, never close them,
     // and a closed tab is not reopened by a re-render of the same visit. A
     // message still resolving its placement waits rather than recording.
@@ -1643,26 +2033,79 @@ function ChannelWorkspace({
           : undefined;
       if (returned && navigation.entryId !== returned.from)
         pendingReturn.current = undefined;
+      // A layer over a thread tab names that tab as its view, so its visit
+      // selects the tab, as a thread's own visit does, reopening it if gone.
+      // The visit's own thread or panel, if it names another, is applied
+      // first and keeps its tab.
+      const layer =
+        navigation.target.kind === "conversation" &&
+        navigation.target.layer?.rootId !== navigation.target.inline
+          ? navigation.target.layer
+          : undefined;
+      const hostChannel = layer?.channelId ?? currentId;
+      const hostTab =
+        layer?.rootId && hostChannel
+          ? threadTab(routingTabs.current, hostChannel, layer.rootId)
+          : undefined;
+      const host =
+        layer?.rootId && hostChannel
+          ? {
+              channelId: hostChannel,
+              messageId:
+                hostTab?.kind === "thread" ? hostTab.messageId : layer.rootId,
+              rootId: layer.rootId,
+            }
+          : undefined;
+      const over =
+        host &&
+        !(
+          routedThread?.channelId === host.channelId &&
+          routedThread.rootId === host.rootId
+        )
+          ? host
+          : undefined;
+      // A thread opened from the side pane gets its tab there, whatever
+      // pane the setting gives threads.
+      const fromSide =
+        routedThread &&
+        !routedThread.pane &&
+        openedFromSide(navigator, navigation.entryId)
+          ? { ...routedThread, pane: "side" as const }
+          : routedThread;
       tabState.enterVisit(
         `${navigation.entryId}:${detail ? "detail" : routedThread ? "thread" : "channel"}`,
-        detail && !detailReply ? undefined : routedThread,
+        detail && !detailReply ? undefined : fromSide,
         !!detail,
         detail && currentId
           ? { channelId: currentId, target: detail.target }
           : undefined,
+        over,
       );
+      // A link to the visit on screen restarts it, and a visit is applied
+      // once. The link asked for its thread, so that thread's tab takes the
+      // selection back from whatever was chosen since.
+      const repeated = repeatedOpening(navigator);
+      if (routedThread && repeated && repeated !== reselected.current) {
+        reselected.current = repeated;
+        tabState.selectThread(routedThread.channelId, routedThread.rootId);
+      }
       // A re-render while the return is pending must not reapply the detail
       // that was just closed.
       if (detail && currentId && navigation.entryId !== returned?.from) {
-        const entry = panelOpening(
+        // The panel acts where it was opened, which the detail names when
+        // it is not this conversation; its tab is beside this one.
+        const origin = panelOpening(
           panels,
-          currentId,
+          detail.channelId ?? currentId,
           detail.target,
           detail.rootId,
         );
+        const entry = origin && panelBeside(origin, currentId);
         if (entry && historyPanel(entry)) {
           open(entry, false, detailSource ? "side" : undefined);
           if (detailSource && !detailReply) tabState.selectMain(undefined);
+          // The panel's tab is open again; the layer's view stays in front.
+          if (over) tabState.selectThread(over.channelId, over.rootId);
         } else navigation.complete({ status: "failed", reason: "unavailable" });
       }
       // Reselect it over the restored selection and give it its own visit.
@@ -1722,6 +2165,7 @@ function ChannelWorkspace({
     composingMessage,
     requestedMessage,
     navigation,
+    navigator,
     requestedChannel,
     open,
     handoff?.activityThread,
@@ -1731,6 +2175,7 @@ function ChannelWorkspace({
     detailReply,
     detailSource,
     tabState.enterVisit,
+    tabState.selectThread,
     tabState.select,
     tabState.selectMain,
     tabState.setPaneOpen,
@@ -1752,6 +2197,16 @@ function ChannelWorkspace({
       mounted.current = false;
     };
   }, []);
+  const hasThreadTab = useCallback(
+    (channelId: string, rootId: string) =>
+      tabState.tabs.some(
+        (tab) =>
+          tab.kind === "thread" &&
+          tab.channelId === channelId &&
+          rootOfTab(tab) === rootId,
+      ),
+    [tabState.tabs],
+  );
   const openChannelThread = useCallback(
     (
       channelId: string,
@@ -1768,6 +2223,38 @@ function ChannelWorkspace({
       tabState.leaveVisit();
       // Retire transient details first; selecting the thread is the last word.
       open(undefined);
+      const target = navigator?.snapshot().entry.target;
+      // Inline opens the thread over this conversation's composer, unless it
+      // already has a tab, which is focused instead: never both.
+      if (
+        navigator &&
+        target?.kind === "conversation" &&
+        placeIn(
+          { kind: "thread" },
+          inlineHost.current,
+          { channelId },
+          hasThreadTab(channelId, threadRootId),
+        ) === "inline"
+      ) {
+        // Reply on a row answers its thread, so a reply the thread's draft
+        // was aimed at before is dropped, as a tab's reply request drops it.
+        if (intent === "reply")
+          setReplyTarget(
+            queries,
+            scope,
+            threadDraftKey(channelId, threadRootId),
+            undefined,
+          );
+        if (target.inline !== threadRootId || target.inlineChannel)
+          void navigator.open({
+            version: 1,
+            kind: "conversation",
+            scope: target.scope,
+            channelId,
+            inline: threadRootId,
+          });
+        return;
+      }
       // Every opening keeps existing work: a new thread adds a tab and an
       // open one is selected wherever it was placed.
       tabState.openThreadTab(
@@ -1777,7 +2264,6 @@ function ChannelWorkspace({
         intent,
         threadPane,
       );
-      const target = navigator?.snapshot().entry.target;
       if (
         navigator &&
         viewer &&
@@ -1803,14 +2289,271 @@ function ChannelWorkspace({
     [
       navigator,
       viewer,
+      queries,
       scope,
       open,
       setSettings,
       threadPane,
+      hasThreadTab,
       tabState.openThreadTab,
       tabState.leaveVisit,
     ],
   );
+  // A thread is never inline and in a tab at once: its tab wins.
+  const inlineThread =
+    inlineRoot && inlineChannelId && !hasThreadTab(inlineChannelId, inlineRoot)
+      ? inlineRoot
+      : undefined;
+  // Another conversation's thread, which a link to it opened over this one.
+  const linkedInlineThread =
+    !!inlineThread && !!inlineChannelId && inlineChannelId !== currentId;
+  const inlineView =
+    inlineThread && inlineChannelId
+      ? secondary.inlineThread(
+          inlineChannelId,
+          inlineThread,
+          addressed?.inlineMessage,
+        )
+      : undefined;
+  // The inline reader owns this link's acknowledgement while it verifies the
+  // reply and root. The channel timeline cannot settle the visit ahead of it.
+  const inlineLinkNavigation =
+    inlineThread &&
+    navigation?.target.kind === "conversation" &&
+    !navigation.target.messageId &&
+    messageLinkOffer(navigation)
+      ? navigation
+      : undefined;
+  // The inline thread's and the layer's openings and closings, as
+  // transforms of the visit on screen (inline-address.ts).
+  const dismissInline = (
+    dismissal: NonNullable<ReturnType<typeof inlineDismissal>>,
+  ) => {
+    navigator.dismiss(
+      inlineLinkNavigation ? [inlineLinkNavigation.entryId] : dismissal.visits,
+      dismissal.fallback,
+    );
+  };
+  const closeInline = (rootId: string) => {
+    // A visit that names a tab beside the sheet leaves that tab to the side
+    // pane's own selection.
+    const dismissal = inlineDismissal(
+      navigator?.snapshot().entry.target,
+      rootId,
+      !!routedThread,
+    );
+    if (dismissal) dismissInline(dismissal);
+  };
+  // The sheet stays mounted while its address moves from the link's message
+  // to the root it read, so the thread isn't read or drawn again.
+  const resolvedInline = useRef<{ root: string; key: string }>(undefined);
+  const resolveInlineRoot = (from: string, root: string) => {
+    const entry = navigator?.snapshot().entry;
+    const tab = inlineChannelId
+      ? threadTab(tabState.tabs, inlineChannelId, root)
+      : undefined;
+    const dismissal = canonicalInline(entry?.target, from, root, !!tab);
+    if (!entry || !dismissal) return;
+    resolvedInline.current = { root, key: from };
+    // A tab already shows the thread: it is selected, at the message the
+    // link named. Another conversation's tab has no visit to select it, so
+    // it is kept over the selection the conversation's own visit restores.
+    if (tab && inlineChannelId && inlineChannelId !== currentId) {
+      tabState.openThreadTab(
+        inlineChannelId,
+        entry.target.kind === "conversation" && entry.target.inlineMessage
+          ? entry.target.inlineMessage
+          : from,
+        root,
+        "reveal",
+      );
+      keepTabForReturn(
+        entry.id,
+        dismissal.fallback,
+        tab.id,
+        tabPane(tab),
+        true,
+      );
+    }
+    navigator.dismiss(dismissal.visits, dismissal.fallback);
+  };
+  // Move to side panel hands the thread over: its tab opens in place of its
+  // inline visits. The draft is keyed by thread, so it follows, and the reply
+  // it is aimed at is kept with it: the tab focuses the reply box as it is.
+  const moveInlineToTab = (rootId: string) => {
+    const entry = navigator?.snapshot().entry;
+    const target = entry?.target;
+    const dismissal = inlineToTab(target, rootId);
+    if (!entry || !dismissal || target?.kind !== "conversation") return;
+    tabState.leaveVisit();
+    tabState.openThreadTab(
+      target.inlineChannel ?? target.channelId,
+      rootId,
+      rootId,
+      "focus",
+      "side",
+    );
+    // Another conversation's tab has no visit here, so the conversation's
+    // own takes the sheet's place; the new tab is kept over the selection
+    // that visit restores.
+    const opened = tabState.getSelected();
+    if (target.inlineChannel && opened)
+      keepTabForReturn(entry.id, dismissal.fallback, opened, "side", true);
+    dismissInline(dismissal);
+  };
+  // A layer (details or a panel) opens over the composer of the view it was
+  // opened in; the address names that view, so reload and Back/Forward know
+  // where it goes. Opening another replaces it with a visit of its own.
+  const showLayer = useCallback(
+    (layer: OpenLayer) => {
+      const target = navigator?.snapshot().entry.target;
+      if (!navigator || target?.kind !== "conversation") return;
+      void navigator.open(layerVisit(target, layer));
+    },
+    [navigator],
+  );
+  /** ✕, Escape or a send: the layer's visits retire, and what was under it
+   * stays. `fallback` lands somewhere else instead, as Move to side panel does.
+   * `only` names the layer meant, and closes nothing once another is open. */
+  const dismissLayer = useCallback(
+    (fallback?: OpenTarget, only?: OpenLayer) => {
+      const dismissal = layerDismissal(
+        navigator?.snapshot().entry.target,
+        fallback,
+        only,
+      );
+      if (navigator && dismissal)
+        navigator.dismiss(dismissal.visits, dismissal.fallback);
+    },
+    [navigator],
+  );
+  // Under inline, a panel opened from a view's message becomes a dialog on
+  // that view: the conversation, its inline thread, or a thread tab. False
+  // when it opens as a tab instead.
+  const openInView = (
+    opening: PanelOpening,
+    view: Readonly<{ channelId: string; rootId?: string | undefined }>,
+  ) => {
+    if (
+      placeIn(
+        { kind: "panel", panel: opening.panel },
+        inlineHost.current,
+        view,
+        secondary.hasPanelTab(opening),
+      ) !== "inline"
+    )
+      return false;
+    setSettings(undefined);
+    panelTrigger.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    showLayer({
+      target: opening.target,
+      ...(opening.rootId ? { threadId: opening.rootId } : {}),
+      channelId: view.channelId,
+      ...(view.rootId ? { rootId: view.rootId } : {}),
+    });
+    return true;
+  };
+  inView.current = openInView;
+  // Draws the addressed panel layer. Its own links stay in its view.
+  const renderLayer = (layer: PanelLayerAddress) => {
+    const panel = panels.resolve(layer.target);
+    if (!panel) return undefined;
+    const opening: PanelOpening = {
+      channelId: layer.channelId,
+      ...(layer.threadId ? { rootId: layer.threadId } : {}),
+      panel,
+      target: layer.target,
+    };
+    // What leaves the linked thread's sheet for a tab stays beside the
+    // conversation on screen, as the sheet keeps the reader in it. A thread
+    // tab of another conversation is unchanged: its panels' tabs, like its
+    // links, go to the thread's conversation.
+    const leaving = (panel: PanelOpening) =>
+      currentId &&
+      linkedInlineThread &&
+      layer.channelId === inlineChannelId &&
+      layer.rootId === inlineThread
+        ? panelBeside(panel, currentId)
+        : panel;
+    const content = secondary.renderLayerPanel(opening, {
+      navigate: (target) => {
+        const next = panelOpening(
+          panels,
+          layer.channelId,
+          target,
+          layer.threadId,
+        );
+        if (!next) return false;
+        if (!openInView(next, layer)) open(leaving(next), true);
+        return true;
+      },
+      close: () => dismissLayer(),
+    });
+    if (!content) return undefined;
+    return {
+      title: panel.title,
+      content,
+      openingTrigger:
+        navigation && !navigation.traversal ? panelTrigger.current : null,
+      moveToSidePanel: () => {
+        const entry = navigator?.snapshot().entry;
+        if (entry?.target.kind !== "conversation") return;
+        const target = entry.target;
+        const { layer: _layer, ...under } = target;
+        const moved = leaving(opening);
+        if (historyPanel(moved)) {
+          // The tab's own address replaces the layer's, as Move to side
+          // panel does for a thread.
+          dismissLayer(panelVisit(target, moved));
+          open(moved, true);
+          return;
+        }
+        // A panel with no address leaves the visit beneath the layer, whose
+        // return lands later and restores the tabs it had. The new tab is
+        // kept over them, in the pane it opened in.
+        open(moved, true);
+        const id = panelTabId(moved);
+        keepTabForReturn(
+          entry.id,
+          under,
+          id,
+          tabState.getMainSelected() === id ? "main" : "side",
+          true,
+        );
+        dismissLayer(under);
+      },
+    };
+  };
+  const renderLayerRef = useRef(renderLayer);
+  renderLayerRef.current = renderLayer;
+  const layerTarget = addressed?.layer;
+  const layerChannel = addressed?.channelId;
+  const layerAddress = useMemo<LayerAddress | undefined>(() => {
+    if (!navigator || !layerChannel) return undefined;
+    const channelId = layerTarget?.channelId ?? layerChannel;
+    return {
+      open:
+        layerTarget &&
+        (layerTarget.messageId !== undefined
+          ? {
+              messageId: layerTarget.messageId,
+              channelId,
+              rootId: layerTarget.rootId,
+            }
+          : {
+              target: layerTarget.target,
+              threadId: layerTarget.threadId,
+              channelId,
+              rootId: layerTarget.rootId,
+            }),
+      show: showLayer,
+      dismiss: (layer) => dismissLayer(undefined, layer),
+      renderPanel: (layer) => renderLayerRef.current(layer),
+    };
+  }, [navigator, layerTarget, layerChannel, showLayer, dismissLayer]);
   const openThread = useCallback(
     (messageId: string, threadRootId: string, intent?: "reply") => {
       if (currentId)
@@ -1888,17 +2631,36 @@ function ChannelWorkspace({
       routedThread: !!routedThread,
     };
   }, [currentId, routedThread]);
+  // Read when a link is chosen, so tab changes don't re-render every row.
+  const linkTabs = useRef(tabState.tabs);
+  const linkThreads = useRef(secondary.inlineThread);
+  const linkClaims = useRef(claimsMessageLinks);
+  useLayoutEffect(() => {
+    linkTabs.current = tabState.tabs;
+    linkThreads.current = secondary.inlineThread;
+    linkClaims.current = claimsMessageLinks;
+  });
   const openLink = useCallback(
     (
       url: string,
       {
         fromThread = false,
+        pane,
         returnFocus,
         rootId,
+        view,
+        channelId: viewChannel,
       }: {
         fromThread?: boolean;
+        /** The conversation of the view the link is in, when it is not the
+         * one on screen: a thread of another, read inline over this one. */
+        channelId?: string | undefined;
+        /** The pane of the tab the link was chosen in, when it was in one. */
+        pane?: "main" | "side" | undefined;
         returnFocus?: HTMLElement | undefined;
         rootId?: string;
+        /** The view of the message the link is in, when it is in one. */
+        view?: MessageLinkOrigin["view"];
       } = {},
     ) => {
       const { current, navigation } = destination.current;
@@ -1924,10 +2686,32 @@ function ChannelWorkspace({
               !item.cached &&
               !item.readOnly &&
               !item.archived &&
-              item.members?.includes(queries.viewer ?? ""),
+              viewerMember(item, queries.viewer),
           );
       if (linkedChat && linkedChat.id !== current?.id) {
         const id = `conversation:${linkedChat.id}`;
+        // Inline opens no tabs: the link goes to the chat.
+        if (
+          navigator &&
+          viewer &&
+          placeIn(
+            { kind: "chat" },
+            inlineHost.current,
+            { channelId: linkedChat.id },
+            linkTabs.current.some((tab) => tab.id === id),
+          ) === "inline"
+        ) {
+          void navigator.open({
+            version: 1,
+            kind: "conversation",
+            channelId: linkedChat.id,
+            scope: {
+              viewer,
+              communityOrigin: scope.slice(0, -(viewer.length + 1)),
+            },
+          });
+          return true;
+        }
         tabState.setTabs((tabs) =>
           tabs.some((tab) => tab.id === id)
             ? tabs
@@ -1936,7 +2720,15 @@ function ChannelWorkspace({
         tabState.select(id);
         return true;
       }
-      if (isBuzzLink(url) && navigator && viewer) {
+      // A plugin may expose the same document as a page and an addressable
+      // panel. Only its own panel can keep its link beside this conversation.
+      const linkedPanel =
+        parsed?.format === "plugin" ? panels.resolve(url) : undefined;
+      const pluginPanel =
+        parsed?.format === "plugin" &&
+        linkedPanel?.pluginId === parsed.pluginId &&
+        linkedPanel.addressable;
+      if (isBuzzLink(url) && navigator && viewer && !pluginPanel) {
         const target = buzzLinkTarget(url, {
           viewer,
           communityOrigin: scope.slice(0, -(viewer.length + 1)),
@@ -1946,6 +2738,62 @@ function ChannelWorkspace({
         if (target) {
           const opensAnotherChannel =
             target.kind === "conversation" && target.channelId !== current?.id;
+          // A link to a thread of another conversation reads it over this
+          // one, so the reader stays where they are, or selects the tab that
+          // already shows it. Anything else goes to its conversation.
+          const shown = navigator.snapshot().entry.target;
+          if (
+            opensAnotherChannel &&
+            target.kind === "conversation" &&
+            target.messageId &&
+            shown.kind === "conversation" &&
+            shown.channelId === current?.id
+          ) {
+            const root = target.threadRootId ?? target.messageId;
+            const linked = linkThreads.current(
+              target.channelId,
+              root,
+              target.messageId,
+            ).channel;
+            const place = placeLinkedThread(inlineHost.current, {
+              fromPane: pane !== undefined,
+              readable:
+                !!confirmedChannel("thread", linked, viewer) &&
+                linked?.channelType !== "solo",
+              hasTab: !!threadTab(linkTabs.current, target.channelId, root),
+              plain:
+                target.threadRootId !== target.messageId &&
+                placeExactOpening(
+                  queries.channels.window(target.channelId),
+                  target.messageId,
+                ).inTimeline,
+              claimed: !!linkClaims.current?.(),
+            });
+            const visit =
+              place === "sheet" ? linkedInline(shown, target) : undefined;
+            if (visit || place === "tab") {
+              // Selecting a tab starts no visit, so there is none to leave:
+              // Back to this one restores the tab the reader ends on.
+              if (visit) tabState.leaveVisit();
+              threadTrigger.current =
+                document.activeElement instanceof HTMLElement
+                  ? document.activeElement
+                  : null;
+              // A visit replaces the transient tabs, as every link's does.
+              // Selecting a tab closes none: nothing would bring them back.
+              if (visit) {
+                open(undefined);
+                void navigator.open(visit);
+              } else
+                tabState.openThreadTab(
+                  target.channelId,
+                  target.messageId,
+                  root,
+                  "reveal",
+                );
+              return true;
+            }
+          }
           if (target.kind === "conversation" && target.messageId) {
             if (!opensAnotherChannel) tabState.leaveVisit();
             threadTrigger.current =
@@ -1954,13 +2802,20 @@ function ChannelWorkspace({
                 : null;
           }
           if (!opensAnotherChannel) open(undefined);
-          void navigator.open(target);
+          openFromTab(navigator, target, pane);
           return true;
         }
       }
-      const { channelId, routedThread } = linkContext.current;
+      const { routedThread, channelId: shownId } = linkContext.current;
+      const channelId = viewChannel ?? shownId;
       const next = channelId && panelOpening(panels, channelId, url, rootId);
-      if (next) {
+      if (
+        next &&
+        view &&
+        inView.current?.(next, { channelId, rootId: view.rootId })
+      )
+        return true;
+      if (next && shownId) {
         setSettings(undefined);
         panelTrigger.current =
           returnFocus ??
@@ -1968,9 +2823,11 @@ function ChannelWorkspace({
             ? document.activeElement
             : null);
         // Thread-origin details cover the live thread instead of retiring it.
-        if (!fromThread && routedThread && !historyPanel(next))
-          select(channelId);
-        open(next, fromThread);
+        if (!fromThread && routedThread && !historyPanel(next)) select(shownId);
+        // Only the linked thread's sheet names another conversation
+        // (`viewChannel`). A tab its link opens is beside the conversation
+        // on screen, and so is its visit; the panel acts in the thread's.
+        open(panelBeside(next, shownId), fromThread);
         return true;
       }
       return false;
@@ -1990,6 +2847,7 @@ function ChannelWorkspace({
       tabState.setTabs,
       tabState.select,
       tabState.leaveVisit,
+      tabState.openThreadTab,
       panelTrigger,
     ],
   );
@@ -2010,6 +2868,16 @@ function ChannelWorkspace({
   const hasPanel = companion || hasChannelPanel;
   const showingChannelPanel = tabState.paneOpen && hasChannelPanel;
   const showingPanel = companion || showingChannelPanel;
+  const highlightedThread =
+    showingChannelPanel && !companion
+      ? tabState.tabs.find(
+          (tab): tab is Extract<ConversationTab, { kind: "thread" }> =>
+            tab.kind === "thread" &&
+            tabPane(tab) === "side" &&
+            tab.id === selectedTab &&
+            tab.channelId === currentId,
+        )
+      : undefined;
   // A plain channel visit reads its visible selected thread along with the
   // conversation that holds focus. A link to a message or thread, passive
   // restoration and another channel’s retained tab do not.
@@ -2019,23 +2887,41 @@ function ChannelWorkspace({
     !requestedMessage &&
     !requestedThread &&
     !membersOpen &&
-    !showingMediaReview &&
-    (navigation?.focus ?? navigator?.snapshot().attempt.focus) !== "preserve" &&
+    !fullscreenMedia &&
+    openingFocus !== "preserve" &&
     tabState.tabs.some(
       (tab) =>
         tab.kind === "thread" &&
         tab.id === selectedTab &&
         tab.channelId === currentId,
     );
-  // While the companion is in the dock it keeps its width and bounds from
-  // other pages; threads alone keep their own split.
+  // The companion shares its saved width with other pages; threads keep their own split.
   const split = usePanelSplit(
     scope,
     companion ? COMPANION_SPLIT.name : "channels",
     companion ? COMPANION_SPLIT.defaultWidth : undefined,
     companion ? COMPANION_SPLIT.min : undefined,
+    undefined,
+    BOARD_MAIN_MIN_REM,
   );
-  const docked = !!showingPanel && !showingMediaReview;
+  const docked = !!showingPanel && !fullscreenMedia;
+  // Session rebinding rebuilds its addressed tabs in layout effects. Keep the
+  // split snapped through that commit chain, not just its first (empty) render.
+  const [splitVisit, setSplitVisit] = useState<{
+    currentId: string | undefined;
+    queries: RelaySession;
+  }>();
+  const instantSplit =
+    splitVisit?.currentId !== currentId || splitVisit?.queries !== queries;
+  useLayoutEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      // Resolve the restored split before allowing subsequent user motion.
+      split.ref.current?.getBoundingClientRect();
+      setSplitVisit({ currentId, queries });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [currentId, queries, split.ref]);
+
   // A floating dock covers the conversation, even the strip beside a card:
   // keep focus, typing, reading and assistive technology out of it.
   const conversation = useRef<HTMLElement>(null);
@@ -2106,49 +2992,59 @@ function ChannelWorkspace({
       membership={membership}
       session={queries}
       canOpenLink={canOpenLink}
-      onOpenLink={openLink}
+      onOpenLink={(url) => openLink(url, { pane: "side" })}
       close={closeSettings}
     >
-      <UnreadOptions session={queries} channelId={current?.id} />
-      <LiveStatus
-        live={queries.live}
-        channelId={current?.id}
-        partialRoster={list.coverage === "partial"}
-        diagnostics
-      />
-      <p>
-        {list.coverage === "partial" ? "Partial roster" : "Roster"} ·{" "}
-        {channels.length} channels
-      </p>
-      <Button type="button" onClick={() => queries.channels.refreshList?.()}>
-        Refresh channels
-      </Button>
-      {preferences.error && <p>Saved groups and stars: {preferences.error}</p>}
-      {preferences.status !== "unsupported" && (
-        <Button
-          type="button"
-          disabled={preferences.status === "loading"}
-          onClick={preferences.reload}
-        >
-          Refresh groups and stars
-        </Button>
-      )}
-      {current && (
-        <Button
-          type="button"
-          onClick={() => queries.channels.refresh?.(current.id)}
-        >
-          Refresh messages
-        </Button>
-      )}
-      {queries.outbox ? (
-        <OutboxStatus
-          outbox={queries.outbox}
-          profiling={queries.profiling}
-          memberAdditions={queries.memberAdditions}
-        />
-      ) : (
-        <RelayTimings profiling={queries.profiling} />
+      {diagnosticsAvailable && (
+        <>
+          <UnreadOptions session={queries} channelId={current?.id} />
+          <LiveStatus
+            live={queries.live}
+            channelId={current?.id}
+            partialRoster={list.coverage === "partial"}
+            diagnostics
+          />
+          <p>
+            {list.coverage === "partial" ? "Partial roster" : "Roster"} ·{" "}
+            {channels.length} channels
+          </p>
+          <Button
+            type="button"
+            onClick={() => queries.channels.refreshList?.()}
+          >
+            Refresh channels
+          </Button>
+          {preferences.error && (
+            <p>Saved groups and stars: {preferences.error}</p>
+          )}
+          {preferences.status !== "unsupported" && (
+            <Button
+              type="button"
+              disabled={preferences.status === "loading"}
+              onClick={preferences.reload}
+            >
+              Refresh groups and stars
+            </Button>
+          )}
+          {current && (
+            <Button
+              type="button"
+              onClick={() => queries.channels.refresh?.(current.id)}
+            >
+              Refresh messages
+            </Button>
+          )}
+          {queries.outbox ? (
+            <OutboxStatus
+              outbox={queries.outbox}
+              profiling={queries.profiling}
+              memberAdditions={queries.memberAdditions}
+              pins={queries}
+            />
+          ) : (
+            <RelayTimings profiling={queries.profiling} />
+          )}
+        </>
       )}
     </ChannelSettingsPanel>
   );
@@ -2173,7 +3069,6 @@ function ChannelWorkspace({
   // Delete all drop the channel from the roster alike.
   const removedTitle =
     removed && `You’re no longer a member of ${removed.label}`;
-  const archivedChannel = current?.archived && !solo ? current : undefined;
   const stateNotice = removedTitle ? (
     <ChannelStateNotice title={removedTitle}>
       <Button
@@ -2185,12 +3080,6 @@ function ChannelWorkspace({
         Back to channels
       </Button>
     </ChannelStateNotice>
-  ) : archivedChannel ? (
-    <ArchivedChannelNotice
-      channel={archivedChannel}
-      session={queries}
-      unarchive={(trigger) => unarchive(archivedChannel, trigger)}
-    />
   ) : undefined;
   // A focused composer that archiving removes hands focus to the history.
   const focusArchivedHistory = useCallback(() => {
@@ -2284,19 +3173,147 @@ function ChannelWorkspace({
     (current.archived ||
       (current.readOnly &&
         (!current.cached || current.viewerRole === "guest")));
+  const archivedMessage =
+    current?.readOnly && !current.cached && current.viewerRole !== "guest"
+      ? "This channel is archived and read-only."
+      : "This channel is archived. It's read-only and hidden from your sidebar.";
   useChannelHistoryFocus(
     historyContainer,
     navigation,
     current?.viewerRole === "guest" &&
       !current.cached &&
       !membersOpen &&
-      !showingMediaReview,
+      !fullscreenMedia,
     contentReadyChannel === currentId,
   );
+  // The channel menu's panels, from its items or the selected row's buttons.
+  const openMenuPanel = (
+    panel: RegisteredPanel,
+    trigger: HTMLElement | null,
+  ) => {
+    const connection = relay.snapshot();
+    const channel = queries.channels
+      .list()
+      .channels.find((item) => item.id === currentId);
+    if (
+      connection.status !== "ready" ||
+      connection.cached ||
+      connection.session !== queries ||
+      !drawerContext ||
+      drawerContext.channelId !== channel?.id ||
+      !channel ||
+      channel.cached ||
+      (channel.readOnly && channel.viewerRole !== "guest") ||
+      !viewerMember(channel, queries.viewer) ||
+      !panels.snapshot().includes(panel) ||
+      !panel.channelMenu?.eligible(channel, queries)
+    )
+      return;
+    drawer.close();
+    panelTrigger.current = trigger;
+    open(
+      {
+        panel,
+        channelId: channel.id,
+        target: channel.id,
+        channelContext: drawerContext,
+      },
+      true,
+    );
+  };
+  const latestOpenMenuPanel = useRef(openMenuPanel);
+  latestOpenMenuPanel.current = openMenuPanel;
+  const rowButtons = handoff?.rowButtons;
+  // The selected channel's row shows its eligible panels' row buttons.
+  useLayoutEffect(() => {
+    if (!rowButtons || !currentId || cached) return;
+    const buttonPanels = available.filter(
+      (panel) => panel.channelMenu?.rowButton,
+    );
+    if (!buttonPanels.length) return;
+    return rowButtons.publish({
+      channelId: currentId,
+      buttons: (channel) =>
+        channel.id !== currentId ||
+        channel.cached ||
+        (channel.readOnly && channel.viewerRole !== "guest") ||
+        !viewerMember(channel, queries.viewer)
+          ? []
+          : buttonPanels.flatMap((panel) => {
+              const menu = panel.channelMenu;
+              return menu?.rowButton &&
+                menu.eligible(channel, queries) &&
+                (menu.rowButton.eligible?.(channel, queries) ?? true)
+                ? [
+                    {
+                      key: panel.key,
+                      text: menu.rowButton.text,
+                      label: menu.label,
+                      activate: (trigger: HTMLElement | null) =>
+                        latestOpenMenuPanel.current(panel, trigger),
+                    },
+                  ]
+                : [];
+            }),
+    });
+  }, [rowButtons, currentId, cached, available, queries]);
   // The conversation: full width for Solo, or the first main-pane tab.
+  // The header title opens the same menu on right-click as the `…` button.
+  const channelHeaderMenu = (
+    trigger: RefObject<HTMLButtonElement | null>,
+    children?: ReactNode,
+  ) => (
+    <ChannelHeaderMenu
+      trigger={trigger}
+      startChat={
+        navigator && current && canStartLinkedChat(queries) ? (
+          <StartLinkedChat
+            session={queries}
+            navigation={navigator}
+            channelId={current.id}
+          />
+        ) : undefined
+      }
+      key={`channel-actions:${currentId ?? "empty"}`}
+      channel={current}
+      session={queries}
+      origin={navigation?.signal}
+      finishConversion={
+        current && conversions.has(current.id)
+          ? () =>
+              setConversion({
+                channelId: current.id,
+                navigation,
+                trigger: settingsTrigger.current,
+              })
+          : undefined
+      }
+      openDetails={() => {
+        drawer.close();
+        requestSettingsFocus((value) => value + 1);
+        setSettings({ channelId: currentId });
+      }}
+      menuPanels={
+        current && !cached
+          ? available.filter((panel) =>
+              panel.channelMenu?.eligible(current, queries),
+            )
+          : []
+      }
+      openMenuPanel={(panel) => openMenuPanel(panel, settingsTrigger.current)}
+    >
+      {children}
+    </ChannelHeaderMenu>
+  );
   const body = (
     <div className={styles.conversationBody}>
-      <ChannelStateRegion>{stateNotice}</ChannelStateRegion>
+      {/* The pill mounts with its text, so announce changes in the existing status. */}
+      <ChannelStateRegion>
+        {stateNotice ??
+          (current?.archived && !solo && (
+            <span className="sr-only">{archivedMessage}</span>
+          ))}
+      </ChannelStateRegion>
       <MessageManagementStatus />
       <section
         data-channel-history
@@ -2310,22 +3327,29 @@ function ChannelWorkspace({
         {current ? (
           <ChannelBody
             onContentReady={setContentReadyChannel}
+            offerMessageLinks={
+              solo || secondary.selectedMain === "conversation"
+            }
             viewer={viewer}
             key={current.id}
             cached={cached}
             // The composer below mounts TypingIndicator for members of a live channel.
             navigation={
-              !requestedMessage ||
-              exact?.inTimeline ||
-              (contextTarget &&
-                !detailReply &&
-                navigation?.target.kind === "conversation" &&
-                navigation.target.detail)
+              !inlineLinkNavigation &&
+              (!requestedMessage ||
+                exact?.inTimeline ||
+                (contextTarget &&
+                  !detailReply &&
+                  navigation?.target.kind === "conversation" &&
+                  navigation.target.detail))
                 ? navigation
                 : undefined
             }
             holding={contextHolding}
             inlineTarget={contextTarget}
+            openThreadRootId={
+              highlightedThread ? rootOfTab(highlightedThread) : undefined
+            }
             onOpenThread={openThread}
             revealMessageId={
               sent?.channelId === current.id ? sent.id : undefined
@@ -2341,14 +3365,31 @@ function ChannelWorkspace({
             {resolving
               ? "Checking conversation access…"
               : "Select a channel to read it."}
+            <ComposerRecoveryNotice recovery={queries.recovery} />
+          </div>
+        )}
+        {current && !composing && (
+          // No composer here: the recovery line sits above the join notice,
+          // in the gap the history leaves above it.
+          <div
+            className="pointer-events-none absolute inset-x-0 z-10 flex justify-center"
+            style={{
+              bottom: channelNotice
+                ? `calc(${joinNoticeHeight}px - var(--space-3))`
+                : 0,
+            }}
+          >
+            <ComposerRecoveryNotice recovery={queries.recovery} floating />
           </div>
         )}
         {current && channelNotice && (
           <ChannelJoinNotice
             key={`join:${current.id}`}
             ready={contentReadyChannel === current.id}
+            showArchivedWhileLoading={!solo}
             channelId={current.id}
             archived={!!current.archived}
+            archivedMessage={!solo ? archivedMessage : undefined}
             place={solo ? "chat" : "channel"}
             guest={current.viewerRole === "guest"}
             joinRole={current.joinRole}
@@ -2362,7 +3403,15 @@ function ChannelWorkspace({
             }
             onJoin={() => setJoiningChannel(current.id)}
             onHeightChange={setJoinNoticeHeight}
-          />
+          >
+            {current.archived && !solo && handoff && (
+              <ChannelUnarchiveButton
+                channel={current}
+                session={queries}
+                unarchive={(trigger) => unarchive(current, trigger)}
+              />
+            )}
+          </ChannelJoinNotice>
         )}
       </section>
       {!cached && (
@@ -2398,6 +3447,8 @@ function ChannelWorkspace({
           <ConversationComposer
             key={`composer:${current.id}`}
             onFocusedRemoval={focusArchivedHistory}
+            // Another main tab covers it while it stays mounted.
+            shown={secondary.selectedMain === "conversation"}
             autoFocus={
               // Remote unarchive restores controls within the reader's current visit.
               !(continuingVisit && committedVisit.current?.archived) &&
@@ -2408,13 +3459,13 @@ function ChannelWorkspace({
                 committedVisit.current?.channelType === "solo" &&
                 current.channelType !== "solo"
               ) &&
-              // The bound request arrives after the composer's first render.
-              (navigation?.focus ?? navigator?.snapshot().attempt.focus) !==
-                "preserve" &&
               !current.readOnly &&
-              !requestedMessage &&
-              !requestedThread &&
-              !routedThread
+              (openingFocus === "composer"
+                ? composerOwnsOpening && !navigation?.interrupted
+                : openingFocus !== "preserve" &&
+                  !requestedMessage &&
+                  !requestedThread &&
+                  !routedThread)
             }
             trailingTool={
               solo ? (
@@ -2424,7 +3475,7 @@ function ChannelWorkspace({
             workspace={
               filed && fresh
                 ? {
-                    preferences: queries.soloPreferences,
+                    preferences: queries.sidebarPreferences,
                     choose: (id) =>
                       void filed
                         .file(id || undefined)
@@ -2441,16 +3492,106 @@ function ChannelWorkspace({
             }
             onSend={onComposerSend}
             onCommand={handleCommand}
-            focusRequest={composerFocus}
+            focusRequest={pendingComposerFocus ?? 0}
           />
         )}
+      {inlineThread && current && (
+        <InlineThreadSheet
+          key={
+            resolvedInline.current?.root === inlineThread
+              ? resolvedInline.current.key
+              : inlineThread
+          }
+          session={queries}
+          channelId={inlineChannelId ?? current.id}
+          channel={linkedInlineThread ? inlineView?.channel : current}
+          linked={
+            linkedInlineThread && inlineChannelId
+              ? {
+                  scope,
+                  extensions,
+                  // Its links open as a thread tab's do, beside the thread.
+                  openLink: (url, origin) =>
+                    openLink(url, {
+                      ...origin,
+                      channelId: inlineChannelId,
+                      fromThread: true,
+                    }),
+                  canOpenLink,
+                }
+              : undefined
+          }
+          parent={(linkedInlineThread && inlineView?.parent) || undefined}
+          rootId={inlineThread}
+          messageId={addressed?.inlineMessage}
+          linkNavigation={inlineLinkNavigation}
+          composerOpening={
+            openingFocus === "composer" && inlineThread === requestedInline
+              ? navigation
+              : undefined
+          }
+          // A layer over the thread grows the thread to fit it.
+          tall={
+            !!layerTarget &&
+            layerTarget.rootId === inlineThread &&
+            (layerTarget.channelId ?? currentId) === inlineChannelId
+          }
+          seen={seen}
+          close={() => closeInline(inlineThread)}
+          moveToTab={() => moveInlineToTab(inlineThread)}
+          onResolvedRoot={(root) => resolveInlineRoot(inlineThread, root)}
+        />
+      )}
+      {current && <LayerReader channelId={current.id} />}
     </div>
+  );
+  const pinsPanel = available.find(
+    (panel) => panel.key === "buzz.channels/pins",
+  );
+  const openPinnedMessages = useCallback(
+    (channelId: string, trigger: HTMLElement) => {
+      const connection = relay.snapshot();
+      if (
+        !pinsPanel ||
+        !drawerContext ||
+        channelId !== drawerContext.channelId ||
+        connection.status !== "ready" ||
+        connection.scope !== drawerContext.scope ||
+        connection.session !== queries ||
+        !panels.snapshot().includes(pinsPanel) ||
+        !mounted.current ||
+        destination.current.navigation?.signal.aborted
+      )
+        return;
+      panelTrigger.current = trigger;
+      open(
+        {
+          panel: pinsPanel,
+          channelId,
+          target: channelId,
+          channelContext: drawerContext,
+        },
+        true,
+        "side",
+      );
+    },
+    [drawerContext, open, panelTrigger, panels, pinsPanel, queries, relay],
+  );
+  const pinnedMessages = useMemo(
+    () =>
+      pinsPanel && drawerContext
+        ? { channelId: drawerContext.channelId, open: openPinnedMessages }
+        : undefined,
+    [drawerContext, openPinnedMessages, pinsPanel],
   );
   const workspace = (
     <div
       data-channel-workspace={currentId ?? ""}
       data-reading-thread={readingThread ? "" : undefined}
       data-companion={companion ? "" : undefined}
+      // Entering a channel shows its own dock without animating the split, so
+      // its new timeline measures its final width and reuses saved geometry.
+      data-instant-split={instantSplit ? "" : undefined}
       ref={split.ref}
       style={split.style}
       className={`${styles.board} ${panelStyles.splitMotion}`}
@@ -2472,15 +3613,12 @@ function ChannelWorkspace({
           canOpenLink={canOpenLink}
           {...(agents ? { agents } : {})}
           onOpenLink={(url, returnFocus) => openLink(url, { returnFocus })}
-          onOpenConversation={
-            navigator && viewer
-              ? (id) => openLink(`buzz://channel/${encodeURIComponent(id)}`)
-              : undefined
-          }
+          onOpenMessage={navigator && viewer ? openLink : undefined}
         />
       )}
       <Panel
         as="article"
+        flat
         ref={conversation}
         aria-label="Conversation"
         data-overlay-boundary=""
@@ -2512,6 +3650,9 @@ function ChannelWorkspace({
         >
           {composingMessage ? (
             <LiveNewMessage
+              intent={messageDraft?.intent}
+              workspace={messageDraft?.workspace}
+              starred={messageDraft?.starred}
               host={{ relay, panels, navigation: navigator }}
               session={queries}
               scope={scope}
@@ -2536,6 +3677,7 @@ function ChannelWorkspace({
             <SoloDraft
               key={JSON.stringify([
                 draft.project,
+                draft.starred,
                 draft.agent,
                 draft.linked,
                 draft.region,
@@ -2556,6 +3698,7 @@ function ChannelWorkspace({
               }
               agent={draft.agent}
               projectId={draft.project}
+              starred={draft.starred}
               session={queries}
               scope={scope}
               extensions={extensions}
@@ -2645,7 +3788,9 @@ function ChannelWorkspace({
                     drag={secondary.drag.main}
                     label="Channel tabs"
                     identity={
-                      current && (
+                      current &&
+                      channelHeaderMenu(
+                        membersHeaderTrigger,
                         <ChannelHeaderIdentity
                           session={queries}
                           channelId={current.id}
@@ -2654,7 +3799,7 @@ function ChannelWorkspace({
                           ref={membersHeaderTrigger}
                           aria-expanded={membersOpen}
                           onClick={(event) => openMembers(event.currentTarget)}
-                        />
+                        />,
                       )
                     }
                     focusOnMount={false}
@@ -2668,80 +3813,7 @@ function ChannelWorkspace({
                     actions={
                       <>
                         {drawer.launchers}
-                        <ChannelHeaderMenu
-                          startChat={
-                            navigator &&
-                            current &&
-                            canStartLinkedChat(queries, current.id) ? (
-                              <StartLinkedChat
-                                session={queries}
-                                navigation={navigator}
-                                channelId={current.id}
-                              />
-                            ) : undefined
-                          }
-                          key={`channel-actions:${currentId ?? "empty"}`}
-                          channel={current}
-                          session={queries}
-                          origin={navigation?.signal}
-                          trigger={settingsTrigger}
-                          finishConversion={
-                            current && conversions.has(current.id)
-                              ? () =>
-                                  setConversion({
-                                    channelId: current.id,
-                                    navigation,
-                                    trigger: settingsTrigger.current,
-                                  })
-                              : undefined
-                          }
-                          openDetails={() => {
-                            drawer.close();
-                            requestSettingsFocus((value) => value + 1);
-                            setSettings({ channelId: currentId });
-                          }}
-                          menuPanels={
-                            current && !cached
-                              ? available.filter((panel) =>
-                                  panel.channelMenu?.eligible(current, queries),
-                                )
-                              : []
-                          }
-                          openMenuPanel={(panel) => {
-                            const connection = relay.snapshot();
-                            const channel = queries.channels
-                              .list()
-                              .channels.find((item) => item.id === currentId);
-                            if (
-                              connection.status !== "ready" ||
-                              connection.cached ||
-                              connection.session !== queries ||
-                              !drawerContext ||
-                              drawerContext.channelId !== channel?.id ||
-                              !channel ||
-                              channel.cached ||
-                              (channel.readOnly &&
-                                channel.viewerRole !== "guest") ||
-                              !channel.members?.includes(
-                                queries.viewer ?? "",
-                              ) ||
-                              !panels.snapshot().includes(panel) ||
-                              !panel.channelMenu?.eligible(channel, queries)
-                            )
-                              return;
-                            drawer.close();
-                            panelTrigger.current = settingsTrigger.current;
-                            open(
-                              {
-                                panel,
-                                channelId: channel.id,
-                                target: channel.id,
-                                channelContext: drawerContext,
-                              },
-                              true,
-                            );
-                          }}
-                        />
+                        {channelHeaderMenu(settingsTrigger)}
                         {current && hasChannelPanel && !showingChannelPanel && (
                           <span className={panelStyles.paneToggle}>
                             <IconButton
@@ -2824,7 +3896,7 @@ function ChannelWorkspace({
         keepMounted={
           tabState.entries.length > 0 ||
           (!!hasPanel && !tabState.paneOpen) ||
-          (!!hasPanel && !!showingMediaReview)
+          (!!hasPanel && !!fullscreenMedia)
         }
         className={styles.panelStack}
         resizeHandle={split.handle}
@@ -2836,44 +3908,48 @@ function ChannelWorkspace({
                 className={styles.retainedPanel}
                 hidden={!!companion && !showingChannelPanel}
               >
-                <PanelWorkspace
-                  key={currentId}
-                  actions={
-                    <IconButton
-                      hint="familiar"
-                      data-tab-pane-toggle=""
-                      data-highlight-expanded="false"
-                      variant="subtle"
-                      size="toolbar"
-                      aria-label="Toggle tab pane"
-                      title="Close tab pane"
-                      aria-expanded={true}
-                      onClick={secondary.closePane}
-                      icon={<SidebarRightIcon size="1rem" aria-hidden="true" />}
-                    />
-                  }
-                  tabMenu={tabMenu}
-                  drag={secondary.drag.side}
-                  value={selectedTab}
-                  focusOnMount={
-                    !membersOpen && (continuingVisit || !!routedThread)
-                  }
-                  select={selectPanelTab}
-                  items={[
-                    ...(settings
-                      ? [
-                          {
-                            id: "settings",
-                            label: "Channel settings",
-                            icon: <GearIcon size="1rem" />,
-                            close: closeSettings,
-                            content: settingsContent,
-                          },
-                        ]
-                      : []),
-                    ...secondary.items,
-                  ]}
-                />
+                <Panel as="div" flat joined>
+                  <PanelWorkspace
+                    key={currentId}
+                    actions={
+                      <IconButton
+                        hint="familiar"
+                        data-tab-pane-toggle=""
+                        data-highlight-expanded="false"
+                        variant="subtle"
+                        size="toolbar"
+                        aria-label="Toggle tab pane"
+                        title="Close tab pane"
+                        aria-expanded={true}
+                        onClick={secondary.closePane}
+                        icon={
+                          <SidebarRightIcon size="1rem" aria-hidden="true" />
+                        }
+                      />
+                    }
+                    tabMenu={tabMenu}
+                    drag={secondary.drag.side}
+                    value={selectedTab}
+                    focusOnMount={
+                      !membersOpen && (continuingVisit || !!routedThread)
+                    }
+                    select={selectPanelTab}
+                    items={[
+                      ...(settings
+                        ? [
+                            {
+                              id: "settings",
+                              label: "Channel settings",
+                              icon: <GearIcon size="1rem" />,
+                              close: closeSettings,
+                              content: settingsContent,
+                            },
+                          ]
+                        : []),
+                      ...secondary.items,
+                    ]}
+                  />
+                </Panel>
               </div>
             )}
             {hasChannelPanel && drawer.side && (
@@ -2899,33 +3975,32 @@ function ChannelWorkspace({
   return (
     // The review reads thread-tab links like the workspace.
     <LinkThreadTabContext value={openLinkedThread}>
-      <ConversationChannel
-        session={queries}
-        scope={scope}
-        extensions={extensions}
-        channel={current}
-        interactions={{
-          onOpenLink: openLink,
-          canOpenLink,
-          onOpenMediaReview: openMediaReview,
-        }}
-        mediaReview={
-          showingMediaReview && {
-            ...showingMediaReview,
-            restoreFocus: mediaReviewTrigger,
-            close: () => setMediaReview(undefined),
-          }
-        }
-      >
-        <ForwardMessageProvider
+      <LayerAddressContext value={layerAddress}>
+        <ConversationChannel
           session={queries}
           scope={scope}
+          extensions={extensions}
+          channel={current}
           navigation={navigator}
-          renderDialog
+          renderDialogs
+          interactions={{
+            onOpenLink: openLink,
+            canOpenLink,
+            onOpenMediaReview: openMediaReview,
+          }}
+          mediaReview={
+            showingMediaReview && {
+              ...showingMediaReview,
+              restoreFocus: mediaReviewTrigger,
+              close: () => setMediaReview(undefined),
+            }
+          }
         >
-          {workspace}
-        </ForwardMessageProvider>
-      </ConversationChannel>
+          <OpenPinnedMessagesContext value={pinnedMessages}>
+            {workspace}
+          </OpenPinnedMessagesContext>
+        </ConversationChannel>
+      </LayerAddressContext>
       {soloMoveNotices}
     </LinkThreadTabContext>
   );

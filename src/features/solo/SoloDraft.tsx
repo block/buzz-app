@@ -1,3 +1,5 @@
+import { hostComposerProvenance } from "../messages/mention-draft";
+import { sendWithOwnerMentions } from "../relay/owner-mentions";
 import { linkedDraftKey, readLinkedChat, type LinkedChat } from "./linked-chat";
 import {
   canonicalDetailsName,
@@ -6,7 +8,11 @@ import {
 import { startingChatTitle } from "./chat-title";
 import { ChatNotStarted } from "../relay/channel-writes";
 import { DraftSettings } from "./DraftSettings";
-import { SoloDraftView } from "./SoloPresentation";
+import {
+  readSoloDraftHeader,
+  SoloDraftHeader,
+  SoloDraftView,
+} from "./SoloPresentation";
 import type { SoloDraftStart } from "../channel-navigation/solo-navigation-contract";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
@@ -17,8 +23,16 @@ import {
   parseChatSetup,
   type ChatSetup,
 } from "./workspace";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { DraftSlot } from "./draft-slot";
 import type { RelaySession } from "../relay/session";
+import { ownedSoloAgents } from "../relay/solo-admins";
 import {
   readView,
   writeView,
@@ -112,7 +126,7 @@ export function resetNewChatProject(scope: string, projectId: string) {
 /** New can return typing to an open draft without replacing its editor. */
 export function soloDraftInput() {
   return document.querySelector<HTMLElement>(
-    '#new-chat-prompt textarea, #new-chat-prompt [role="textbox"]',
+    '[data-new-chat-prompt] textarea, [data-new-chat-prompt] [role="textbox"]',
   );
 }
 
@@ -187,21 +201,7 @@ const REGION_UNAVAILABLE =
 // Allow async local preparation without leaving Send stuck on a plugin.
 const PREPARE_START_TIMEOUT_MS = 3_000;
 
-export function SoloDraft({
-  session,
-  scope,
-  onStarted,
-  onFailed,
-  projectId,
-  extensions,
-  focusRequest = 0,
-  agent,
-  linkedId,
-  source,
-  visit,
-  region,
-  draft: regionDraft,
-}: {
+type SoloDraftProps = {
   draft?: SoloDraftStart["draft"];
   /** The Solo region whose source opened this draft; its chat gets that label. */
   region?: string | undefined;
@@ -224,14 +224,57 @@ export function SoloDraft({
     | ((id: string, message: string, retry?: () => Promise<void>) => void)
     | undefined;
   projectId?: string | undefined;
-}) {
+  /** File the started chat in Favorites. */
+  starred?: boolean | undefined;
+  canStart?: () => boolean;
+  onAdmitted?: (
+    id: string,
+    project: string | undefined,
+    ready: Promise<void>,
+  ) => void;
+  holdAfterStart?: boolean;
+};
+
+export function SoloDraft(props: SoloDraftProps) {
+  const { region, linkedId, projectId, starred, draft } = props;
   const draftKey = region
-    ? regionDraftKey(region, projectId, regionDraft?.key)
+    ? regionDraftKey(region, projectId, draft?.key)
     : linkedId
       ? linkedDraftKey(linkedId)
       : projectId
         ? `solo:project:${projectId}`
-        : "solo";
+        : starred
+          ? "solo:starred"
+          : "solo";
+  const editor = <SoloDraftEditor {...props} draftKey={draftKey} />;
+  if (region || linkedId) return editor;
+  const slot = JSON.stringify([props.scope, draftKey]);
+  return (
+    <DraftSlot key={slot} slot={slot}>
+      {editor}
+    </DraftSlot>
+  );
+}
+
+function SoloDraftEditor({
+  session,
+  scope,
+  onStarted,
+  onFailed,
+  projectId,
+  starred,
+  extensions,
+  focusRequest = 0,
+  agent,
+  source,
+  visit,
+  region,
+  draft: regionDraft,
+  canStart,
+  onAdmitted,
+  holdAfterStart,
+  draftKey,
+}: SoloDraftProps & { draftKey: string }) {
   const notify = useToastNotification();
   // Reconcile explicit route intent before the composer restores its pick.
   useState(() => prepareNamedAgentDraft(scope, `${draftKey}:new-draft`, agent));
@@ -253,6 +296,15 @@ export function SoloDraft({
   // New chats tag their agent in the draft: the one the route names, else the
   // default.
   const defaultAgent = useDefaultAgent(session, scope, agent);
+  const agentChoices = useSyncExternalStore(
+    session.agentChoices.subscribe,
+    session.agentChoices.snapshot,
+    session.agentChoices.snapshot,
+  );
+  const missingAgent =
+    !!agent &&
+    agentChoices.complete &&
+    !agentChoices.selectable.some((choice) => choice.pubkey === agent);
   const [selectedProject, setSelectedProject] = useState(() => {
     const saved = readView<unknown>(
       scope,
@@ -288,7 +340,7 @@ export function SoloDraft({
         settingsRevision = nextSettings;
         setDraftSettings(readDraftSettings(scope, draftKey));
       }
-    });
+    }, [projectKey, settingsKey]);
   }, [scope, draftKey, projectId]);
   const prompt = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -349,6 +401,7 @@ export function SoloDraft({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const submitting = useRef(false);
+  const admitted = useRef(false);
   // A workspace's defaults load as soon as it is picked, so starting a chat
   // in it does not wait for them. A start uses them up, or loads them again
   // if that load failed or the saved defaults have changed since.
@@ -376,9 +429,16 @@ export function SoloDraft({
     picks?: MentionPicks,
     draftPicks?: DraftPicks,
     draftPicksRevision?: string | null,
+    explicitRecipientIds?: readonly string[],
   ) {
     const text = composerMarkdown(draft);
-    if (submitting.current || !text.trim() || !available) return;
+    if (
+      submitting.current ||
+      !text.trim() ||
+      !available ||
+      canStart?.() === false
+    )
+      return;
     submitting.current = true;
     setBusy(true);
     setError(undefined);
@@ -402,6 +462,13 @@ export function SoloDraft({
     const draftModelPicksKey = soloModelPicksKey(`${draftKey}:new-draft`);
     const chatModelPicksKey = soloModelPicksKey(channelId);
     const startingDraftPicks = draftPicks ?? {};
+    // The toolbar's own selection, an emptied one included, read before the
+    // start clears it, so a refused start gives back exactly what was picked.
+    const toolbar = readView<unknown>(
+      scope,
+      `${draftKey}:new-draft:agents`,
+      null,
+    );
     try {
       if (typeof name !== "string")
         throw new Error("The chat name could not be verified.");
@@ -474,6 +541,10 @@ export function SoloDraft({
             "Solo chats can only use your available agents. Check mentions and workspace defaults.",
           );
       }
+      const admins = [
+        ...(await ownedSoloAgents(session.profiles, session.viewer, members)),
+      ];
+      if (!mounted.current) return;
       // Read at Send: the region's source may have stopped since.
       const regionOwner = () => {
         const current = region
@@ -497,6 +568,7 @@ export function SoloDraft({
       const uploaded = await files.prepareForSend(new AbortController().signal);
       if (!mounted.current) return;
       regionOwner();
+      if (canStart?.() === false) return;
       // The region's source finds how its chat started, even after a restart.
       const startKey = region ? regionStartKey(channelId) : undefined;
       const startRecord = {
@@ -515,10 +587,16 @@ export function SoloDraft({
       // agents read it from the start.
       // A region files its own chats.
       if (setup?.projectId && !region)
-        void session.soloPreferences
+        void session.sidebarPreferences
           .assign(channelId, setup.projectId)
           .catch((reason) =>
             console.warn("Solo chat could not join its workspace", reason),
+          );
+      if (starred)
+        void session.sidebarPreferences
+          .setStar(channelId, true)
+          .catch((reason) =>
+            console.warn("Solo chat could not join Favorites", reason),
           );
       let starting: ReturnType<typeof session.channelWrites.start>;
       try {
@@ -574,12 +652,13 @@ export function SoloDraft({
               }
             : undefined,
           // Unguarded, so a restart can retry it like any New chat.
-          ...(region ? [{ labels: [region] }] : []),
+          { admins, ...(region ? { labels: [region] } : {}) },
         );
       } catch (reason) {
         if (startKey) writeView(scope, startKey, null);
         throw reason;
       }
+      admitted.current = true;
       const { ready } = starting;
       // Observe admission immediately, even while local persistence awaits ownership.
       void ready.catch(() => {});
@@ -595,22 +674,27 @@ export function SoloDraft({
       );
       try {
         signMessageTokens(draftTokens(draft), () =>
-          references.length || Object.keys(firstPicks).length
-            ? session.messages.send(
-                channelId,
-                text,
-                recipients,
-                uploaded,
-                undefined,
-                references,
-                firstPicks,
-              )
-            : session.messages.send(
-                channelId,
-                text,
-                recipients,
-                ...(uploaded.length ? [uploaded] : []),
-              ),
+          sendWithOwnerMentions(
+            session,
+            explicitRecipientIds?.filter((id) => recipients.includes(id)),
+            () =>
+              references.length || Object.keys(firstPicks).length
+                ? session.messages.send(
+                    channelId,
+                    text,
+                    recipients,
+                    uploaded,
+                    undefined,
+                    references,
+                    firstPicks,
+                  )
+                : session.messages.send(
+                    channelId,
+                    text,
+                    recipients,
+                    ...(uploaded.length ? [uploaded] : []),
+                  ),
+          ),
         );
         files.clear();
         writeView(
@@ -627,7 +711,13 @@ export function SoloDraft({
         writeView(scope, `draft:${channelId}`, draft);
         transferAttachmentDraft(
           files,
-          attachmentDraft(session, `${scope}:draft:${channelId}`, channelId),
+          attachmentDraft(
+            session,
+            `${scope}:draft:${channelId}`,
+            channelId,
+            false,
+            [scope, `draft:${channelId}:files`],
+          ),
         );
       }
       if (source) writeView(scope, draftKey, null);
@@ -670,6 +760,7 @@ export function SoloDraft({
       }
       draftEdited(undefined);
       if (mounted.current) onStarted(channelId);
+      onAdmitted?.(channelId, project || undefined, ready);
       if (clearedPicks === "failed")
         notify(
           "Could not clear model and effort from New chat. Reset them before starting another chat.",
@@ -780,14 +871,20 @@ export function SoloDraft({
                   missing.push("settings");
                 if (!writeView(scope, `${draftKey}:new-project`, project))
                   missing.push("workspace");
-                // The pill's agents, when it routed the send; the composer reads
-                // them as it mounts. Tags in the text carry their own; when those
-                // are only references, the pill routed the send too.
+                // The pill's agents, as the viewer picked them, an emptied
+                // pill included; the composer reads them as it mounts. Without
+                // a pick, those the pill stood in with, beside the text's own
+                // tags (only references, when it alone routed the send).
+                // A pick made in New chat since the start cleared it is newer
+                // than this one, so it stays.
                 const typed = new Set(draft.recipients.map((p) => p.pubkey));
-                const pill =
-                  addressed?.filter((p) => !typed.has(p.pubkey)) ?? [];
+                const pill = Array.isArray(toolbar)
+                  ? toolbar
+                  : (addressed?.filter((p) => !typed.has(p.pubkey)) ?? []);
                 if (
-                  pill.length &&
+                  (Array.isArray(toolbar) || pill.length) &&
+                  readView(scope, `${draftKey}:new-draft:agents`, null) ===
+                    null &&
                   !writeView(scope, `${draftKey}:new-draft:agents`, pill)
                 )
                   missing.push("agents");
@@ -840,7 +937,8 @@ export function SoloDraft({
         setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       submitting.current = false;
-      if (mounted.current) setBusy(false);
+      if (mounted.current && !(holdAfterStart && admitted.current))
+        setBusy(false);
     }
   }
   // The workspace control and `#` in the prompt both choose with this.
@@ -860,8 +958,9 @@ export function SoloDraft({
     writeView(scope, `${draftKey}:settings`, next);
   };
   const composer = (
-    <div id="new-chat-prompt" ref={prompt}>
+    <div data-new-chat-prompt="" ref={prompt}>
       <MessageComposer
+        evidenceOwner={hostComposerProvenance}
         key={restored.count}
         focusRequest={restored.focus ? restored.count : 0}
         chatPresentation
@@ -877,7 +976,7 @@ export function SoloDraft({
         defaultMention={defaultAgent}
         requireMention
         trailingTool={
-          session.soloPreferences ? (
+          session.sidebarPreferences ? (
             <WorkspaceControl
               session={session}
               value={selectedProject}
@@ -887,8 +986,8 @@ export function SoloDraft({
           ) : undefined
         }
         workspace={
-          session.soloPreferences && !busy
-            ? { preferences: session.soloPreferences, choose: chooseProject }
+          session.sidebarPreferences && !busy
+            ? { preferences: session.sidebarPreferences, choose: chooseProject }
             : undefined
         }
         submission={{
@@ -903,11 +1002,32 @@ export function SoloDraft({
             unsaved.current = held;
           },
           onDraftChange: draftEdited,
-          submit: (draft, files, addressed, picks, draftPicks, revision) => {
-            void start(draft, files, addressed, picks, draftPicks, revision);
+          submit: (
+            draft,
+            files,
+            addressed,
+            picks,
+            draftPicks,
+            revision,
+            explicitRecipientIds,
+          ) => {
+            void start(
+              draft,
+              files,
+              addressed,
+              picks,
+              draftPicks,
+              revision,
+              explicitRecipientIds,
+            );
           },
         }}
       />
+      {missingAgent && (
+        <p role="status">
+          The requested agent is unavailable. Choose an available agent.
+        </p>
+      )}
       {!available && (
         <p className={styles.availability} role="status">
           {region && !owner
@@ -918,26 +1038,39 @@ export function SoloDraft({
       {error && <p role="alert">{error}</p>}
     </div>
   );
+  const header = readSoloDraftHeader(owner, {
+    ...(selectedProject ? { workspace: selectedProject } : {}),
+    ...(regionDraft ? { draft: regionDraft } : {}),
+  });
+  const settingsLabel = header.location
+    ? "Chat settings and draft location"
+    : "Chat settings";
   return (
     <SoloDraftView
-      actions={
-        <IconButton
-          ref={settingsTrigger}
-          size="toolbar"
-          aria-label="Chat settings"
-          title="Chat settings"
-          icon={<GearIcon size="1rem" aria-hidden="true" />}
-          disabled={busy}
-          onClick={() => {
-            setSettingsLifetime(draftLifetime(scope, draftSettings));
-            setSettingsOpen(true);
-          }}
+      header={
+        <SoloDraftHeader
+          header={header}
+          actions={
+            <IconButton
+              ref={settingsTrigger}
+              size="toolbar"
+              aria-label={settingsLabel}
+              title={settingsLabel}
+              icon={<GearIcon size="1rem" aria-hidden="true" />}
+              disabled={busy}
+              onClick={() => {
+                setSettingsLifetime(draftLifetime(scope, draftSettings));
+                setSettingsOpen(true);
+              }}
+            />
+          }
         />
       }
     >
       {composer}
       {settingsOpen && (
         <DraftSettings
+          location={header.location}
           finalFocus={settingsTrigger}
           session={session}
           projectId={selectedProject || undefined}

@@ -15,6 +15,9 @@ import {
   communityDestination,
   isCommunityAlias,
   relayAddress,
+  configuredRelayPolicy,
+  assertRelayRemovable,
+  RelayPolicyError,
 } from "./destination";
 import { purgeCommunityDeviceState, type PurgeFailure } from "./device-state";
 import { fetchCommunityPresentation } from "./community-icon";
@@ -49,6 +52,8 @@ export type Membership = {
   /** Optional current public metadata; not ownership or membership evidence. */
   publishedName?: string | undefined;
   publishedIcon?: string | undefined;
+  /** Added by a policy build's pin, not joined: never uploaded to the account. */
+  seeded?: true;
 };
 type Saved = {
   profile: PersonalProfile;
@@ -168,10 +173,11 @@ export function createCommunities(
           JSON.stringify({
             profile: next.profile,
             memberships: [...next.memberships, ...unresolvedMemberships].map(
-              ({ id, name, icon }) => ({
+              ({ id, name, icon, seeded }) => ({
                 id,
                 name,
                 ...(icon ? { icon } : {}),
+                ...(seeded ? { seeded } : {}),
               }),
             ),
             selected: next.selected ?? selection,
@@ -305,8 +311,11 @@ export function createCommunities(
         if (disposed) return;
         let saved = empty();
         let seeded = false;
+        let hadRecord = false;
+        let hadSelection = false;
         try {
           const stored = localStorage.getItem(`buzz-client.v1:${viewer}`);
+          hadRecord = stored !== null;
           const raw = JSON.parse(stored ?? "null");
           if (raw)
             saved = {
@@ -342,14 +351,19 @@ export function createCommunities(
                         m.icon.startsWith("https://")
                           ? { icon: m.icon }
                           : {}),
+                        ...("seeded" in m && m.seeded === true
+                          ? { seeded: true as const }
+                          : {}),
                       };
                       try {
                         return [
                           { ...membership, id: communityDestination(m.id).id },
                         ];
-                      } catch {
+                      } catch (error) {
+                        // Keep aliases and policy-blocked relays stored, hidden.
                         if (
-                          isCommunityAlias(m.id) &&
+                          (isCommunityAlias(m.id) ||
+                            error instanceof RelayPolicyError) &&
                           !unresolvedMemberships.some(
                             (entry) => entry.id === m.id,
                           )
@@ -371,10 +385,21 @@ export function createCommunities(
             // Any stored record, including Personal space or one this reader
             // cannot understand, wins over the seed.
             const { id, name } = communityDestination(openRelay);
-            saved = { ...saved, memberships: [{ id, name }], selected: id };
+            // A default that is the pin is as automatic as the policy seed.
+            const seed =
+              configuredRelayPolicy &&
+              communityDestination(configuredRelayPolicy.pinned).id === id
+                ? { seeded: true as const }
+                : {};
+            saved = {
+              ...saved,
+              memberships: [{ id, name, ...seed }],
+              selected: id,
+            };
             seeded = true;
           }
           if (typeof raw?.selected === "string") {
+            hadSelection = true;
             try {
               saved.selected = communityDestination(raw.selected).id;
             } catch {
@@ -387,6 +412,22 @@ export function createCommunities(
         }
         if (!saved.memberships.some((m) => m.id === saved.selected))
           saved.selected = null;
+        if (configuredRelayPolicy) {
+          const pinned = communityDestination(configuredRelayPolicy.pinned);
+          if (!saved.memberships.some((m) => m.id === pinned.id)) {
+            saved.memberships.unshift({
+              id: pinned.id,
+              name: pinned.name,
+              seeded: true,
+            });
+            seeded = true;
+          }
+          // A fresh install starts on the pin, even over a default community.
+          // Preserve a deliberate Personal space selection; replace a blocked
+          // startup destination with the pinned relay.
+          if (!hadRecord || (!saved.selected && hadSelection))
+            saved.selected = pinned.id;
+        }
         presenceActivity.setViewer(viewer);
         if (saved.selected) acquire(saved.selected, viewer);
         saved.memberships = saved.memberships.map((membership) => ({
@@ -507,6 +548,11 @@ export function createCommunities(
     reauthorize() {
       for (const session of sessions.values()) session.reauthorize();
     },
+    /** Cmd+R: every open community reads everything from its relay again,
+     * keeping the page, its plugins and running agents. */
+    reload() {
+      for (const session of sessions.values()) session.reload();
+    },
     snapshot: () => state,
     subscribe(fn: () => void) {
       listeners.add(fn);
@@ -550,6 +596,16 @@ export function createCommunities(
       if (id) acquire(id);
       update({ selected: id });
     },
+    /** Moves a joined community to the place another holds. The saved
+     * membership order is the switcher's order and its numbered shortcuts'. */
+    reorder(id: string, over: string) {
+      const memberships = [...state.memberships];
+      const from = memberships.findIndex((m) => m.id === id);
+      const to = memberships.findIndex((m) => m.id === over);
+      if (from === -1 || to === -1 || from === to) return;
+      memberships.splice(to, 0, ...memberships.splice(from, 1));
+      update({ memberships });
+    },
     retained({ viewer, communityOrigin }: NavigationScope) {
       const { id } = communityDestination(communityOrigin);
       return viewer === state.viewer &&
@@ -585,10 +641,12 @@ export function createCommunities(
       );
       update(
         {
-          memberships: [
-            ...state.memberships.filter((m) => m.id !== membership.id),
-            membership,
-          ],
+          // A community already held keeps its place; a new one goes last.
+          memberships: state.memberships.some((m) => m.id === membership.id)
+            ? state.memberships.map((m) =>
+                m.id === membership.id ? membership : m,
+              )
+            : [...state.memberships, membership],
           profile: state.profile.name ? state.profile : profile,
           selected: membership.id,
           sync: enqueue(state.sync, relayAddress(membership.id), false),
@@ -622,6 +680,7 @@ export function createCommunities(
       id: string,
       { purge = true }: { purge?: boolean } = {},
     ): Promise<PurgeFailure[]> {
+      assertRelayRemovable(id);
       id = communityDestination(id).id;
       if (!state.memberships.some((m) => m.id === id)) return [];
       const { viewer } = state;

@@ -4,7 +4,13 @@ import { PublishNotSent, PublishRejected } from "./outbox";
 import { ChatNotStarted } from "./channel-writes";
 import { ReadError } from "./errors";
 import { subscribeRelayTraffic } from "./live";
-import { keypair, metadata, roster, signed } from "./testing";
+import {
+  keypair,
+  metadata,
+  roster,
+  signed,
+  verifyTestSignatures,
+} from "./testing";
 import { matchesEvent } from "./projection";
 import { SOLO_LABEL } from "../solo/labels";
 import { ownerCanvas } from "../agent-harness/project";
@@ -120,6 +126,7 @@ function setup(id: string, deliveryTimeoutMs?: number) {
           async (t) => signed(viewer, t),
           viewer.pubkey,
           callbacks,
+          verifyTestSignatures,
           () => {
             const socket = new Socket();
             sockets.push(socket);
@@ -337,6 +344,9 @@ it("messages held while their chat starts keep their whole deadline for after it
   const id = "88888888-8888-4888-8888-888888888888";
   const h = setup(id, 2_000);
   await h.established();
+  const observed = h.session.observe([{ kinds: [9], "#h": [id], limit: 20 }], {
+    passive: true,
+  });
   const { ready } = h.session.channelWrites.start(id, "Start", [
     h.agent.pubkey,
   ]);
@@ -346,6 +356,9 @@ it("messages held while their chat starts keep their whole deadline for after it
     h.session.messages.send(id, `@Agent ${text}`, [h.agent.pubkey]),
   );
   await vi.advanceTimersByTimeAsync(2_500);
+  expect(new Set(observed.snapshot().events.map((event) => event.id))).toEqual(
+    new Set(messages),
+  );
   for (const message of messages)
     expect(
       h.session.outbox?.snapshot().find((item) => item.event.id === message)
@@ -470,7 +483,7 @@ it("a chat's local agents get its first message and its Canvas before the relay 
       h.session.channelWrites.startingCanvas(channelId),
     );
   expect(heard.map((event) => event.id)).toEqual([message]);
-  await expect(canvas(id)).resolves.toBe("# Brief");
+  await expect(canvas(id)).resolves.toEqual({ content: "# Brief" });
   expect(
     h.query.mock.calls.some(([filters]) =>
       filters.some((filter) => filter["#h"]?.includes(id)),

@@ -538,6 +538,172 @@ it("qualifies verified namesakes and shared usernames, but not a unique verified
   }
 });
 
+it("does not count an archived identity as a namesake of an active one", async () => {
+  const { createProfileDirectory } = await import("./profile-directory");
+  const carol = keypair();
+  const verifiedAs = (subject: string, displayName: string, username: string) =>
+    eventDto(
+      signed(relay, {
+        kind: 30382,
+        content: "",
+        created_at: 10,
+        tags: [
+          ["d", subject],
+          ["p", subject],
+          ["active", "true"],
+          ["display_name", displayName],
+          ["username", username],
+          ["issuer_label", "Example"],
+          ["verified_at", "10"],
+        ],
+      }),
+    );
+  let archived: readonly string[] = [];
+  let status: "idle" | "ready" = "idle";
+  const listeners = new Set<() => void>();
+  const setArchived = (ids: readonly string[]) => {
+    status = "ready";
+    archived = ids;
+    for (const listener of listeners) listener();
+  };
+  const ensure = vi.fn(async () => {
+    await tick(); // A real archive read answers asynchronously.
+    setArchived([bob.pubkey, carol.pubkey]);
+  });
+  const archives = {
+    snapshot: () => ({ status, archived }),
+    ensure,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+  let sink: VerifiedProfileSink | undefined;
+  const directory = createProfileDirectory(
+    { read: async () => [] },
+    undefined,
+    undefined,
+    {
+      authority: { ...authority, multipleIssuers: false },
+      subscribe(_filter, next) {
+        sink = next;
+        return () => {};
+      },
+    },
+    archives,
+  );
+  try {
+    const people = [alice, bob, carol];
+    directory.accept(
+      people.map((key) =>
+        eventDto(signed(key, { kind: 0, tags: [], content: "{}" })),
+      ),
+    );
+    await directory.ensure(people.map((key) => key.pubkey));
+    assert(sink);
+    sink.event(verifiedAs(alice.pubkey, "Sam", "sam"));
+    sink.event(verifiedAs(bob.pubkey, "Sam", "sam"));
+    sink.event(verifiedAs(carol.pubkey, "Sam", "sam"));
+    sink.eose();
+    await tick(); // Verified changes publish on the next macrotask.
+    const name = (key: { pubkey: string }) =>
+      directory.queries.snapshot().get(key.pubkey)?.name;
+    const suffixed = (key: { pubkey: string }) =>
+      `Sam (${key.pubkey.slice(0, 10)})`;
+    // The collision reads archives, and their arrival refolds the labels.
+    expect(ensure).toHaveBeenCalledOnce();
+    await tick();
+    expect(name(alice)).toBe("Sam");
+    expect(name(bob)).toBe(suffixed(bob));
+    expect(name(carol)).toBe(suffixed(carol));
+    setArchived([carol.pubkey]);
+    expect(name(alice)).toBe(suffixed(alice));
+    expect(name(bob)).toBe(suffixed(bob));
+    expect(name(carol)).toBe(suffixed(carol));
+  } finally {
+    directory.dispose();
+  }
+});
+
+it("keeps a self-declared name suffixed beside an archived verified namesake", async () => {
+  const { createProfileDirectory } = await import("./profile-directory");
+  let sink: VerifiedProfileSink | undefined;
+  const directory = createProfileDirectory(
+    { read: async () => [] },
+    undefined,
+    undefined,
+    {
+      authority: { ...authority, multipleIssuers: false },
+      subscribe(_filter, next) {
+        sink = next;
+        return () => {};
+      },
+    },
+    {
+      snapshot: () => ({ status: "ready", archived: [alice.pubkey] }),
+      subscribe: () => () => {},
+      ensure: async () => {},
+    },
+  );
+  try {
+    directory.accept([
+      eventDto(signed(alice, { kind: 0, tags: [], content: "{}" })),
+      eventDto(signed(bob, { kind: 0, tags: [], content: '{"name":"Sam"}' })),
+    ]);
+    await directory.ensure([alice.pubkey, bob.pubkey]);
+    assert(sink);
+    sink.event(projection(10, alice.pubkey, [], "Sam"));
+    sink.eose();
+    await tick(); // Verified changes publish on the next macrotask.
+    expect(directory.queries.snapshot().get(bob.pubkey)?.name).toBe(
+      `Sam (${bob.pubkey.slice(0, 10)})`,
+    );
+  } finally {
+    directory.dispose();
+  }
+});
+
+it("reads no archives for a directory without verified namesakes", async () => {
+  const { createProfileDirectory } = await import("./profile-directory");
+  const ensure = vi.fn(async () => {});
+  let sink: VerifiedProfileSink | undefined;
+  const directory = createProfileDirectory(
+    { read: async () => [] },
+    undefined,
+    undefined,
+    {
+      authority: { ...authority, multipleIssuers: false },
+      subscribe(_filter, next) {
+        sink = next;
+        return () => {};
+      },
+    },
+    {
+      snapshot: () => ({ status: "idle", archived: [] }),
+      subscribe: () => () => {},
+      ensure,
+    },
+  );
+  try {
+    directory.accept(
+      [alice, bob].map((key) =>
+        eventDto(signed(key, { kind: 0, tags: [], content: "{}" })),
+      ),
+    );
+    await directory.ensure([alice.pubkey, bob.pubkey]);
+    assert(sink);
+    sink.event(projection());
+    sink.eose();
+    await tick(); // Verified changes publish on the next macrotask.
+    expect(
+      directory.queries.snapshot().get(alice.pubkey)?.verified,
+    ).toBeTruthy();
+    expect(ensure).not.toHaveBeenCalled();
+  } finally {
+    directory.dispose();
+  }
+});
+
 it("coalesces a burst of verified changes into one directory notification", async () => {
   const { createProfileDirectory } = await import("./profile-directory");
   let sink: VerifiedProfileSink | undefined;
@@ -758,10 +924,17 @@ it("wires session profile demand, live updates, disconnection, and refreshed dis
     ).rejects.toThrow("budget");
     await Promise.resolve();
     expect(requests).toBe(0);
-    await owner.session.profiles.ensure([alice.pubkey]);
+    await owner.session.profiles.ensure([alice.pubkey, bob.pubkey]);
+    expect(owner.session.profiles.verifiedChecked?.().size).toBe(0);
     assert(sink);
-    sink.event(projection());
+    const before = owner.session.profiles.snapshot();
     sink.eose();
+    await tick();
+    expect(owner.session.profiles.snapshot()).toBe(before);
+    expect(owner.session.profiles.verifiedChecked?.()).toEqual(
+      new Set([alice.pubkey, bob.pubkey]),
+    );
+    sink.event(projection());
     await tick(); // Verified changes publish on the next macrotask.
     expect(owner.session.profiles.snapshot().get(alice.pubkey)?.name).toBe(
       "Alice",
@@ -774,6 +947,7 @@ it("wires session profile demand, live updates, disconnection, and refreshed dis
     expect(
       owner.session.profiles.snapshot().get(alice.pubkey)?.verified?.status,
     ).toBe("cached");
+    expect(owner.session.profiles.verifiedChecked?.().size).toBe(0);
     live.state({ status: "connected", routes: [] });
     await Promise.resolve();
     expect(refresh).toHaveBeenCalledTimes(1);
@@ -1065,9 +1239,17 @@ it("re-sends a batch a replaced socket ended and keeps its check quiet while con
     await Promise.resolve();
     const third = active()[0];
     assert(third);
+    h.directory.takeAccepted();
+    expect(h.directory.hasUnpublishedHeads()).toBe(false);
     third.sink.event(projection(12));
+    expect(h.directory.hasUnpublishedHeads()).toBe(true);
+    h.directory.takeAccepted();
+    expect(h.directory.hasUnpublishedHeads()).toBe(true);
     third.sink.eose();
     expect(h.changed).toHaveBeenCalledTimes(1);
+    expect(h.directory.hasUnpublishedHeads()).toBe(true);
+    expect(h.directory.takeAccepted()).toEqual([bob.pubkey]);
+    expect(h.directory.hasUnpublishedHeads()).toBe(false);
     expect(h.directory.snapshot().get(alice.pubkey)?.verifiedAt).toBe(12);
     expect(h.directory.snapshot().has(bob.pubkey)).toBe(false);
     // Any other end still fails the batch without a retry.
@@ -1080,6 +1262,71 @@ it("re-sends a batch a replaced socket ended and keeps its check quiet while con
     h.directory.dispose();
   }
 });
+
+it.each(["removed alias", "unchanged profile"] as const)(
+  "publishes replay readiness to alias consumers after a %s",
+  async (outcome) => {
+    const { createProfileDirectory } = await import("./profile-directory");
+    let sink: VerifiedProfileSink | undefined;
+    const directory = createProfileDirectory(
+      { read: async () => [] },
+      undefined,
+      undefined,
+      {
+        authority,
+        subscribe(_filter, next) {
+          sink = next;
+          return () => {};
+        },
+      },
+    );
+    const { queries } = directory;
+    const removed = outcome === "removed alias";
+    try {
+      await directory.ensure([alice.pubkey]);
+      assert(sink);
+      const original = sink;
+      original.event(removed ? projection() : retract(10));
+      original.eose();
+      await tick();
+      expect(queries.verifiedEvidence?.()?.checked.has(alice.pubkey)).toBe(
+        true,
+      );
+      expect(queries.snapshot().get(alice.pubkey)?.verified?.username).toBe(
+        removed ? "alice" : undefined,
+      );
+      original.closed("disconnected: live connection lost");
+      await Promise.resolve();
+      assert(sink && sink !== original);
+      if (!removed) {
+        sink.event(retract(11));
+        directory.accept([
+          eventDto(
+            signed(bob, {
+              kind: 0,
+              tags: [],
+              content: JSON.stringify({ name: "Bob" }),
+            }),
+          ),
+        ]);
+      }
+      const before = queries.snapshot();
+      const readiness: boolean[] = [];
+      queries.subscribe(() => readiness.push(!!queries.verifiedEvidence?.()));
+      sink.eose();
+      expect(queries.verifiedEvidence?.()).toBeUndefined();
+      await tick();
+      expect(readiness).toEqual([true]);
+      expect(queries.verifiedEvidence?.()?.checked.has(alice.pubkey)).toBe(
+        true,
+      );
+      expect(queries.snapshot().get(alice.pubkey)?.verified).toBeUndefined();
+      if (!removed) expect(queries.snapshot()).toBe(before);
+    } finally {
+      directory.dispose();
+    }
+  },
+);
 
 it("publishes a pre-EOSE change after a second renewal", async () => {
   const h = harness();
@@ -1460,5 +1707,136 @@ it("restores only into room the limit leaves, never over a checked head", async 
     expect(shown.size).toBe(3);
   } finally {
     h.directory.dispose();
+  }
+});
+
+async function archivedNamesakes(archiveRead: () => Promise<unknown[]>) {
+  const { createProfileDirectory } = await import("./profile-directory");
+  const { createIdentityArchives } = await import("./identity-archives");
+  const read = vi.fn(archiveRead);
+  const archives = createIdentityArchives({ read } as never, relay.pubkey);
+  let sink: VerifiedProfileSink | undefined;
+  const directory = createProfileDirectory(
+    { read: async () => [] },
+    undefined,
+    undefined,
+    {
+      authority: { ...authority, multipleIssuers: false },
+      subscribe(_filter, next) {
+        sink = next;
+        return () => {};
+      },
+    },
+    archives.queries,
+  );
+  const verifyAsSam = async () => {
+    const people = [alice, bob];
+    directory.accept(
+      people.map((key) =>
+        eventDto(signed(key, { kind: 0, tags: [], content: "{}" })),
+      ),
+    );
+    await directory.ensure(people.map((key) => key.pubkey));
+    assert(sink);
+    for (const key of people)
+      sink.event(
+        eventDto(
+          signed(relay, {
+            kind: 30382,
+            content: "",
+            created_at: 10,
+            tags: [
+              ["d", key.pubkey],
+              ["p", key.pubkey],
+              ["active", "true"],
+              ["display_name", "Sam"],
+              ["username", "sam"],
+              ["issuer_label", "Example"],
+              ["verified_at", "10"],
+            ],
+          }),
+        ),
+      );
+    sink.eose();
+    await tick(); // Verified changes publish on the next macrotask.
+  };
+  return { archives, directory, read, verifyAsSam };
+}
+const bobArchived = () =>
+  signed(relay, {
+    kind: 13535,
+    created_at: 1,
+    content: "",
+    tags: [["-"], ["p", bob.pubkey]],
+  });
+
+it("skips the archive read while offline and runs it once on reconnect", async () => {
+  const h = await archivedNamesakes(async () => [bobArchived()]);
+  try {
+    await h.verifyAsSam();
+    await vi.waitFor(() =>
+      expect(h.archives.queries.snapshot().status).toBe("ready"),
+    );
+    expect(h.read).toHaveBeenCalledOnce();
+    // The session's disconnect order: the directory, then the archives.
+    h.directory.connected(false);
+    h.archives.stale();
+    await tick(); // The queued verified flush lands offline.
+    expect(h.read).toHaveBeenCalledOnce();
+    expect(h.archives.queries.snapshot().status).toBe("idle");
+    h.directory.connected(true);
+    await tick();
+    expect(h.read).toHaveBeenCalledTimes(2);
+    await h.archives.queries.ensure(); // A picker opens.
+    expect(h.read).toHaveBeenCalledTimes(2);
+  } finally {
+    h.directory.dispose();
+    h.archives.dispose();
+  }
+});
+
+it("starts the archive read after publishing, so a reentrant clear stands", async () => {
+  const h = await archivedNamesakes(async () => [bobArchived()]);
+  let cleared = false;
+  const afterClear: number[] = [];
+  const stopArchives = h.archives.queries.subscribe(() => {
+    if (cleared || h.archives.queries.snapshot().status !== "loading") return;
+    cleared = true;
+    h.directory.clear();
+  });
+  const stopDirectory = h.directory.queries.subscribe(() => {
+    if (cleared) afterClear.push(h.directory.queries.snapshot().size);
+  });
+  try {
+    await h.verifyAsSam();
+    expect(cleared).toBe(true);
+    // No publish after the clear may restore the profiles it dropped.
+    expect(afterClear).not.toHaveLength(0);
+    expect(afterClear.every((size) => size === 0)).toBe(true);
+  } finally {
+    stopArchives();
+    stopDirectory();
+    h.directory.dispose();
+    h.archives.dispose();
+  }
+});
+
+it("reads archives once when reconnecting before the queued flush lands", async () => {
+  const h = await archivedNamesakes(async () => [bobArchived()]);
+  try {
+    await h.verifyAsSam();
+    await vi.waitFor(() =>
+      expect(h.archives.queries.snapshot().status).toBe("ready"),
+    );
+    h.directory.connected(false);
+    h.archives.stale();
+    h.directory.connected(true);
+    await tick(); // The queued verified flush lands online.
+    expect(h.read).toHaveBeenCalledTimes(2);
+    await h.archives.queries.ensure(); // A picker opens.
+    expect(h.read).toHaveBeenCalledTimes(2);
+  } finally {
+    h.directory.dispose();
+    h.archives.dispose();
   }
 });

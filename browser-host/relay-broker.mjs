@@ -1,4 +1,10 @@
-import { isSidebarPreferencesBatch } from "../src/features/relay/sidebar-preferences.ts";
+import {
+  isSidebarPreferencesBatch,
+  decodeLegacyWorkspaceEnvelope,
+  WORKSPACE_COORDINATE,
+  WORKSPACE_SORT_COORDINATE,
+  WORKSPACE_FILTER_COORDINATE,
+} from "../src/features/relay/sidebar-preferences.ts";
 import {
   isCatalogKind,
   MAX_EVENT_BYTES as CATALOG_EVENT_BYTES,
@@ -15,16 +21,19 @@ import { memoryResponseText } from "../src/features/agents/memory.ts";
 import { prepareMedia } from "./media-preparation.mjs";
 import {
   assertSidebarSortIntent,
-  mutateSidebarSort,
+  mutateWorkspaceSort,
   assertSidebarFilterIntent,
-  mutateSidebarFilter,
+  mutateWorkspaceFilter,
 } from "./sidebar-sort.mjs";
 import { readProjectGit } from "./project-git.mjs";
 import {
   communityGitRepository,
   parseGitRead,
 } from "../src/features/repos/git.ts";
-import { validateMemberAdministrationTemplate } from "../src/features/channel-members/administration-protocol.ts";
+import {
+  isAdminAddition,
+  validateMemberAdministrationTemplate,
+} from "../src/features/channel-members/administration-protocol.ts";
 import { validateLifecycleTemplate } from "../src/features/relay/channel-lifecycle-protocol.ts";
 import { validateDetailsTemplate } from "../src/features/relay/channel-details-protocol.ts";
 import { validateArchiveRequestTemplate } from "../src/features/relay/identity-archive-protocol.ts";
@@ -41,8 +50,10 @@ import { validChannelCommand } from "./channel-commands.mjs";
 import {
   adminReason,
   claimReason,
+  inviteListPath,
   inviteRequest,
   memberCommand,
+  revokeRequest,
 } from "../src/features/communities/admin-protocol.ts";
 import {
   leaveRefusal,
@@ -52,7 +63,16 @@ import {
   directMessageEvent,
   directMessageReceipt,
 } from "./direct-messages.mjs";
+import { directMessageRefusal } from "../src/features/relay/direct-message-policy.ts";
 import { SocketRequestError } from "../src/features/relay/socket-requests.ts";
+import { OUTBOX_INPUT_MAX_BYTES } from "../src/features/relay/budget.ts";
+import {
+  ARTIFACT_RELAY_CONTENT_BYTES,
+  ARTIFACT_MAX_FRAME_BYTES,
+  ARTIFACT_SAVE_LIMIT_ERROR,
+  artifactFrameFits,
+  artifactFrameLimit,
+} from "../src/features/relay/artifact-event-limits.ts";
 import { CANVAS_MAX_EVENT_BYTES } from "../src/features/channel-templates/canvas-limits.ts";
 import {
   ARTIFACT_SYNC_MAX_VIEWS,
@@ -77,7 +97,9 @@ import { openArchive } from "./archive.mjs";
 import { observerGeneration } from "../src/features/agents/observer.ts";
 import {
   decodeReadState,
+  decodeThreadFollows,
   signReadState,
+  signThreadFollows,
   READ_STATE_DECODE_BYTES,
 } from "./read-state.mjs";
 import { READ_STATE_TIMESTAMP_REFUSAL } from "../src/features/relay/read-state-host.ts";
@@ -106,6 +128,7 @@ import {
   SIDEBAR_UPLOAD_MS,
   SIDEBAR_UPLOAD_SLOTS,
 } from "./sidebar-preferences.mjs";
+import { createSignatureVerifierPool } from "./verify-signatures.mjs";
 import { createHostAdmission } from "../src/features/relay/host-admission.ts";
 import { relayKlipySearchPath } from "../src/features/relay/gif-capability.ts";
 import {
@@ -119,11 +142,25 @@ import {
 import {
   liveChannels,
   liveJoined,
+  liveReplayLag,
   subscribeRelayTraffic,
   livePresenceAuthors,
 } from "../src/features/relay/live.ts";
 import {
+  SCHEDULE_KIND,
+  SCHEDULE_MAX_EVENT_BYTES,
+  SCHEDULE_MAX_QUERY_LIMIT,
+  SCHEDULE_QUERY_MAX_BYTES,
+  isScheduledSendQuery,
+  mentionsScheduledSendKind,
+  scheduledSendLimits,
+  validScheduleInstructionTemplate,
+} from "../src/features/relay/scheduled-sends-protocol.ts";
+import {
   communityDestination,
+  parseRelayPolicy,
+  assertRelayAllowed,
+  assertRelayRemovable,
   parseCommunityAliases,
   relayOrigin,
 } from "../src/features/communities/destination.ts";
@@ -168,9 +205,71 @@ function validProfilePicture(value) {
 
 const MAX_FILTERS = 4,
   MAX_LIMIT = 500,
-  MAX_INFLIGHT = 6,
+  MAX_INFLIGHT = 10,
+  MAX_VERIFY_CLAIMS = 4096,
+  MAX_VERIFY_BYTES = 2 * 1024 * 1024,
   UPSTREAM_TIMEOUT_MS = 20000,
-  KEEPALIVE_MS = 60000;
+  KEEPALIVE_MS = 60000,
+  AUTHORITY_TTL_MS = 30000,
+  MAX_NIP11_BYTES = 1024 * 1024;
+
+async function readBoundedText(response, maxBytes, label) {
+  if (!response.body) throw new Error(`${label} response missing`);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let bytes = 0,
+    text = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) return text + decoder.decode();
+      bytes += value.byteLength;
+      if (bytes > maxBytes)
+        throw new Error(`${label} response exceeds capacity`);
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+async function handleVerifySignatures(req, res, cancel, verifier) {
+  let raw = "";
+  let bytes = 0;
+  req.setEncoding("utf8");
+  for await (const part of req) {
+    bytes += Buffer.byteLength(part);
+    if (bytes > MAX_VERIFY_BYTES)
+      return json(res, 413, {
+        error: "Signature verification request is too large",
+      });
+    raw += part;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return json(res, 400, { error: "Invalid signature verification request" });
+  }
+  if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.claims))
+    return json(res, 400, { error: "Invalid signature verification request" });
+  if (parsed.claims.length > MAX_VERIFY_CLAIMS)
+    return json(res, 413, {
+      error: "Signature verification request has too many claims",
+    });
+  cancel.signal.throwIfAborted();
+  let checked;
+  try {
+    checked = await verifier.verify(parsed.claims, cancel.signal);
+  } catch (error) {
+    if (error?.code === "VERIFY_BUSY")
+      return json(res, 503, { error: "Signature verifier is busy" });
+    throw error;
+  }
+  cancel.signal.throwIfAborted();
+  return json(res, 200, checked);
+}
 
 /** Warm, long-lived upstream connections. Node's default pool drops idle sockets after
  * four seconds, so every send after a short pause paid DNS + TCP + TLS again; a cold
@@ -254,7 +353,7 @@ function loadIdentity(authorizedViewer) {
   }
   if (!expected)
     throw new Error(
-      "Set BUZZ_DEV_VIEWER in .env.local to your existing Buzz public key (hex or npub, never nsec). See docs/contributing.md#live-relay-development.",
+      "Set BUZZ_DEV_VIEWER in .env.local to your existing Buzz public key (hex or npub, never nsec). See CONTRIBUTING.md#run-it.",
     );
   // The installed Buzz desktop keeps its secrets blob in the OS credential
   // store under service `buzz-desktop`, username `secrets`: the macOS Keychain,
@@ -314,19 +413,29 @@ function loadIdentity(authorizedViewer) {
   }
   return decoded.data;
 }
-async function relayAuthority(fetch, relay) {
+async function relayAuthority(fetch, relay, signal) {
   const response = await fetch(relay, {
     headers: { Accept: "application/nostr+json" },
     redirect: "error",
-    signal: AbortSignal.timeout(10000),
+    signal: signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(10000)])
+      : AbortSignal.timeout(10000),
   });
-  if (!response.ok) throw new Error("Relay identity discovery failed");
-  const nip11 = await response.json();
+  if (!response.ok) {
+    const error = new Error("Relay identity discovery failed");
+    error.status = response.status;
+    throw error;
+  }
+  const nip11 = JSON.parse(
+    await readBoundedText(response, MAX_NIP11_BYTES, "Relay identity"),
+  );
   if (!nip11 || typeof nip11 !== "object" || Array.isArray(nip11))
     throw new Error("Relay did not advertise its identity");
   const author = nip11.self ?? nip11.pubkey;
   if (typeof author !== "string" || !/^[0-9a-f]{64}$/.test(author))
     throw new Error("Relay did not advertise its identity");
+  const liveLag = liveReplayLag(nip11);
+  const scheduledSends = scheduledSendLimits(nip11);
   return {
     relayAuthor: author,
     channelCreation:
@@ -335,8 +444,18 @@ async function relayAuthority(fetch, relay) {
     channelIdentity:
       Array.isArray(nip11.supported_extensions) &&
       nip11.supported_extensions.includes("nip-cl"),
+    soloMemberRoleUpdates:
+      Array.isArray(nip11.supported_extensions) &&
+      nip11.supported_extensions.includes("buzz-solo-member-role"),
+    // kind:41011 `["history","agents"]`: agents join a DM in place, or
+    // nothing changes. Older relays ignore the tag and may start another DM.
+    directMessageAgents:
+      Array.isArray(nip11.supported_extensions) &&
+      nip11.supported_extensions.includes("buzz-dm-agents"),
     // NIP-AR sync: REQ with `"artifact": "current"` keeps a set current.
     artifactSync: nip11.artifacts?.sync?.version === 1,
+    artifactSummaries: nip11.artifacts?.summary?.version === 1,
+    artifactFrameBytes: artifactFrameLimit(nip11),
     artifactSupport:
       Array.isArray(nip11.supported_extensions) &&
       nip11.supported_extensions.includes("nip-ar"),
@@ -344,12 +463,23 @@ async function relayAuthority(fetch, relay) {
     searchSort:
       Array.isArray(nip11.supported_extensions) &&
       nip11.supported_extensions.includes("buzz-search-sort"),
+    // Bridge search accepts `search_from: "people" | "agents"`.
+    searchFrom:
+      Array.isArray(nip11.supported_extensions) &&
+      nip11.supported_extensions.includes("buzz-search-from"),
+    // NIP-PM is not advertised: a relay without it refuses the commands. Its
+    // lists are verified by `self`, so without it no pin can be shown.
+    pins: nip11.self === author,
     ...(readSnapshotCommunity(nip11.read_state_snapshot)
       ? { readStateCommunity: readSnapshotCommunity(nip11.read_state_snapshot) }
       : {}),
     // NIP-IA snapshots require the explicit relay signing identity. The NIP-11
     // contact-key fallback used by older channel reads cannot grant this authority.
     ...(nip11.self === author ? { archiveAuthority: author } : {}),
+    // A scheduled-send release window widens the live replay overlap.
+    ...(liveLag !== undefined ? { liveLag } : {}),
+    // NIP-SL send later capability, only when NIP-11 advertises a complete v1 descriptor.
+    ...(scheduledSends ? { scheduledSends } : {}),
   };
 }
 /**
@@ -478,7 +608,7 @@ export function validMessageTemplate(event) {
     [7, 9, 40003].includes(event.kind) &&
     typeof event.content === "string" &&
     event.content.trim().length > 0 &&
-    Buffer.byteLength(event.content) <= 32000 &&
+    Buffer.byteLength(event.content) <= OUTBOX_INPUT_MAX_BYTES &&
     Number.isSafeInteger(event.created_at) &&
     Array.isArray(event.tags) &&
     event.tags.every(
@@ -556,6 +686,36 @@ export function validReport(event) {
       "illegal",
       "other",
     ].includes(target[2])
+  );
+}
+/** A pin (40010) or unpin (40011): one channel and one message, as native
+ * `valid_pin_command`; the relay decides who may pin what. */
+export function validPinCommand(event) {
+  if (
+    ![40010, 40011].includes(event?.kind) ||
+    event.content !== "" ||
+    !Number.isSafeInteger(event.created_at) ||
+    event.created_at < 0 ||
+    !Array.isArray(event.tags) ||
+    !event.tags.every(
+      (tag) =>
+        Array.isArray(tag) &&
+        tag.length === 2 &&
+        tag.every((value) => typeof value === "string") &&
+        ["h", "e", "client-id"].includes(tag[0]),
+    )
+  )
+    return false;
+  const named = (name) => event.tags.filter((tag) => tag[0] === name);
+  const [channel] = named("h");
+  const [target] = named("e");
+  return (
+    named("h").length === 1 &&
+    channel[1].length > 0 &&
+    channel[1].length <= 256 &&
+    named("e").length === 1 &&
+    /^[0-9a-f]{64}$/.test(target[1]) &&
+    named("client-id").length <= 1
   );
 }
 /** Channel-local NIP-09 removal; the relay enforces authorship of each target. */
@@ -795,6 +955,13 @@ const NETWORK_FAILURES = new Set([
   "UND_ERR_HEADERS_TIMEOUT",
   "UND_ERR_BODY_TIMEOUT",
 ]);
+const isTransientAuthorityError = (error) =>
+  error instanceof ApiPaused ||
+  error instanceof ApiCapacity ||
+  error?.status === 429 ||
+  error?.name === "TimeoutError" ||
+  NETWORK_FAILURES.has(error?.code) ||
+  NETWORK_FAILURES.has(error?.cause?.code);
 // Exception messages and stacks can contain response bodies or credentialed URLs.
 // Keep diagnostic categories/codes without turning errors into payload dumps.
 function failureSummary(error) {
@@ -855,6 +1022,7 @@ export function relayBrokerPlugin({
   browserOrigin,
   relayUrl,
   communityAliases,
+  relayPolicy,
   identity = () => loadIdentity(authorizedViewer),
   authority = relayAuthority,
   upstreamFetch,
@@ -864,6 +1032,8 @@ export function relayBrokerPlugin({
   archiveFile,
   // Tests that hold EOSE on purpose lengthen this real-time deadline.
   liveSetupTimeoutMs,
+  // Tests pin the live reconnect draw; production uses Math.random.
+  liveRandom,
 } = {}) {
   const publicOrigin =
     browserOrigin === undefined
@@ -884,6 +1054,7 @@ export function relayBrokerPlugin({
       "browserOrigin must be an HTTPS origin without credentials, path, query, or fragment.",
     );
   const aliases = parseCommunityAliases(communityAliases);
+  const trust = parseRelayPolicy(relayPolicy);
   const defaultRelay = relayUrl?.trim() ? relayOrigin(relayUrl) : undefined;
   return {
     name: "buzz-relay-broker",
@@ -936,42 +1107,98 @@ export function relayBrokerPlugin({
         }
         return response;
       };
-      const readSidebarHead = async (response, label = "preference") => {
-        if (!response.body)
-          throw new Error(`Sidebar ${label} response missing`);
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder("utf-8", { fatal: true });
-        let bytes = 0,
-          text = "";
-        try {
-          while (true) {
-            const { value, done } = await reader.read();
-            if (done) return JSON.parse(text + decoder.decode());
-            bytes += value.byteLength;
-            if (bytes > SIDEBAR_HEAD_BYTES)
-              throw new Error(`Sidebar ${label} response exceeds capacity`);
-            text += decoder.decode(value, { stream: true });
-          }
-        } finally {
-          await reader.cancel().catch(() => {});
-          reader.releaseLock();
-        }
-      };
+      const readSidebarHead = async (response, label = "preference") =>
+        JSON.parse(
+          await readBoundedText(
+            response,
+            SIDEBAR_HEAD_BYTES,
+            `Sidebar ${label}`,
+          ),
+        );
 
       // Discovery is lazy and independent for each community; unavailable relays never block startup.
       const registered = new Map(Object.entries(aliases));
       const authorities = new Map();
+      const authorityRefreshes = new Map();
       const gifSearchPaths = new Map();
-      const getAuthority = (relay) => {
-        if (!authorities.has(relay))
-          authorities.set(
-            relay,
-            authority(fetchUpstream, relay).catch((error) => {
-              authorities.delete(relay);
-              throw error;
-            }),
+      const refreshAuthority = (relay, requestSignal) => {
+        requestSignal?.throwIfAborted();
+        let flight = authorityRefreshes.get(relay);
+        if (!flight || flight.controller.signal.aborted) {
+          if ((inflight.get(relay) ?? 0) >= MAX_INFLIGHT)
+            return Promise.reject(new ApiCapacity());
+          const controller = new AbortController();
+          const flightSignal = AbortSignal.any([
+            controller.signal,
+            AbortSignal.timeout(10000),
+          ]);
+          const admittedFetch = (input, init) =>
+            admittedRelayRequest(
+              admissions(relay, viewer).api,
+              () => fetchUpstream(input, init),
+              flightSignal,
+              "foreground",
+            );
+          inflight.set(relay, (inflight.get(relay) ?? 0) + 1);
+          const promise = Promise.resolve()
+            .then(() => authority(admittedFetch, relay, flightSignal))
+            .then((fresh) => {
+              authorities.set(relay, { value: fresh, at: Date.now() });
+              return fresh;
+            })
+            .finally(() => {
+              if (authorityRefreshes.get(relay)?.promise === promise)
+                authorityRefreshes.delete(relay);
+              const left = (inflight.get(relay) ?? 1) - 1;
+              if (left > 0) inflight.set(relay, left);
+              else inflight.delete(relay);
+            });
+          // Avoid unhandled rejection if every waiter disconnects before settlement.
+          promise.catch(() => {});
+          flight = { promise, controller, waiters: 0 };
+          authorityRefreshes.set(relay, flight);
+        }
+        flight.waiters++;
+        let released = false;
+        const release = () => {
+          if (released) return;
+          released = true;
+          flight.waiters--;
+          if (flight.waiters === 0) {
+            if (authorityRefreshes.get(relay) === flight)
+              authorityRefreshes.delete(relay);
+            flight.controller.abort();
+          }
+        };
+        if (!requestSignal) return flight.promise.finally(release);
+        return new Promise((resolve, reject) => {
+          const onAbort = () => {
+            release();
+            reject(
+              requestSignal.reason ?? new DOMException("Aborted", "AbortError"),
+            );
+          };
+          if (requestSignal.aborted) return onAbort();
+          requestSignal.addEventListener("abort", onAbort, { once: true });
+          flight.promise.then(
+            (value) => {
+              requestSignal.removeEventListener("abort", onAbort);
+              release();
+              resolve(value);
+            },
+            (error) => {
+              requestSignal.removeEventListener("abort", onAbort);
+              release();
+              reject(error);
+            },
           );
-        return authorities.get(relay);
+        });
+      };
+      const getAuthority = (relay, requestSignal) => {
+        const cached = authorities.get(relay);
+        if (cached && Date.now() - cached.at < AUTHORITY_TTL_MS)
+          return Promise.resolve(cached.value);
+        return refreshAuthority(relay, requestSignal);
       };
       const getGifSearchPath = (relay) => {
         if (!gifSearchPaths.has(relay))
@@ -1008,6 +1235,7 @@ export function relayBrokerPlugin({
       const sidebarMutations = new Map();
       const streams = new Map();
       const admissions = createHostAdmission();
+      const verifier = createSignatureVerifierPool();
       const builderlab = createBuilderlab({
         key: () => key,
         ...builderlabOptions,
@@ -1016,6 +1244,7 @@ export function relayBrokerPlugin({
         builderlab.signOut();
         for (const { close } of streams.values()) close();
         archive?.close();
+        verifier.close();
         key.fill(0);
 
         void upstream.close();
@@ -1101,7 +1330,7 @@ export function relayBrokerPlugin({
                 raw += part;
                 if (
                   raw.length >
-                  (action === "decisions"
+                  (action === "decisions" || action === "transcription/calls"
                     ? 128 * 1024
                     : action === "request"
                       ? 1024 * 1024
@@ -1119,6 +1348,11 @@ export function relayBrokerPlugin({
                 viewer: [
                   "/v1/auth/hosted-site/native-session",
                   "x-buzz-builderlab-revision",
+                ],
+                // Native speech posts a WebRTC offer the same way.
+                "transcription/calls": [
+                  "/v3/builderlab/transcription/calls",
+                  "x-bb-session-credential",
                 ],
               }[action];
               if (nativeRoute) {
@@ -1187,7 +1421,7 @@ export function relayBrokerPlugin({
               const value = JSON.parse(raw).url;
               if (typeof value !== "string")
                 throw new Error("Enter a relay URL");
-              const destination = communityDestination(value, aliases);
+              const destination = communityDestination(value, aliases, trust);
               registered.set(destination.id, destination.url);
               return json(res, 200, destination);
             } catch (error) {
@@ -1248,12 +1482,21 @@ export function relayBrokerPlugin({
               });
             }
           }
+          if (
+            url.pathname === "/api/relay/verify-signatures" &&
+            req.method === "POST"
+          )
+            return await handleVerifySignatures(req, res, cancel, verifier);
           const parts = url.pathname.split("/").filter(Boolean);
           const scoped = parts.length === 4;
           let id;
           try {
             id = scoped
-              ? communityDestination(decodeURIComponent(parts[2]), aliases).id
+              ? communityDestination(
+                  decodeURIComponent(parts[2]),
+                  aliases,
+                  trust,
+                ).id
               : undefined;
           } catch {
             return json(res, 400, { error: "Invalid community" });
@@ -1265,9 +1508,32 @@ export function relayBrokerPlugin({
                 ? "Register this community first"
                 : "Select a community or configure BUZZ_RELAY_URL for unscoped requests",
             });
+          try {
+            assertRelayAllowed(relay, trust);
+          } catch (error) {
+            return json(res, 403, { error: error.message });
+          }
           const route = scoped ? `/api/relay/${parts[3]}` : url.pathname;
           if (route === "/api/relay/identity" && req.method === "GET")
             return json(res, 200, { viewer });
+          if (route === "/api/relay/send-later-info" && req.method === "GET") {
+            try {
+              const fresh = await refreshAuthority(relay, cancel.signal);
+              return json(res, 200, {
+                limits: fresh.scheduledSends ?? null,
+              });
+            } catch (error) {
+              if (
+                cancel.signal.aborted ||
+                error instanceof ApiPaused ||
+                error instanceof ApiCapacity
+              )
+                throw error;
+              return json(res, 502, {
+                error: "Send later discovery failed",
+              });
+            }
+          }
           if (route === "/api/relay/gif-info" && req.method === "GET") {
             const gifSearchPath = await getGifSearchPath(relay);
             return json(res, 200, {
@@ -1337,11 +1603,14 @@ export function relayBrokerPlugin({
             [
               "/api/relay/sidebar-preferences",
               "/api/relay/read-state-decode",
+              "/api/relay/thread-follows-decode",
               "/api/relay/channel-kit-decode",
             ].includes(route) &&
             req.method === "POST"
           ) {
-            const readStateDecode = route === "/api/relay/read-state-decode";
+            const followsDecode = route === "/api/relay/thread-follows-decode";
+            const readStateDecode =
+              followsDecode || route === "/api/relay/read-state-decode";
             const kitDecode = route === "/api/relay/channel-kit-decode";
             if (sidebarUploads >= SIDEBAR_UPLOAD_SLOTS)
               return json(res, 429, { error: "Sidebar decoder is busy" });
@@ -1371,16 +1640,20 @@ export function relayBrokerPlugin({
                 200,
                 kitDecode
                   ? decodeChannelKit(events, key, relay)
-                  : readStateDecode
-                    ? decodeReadState(events, key)
-                    : decodeSidebarPreferences(events, key),
+                  : followsDecode
+                    ? decodeThreadFollows(events, key)
+                    : readStateDecode
+                      ? decodeReadState(events, key)
+                      : decodeSidebarPreferences(events, key),
               );
             } catch {
               if (!res.destroyed)
                 return json(res, 400, {
-                  error: readStateDecode
-                    ? "Read state could not be decoded"
-                    : "Sidebar preferences could not be decoded",
+                  error: followsDecode
+                    ? "Thread follows could not be decoded"
+                    : readStateDecode
+                      ? "Read state could not be decoded"
+                      : "Sidebar preferences could not be decoded",
                 });
             } finally {
               clearTimeout(deadline);
@@ -1402,22 +1675,22 @@ export function relayBrokerPlugin({
           ) {
             const [coordinate, assertIntent, mutate] = {
               "/api/relay/sidebar-section-removal": [
-                "channel-sections",
+                WORKSPACE_COORDINATE,
                 assertSidebarSectionRemovalIntent,
                 mutateSidebarSectionRemoval,
               ],
               "/api/relay/sidebar-section-rename": [
-                "channel-sections",
+                WORKSPACE_COORDINATE,
                 assertSidebarSectionRenameIntent,
                 mutateSidebarSectionRename,
               ],
               "/api/relay/sidebar-section-order": [
-                "channel-sections",
+                WORKSPACE_COORDINATE,
                 assertSidebarSectionOrderIntent,
                 mutateSidebarSectionOrder,
               ],
               "/api/relay/sidebar-assignment": [
-                "channel-sections",
+                WORKSPACE_COORDINATE,
                 assertSidebarAssignmentIntent,
                 mutateSidebarAssignment,
               ],
@@ -1427,14 +1700,14 @@ export function relayBrokerPlugin({
                 mutateSidebarStar,
               ],
               "/api/relay/sidebar-filter": [
-                "channel-filter",
+                WORKSPACE_FILTER_COORDINATE,
                 assertSidebarFilterIntent,
-                mutateSidebarFilter,
+                mutateWorkspaceFilter,
               ],
               "/api/relay/sidebar-sort": [
-                "channel-sort",
+                WORKSPACE_SORT_COORDINATE,
                 assertSidebarSortIntent,
-                mutateSidebarSort,
+                mutateWorkspaceSort,
               ],
               "/api/relay/sidebar-mute": [
                 "channel-mutes",
@@ -1443,24 +1716,46 @@ export function relayBrokerPlugin({
               ],
             }[route];
             const sorting =
-              coordinate === "channel-sort" || coordinate === "channel-filter";
+              coordinate === WORKSPACE_SORT_COORDINATE ||
+              coordinate === WORKSPACE_FILTER_COORDINATE;
             const muting = coordinate === "channel-mutes";
-            // Sort and order intents carry up to 100 section IDs.
+            // Sort, filter and order intents carry the workspace roster.
             const listing =
               sorting || route === "/api/relay/sidebar-section-order";
+            const workspace = coordinate === WORKSPACE_COORDINATE;
+            const limit = workspace ? 192 * 1024 : listing ? 64 * 1024 : 2048;
             const chunks = [];
             let bytes = 0;
             for await (const part of req) {
               bytes += part.length;
-              if (bytes > (listing ? 32 * 1024 : 2048))
+              if (bytes > limit)
                 return json(res, 413, {
                   error: `Sidebar preference intent is too large`,
                 });
               chunks.push(part);
             }
             let intent;
+            let legacy;
             try {
               intent = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+              if (workspace && intent && Object.hasOwn(intent, "legacy")) {
+                if (
+                  Object.keys(intent).some(
+                    (key) => key !== "intent" && key !== "legacy",
+                  )
+                )
+                  throw new Error("Invalid workspace intent envelope");
+                ({ intent, legacy } = intent);
+                legacy = decodeLegacyWorkspaceEnvelope(legacy);
+              }
+              if (
+                workspace &&
+                Buffer.byteLength(JSON.stringify(intent) ?? "") >
+                  (listing ? 64 * 1024 : 2048)
+              )
+                return json(res, 413, {
+                  error: "Sidebar preference intent is too large",
+                });
               assertIntent(intent);
             } catch {
               return json(res, 400, {
@@ -1538,8 +1833,11 @@ export function relayBrokerPlugin({
                     },
                     requestSignal,
                   );
-                const readHead = async () => {
-                  const response = await dispatch("/query", filter);
+                const readHead = async (target = coordinate) => {
+                  const response = await dispatch(
+                    "/query",
+                    filter.map((entry) => ({ ...entry, "#d": [target] })),
+                  );
                   if (!response.ok)
                     throw new Error(
                       `Sidebar preference query failed (${response.status})`,
@@ -1571,8 +1869,9 @@ export function relayBrokerPlugin({
                   key,
                   readHead,
                   publishEvent,
+                  legacy,
                 );
-                return coordinate === "channel-filter"
+                return coordinate === WORKSPACE_FILTER_COORDINATE
                   ? {
                       groups: result.filters,
                       activeWindowSeconds: result.activeWindowSeconds,
@@ -1660,9 +1959,27 @@ export function relayBrokerPlugin({
             }
           }
           if (route === "/api/relay/session" && req.method === "GET") {
+            let currentAuthority;
+            try {
+              currentAuthority = await refreshAuthority(relay, cancel.signal);
+            } catch (error) {
+              if (cancel.signal.aborted || !isTransientAuthorityError(error))
+                throw error;
+              const cached = authorities.get(relay)?.value;
+              if (!cached) throw error;
+              currentAuthority = cached.scheduledSends
+                ? {
+                    ...cached,
+                    scheduledSends: {
+                      ...cached.scheduledSends,
+                      accepting: false,
+                    },
+                  }
+                : cached;
+            }
             return json(res, 200, {
               viewer,
-              ...(await getAuthority(relay)),
+              ...currentAuthority,
               relayUrl: relay,
               // Display base for relay HTTP routes such as /hooks/{workflow_id}.
               relayHttpUrl: relay,
@@ -1682,9 +1999,10 @@ export function relayBrokerPlugin({
                 30178,
                 40100,
                 1984,
-                ...((await getAuthority(relay)).artifactSupport ? [45010] : []),
+                ...(currentAuthority.artifactSupport ? [45010] : []),
                 ...WORKFLOW_KINDS,
-                ...((await getAuthority(relay)).channelCreation ? [9007] : []),
+                ...(currentAuthority.channelCreation ? [9007] : []),
+                ...(currentAuthority.pins ? [40010, 40011] : []),
               ],
               channelLifecycle: true,
               channelDetails: true,
@@ -1694,12 +2012,14 @@ export function relayBrokerPlugin({
               projectGit: true,
               attachmentUploads: true,
               sidebarPreferences: true,
+              sidebarWorkspaceMigration: true,
               sidebarSortWrites: true,
               sidebarFilterWrites: true,
               channelActivity: true,
               sidebarMuteWrites: true,
               channelKit: true,
-              channelIdentity: (await getAuthority(relay)).channelIdentity,
+              channelIdentity: currentAuthority.channelIdentity,
+              directMessageAgents: currentAuthority.directMessageAgents,
               readState: true,
               sidebarPreferenceWrites: true,
               sidebarSectionRemoval: true,
@@ -1779,6 +2099,100 @@ export function relayBrokerPlugin({
                 eose: () => frame({ type: "eose" }),
                 closed: (reason) => {
                   stream.syncs.delete(id);
+                  frame({ type: "closed", reason });
+                },
+              }),
+            );
+            return json(res, 200, { accepted: true });
+          }
+          if (
+            (route === "/api/relay/stream-own-sync" ||
+              route === "/api/relay/stream-own-sync-close") &&
+            req.method === "POST"
+          ) {
+            const opening = route === "/api/relay/stream-own-sync";
+            let raw = "";
+            req.setEncoding("utf8");
+            for await (const part of req) {
+              raw += part;
+              if (Buffer.byteLength(raw) > 16384)
+                return json(res, 413, { error: "Own sync too large" });
+            }
+            let streamId, id, ownFilters;
+            try {
+              const body = JSON.parse(raw);
+              streamId = body.streamId;
+              id = body.id;
+              if (typeof id !== "string" || !/^[0-9a-z-]{1,32}$/.test(id))
+                throw new Error("Invalid own sync id");
+              if (opening) {
+                const ownKey = (value) =>
+                  value === undefined ||
+                  (Array.isArray(value) &&
+                    value.length === 1 &&
+                    value[0] === viewer);
+                if (
+                  !Array.isArray(body.filters) ||
+                  !body.filters.length ||
+                  body.filters.length > 4 ||
+                  body.filters.some(
+                    (f) =>
+                      !f ||
+                      typeof f !== "object" ||
+                      Array.isArray(f) ||
+                      f.limit !== 0 ||
+                      !Array.isArray(f.kinds) ||
+                      !f.kinds.length ||
+                      f.kinds.length > 8 ||
+                      f.kinds.some(
+                        (k) => !Number.isInteger(k) || k < 0 || k > 65535,
+                      ) ||
+                      !(f.authors || f["#p"]) ||
+                      !ownKey(f.authors) ||
+                      !ownKey(f["#p"]) ||
+                      Object.keys(f).some(
+                        (k) => !["kinds", "authors", "#p", "limit"].includes(k),
+                      ),
+                  )
+                )
+                  throw new Error("Invalid own sync filters");
+                ownFilters = body.filters;
+              }
+            } catch {
+              return json(res, 400, { error: "Invalid own sync" });
+            }
+            if (
+              typeof streamId !== "string" ||
+              !/^[0-9a-f]{32}$/.test(streamId)
+            )
+              return json(res, 400, { error: "Invalid own sync" });
+            const stream = streams.get(streamId);
+            if (!stream || stream.relay !== relay)
+              return json(res, 404, {
+                error: "Live stream no longer available",
+              });
+            const existing = stream.ownSyncs.get(id);
+            if (!opening) {
+              stream.ownSyncs.delete(id);
+              existing?.();
+              if (!existing) {
+                if (stream.closedOwnSyncs.size >= 64) stream.close();
+                else stream.closedOwnSyncs.add(id);
+              }
+              return json(res, 200, { accepted: true });
+            }
+            if (stream.closedOwnSyncs.delete(id))
+              return json(res, 409, { error: "Own sync already closed" });
+            if (existing || stream.ownSyncs.size >= 4)
+              return json(res, 429, { error: "Own sync capacity reached" });
+            const frame = (value) => stream.write("own-sync", { id, ...value });
+            stream.ownSyncs.set(
+              id,
+              stream.traffic.followOwn(ownFilters, {
+                event: (event) => frame({ type: "event", event }),
+                eose: () => frame({ type: "eose" }),
+                closed: (reason) => {
+                  stream.ownSyncs.delete(id);
                   frame({ type: "closed", reason });
                 },
               }),
@@ -2169,7 +2583,11 @@ export function relayBrokerPlugin({
               write,
               syncs: new Map(),
               closedSyncs: new Set(),
+              ownSyncs: new Map(),
+              closedOwnSyncs: new Set(),
             };
+            // Discovery that fails here leaves the default overlap.
+            const { liveLag } = await getAuthority(relay).catch(() => ({}));
             const traffic = subscribeRelayTraffic(
               relay.replace(/^http/, "ws"),
               async (event) => finalizeEvent(event, key),
@@ -2233,10 +2651,14 @@ export function relayBrokerPlugin({
                     interestRevision: stream.interestRevision,
                   }),
               },
+              (claims, signal) => verifier.verify(claims, signal),
               socketFactory,
               principal.live,
               undefined,
               liveSetupTimeoutMs,
+              undefined,
+              liveRandom,
+              liveLag,
             );
             principal.streams++;
             traffic.observe(observer);
@@ -2402,7 +2824,10 @@ export function relayBrokerPlugin({
             }
             const headers = {
               "Content-Type": download ? "application/octet-stream" : mediaType,
-              "Cache-Control": "private, max-age=3600",
+              "Cache-Control":
+                url.searchParams.get("cache") === "no-store"
+                  ? "no-store"
+                  : "private, max-age=3600",
               "X-Content-Type-Options": "nosniff",
               ...(download ? { "Content-Disposition": "attachment" } : {}),
               ...(upstream.headers.get("content-length")
@@ -2459,6 +2884,8 @@ export function relayBrokerPlugin({
               "/api/relay/read-state-sign",
               "/api/relay/channel-kit-prepare",
               "/api/relay/read-state-publish",
+              "/api/relay/thread-follows-sign",
+              "/api/relay/thread-follows-publish",
               "/api/relay/profile",
               "/api/relay/direct-message",
               "/api/relay/agent-log-proof",
@@ -2468,6 +2895,8 @@ export function relayBrokerPlugin({
               "/api/relay/claim",
               "/api/relay/accept-policy",
               "/api/relay/invite",
+              "/api/relay/invites",
+              "/api/relay/invite-revoke",
               "/api/relay/member",
               "/api/relay/leave",
               "/api/relay/gifs",
@@ -2480,26 +2909,36 @@ export function relayBrokerPlugin({
             return json(res, 404, { error: "Unknown broker route" });
           const memory = route === "/api/relay/agent-memories";
           const presence = route === "/api/relay/presence-snapshot";
-          // Only NIP-AP catalog and Canvas events may exceed the ordinary
-          // body bound, each up to its own complete-event bound.
+          // Catalogs, Canvas and artifacts may use a larger event body.
           const largeWrite =
             route === "/api/relay/sign" || route === "/api/relay/publish";
+          const chunks = [];
+          let bodyBytes = 0;
           let raw = "";
+          const countBytes = largeWrite || presence;
+          const bodyLimit = presence
+            ? 20 * 1024
+            : largeWrite
+              ? Math.max(
+                  CATALOG_EVENT_BYTES,
+                  CANVAS_MAX_EVENT_BYTES,
+                  ARTIFACT_MAX_FRAME_BYTES,
+                  SCHEDULE_MAX_EVENT_BYTES,
+                )
+              : 65536;
           const uploadDeadline = memory
             ? setTimeout(() => req.destroy(), 10000)
             : undefined;
           try {
-            req.setEncoding("utf8");
-            for await (const part of req) {
-              raw += part;
-              if (
-                presence
-                  ? Buffer.byteLength(raw) > 20 * 1024
-                  : raw.length >
-                    (largeWrite
-                      ? Math.max(CATALOG_EVENT_BYTES, CANVAS_MAX_EVENT_BYTES)
-                      : 65536)
-              )
+            if (!countBytes) req.setEncoding("utf8");
+            for await (const chunk of req) {
+              if (countBytes) {
+                bodyBytes += chunk.length;
+                chunks.push(chunk);
+              } else {
+                raw += chunk;
+              }
+              if ((countBytes ? bodyBytes : raw.length) > bodyLimit)
                 return json(res, 413, { error: "Filter body too large" });
             }
           } finally {
@@ -2507,20 +2946,28 @@ export function relayBrokerPlugin({
           }
           let filters;
           try {
-            filters = JSON.parse(raw);
+            filters = JSON.parse(
+              countBytes
+                ? Buffer.concat(chunks, bodyBytes).toString("utf8")
+                : raw,
+            );
           } catch {
             return json(res, 400, { error: "Filter body is not JSON" });
           }
           if (
-            raw.length > 65536 &&
+            bodyBytes > 65536 &&
             !(
               largeWrite &&
-              Buffer.byteLength(raw) <=
+              bodyBytes <=
                 (isCatalogKind(filters?.kind)
                   ? CATALOG_EVENT_BYTES
                   : filters?.kind === 40100
                     ? CANVAS_MAX_EVENT_BYTES
-                    : 0)
+                    : filters?.kind === 45010
+                      ? ARTIFACT_MAX_FRAME_BYTES
+                      : filters?.kind === SCHEDULE_KIND
+                        ? SCHEDULE_MAX_EVENT_BYTES
+                        : 0)
             )
           )
             return json(res, 413, { error: "Filter body too large" });
@@ -2769,9 +3216,12 @@ export function relayBrokerPlugin({
           if (directMessage) {
             try {
               filters = directMessageEvent(filters, viewer, key);
-            } catch {
+            } catch (error) {
               return json(res, 400, {
-                error: "Choose between one and eight other people.",
+                error:
+                  error instanceof Error
+                    ? error.message
+                    : "Choose between one and eight other people.",
                 sent: false,
               });
             }
@@ -2779,31 +3229,46 @@ export function relayBrokerPlugin({
           const claim = route === "/api/relay/claim";
           const policy = route === "/api/relay/accept-policy";
           const invite = route === "/api/relay/invite";
+          const inviteList = route === "/api/relay/invites";
+          const revoke = route === "/api/relay/invite-revoke";
           const member = route === "/api/relay/member";
           const leave = route === "/api/relay/leave";
           const gifs = route === "/api/relay/gifs";
           const profileSearch = route === "/api/relay/profile-search";
           // Only these routes may surface an exact, allowed relay refusal.
           const refusal =
-            invite || member
+            invite || inviteList || revoke || member
               ? adminReason
               : claim
                 ? claimReason
                 : leave
                   ? leaveRefusal
-                  : undefined;
-          if (invite || member || leave) {
+                  : directMessage
+                    ? (body) =>
+                        directMessageRefusal(
+                          filters.tags.some(([name]) => name === "h"),
+                          body?.error,
+                        )
+                    : undefined;
+          let invitePath;
+          if (invite || inviteList || revoke || member || leave) {
             // Community-bound only; the relay remains the authority for roles.
             if (!scoped)
               return json(res, 400, { error: "Select a community first" });
             try {
+              if (leave) assertRelayRemovable(relay, trust);
               // The viewer's own leave request has one shape; the body carries nothing.
+              if (inviteList) invitePath = inviteListPath(filters);
               filters = invite
                 ? inviteRequest(filters)
-                : finalizeEvent(
-                    leave ? leaveRequestTemplate() : memberCommand(filters),
-                    key,
-                  );
+                : revoke
+                  ? revokeRequest(filters)
+                  : inviteList
+                    ? undefined
+                    : finalizeEvent(
+                        leave ? leaveRequestTemplate() : memberCommand(filters),
+                        key,
+                      );
             } catch (error) {
               return json(res, 400, { error: error.message, sent: false });
             }
@@ -2901,15 +3366,32 @@ export function relayBrokerPlugin({
                 }
               : { code: filters.code, policy_receipt: filters.policy_receipt };
           }
-          const readSigning = route === "/api/relay/read-state-sign";
-          const readPublishing = route === "/api/relay/read-state-publish";
+          const followSigning = route === "/api/relay/thread-follows-sign";
+          const followPublishing =
+            route === "/api/relay/thread-follows-publish";
+          const readSigning =
+            followSigning || route === "/api/relay/read-state-sign";
+          const readPublishing =
+            followPublishing || route === "/api/relay/read-state-publish";
           if (readSigning || readPublishing) {
             try {
+              if (followSigning)
+                return json(res, 200, signThreadFollows(filters, key));
               if (readSigning)
                 return json(res, 200, signReadState(filters, key));
               // A valid own signature alone is not permission to publish arbitrary kind-30078 data.
               // Receive-only compatibility must not widen publication admission.
-              decodeReadState([filters], key, READ_STATE_EVENT_BYTES);
+              // Never publish an own follow coordinate that can't be read back.
+              if (followPublishing) {
+                if (
+                  !decodeThreadFollows(
+                    [filters],
+                    key,
+                    READ_STATE_EVENT_BYTES,
+                  )[0].payload
+                )
+                  throw new Error("Unreadable thread-follows event");
+              } else decodeReadState([filters], key, READ_STATE_EVENT_BYTES);
             } catch {
               return json(res, 400, {
                 error: "Read-state operation rejected",
@@ -2935,6 +3417,19 @@ export function relayBrokerPlugin({
               error: "Complete read-state snapshots unsupported",
               sent: false,
             });
+          const scheduledQuery =
+            route === "/api/relay/query" && mentionsScheduledSendKind(filters);
+          if (scheduledQuery) {
+            if (
+              !isScheduledSendQuery(filters, viewer, {
+                maxLimit: SCHEDULE_MAX_QUERY_LIMIT,
+              })
+            )
+              return json(res, 400, { error: "Read filter rejected" });
+            const { scheduledSends } = await getAuthority(relay, cancel.signal);
+            if (!isScheduledSendQuery(filters, viewer, scheduledSends))
+              return json(res, 400, { error: "Read filter rejected" });
+          }
           const timings = [];
           const details =
             route === "/api/relay/channel-details-sign" ||
@@ -2948,6 +3443,7 @@ export function relayBrokerPlugin({
           const archive =
             route === "/api/relay/identity-archive-sign" ||
             route === "/api/relay/identity-archive-publish";
+          let artifactFrameBytes;
           const signing =
             route === "/api/relay/sign" ||
             route === "/api/relay/channel-details-sign" ||
@@ -2963,7 +3459,8 @@ export function relayBrokerPlugin({
           if (signing || publishing) {
             if (administration) {
               try {
-                validateMemberAdministrationTemplate(filters, viewer);
+                if (!isAdminAddition(filters, viewer))
+                  validateMemberAdministrationTemplate(filters, viewer);
               } catch {
                 return json(res, 400, {
                   error: "Invalid member administration command",
@@ -3071,11 +3568,70 @@ export function relayBrokerPlugin({
                   sent: false,
                 });
             } else if (filters?.kind === 45010) {
-              // NIP-AR artifacts; the relay enforces write permission.
+              // The relay enforces NIP-AR shape and write permission.
+              if (
+                !Number.isSafeInteger(filters.created_at) ||
+                !Array.isArray(filters.tags) ||
+                !filters.tags.every(
+                  (tag) =>
+                    Array.isArray(tag) &&
+                    tag.every((part) => typeof part === "string"),
+                )
+              )
+                return json(res, 400, {
+                  error: "Malformed artifact event",
+                  sent: false,
+                });
+              artifactFrameBytes = (await getAuthority(relay))
+                .artifactFrameBytes;
+              if (
+                typeof filters.content !== "string" ||
+                Buffer.byteLength(filters.content) >
+                  ARTIFACT_RELAY_CONTENT_BYTES ||
+                !artifactFrameFits(filters, artifactFrameBytes)
+              )
+                return json(res, 400, {
+                  error: ARTIFACT_SAVE_LIMIT_ERROR,
+                  sent: false,
+                });
             } else if (filters?.kind === 1984) {
               if (!validReport(filters))
                 return json(res, 400, {
                   error: "Report rejected",
+                  sent: false,
+                });
+            } else if ([40010, 40011].includes(filters?.kind)) {
+              if (!validPinCommand(filters))
+                return json(res, 400, {
+                  error: "Invalid pin command",
+                  sent: false,
+                });
+            } else if (filters?.kind === SCHEDULE_KIND) {
+              let currentAuthority;
+              try {
+                currentAuthority = await refreshAuthority(relay, cancel.signal);
+              } catch (error) {
+                if (
+                  cancel.signal.aborted ||
+                  error instanceof ApiPaused ||
+                  error instanceof ApiCapacity
+                )
+                  throw error;
+                return json(res, 502, {
+                  error: "Send later discovery failed",
+                  sent: false,
+                });
+              }
+              if (
+                !currentAuthority.scheduledSends ||
+                !validScheduleInstructionTemplate(
+                  filters,
+                  viewer,
+                  currentAuthority.scheduledSends,
+                )
+              )
+                return json(res, 400, {
+                  error: "Invalid scheduled send",
                   sent: false,
                 });
             } else if (filters?.kind === 20002) {
@@ -3124,7 +3680,20 @@ export function relayBrokerPlugin({
               );
               // The relay limits the complete event, which escaping and the
               // id, pubkey and sig make larger than its content.
-              if (event.kind === 40100 && !canvasEventFits(event))
+              if (
+                event.kind === 45010 &&
+                !artifactFrameFits(event, artifactFrameBytes)
+              )
+                return json(res, 400, {
+                  error: ARTIFACT_SAVE_LIMIT_ERROR,
+                  sent: false,
+                });
+              if (
+                (event.kind === 40100 && !canvasEventFits(event)) ||
+                (event.kind === SCHEDULE_KIND &&
+                  Buffer.byteLength(JSON.stringify(event)) >
+                    SCHEDULE_MAX_EVENT_BYTES)
+              )
                 return json(res, 400, {
                   error: "Relay event is too large",
                   sent: false,
@@ -3143,6 +3712,8 @@ export function relayBrokerPlugin({
             !claim &&
             !policy &&
             !invite &&
+            !inviteList &&
+            !revoke &&
             !member &&
             !leave &&
             !gifs &&
@@ -3150,8 +3721,19 @@ export function relayBrokerPlugin({
             !workflowPath &&
             !readPublishing &&
             !snapshot &&
+            !scheduledQuery &&
             !channelActivity &&
-            !validFilters(filters)
+            !validFilters(filters) &&
+            !(
+              route === "/api/relay/query" &&
+              Array.isArray(filters) &&
+              filters.length === 1 &&
+              filters[0]?.artifact === "summary" &&
+              ["current", "head", "history"].includes(
+                filters[0].query?.artifact,
+              ) &&
+              validFilters([filters[0].query])
+            )
           )
             return json(res, 400, { error: "Read filter rejected" });
           if (publishing || readPublishing) {
@@ -3192,10 +3774,17 @@ export function relayBrokerPlugin({
                 failure.refusal?.startsWith("conflict:");
               // Answer a proven validation refusal as the relay's HTTP API does,
               // 400 with its bounded text, so every publish path shows the same
-              // reason. The text goes to this client only, never to the log.
+              // reason. The text goes to this client only, never to the log. A
+              // relay without NIP-PM refuses pin commands as `restricted:`.
               if (
                 failure?.sent === false &&
-                failure.reason?.startsWith("invalid:") &&
+                (failure.reason?.startsWith("invalid:") ||
+                  ([SCHEDULE_KIND, 40010, 40011].includes(filters.kind) &&
+                    failure.reason?.startsWith("restricted:")) ||
+                  // A policy refusal of read state is not a lost send, so
+                  // the client must not resend it on its own.
+                  (readPublishing &&
+                    /^(blocked|restricted):/.test(failure.reason ?? ""))) &&
                 !(
                   readPublishing &&
                   failure.refusal === READ_STATE_TIMESTAMP_REFUSAL
@@ -3226,6 +3815,7 @@ export function relayBrokerPlugin({
             return json(res, 404, { error: "GIF search is unavailable" });
           const upstreamPath =
             workflowPath ??
+            invitePath ??
             (gifs
               ? gifSearchPath
               : profileSearch
@@ -3238,8 +3828,10 @@ export function relayBrokerPlugin({
                       ? "/api/invites/accept-policy"
                       : invite
                         ? "/api/invites"
-                        : "/query");
-          const method = workflowPath ? "GET" : "POST";
+                        : revoke
+                          ? "/api/invites/revoke"
+                          : "/query");
+          const method = workflowPath || invitePath ? "GET" : "POST";
           const lane = admissions(relay, viewer).api;
           let releasePresence;
           if (presence) {
@@ -3257,7 +3849,8 @@ export function relayBrokerPlugin({
             });
           if (!presence) inflight.set(relay, (inflight.get(relay) ?? 0) + 1);
           try {
-            const body = workflowPath ? undefined : JSON.stringify(filters);
+            const body =
+              workflowPath || invitePath ? undefined : JSON.stringify(filters);
             const admissionStart = performance.now();
             let connectsBefore, upstreamStart;
             let response;
@@ -3337,9 +3930,15 @@ export function relayBrokerPlugin({
                 ? await presenceText(response)
                 : snapshot && response.ok
                   ? await readSnapshotText(response)
-                  : workflowPath && response.ok
-                    ? await workflowReadText(response)
-                    : await response.text();
+                  : scheduledQuery
+                    ? await readBoundedText(
+                        response,
+                        SCHEDULE_QUERY_MAX_BYTES,
+                        "Scheduled send query",
+                      )
+                    : workflowPath && response.ok
+                      ? await workflowReadText(response)
+                      : await response.text();
             // The relay's own service time separates server work from network time.
             const relayMs = Number(
               response.headers.get("x-envoy-upstream-service-time"),

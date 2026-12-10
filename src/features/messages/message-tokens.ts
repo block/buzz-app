@@ -1,5 +1,9 @@
 import { composerChips, readComposerSnapshot } from "./composer-document";
-import { composerToken, type ComposerToken } from "./composer-token";
+import {
+  composerToken,
+  foreignToken,
+  type ComposerToken,
+} from "./composer-token";
 import type { MentionDraft } from "./mention-draft";
 
 /** A message's chips, signed by the author's own composer. Readers trust them
@@ -10,7 +14,7 @@ const MAX_BYTES = 16 * 1024;
 function checked(value: unknown): readonly ComposerToken[] {
   if (!Array.isArray(value) || !value.length || value.length > 32)
     throw new Error("Choose between 1 and 32 chips.");
-  const tokens = value.map(composerToken);
+  const tokens = value.filter((item) => !foreignToken(item)).map(composerToken);
   if (tokens.some((token) => !token))
     throw new Error("A chip is invalid. Select it again.");
   const keys = new Set(
@@ -29,17 +33,19 @@ function checked(value: unknown): readonly ComposerToken[] {
 
 export function messageTokenTags(tokens: readonly ComposerToken[]): string[][] {
   if (!tokens.length) return [];
-  const json = JSON.stringify(checked(tokens));
+  const known = checked(tokens);
+  if (!known.length) return [];
+  const json = JSON.stringify(known);
   if (new TextEncoder().encode(json).length > MAX_BYTES)
     throw new Error("These chips are too large. Remove some before sending.");
   return [[MESSAGE_TOKENS_TAG, json]];
 }
 
 let signing: readonly ComposerToken[] = [];
-/** Host composers only: the first message `send` or `reply` that `publish`
- * makes synchronously carries these chips. A send made while it is queued,
- * such as by an outbox subscriber, does not. The public message API cannot
- * add them. */
+/** Host composers and `ctx.conversation.publish` only: the first message
+ * `send` or `reply` that `publish` makes synchronously carries these chips. A
+ * send made while it is queued, such as by an outbox subscriber, does not.
+ * The public message API cannot add them. */
 export function signMessageTokens<T>(
   tokens: readonly ComposerToken[],
   publish: () => T,

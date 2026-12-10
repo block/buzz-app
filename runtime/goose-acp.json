@@ -1,26 +1,26 @@
 {
-  "version": "1.59.2",
-  "revision": "9da692fde8ac69ec385b5e7d68b92cc7101a509a",
+  "version": "1.62.0",
+  "revision": "12226d47d49606fae384e3e212c68f08ef862454",
   "assets": {
     "aarch64-apple-darwin": {
-      "url": "https://github.com/aaif-goose/goose/releases/download/v1.59.2/goose-acp-aarch64-apple-darwin.tar.gz",
-      "sha256": "0184f802536c404b281e80599adee799517c541c97119b010a9a39e1e018f954"
+      "url": "https://github.com/aaif-goose/goose/releases/download/v1.62.0/goose-acp-aarch64-apple-darwin.tar.gz",
+      "sha256": "ee00c535375358fd7539d30d239677b175f59319e940f22dd1920bee6e7e4b21"
     },
     "aarch64-unknown-linux-gnu": {
-      "url": "https://github.com/aaif-goose/goose/releases/download/v1.59.2/goose-acp-aarch64-unknown-linux-gnu.tar.gz",
-      "sha256": "d45594046246d03b81e1d08f2eebe7ad399aceae433d0f141fbc94e22322639f"
+      "url": "https://github.com/aaif-goose/goose/releases/download/v1.62.0/goose-acp-aarch64-unknown-linux-gnu.tar.gz",
+      "sha256": "d5d056dc69773299b4d027483c55b2df3061e2f05873bfcaaa224924ea9fa3f7"
     },
     "x86_64-apple-darwin": {
-      "url": "https://github.com/aaif-goose/goose/releases/download/v1.59.2/goose-acp-x86_64-apple-darwin.tar.gz",
-      "sha256": "1a59e8c35af165b7667d79a45c043052c1d7be059d7d306e628175a83a511ff4"
+      "url": "https://github.com/aaif-goose/goose/releases/download/v1.62.0/goose-acp-x86_64-apple-darwin.tar.gz",
+      "sha256": "219d278ab9fa89c3f9f78ba73394db82a093d50f3fe4f9b0d8520ff4357beb02"
     },
     "x86_64-pc-windows-msvc": {
-      "url": "https://github.com/aaif-goose/goose/releases/download/v1.59.2/goose-acp-x86_64-pc-windows-msvc.zip",
-      "sha256": "8945add3cb4ea65048e6c461360b6582596435c5e01d9c78ce44d7f6d2c4411e"
+      "url": "https://github.com/aaif-goose/goose/releases/download/v1.62.0/goose-acp-x86_64-pc-windows-msvc.zip",
+      "sha256": "4e001b1d8ce554b6ca0f72fa2367db7631dfe5965ccafa59901c2761a767e0ba"
     },
     "x86_64-unknown-linux-gnu": {
-      "url": "https://github.com/aaif-goose/goose/releases/download/v1.59.2/goose-acp-x86_64-unknown-linux-gnu.tar.gz",
-      "sha256": "a3ee0e63bc58e8f12cba02b724bbba716fba4cc99754778ad8e063714c58462d"
+      "url": "https://github.com/aaif-goose/goose/releases/download/v1.62.0/goose-acp-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "c894594b7ed90d1b24961bc1194fbfab0154d284258cd56624d8b73e04b5446f"
     }
   }
 }

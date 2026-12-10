@@ -112,7 +112,7 @@ it("fences remove/re-add, hide and cache invalidation while a snapshot is held",
   h.owner.dispose();
 });
 it.each([false, true])(
-  "keeps the five-second start gate across remount (timeline retained: %s)",
+  "keeps the five-second start gate and prior evidence across remount (timeline retained: %s)",
   async (retainTimeline) => {
     const h = setup();
     try {
@@ -122,11 +122,12 @@ it.each([false, true])(
       expect(h.read).toHaveBeenCalledOnce();
       expect(h.owner.status(key(3))).toBe("online");
       remove();
+      expect(h.owner.status(key(3))).toBe("online");
       h.owner.subscribe(key(3), () => {});
-      expect(h.owner.status(key(3))).toBe("unknown");
+      expect(h.owner.status(key(3))).toBe("online");
       await vi.advanceTimersByTimeAsync(4999);
       expect(h.read).toHaveBeenCalledOnce();
-      expect(h.owner.status(key(3))).toBe("unknown");
+      expect(h.owner.status(key(3))).toBe("online");
       await vi.advanceTimersByTimeAsync(1);
       expect(h.read).toHaveBeenCalledTimes(2);
       expect(h.owner.status(key(3))).toBe("online");
@@ -135,6 +136,55 @@ it.each([false, true])(
     }
   },
 );
+
+it("retains unmounted evidence only within its lease, demand limit and connection", async () => {
+  const h = setup();
+  try {
+    h.read.mockImplementation(async () => null);
+    let remove = h.owner.subscribe(key(3), () => {});
+    h.read.mockImplementationOnce(async () => new Map([[key(3), "away"]]));
+    await vi.advanceTimersByTimeAsync(100);
+    remove();
+    // The read started at 100ms, so its lease ends at 75,100ms.
+    await vi.advanceTimersByTimeAsync(74999);
+    expect(h.owner.status(key(3))).toBe("away");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.owner.status(key(3))).toBe("unknown");
+
+    h.read.mockImplementationOnce(async () => new Map([[key(3), "away"]]));
+    remove = h.owner.subscribe(key(3), () => {});
+    await vi.advanceTimersByTimeAsync(10000);
+    remove();
+    expect(h.owner.status(key(3))).toBe("away");
+    const full = Array.from({ length: 256 }, (_, i) =>
+      h.owner.subscribe(key(1000 + i), () => {}),
+    );
+    const changed = vi.fn();
+    h.owner.subscribe(key(3), changed);
+    expect(h.owner.limited(key(3))).toBe(true);
+    expect(h.owner.status(key(3))).toBe("unknown");
+    expect(changed).toHaveBeenCalled();
+    for (const release of full) release();
+
+    // The viewer's own status changes by publication, so it is not retained.
+    h.read.mockImplementationOnce(async () => new Map([[key(1), "online"]]));
+    remove = h.owner.subscribe(key(1), () => {});
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(h.owner.status(key(1))).toBe("online");
+    remove();
+    expect(h.owner.status(key(1))).toBe("unknown");
+
+    h.read.mockImplementationOnce(async () => new Map([[key(4), "online"]]));
+    remove = h.owner.subscribe(key(4), () => {});
+    await vi.advanceTimersByTimeAsync(10000);
+    remove();
+    expect(h.owner.status(key(4))).toBe("online");
+    h.owner.connected(false);
+    expect(h.owner.status(key(4))).toBe("unknown");
+  } finally {
+    h.owner.dispose();
+  }
+});
 
 it.each(["during", "after", "reconnect"])(
   "paces demand from settlement with first-flight ordering: %s",
@@ -188,7 +238,7 @@ it.each(["during", "after", "reconnect"])(
   },
 );
 
-it("local skips expire evidence; network failures enforce a minute delay even for new demand", async () => {
+it("local skips expire evidence; repeated network failures wait a minute even for new demand", async () => {
   const h = setup();
   h.owner.subscribe(key(3), () => {});
   await vi.advanceTimersByTimeAsync(100);
@@ -201,10 +251,81 @@ it("local skips expire evidence; network failures enforce a minute delay even fo
   await vi.advanceTimersByTimeAsync(5000);
   const calls = h.read.mock.calls.length;
   h.owner.subscribe(key(4), () => {});
+  // The first failure retries at the start gate; repeated ones wait a minute.
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(h.read).toHaveBeenCalledTimes(calls + 1);
+  await vi.advanceTimersByTimeAsync(59999);
+  expect(h.read).toHaveBeenCalledTimes(calls + 1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(h.read).toHaveBeenCalledTimes(calls + 2);
+  // A sustained outage stays at one read a minute.
+  await vi.advanceTimersByTimeAsync(59999);
+  expect(h.read).toHaveBeenCalledTimes(calls + 2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(h.read).toHaveBeenCalledTimes(calls + 3);
+  h.owner.dispose();
+});
+it("a failure after a long retry hint does not retry at the start gate", async () => {
+  const h = setup();
+  h.owner.subscribe(key(3), () => {});
+  await vi.advanceTimersByTimeAsync(100);
+  h.read.mockRejectedValueOnce(
+    Object.assign(new Error("quota"), { retryAfterMs: 61000 }),
+  );
+  h.read.mockRejectedValue(new Error("network"));
+  await vi.advanceTimersByTimeAsync(60000 + 61000);
+  const calls = h.read.mock.calls.length;
+  expect(calls).toBe(3);
   await vi.advanceTimersByTimeAsync(59999);
   expect(h.read).toHaveBeenCalledTimes(calls);
-  await vi.advanceTimersByTimeAsync(1);
-  expect(h.read).toHaveBeenCalledTimes(calls + 1);
+  h.owner.dispose();
+});
+it("keeps unexpired status through one fast failed read, and a later wake retries at the start gate", async () => {
+  const h = setup();
+  const seen: string[] = [];
+  h.owner.subscribe(key(3), () => seen.push(h.owner.status(key(3))));
+  await vi.advanceTimersByTimeAsync(100);
+  expect(h.owner.status(key(3))).toBe("online");
+  seen.length = 0;
+  h.read.mockRejectedValueOnce(new Error("network"));
+  // The renewal read fails about a minute in; the retry lands inside the lease.
+  await vi.advanceTimersByTimeAsync(80000);
+  expect(h.read).toHaveBeenCalledTimes(3);
+  expect(h.owner.status(key(3))).toBe("online");
+  expect(seen).not.toContain("unknown");
+  // A failure before a hide must not turn the first failure after a later
+  // show into the minute backoff.
+  // The next renewal starts at 125,100ms; hide before its retry.
+  h.read.mockRejectedValueOnce(new Error("network"));
+  await vi.advanceTimersByTimeAsync(45001);
+  const failed = h.read.mock.calls.length;
+  expect(failed).toBe(4);
+  h.hide();
+  await vi.advanceTimersByTimeAsync(180000);
+  h.read.mockRejectedValueOnce(new Error("network"));
+  h.show();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(h.read).toHaveBeenCalledTimes(failed + 1);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(h.read).toHaveBeenCalledTimes(failed + 2);
+  expect(h.owner.status(key(3))).toBe("online");
+  h.owner.dispose();
+});
+it("hiding across the start-gate retry does not skip the minute backoff", async () => {
+  const h = setup();
+  h.owner.subscribe(key(3), () => {});
+  await vi.advanceTimersByTimeAsync(100);
+  h.read.mockRejectedValue(new Error("network"));
+  await vi.advanceTimersByTimeAsync(60000);
+  const failed = h.read.mock.calls.length;
+  for (let cycle = 0; cycle < 10; cycle++) {
+    await vi.advanceTimersByTimeAsync(1000);
+    h.hide();
+    await vi.advanceTimersByTimeAsync(4100);
+    h.show();
+  }
+  await vi.advanceTimersByTimeAsync(100);
+  expect(h.read).toHaveBeenCalledTimes(failed + 1);
   h.owner.dispose();
 });
 it("real session wiring owns publication, snapshot lifetime and ordinary retention separately", async () => {

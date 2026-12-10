@@ -1,4 +1,8 @@
 import { AISettingsIcon } from "../../features/agents/AISettings";
+import {
+  splitChecked,
+  useCheckedAtOpen,
+} from "../../features/search/checked-first";
 import { candidatesFor, onAutomatic } from "../../features/agents/recommended";
 import { visibleTeams } from "../../features/agents/visible-teams";
 import { profileKey } from "../../features/profiles/target";
@@ -130,7 +134,10 @@ import { SplitButton } from "../../shared/design-system/ui/SplitButton";
 import { Tabs } from "../../shared/design-system/ui/Tabs";
 import { Textarea } from "../../shared/design-system/ui/Textarea";
 import { Tooltip } from "../../shared/design-system/ui/Tooltip";
-import { publicKeyLabels } from "../../shared/identity/public-key";
+import {
+  canonicalPublicKey,
+  publicKeyLabels,
+} from "../../shared/identity/public-key";
 import { readView, writeView } from "../../shared/view-state";
 import {
   agentCardRoute,
@@ -141,6 +148,7 @@ import {
 } from "./routes";
 import { AgentCardCreate } from "./AgentCardCreate";
 import { writeClipboardText } from "../../shared/clipboard";
+import { relativeTimestamp } from "../../shared/relative-timestamp";
 import { buzzLinkTarget } from "../../features/navigation/buzz-links";
 import type { ConversationExtensions } from "../../features/conversation/contracts";
 
@@ -486,8 +494,8 @@ export function AgentsPage({
   };
   // Read as a team's visit arrives, or as a held leave runs, not a reason
   // to apply them again.
-  const leave = useRef({ browse, editingTeam, editTeam });
-  leave.current = { browse, editingTeam, editTeam };
+  const leave = useRef({ browse, editingTeam, editTeam, selectedKey, unsaved });
+  leave.current = { browse, editingTeam, editTeam, selectedKey, unsaved };
   useEffect(() => {
     if (!routedEntry) return;
     const { browse, editingTeam } = leave.current;
@@ -508,8 +516,12 @@ export function AgentsPage({
     });
   }, [routedTeam, routedEntry]);
   useEffect(() => {
-    // Back to an agent's visit leaves a busy team editor open too.
+    // Back to an agent's visit leaves a busy team editor open too, and
+    // another agent's visit leaves a running save or restart open, so its
+    // failure still shows.
     if (!routedAgent || !routedEntry || teamBusy.current) return;
+    const { selectedKey, unsaved } = leave.current;
+    if (unsaved.saving && routedAgent !== selectedKey) return;
     setEditingTeam(undefined);
     setSharedSelection(undefined);
     setTab("yours");
@@ -884,7 +896,7 @@ export function AgentsPage({
         }
       >
         <div className={styles.main}>
-          <Panel aria-label="Agents">
+          <Panel flat aria-label="Agents">
             <div className="flex h-full min-h-0 flex-col">
               <PanelHeader
                 title={
@@ -911,7 +923,7 @@ export function AgentsPage({
         {shared && tab === "marketplace" && (
           <aside className={styles.side}>
             {split.handle}
-            <Panel aria-label="Shared agent profile">
+            <Panel flat aria-label="Shared agent profile">
               <PanelWorkspace
                 value={shared.agent.id}
                 select={() => {}}
@@ -945,7 +957,7 @@ export function AgentsPage({
             hidden={tab !== "yours"}
           >
             {split.handle}
-            <Panel aria-label="Agent profile">
+            <Panel flat aria-label="Agent profile">
               <PanelWorkspace
                 focusOnMount={false}
                 adoptSelection={selected.pubkey}
@@ -1506,9 +1518,9 @@ function InventoryCard({
       )}
       <MenuItem
         onClick={() => {
-          void writeClipboardText(agent.pubkey).catch((reason) =>
-            setError(message(reason)),
-          );
+          void writeClipboardText(
+            canonicalPublicKey(agent.pubkey) ?? agent.pubkey,
+          ).catch((reason) => setError(message(reason)));
         }}
       >
         Copy public key
@@ -1706,7 +1718,7 @@ function AgentPeek({
       ) : (
         <>
           <p className="m-0 text-body-sm text-secondary">
-            Its provider made it, but its setup did not finish.
+            This agent was created, but setup didn&apos;t finish.
           </p>
           <Button
             variant="primary"
@@ -1763,6 +1775,10 @@ function PeekIdentity({
 const host = (relay: string) => relay.replace(/^wss:\/\//, "");
 const sentence = (text: string) => text.replace(/\.?$/, ".");
 const LEGACY = "Buzz (Legacy)";
+const lastRun = (saved: string | undefined, now: number) => {
+  const at = Date.parse(saved ?? "");
+  return !Number.isNaN(at) && `Ran ${relativeTimestamp(at / 1000, now)}`;
+};
 
 /** The owner's teams with members `joinable` can add here: adding them gives
  * the team, which every community shares, its members here too. */
@@ -1892,9 +1908,23 @@ function ImportAgents({
   const chooseType = (id: string, key: string) =>
     setChosenTypes((last) => new Map(last).set(id, key));
   const labels = publicKeyLabels(found?.agents.map((a) => a.pubkey) ?? []);
+  // One label per agent, so counting and showing them can't disagree.
+  const now = Date.now() / 1000;
+  const runs = new Map(
+    found?.agents.map((a) => [a.pubkey, lastRun(a.lastStarted, now)]),
+  );
   const named = new Map<string, number>();
   for (const agent of found?.agents ?? [])
-    named.set(agent.name, (named.get(agent.name) ?? 0) + 1);
+    for (const key of [agent.name, `${agent.name}\n${runs.get(agent.pubkey)}`])
+      named.set(key, (named.get(key) ?? 0) + 1);
+  // Its last run tells it apart unless another of its name ran then too.
+  const apart = (agent: PortableAgent) => {
+    const run = runs.get(agent.pubkey);
+    return (
+      (named.get(`${agent.name}\n${run}`) === 1 && run) ||
+      labels.get(agent.pubkey)
+    );
+  };
   const setPort = (pubkey: string, state?: "queued" | "done") =>
     setPorts((last) => {
       const next = new Map(last);
@@ -2194,11 +2224,7 @@ function ImportAgents({
               key={agent.pubkey}
               agent={agent}
               community={agent.relay || undefined}
-              detail={[
-                LEGACY,
-                // Its key tells it apart only from one of the same name.
-                named.get(agent.name) !== 1 && labels.get(agent.pubkey),
-              ]
+              detail={[LEGACY, named.get(agent.name) !== 1 && apart(agent)]
                 .filter(Boolean)
                 .join(" · ")}
             >
@@ -2765,6 +2791,16 @@ function TeamEditor({
         !listed.some((item) => item.pubkey === agent.pubkey),
     ),
   ];
+  // Members when the editor opened, or a revert last applied, list first;
+  // checking one moves no row.
+  const membersAtOpen = new Set(
+    useCheckedAtOpen(members, String(opened?.revision ?? "")),
+  );
+  const ordered = splitChecked(
+    choices,
+    membersAtOpen,
+    (agent) => agent.pubkey,
+  ).flat();
   // What Save gets: members among these choices, ones the team already has,
   // and agents here in other communities.
   const kept = members.filter(
@@ -2881,7 +2917,7 @@ function TeamEditor({
       <Section title="Members">
         {choices.length ? (
           <div className="grid gap-2">
-            {choices.map((agent) => (
+            {ordered.map((agent) => (
               <Checkbox
                 key={agent.pubkey}
                 label={agent.name}

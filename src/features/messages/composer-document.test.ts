@@ -726,14 +726,20 @@ describe("inline formatting batch", () => {
     expect(
       serialize(marked("hi ", "italic"), chip("italic"), schema.text(" there")),
     ).toBe("*hi @Honey* there");
-    // The serializer nests the spans as authored, strong around emphasis, where
-    // ***@Honey*** reads as emphasis around strong.
-    expect(serialize(chip("bold", "italic"))).toBe("__*@Honey*__");
+    expect(serialize(chip("bold", "italic"))).toBe("***@Honey***");
+    // Strong stays on ** beside another * span, where __ would not bind.
+    const output = serialize(
+      marked("x", "italic"),
+      chip("bold"),
+      schema.text(" ok"),
+    );
+    expect(output).toBe("*x***@Honey** ok");
     expect(
-      fromMarkdown(serialize(chip("bold", "italic"))).children[0],
-    ).toMatchObject({
-      children: [{ type: "strong", children: [{ type: "emphasis" }] }],
-    });
+      profileMentionParts(
+        { content: output, mentions: [honey.pubkey] },
+        new Map([[honey.pubkey, { name: honey.name }]]),
+      ).filter((part) => "target" in part),
+    ).toEqual([{ text: "@Honey", target: profileTarget(honey.pubkey) }]);
     // Only the span holding the recipient changes marker.
     expect(
       serialize(marked("x", "italic"), schema.text(" "), chip("italic")),

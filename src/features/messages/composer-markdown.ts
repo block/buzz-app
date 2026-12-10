@@ -865,6 +865,19 @@ function paragraphMarkdown(
   // both markers are punctuation to every rule that reads it, so the wire
   // neighbours need not be known here.
   emphasis.peek = (node) => (asterisk.has(node) ? "*" : "_");
+  // Strong stays on **: the timeline reads _ as a word character, so a signed
+  // recipient beside __ would stop binding, and rawText escapes only *.
+  const strong: Handle & { attention?: Attention } = (
+    node,
+    parent,
+    state,
+    info,
+  ) => defaultHandlers.strong(node, parent, state, info);
+  strong.attention = (): AttentionInfo => ({
+    construct: "strong",
+    markers: ["*"],
+    sizes: [2],
+  });
   const tree: Root = {
     type: "root",
     children: [
@@ -885,6 +898,7 @@ function paragraphMarkdown(
     handlers: {
       text: rawText,
       emphasis,
+      strong,
       spoiler: spoilerMarkdown,
     },
     strong: "*",

@@ -2130,6 +2130,10 @@ async function mountUploadComposer(
       media: options.media ?? ((url) => url),
       uploadAttachment(file, signal, progress) {
         const result = deferred<ReturnType<typeof uploadDescriptor>>();
+        // Listen as a real transfer does. Node 26 settles an unobserved
+        // AbortSignal.any() lazily, and loses the abort once its aborted source
+        // is collected, so `signal.aborted` would depend on GC timing.
+        signal.addEventListener("abort", () => {}, { once: true });
         uploadCalls.push({ file, signal, progress, result });
         return result.promise;
       },

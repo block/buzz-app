@@ -644,7 +644,8 @@ photos and videos, which stay out of the rail, don't count. The host passes
 `size` only as one the card declared and ignores keys it doesn't know, so a
 later size or hint won't change what your renderer gets. A card that can only
 be large, on a surface that can't fit large, gets the host's own small link
-card instead. Like the rail, `sizes` needs Buzz 1.0.16, so set
+card instead. A large card draws its own remove control, like `SmallCard`,
+so rule 8 applies to it too. Like the rail, `sizes` needs Buzz 1.0.16, so set
 `"minBuzzVersion": "1.0.16"`.
 
 ```tsx
@@ -657,7 +658,7 @@ ctx.conversation.registerLinkPreview({
   sizes: () => ({ small: true, large: { aspect: 16 / 9 } }),
   component: ({ url, open, dismiss, size }) =>
     size === "large" ? (
-      <FramePicture url={url} open={open} />
+      <FramePicture url={url} open={open} dismiss={dismiss} />
     ) : (
       <SmallCard
         url={url}

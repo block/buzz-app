@@ -36,10 +36,12 @@
 .previews[data-align="end"] {
   justify-content: safe flex-end;
 }
-/* A large card's height never shrinks; a slot wider than the column is
-   narrowed to it. Small cards beside it keep their size at the row's top. */
+/* A large card's height never shrinks. The width is definite, not `min(100%,
+   …)`, so a bubble sized to its content still grows to the slot; the row's
+   max-width narrows it to the column. Small cards keep their size at the
+   row's top. */
 .slot[data-rail-slot="large"] {
-  width: min(100%, calc(var(--rail-large-height) * var(--rail-ratio)));
+  width: calc(var(--rail-large-height) * var(--rail-ratio));
   height: var(--rail-large-height);
 }
 .previews:not([data-drawn]) {

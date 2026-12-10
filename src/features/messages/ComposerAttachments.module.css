@@ -14,7 +14,9 @@
 .list {
   /* The rail's small slot, so chips, tiles and link cards share one line. */
   --attachment-chip-height: var(--rail-small-height);
-  align-items: center;
+  /* Top, as in a message's rail, so small items beside a large card sit at
+     its top. */
+  align-items: flex-start;
   gap: var(--space-1h);
   list-style: none;
   /* Scroll beneath the composer edge; keep the resting tiles inset. */
@@ -154,7 +156,6 @@ html[data-keyboard-navigation] .preview:focus-visible {
   border-radius: var(--radius-icon-button);
   width: calc(2 * (var(--size-control) + 2 * var(--space-half) + 2px));
   height: calc(2 * (var(--size-control) + 2 * var(--space-half) + 2px));
-  align-self: center;
   padding: 0;
   border: 0;
   margin-block: 0;

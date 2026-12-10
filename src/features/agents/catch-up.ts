@@ -383,6 +383,7 @@ export async function writeCheckpoints(
     const was = before && textOf(agent, before, false);
     const text = streams && textOf(agent, streams, true);
     if (text === was) continue;
+    if (text === undefined) texts.delete(agent);
     writes.push(storage.set(catchUpKey(agent), text ?? null));
   }
   await Promise.all(writes);
@@ -414,16 +415,30 @@ export async function splitLegacyCheckpoints(storage: AgentStore) {
  * is replaced, never changed in place, when it is edited. */
 const streamsKept = new WeakMap<object, Map<AgentKey, readonly Stream[]>>();
 
+function hasEntries(record: object) {
+  for (const key in record) if (Object.hasOwn(record, key)) return true;
+  return false;
+}
+
 /** The membership's streams: its mentions, which it answers with attention
  * on or off, and one for each channel of each event watch, enabled or not.
- * The same attention gives the same streams, which are not to be changed. */
+ * Non-empty attention caches its streams, which are not to be changed; empty
+ * attention skips the cache because memberships without records share a
+ * frozen singleton. */
 export function streamsOf(
   agent: Pick<Agent, "key" | "attention">,
 ): readonly Stream[] {
-  const kept = streamsKept.get(agent.attention) ?? new Map();
-  streamsKept.set(agent.attention, kept);
-  const streams = kept.get(agent.key) ?? streamsMade(agent);
-  kept.set(agent.key, streams);
+  if (!hasEntries(agent.attention)) return streamsMade(agent);
+  let kept = streamsKept.get(agent.attention);
+  if (!kept) {
+    kept = new Map();
+    streamsKept.set(agent.attention, kept);
+  }
+  let streams = kept.get(agent.key);
+  if (!streams) {
+    streams = streamsMade(agent);
+    kept.set(agent.key, streams);
+  }
   return streams;
 }
 

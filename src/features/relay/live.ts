@@ -48,6 +48,10 @@ import {
   type ArtifactSyncSink,
 } from "./artifact-sync-filter.ts";
 import { freezeArray } from "../../shared/freeze-array.ts";
+import {
+  SCHEDULED_SEND_EXTENSION,
+  SCHEDULE_MAX_RELEASE_WINDOW_SECS,
+} from "./scheduled-sends-protocol.ts";
 
 export const LIVE_CHANNEL_CAPACITY = 1022;
 export const LIVE_BATCH_SIZE = 2048; // Relay limit for explicit channel IDs per REQ.
@@ -67,6 +71,8 @@ const LIVE_CHECK_FRESH_MS = 15_000;
  * grant notice never arrived (a dropped frame, or a duplicate notice the
  * relay stored once and did not fan out again). */
 export const LIVE_BATCH_REFRESH_INTERVAL = 15 * 60_000;
+/** Live-only own-record REQs held at once. */
+const OWN_MAX_SYNCS = 4;
 /** Channel REQs awaiting EOSE at once. `scripts/live-setup-probe.mjs` compares others. */
 export const SETUP_CONCURRENCY = 4;
 /** How long one channel REQ may wait for EOSE before its route fails. */
@@ -95,6 +101,31 @@ export const LIVE_RESUME_LAG = RELAY_TIMESTAMP_DRIFT_SECS + 60;
  * behind the listener's. Kind 24200 frames are not stored, so asking from
  * earlier replays nothing. */
 export const OBSERVER_SKEW_SECS = 300;
+
+/** How far live replay must reach back on this relay. A released scheduled
+ * message keeps its created_at but can be stored up to `release_window` later,
+ * so any reader's overlap covers that window plus the shared minute, never less
+ * than the relay's timestamp drift allows. Any window a relay listing NIP-SL
+ * advertises counts, even where the descriptor is otherwise incomplete, up to
+ * `SCHEDULE_MAX_RELEASE_WINDOW_SECS`. */
+export function liveReplayLag(info: Record<string, unknown>) {
+  if (
+    !Array.isArray(info.supported_extensions) ||
+    !info.supported_extensions.includes(SCHEDULED_SEND_EXTENSION)
+  )
+    return undefined;
+  const descriptor = info.send_later as
+    | { limitation?: { release_window?: unknown } }
+    | undefined;
+  const window = descriptor?.limitation?.release_window;
+  if (
+    !Number.isSafeInteger(window) ||
+    (window as number) <= 0 ||
+    (window as number) > SCHEDULE_MAX_RELEASE_WINDOW_SECS
+  )
+    return undefined;
+  return Math.max(LIVE_RESUME_LAG, (window as number) + 60);
+}
 /** A continuous replay starts `LIVE_RESUME_LAG` before the drop, so it closes
  * the gap only back to then. A live frame the relay dropped earlier (a full
  * send buffer drops it without a notice) is not in it; only a read after that
@@ -126,8 +157,12 @@ export type LiveCursor = Readonly<{ liveUntil: number }>;
  * last heard the relay, never before `original`, the first window of the session.
  * The cursor exists only for a route that reached EOSE, so everything after the
  * EOSE was delivered live until `liveUntil`; the lag keeps the overlap. */
-export function liveResumeSince(original: number, cursor: LiveCursor): number {
-  return Math.max(original, cursor.liveUntil - LIVE_RESUME_LAG);
+export function liveResumeSince(
+  original: number,
+  cursor: LiveCursor,
+  lag = LIVE_RESUME_LAG,
+): number {
+  return Math.max(original, cursor.liveUntil - lag);
 }
 /** Delay before the next connection attempt. A restarting relay (1001/1012),
  * or the drop of an `established` (authenticated) connection, gets full jitter
@@ -302,6 +337,17 @@ export type LiveCallbacks = {
   recover?(): void;
   denied(channelId: string, reason: string): void;
 };
+export type OwnFilter = Readonly<{
+  kinds: readonly number[];
+  authors?: readonly [string];
+  "#p"?: readonly [string];
+  limit: 0;
+}>;
+export type OwnSink = {
+  event(event: RelayEvent): void;
+  eose(): void;
+  closed(reason: string): void;
+};
 export type LiveSubscription = {
   /** Local broker handle; not a relay subscription ID. */
   identity?(): string | undefined;
@@ -339,6 +385,10 @@ export type LiveSubscription = {
     filter: VerifiedProfileFilter,
     sink: VerifiedProfileSink,
   ): () => void;
+  /** A live-only REQ for the viewer's own records, such as NIP-SL schedules:
+   * every filter names the viewer as its only author or `#p` and asks for no
+   * stored events. A lost socket ends it with `disconnected:`. */
+  followOwn?(filters: readonly OwnFilter[], sink: OwnSink): () => void;
   retry(): void;
   /** A hint (wake, network, focus) that an open socket may have died unseen:
    * probe it now and replace it if it does not answer in time. `network`: the
@@ -478,7 +528,22 @@ export function subscribeRelayTraffic(
   setupTimeoutMs = SETUP_TIMEOUT_MS,
   channelBatchSize = LIVE_BATCH_SIZE,
   random: () => number = Math.random,
+  /** Replay overlap, at least `LIVE_RESUME_LAG`, where a relay advertises a
+   * scheduled-send release window: it can store an event that much later
+   * than its created_at, so a new route also replays it. The overlap
+   * only retrieves such an event; unread state still compares created_at with
+   * the shared read frontier, so a release behind the frontier counts as read
+   * (NIP-SL: a message for 10:00, read through 10:03 and released at 10:04,
+   * shows read). Classifying it needs shared storage order or per-id read state. */
+  released?: number,
 ): LiveSubscription {
+  if (
+    released !== undefined &&
+    (!Number.isSafeInteger(released) || released < LIVE_RESUME_LAG)
+  )
+    throw new Error("Invalid live replay overlap");
+  const lag = released ?? LIVE_RESUME_LAG;
+  const fresh = released ?? 300;
   if (
     !Number.isInteger(channelBatchSize) ||
     channelBatchSize < 1 ||
@@ -572,7 +637,7 @@ export function subscribeRelayTraffic(
   const routes = new Map<string, Route>();
   const wires = new Map<string, Route>();
   // What the first connect replayed; a resume never reaches back past it.
-  const original = Math.floor(Date.now() / 1000) - 300;
+  const original = Math.floor(Date.now() / 1000) - fresh;
   // Per channel (`channel:<id>`) or global route id: when a connection that had
   // established it last heard the relay. A later connection that never
   // establishes it leaves the cursor, so flapping does not lose it.
@@ -597,7 +662,7 @@ export function subscribeRelayTraffic(
     Math.min(
       ...cursorKeys(route).map((key) => {
         const cursor = cursors.get(key);
-        return cursor ? liveResumeSince(original, cursor) : route.since;
+        return cursor ? liveResumeSince(original, cursor, lag) : route.since;
       }),
     );
   // A replay resumes the stream `key` names when it starts from that stream's
@@ -605,7 +670,7 @@ export function subscribeRelayTraffic(
   // can truncate that allowance even when the replay ends below the limit.
   const covered = (route: Route, key: string) => {
     const cursor = cursors.get(key);
-    return !!cursor && route.since <= cursor.liveUntil - LIVE_RESUME_LAG;
+    return !!cursor && route.since <= cursor.liveUntil - lag;
   };
   type SyncWire = (
     | { filter: ArtifactSyncFilter; sink: ArtifactSyncSink; resumable?: never }
@@ -614,6 +679,12 @@ export function subscribeRelayTraffic(
         sink: VerifiedProfileSink;
         /** An ordinary REQ (NIP-FI), not a NIP-AR sync, which has no resume. */
         resumable: true;
+      }
+    | {
+        filters: readonly OwnFilter[];
+        sink: OwnSink;
+        resumable?: never;
+        filter?: never;
       }
   ) & {
     wire?: string;
@@ -624,6 +695,7 @@ export function subscribeRelayTraffic(
   // Artifact and verified-profile syncs share the wire budget but are admitted
   // from separate pools, so a large roster cannot refuse an artifact view.
   const profileSyncs = new Set<SyncWire>();
+  const ownSyncs = new Set<SyncWire>();
   const syncWires = new Map<string, SyncWire>();
   function endSync(
     sync: SyncWire,
@@ -631,6 +703,7 @@ export function subscribeRelayTraffic(
     resume?: Readonly<{ since: number }>,
   ) {
     profileSyncs.delete(sync);
+    ownSyncs.delete(sync);
     if (!syncs.delete(sync)) return;
     if (sync.wire) syncWires.delete(sync.wire);
     // A NIP-AR sink keeps its one-argument contract; only a resume adds one.
@@ -1027,7 +1100,7 @@ export function subscribeRelayTraffic(
         replay: "unknown",
         count: 0,
         quotaRetries: 0,
-        since: Math.floor(Date.now() / 1000) - 300,
+        since: Math.floor(Date.now() / 1000) - fresh,
       };
       route.since = resumeSince(route);
       if (ids.length > REPLAY_BATCH_SIZE) {
@@ -1090,7 +1163,7 @@ export function subscribeRelayTraffic(
       next.liveOnly = !next.replayChannels.length;
       next.since = resumeSince({
         ...next,
-        since: Math.floor(Date.now() / 1000) - 300,
+        since: Math.floor(Date.now() / 1000) - fresh,
       });
       if (expanded.length > REPLAY_BATCH_SIZE) {
         for (const id of next.replayChannels) replayQueue.set(id, next.since);
@@ -1291,7 +1364,11 @@ export function subscribeRelayTraffic(
       }
       sync.wire = `sync-${++serial}`;
       syncWires.set(sync.wire, sync);
-      send(["REQ", sync.wire, sync.filter]);
+      send([
+        "REQ",
+        sync.wire,
+        ...("filters" in sync && sync.filters ? sync.filters : [sync.filter]),
+      ]);
     }
     let active = [...routes.values()].filter(
       (route) => route.wire && route.status === "pending",
@@ -1591,7 +1668,7 @@ export function subscribeRelayTraffic(
         sync,
         "disconnected: live connection lost",
         sync.resumable && sync.eose && liveUntil !== undefined
-          ? { since: Math.max(0, liveUntil - LIVE_RESUME_LAG) }
+          ? { since: Math.max(0, liveUntil - lag) }
           : undefined,
       );
     if (socket) log.info(`${peer} disconnect`);
@@ -2350,7 +2427,10 @@ export function subscribeRelayTraffic(
         );
         return () => {};
       }
-      if (syncs.size - profileSyncs.size >= ARTIFACT_SYNC_MAX_VIEWS) {
+      if (
+        syncs.size - profileSyncs.size - ownSyncs.size >=
+        ARTIFACT_SYNC_MAX_VIEWS
+      ) {
         queueMicrotask(() =>
           sink.closed("error: artifact sync capacity reached"),
         );
@@ -2391,6 +2471,48 @@ export function subscribeRelayTraffic(
       syncInterests();
       return () => {
         profileSyncs.delete(sync);
+        if (!syncs.delete(sync)) return;
+        if (sync.wire) {
+          syncWires.delete(sync.wire);
+          send(["CLOSE", sync.wire]);
+        }
+        syncInterests();
+      };
+    },
+    followOwn(filters, sink) {
+      const own = (value?: readonly string[]) =>
+        value === undefined || (value.length === 1 && value[0] === viewer);
+      if (
+        !filters.length ||
+        filters.some(
+          (filter) =>
+            filter.limit !== 0 ||
+            !filter.kinds.length ||
+            !(filter.authors || filter["#p"]) ||
+            !own(filter.authors) ||
+            !own(filter["#p"]),
+        )
+      )
+        throw new Error("Invalid own filter");
+      const sync: SyncWire = {
+        filters: filters.map((filter) => ({ ...filter })),
+        sink,
+      };
+      if (closed || ownSyncs.size >= OWN_MAX_SYNCS) {
+        queueMicrotask(() =>
+          sink.closed(
+            closed
+              ? "unsupported: relay session disposed"
+              : "error: own sync capacity reached",
+          ),
+        );
+        return () => {};
+      }
+      syncs.add(sync);
+      ownSyncs.add(sync);
+      syncInterests();
+      return () => {
+        ownSyncs.delete(sync);
         if (!syncs.delete(sync)) return;
         if (sync.wire) {
           syncWires.delete(sync.wire);
@@ -2580,6 +2702,7 @@ export function subscribeRelayTraffic(
       const ending = [...syncs];
       syncs.clear();
       profileSyncs.clear();
+      ownSyncs.clear();
       clearSocket();
       routes.clear();
       routeSnapshots.clear();

@@ -108,6 +108,7 @@ export type {
 export type {
   SidebarRow,
   SidebarRowSortMode,
+  SidebarRowSortModifier,
   SidebarRowContribution,
   SidebarRows,
 } from "../features/channel-navigation/sidebar-rows-service";
@@ -192,6 +193,9 @@ export type {
   MessageRenderer,
   MessageAction,
   IdentityMark,
+  ConversationKind,
+  DetailsPolicy,
+  DetailsPolicyContext,
   OutgoingMessage,
   SendGate,
   TargetOpener,
@@ -305,6 +309,8 @@ export type {
 } from "../features/agent-harness/kit";
 
 export type { ArtifactStorage } from "../features/artifact-storage/service";
+export type { ChannelCreationErrorCode } from "../features/channel-templates/errors";
+export type { ChannelCreationNames } from "../features/channel-templates/named";
 export type {
   AgentExecution,
   AgentExecutionBinding,

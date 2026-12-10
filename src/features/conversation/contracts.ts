@@ -190,6 +190,11 @@ export type LinkPreviewProps = Readonly<{
   /** The message's `TargetOpener`, for targets other than `url`, such as the
    * plugin's own panel. Absent on hosts that predate it. */
   opener?: TargetOpener | undefined;
+  /** Tells the host what the card has to show. Among a message's cards the
+   * host hides the empty ones, keeping only the first when every card is
+   * empty. A card that never reports counts as `found`. Absent on hosts that
+   * predate it. */
+  report?: ((content: LinkPreviewContent) => void) | undefined;
   /** Present only when the viewer may edit the message and the link that
    * earned this card can be rewritten without losing anything the author wrote.
    * Publishes one edit that rewrites that link to `<url>`, which asks for no
@@ -197,6 +202,9 @@ export type LinkPreviewProps = Readonly<{
    * link is no longer there as drawn. */
   dismiss?: (() => Promise<void>) | undefined;
 }>;
+/** What a link preview has to show: `empty` when it adds nothing the link
+ * doesn't already say, `loading` until it knows. */
+export type LinkPreviewContent = "loading" | "found" | "empty";
 /** What a renderer that sets `drafts` gets: `messageId` is absent while the
  * card previews a link in the composer's draft, which no message holds yet. */
 export type DraftLinkPreviewProps = Omit<LinkPreviewProps, "messageId"> &
@@ -205,7 +213,9 @@ export type DraftLinkPreviewProps = Omit<LinkPreviewProps, "messageId"> &
 export type LinkPreviewStatus = "checking" | "ready" | "needs-setup";
 /** A card below a message for one of its links. The lowest `order` among
  * matches draws it, so a plugin can claim its own URLs ahead of the default
- * web card; a component that renders nothing leaves the link without a card.
+ * web card; a component that renders nothing, or only hidden elements, leaves
+ * the link without a card and takes no place among the three shown before the
+ * rest fold. Draw a placeholder while loading, so a card keeps its place.
  * Links written `<url>`, in code, or naming an attachment get no card.
  *
  * With `drafts`, the card also previews the link while it is still in the
@@ -414,6 +424,7 @@ export type ConversationExtensions = Readonly<{
   codeBlocks?: ContributionReader<CodeBlockRenderer>;
   annotators?: ContributionReader<ComposerAnnotator>;
   sendGates?: ContributionReader<SendGate>;
+  detailsPolicies?: ContributionReader<DetailsPolicy>;
 }>;
 /** Decides whether a message a conversation composer is about to publish
  * goes out now. The host asks gates in contribution-key order, after the
@@ -435,6 +446,34 @@ export type SendGate = Readonly<{
   ): boolean | Readonly<{ refuse: string }>;
 }>;
 export type { OutgoingMessage };
+/** The kind of conversation a message shows in. */
+export type ConversationKind = "solo" | "dm" | "channel";
+/** Where a details message shows, for a `DetailsPolicy`. */
+export type DetailsPolicyContext = Readonly<{
+  /** A Solo chat, a DM or any other channel. */
+  conversationKind: ConversationKind;
+  /** Whether it is the last public message in this view, a channel's or a
+   * thread's. In a thread without replies, that is the root. It is not the
+   * latest details message. */
+  isLatest: boolean;
+}>;
+/** Opens a details message in full where it first shows, instead of its
+ * opening brief with Show more. Answer true to open it; any other answer,
+ * including a throw, leaves it to the host and to other policies, and any one
+ * policy that answers true opens it. Policies can only open: once one opens a
+ * message, it stays open as newer messages arrive, until the reader folds it,
+ * and the reader's own Show more or Show less always wins. Asked only in a
+ * conversation's timeline or thread, never elsewhere a message shows, and on
+ * renders until one opens it, so answer at once. The message is a frozen
+ * copy. */
+export type DetailsPolicy = Readonly<{
+  id: string;
+  title: string;
+  opensByDefault(
+    message: ChannelMessage,
+    context: DetailsPolicyContext,
+  ): true | undefined;
+}>;
 
 /** One document revision of the draft an annotator may mark: the projected text
  * completion providers observe, without the selection. `prose` lists its
@@ -594,6 +633,14 @@ export type ComposerCompletion = Readonly<{
    * edit, it is typed before the swap so Undo brings back what was typed.
    * Inside Markdown code nothing is picked and the key is typed as usual. */
   endKeys?: readonly string[];
+  /** How the host draws this provider's popup; absent, the plain list. Each
+   * value means "draw like Buzz's own X picker", whatever the rows are. The
+   * set is closed: a new look is a host change, and any other value is
+   * ignored. `channel` does not include the prose-only `#` gating, so a
+   * plugin's matcher must skip code and links itself. Only presentation: the
+   * agent mark, identity marks and `group` headings stay with Buzz's own
+   * providers. */
+  style?: "emoji" | "mention" | "channel";
   /** Set only by `registerCompletionSupplement`; `registerCompletion` refuses
    * it. Adds rows beside the provider that owns the caret when this one's match
    * has the same `start`; never owns it, so never opens alone. Its rows sit

@@ -50,6 +50,7 @@ import focusManifest from "./focus/manifest.json";
 import communityMarketplaceManifest from "./community-marketplace/manifest.json";
 import voiceJumpManifest from "./voice-jump/manifest.json";
 import remindersManifest from "./reminders/manifest.json";
+import scheduledManifest from "./scheduled/manifest.json";
 import reposManifest from "./repos/manifest.json";
 import * as repos from "./repos";
 import changesetsManifest from "./changesets/manifest.json";
@@ -215,6 +216,11 @@ export const bundledPlugins: readonly BundledPlugin[] = [
     manifest: { ...remindersManifest, apiVersion: 1 },
     load: () => import("./reminders"),
     enabledByDefault: false,
+  },
+  {
+    manifest: { ...scheduledManifest, apiVersion: 1 },
+    load: () => import("./scheduled"),
+    enabledByDefault: true,
   },
   {
     manifest: { ...focusManifest, apiVersion: 1 },

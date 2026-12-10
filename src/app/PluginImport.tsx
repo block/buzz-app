@@ -38,7 +38,7 @@ type ImportCandidate = ImportPreview["candidates"][number];
 import {
   pluginUpdateSource,
   updateSourceKey,
-  type GitUpdateSource,
+  type PluginUpdateSource,
 } from "../plugins/updates";
 import type { GitPluginSource } from "../features/navigation/targets";
 
@@ -164,7 +164,7 @@ export function PluginImport({
   initialGit?: GitPluginSource | undefined;
   updateAction?:
     | {
-        source: GitUpdateSource;
+        source: PluginUpdateSource;
         candidateRevision?: string;
         candidatePublisher?: string | null;
       }
@@ -552,8 +552,12 @@ export function PluginImport({
                 : "an unknown source"
         }; remove it first to install it from ${sourceLabel(preview.source, candidate.path)}.`
       : null;
-  const constraint =
-    updateAction?.source ?? (bound ? bound.source : initialGit);
+  // A folder update reads its saved folder; only Git updates are pinned.
+  const updateGit =
+    updateAction && "repository" in updateAction.source
+      ? updateAction.source
+      : undefined;
+  const constraint = updateGit ?? (bound ? bound.source : initialGit);
   const linkConstrained = !bound && !!(constraint?.commit || constraint?.path);
   const pinned = bound
     ? requested
@@ -900,7 +904,7 @@ export function PluginImport({
     if (!imports) return;
     setOpen(true);
     if (savedSource && "root" in savedSource && updateId) {
-      void load(() => imports.previewFolder(updateId));
+      void load(() => imports.previewFolder(updateId), !!updateAction);
       return;
     }
     checkSavedSource(false);
@@ -923,7 +927,7 @@ export function PluginImport({
         signed?.repository ?? source.repository,
         source.reference,
         signed?.token,
-        ...gitScope(updateAction?.source.commit, source.path),
+        ...gitScope(updateGit?.commit, source.path),
       );
     };
     void load(acquire, !!updateAction, true);

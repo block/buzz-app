@@ -27,6 +27,10 @@ import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { useReturnHighlight } from "../../features/messages/use-return-highlight";
 import { useMessageOpening } from "../../features/messages/use-message-opening";
+import {
+  useOpeningFocus,
+  usePendingRequest,
+} from "../../features/messages/use-pending-request";
 import { ChannelBody } from "./ChannelBody";
 import { InlineThreadSheet } from "./InlineThreadSheet";
 import {
@@ -94,13 +98,13 @@ import type { CommunityMembership } from "../moderation/membership";
 import { useFirstChannel } from "./first-channel";
 import { SoloHeading, SoloToolbar, useSoloMoveRecovery } from "./SoloHeading";
 import { NewMessage } from "../../features/direct-messages/NewMessage";
-import { ForwardMessageProvider } from "../../features/messages/ForwardMessage";
 import { Panel } from "../../shared/design-system/ui/Panel";
 import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { ChannelHeaderMenu } from "./ChannelHeaderMenu";
 import { ChannelSettingsPanel } from "./ChannelSettingsPanel";
 import { ChannelJoinNotice } from "../../features/messages/ChannelJoinNotice";
+import { ComposerRecoveryNotice } from "../../features/messages/ComposerRecoveryNotice";
 import { ChannelStateNotice, ChannelStateRegion } from "./ChannelStateNotice";
 import {
   ChannelLifecycleActions,
@@ -141,6 +145,7 @@ import {
   useState,
   useSyncExternalStore,
   type ReactNode,
+  type RefObject,
 } from "react";
 import {
   SidebarRightIcon,
@@ -165,6 +170,7 @@ import {
   panelSide,
   type PanelOpening,
   type Panels,
+  type RegisteredPanel,
 } from "../../features/panels/service";
 import { PanelWorkspace } from "../../features/panels/PanelWorkspace";
 import { usePanelSplit } from "../../features/panels/usePanelSplit";
@@ -494,6 +500,8 @@ function ChannelWorkspace({
   const [joinNoticeHeight, setJoinNoticeHeight] = useState(0);
   const [contentReadyChannel, setContentReadyChannel] = useState<string>();
   const [composerFocus, setComposerFocus] = useState(0);
+  // A request lapses at the next input, so a later composer mount cannot replay it.
+  const pendingComposerFocus = usePendingRequest(composerFocus);
   const [trackSoloMove, soloMoveNotices] = useSoloMoveRecovery(queries);
   const historyContainer = useRef<HTMLElement>(null);
   // The channel whose lost membership took focus from the conversation.
@@ -865,6 +873,13 @@ function ChannelWorkspace({
     navigation?.target.kind === "conversation"
       ? navigation.target.threadRootId
       : undefined;
+  // The inline thread an opening draws over the conversation.
+  const requestedInline =
+    navigation?.target.kind === "conversation"
+      ? navigation.target.inline
+      : undefined;
+  // The bound request arrives after the composer's first render.
+  const openingFocus = navigation?.focus ?? navigator?.snapshot().attempt.focus;
   // A thread's channel link names its root alone: the message is shown in
   // the channel's timeline with its thread closed, whatever replies it has.
   const requestedInChannel =
@@ -1308,6 +1323,23 @@ function ChannelWorkspace({
       threadPane,
       detailReply,
     ],
+  );
+  // A composer-focused opening focuses the conversation composer unless its
+  // message opens in a thread, inline or not, which then owns focus, or the connection can
+  // only read, leaving no box to focus. A live reader waits for the exact
+  // placement; a cached one uses what it has.
+  const composerOwnsOpening =
+    !requestedThread &&
+    !requestedInline &&
+    !routedThread &&
+    !readingOnly &&
+    (!requestedMessage || cached || !!current?.cached || !!exact);
+  // The conversation already shown keeps its composer mounted, so autofocus
+  // cannot take it; request it once per opening.
+  useOpeningFocus(
+    navigation,
+    !!currentId && currentId === requestedChannel && composerOwnsOpening,
+    () => setComposerFocus((value) => value + 1),
   );
   // A visit in the channel's context shows its root in the timeline, reading
   // older pages to find it: the root alone, which the timeline reveals as any
@@ -2856,7 +2888,7 @@ function ChannelWorkspace({
     !requestedThread &&
     !membersOpen &&
     !fullscreenMedia &&
-    (navigation?.focus ?? navigator?.snapshot().attempt.focus) !== "preserve" &&
+    openingFocus !== "preserve" &&
     tabState.tabs.some(
       (tab) =>
         tab.kind === "thread" &&
@@ -3154,7 +3186,125 @@ function ChannelWorkspace({
       !fullscreenMedia,
     contentReadyChannel === currentId,
   );
+  // The channel menu's panels, from its items or the selected row's buttons.
+  const openMenuPanel = (
+    panel: RegisteredPanel,
+    trigger: HTMLElement | null,
+  ) => {
+    const connection = relay.snapshot();
+    const channel = queries.channels
+      .list()
+      .channels.find((item) => item.id === currentId);
+    if (
+      connection.status !== "ready" ||
+      connection.cached ||
+      connection.session !== queries ||
+      !drawerContext ||
+      drawerContext.channelId !== channel?.id ||
+      !channel ||
+      channel.cached ||
+      (channel.readOnly && channel.viewerRole !== "guest") ||
+      !viewerMember(channel, queries.viewer) ||
+      !panels.snapshot().includes(panel) ||
+      !panel.channelMenu?.eligible(channel, queries)
+    )
+      return;
+    drawer.close();
+    panelTrigger.current = trigger;
+    open(
+      {
+        panel,
+        channelId: channel.id,
+        target: channel.id,
+        channelContext: drawerContext,
+      },
+      true,
+    );
+  };
+  const latestOpenMenuPanel = useRef(openMenuPanel);
+  latestOpenMenuPanel.current = openMenuPanel;
+  const rowButtons = handoff?.rowButtons;
+  // The selected channel's row shows its eligible panels' row buttons.
+  useLayoutEffect(() => {
+    if (!rowButtons || !currentId || cached) return;
+    const buttonPanels = available.filter(
+      (panel) => panel.channelMenu?.rowButton,
+    );
+    if (!buttonPanels.length) return;
+    return rowButtons.publish({
+      channelId: currentId,
+      buttons: (channel) =>
+        channel.id !== currentId ||
+        channel.cached ||
+        (channel.readOnly && channel.viewerRole !== "guest") ||
+        !viewerMember(channel, queries.viewer)
+          ? []
+          : buttonPanels.flatMap((panel) => {
+              const menu = panel.channelMenu;
+              return menu?.rowButton &&
+                menu.eligible(channel, queries) &&
+                (menu.rowButton.eligible?.(channel, queries) ?? true)
+                ? [
+                    {
+                      key: panel.key,
+                      text: menu.rowButton.text,
+                      label: menu.label,
+                      activate: (trigger: HTMLElement | null) =>
+                        latestOpenMenuPanel.current(panel, trigger),
+                    },
+                  ]
+                : [];
+            }),
+    });
+  }, [rowButtons, currentId, cached, available, queries]);
   // The conversation: full width for Solo, or the first main-pane tab.
+  // The header title opens the same menu on right-click as the `…` button.
+  const channelHeaderMenu = (
+    trigger: RefObject<HTMLButtonElement | null>,
+    children?: ReactNode,
+  ) => (
+    <ChannelHeaderMenu
+      trigger={trigger}
+      startChat={
+        navigator && current && canStartLinkedChat(queries) ? (
+          <StartLinkedChat
+            session={queries}
+            navigation={navigator}
+            channelId={current.id}
+          />
+        ) : undefined
+      }
+      key={`channel-actions:${currentId ?? "empty"}`}
+      channel={current}
+      session={queries}
+      origin={navigation?.signal}
+      finishConversion={
+        current && conversions.has(current.id)
+          ? () =>
+              setConversion({
+                channelId: current.id,
+                navigation,
+                trigger: settingsTrigger.current,
+              })
+          : undefined
+      }
+      openDetails={() => {
+        drawer.close();
+        requestSettingsFocus((value) => value + 1);
+        setSettings({ channelId: currentId });
+      }}
+      menuPanels={
+        current && !cached
+          ? available.filter((panel) =>
+              panel.channelMenu?.eligible(current, queries),
+            )
+          : []
+      }
+      openMenuPanel={(panel) => openMenuPanel(panel, settingsTrigger.current)}
+    >
+      {children}
+    </ChannelHeaderMenu>
+  );
   const body = (
     <div className={styles.conversationBody}>
       {/* The pill mounts with its text, so announce changes in the existing status. */}
@@ -3215,6 +3365,21 @@ function ChannelWorkspace({
             {resolving
               ? "Checking conversation access…"
               : "Select a channel to read it."}
+            <ComposerRecoveryNotice recovery={queries.recovery} />
+          </div>
+        )}
+        {current && !composing && (
+          // No composer here: the recovery line sits above the join notice,
+          // in the gap the history leaves above it.
+          <div
+            className="pointer-events-none absolute inset-x-0 z-10 flex justify-center"
+            style={{
+              bottom: channelNotice
+                ? `calc(${joinNoticeHeight}px - var(--space-3))`
+                : 0,
+            }}
+          >
+            <ComposerRecoveryNotice recovery={queries.recovery} floating />
           </div>
         )}
         {current && channelNotice && (
@@ -3294,13 +3459,13 @@ function ChannelWorkspace({
                 committedVisit.current?.channelType === "solo" &&
                 current.channelType !== "solo"
               ) &&
-              // The bound request arrives after the composer's first render.
-              (navigation?.focus ?? navigator?.snapshot().attempt.focus) !==
-                "preserve" &&
               !current.readOnly &&
-              !requestedMessage &&
-              !requestedThread &&
-              !routedThread
+              (openingFocus === "composer"
+                ? composerOwnsOpening && !navigation?.interrupted
+                : openingFocus !== "preserve" &&
+                  !requestedMessage &&
+                  !requestedThread &&
+                  !routedThread)
             }
             trailingTool={
               solo ? (
@@ -3327,7 +3492,7 @@ function ChannelWorkspace({
             }
             onSend={onComposerSend}
             onCommand={handleCommand}
-            focusRequest={composerFocus}
+            focusRequest={pendingComposerFocus ?? 0}
           />
         )}
       {inlineThread && current && (
@@ -3360,6 +3525,11 @@ function ChannelWorkspace({
           rootId={inlineThread}
           messageId={addressed?.inlineMessage}
           linkNavigation={inlineLinkNavigation}
+          composerOpening={
+            openingFocus === "composer" && inlineThread === requestedInline
+              ? navigation
+              : undefined
+          }
           // A layer over the thread grows the thread to fit it.
           tall={
             !!layerTarget &&
@@ -3618,7 +3788,9 @@ function ChannelWorkspace({
                     drag={secondary.drag.main}
                     label="Channel tabs"
                     identity={
-                      current && (
+                      current &&
+                      channelHeaderMenu(
+                        membersHeaderTrigger,
                         <ChannelHeaderIdentity
                           session={queries}
                           channelId={current.id}
@@ -3627,7 +3799,7 @@ function ChannelWorkspace({
                           ref={membersHeaderTrigger}
                           aria-expanded={membersOpen}
                           onClick={(event) => openMembers(event.currentTarget)}
-                        />
+                        />,
                       )
                     }
                     focusOnMount={false}
@@ -3641,78 +3813,7 @@ function ChannelWorkspace({
                     actions={
                       <>
                         {drawer.launchers}
-                        <ChannelHeaderMenu
-                          startChat={
-                            navigator &&
-                            current &&
-                            canStartLinkedChat(queries) ? (
-                              <StartLinkedChat
-                                session={queries}
-                                navigation={navigator}
-                                channelId={current.id}
-                              />
-                            ) : undefined
-                          }
-                          key={`channel-actions:${currentId ?? "empty"}`}
-                          channel={current}
-                          session={queries}
-                          origin={navigation?.signal}
-                          trigger={settingsTrigger}
-                          finishConversion={
-                            current && conversions.has(current.id)
-                              ? () =>
-                                  setConversion({
-                                    channelId: current.id,
-                                    navigation,
-                                    trigger: settingsTrigger.current,
-                                  })
-                              : undefined
-                          }
-                          openDetails={() => {
-                            drawer.close();
-                            requestSettingsFocus((value) => value + 1);
-                            setSettings({ channelId: currentId });
-                          }}
-                          menuPanels={
-                            current && !cached
-                              ? available.filter((panel) =>
-                                  panel.channelMenu?.eligible(current, queries),
-                                )
-                              : []
-                          }
-                          openMenuPanel={(panel) => {
-                            const connection = relay.snapshot();
-                            const channel = queries.channels
-                              .list()
-                              .channels.find((item) => item.id === currentId);
-                            if (
-                              connection.status !== "ready" ||
-                              connection.cached ||
-                              connection.session !== queries ||
-                              !drawerContext ||
-                              drawerContext.channelId !== channel?.id ||
-                              !channel ||
-                              channel.cached ||
-                              (channel.readOnly &&
-                                channel.viewerRole !== "guest") ||
-                              !viewerMember(channel, queries.viewer) ||
-                              !panels.snapshot().includes(panel) ||
-                              !panel.channelMenu?.eligible(channel, queries)
-                            )
-                              return;
-                            drawer.close();
-                            panelTrigger.current = settingsTrigger.current;
-                            open(
-                              {
-                                panel,
-                                channelId: channel.id,
-                                target: channel.id,
-                                channelContext: drawerContext,
-                              },
-                              true,
-                            );
-                          }}
-                        />
+                        {channelHeaderMenu(settingsTrigger)}
                         {current && hasChannelPanel && !showingChannelPanel && (
                           <span className={panelStyles.paneToggle}>
                             <IconButton
@@ -3880,6 +3981,8 @@ function ChannelWorkspace({
           scope={scope}
           extensions={extensions}
           channel={current}
+          navigation={navigator}
+          renderDialogs
           interactions={{
             onOpenLink: openLink,
             canOpenLink,
@@ -3893,16 +3996,9 @@ function ChannelWorkspace({
             }
           }
         >
-          <ForwardMessageProvider
-            session={queries}
-            scope={scope}
-            navigation={navigator}
-            renderDialog
-          >
-            <OpenPinnedMessagesContext value={pinnedMessages}>
-              {workspace}
-            </OpenPinnedMessagesContext>
-          </ForwardMessageProvider>
+          <OpenPinnedMessagesContext value={pinnedMessages}>
+            {workspace}
+          </OpenPinnedMessagesContext>
         </ConversationChannel>
       </LayerAddressContext>
       {soloMoveNotices}

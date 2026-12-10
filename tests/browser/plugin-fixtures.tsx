@@ -241,6 +241,67 @@ export const fixturePlugins: readonly BundledPlugin[] = [
   newChatFixture,
   {
     manifest: {
+      id: "fixture.details-policy",
+      name: "Details policy fixture",
+      apiVersion: 1,
+    },
+    module: {
+      inject: ["conversation"],
+      apply(ctx) {
+        // Opens only messages written for it, so other journeys are unchanged:
+        // each kind of conversation opens its own prefix.
+        const prefixes = {
+          channel: "Policy brief",
+          solo: "Solo policy brief",
+          dm: "DM policy brief",
+        };
+        ctx.conversation.registerDetailsPolicy({
+          id: "policy-brief",
+          title: "Policy briefs",
+          opensByDefault: (message, { conversationKind }) =>
+            message.content.startsWith(prefixes[conversationKind])
+              ? true
+              : undefined,
+        });
+      },
+    },
+  },
+  {
+    manifest: {
+      id: "fixture.row-button",
+      name: "Row button fixture",
+      apiVersion: 1,
+    },
+    module: {
+      inject: ["panels"],
+      apply(ctx) {
+        const params = new URL(location.href).searchParams;
+        if (!params.has("channel-row-button")) return;
+        // The menu item and the row button have their own eligibility:
+        // channels in row-button-off keep the item but lose the button.
+        const off = params.getAll("row-button-off");
+        ctx.panels.register({
+          id: "row-button-panel",
+          title: "New Lead",
+          matches: () => false,
+          channelPlacement: "side",
+          channelMenu: {
+            label: "New Lead",
+            eligible: () => !params.has("row-button-ineligible"),
+            rowButton: {
+              text: "Lead",
+              eligible: (channel) => !off.includes(channel.id),
+            },
+          },
+          component: ({ target }) => (
+            <p data-fixture-row-button-panel={target}>New Lead for {target}</p>
+          ),
+        });
+      },
+    },
+  },
+  {
+    manifest: {
       id: "fixture.notices",
       name: "Notice fixture",
       apiVersion: 1,
@@ -318,6 +379,14 @@ export const fixturePlugins: readonly BundledPlugin[] = [
               id: "reverse",
               label: "Reverse name",
               compare: (a, b) => b.label.localeCompare(a.label),
+            },
+          ],
+          sortModifiers: [
+            {
+              id: "beta-first",
+              label: "Beta first",
+              compare: (a, b) =>
+                Number(b.id === "beta") - Number(a.id === "beta"),
             },
           ],
         });
@@ -905,14 +974,19 @@ export const fixturePlugins: readonly BundledPlugin[] = [
           title: "Pages",
           matches: (url) => new URL(url).host === "pages.example",
           drafts: true,
-          component: ({ url }) => (
-            <a
-              data-page-card
-              href={url}
-              style={{ display: "block", width: "24rem", height: "98px" }}
-            >
-              Page {new URL(url).pathname}
-            </a>
+          component: ({ url, dismiss }) => (
+            <p data-page-card style={{ width: "24rem", height: "98px" }}>
+              <a href={url}>Page {new URL(url).pathname}</a>
+              {dismiss ? (
+                <button
+                  type="button"
+                  aria-label="Remove preview"
+                  onClick={() => void dismiss()}
+                >
+                  Remove
+                </button>
+              ) : null}
+            </p>
           ),
         });
         function TrackerSetup() {

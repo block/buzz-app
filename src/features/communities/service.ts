@@ -259,7 +259,8 @@ export function createCommunities(
   };
   /** Disposes a retained session without touching its device state. Reported,
    * never thrown: only a report can reach the viewer, and it is named for
-   * what it is, a session that would not shut down. */
+   * what it is, a session that would not shut down.
+   * Held listeners are not notified here: every caller runs `emitHeld()`. */
   const dispose = async (id: string): Promise<PurgeFailure[]> => {
     const scope = sessionScopes.get(id);
     sessions.delete(id);

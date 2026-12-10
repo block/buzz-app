@@ -217,6 +217,12 @@ export async function setup(
     listeners.add(listener);
     return () => listeners.delete(listener);
   };
+  // The held list has its own listeners, as in the service: a session
+  // starting, stopping or changing state reaches no other subscription.
+  const heldListeners = new Set<() => void>();
+  const heldChanged = () => {
+    for (const listener of heldListeners) listener();
+  };
   let selected: string | null = origin;
   const ready = (session: typeof owner.session) => ({
     status: "ready" as const,
@@ -237,7 +243,10 @@ export async function setup(
     }),
     subscribe,
     held: () => [...held.keys()],
-    subscribeHeld: subscribe,
+    subscribeHeld(listener: () => void) {
+      heldListeners.add(listener);
+      return () => heldListeners.delete(listener);
+    },
     retained: (scope: { viewer: string; communityOrigin: string }) =>
       scope.viewer === viewer.pubkey
         ? held.get(scope.communityOrigin)
@@ -317,15 +326,15 @@ export async function setup(
      * closed for another's socket. */
     release() {
       held.delete(origin);
-      changed();
+      heldChanged();
     },
     /** A second joined community with a held session that is not selected,
      * and a "room" channel of its own. */
     other() {
-      const origin = "https://other.example.com";
+      const otherOrigin = "https://other.example.com";
       let live!: LiveCallbacks;
       let journal: ReadJournal | undefined;
-      const owner = createRelaySession(
+      const otherOwner = createRelaySession(
         {
           viewer: viewer.pubkey,
           relayAuthor: relay.pubkey,
@@ -349,22 +358,22 @@ export async function setup(
           },
         },
       );
-      cleanups.push(owner.dispose);
-      memberships.push({ id: origin, name: "Other" });
-      held.set(origin, ready(owner.session));
-      changed();
+      cleanups.push(otherOwner.dispose);
+      memberships.push({ id: otherOrigin, name: "Other" });
+      held.set(otherOrigin, ready(otherOwner.session));
+      heldChanged();
       live.receive([
         roster(relay, "room", [viewer.pubkey]),
         metadata(relay, "room", "Room"),
       ]);
       return {
-        origin,
-        session: owner.session,
+        origin: otherOrigin,
+        session: otherOwner.session,
         emit: (events: ReturnType<typeof message>[]) =>
           live.receive(events, { phase: "live", channelId: "room" }),
         release() {
-          held.delete(origin);
-          changed();
+          held.delete(otherOrigin);
+          heldChanged();
         },
       };
     },

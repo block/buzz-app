@@ -306,7 +306,6 @@ export function bindMessageNotifications(
     const stopProfiles = owned.profiles.subscribe(() =>
       notifications.revalidate(),
     );
-    preferencesChanged();
     // App-global ownership: Channels may not be mounted, and a session opened
     // for an agent has no badge observer. Start the shared observation only
     // after discovery, so an empty startup roster cannot consume the unread
@@ -330,6 +329,8 @@ export function bindMessageNotifications(
       stopProfiles();
       stopAccess();
     };
+    // Both run only now, so anything they reach can already stop this entry.
+    preferencesChanged();
     accessChanged();
   };
   const update = () => {

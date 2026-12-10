@@ -288,6 +288,29 @@ if (result?.status === "available") {
 
 Equal recorded digests mean the catalogued revisions have the same package digest. They do not verify current file bytes or prove a common source, publisher, trust level, or version order.
 
+### Request one review for several package updates
+
+An active plugin on a supported desktop host can ask Buzz to review up to 32
+updates for distinct, already-installed, pinned HTTPS packages. Use
+`ctx.reflect.get("pluginInstaller")?.requestUpdateBatch` to detect the optional
+method. If it is absent, keep the individual update action; don't emulate the
+batch by opening several reviews.
+
+Each offer has `id`, `url`, `sha256` (the target package's SHA-256), and
+`installedSha256` (the recorded lowercase SHA-256 of the current installation).
+Offer only current catalog releases. The caller itself, new installs, and
+non-URL sources aren't eligible. A different digest alone doesn't mean a release
+is newer.
+
+Call the method from an explicit user action. Buzz checks the package and shows
+the requester and any access changes in one host-owned review. The plugin cannot
+preselect, confirm, or install through this method. Buzz applies only the
+updates the person confirms and rechecks the exact installed source and digest
+at the write. A completed review can include unsuccessful updates. Read the
+installed digests again rather than treating `"completed"` as success for every
+offer. `"cancelled"` means the review closed before confirmation;
+`"unavailable"` means Buzz couldn't run the review. Don't automatically retry.
+
 ### Route a message link to your page
 
 A versioned page route can define `route.resolveMessageLink(link, signal)`.

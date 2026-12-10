@@ -344,9 +344,11 @@ if that desktop app is up and running.
 - **Message alerts.** Clicking a mention, DM, thread reply or Solo chat alert
   opens the message with the cursor in its composer, or in the thread's reply
   box for a thread reply. Alerts come from every community Buzz is connected
-  to, not only the one on screen: the first 24 in the community picker, any
-  you have opened since Buzz started, and those your agents work in. Clicking
-  one switches to its community.
+  to, not only the one on screen. In the desktop app that is the first 24 in
+  the community picker, any you have opened since Buzz started, and those your
+  agents work in. In a browser, Buzz stays connected to at most three
+  communities at a time, so only those alert. Clicking one switches to its
+  community.
 - **Search** supports `from:people` (messages people wrote, leaving out agents
   and workflows; `from:agents` for the reverse), `from:`, `in:#channel`, `in:@person`, `after:`, `before:`,
   `"exact phrase"` and `-word`; type `?` for the full list. `ask:`

@@ -329,16 +329,27 @@ export async function setup(
       heldChanged();
     },
     /** A second joined community with a held session that is not selected,
-     * and a "room" channel of its own. */
-    other() {
+     * and a "room" channel of its own. With `sidebar` it has account
+     * preferences to read; nothing here asks for them. */
+    other(sidebar?: { decode: SidebarDecoder }) {
       const otherOrigin = "https://other.example.com";
       let live!: LiveCallbacks;
       let journal: ReadJournal | undefined;
+      const channel = [
+        roster(relay, "room", [viewer.pubkey]),
+        metadata(relay, "room", "Room"),
+      ];
       const otherOwner = createRelaySession(
         {
           viewer: viewer.pubkey,
           relayAuthor: relay.pubkey,
-          query: async () => [],
+          // Its relay knows the channel, so a connection's roster read
+          // keeps it.
+          query: async (filters) =>
+            channel.filter((event) =>
+              filters.some((filter) => filter.kinds?.includes(event.kind)),
+            ),
+          ...(sidebar ? { decodeSidebarPreferences: sidebar.decode } : {}),
           media: () => undefined,
           subscribe(value) {
             live = value;
@@ -362,15 +373,22 @@ export async function setup(
       memberships.push({ id: otherOrigin, name: "Other" });
       held.set(otherOrigin, ready(otherOwner.session));
       heldChanged();
-      live.receive([
-        roster(relay, "room", [viewer.pubkey]),
-        metadata(relay, "room", "Room"),
-      ]);
+      live.receive(channel);
       return {
         origin: otherOrigin,
         session: otherOwner.session,
-        emit: (events: ReturnType<typeof message>[]) =>
-          live.receive(events, { phase: "live", channelId: "room" }),
+        emit: (
+          events: ReturnType<typeof message>[],
+          phase: "replay" | "live" = "live",
+        ) => live.receive(events, { phase, channelId: "room" }),
+        /** Its relay connection is established, as for any held session. */
+        connect() {
+          live.state({ status: "connected", routes: [] });
+          live.established(undefined, {
+            route: "membership",
+            continuous: false,
+          });
+        },
         release() {
           held.delete(otherOrigin);
           heldChanged();

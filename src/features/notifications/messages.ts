@@ -290,8 +290,10 @@ export function bindMessageNotifications(
     const stopSync = owned.unread.subscribeSync(() =>
       notifications.revalidate(),
     );
-    // Every session's connection reads these once it is established. Only
-    // the selected community asks ahead of that, so the others add no read.
+    // Every session's connection reads these once it is established, and
+    // the session's recovery retries a read that failed for a reason a retry
+    // can fix. Only the selected community asks ahead of that, so the others
+    // add no read.
     const preferencesChanged = () => {
       notifications.revalidate();
       if (

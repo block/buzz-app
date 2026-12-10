@@ -14,6 +14,7 @@ import {
   flush,
 } from "../relay/testing";
 import { eventDto } from "../relay/events";
+import { RECOVERY_DELAYS_MS } from "../relay/recovery";
 import { createHash } from "node:crypto";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { bytesToHex } from "nostr-tools/utils";
@@ -415,6 +416,49 @@ it("alerts for every community with a held session, selected or not, and a click
   await flush();
   expect(h.show).toHaveBeenCalledTimes(3);
 });
+it.each([
+  ["reads", false],
+  ["retries a failed read of", true],
+])(
+  "a thread reply from a held community that was never selected alerts once its own connection %s its preferences",
+  async (_, fails) => {
+    const decode = vi.fn<SidebarDecoder>().mockResolvedValue({
+      sections: [],
+      assignments: {},
+      starred: [],
+      muted: [],
+    });
+    if (fails)
+      decode.mockRejectedValueOnce(new TypeError("network unavailable"));
+    const h = await setup();
+    const other = h.other({ decode });
+    const preferences = other.session.sidebarPreferences;
+    await flush();
+    // Not selected and no sidebar mounted, so nothing has asked for them.
+    expect(preferences.snapshot().status).toBe("idle");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    cleanups.push(() => vi.useRealTimers());
+    other.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    const now = Math.floor(Date.now() / 1000);
+    const root = message(h.viewer, "room", "root", now - 1);
+    other.emit([root], "replay");
+    other.emit([
+      message(h.peer, "room", "reply", now, [["e", root.id, "", "reply"]]),
+    ]);
+    await vi.advanceTimersByTimeAsync(0);
+    if (fails) {
+      expect(preferences.snapshot()).toMatchObject({
+        status: "error",
+        transient: true,
+      });
+      expect(h.show).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(RECOVERY_DELAYS_MS[0] ?? 0);
+    }
+    await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
+    expect(h.show.mock.calls[0]?.[0].body).toBe("reply");
+  },
+);
 it("revalidates the plugin Dock count on access and selected-session changes", async () => {
   const h = await setup();
   const revalidate = vi.spyOn(h.notifications, "revalidateDockBadge");

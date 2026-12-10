@@ -10433,6 +10433,13 @@ it("starts a workspace's thread composer addressed to its composerDefault, whoev
   // The page's task gets another agent while the page stays open.
   h.setWorkspaceDefault(first.pubkey);
   expect(h.input()).toHaveValue("@Honey ");
+  // The page clears its default while the workspace stays: the untouched
+  // prefill is withdrawn, and a later default tags again.
+  h.holdReplies(false);
+  h.setWorkspaceDefault(undefined);
+  expect(h.input()).toHaveValue("");
+  h.setWorkspaceDefault(first.pubkey);
+  expect(h.input()).toHaveValue("@Honey ");
   // A reply that tagged no one leaves the next one addressed to it again.
   act(() => h.input().removeRecipient(first.pubkey));
   h.fill("FYI for people");
@@ -10458,6 +10465,15 @@ it("tags a workspace's composerDefault only once it is a member with a known nam
   expect(h.input()).toHaveValue("");
   h.setWorkspaceDefault(second.pubkey);
   expect(h.input()).toHaveValue("@Bea ");
+});
+
+it("puts a workspace's composerDefault in its own Solo chat's pill", () => {
+  const { h } = mountSoloChat([first.pubkey, second.pubkey]);
+  // Outside a workspace, the pill takes the chat's usable agents.
+  expect(pillNamed("Ada, Bea")).toBeInTheDocument();
+  h.setWorkspaceDefault(second.pubkey);
+  expect(pillNamed("Bea")).toBeInTheDocument();
+  expect(h.input()).toHaveValue("");
 });
 
 it("prefers a workspace's composerDefault to a plugin's in its channel composer", () => {

@@ -216,10 +216,13 @@ confirm the target.
 Check `ctx.conversation.workspaceSlots?.composerDefault === true` before
 relying on `composerDefault`, a pubkey such as the agent working on your
 page's task. The workspace's main composer, in the thread or channel that
-`target` names, starts addressed to it, ahead of any `registerComposerDefault`
-answer and the viewer's latest message. It follows the same rules: it tags
-only a draft holding nothing the viewer typed, edited or attached, follows a
-changed value, and tags it again after a send that addressed no one. A saved
+`target` names, starts addressed to it instead of any `registerComposerDefault`
+answer, and ahead of the viewer's latest message. When the pubkey can't be
+tagged (not a member, or no known name), the composer falls back to the
+viewer's latest message, not to a registered default. It follows the same
+rules: it tags only a draft holding nothing the viewer typed, edited or
+attached, follows a changed value, and tags it again after a send that
+addressed no one. A saved
 draft keeps its own recipients. Conversations opened beside the main tab, and
 the same thread shown in Channels, keep their usual seed. Older hosts ignore
 the prop.

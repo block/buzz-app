@@ -69,7 +69,13 @@ export function AvatarStack({
   const overflow = extra > 0 ? extra + (fit ? hidden : 0) : 0;
   useLayoutEffect(() => {
     const element = stack.current;
-    if (!fit || !element || !shown) return;
+    if (!fit) {
+      // Fitting resumes with nothing hidden, so its flushed first measure
+      // only hides avatars and never shrinks the observed stack.
+      setHidden(0);
+      return;
+    }
+    if (!element || !shown) return;
     const badge = extra > 0 ? element.children[shown] : undefined;
     const measure = () => {
       // Hidden items keep their dimensions so widening can reveal them again.

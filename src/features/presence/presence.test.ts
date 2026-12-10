@@ -292,6 +292,31 @@ it("a retired snapshot paces the next read from its settlement, after the broker
   }
 });
 
+it("a retired read's refusal still paces the next read by its retry hint", async () => {
+  const h = setup();
+  let refuse!: () => void;
+  h.read.mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        refuse = () =>
+          reject(Object.assign(new Error("busy"), { retryAfterMs: 20000 }));
+      }),
+  );
+  h.owner.subscribe(key(3), () => {});
+  await vi.advanceTimersByTimeAsync(100);
+  expect(h.read).toHaveBeenCalledOnce();
+  h.owner.connected(false);
+  h.owner.connected(true);
+  await vi.advanceTimersByTimeAsync(50);
+  refuse();
+  await vi.advanceTimersByTimeAsync(19999);
+  expect(h.read).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(h.read).toHaveBeenCalledTimes(2);
+  expect(h.owner.status(key(3))).toBe("online");
+  h.owner.dispose();
+});
+
 it("disposal cancels a retired read, so its late refusal cannot reach a successor session", async () => {
   const refusals = new Set<() => void>();
   const old = setup();

@@ -206,14 +206,7 @@ export function createPresence(
         nextRead = Math.min(nextRead, Date.now() + minute());
       }
     } catch (error) {
-      if (closed || owned.signal.aborted || controller !== owned) return;
-      // A failed read is not evidence: unexpired statuses stay until their
-      // lease ends. One failure retries at the start gate, which lands inside
-      // the lease when it fails fast; a failure that takes the 10s timeout can
-      // still leave a few seconds unknown. A read that starts before the
-      // previous failure's window ends and fails again waits a minute,
-      // however it was started; the window covers the next scheduled read.
-      const repeated = now < failedUntil;
+      if (closed || owned.signal.aborted) return;
       const retry =
         error &&
         typeof error === "object" &&
@@ -223,6 +216,19 @@ export function createPresence(
         error.retryAfterMs >= 0
           ? error.retryAfterMs
           : 0;
+      // A retired read's failure is not about the current subjects, but a
+      // broker refusal still paces the next read.
+      if (controller !== owned) {
+        readGate = Math.max(readGate, Date.now() + retry);
+        return;
+      }
+      // A failed read is not evidence: unexpired statuses stay until their
+      // lease ends. One failure retries at the start gate, which lands inside
+      // the lease when it fails fast; a failure that takes the 10s timeout can
+      // still leave a few seconds unknown. A read that starts before the
+      // previous failure's window ends and fails again waits a minute,
+      // however it was started; the window covers the next scheduled read.
+      const repeated = now < failedUntil;
       const settled = Date.now();
       readGate = nextRead =
         settled + Math.max(repeated ? minute() : startGate(), retry);

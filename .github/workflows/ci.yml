@@ -132,10 +132,6 @@ jobs:
         env:
           PI_DEPS: ${{ github.workspace }}/src/bundled/pi/deps
         run: ./bin/node scripts/ci-test-report.mjs kind=vitest report=test-results/protection/vitest.json evidence=test-results/protection/timing.json title="Protected Pi" -- ./bin/pnpm exec vitest run src/bundled/pi/protection.live.test.ts src/bundled/pi/host.live.test.ts src/bundled/pi/gateway.live.test.ts src/bundled/pi/mcp.live.test.ts --reporter=default --reporter=json --outputFile=test-results/protection/vitest.json
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: agent-protection
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install exact protected Claude fixture
         run: ./bin/node scripts/install-protected-claude-test.mjs
       - name: Native Claude protection boundary
@@ -143,15 +139,15 @@ jobs:
           BUZZ_TEST_WORKERS: "2"
           CLAUDE_PROTECTION_BIN: ${{ github.workspace }}/target/protected-claude-test/claude
         run: ./bin/node scripts/ci-test-report.mjs kind=vitest report=test-results/protection/native-vitest.json evidence=test-results/protection/native-timing.json title="Native security hooks" -- ./bin/pnpm exec vitest run src/bundled/claude-code/protection.live.test.ts --reporter=default --reporter=json --outputFile=test-results/protection/native-vitest.json
-      - name: Native approval-state, window-state and Writing Tools tests
+      - uses: $/.github/actions/rust-cache
+        with:
+          key: agent-protection
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Native approval-state, window-state, Writing Tools and device-bound tests
         run: |
           mkdir -p test-results/protection
           set -o pipefail
-          ./bin/cargo test --manifest-path src-tauri/Cargo.toml --locked --lib -- host_process host_command managed::tests window_state::tests writing_tools_affordance::tests 2>&1 | tee test-results/protection/native.log
-      - name: Native device-bound session tests
-        run: |
-          set -o pipefail
-          ./bin/cargo test --manifest-path src-tauri/Cargo.toml --locked --lib -- federated_identity:: dpop:: 2>&1 | tee test-results/protection/native-device-bound.log
+          ./bin/cargo test --manifest-path src-tauri/Cargo.toml --locked --lib -- host_process host_command managed::tests window_state::tests writing_tools_affordance::tests federated_identity:: dpop:: 2>&1 | tee test-results/protection/native.log
       - name: Protection test evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -208,7 +204,7 @@ jobs:
         uses: taiki-e/install-action@0fd46367812ee04360509b4169d9f659d6892bb2 # v2.79.15
         with:
           tool: cargo-nextest@0.9.136
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: $/.github/actions/rust-cache
         with:
           key: native
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -333,7 +329,7 @@ jobs:
           rustup toolchain install $version --profile minimal --component clippy
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "RUSTUP_TOOLCHAIN=$version" >> $env:GITHUB_ENV
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: $/.github/actions/rust-cache
         with:
           key: windows-native
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -461,7 +457,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: $/.github/actions/rust-cache
         with:
           key: browser-fixture
           save-if: ${{ github.ref == 'refs/heads/main' }}

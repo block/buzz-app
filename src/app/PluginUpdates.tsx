@@ -164,7 +164,11 @@ export function PluginUpdates({
     // forced check follows its failure.
     let reconnect = false;
     let running = 0;
-    const failed = () => updates.snapshot().some((update) => update.error);
+    // Only a Git check can fail from the connection; a folder error stays.
+    const failed = () =>
+      updates
+        .snapshot()
+        .some((update) => update.error && "repository" in update.source);
     const check = async (force = false) => {
       clearTimeout(timer);
       if (!ready()) return;
@@ -230,6 +234,7 @@ export function PluginUpdates({
     try {
       const checking = store.capability.getSnapshot().status === "checking";
       await store.check(!checking);
+      await store.folderReads();
       if (pendingAction.current !== intent) return;
       const current = store
         .snapshot()
@@ -462,6 +467,7 @@ export function PluginUpdates({
     setChecking((ids) => (ids.includes(id) ? ids : [...ids, id]));
     try {
       await store.check(true);
+      await store.folderReads();
     } finally {
       setChecking((ids) => ids.filter((item) => item !== id));
     }
@@ -477,6 +483,9 @@ export function PluginUpdates({
   useEffect(() => {
     if (!store) return;
     const status = store.capability.getSnapshot().status;
+    // Folder reads stay out of the shared status, but a check isn't done for
+    // notices until its folder results are in.
+    const checking = status === "checking" || store.folderReading();
     const next = new Map<string, PluginUpdate>();
     for (const [id, shown] of admitted) {
       const current = updates.find((update) => update.id === id);
@@ -492,7 +501,7 @@ export function PluginUpdates({
       // plugin keeps the same target; a check that finds no release ends it.
       else if (
         !current?.candidate &&
-        (current?.error || status === "checking" || status === "stale") &&
+        (current?.error || checking || status === "stale") &&
         !store.hidden(shown) &&
         sameTarget(shown, installedTarget(plugins, id))
       )
@@ -515,7 +524,7 @@ export function PluginUpdates({
           targetKey(target) === key &&
           (current?.candidate ||
             current?.error ||
-            status === "checking" ||
+            checking ||
             status === "stale"))
       )
         shown[id] = key;
@@ -536,7 +545,7 @@ export function PluginUpdates({
     const wait = waiting.length ? updateNoticeWait() : 0;
     // A check publishes each plugin's result as it arrives. Admit them as one
     // batch when the check ends, so the first doesn't hold back the rest.
-    if (waiting.length && !wait && status !== "checking") {
+    if (waiting.length && !wait && !checking) {
       for (const update of waiting) next.set(update.id, update);
       recordUpdateNotice();
     }

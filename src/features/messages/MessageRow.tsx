@@ -1,4 +1,5 @@
 import { ForwardedMessage } from "./ForwardedMessage";
+import { DownloadImagesMenuItem } from "./MediaDownloadAction";
 import { requestWork, isSettledWork } from "../agents/request-work";
 import {
   ActivityDisclosure,
@@ -1261,6 +1262,12 @@ function MessageRowContent({
           <>
             {managementItems("more")}
             {overflowItems}
+            <DownloadImagesMenuItem
+              messageId={row.id}
+              attachments={attachmentGroups.flat()}
+              drawn={drawn}
+              media={attachmentList.media}
+            />
             {activityItem}
             {actionItems("more", !!target)}
           </>

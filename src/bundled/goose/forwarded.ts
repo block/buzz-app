@@ -7,6 +7,7 @@
 // after it, and no other turn's runs on its generation.
 import {
   type Generation,
+  refusedBy,
   UNREACHED,
 } from "../../features/agents/gateway/forwarding";
 import { STOP_TIMEOUT_MS } from "../../features/agent-harness/acp/process";
@@ -84,8 +85,9 @@ export type ForwardedTurn = Readonly<{
 }>;
 
 /** Runs `turn`, and settles once it has retired, or as far as it could:
- * a route change wins (`changed`), then a cancel, then the turn's own
- * error, then a retirement that could not be confirmed. */
+ * a route change wins (`changed`, or the gateway refusal that caused it),
+ * then a cancel, then the turn's own error, then a retirement that could
+ * not be confirmed. */
 export async function forwardedTurn(
   turn: ForwardedTurn,
   changed: string,
@@ -225,7 +227,10 @@ export async function forwardedTurn(
       console.warn("The agent gateway did not close a generation", error);
       retirement = NOT_CLOSED;
     });
-  if (generation.isRevoked()) return { ok: false, error: changed };
+  if (generation.isRevoked()) {
+    const status = generation.refused();
+    return { ok: false, error: status ? refusedBy(status) : changed };
+  }
   if (signal.aborted)
     return sent ? { ok: true, stopped: true } : { ok: true, undelivered: true };
   // Sent, yet no model request reached the gateway: said before goose's own

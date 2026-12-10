@@ -1,4 +1,5 @@
 use super::*;
+use buzz_agent_controller::ARTIFACT_CONTENT_BYTES;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 
@@ -1967,14 +1968,28 @@ async fn sidebar_decoder_loads_four_populated_bounded_coordinates() {
 
 #[test]
 fn js_signs_emoji_sets_but_never_blossom_tokens() {
-    let template = |kind| EventTemplate {
+    let emoji_set = EventTemplate {
+        kind: 30030,
+        created_at: 1,
+        content: String::new(),
+        tags: vec![
+            vec!["d".into(), "buzz:custom-emoji".into()],
+            vec![
+                "emoji".into(),
+                "party".into(),
+                "https://relay.test/media/party.png".into(),
+            ],
+        ],
+    };
+    let blossom_shaped = |kind| EventTemplate {
         kind,
         created_at: 1,
         content: "Upload attachment".into(),
         tags: vec![vec!["t".into(), "upload".into()]],
     };
-    assert!(validate_event("https://relay.test", &template(30030)).is_ok());
-    assert!(validate_event("https://relay.test", &template(24242)).is_err());
+    assert!(validate_event("https://relay.test", &emoji_set).is_ok());
+    assert!(validate_event("https://relay.test", &blossom_shaped(30030)).is_err());
+    assert!(validate_event("https://relay.test", &blossom_shaped(24242)).is_err());
 }
 
 /// Answers each request with `status` for `.thumb.webp` and the JPEG

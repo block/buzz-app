@@ -928,6 +928,34 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
 .composer[data-editing] {
   overflow: hidden;
 }
+/* Trouble connecting: one small line above the composer, at its left edge. */
+.composerRecovery {
+  margin: 0 0 var(--space-1);
+  padding-inline: var(--space-3);
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--text-secondary);
+}
+.composerRecovery > svg {
+  flex: none;
+}
+/* Over scrolling history: a surface, so it never sits on message text. */
+.composerRecovery[data-floating] {
+  @apply glass-secondary;
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-control);
+  max-width: 100%;
+  box-sizing: border-box;
+}
+/* One line, so it never grows up into Jump to latest. */
+.composerRecovery[data-floating] > .composerRecoveryText {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .composerStatus {
   margin: 0;
   padding-inline: var(--space-2);

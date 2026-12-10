@@ -1,6 +1,6 @@
 import { FadingLabel } from "./FadingLabel";
 import { activeChannelRows } from "../../features/channel-navigation/active-channel-rows";
-import { TeamRowLeadContext } from "../../features/channel-navigation/RegionChannelGroup";
+import { TeamRowControlsContext } from "../../features/channel-navigation/RegionChannelGroup";
 import {
   captureSidebarDeparture,
   recoverSidebarFocus,
@@ -11,12 +11,24 @@ import type { Navigation } from "../../features/navigation/controller";
 import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { Tooltip } from "../../shared/design-system/ui/Tooltip";
-import { BellSlashIcon, XIcon } from "../../shared/design-system/icons/index";
+import { Button } from "../../shared/design-system/ui/Button";
+import {
+  BellSlashIcon,
+  PlusIcon,
+  XIcon,
+} from "../../shared/design-system/icons/index";
+import {
+  useChannelRowButtons,
+  type ChannelRowButton,
+} from "../../features/channel-navigation/ChannelNavigationState";
+import { placeAfterName } from "../../features/channel-navigation/place-after-name";
 import { useIsPresent } from "motion/react";
 import {
+  useCallback,
   useContext,
   useId,
   useLayoutEffect,
+  useReducer,
   useRef,
   type ReactElement,
   type ReactNode,
@@ -85,9 +97,22 @@ export function ChannelSidebarRow({
 }) {
   const selectRef = useRef<HTMLButtonElement>(null);
   const present = useIsPresent();
-  // A Team row's Lead chip: a tile has no name to follow.
-  const teamRowLead = useContext(TeamRowLeadContext);
-  const lead = tile ? undefined : teamRowLead;
+  // A Team row's controls: a tile has no name to follow.
+  const teamRowControls = useContext(TeamRowControlsContext);
+  const rowControls = tile ? undefined : teamRowControls;
+  // The selected row lends the channel menu's row buttons. Pointing at the
+  // row or focusing its button reads their eligibility again, so a button can appear
+  // or go away while the row is shown.
+  const [, refresh] = useReducer((count: number) => count + 1, 0);
+  const { lent: rowButtonsLent, buttons: rowButtons } = useChannelRowButtons(
+    channel,
+    selected === channel.id && !tile,
+  );
+  const rowButtonSlot = useCallback(
+    (node: HTMLDivElement) =>
+      placeAfterName(node, "data-row-button-space", { matchWidth: true }),
+    [],
+  );
   useLayoutEffect(() => {
     const button = selectRef.current;
     if (!button || !present) return;
@@ -153,7 +178,10 @@ export function ChannelSidebarRow({
       data-card-held={held || undefined}
       aria-describedby={presenceDescription ? presenceId : sharedDescription}
       onPointerEnter={() => onPrepare(channel.id)}
-      onFocus={() => onPrepare(channel.id)}
+      onFocus={() => {
+        onPrepare(channel.id);
+        if (rowButtonsLent) refresh();
+      }}
       {...(onRename ? soloActivation : { onClick: activate })}
       {...springLoaded}
       selected={selected === channel.id}
@@ -161,7 +189,11 @@ export function ChannelSidebarRow({
       label={
         <span
           className={styles.nameContent}
-          data-name-accessory={muted || nameAccessory || lead ? "" : undefined}
+          data-name-accessory={
+            muted || nameAccessory || rowControls || rowButtons.length
+              ? ""
+              : undefined
+          }
         >
           <FadingLabel className={styles.label}>
             {title ?? channel.name}
@@ -172,7 +204,24 @@ export function ChannelSidebarRow({
             </span>
           )}
           {nameAccessory}
-          {lead?.space}
+          {rowControls?.space}
+          {rowButtons.length > 0 && (
+            <span
+              className={styles.rowButtonSpace}
+              data-row-button-space=""
+              aria-hidden="true"
+            >
+              {rowButtons.map((button) => (
+                <span
+                  key={button.key}
+                  className={`${styles.rowButtonFace} text-caption`}
+                >
+                  <span className={styles.rowButtonIcon} />
+                  <span className={styles.rowButtonText}>{button.text}</span>
+                </span>
+              ))}
+            </span>
+          )}
         </span>
       }
       icon={
@@ -236,6 +285,7 @@ export function ChannelSidebarRow({
       data-working={working || undefined}
       data-row-action={rowActionKind}
       data-action-menu-open={actionMenuOpen || undefined}
+      onPointerEnter={rowButtonsLent ? refresh : undefined}
     >
       <div className={styles.select}>
         {wrapSelect ? wrapSelect(selectButton) : selectButton}
@@ -246,7 +296,22 @@ export function ChannelSidebarRow({
         )}
       </div>
 
-      {lead?.slot}
+      {rowControls?.slot}
+      {rowButtons.length > 0 && (
+        <div
+          ref={rowButtonSlot}
+          className={styles.rowButtonSlot}
+          data-row-button-slot=""
+        >
+          {rowButtons.map((button) => (
+            <RowButton
+              key={button.key}
+              channelId={channel.id}
+              button={button}
+            />
+          ))}
+        </div>
+      )}
       {sharedAction}
 
       {menuAction}
@@ -277,5 +342,49 @@ export function ChannelSidebarRow({
         </span>
       )}
     </div>
+  );
+}
+
+/** A panel's button on the selected row; focus returns to the row if it goes. */
+function RowButton({
+  channelId,
+  button,
+}: {
+  channelId: string;
+  button: ChannelRowButton;
+}) {
+  const ref = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const node = ref.current;
+    return () => {
+      if (!node || document.activeElement !== node) return;
+      queueMicrotask(() => {
+        if (document.activeElement !== document.body || node.isConnected)
+          return;
+        document
+          .querySelector<HTMLElement>(
+            `button[data-channel-id="${CSS.escape(channelId)}"]`,
+          )
+          ?.focus();
+      });
+    };
+  }, [channelId]);
+  return (
+    <Button
+      ref={ref}
+      variant="subtle"
+      size="xs"
+      data-row-button={button.key}
+      aria-label={button.label}
+      title={button.label}
+      // The row's drag and spring-loading start on pointerdown.
+      onPointerDown={(event) => event.stopPropagation()}
+      onClick={(event) => button.activate(event.currentTarget)}
+    >
+      <span className={styles.rowButtonIcon} aria-hidden="true">
+        <PlusIcon size={14} strokeWidth={2.5} />
+      </span>
+      <span className={styles.rowButtonText}>{button.text}</span>
+    </Button>
   );
 }

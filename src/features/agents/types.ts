@@ -12,6 +12,7 @@ import type {
   RoutedInvocation,
 } from "./session-admission";
 import type { MentionPlacement, MentionPlacer } from "./mention-placement";
+import type { MentionContextSource } from "./mention-context";
 import type {
   AgentExecution,
   AgentExecutionBinding,
@@ -1646,6 +1647,11 @@ export type Agents = {
    * reload that stops the turn resumes it in the same place, with the same
    * notes. Feature-detect. */
   registerMentionPlacement?(placer: MentionPlacer): void;
+  /** Supplies a private note for the first delivery of an admitted, signed
+   * owner mention that starts at a channel root. Sources return local text synchronously.
+   * The host caps their combined text at 2,000 characters and gives it only
+   * to this request. Feature-detect on older hosts. */
+  registerMentionContext?(source: MentionContextSource): void;
   registerExecution(provider: AgentExecutionProvider): void;
   /** Select the adapter while the agent is idle. This is write-once. */
   bindExecution(

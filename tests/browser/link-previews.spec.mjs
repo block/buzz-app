@@ -118,6 +118,45 @@ test("link previews draw web cards below messages and let a plugin claim its own
     await expect(status).toHaveText(opened);
     expect(popups).toHaveLength(0);
 
+    // A card that draws in ahead of the ones beside it leaves the row at its
+    // start, even after a click on one of them, and once someone scrolls the
+    // row it still snaps to a card.
+    const late = rows.filter({
+      has: page.locator('a[href="https://f.example.org/"]'),
+    });
+    await late.getByRole("link").first().click();
+    await page.evaluate(() => dispatchEvent(new Event("fixture:draw-late")));
+    await expect(late.locator("[data-late-card]")).toBeVisible();
+    const frames = () =>
+      page.evaluate(
+        () =>
+          new Promise((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(done)),
+          ),
+      );
+    await frames();
+    expect(await late.evaluate((row) => row.scrollLeft)).toBe(0);
+    await late.scrollIntoViewIfNeeded();
+    await late.hover();
+    await page.mouse.wheel(120, 0);
+    await expect
+      .poll(() =>
+        late.evaluate((row) => {
+          const start =
+            row.getBoundingClientRect().left +
+            Number.parseFloat(getComputedStyle(row).scrollPaddingInlineStart);
+          return (
+            row.scrollLeft > 0 &&
+            [...row.children].some(
+              (card) =>
+                !card.hidden &&
+                Math.abs(card.getBoundingClientRect().left - start) < 1,
+            )
+          );
+        }),
+      )
+      .toBe(true);
+
     // On a narrow card, the site name and then the subdomains give way, but
     // the label that identifies the host and its suffix stay whole.
     for (const [row, title, host, registered] of [

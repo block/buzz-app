@@ -199,8 +199,13 @@ function sameRosterEntry(
   ignored: ReadonlySet<string>,
 ) {
   if (!b) return false;
-  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
-  for (const key of keys)
+  for (const key in a)
+    if (
+      !ignored.has(key) &&
+      a[key as keyof ChannelSummary] !== b[key as keyof ChannelSummary]
+    )
+      return false;
+  for (const key in b)
     if (
       !ignored.has(key) &&
       a[key as keyof ChannelSummary] !== b[key as keyof ChannelSummary]

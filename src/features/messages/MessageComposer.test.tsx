@@ -50,7 +50,7 @@ import {
   useLayoutEffect,
   useState,
 } from "react";
-import { createRecovery } from "../relay/recovery";
+import { createRecovery, RECOVERY_NOTICE_DELAY_MS } from "../relay/recovery";
 import type { Contribution } from "../../plugins/contributions";
 import type {
   ComposerAccessory,
@@ -1621,6 +1621,7 @@ function mountTypeahead(mounted?: (query: string) => void, viewer?: string) {
       key: "buzz.mentions/mentions",
       pluginId: "buzz.mentions",
       endKeys: MENTION_END_KEYS,
+      style: "mention",
       revision: "1",
       title: "Mention",
       match: ({ text, start }) => mentionQuery(text, start),
@@ -8521,6 +8522,44 @@ it("labels simultaneous composers independently and prevents disabled or unsuppo
   ).toBeVisible();
 });
 
+// A read-only connection has no composer, but its history hides its own
+// failure while recovery retries, so the line shows above the footer.
+it("shows the recovery line above a read-only connection's footer", () => {
+  let showNotice = () => {};
+  const recovery = createRecovery(
+    [{ status: () => "failed", subscribe: () => () => {}, retry() {} }],
+    {
+      setTimeout(callback, ms) {
+        if (ms === RECOVERY_NOTICE_DELAY_MS) showNotice = callback;
+      },
+      clearTimeout() {},
+    },
+  );
+  const h = mount();
+  h.retarget({
+    session: {
+      ...h.session,
+      outbox: { supports: () => false },
+      recovery,
+    } as unknown as RelaySession,
+  });
+  const footer = screen.getByText(
+    "This relay connection supports reading only.",
+  );
+  const line = () =>
+    screen.queryByText(
+      "Buzz is having trouble connecting. Retrying automatically.",
+    );
+  expect(line()).not.toBeInTheDocument();
+  act(() => showNotice());
+  expect(line()).toBeVisible();
+  expect(
+    footer.compareDocumentPosition(line() as Node) &
+      Node.DOCUMENT_POSITION_PRECEDING,
+  ).toBeTruthy();
+  recovery.dispose();
+});
+
 it("subscribes to emoji changes and releases the subscription when unmounted", () => {
   const h = mount();
   h.fill(":party:");
@@ -9013,6 +9052,7 @@ function mountEmojiTypeahead() {
       key: "buzz.emoji/typeahead",
       pluginId: "buzz.emoji",
       endKeys: [":"],
+      style: "emoji",
       revision: "1",
       title: "Emoji",
       match: ({ text, start }) => emojiQuery(text, start),
@@ -18231,6 +18271,7 @@ function folderChips() {
     key: "buzz.mentions/folders",
     pluginId: "buzz.mentions",
     endKeys: MENTION_END_KEYS,
+    style: "mention",
     revision: "bundled",
     title: "Folder",
     match: ({ text, start }) => mentionQuery(text, start),
@@ -18301,6 +18342,7 @@ function mountPendingMention(
       key: "buzz.mentions/mentions",
       pluginId: "buzz.mentions",
       endKeys: MENTION_END_KEYS,
+      style: "mention",
       revision: "1",
       title: "Mention",
       match: ({ text, start }) => mentionQuery(text, start),
@@ -18421,6 +18463,7 @@ it("leaves Space literal beside a loaded longer member name and selects that nam
       key: "buzz.mentions/mentions",
       pluginId: "buzz.mentions",
       endKeys: MENTION_END_KEYS,
+      style: "mention",
       revision: "1",
       title: "Mention",
       match: ({ text, start }) => mentionQuery(text, start),
@@ -18487,6 +18530,7 @@ function mountDirectoryMention(
       key: "buzz.mentions/mentions",
       pluginId: "buzz.mentions",
       endKeys: MENTION_END_KEYS,
+      style: "mention",
       revision: "1",
       title: "Mention",
       match: ({ text, start }) => mentionQuery(text, start),
@@ -18707,6 +18751,22 @@ it("keeps the separator typed after the words a pending chip extends over, so la
   expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([mira.pubkey]);
 });
 
+it("keeps Enter from sending while the mention popup is still searching", async () => {
+  const h = mountDirectoryMention();
+  await h.user.type(h.input(), "Hey @mira");
+  await screen.findByText("Searching community…");
+  expect(screen.queryByRole("option")).toBeNull();
+  await h.user.keyboard("{Enter}");
+  expect(h.messages.send).not.toHaveBeenCalled();
+  expect(h.input()).toHaveValue("Hey @mira");
+  await waitFor(() => expect(h.people).toHaveBeenCalled());
+  await h.release({ people: [mira], hasMore: false });
+  await screen.findByRole("option", { name: /Mira Example/ });
+  await h.user.keyboard("{Enter}");
+  expect(h.messages.send).not.toHaveBeenCalled();
+  expect(h.input()).toHaveValue("Hey @Mira Example ");
+});
+
 it("extends a chip held on punctuation over the rest of the longer member name it starts", async () => {
   // A member name still loading keeps `Pat O` from selecting, so `'` holds
   // it. The search then finds that member, `Pat O'Brien`; the words typed
@@ -18884,6 +18944,7 @@ function mountSavedSoloMention() {
       key: "buzz.mentions/mentions",
       pluginId: "buzz.mentions",
       endKeys: MENTION_END_KEYS,
+      style: "mention",
       revision: "1",
       title: "Mention",
       match: ({ text, start }) => mentionQuery(text, start),

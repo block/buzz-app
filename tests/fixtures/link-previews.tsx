@@ -1,5 +1,5 @@
 import { Context } from "@deepseek-ai/cordis";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { PluginRuntime } from "../../src/plugins/runtime";
 import { ConversationService } from "../../src/features/conversation/service";
@@ -176,6 +176,25 @@ const siteOverride: PluginModule = {
         </button>
       ),
     });
+    // Draws nothing until the test lands its read, after the cards beside it.
+    ctx.conversation.registerLinkPreview({
+      id: "late",
+      title: "Late notes",
+      matches: (url) => url.startsWith("https://late.example.org/"),
+      component: function Late({ open }) {
+        const [ready, setReady] = useState(false);
+        useEffect(() => {
+          const draw = () => setReady(true);
+          addEventListener("fixture:draw-late", draw);
+          return () => removeEventListener("fixture:draw-late", draw);
+        }, []);
+        return ready ? (
+          <button type="button" data-late-card onClick={open}>
+            Late note · drawn last
+          </button>
+        ) : null;
+      },
+    });
   },
 };
 const modules: Record<string, PluginModule> = {
@@ -250,6 +269,10 @@ const rows = [
     "Second level: https://support.customer-portal.help-center.example-shop.ne.jp/help",
   ),
   message("tight", "Tight: https://tight.example-company.com/guides/start"),
+  message(
+    "late",
+    "Drawn out of order: https://late.example.org/ https://f.example.org/ https://g.example.org/ https://h.example.org/",
+  ),
 ];
 const profiles = new Map([["a".repeat(64), { name: "Morgan" }]]);
 const directory = { status: "ready", channels: [] };

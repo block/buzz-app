@@ -16,7 +16,7 @@ path = "build_test.rs"
 
 [lib]
 name = "buzz_foundation_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [build-dependencies]
 dotenvy = "0.15"

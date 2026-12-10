@@ -61,10 +61,12 @@ import { AgentProcess, AgentSessions, localSessions } from "./sessions";
 import { gooseTurns, marked, unmarked } from "./transcript";
 import { SHARED_POOL } from "../../features/agent-harness/acp/agent-sessions";
 import {
+  CHANGED,
   type ForwardNative,
   GatewayForwarding,
   type Inherited,
   NO_PROXY_UNREADABLE,
+  refusedBy,
   UNREACHED,
 } from "../../features/agents/gateway/forwarding";
 import type { GatewayRoute } from "../../features/agents/gateway/route";
@@ -6097,6 +6099,45 @@ describe("goose turns through the agent gateway", () => {
       expect(f.published[0]?.content).toContain(
         `${UNREACHED} goose refused the request`,
       );
+    } finally {
+      f.runtime.dispose();
+    }
+  });
+
+  it("says the gateway refused a turn whose request got a 401 or 403, not that its access changed", async () => {
+    let route: GatewayRoute = enabled;
+    const listeners = new Set<() => void>();
+    const g = gateway();
+    const forwarding = new GatewayForwarding(
+      { id: "buzz.goose", revision: "r1" },
+      { upstream: "goose", native: "goose" },
+      async () => ({ lists: ["", ""], proxied: false }),
+      g.native,
+      {
+        routeFor: () => route,
+        subscribeRoute: (_key, listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        invalidateRoute: () => {
+          route = { ...enabled, revision: enabled.revision + 1 };
+          for (const listener of listeners) listener();
+        },
+      },
+    );
+    const f = setup({ forwarding, provider: "databricks", hold: true });
+    try {
+      await f.deliver(root, dispatched());
+      await vi.waitFor(() => expect(f.fake.geese[0]?.turns).toHaveLength(1));
+      g.opens[0]?.onEvent({
+        type: "finished",
+        request: 1,
+        status: 403,
+        aborted: false,
+      });
+      await vi.waitFor(() => expect(f.published).toHaveLength(1));
+      expect(f.published[0]?.content).toContain(refusedBy(403));
+      expect(f.published[0]?.content).not.toContain(CHANGED);
     } finally {
       f.runtime.dispose();
     }

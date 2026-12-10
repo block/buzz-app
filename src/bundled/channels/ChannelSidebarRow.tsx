@@ -109,7 +109,8 @@ export function ChannelSidebarRow({
     selected === channel.id && !tile,
   );
   const rowButtonSlot = useCallback(
-    (node: HTMLDivElement) => placeAfterName(node, "data-row-button-space"),
+    (node: HTMLDivElement) =>
+      placeAfterName(node, "data-row-button-space", { matchWidth: true }),
     [],
   );
   useLayoutEffect(() => {
@@ -216,7 +217,7 @@ export function ChannelSidebarRow({
                   className={`${styles.rowButtonFace} text-caption`}
                 >
                   <span className={styles.rowButtonIcon} />
-                  {button.text}
+                  <span className={styles.rowButtonText}>{button.text}</span>
                 </span>
               ))}
             </span>
@@ -383,7 +384,7 @@ function RowButton({
       <span className={styles.rowButtonIcon} aria-hidden="true">
         <PlusIcon size={14} strokeWidth={2.5} />
       </span>
-      {button.text}
+      <span className={styles.rowButtonText}>{button.text}</span>
     </Button>
   );
 }

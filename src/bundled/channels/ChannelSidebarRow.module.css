@@ -211,6 +211,12 @@
   max-width: 100%;
   flex: 0 1 auto;
 }
+/* Beside panel buttons the name takes only the room left, so it truncates
+   before they do. */
+.nameContent:has(> .rowButtonSpace) .label {
+  flex: 1 1 0;
+  max-inline-size: max-content;
+}
 .row[data-ordinary] .label {
   color: var(--text-navigation-unread);
   font-weight: var(--type-weight-semibold);
@@ -270,7 +276,9 @@
    truncates before them. */
 .rowButtonSpace {
   display: inline-flex;
-  flex: none;
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
   gap: var(--space-1);
   visibility: hidden;
 }
@@ -282,6 +290,23 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-row-gap);
+}
+/* A long label truncates, so the name stays readable at the narrowest
+   sidebar. Once the name is gone, the labels truncate further, down to the
+   plus, so the buttons never run over the row's actions or a Team row's
+   controls. The accessible name and tooltip stay the menu item's label. */
+.rowButtonFace,
+.rowButtonSlot [data-row-button] {
+  flex: 0 1 auto;
+  /* The plus alone: the icon box, its trailing edge and the padding. */
+  min-inline-size: calc(var(--space-4) + var(--space-half) + var(--space-2));
+  max-inline-size: 4.5rem;
+}
+.rowButtonText {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .rowButtonIcon {
   display: inline-flex;

@@ -999,7 +999,8 @@ appTest.describe("Solo header accessories", () => {
         await general.click();
         await page.mouse.move(0, 0);
         await expect(shown).toHaveCSS("opacity", "0");
-        await general.hover();
+        // Point at the name: the button holds its place beside it.
+        await general.hover({ position: { x: 20, y: 8 } });
         await expect(shown).toHaveCSS("opacity", "1");
         await expect(rowButton).toHaveText("Lead");
         // It follows the name, inside the row.

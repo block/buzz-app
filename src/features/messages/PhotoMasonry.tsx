@@ -1,6 +1,7 @@
 import {
   type CSSProperties,
   type ReactNode,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -90,6 +91,13 @@ export function PhotoMasonry({
   const mounted = [...shown]
     .filter((index) => index < ratios.length)
     .sort((a, b) => a - b);
+  // A video that folds into "+N" stops: it would play on, heard but unseen.
+  useEffect(() => {
+    const folded = ref.current?.querySelectorAll<HTMLMediaElement>(
+      "[data-masonry-tile][hidden] :is(video, audio)",
+    );
+    for (const media of folded ?? []) media.pause();
+  });
   return (
     <div
       ref={ref}

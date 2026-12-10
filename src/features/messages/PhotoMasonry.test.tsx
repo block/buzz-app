@@ -49,6 +49,7 @@ const renderAt = (initial: number) => {
               if (picture) mounts.add(picture);
             }}
           />
+          <video muted data-tile={index + 1} />
         </button>
       )}
     />,
@@ -60,7 +61,13 @@ const resizeTo = (next: number) => {
   act(() => resize());
 };
 
-it("keeps each tile's picture when a resize moves it to another row or behind +N", () => {
+it("keeps each tile's picture when a resize moves it to another row or behind +N, and pauses what folds", () => {
+  const paused = new Set<string | undefined>();
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(function (
+    this: HTMLMediaElement,
+  ) {
+    paused.add(this.dataset.tile);
+  });
   expect(layout(2000).rows).toHaveLength(1);
   expect(layout(800)).toMatchObject({ rows: { length: 2 }, hidden: 0 });
   expect(layout(200).hidden).toBe(4);
@@ -76,6 +83,7 @@ it("keeps each tile's picture when a resize moves it to another row or behind +N
 
   resizeTo(200);
   expect(screen.getAllByRole("button")).toHaveLength(2);
+  expect([...paused].sort()).toEqual(["3", "4", "5", "6"]);
   resizeTo(800);
   expect(screen.getAllByRole("button")).toHaveLength(6);
   container.querySelectorAll("img").forEach((picture, index) => {

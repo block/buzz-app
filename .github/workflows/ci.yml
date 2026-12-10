@@ -235,9 +235,9 @@ jobs:
         run: ./bin/node scripts/test-agent-command.mjs
       - name: Native-backed Node integration tests
         run: ./bin/node --test tests/integration/plugin-cli.test.mjs tests/integration/plugin-manager-lock.test.mjs
-      # buzzodz-plugins covers bundled Builderlab HostGrants under configured and
-      # opt-out FI env vars; src-tauri/build.rs's build_config tests cover Buzz's
-      # build-script FI resolution without recompiling the full Buzz crate twice.
+      # buzzodz-plugins and src-tauri/build.rs's build_config tests cover the
+      # custom FI Builderlab fixture without a third Buzz compile (--workspace
+      # already verifies the enabled Buzz + plugin-manager grant agreement).
       - name: FI Builderlab build and grant tests
         env:
           # Fixture authority only; never use a release's real configuration.
@@ -251,7 +251,9 @@ jobs:
         env:
           # An empty value opts out of every sign-in server, the built-in one too.
           BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG: ""
-        run: ./bin/cargo nextest run -p buzzodz-plugins --lib --locked
+        run: |
+          ./bin/cargo nextest run -p buzzodz-plugins --lib --locked
+          ./bin/cargo nextest run -p Buzz --lib --locked bundled_builderlab_has_no_renderer_network_or_files
 
   node_integration:
     if: github.event_name != 'workflow_dispatch'

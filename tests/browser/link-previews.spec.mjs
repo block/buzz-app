@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 
 test("link previews draw web cards below messages and let a plugin claim its own links", async ({
   page,
+  browserName,
 }) => {
   const server = await createServer({
     root: fileURLToPath(new URL("../../", import.meta.url)),
@@ -96,8 +97,14 @@ test("link previews draw web cards below messages and let a plugin claim its own
     const cards = third.getByRole("link");
     await expect(cards).toHaveCount(5);
     await expect(cards.last()).not.toBeInViewport();
-    await cards.last().focus();
-    await expect(cards.last()).toBeInViewport({ ratio: 0.9 });
+    // Tabbing to a card brings all of it into view, not just its near edge.
+    await cards.first().focus();
+    const tab = browserName === "webkit" ? "Alt+Tab" : "Tab";
+    for (const card of await cards.all()) {
+      while (!(await card.evaluate((link) => link === document.activeElement)))
+        await page.keyboard.press(tab);
+      await expect(card).toBeInViewport({ ratio: 1 });
+    }
 
     // A mouse drags the row back; the press opens and selects nothing.
     const popups = [];

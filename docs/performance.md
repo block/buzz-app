@@ -166,3 +166,30 @@ moves these numbers adds its row.
 | --- | --- | --- | --- | --- | --- |
 | 2026-11-05 (`83c48be0aa`, before scrolling fixes) | 88 ms | 77 | 208 | 48 | 233 ms |
 | 2026-11-24 (`20c9e4c154`, `main`) | 31 ms | 12 | 27 | 0 | 0 ms |
+
+### Browser thread measurements
+
+Paired browser ABBA medians (`bin/pnpm perf`, six samples per arm on one idle
+Apple silicon macOS host, 2026-12-09) comparing unvirtualized `ThreadPanel`
+(`main`, `cd08582b06` with `#4909`–`#4912`) against virtualized `ThreadPanel`.
+
+Chromium (`--scenario thread --cpu 4`):
+
+| Case | Mounted rows | `firstRowsMs` | `durationMs` | `taskMs` | `layoutMs` | `styleMs` | `loafBlockingMs` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `thread-scroll-open` | 442 → 7 | 5,924 → 1,588 ms | 6,141 → 1,809 ms | 5,920 → 1,498 ms | 428 → 47.7 ms | 860 → 86.2 ms | 3,904 → 534 ms |
+| `thread-scroll-fling` | 442 → 10 | — | 1,349 → 1,468 ms | 1,145 → 1,060 ms | 268 → 83.7 ms | 139 → 197 ms | 71.4 → 2.9 ms |
+| `thread-scroll-reverse` | 442 → 11 | — | 2,551 → 2,570 ms | 2,174 → 2,070 ms | 463 → 174 ms | 236 → 408 ms | 162 → 2.9 ms |
+| `thread-unread-open-60` | 58 → 7 | 1,253 → 877 ms | 1,478 → 1,100 ms | 1,383 → 858 ms | 68.8 → 39.4 ms | 163 → 78.9 ms | 791 → 384 ms |
+| `thread-unread-open-200` | 193 → 7 | 3,184 → 1,590 ms | 3,409 → 1,815 ms | 3,120 → 1,105 ms | 189 → 38.0 ms | 410 → 80.9 ms | 1,933 → 412 ms |
+| `thread-open-rich` | 101 → 8 | — | 2,772 → 1,460 ms | 2,575 → 1,182 ms | 129 → 38.3 ms | 334 → 141 ms | 899 → 461 ms |
+| `thread-close-rich` | 101 → 8 | — | 626 → 732 ms | 334 → 380 ms | 8.3 → 5.8 ms | 23.8 → 47.1 ms | 144 → 86.8 ms |
+| `thread-reopen-rich` | 101 → 8 | — | 2,712 → 1,162 ms | 2,458 → 858 ms | 96.0 → 33.1 ms | 319 → 99.6 ms | 649 → 343 ms |
+
+WebKit (`--scenario thread-scroll --browser webkit`):
+
+| Case | Mounted rows | `firstRowsMs` | `durationMs` | `rafP95GapMs` | `rafMaxGapMs` | `rafGapsOver33` | `domGapFrames` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `thread-scroll-open` | 442 → 7 | 2,806 → 728 ms | 2,826 → 931 ms | — | — | — | — |
+| `thread-scroll-fling` | 442 → 11 | — | 1,088 → 833 ms | 32.0 → 25.0 ms | 37.5 → 26.5 ms | 1.0 → 0.0 | 0 → 0 |
+| `thread-scroll-reverse` | 442 → 11 | — | 1,904 → 1,302 ms | 33.5 → 24.0 ms | 45.0 → 26.5 ms | 4.0 → 0.0 | 0 → 0 |

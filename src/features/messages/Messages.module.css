@@ -1351,6 +1351,18 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   margin: 0;
   padding: 0;
 }
+.threadList[data-total-top-level] {
+  position: relative;
+}
+.threadList[data-total-top-level] > [data-owner] {
+  position: absolute;
+  inset-inline: 0;
+}
+/* Absolute owners establish a formatting context. The first unread line's
+   leading margin used to collapse against the header in normal flow. */
+[data-first-owner] > .newMessages:first-child {
+  margin-block-start: 0;
+}
 /* A thread notice keeps its recovery aligned beneath its text. */
 .threadNotice {
   flex-shrink: 0;

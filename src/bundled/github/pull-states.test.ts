@@ -2405,3 +2405,17 @@ it("keeps only the most recently used diffs and forgets idle ones", async () => 
     vi.useRealTimers();
   }
 });
+
+it("reads a pull request's details ahead of its panel with gh, and never from the public API", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  const gh = ghFor(() => ({ r0: full() }));
+  const states = createPullStates(gh);
+  states.ahead(pull);
+  await vi.waitFor(() => expect(states.get(pull)).toHaveProperty("details"));
+  expect(listings(gh)).toHaveLength(1);
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  createPullStates(undefined).ahead(pull);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetch).not.toHaveBeenCalled();
+});

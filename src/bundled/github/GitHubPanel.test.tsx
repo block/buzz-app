@@ -24,6 +24,11 @@ import { GitHubPanel, REFRESH_MS } from "./index";
 vi.mock("./PullConversation", () => ({ PullConversation: () => null }));
 import { createPanelMemory } from "./panel-memory";
 import { createPullStates } from "./pull-states";
+import {
+  createGitHubObjects,
+  OBJECT_FRESH_MS,
+  OBJECT_RETAIN_MS,
+} from "./object";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { PanelWorkspace } from "../../features/panels/PanelWorkspace";
 import { PanelHeadingContext } from "../../features/panels/PanelHeading";
@@ -413,6 +418,82 @@ it.each([
     ).toHaveAttribute("href", target);
   },
 );
+
+it("shows an issue's title and state from its link while it loads, then what it read", async () => {
+  const target = "https://github.com/example/project/issues/2";
+  let answer!: (response: Response) => void;
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({ title: "Crash on start", state: "open" }),
+      )
+      .mockReturnValueOnce(new Promise<Response>((done) => (answer = done))),
+  );
+  const states = createPullStates(undefined);
+  const unwatch = states.watch(target, () => {});
+  await waitFor(() => expect(states.get(target)).toBeDefined());
+  render(<GitHubPanel target={target} close={() => {}} states={states} />);
+  expect(screen.getByRole("heading", { name: "Crash on start" })).toBeVisible();
+  expect(screen.getByText("open")).toBeVisible();
+  expect(screen.getByRole("status")).toHaveTextContent("Loading");
+  answer(
+    Response.json({
+      title: "Crash on start",
+      state: "closed",
+      body: "It stops at once.",
+    }),
+  );
+  expect(await screen.findByText("It stops at once.")).toBeVisible();
+  expect(screen.getByText("closed")).toBeVisible();
+  expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  unwatch();
+});
+
+it("shows an issue read before at once when opened again, then what it reads now", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const target = "https://github.com/example/project/issues/2";
+    let answer!: (response: Response) => void;
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ title: "Crash on start" }))
+      .mockReturnValueOnce(new Promise<Response>((done) => (answer = done)));
+    vi.stubGlobal("fetch", fetch);
+    const objects = createGitHubObjects(undefined);
+    const panel = () => (
+      <GitHubPanel target={target} close={() => {}} objects={objects} />
+    );
+    const first = render(panel());
+    await screen.findByRole("heading", { name: "Crash on start" });
+    first.unmount();
+    // Opened again at once, what was just read is what it shows.
+    const second = render(panel());
+    expect(
+      screen.getByRole("heading", { name: "Crash on start" }),
+    ).toBeVisible();
+    second.unmount();
+    expect(fetch).toHaveBeenCalledOnce();
+    vi.setSystemTime(Date.now() + OBJECT_FRESH_MS);
+    render(panel());
+    expect(
+      screen.getByRole("heading", { name: "Crash on start" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    answer(Response.json({ title: "Crash on start, fixed" }));
+    await screen.findByRole("heading", { name: "Crash on start, fixed" });
+    // Past its time it is not shown as if current.
+    cleanup();
+    vi.setSystemTime(Date.now() + OBJECT_RETAIN_MS);
+    fetch.mockReturnValueOnce(new Promise<Response>(() => {}));
+    render(panel());
+    expect(screen.getByRole("status")).toHaveTextContent("Loading");
+    expect(screen.queryByRole("heading")).not.toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it.each([400])(
   "keeps the PR title and prominent external recovery action usable after API failure %s",
@@ -2689,6 +2770,38 @@ it("reads GitHub each time the panel opens, even with the details just read", as
   expect(gh).toHaveBeenCalledOnce();
   render(panel());
   await waitFor(() => expect(gh).toHaveBeenCalledTimes(2));
+});
+
+it("shows a pull request's title and state from its link while its details load", async () => {
+  let answer!: (data: ReturnType<typeof pullData>) => void;
+  const gh = vi
+    .fn()
+    .mockResolvedValueOnce(pullData())
+    .mockReturnValueOnce(
+      new Promise<ReturnType<typeof pullData>>((done) => (answer = done)),
+    );
+  const states = createPullStates(gh as unknown as GitHubCli);
+  const unwatch = states.watch(pull, () => {});
+  await waitFor(() => expect(states.get(pull)).toBeDefined());
+  render(
+    <GitHubPanel
+      target={pull}
+      close={() => {}}
+      gh={gh as unknown as GitHubCli}
+      states={states}
+    />,
+  );
+  expect(
+    screen.getByRole("heading", { name: "Private change #9" }),
+  ).toBeVisible();
+  expect(screen.getByText("open")).toBeVisible();
+  expect(screen.getByRole("status")).toHaveTextContent("Loading");
+  answer(pullData());
+  await waitFor(() =>
+    expect(screen.queryByRole("status")).not.toBeInTheDocument(),
+  );
+  expect(screen.getByText("Why it changes")).toBeVisible();
+  unwatch();
 });
 
 it("shows public checks the store read for the head, without gh", async () => {

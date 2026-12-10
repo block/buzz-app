@@ -522,6 +522,10 @@
   width: var(--space-5);
   flex: 0 0 var(--space-5);
 }
+/* Hears the pointer for the link around it, and takes no box of its own. */
+.linkIntent {
+  display: contents;
+}
 /* The sidebar's icon and a message link's icon take one colour per state, as
    the panel's chip above does; a link's text stays a link. Open, merged and
    an issue completed use the icon-tier roles: the chip's step-12 text inks are

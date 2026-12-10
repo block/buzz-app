@@ -1,5 +1,22 @@
 use std::{collections::BTreeMap, path::Path};
 
+// Watch .env.local for Cargo rebuilds. In CI (CI=true), skip watching an absent
+// .env.local so Cargo does not treat a missing path as permanently dirty and
+// recompile on every invocation. Locally, always watch it so a newly created
+// .env.local triggers a rebuild.
+#[cfg_attr(test, allow(dead_code))]
+pub fn watch_local_env(path: &Path) {
+    println!("cargo:rerun-if-env-changed=CI");
+    if should_watch_local_env(path.exists(), std::env::var("CI").ok().as_deref()) {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
+}
+
+#[cfg_attr(test, allow(dead_code))]
+pub fn should_watch_local_env(exists: bool, ci: Option<&str>) -> bool {
+    exists || ci != Some("true")
+}
+
 // Parse without mutating the process environment. Never propagate dotenv errors:
 // they can contain complete lines, including unrelated local credentials.
 pub fn load(

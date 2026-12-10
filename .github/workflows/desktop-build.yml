@@ -107,13 +107,11 @@ jobs:
           echo "RUSTUP_TOOLCHAIN=$version" >> "$GITHUB_ENV"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       # Previews from main save; stable and beta tags only restore main's cache.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: $/.github/actions/rust-cache
         with:
-          key: macos-prerelease-${{ matrix.arch }}-${{ hashFiles('Cargo.toml', 'vendor/crypto_box/**') }}
+          key: macos-prerelease-${{ matrix.arch }}
           cache-all-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Normalize vendored crate mtimes
-        run: TZ=UTC find vendor/crypto_box -type f -exec touch -t 202001010000 {} +
 
       - name: Set release version
         id: version
@@ -359,13 +357,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "RUSTUP_TOOLCHAIN=$env:RUST_VERSION" >> $env:GITHUB_ENV
       # Previews from main save; stable and beta tags only restore main's cache.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: $/.github/actions/rust-cache
         with:
-          key: windows-release-${{ hashFiles('Cargo.toml', 'vendor/crypto_box/**') }}
+          key: windows-release
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Normalize vendored crate mtimes
-        shell: pwsh
-        run: Get-ChildItem -Recurse -File vendor/crypto_box | ForEach-Object { $_.LastWriteTimeUtc = [datetime]'2020-01-01T00:00:00Z' }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ steps.pins.outputs.node }}
@@ -455,12 +450,10 @@ jobs:
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - uses: cashapp/activate-hermit@8b06fc4d5d6244e2dda86b9fedcfd10510f03483 # v1.1.6
       # Previews from main save; stable and beta tags only restore main's cache.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: $/.github/actions/rust-cache
         with:
-          key: linux-release-${{ hashFiles('Cargo.toml', 'vendor/crypto_box/**') }}
+          key: linux-release
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Normalize vendored crate mtimes
-        run: TZ=UTC find vendor/crypto_box -type f -exec touch -t 202001010000 {} +
       - run: pnpm install --frozen-lockfile
       - name: Install pinned AppImage repacking tools
         run: |

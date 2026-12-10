@@ -141,17 +141,10 @@ jobs:
           BUZZ_TEST_WORKERS: "2"
           CLAUDE_PROTECTION_BIN: ${{ runner.temp }}/protected-claude-test/claude
         run: ./bin/node scripts/ci-test-report.mjs kind=vitest report=test-results/protection/native-vitest.json evidence=test-results/protection/native-timing.json title="Native security hooks" -- ./bin/pnpm exec vitest run src/bundled/claude-code/protection.live.test.ts --reporter=default --reporter=json --outputFile=test-results/protection/native-vitest.json
-      # rust-cache hashes workspace member manifests, not the virtual root
-      # Cargo.toml or excluded path patches. Hash both so profile or patch
-      # changes invalidate the cache instead of reusing a poisoned target/.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: $/.github/actions/rust-cache
         with:
-          key: agent-protection-${{ hashFiles('Cargo.toml', 'vendor/crypto_box/**') }}
+          key: agent-protection
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # actions/checkout resets vendored path-crate mtimes to now, invalidating
-      # crypto_box and its mesh-llm dependents on every cached build.
-      - name: Normalize vendored crate mtimes
-        run: TZ=UTC find vendor/crypto_box -type f -exec touch -t 202001010000 {} +
       - name: Native approval-state, window-state, Writing Tools and device-bound tests
         run: |
           mkdir -p test-results/protection
@@ -213,12 +206,10 @@ jobs:
         uses: taiki-e/install-action@0fd46367812ee04360509b4169d9f659d6892bb2 # v2.79.15
         with:
           tool: cargo-nextest@0.9.136
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: $/.github/actions/rust-cache
         with:
-          key: native-${{ hashFiles('Cargo.toml', 'vendor/crypto_box/**') }}
+          key: native
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Normalize vendored crate mtimes
-        run: TZ=UTC find vendor/crypto_box -type f -exec touch -t 202001010000 {} +
       - name: Dependency policy
         run: |
           ./bin/cargo-deny --locked check
@@ -340,13 +331,10 @@ jobs:
           rustup toolchain install $version --profile minimal --component clippy
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "RUSTUP_TOOLCHAIN=$version" >> $env:GITHUB_ENV
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: $/.github/actions/rust-cache
         with:
-          key: windows-native-${{ hashFiles('Cargo.toml', 'vendor/crypto_box/**') }}
+          key: windows-native
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Normalize vendored crate mtimes
-        shell: pwsh
-        run: Get-ChildItem -Recurse -File vendor/crypto_box | ForEach-Object { $_.LastWriteTimeUtc = [datetime]'2020-01-01T00:00:00Z' }
       - name: Exercise FFmpeg recovery on the Windows host
         if: inputs.ffmpeg_acceptance
         run: cargo test -p Buzz --lib --locked ffmpeg_install::tests::host_installation -- --ignored --nocapture
@@ -471,9 +459,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: $/.github/actions/rust-cache
         with:
-          key: browser-fixture-${{ hashFiles('Cargo.toml', 'vendor/crypto_box/**') }}
+          key: browser-fixture
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build native browser fixture
         timeout-minutes: 8

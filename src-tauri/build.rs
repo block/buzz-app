@@ -427,11 +427,7 @@ fn configure_federated_identity() {
     println!("cargo:rerun-if-env-changed=BUZZ_DEV_VIEWER");
     let local = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap())
         .join("../.env.local");
-    // Skip absent .env.local so Cargo does not treat a missing path as
-    // permanently dirty and recompile on every invocation.
-    if local.exists() {
-        println!("cargo:rerun-if-changed={}", local.display());
-    }
+    build_env::watch_local_env(&local);
     let servers = federated_identity_servers(&local, |key| std::env::var(key).ok());
     if !servers.is_empty() {
         println!(

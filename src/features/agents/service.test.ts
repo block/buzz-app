@@ -22957,6 +22957,10 @@ it("keeps newer live listings when a reconnect read returns older ones", async (
   expect(service.find(sibling)?.name).toBe("Far Live");
 });
 
+/** What a hosted type says of a creation that asks for a shared agent. */
+const asksShared = (config: unknown) =>
+  (config as { shared?: boolean } | undefined)?.shared === true;
+
 it("keeps a shared setup under its own key, apart from what an older build reads, and finishes it without signing", async () => {
   const storage = memoryStorage();
   const activateShared = vi.fn(async (_: { pubkey: string }) => {});
@@ -22965,9 +22969,16 @@ it("keeps a shared setup under its own key, apart from what an older build reads
     const { type, remote } = cloud();
     remote.provision.mockResolvedValue({ pubkey: hostedKey, shared: true });
     activateShared.mockRejectedValueOnce(new Error("not ready"));
-    plugin.agents.register({ ...type, remote: { ...remote, activateShared } });
+    plugin.agents.register({
+      ...type,
+      remote: { ...remote, activateShared, asksShared },
+    });
     await expect(
-      service.create({ type: "example/cloud", name: "Sky" }),
+      service.create({
+        type: "example/cloud",
+        name: "Sky",
+        config: { shared: true },
+      }),
     ).rejects.toThrow("not ready");
   }
   // What an older build reads is untouched; the shared setup is elsewhere.
@@ -22982,9 +22993,16 @@ it("keeps a shared setup under its own key, apart from what an older build reads
   // After a restart it finishes from that key: nothing is signed.
   const { service, plugin, authorize } = await setup({ storage });
   const { type, remote } = cloud();
-  plugin.agents.register({ ...type, remote: { ...remote, activateShared } });
+  plugin.agents.register({
+    ...type,
+    remote: { ...remote, activateShared, asksShared },
+  });
   expect(service.find(hostedKey)).toMatchObject({ unfinished: true });
-  await service.create({ type: "example/cloud", name: "Sky" });
+  await service.create({
+    type: "example/cloud",
+    name: "Sky",
+    config: { shared: true },
+  });
   expect(activateShared).toHaveBeenCalledTimes(2);
   expect(authorize).not.toHaveBeenCalled();
   expect(remote.activate).not.toHaveBeenCalled();
@@ -23016,6 +23034,77 @@ it("keeps an owner's own setup where an older build reads it, and finishes it by
   await service.create({ type: "example/cloud", name: "Sky" });
   expect(authorize).toHaveBeenCalledWith(hostedKey, expect.any(AbortSignal));
   expect(remote.activate).toHaveBeenCalledOnce();
+});
+
+describe("a new hosted creation beside an unfinished setup of the other kind", () => {
+  const other = "5".repeat(64);
+  async function pending(first: "shared" | "personal") {
+    const storage = memoryStorage();
+    const { service, plugin, authorize } = await setup({ storage });
+    const { type, remote } = cloud();
+    const activateShared = vi.fn(async (_: { pubkey: string }) => {});
+    plugin.agents.register({
+      ...type,
+      remote: { ...remote, asksShared, activateShared },
+    });
+    const sharedFirst = first === "shared";
+    remote.provision.mockResolvedValueOnce({
+      pubkey: hostedKey,
+      ...(sharedFirst ? { shared: true as const } : {}),
+    });
+    (sharedFirst ? activateShared : remote.activate).mockRejectedValueOnce(
+      new Error("not ready"),
+    );
+    await expect(
+      service.create({
+        type: "example/cloud",
+        name: "Helper",
+        config: sharedFirst ? { shared: true } : {},
+      }),
+    ).rejects.toThrow("not ready");
+    authorize.mockClear();
+    activateShared.mockClear();
+    remote.activate.mockClear();
+    return { service, remote, authorize, activateShared, storage };
+  }
+
+  it("makes a personal agent beside a pending shared one, signing for it, and leaves the shared one alone", async () => {
+    const { service, remote, authorize, activateShared, storage } =
+      await pending("shared");
+    remote.provision.mockResolvedValueOnce({ pubkey: other });
+    await service.create({
+      type: "example/cloud",
+      name: "Helper",
+      config: {},
+    });
+    expect(remote.provision).toHaveBeenCalledTimes(2);
+    expect(authorize).toHaveBeenCalledWith(other, expect.any(AbortSignal));
+    expect(remote.activate).toHaveBeenCalledOnce();
+    expect(activateShared).not.toHaveBeenCalled();
+    expect(service.find(other)?.unfinished).toBeUndefined();
+    expect(service.find(hostedKey)).toMatchObject({ unfinished: true });
+    expect(storage.get("buzz.agents.unfinished.shared.v1")).toContain(
+      hostedKey,
+    );
+  });
+
+  it("makes a shared agent beside a pending personal one, signing nothing, and leaves the personal one alone", async () => {
+    const { service, remote, authorize, activateShared, storage } =
+      await pending("personal");
+    remote.provision.mockResolvedValueOnce({ pubkey: other, shared: true });
+    await service.create({
+      type: "example/cloud",
+      name: "Helper",
+      config: { shared: true },
+    });
+    expect(remote.provision).toHaveBeenCalledTimes(2);
+    expect(authorize).not.toHaveBeenCalled();
+    expect(activateShared).toHaveBeenCalledOnce();
+    expect(remote.activate).not.toHaveBeenCalled();
+    expect(service.find(other)?.unfinished).toBeUndefined();
+    expect(service.find(hostedKey)).toMatchObject({ unfinished: true });
+    expect(storage.get("buzz.agents.unfinished.v1")).toContain(hostedKey);
+  });
 });
 
 it("creates a hosted agent through its provider, attesting the key it returns", async () => {

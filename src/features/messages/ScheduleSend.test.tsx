@@ -70,7 +70,9 @@ async function openList(
       new RegExp(`^${count} scheduled ${count === 1 ? "message" : "messages"}`),
     ),
   ).toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "View" }));
+  await user.click(
+    screen.getByRole("button", { name: "View scheduled messages" }),
+  );
 }
 
 async function rowAction(
@@ -353,7 +355,9 @@ it("refreshes through the release window without re-renders postponing the timer
     vi.advanceTimersByTime(45_000);
   });
   expect(s.refresh).toHaveBeenCalledTimes(2);
-  fireEvent.click(screen.getByRole("button", { name: "View" }));
+  fireEvent.click(
+    screen.getByRole("button", { name: "View scheduled messages" }),
+  );
   expect(s.refresh).toHaveBeenCalledTimes(3);
 });
 

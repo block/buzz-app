@@ -1069,6 +1069,14 @@ function Composer({
   // subscribe only while they could seed. Nothing is loaded here: the host
   // owns the window.
   const presented = active && shown;
+  const presentedRef = useRef(presented);
+  presentedRef.current = presented;
+  useEffect(
+    () => () => {
+      presentedRef.current = false;
+    },
+    [],
+  );
   useShowingDraft(scope, draftKey, presented);
   const seeking =
     seedsFromWindow &&
@@ -4183,10 +4191,31 @@ function Composer({
               notify(`Message scheduled for ${formatDue(at)}`, "success", {
                 label: "Edit",
                 onClick: () => {
-                  const item = main.scheduledSends
+                  const scheduled = main.scheduledSends;
+                  const item = scheduled
                     ?.snapshot()
                     .schedules.find((entry) => entry.id === id);
-                  if (item) requestScheduledEdit(item);
+                  if (
+                    !scheduled?.limits.accepting ||
+                    !item ||
+                    item.state !== "pending" ||
+                    item.unconfirmed ||
+                    !item.message
+                  ) {
+                    notify(
+                      "This scheduled message can no longer be edited.",
+                      "info",
+                    );
+                    return;
+                  }
+                  requestScheduledEdit(item);
+                  if (!presentedRef.current)
+                    onOpenLink?.(
+                      conversationLink(
+                        item.channelId ?? channelId,
+                        item.rootId,
+                      ),
+                    );
                 },
               });
               return "";

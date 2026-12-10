@@ -467,6 +467,7 @@ export function ComposerScheduledBar({
             type="button"
             variant="link"
             size="caption"
+            aria-label="View scheduled messages"
             onClick={openList}
           >
             View

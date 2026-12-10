@@ -47,10 +47,37 @@ test("scheduling a draft shows the inline bar and recovers via toast Edit", asyn
   await expect(page.getByText("Scheduled message updated")).toBeVisible();
   await expect(bar).toBeVisible();
 
-  await bar.getByRole("button", { name: "View" }).click();
+  await bar.getByRole("button", { name: "View scheduled messages" }).click();
   const dialog = page.getByRole("dialog", { name: "Scheduled messages" });
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText(
     "Remember to cut the beta release before noon and ping the release channel",
+  );
+});
+
+test("toast Edit returns to the scheduled message's conversation after switching channels", async ({
+  page,
+  app,
+}) => {
+  await page.goto(app.origin);
+  await page.getByRole("button", { name: "Alpha", exact: true }).click();
+
+  const composer = page.getByRole("textbox", { name: /^Message/ });
+  await composer.click();
+  await page.keyboard.type("Follow up tomorrow morning");
+  await page.getByRole("button", { name: "Schedule send" }).click();
+  await page.getByRole("menuitem", { name: /^Send tomorrow at 9am/ }).click();
+
+  await page.getByRole("button", { name: "Beta", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: /Beta/ })).toBeVisible();
+
+  await page
+    .locator("[data-sonner-toast]")
+    .getByRole("button", { name: "Edit" })
+    .click();
+
+  await expect(page.getByText(/^Editing message scheduled for /)).toBeVisible();
+  await expect(page.getByRole("textbox", { name: /Alpha/ })).toContainText(
+    "Follow up tomorrow morning",
   );
 });

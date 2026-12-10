@@ -2142,13 +2142,17 @@ export const test = base.extend({
         return;
       }
       if (scheduledSends && event.kind === 30360) {
-        // A changed instruction replaces the one with its address; a new one appends.
+        // A changed instruction replaces the one with its address; boolean
+        // fixtures also accept newly scheduled messages.
         const d = event.tags.find(([key]) => key === "d")?.[1];
         const index = scheduledInstructions.findIndex((item) =>
           item.tags.some(([key, value]) => key === "d" && value === d),
         );
         if (index >= 0) scheduledInstructions[index] = event;
-        else scheduledInstructions.push(event);
+        else {
+          expect(scheduledSends).toBe(true);
+          scheduledInstructions.push(event);
+        }
         report.scheduledPublications ??= [];
         report.scheduledPublications.push(event);
         relay?.publish(community, event, { requireSubscriber: false });

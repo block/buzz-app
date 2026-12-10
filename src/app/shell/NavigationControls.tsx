@@ -5,8 +5,21 @@ import {
   ArrowRightIcon,
 } from "../../shared/design-system/icons/index";
 import type { Navigation } from "../../features/navigation/controller";
-export function NavigationControls({ navigation }: { navigation: Navigation }) {
+import type { NavigationControlsService } from "../../features/navigation/controls";
+import {
+  ContributionBoundary,
+  contributionKey,
+} from "../../features/conversation/ContributionBoundary";
+
+export function NavigationControls({
+  navigation,
+  controls,
+}: {
+  navigation: Navigation;
+  controls: NavigationControlsService;
+}) {
   const state = useSyncExternalStore(navigation.subscribe, navigation.snapshot);
+  const entries = useSyncExternalStore(controls.subscribe, controls.snapshot);
   return (
     <nav
       className="flex shrink-0 items-center gap-0"
@@ -32,6 +45,11 @@ export function NavigationControls({ navigation }: { navigation: Navigation }) {
         onClick={navigation.forward}
         icon={<ArrowRightIcon size={16} aria-hidden="true" />}
       />
+      {entries.map((entry) => (
+        <ContributionBoundary key={contributionKey(entry)} fallback={null}>
+          <entry.component />
+        </ContributionBoundary>
+      ))}
     </nav>
   );
 }

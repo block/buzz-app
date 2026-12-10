@@ -22,6 +22,7 @@ export type PluginButtonProps = Readonly<{
   /** Shown as the host's tooltip. */
   title?: string | undefined;
   "aria-label"?: string | undefined;
+  "aria-pressed"?: boolean | undefined;
 }>;
 
 // No `autoFocus`: in a Dialog it focuses the Input before the Dialog records
@@ -524,6 +525,10 @@ export type PluginPopoverProps = Readonly<
     open?: boolean | undefined;
     defaultOpen?: boolean | undefined;
     onOpenChange?: ((open: boolean) => void) | undefined;
+    /** Choose the popup's initial focus or let the host choose. */
+    initialFocus?: (() => HTMLElement | null) | undefined;
+    /** Return focus to an invoking element, or true for the trigger. */
+    finalFocus?: (() => HTMLElement | boolean) | undefined;
     /** Shown before `label`, or alone. */
     icon?: ReactElement | undefined;
     disabled?: boolean | undefined;

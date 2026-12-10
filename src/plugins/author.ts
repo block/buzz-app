@@ -258,6 +258,7 @@ export type {
   OpenResult,
   OpenFailure,
 } from "../features/navigation/controller";
+export type { NavigationControl } from "../features/navigation/controls";
 export type {
   OpenTarget,
   NavigationScope,

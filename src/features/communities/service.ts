@@ -76,6 +76,8 @@ export type CommunityReader = {
   /** The current viewer's joined community's session state, only if a session
    * is already retained for it. Never connects or promotes one. */
   retained(scope: NavigationScope): RelaySnapshot | undefined;
+  /** Whether this account still knows the community. Does not grant access. */
+  includes?(scope: NavigationScope): boolean;
 };
 /** Known-community sync for its one upload owner: read the record and the
  * outbox, write back what the server settled and the memberships a server
@@ -605,6 +607,13 @@ export function createCommunities(
       if (from === -1 || to === -1 || from === to) return;
       memberships.splice(to, 0, ...memberships.splice(from, 1));
       update({ memberships });
+    },
+    includes({ viewer, communityOrigin }: NavigationScope) {
+      const { id } = communityDestination(communityOrigin);
+      return (
+        viewer === state.viewer &&
+        state.memberships.some((membership) => membership.id === id)
+      );
     },
     retained({ viewer, communityOrigin }: NavigationScope) {
       const { id } = communityDestination(communityOrigin);

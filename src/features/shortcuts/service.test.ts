@@ -362,15 +362,19 @@ it("resolves user overrides at match time for plugin and host bindings", async (
   const b = browser(),
     root = new Context(),
     calls: string[] = [];
+  let hint: (() => string | undefined) | undefined;
   const overrides = new Map<string, readonly KeyBinding[]>();
   const runtime = new PluginRuntime(root, async (info) => ({
     inject: ["shortcuts"],
     apply(ctx) {
-      ctx.shortcuts.register(
-        shortcut(() => {
+      hint = () => ctx.shortcuts.hint?.("action")?.label;
+      ctx.shortcuts.register({
+        ...shortcut(),
+        onKeyDown(event) {
+          expect(event.metaKey).toBe(true);
           calls.push(`${info.manifest.id}:${info.revision}`);
-        }),
-      );
+        },
+      });
     },
   }));
   const service = new ShortcutsService(root, b.host, {
@@ -379,10 +383,12 @@ it("resolves user overrides at match time for plugin and host bindings", async (
   try {
     runtime.reconcile([plugin("a")]);
     await vi.waitFor(() => expect(service.snapshot()).toHaveLength(1));
+    expect(hint?.()).toBe("Command K");
     // No override: the registered default applies.
     b.key();
     expect(calls).toEqual(["a:one"]);
     overrides.set("a/action", [{ key: "p", mod: true, shift: true }]);
+    expect(hint?.()).toBe("Shift Command P");
     expect(b.key().defaultPrevented).toBe(false);
     expect(b.key("p", { shiftKey: true }).defaultPrevented).toBe(true);
     expect(calls).toEqual(["a:one", "a:one"]);

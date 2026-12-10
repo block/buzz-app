@@ -827,6 +827,7 @@ function ForwardMessageDialog({
                       (!row && !recovered) ||
                       typed,
                     onDraftChange: setDraft,
+                    sendButton: false,
                     submit: (next) => void submit(next),
                   }}
                 />

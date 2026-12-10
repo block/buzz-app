@@ -38,6 +38,8 @@ const history = (page) =>
 // One mouse wheel notch, about 124px.
 const NOTCH = 6554 * 31 * (40 / 65536);
 const BLOCK = 400;
+// A step whose half is clearly past expectAnchor's 4px tolerance.
+const STEP = 14;
 
 // A pointer held over history holds the row the reader reads while an older
 // page lands above it.
@@ -97,16 +99,18 @@ async function nearEnd(page, gap) {
   expect(Math.abs(at - gap)).toBeLessThan(2);
 }
 
-// Wheel one notch toward older rows. Right after the glide's sixth scrollTop
-// write, its longest step, in the same frame, swap the block for a shorter
-// one, as a content change would, so the new scroll end lands halfway between
-// the last scroll event's offset and that write. Measuring the step from the
-// end undoes half of it; the scroll range caps any larger error. Returns the
-// last sampled offset, the write and the scroll maximum at Virtua's
-// list-height commit.
+// Wheel one notch toward older rows. Right after the first glide write that
+// moves at least STEP px from the last scroll event's offset, in the same
+// frame, swap the block for a shorter one, as a content change would, so the
+// new scroll end lands halfway between that offset and the write. Measuring
+// the step from the end undoes half of it; the scroll range caps any larger
+// error. Steps depend on frame timing, so this waits for one long enough
+// rather than counting frames. Returns the last sampled offset, the write and
+// the scroll maximum at Virtua's list-height commit, or no commit when no
+// step was long enough.
 const glideAndShrink = (page, id) =>
   history(page).evaluate(
-    async (e, [id, deltaY, height]) => {
+    async (e, [id, deltaY, height, minimum]) => {
       const list = e.querySelector("ol");
       let sampled = e.scrollTop;
       let written;
@@ -140,7 +144,8 @@ const glideAndShrink = (page, id) =>
         // Registered after the glide's own callback each frame: runs after
         // its write.
         const step = () => {
-          if (++frames < 6) return requestAnimationFrame(step);
+          if (sampled - e.scrollTop < minimum)
+            return ++frames < 30 ? requestAnimationFrame(step) : resolve();
           const block = e.querySelector("[data-test-block]");
           const shrink =
             e.scrollHeight - e.clientHeight - (sampled + e.scrollTop) / 2;
@@ -158,7 +163,7 @@ const glideAndShrink = (page, id) =>
         await new Promise(requestAnimationFrame);
       return { prevented: event.defaultPrevented, commit };
     },
-    [id, -NOTCH, BLOCK],
+    [id, -NOTCH, BLOCK, STEP],
   );
 
 test("a held reader keeps a smooth scroll toward older rows when a row shrinks in its frame", async ({
@@ -171,6 +176,10 @@ test("a held reader keeps a smooth scroll toward older rows when a row shrinks i
     const reader = await anchor(page);
     const { prevented, commit } = await glideAndShrink(page, reader.id);
     expect(prevented).toBe(true);
+    expect(
+      commit,
+      `a glide step of ${STEP}px, then a list commit`,
+    ).toBeTruthy();
     // Virtua committed the shorter list before the step's scroll event. The
     // new end stayed past the step's offset, and far enough below the last
     // scroll event's offset that measuring from the end would move the row.

@@ -645,6 +645,22 @@ test("sidebar page rows and titlebar controls remain reachable through scale and
   await page
     .locator(".shell-header")
     .evaluate((header) => header.classList.add("shell-header-mac"));
+  // The native traffic lights don't scale with text, so the first history
+  // control starts at the same window position at every text scale.
+  for (const scale of [0.8, 1, 2]) {
+    await page.evaluate((scale) => {
+      document.documentElement.style.fontSize = `${scale * 100}%`;
+    }, scale);
+    await expect
+      .poll(() =>
+        page
+          .locator(".shell-history")
+          .evaluate((history) =>
+            Math.round(history.firstElementChild.getBoundingClientRect().x),
+          ),
+      )
+      .toBe(88);
+  }
   for (const scale of [1, 2]) {
     await page.evaluate((scale) => {
       document.documentElement.style.fontSize = `${scale * 100}%`;

@@ -260,10 +260,13 @@
   .shell-history > .navigation-item {
     flex-shrink: 1;
   }
+  /* The native traffic lights keep their size at every text scale, so the
+     history starts a fixed 88px from the window edge (80px past the header's
+     inline padding at 100%) instead of a rem width that shrinks under them. */
   .shell-header-mac .shell-history::before {
     content: "";
     flex: none;
-    width: calc(var(--space-16) + var(--space-4));
+    width: calc(88px - var(--space-2));
   }
   .shell-actions-fixed {
     display: flex;

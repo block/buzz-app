@@ -259,7 +259,7 @@ test("link previews draw web cards below messages and let a plugin claim its own
 
     // The host holds an opted-in card to the small slot, and clips it there;
     // a card that hasn't opted in keeps the size it draws.
-    const tall = rows.nth(8);
+    const tall = rows.nth(9);
     const shown = await tall.evaluate((row) =>
       ["rail", "free"].map((id) => {
         const card = row.querySelector(`[data-tall-card=${id}]`);
@@ -383,7 +383,7 @@ test("the viewer's own link previews end at the bubble's edge and scroll from th
     await expect(
       page
         .locator('[data-message-id="own-wide"]')
-        .getByRole("link", { name: /Page at h\.example\.org/ }),
+        .getByRole("link", { name: /Page at r\.example\.org/ }),
     ).toBeAttached();
     const wide = await edges("own-wide");
     expect(wide.overflow).toBeGreaterThan(0);

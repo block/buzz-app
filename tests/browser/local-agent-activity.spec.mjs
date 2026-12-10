@@ -457,21 +457,18 @@ test("Stop in a top-level mention's thread activity stops its work", async ({
   ).toBeVisible();
   const live = thread.locator("[data-conversation-activity]");
   await expect(live.getByText("Local tester", { exact: true })).toBeVisible();
-  // The live dots offer the same request's Stop on hover, without resizing.
+  // The live dots offer the same request's Stop on hover.
   const dots = live.getByRole("button", { name: /^Activity: .+ working$/ });
   const liveStop = live.getByRole("button", {
     name: "Stop Local tester",
     exact: true,
   });
-  await page.mouse.move(0, 0);
-  const resting = await dots.boundingBox();
   // Stop covers the end of the dots-only bubble once shown; hover its start.
   await dots.hover({ position: { x: 8, y: 8 } });
   await liveStop.click({ trial: true });
   await expect(
     page.getByRole("dialog", { name: "Working now", exact: true }),
   ).toHaveCount(0);
-  expect(await dots.boundingBox()).toEqual(resting);
   // The keyboard reaches the same Stop from the bubble.
   await page.mouse.move(0, 0);
   await dots.focus();
@@ -1031,6 +1028,174 @@ test.describe("Inline threads", () => {
     ).toBeVisible();
     await expect(page.locator("[data-details-sheet-surface]")).toHaveCount(0);
   });
+});
+
+// Hover and focus geometry, and which focus counts as keyboard focus, need a
+// real browser. A Solo chat keeps the turn's bubble in the main timeline.
+test.describe("A Solo chat turn's inline Stop", () => {
+  test.use({ soloChannels: ["alpha"] });
+  const tabKey = (browserName) =>
+    browserName === "webkit" && process.platform === "darwin"
+      ? "Alt+Tab"
+      : "Tab";
+  // Starts one working request. The follow-up, a plain message or a second
+  // request the agent queues, brings the turn's cue to the end of the chat.
+  async function startTurn(page, app, { queued }) {
+    await page.goto(app.origin);
+    await openPage(page, "Messages");
+    await page.getByRole("button", { name: /^Alpha\b/ }).click();
+    await expect(page.locator("[data-channel-timeline]")).toBeVisible();
+    await expect
+      .poll(() => page.evaluate(() => !!window.localAgentFixture))
+      .toBe(true);
+    const now = Math.floor(Date.now() / 1000);
+    const request = app.sign({
+      kind: 9,
+      content: "Work on this",
+      created_at: now,
+      tags: [
+        ["h", "alpha"],
+        ["p", localAgentKey],
+      ],
+    });
+    app.relay.publish("primary", request);
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.localAgentFixture.pending().length),
+      )
+      .toBe(1);
+    await page.evaluate(
+      (id) => window.localAgentFixture.handover(id, false),
+      request.id,
+    );
+    const followUp = app.sign({
+      kind: 9,
+      content: "Also, one more thing",
+      created_at: now + 1,
+      tags: queued
+        ? [
+            ["h", "alpha"],
+            ["p", localAgentKey],
+          ]
+        : [["h", "alpha"]],
+    });
+    app.relay.publish("primary", followUp);
+    const end = page.locator("[data-conversation-activity]");
+    const bubble = end.getByRole("button", {
+      name: "Activity: Local tester working",
+      exact: true,
+    });
+    const stop = end.getByRole("button", { name: /^Stop Local tester\b/ });
+    await expect(stop).toHaveCount(1);
+    return { request, followUp, bubble, stop };
+  }
+
+  test("shows on hover or keyboard focus, growing the end-of-chat bubble to fit", async ({
+    page,
+    app,
+    browserName,
+  }) => {
+    const tab = tabKey(browserName);
+    const { bubble, stop } = await startTurn(page, app, { queued: false });
+    const controls = bubble.locator("..");
+    const stopSlot = stop.locator("..");
+    // At rest the bubble hugs its dots and Stop is hidden.
+    await page.mouse.move(0, 0);
+    await expect(stopSlot).toHaveCSS("opacity", "0");
+    await animationsSettled(controls);
+    const [resting, dots, stopBox] = await Promise.all([
+      bubble.boundingBox(),
+      bubble.locator("[data-state]").boundingBox(),
+      stop.boundingBox(),
+    ]);
+    // Hidden Stop already sits where the grown bubble ends, clear of the
+    // dots, so it never covers them while the bubble grows.
+    expect(stopBox.x).toBeGreaterThanOrEqual(dots.x + dots.width);
+    // Hover grows the bubble to the right, under Stop.
+    await bubble.hover({ position: { x: 8, y: 8 } });
+    await expect(stopSlot).toHaveCSS("opacity", "1");
+    await animationsSettled(controls);
+    const grown = await bubble.boundingBox();
+    expect(grown.x).toBe(resting.x);
+    expect(grown.width).toBeGreaterThan(resting.width);
+    expect((await stop.boundingBox()).x).toBe(stopBox.x);
+    expect(stopBox.x + stopBox.width).toBeLessThanOrEqual(
+      grown.x + grown.width,
+    );
+    // Closing the Activity a click opened returns focus to the bubble, but
+    // that focus came from the pointer, so Stop stays hidden.
+    await bubble.click({ position: { x: 8, y: 8 } });
+    const side = page.locator("[data-panel-workspace]");
+    await expect(
+      side.getByRole("tab", { name: "Activity", selected: true }),
+    ).toBeVisible();
+    await side
+      .getByRole("button", { name: "Close Local tester tab", exact: true })
+      .click();
+    await page.mouse.move(0, 0);
+    await expect(bubble).toBeFocused();
+    await expect(stopSlot).toHaveCSS("opacity", "0");
+    await animationsSettled(controls);
+    expect((await bubble.boundingBox()).width).toBe(resting.width);
+    // Keyboard focus on the bubble shows Stop, grown as on hover.
+    await page.keyboard.press(tab);
+    await expect(stop).toBeFocused();
+    await page.keyboard.press(`Shift+${tab}`);
+    await expect(bubble).toBeFocused();
+    await expect(stopSlot).toHaveCSS("opacity", "1");
+    await animationsSettled(controls);
+    expect((await bubble.boundingBox()).width).toBe(grown.width);
+  });
+
+  // Stopping removes the end-of-chat bubble, and its focus moves to the queued
+  // request's bubble. That bubble shows its Stop only when keyboard input
+  // stopped the first request.
+  for (const input of ["pointer", "keyboard"]) {
+    test(`hands focus to the queued request's bubble after a ${input} Stop`, async ({
+      page,
+      app,
+      browserName,
+    }) => {
+      const { request, followUp, bubble, stop } = await startTurn(page, app, {
+        queued: true,
+      });
+      const next = page.locator(
+        `[data-channel-timeline] [data-message-id="${followUp.id}"]`,
+      );
+      const nextStop = next.getByRole("button", { name: /^Stop Local tester/ });
+      const nextBubble = next.getByRole("button", {
+        name: /^View agent activity: Local tester\b/,
+      });
+      await expect(nextStop).toHaveCount(1);
+      // Its Stop sits about 3px below the bubble. Push the bubble a little
+      // further down, so the Stop is the button nearest the retiring
+      // end-of-chat bubble: the case where the handoff must skip it.
+      await nextBubble.evaluate((button) => {
+        button.style.translate = "0 8px";
+      });
+      if (input === "pointer") {
+        await bubble.hover({ position: { x: 8, y: 8 } });
+        await stop.click();
+        await page.mouse.move(0, 0);
+      } else {
+        await page.mouse.move(0, 0);
+        await bubble.focus();
+        await page.keyboard.press(tabKey(browserName));
+        await expect(stop).toBeFocused();
+        await page.keyboard.press("Enter");
+      }
+      await expect
+        .poll(() => page.evaluate(() => window.localAgentFixture.stopped()))
+        .toEqual([request.id]);
+      // The bubble takes focus, never its Stop: after a pointer Stop that
+      // Stop is hidden, and Enter there would stop the queued request unseen.
+      await expect(nextBubble).toBeFocused();
+      await expect(nextStop.locator("..")).toHaveCSS(
+        "opacity",
+        input === "pointer" ? "0" : "1",
+      );
+    });
+  }
 });
 
 // Starting a Solo chat adds its agent just after the first message, so the

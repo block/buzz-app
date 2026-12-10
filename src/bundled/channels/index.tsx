@@ -80,6 +80,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
   ctx.conversation.registerCompletion({
     id: "channel-typeahead",
     title: "Channel",
+    style: "channel",
     match: ({ text, start }) => channelQuery(text, start),
     component: ChannelCompletion,
   });

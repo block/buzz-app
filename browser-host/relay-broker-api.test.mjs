@@ -2121,7 +2121,8 @@ test("edit capability signs and publishes canonical replacements, rejecting malf
         400,
       );
       expect(
-        (await h.post(route, { ...event, content: "x".repeat(32001) })).status,
+        (await h.post(route, { ...event, content: "x".repeat(32 * 1024 + 1) }))
+          .status,
       ).toBe(400);
     }
     expect(h.publications).toHaveLength(3);

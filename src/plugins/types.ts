@@ -126,7 +126,10 @@ export type PluginImports = {
   folder(path?: string): Promise<ImportPreview | null>;
   /** Reads an absolute folder path without acquiring or replacing an installation preview. */
   checkPath(path: string): Promise<ImportPreview | null>;
-  checkFolder(id: string): Promise<PluginRelease>;
+  /** Reads the saved folder of a folder install; current hosts return its candidate. */
+  checkFolder(
+    id: string,
+  ): Promise<PluginRelease | ImportPreview["candidates"][number]>;
   previewFolder(id: string): Promise<ImportPreview | null>;
   files(source: string, files: ImportFile[]): Promise<ImportPreview | null>;
   /**

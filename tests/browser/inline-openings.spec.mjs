@@ -950,16 +950,25 @@ test.describe("Inline", () => {
     await page.goForward();
     await expect(second).toBeVisible();
 
+    // Revisit the first pull request while the thread is still open.
+    await activate(pullLink(thread(page)));
+    await move.click();
+    await expect(pullHeading(dock)).toBeVisible();
     await close(thread(page)).click();
     await expect(thread(page)).toHaveCount(0);
-    await expect(second).toBeVisible();
+    await expect(pullHeading(dock)).toBeVisible();
     await page.reload();
+    await expect(pullHeading(dock)).toBeVisible();
+    await page.goBack();
     await expect(second).toBeVisible();
+    await expect(thread(page)).toHaveCount(0);
     await page.goBack();
     await expect(pullHeading(dock)).toBeVisible();
     await expect(thread(page)).toHaveCount(0);
     await page.goForward();
     await expect(second).toBeVisible();
+    await page.goForward();
+    await expect(pullHeading(dock)).toBeVisible();
     await expect(thread(page)).toHaveCount(0);
   });
 

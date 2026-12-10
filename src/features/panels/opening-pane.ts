@@ -91,15 +91,17 @@ export function besideInline(
   };
 }
 
-/** The visits that leave with the thread `rootId` read inline over
- * `current`'s conversation: the ones that read it there and name no tab
- * of their own, and `current`, the visit on screen. An earlier tab's visit
- * that kept the sheet beside it stays, with the sheet removed. */
+/** Retire the visit on screen, even when its saved address is a message
+ * link, and earlier visits belonging to the sheet or a layer over it. */
 export const sheetVisits =
-  (current: Conversation, rootId: string) => (visit: OpenTarget) =>
-    readsSheet(visit, current, rootId) &&
-    ((!visit.messageId && (!visit.detail || !!visit.layer)) ||
-      targetKey(visit) === targetKey(current));
+  (current: Conversation, rootId: string, currentId: string) =>
+  (visit: OpenTarget, id: string) => {
+    if (id === currentId) return true;
+    if (!readsSheet(visit, current, rootId)) return false;
+    return (
+      !visit.messageId && (!visit.detail || visit.layer?.rootId === rootId)
+    );
+  };
 
 /** Keep the tabs beside the dismissed sheet reachable on Back and Forward. */
 export const sheetVisitUpdate =
@@ -125,9 +127,8 @@ export function openFromTab(
     shown.target.inline &&
     toInline(shown.target, target) === "sheet"
   ) {
-    const visits = sheetVisits(shown.target, shown.target.inline);
     navigator.dismiss(
-      (visit, id) => id === shown.id || visits(visit),
+      sheetVisits(shown.target, shown.target.inline, shown.id),
       target,
       sheetVisitUpdate(shown.target, shown.target.inline),
     );

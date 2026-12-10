@@ -486,6 +486,13 @@ it("revalidates the plugin Dock count on access and selected-session changes", a
   const revalidate = vi.spyOn(h.notifications, "revalidateDockBadge");
   h.emit([roster(h.relay, "room", [], Math.floor(Date.now() / 1000) + 1)]);
   await vi.waitFor(() => expect(revalidate).toHaveBeenCalled());
+  // The selected community's connection drops, is ready again, and then is
+  // ready on a new session.
+  for (const change of [h.drop, h.restore, () => h.restore(true)]) {
+    revalidate.mockClear();
+    change();
+    expect(revalidate).toHaveBeenCalled();
+  }
   revalidate.mockClear();
   h.deselect();
   expect(revalidate).toHaveBeenCalled();

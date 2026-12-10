@@ -470,8 +470,9 @@ test("a community that is not selected still alerts, even for the conversation l
   ).toBe("Mention after switching away");
 });
 
-// The journey above visits Secondary first. This one never does, so only the
-// connection the host opens in the background can deliver the message.
+// The journey above alerts from a community that was selected earlier in the
+// run. Here the alerting community is never selected, so only the connection
+// the host opens in the background can deliver the message.
 test("a community never selected in the run alerts", async ({ page, app }) => {
   await ready(page, app);
   // Secondary's own session has asked the relay for Beta's live messages.

@@ -344,9 +344,11 @@ export function bindMessageNotifications(
     const viewer = client.viewer;
     const relay = communities.relay.snapshot();
     const next = `${viewer ?? ""}:${client.selected ?? ""}:${relay.status}`;
-    // The Dock badge follows the selected session, as before.
     const reselected = selected !== relay.session;
-    let changed = reselected || selection !== next;
+    // The Dock badge counts the selected community only, so it follows that
+    // community's session and connection, not the other held sessions.
+    const dock = reselected || selection !== next;
+    let changed = dock;
     selected = relay.session;
     selection = next;
     const held = new Set<string>();
@@ -374,7 +376,7 @@ export function bindMessageNotifications(
     if (reselected && current) askAhead(current.session);
     if (!changed) return;
     notifications.revalidate();
-    notifications.revalidateDockBadge();
+    if (dock) notifications.revalidateDockBadge();
   };
   const stopHeld = communities.subscribeHeld(update);
   const stopCommunities = communities.subscribe(update);

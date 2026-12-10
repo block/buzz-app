@@ -224,12 +224,10 @@ export async function setup(
     for (const listener of heldListeners) listener();
   };
   let selected: string | null = origin;
-  const ready = (session: typeof owner.session) => ({
-    status: "ready" as const,
-    generation: 1,
-    viewer: viewer.pubkey,
-    session,
-  });
+  const ready = (
+    session: typeof owner.session,
+    status: "ready" | "connecting" = "ready",
+  ) => ({ status, generation: 1, viewer: viewer.pubkey, session });
   // Sessions held, by community: the first one, and any `other` adds.
   const held = new Map([[origin, ready(owner.session)]]);
   // What the service's selected relay reads as when no community is selected,
@@ -337,6 +335,23 @@ export async function setup(
      * closed for another's socket. */
     release() {
       held.delete(origin);
+      heldChanged();
+    },
+    /** The first community's connection drops, with its session still held. */
+    drop() {
+      held.set(origin, ready(owner.session, "connecting"));
+      heldChanged();
+    },
+    /** The first community is ready again: on the same session or, with
+     * `replaced`, on a new one. */
+    restore(replaced = false) {
+      let session = owner.session;
+      if (replaced) {
+        const replacement = createRelaySession(null, { identityNames });
+        cleanups.push(replacement.dispose);
+        session = replacement.session;
+      }
+      held.set(origin, ready(session));
       heldChanged();
     },
     /** A second joined community with a held session that is not selected,

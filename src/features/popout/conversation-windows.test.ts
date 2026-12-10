@@ -53,6 +53,11 @@ it("opens a window that carries the page's styles and theme", async () => {
   await Promise.resolve();
   expect(view?.documentElement.dataset.theme).toBe("light");
   expect(view?.head.querySelectorAll("style")).toHaveLength(2);
+  added.textContent = ".b { color: blue }";
+  await Promise.resolve();
+  expect(view?.head.querySelectorAll("style")[1]?.textContent).toBe(
+    ".b { color: blue }",
+  );
   added.remove();
   await Promise.resolve();
   expect(view?.head.querySelectorAll("style")).toHaveLength(1);

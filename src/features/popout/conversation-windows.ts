@@ -98,11 +98,13 @@ function mirror(source: Document, view: Window) {
         (copies.get(node) as ChildNode | undefined)?.remove();
         copies.delete(node);
       }
-      // A style rewritten in place (as development reloads do).
-      const style = record.target.parentNode ?? record.target;
-      const copy = copies.get(style);
-      if (record.type === "characterData" && copy)
-        copy.textContent = style.textContent;
+      // A style rewritten in place: its text edited, or replaced through
+      // `textContent`, as development reloads and plugins do.
+      const style = copies.has(record.target)
+        ? record.target
+        : record.target.parentNode;
+      const copy = style && copies.get(style);
+      if (style && copy) copy.textContent = style.textContent;
     }
   });
   observer.observe(source.head, {

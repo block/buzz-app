@@ -1195,9 +1195,10 @@ describe("NIP-SL status trust, NIP-11 refresh, live delivery & refusals", () => 
     const saved = memoryStorage();
     const h = makeHarness({ saved });
     await h.client.refresh();
+    const at = nowSec() + 300;
     const id = await h.client.schedule(
       { kind: 9, content: "never went", tags: [["h", "c1"]] },
-      nowSec() + 300,
+      at,
     );
     // A waiting message is cancelled, not dismissed.
     expect(() => h.client.dismiss(id)).toThrow(/can't be dismissed/);
@@ -1210,10 +1211,11 @@ describe("NIP-SL status trust, NIP-11 refresh, live delivery & refusals", () => 
     expect(find()).toMatchObject({ state: "failed", recovered: true });
     // Only this device forgets it: nothing goes to the relay.
     expect(h.published).toHaveLength(published);
-    // The mark is kept on this device, so it outlasts a restart.
-    expect(
-      (saved.read() as { recovered: Record<string, number> }).recovered,
-    ).toHaveProperty(id);
+    // The mark is kept on this device, so it outlasts a restart, and as
+    // long as the status, so the row doesn't come back once its text expires.
+    const until = (saved.read() as { recovered: Record<string, number> })
+      .recovered[id];
+    expect(until).toBe(at + h.limits.window + h.limits.statusRetention);
     // Once dismissed, it is not scheduled again.
     await expect(h.client.scheduleAgain(id, nowSec() + 600)).rejects.toThrow(
       /already scheduled again/,
@@ -1224,6 +1226,50 @@ describe("NIP-SL status trust, NIP-11 refresh, live delivery & refusals", () => 
     // Restore lifts only a dismissal.
     h.client.restore(id);
     expect(find()?.recovered).toBeUndefined();
+  });
+
+  it("leaves another window's schedule-again mark alone when a stale window dismisses and restores", async () => {
+    const saved = memoryStorage();
+    const a = makeHarness({ saved });
+    await a.client.refresh();
+    const id = await a.client.schedule(
+      { kind: 9, content: "two windows", tags: [["h", "c1"]] },
+      nowSec() + 300,
+    );
+    const failed = makeStatus(relaySk, id, "failed", { reason: "archived" });
+    a.storedStatuses.set(`${authorPk}:${id}`, failed);
+    a.emitLive(failed);
+    // A second window on the same device reads the same relay and storage.
+    const b = makeHarness({
+      saved,
+      query: async (filters) =>
+        filters.flatMap((f) => [
+          ...(f.kinds?.includes(SCHEDULE_KIND)
+            ? [...a.storedInstructions.values()]
+            : []),
+          ...(f.kinds?.includes(SCHEDULE_STATUS_KIND)
+            ? [...a.storedStatuses.values()]
+            : []),
+        ]),
+    });
+    await b.client.refresh();
+    const row = (h: typeof a) =>
+      h.client.snapshot().schedules.find((s) => s.id === id);
+    await vi.waitFor(() => expect(row(a)?.state).toBe("failed"));
+    await vi.waitFor(() => expect(row(b)?.state).toBe("failed"));
+
+    await b.client.scheduleAgain(id, nowSec() + 600);
+    // A hasn't saved since: its own marks are stale.
+    expect(row(a)?.recovered).toBeUndefined();
+    a.client.dismiss(id);
+    a.client.restore(id);
+    const marks = () =>
+      (saved.read() as { recovered: Record<string, number> }).recovered;
+    expect(marks()).toHaveProperty(id);
+    expect(row(a)?.recovered).toBe(true);
+    await expect(a.client.scheduleAgain(id, nowSec() + 600)).rejects.toThrow(
+      /already scheduled again/,
+    );
   });
 
   it("persists unconfirmed sends across restart and refuses duplicate recovery when storage is unreadable", async () => {

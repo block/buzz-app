@@ -179,7 +179,9 @@ it("schedules a day and time picked beside the button", async () => {
   );
   const picker = await screen.findByRole("dialog", { name: "Schedule send" });
   await user.click(within(picker).getByRole("button", { name: /June 12/ }));
-  await user.click(within(picker).getByRole("button", { name: "Send time" }));
+  await user.click(
+    within(picker).getByRole("button", { name: /^Send time: / }),
+  );
   await user.click(
     await screen.findByRole("menuitemradio", { name: "9:30 AM" }),
   );
@@ -206,6 +208,15 @@ it("offers suggestions and no day or time past the community's limit", async () 
   await user.click(suggestions[1] as HTMLElement);
   expect(onSchedule).toHaveBeenCalledWith(
     new Date(2026, 5, 11, 10).getTime() / 1000,
+  );
+  // An idle draft's suggestions count from when the menu opens again.
+  vi.setSystemTime(new Date(2026, 5, 10, 12, 30));
+  await user.click(screen.getByRole("button", { name: "Schedule send" }));
+  const later = await screen.findByRole("menuitem", { name: /^In 1 hour/ });
+  expect(later).toHaveTextContent(/1:30/);
+  await user.click(later);
+  expect(onSchedule).toHaveBeenLastCalledWith(
+    new Date(2026, 5, 10, 13, 30).getTime() / 1000,
   );
   await user.click(screen.getByRole("button", { name: "Schedule send" }));
   await user.click(
@@ -309,6 +320,10 @@ it("copies, recovers failed rows, and hands edits to the composer from their act
     screen.getByText("The conversation was archived."),
   ).toBeInTheDocument();
 
+  // Here it has nothing to open or edit, so the row isn't a control.
+  expect(
+    screen.getByRole("button", { name: /^Scheduled message: archived note/ }),
+  ).toBeDisabled();
   await rowAction(user, "Copy text", 0);
   await waitFor(() => expect(writeText).toHaveBeenCalledWith("archived note"));
   expect(notify).toHaveBeenCalledWith("Copied", "success");

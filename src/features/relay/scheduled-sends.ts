@@ -353,8 +353,9 @@ export function createScheduledSends(options: {
   const lost = new Set<string>();
   /** Ended sends already scheduled again from here, until their text expires. */
   const recovered = new Map<string, number>();
-  /** Recovery marks this window set by dismissing, which it may lift. */
-  const dismissed = new Set<string>();
+  /** Recovery marks this window set by dismissing, and their expiry: only
+   * these it may lift. */
+  const dismissed = new Map<string, number>();
   const listeners = new Set<() => void>();
   let state: ScheduledSendsState = Object.freeze({
     status: "loading",
@@ -520,6 +521,8 @@ export function createScheduledSends(options: {
   }
   const expiry = (sendAt: number) =>
     sendAt + currentLimits.window + currentLimits.textRetention;
+  const dismissExpiry = (sendAt: number) =>
+    sendAt + currentLimits.window + currentLimits.statusRetention;
   const strings = (value: unknown) =>
     Array.isArray(value) && value.every((item) => typeof item === "string");
   const validOwnBase = (
@@ -1353,20 +1356,33 @@ export function createScheduledSends(options: {
       const current = project(id);
       if (!current || !RECOVERABLE_STATES.includes(current.state))
         throw new ScheduleEnded("This message can't be dismissed now.");
+      const untracked = () =>
+        new Error("This device couldn't keep track of it. Try again.");
+      // Read every window's marks first: one scheduled again elsewhere is
+      // already handled, and its mark is not this window's to lift.
+      publishChange();
+      if (!marked) throw untracked();
       if (recovered.has(id)) return;
-      // Kept as long as a recovery mark: it only hides what can't send.
-      marking.set(id, expiry(current.sendAt ?? now()));
+      // As long as its status lasts, so it doesn't come back once the text
+      // expires.
+      const until = dismissExpiry(current.sendAt ?? now());
+      marking.set(id, until);
       publishChange();
       if (!marked) {
         marking.delete(id);
         publishChange();
-        throw new Error("This device couldn't keep track of it. Try again.");
+        throw untracked();
       }
-      dismissed.add(id);
+      dismissed.set(id, until);
     },
     restore(id) {
-      // Only what this window dismissed: a recovery mark stops a second copy.
-      if (!dismissed.delete(id)) return;
+      const until = dismissed.get(id);
+      if (until === undefined) return;
+      dismissed.delete(id);
+      // Only this window's own dismissal, still as it left it: any other
+      // mark stops a second copy.
+      publishChange();
+      if (recovered.get(id) !== until) return;
       marking.set(id, null);
       publishChange();
     },

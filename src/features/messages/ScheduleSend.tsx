@@ -428,7 +428,10 @@ export function ScheduleSend({
     (item) => item.state === "pending",
   ).length;
   const full = pendingCount >= limits.maxPending;
-  const presets = schedulePresets(new Date(), limits.maxAhead);
+  // Suggestions count from when the menu opens, not from the last render: a
+  // draft can sit idle for hours.
+  const [openedAt, setOpenedAt] = useState(() => new Date());
+  const presets = schedulePresets(openedAt, limits.maxAhead);
   const blocked = !limits.accepting
     ? "Scheduling is turned off in this community right now."
     : full
@@ -438,7 +441,7 @@ export function ScheduleSend({
   return (
     <>
       <span className={styles.divider} aria-hidden="true" />
-      <MenuRoot>
+      <MenuRoot onOpenChange={(open) => open && setOpenedAt(new Date())}>
         <MenuTrigger
           disabled={cannotSchedule}
           render={
@@ -459,7 +462,14 @@ export function ScheduleSend({
               <MenuItem
                 key={preset.label}
                 disabled={cannotSchedule}
-                onClick={() => onSchedule(preset.at)}
+                // From now, even if the menu stayed open a while.
+                onClick={() =>
+                  onSchedule(
+                    schedulePresets(new Date(), limits.maxAhead).find(
+                      (fresh) => fresh.label === preset.label,
+                    )?.at ?? preset.at,
+                  )
+                }
               >
                 {preset.label}
                 <MenuTrailing>{preset.hint}</MenuTrailing>
@@ -721,7 +731,10 @@ export function ScheduledList({
                     identity={identity(item)}
                     line={line(item)}
                     failedGroup={day === "Not sent"}
-                    {...(open ? { open: () => open(item) } : {})}
+                    // One without a known conversation has nowhere to open.
+                    {...(open && item.channelId
+                      ? { open: () => open(item) }
+                      : {})}
                     edit={() => edit(item)}
                   />
                 ))}
@@ -891,6 +904,8 @@ function ScheduledRow({
       >
         <MessageListRow
           aria-label={label}
+          // A row with nothing to open or edit isn't a control.
+          disabled={!activate}
           avatar={identity.avatar}
           sender={identity.title}
           source={identity.thread ? "· Thread" : undefined}

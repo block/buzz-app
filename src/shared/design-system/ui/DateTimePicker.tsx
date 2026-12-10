@@ -121,7 +121,12 @@ export function DateTimePicker({
         >
           <MenuTrigger
             disabled={disabled}
-            render={<FieldButton id={timeId} aria-label={`${label} time`} />}
+            render={
+              <FieldButton
+                id={timeId}
+                aria-label={`${label} time: ${timeLabel(value)}`}
+              />
+            }
           >
             {timeLabel(value)}
           </MenuTrigger>

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { agentUnavailable } from "../agents/choices";
 import { messagePersonLink } from "../direct-messages/message-person";
 import type { RelaySession } from "../relay/session";
 
@@ -27,9 +28,11 @@ export function useProfileMessage({
   const messageable = () =>
     enabled &&
     (!agent ||
-      !!session?.agentChoices
-        .snapshot()
-        .identities.some((choice) => choice.pubkey === pubkey));
+      (!!session &&
+        session.agentChoices
+          .snapshot()
+          .identities.some((choice) => choice.pubkey === pubkey) &&
+        !agentUnavailable(session, pubkey)));
   const ready = useSyncExternalStore(
     enabled && agent
       ? (session?.agentChoices.subscribe ?? noSubscribe)

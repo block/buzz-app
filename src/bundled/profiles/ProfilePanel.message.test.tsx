@@ -60,12 +60,19 @@ function fixture(available = true, dm = true) {
     },
   };
   /** Makes `person` one of the viewer's agents, or not. */
-  const agent = (owned: boolean, notify = true) => {
+  const agent = (owned: boolean | "deleting", notify = true) => {
     choices = {
       ...choices,
       status: "ready",
       identities: owned
-        ? [{ pubkey: person, name: "Agent", managed: false }]
+        ? [
+            {
+              pubkey: person,
+              name: "Agent",
+              managed: false,
+              ...(owned === "deleting" ? { deleting: true as const } : {}),
+            },
+          ]
         : [],
     };
     if (notify)
@@ -173,6 +180,14 @@ it("offers Message to an owned agent only while it stays owned", () => {
   f.agent(false);
   expect(message()).toBeNull();
   view.unmount();
+  f.owner.dispose();
+});
+
+it("does not offer Message to an owned agent whose Delete started", () => {
+  const f = fixture();
+  f.agent("deleting");
+  render(f.panel(person, true));
+  expect(message()).toBeNull();
   f.owner.dispose();
 });
 

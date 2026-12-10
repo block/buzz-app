@@ -121,7 +121,7 @@ export function RecipientPicker({
     key: query,
     settled: !directory.loading,
   });
-  const agents = useAgentChoices(session, false, true);
+  const agents = useAgentChoices(session, true, true);
   const removal = useChipRemoval();
   const atLimit = !!selectedChannel || selected.length >= maxRecipients;
   const needle = query.trim().toLowerCase();

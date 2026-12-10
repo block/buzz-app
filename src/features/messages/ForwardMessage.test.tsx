@@ -269,7 +269,11 @@ function setup({
       }),
     },
     profiles: { snapshot: () => profiles, subscribe: () => () => {} },
-    agentChoices: { snapshot: () => choices, subscribe: () => () => {} },
+    agentChoices: {
+      snapshot: () => choices,
+      subscribe: () => () => {},
+      retain: () => () => {},
+    },
     media: (url: string) => url,
     thread: () => {
       const snapshot = unavailable

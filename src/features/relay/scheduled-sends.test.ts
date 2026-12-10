@@ -890,6 +890,29 @@ describe("NIP-SL status trust, NIP-11 refresh, live delivery & refusals", () => 
       ),
     ).toEqual([imeta]);
 
+    // The composer added a file: its imeta joins the kept one, which stays as it was.
+    const added = ["imeta", "url https://example.org/c.txt", "m text/plain"];
+    await h.client.edit(
+      id,
+      {
+        kind: 9,
+        content: "edited",
+        tags: [
+          ...tags.filter((value) => value[0] !== "imeta"),
+          ["imeta", "url https://example.org/a.png", "m changed"],
+          added,
+        ],
+      },
+      ["https://example.org/a.png", "https://example.org/c.txt"],
+    );
+    const joined = h.published.at(-1);
+    if (!joined) throw new Error("Expected edited instruction");
+    expect(
+      openScheduledInstruction(joined, authorPk)?.message?.tags.filter(
+        ([name]) => name === "imeta",
+      ),
+    ).toEqual([imeta, added]);
+
     await expect(
       h.client.edit(id, {
         kind: 9,

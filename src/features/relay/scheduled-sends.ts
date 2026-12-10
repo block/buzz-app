@@ -1428,12 +1428,20 @@ export function createScheduledSends(options: {
           throw new Error("An edit can't move a scheduled message.");
         // As a message edit keeps its source's metadata, it keeps the tags it
         // was scheduled with (recipients, attachments, routing): only its
-        // custom emoji follow the new text, and a removed file goes.
+        // custom emoji follow the new text, a removed file goes and an added
+        // file joins.
         const emoji = (value: readonly string[]) => value[0] === "emoji";
         const removed = (value: readonly string[]) =>
           !!files &&
           value[0] === "imeta" &&
           !files.some((url) => value.includes(`url ${url}`));
+        const imetaUrl = (value: readonly string[]) =>
+          value[0] === "imeta"
+            ? value.find((field) => field.startsWith("url "))
+            : undefined;
+        const held = new Set(current.message.tags.map(imetaUrl));
+        const added = (value: readonly string[]) =>
+          !!imetaUrl(value) && !held.has(imetaUrl(value));
         const currentNow = now();
         return resign(
           current,
@@ -1444,7 +1452,7 @@ export function createScheduledSends(options: {
               ...current.message.tags.filter(
                 (value) => !emoji(value) && !removed(value),
               ),
-              ...template.tags.filter(emoji),
+              ...template.tags.filter((value) => emoji(value) || added(value)),
             ],
           },
         );

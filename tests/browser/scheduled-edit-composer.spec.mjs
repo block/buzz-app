@@ -72,17 +72,24 @@ test.describe("with an image", () => {
       }),
     );
     const staged = Buffer.from("staged");
-    const stagedHash = createHash("sha256").update(staged).digest("hex");
+    const added = Buffer.from("added");
+    const descriptor = (name, bytes) => {
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      return {
+        name,
+        url: `https://primary.example/media/${sha256}.txt`,
+        sha256,
+        type: "text/plain",
+        size: bytes.length,
+      };
+    };
+    // The draft's file uploads first, the edit's second.
+    const uploads = [
+      descriptor("staged.txt", staged),
+      descriptor("added.txt", added),
+    ];
     await context.route("**/api/relay/primary/upload", (route) =>
-      route.fulfill({
-        json: {
-          name: "staged.txt",
-          url: `https://primary.example/media/${stagedHash}.txt`,
-          sha256: stagedHash,
-          type: "text/plain",
-          size: staged.length,
-        },
-      }),
+      route.fulfill({ json: uploads.shift() }),
     );
     await page.goto(app.origin);
     // A file staged in the conversation's draft neither blocks nor joins it.
@@ -119,18 +126,15 @@ test.describe("with an image", () => {
     await expect(
       page.getByRole("button", { name: "Remove staged.txt" }),
     ).toHaveCount(0);
-    // A file pasted during the edit is refused, not staged out of sight.
-    await editor.evaluate((input) => {
-      const data = new DataTransfer();
-      data.items.add(new File(["x"], "pasted.png", { type: "image/png" }));
-      input.dispatchEvent(
-        new ClipboardEvent("paste", {
-          bubbles: true,
-          cancelable: true,
-          clipboardData: data,
-        }),
-      );
+    // A file attached during the edit joins the message, not the draft.
+    await page.getByLabel("Choose attachments").setInputFiles({
+      name: "added.txt",
+      mimeType: "text/plain",
+      buffer: added,
     });
+    await expect(
+      page.getByRole("button", { name: "Remove added.txt" }),
+    ).toBeVisible();
     // A removed file leaves the message; the kept one goes out as it was.
     await page.getByRole("button", { name: "Remove notes.pdf" }).click();
     await editor.click();
@@ -141,13 +145,16 @@ test.describe("with an image", () => {
       page.getByRole("button", { name: "Remove staged.txt" }),
     ).toBeVisible();
     await expect(
-      page.getByRole("button", { name: "Remove pasted.png" }),
+      page.getByRole("button", { name: "Remove added.txt" }),
     ).toHaveCount(0);
 
     const photo = `https://primary.example/media/${"a".repeat(64)}.png`;
     const [published] = app.report.scheduledPublications;
     const inner = JSON.parse(published.content);
-    expect(inner.content).toBe(`a caption\n\n![photo.png](<${photo}>)`);
+    const file = descriptor("added.txt", added);
+    expect(inner.content).toBe(
+      `a caption\n\n![photo.png](<${photo}>)\n\n[added.txt](<${file.url}>)`,
+    );
     expect(inner.tags.filter(([name]) => name === "imeta")).toEqual([
       [
         "imeta",
@@ -156,6 +163,14 @@ test.describe("with an image", () => {
         "size 68",
         `x ${"a".repeat(64)}`,
         "filename photo.png",
+      ],
+      [
+        "imeta",
+        `url ${file.url}`,
+        "m text/plain",
+        `size ${added.length}`,
+        `x ${file.sha256}`,
+        "filename added.txt",
       ],
     ]);
   });

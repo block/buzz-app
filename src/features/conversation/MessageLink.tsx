@@ -111,6 +111,7 @@ export function MessageLink({
   directoryLabel,
   session,
   scope,
+  communityOrigin: explicitCommunityOrigin,
   interactive = true,
   channelPrivate = false,
   channelSolo = false,
@@ -129,6 +130,9 @@ export function MessageLink({
   directoryLabel?: string | undefined;
   session?: RelaySession | ComposerSession | undefined;
   scope?: string | undefined;
+  /** Community HTTPS origin when rendered without a session or partition scope
+   * (e.g. the Huddle companion window). */
+  communityOrigin?: string | undefined;
   interactive?: boolean;
   channelPrivate?: boolean;
   /** The joined list holds the destination as a Solo chat, confirmed or not. */
@@ -144,9 +148,11 @@ export function MessageLink({
     registry?.snapshot ?? snapshot,
     registry?.snapshot ?? snapshot,
   );
-  const communityOrigin = splitPartition(
-    scope ?? session?.scope ?? "",
-  )?.communityOrigin;
+  const contextCommunityOrigin = useContext(LinkCommunityOriginContext);
+  const communityOrigin =
+    explicitCommunityOrigin ??
+    splitPartition(scope ?? session?.scope ?? "")?.communityOrigin ??
+    contextCommunityOrigin;
   const buzz = isBuzzLink(url, communityOrigin);
   const canonical = buzz ? canonicalBuzzLink(url, communityOrigin) : null;
   const renderer = resolveLink(canonical ?? url, renderers);

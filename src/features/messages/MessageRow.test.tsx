@@ -2744,6 +2744,8 @@ it("stacks onto its author's work shown under it, and is whole again when that w
     typing: { snapshot: () => noTyping, subscribe },
     // A focused avatar opens its profile preview, which reads this.
     directMessages: { available: false },
+    // An agent's avatar names its presence, by an id the row has once.
+    presence: { subscribe, status: () => "online", limited: () => false },
   } as unknown as RelaySession;
   // What an accessory draws under the row for work the row's author still
   // runs: `live` while it shows, `leaving` while it animates out, and
@@ -2801,6 +2803,7 @@ it("stacks onto its author's work shown under it, and is whole again when that w
     scope: "test",
     layout: "thread" as const,
     anchorsWork: true,
+    agentPubkeys: new Set([authorId]),
     extensions: {
       inline: empty,
       links: empty,
@@ -2825,6 +2828,11 @@ it("stacks onto its author's work shown under it, and is whole again when that w
     const work = () => part("[data-agent-response-preview]");
     const avatar = (inside: HTMLElement) =>
       within(inside).queryByRole("button", { name: "View Mic profile" });
+    // Every avatar the group draws, on the message and on its work.
+    const avatars = () =>
+      within(view.container).queryAllByRole("button", {
+        name: "View Mic profile",
+      });
     // The first control of the one profile preview that is open.
     const inPreview = () =>
       screen.getByRole("button", { name: "View profile" });
@@ -2857,7 +2865,7 @@ it("stacks onto its author's work shown under it, and is whole again when that w
     act(() => ends.focus());
     fireEvent.click(ends);
     expect(open).toHaveBeenCalledExactlyOnceWith(
-      profileTarget(authorId),
+      profileTarget(authorId, { agent: true }),
       expect.anything(),
     );
     // Work that ends keeps its spacing while it leaves, with no name line.
@@ -2869,12 +2877,23 @@ it("stacks onto its author's work shown under it, and is whole again when that w
     expect(avatar(work())).toBeNull();
     expect(work()).toHaveAttribute("data-stack-previous");
     expect(within(work()).queryByText("Mic")).toBeNull();
+    // Work that joins while the message's own avatar has the focus leaves the
+    // avatar there. The group still has one, with one presence description,
+    // and the work draws none until the focus leaves.
+    act(() => show("live"));
+    expect(avatars()).toEqual([avatar(message())]);
+    expect(avatar(message())).toHaveFocus();
+    const presence = avatar(message())?.getAttribute("aria-describedby");
+    expect(presence).toBeTruthy();
+    expect(document.querySelectorAll(`[id="${presence}"]`)).toHaveLength(1);
+    act(() => avatar(message())?.blur());
+    expect(avatars()).toEqual([avatar(work())]);
     // The sender's very next message stacks this one onto it, and the work
     // moves there. A stacked message draws no avatar, but the focus that was
     // on the avatar its work drew stays in its group: the message holds its
     // own avatar for as long as that has the focus.
-    act(() => show("live"));
     act(() => avatar(work())?.focus());
+    expect(avatar(work())).toHaveFocus();
     view.rerender(messageRow({ ...props, stackNext: true }));
     act(() => show(undefined));
     expect(message()).toHaveAttribute("data-stack-next");

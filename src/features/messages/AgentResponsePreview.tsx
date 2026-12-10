@@ -26,6 +26,10 @@ export type MessageGroup = Readonly<{
   /** Whether that focus is still where the leaving preview had it. The
    * preview that draws the group's avatar next asks, and focuses its copy. */
   takeAvatarFocus(): boolean;
+  /** The row draws its own avatar although the preview is joined: keyboard
+   * focus is on it, or in its profile preview. The group has one avatar, so
+   * the preview draws none until that focus leaves. */
+  holdsAvatar: boolean;
 }>;
 export const MessageGroupContext = createContext<MessageGroup | undefined>(
   undefined,
@@ -105,8 +109,11 @@ export function AgentResponsePreview({
     };
   }, [join]);
   // Bubbles end a group with its avatar: the row's own, which this preview
-  // draws while it is joined as the group's last row.
-  const drawsAvatar = !!group && !flat && joined && !stackNext;
+  // draws while it is joined as the group's last row. A row that holds its
+  // avatar for the focus on it keeps it, and gives it up in the render that
+  // focus leaves, so the avatar is drawn once in every commit.
+  const drawsAvatar =
+    !!group && !flat && joined && !stackNext && !group.holdsAvatar;
   // The preview below this one drew the avatar until it left. Focus that was
   // on it there stays on the avatar, here.
   const takeAvatarFocus = group?.takeAvatarFocus;

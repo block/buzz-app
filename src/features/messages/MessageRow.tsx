@@ -1640,7 +1640,14 @@ function MessageRowContent({
     active && session && scope && extensions?.accessories ? (
       <MessageGroupContext
         value={
-          anchorsWork ? { avatar, join: joinGroup, takeAvatarFocus } : undefined
+          anchorsWork
+            ? {
+                avatar,
+                join: joinGroup,
+                takeAvatarFocus,
+                holdsAvatar: avatarFocused,
+              }
+            : undefined
         }
       >
         <ComposerAccessories

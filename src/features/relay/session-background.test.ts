@@ -1,8 +1,10 @@
+import { getEventHash, verifiedSymbol } from "nostr-tools";
 import { afterEach, expect, it, vi } from "vitest";
 import { BACKGROUND_MS } from "./background-lane";
+import type { RelayEvent } from "./events";
 import type { LiveCallbacks } from "./live";
 import { createRelaySession } from "./session";
-import { keypair, roster, scriptedTransport, signed } from "./testing";
+import { type Key, keypair, roster, scriptedTransport } from "./testing";
 
 // Messages in conversations that are not shown reach the session's
 // subscribers at a fixed rate. These cases send the same per-agent cadence
@@ -13,6 +15,30 @@ afterEach(() => vi.useRealTimers());
 
 const CHANNELS = 60;
 const epoch = 1_800_000_000;
+
+/** A message as the live callbacks receive it. The transport checks
+ * signatures before those callbacks run, so these messages are not signed:
+ * the fixed-rate case sends 1,750 of them, and signing took most of its time. */
+function message(
+  key: Key,
+  channelId: string,
+  at: number,
+  content: string,
+): RelayEvent {
+  const event = {
+    kind: 9,
+    pubkey: key.pubkey,
+    content,
+    created_at: at,
+    tags: [["h", channelId]],
+  };
+  return {
+    ...event,
+    id: getEventHash(event),
+    sig: "0".repeat(128),
+    [verifiedSymbol]: true,
+  };
+}
 
 function background() {
   const viewer = keypair(),
@@ -50,16 +76,11 @@ function background() {
   });
   let serial = 0;
   const say = (
-    key: ReturnType<typeof keypair>,
+    key: Key,
     channelId: string,
     at = Math.floor(Date.now() / 1000),
   ) => {
-    const event = signed(key, {
-      kind: 9,
-      content: `message ${++serial}`,
-      created_at: at,
-      tags: [["h", channelId]],
-    });
+    const event = message(key, channelId, at, `message ${++serial}`);
     live.receive([event], { phase: "live", channelId });
     return event;
   };
@@ -228,7 +249,9 @@ it("tells plugin views and held conversations at once, and keeps announcing past
   const h = background();
   try {
     // A plugin view of a background conversation hears its events at once.
-    const view = h.owner.session.observe([{ kinds: [9], "#h": ["c1"], limit: 20 }]);
+    const view = h.owner.session.observe([
+      { kinds: [9], "#h": ["c1"], limit: 20 },
+    ]);
     let viewed = 0;
     const stopView = view.subscribe(() => viewed++);
     h.say(keypair(), "c1");

@@ -606,3 +606,53 @@ it("lists only what still needs attention: not sent, cancelled, dismissed or sch
   );
   expect(screen.getByText("see you Monday")).toBeInTheDocument();
 });
+
+it("says so when scheduling again fails after its row has left the list", async () => {
+  const user = userEvent.setup();
+  const failedRow = row({
+    id: "b".repeat(32),
+    state: "failed",
+    reason: "archived",
+  });
+  let state: ScheduledSendsState = { status: "ready", schedules: [failedRow] };
+  const listeners = new Set<() => void>();
+  const set = (recovered: boolean) => {
+    state = {
+      ...state,
+      schedules: [{ ...failedRow, ...(recovered ? { recovered } : {}) }],
+    };
+    for (const listener of listeners) listener();
+  };
+  // As the store does: marked handled while it saves, lifted on failure.
+  const s = scheduler([], {
+    snapshot: () => state,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    scheduleAgain: vi.fn(async () => {
+      act(() => set(true));
+      await Promise.resolve();
+      act(() => set(false));
+      throw new Error("The community refused it.");
+    }),
+  });
+  const notify = vi.fn();
+  render(<Schedule scheduled={s} notify={notify} />);
+
+  await openList(user, /^1 not sent · Review/);
+  await user.click(screen.getByRole("button", { name: "Send now" }));
+  await waitFor(() =>
+    expect(notify).toHaveBeenCalledWith("The community refused it.", "error"),
+  );
+  expect(screen.getByText("see you Monday")).toBeInTheDocument();
+
+  notify.mockClear();
+  await rowAction(user, "Schedule again…");
+  const picker = await screen.findByRole("dialog", { name: "Schedule again" });
+  await user.click(within(picker).getByRole("button", { name: "Schedule" }));
+  await waitFor(() =>
+    expect(notify).toHaveBeenCalledWith("The community refused it.", "error"),
+  );
+  expect(screen.getByText("see you Monday")).toBeInTheDocument();
+});

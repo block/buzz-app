@@ -876,11 +876,25 @@ function ScheduledRow({
           onClick: () => scheduled.restore(item.id),
         }),
     );
+  // Scheduling again marks the row handled while it saves, so the row and
+  // its time picker leave the list. A failure says so in a toast as well,
+  // since the row that would show it may be gone.
+  const scheduleAgain = async (at: number) => {
+    try {
+      await scheduled.scheduleAgain(item.id, at);
+    } catch (reason) {
+      notify(
+        reason instanceof Error
+          ? reason.message
+          : "Couldn't schedule the message again.",
+        "error",
+      );
+      throw reason;
+    }
+  };
   const sendNow = () =>
     void run(() =>
-      recoverable
-        ? scheduled.scheduleAgain(item.id, nowSeconds())
-        : scheduled.sendNow(item.id),
+      recoverable ? scheduleAgain(nowSeconds()) : scheduled.sendNow(item.id),
     ).then((done) => done && notify("Sending now", "success"));
   return (
     <li
@@ -1008,7 +1022,7 @@ function ScheduledRow({
         }
         maxAhead={scheduled.limits.maxAhead}
         confirm={async (at) => {
-          if (picking === "again") await scheduled.scheduleAgain(item.id, at);
+          if (picking === "again") await scheduleAgain(at);
           else await scheduled.reschedule(item.id, at);
           setPicking(undefined);
           notify(`Scheduled for ${sendTimePhrase(at)}`, "success");

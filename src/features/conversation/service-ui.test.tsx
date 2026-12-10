@@ -178,8 +178,13 @@ it("draws a message body with plugin renderers and no row chrome", async () => {
         id: "card",
         title: "Card",
         matches: (message) => message.content.startsWith("card:"),
-        component: ({ message }) =>
-          createElement("output", null, `Card ${message.content.slice(5)}`),
+        component: ({ message, canOpen, open }) =>
+          createElement(
+            "button",
+            { type: "button", onClick: () => open("panel:launch") },
+            `Card ${message.content.slice(5)}`,
+            canOpen("panel:launch") ? " opens" : " closed",
+          ),
       });
       ctx.conversation.registerMessage({
         id: "broken",
@@ -200,6 +205,7 @@ it("draws a message body with plugin renderers and no row chrome", async () => {
   await waitFor(() => expect(conversation.messages.snapshot()).toHaveLength(2));
 
   const opened: string[] = [];
+  const failed: boolean[] = [];
   const row = (id: string, content: string) =>
     ({
       id,
@@ -221,6 +227,8 @@ it("draws a message body with plugin renderers and no row chrome", async () => {
         opened.push(url);
         return true;
       },
+      canOpenLink: (url) => url.startsWith("panel:"),
+      onFailedChange: (value) => failed.push(value),
       lines: 2,
     });
 
@@ -238,9 +246,14 @@ it("draws a message body with plugin renderers and no row chrome", async () => {
   expect(opened).toEqual(["https://example.com/notes"]);
   text.unmount();
 
-  // A plugin card replaces the Markdown, and a failing one falls back to it.
+  // A plugin card replaces the Markdown and opens targets through the body's
+  // callbacks; a failing one falls back to it and says so.
   render(body("card:launch"));
-  expect(screen.getByText("Card launch")).toBeInTheDocument();
-  render(body("broken:launch"));
+  await user.click(screen.getByRole("button", { name: "Card launch opens" }));
+  expect(opened).toEqual(["https://example.com/notes", "panel:launch"]);
+  const broken = render(body("broken:launch"));
   expect(await screen.findByText("broken:launch")).toBeInTheDocument();
+  expect(failed.at(-1)).toBe(true);
+  broken.unmount();
+  expect(failed.at(-1)).toBe(false);
 });

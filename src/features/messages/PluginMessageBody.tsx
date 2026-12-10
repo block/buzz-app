@@ -1,6 +1,7 @@
 import type { CSSProperties } from "react";
 import { MessageBody } from "../conversation/MessageBody";
 import type { ConversationExtensions } from "../conversation/contracts";
+import { TargetOpenerProvider } from "../conversation/opener";
 import { MessageMarkdown } from "./MessageMarkdown";
 import type { MessageRowProps } from "./MessageRow";
 import { useReferenceDirectory } from "./ReferenceText";
@@ -19,6 +20,12 @@ export type MessageBodyProps = Pick<
 > & {
   /** Clamps the body to this many lines; omitted shows all of it. */
   lines?: number | undefined;
+  /** True while this body's message renderer has failed and the host
+   * Markdown shows instead, false once that card unmounts. Inline and link
+   * renderers don't report. A caller that lists attachments beside the body
+   * lists the ones the renderer claims again while it has failed, as a
+   * message row does. */
+  onFailedChange?: ((failed: boolean) => void) | undefined;
 };
 
 export function PluginMessageBody({
@@ -30,6 +37,7 @@ export function PluginMessageBody({
   onOpenLink,
   canOpenLink,
   lines,
+  onFailedChange,
   extensions,
 }: MessageBodyProps & { extensions: ConversationExtensions }) {
   const directory = useReferenceDirectory(session, participantProfiles);
@@ -60,15 +68,23 @@ export function PluginMessageBody({
           overflow: "hidden",
         }
       : undefined;
+  // Message and inline renderers open targets through the same callbacks as
+  // the body's links, as they do in a message row.
   return (
-    <div style={clamp} data-clamped={clamp ? "" : undefined}>
-      {extensions.messages ? (
-        <MessageBody registry={extensions.messages} message={row}>
-          {markdown}
-        </MessageBody>
-      ) : (
-        markdown
-      )}
-    </div>
+    <TargetOpenerProvider canOpen={canOpenLink} open={onOpenLink}>
+      <div style={clamp} data-clamped={clamp ? "" : undefined}>
+        {extensions.messages ? (
+          <MessageBody
+            registry={extensions.messages}
+            message={row}
+            onFailedChange={(_renderer, failed) => onFailedChange?.(failed)}
+          >
+            {markdown}
+          </MessageBody>
+        ) : (
+          markdown
+        )}
+      </div>
+    </TargetOpenerProvider>
   );
 }

@@ -1187,7 +1187,7 @@ export function ChannelInventory({
               channel,
               data: sidebarRow(
                 channel,
-                section.key,
+                pluginRowSectionKey(channel, section.key),
                 rowUnread.get(channel.id) ??
                   queries.unread.snapshot({
                     kind: "channel",

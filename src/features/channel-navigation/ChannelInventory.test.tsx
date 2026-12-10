@@ -5208,6 +5208,54 @@ it("gives a Solo row's plugin menu items the same section key as its render", as
   expect(keys).not.toHaveBeenCalledWith("chat-0", "solo");
 });
 
+it("gives a Solo row's plugin sort modifier the same normalized section key as its render", async () => {
+  const keys = vi.fn();
+  const saved = {
+    sections: [{ id: "work", name: "Work", icon: "💼", order: 0 }],
+    assignments: { "chat-2": "work", "chat-3": "work" },
+    starred: [],
+    muted: [],
+  };
+  const preferences = createSidebarPreferencesStore({
+    read: async () => saved,
+    available: true,
+    write: async () => saved,
+    writeStar: async () => [],
+  });
+  await preferences.queries.ensure();
+  try {
+    const h = fixture(
+      preferences.queries,
+      "ready",
+      [...soloChats(4), { id: "gamma", name: "gamma", channelType: "stream" }],
+      undefined,
+      rowRegistry({
+        version: 1,
+        id: "keys",
+        sortModifiers: [
+          {
+            id: "record-keys",
+            label: "Record keys",
+            defaultEnabled: true,
+            compare: (a, b) => {
+              keys(a.id, a.sectionKey);
+              keys(b.id, b.sectionKey);
+              return 0;
+            },
+          },
+        ],
+      }),
+    );
+    render(h.view("gamma"));
+    await waitFor(() => expect(keys).toHaveBeenCalledWith("chat-0", ""));
+    expect(keys).not.toHaveBeenCalledWith("chat-0", "solo");
+    expect(keys).toHaveBeenCalledWith("chat-2", "work");
+    expect(keys).not.toHaveBeenCalledWith("chat-2", "group:work");
+  } finally {
+    preferences.dispose();
+  }
+});
+
 it("brings an expired row back under Active when a message leaves the order unchanged", async () => {
   const day = 86400;
   const now = Math.floor(Date.now() / 1000);

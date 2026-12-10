@@ -46,7 +46,20 @@ export type RecipientChannel = Readonly<{
   id: string;
   name: string;
   private?: boolean;
+  /** A conversation that is not a channel: named by its label, without `#`. */
+  kind?: "dm" | "solo";
 }>;
+/** How a destination reads: `#name` for a channel, its label otherwise. */
+export const destinationLabel = (channel: RecipientChannel) =>
+  channel.kind ? channel.name : `#${channel.name}`;
+const destinationKind = (channel: RecipientChannel) =>
+  channel.kind === "dm"
+    ? "Group DM"
+    : channel.kind === "solo"
+      ? "Solo chat"
+      : channel.private
+        ? "Private channel"
+        : "Channel";
 const noChannels: readonly RecipientChannel[] = [];
 const noExclusions: readonly string[] = [];
 const personKey = (pubkey: string) => `person:${pubkey}`;
@@ -558,7 +571,9 @@ export function RecipientPicker({
               >
                 <XIcon size={12} aria-hidden="true" />
               </Button>
-              <span className={styles.chipName}>#{selectedChannel.name}</span>
+              <span className={styles.chipName}>
+                {destinationLabel(selectedChannel)}
+              </span>
             </span>
           )}
           {labels.map((person) => (
@@ -803,11 +818,9 @@ export function RecipientPicker({
                           selected={highlight.active === key}
                           aria-selected={highlight.active === key}
                           aria-current={false}
-                          aria-label={`${channel.name}, ${channel.private ? "private channel" : "channel"}`}
-                          label={`#${channel.name}`}
-                          trailing={
-                            channel.private ? "Private channel" : "Channel"
-                          }
+                          aria-label={`${channel.name}, ${destinationKind(channel).replace(/^\w/, (c) => c.toLowerCase())}`}
+                          label={destinationLabel(channel)}
+                          trailing={destinationKind(channel)}
                           onMouseDown={(event) => event.preventDefault()}
                         />
                       );

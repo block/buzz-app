@@ -1110,6 +1110,55 @@ it("offers only writable channels and forwards there without opening a DM", asyn
   expect(directMessages.open).not.toHaveBeenCalled();
   await screen.findByText("Message forwarded to #design");
 });
+it("offers group DMs and Solo chats by their labels, never a 1:1 DM", async () => {
+  const user = userEvent.setup();
+  const { channels, directMessages, messages, profiles } = setup();
+  const [blake, casey] = ["b".repeat(64), "c".repeat(64)];
+  profiles.set(blake, { name: "Blake" });
+  profiles.set(casey, { name: "Casey" });
+  channels.channels.push(
+    {
+      id: destination,
+      name: "dm-group",
+      channelType: "dm",
+      participants: [casey, blake],
+    } as ChannelSummary,
+    {
+      id: "one-to-one",
+      name: "dm-one",
+      channelType: "dm",
+      participants: [blake],
+    } as ChannelSummary,
+    { id: "solo", name: "Planning", channelType: "solo" } as ChannelSummary,
+  );
+  await user.click(screen.getByRole("button", { name: "Forward source" }));
+  const field = screen.getByRole("combobox", { name: "Message recipients" });
+  await user.type(field, "Plan");
+  expect(
+    await screen.findByRole("option", { name: "Planning, solo chat" }),
+  ).toBeVisible();
+  await user.clear(field);
+  await user.type(field, "Blake");
+  await user.click(
+    await screen.findByRole("option", { name: "Blake, Casey, group DM" }),
+  );
+  expect(screen.queryByRole("option", { name: /dm-one/ })).toBeNull();
+  await user.click(
+    screen.getByRole("button", { name: "Forward to Blake, Casey" }),
+  );
+  await waitFor(() => expect(messages.forward).toHaveBeenCalledOnce());
+  expect(messages.forward.mock.calls[0]?.[0]).toBe(destination);
+  expect(
+    JSON.parse(messages.forward.mock.calls[0]?.[4]?.value ?? "").channel,
+  ).toEqual({
+    id: destination,
+    name: "Blake, Casey",
+    private: true,
+    kind: "dm",
+  });
+  expect(directMessages.open).not.toHaveBeenCalled();
+  await screen.findByText("Message forwarded to Blake, Casey");
+});
 it("retains the source and note when a forward exceeds the payload budget", async () => {
   const user = userEvent.setup();
   const { messages } = setup();

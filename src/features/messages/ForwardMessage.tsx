@@ -27,12 +27,17 @@ import { useForwardSource } from "./use-forward-source";
 import { ForwardedMessage } from "./ForwardedMessage";
 import { MessageMarkdown } from "./MessageMarkdown";
 import { useReferenceDirectory } from "./ReferenceText";
-import { useChannelIdentityNames } from "../identity-names/react";
+import {
+  useChannelIdentityNames,
+  useIdentityNames,
+} from "../identity-names/react";
+import { dmLabel } from "../../bundled/inbox/dm-label";
 import { useConversationPresentation } from "../conversation/ConversationPresentation";
 import { agentUnavailable, canMessageAgent } from "../agents/choices";
 import {
   RecipientPicker,
   type RecipientChannel,
+  destinationLabel,
 } from "../direct-messages/RecipientPicker";
 import { recipientView, type Recipient } from "../direct-messages/usePeople";
 import {
@@ -61,8 +66,12 @@ const noSnapshot = () => undefined;
 const emptyOperations: readonly OutgoingEvent[] = [];
 const noOperations = () => emptyOperations;
 
+// Channels, Solo chats and group DMs; a 1:1 DM is chosen by its person.
 const writableDestination = (item: ChannelSummary) =>
-  (item.channelType === "stream" || item.channelType === "forum") &&
+  (item.channelType === "stream" ||
+    item.channelType === "forum" ||
+    item.channelType === "solo" ||
+    (item.channelType === "dm" && (item.participants?.length ?? 0) > 1)) &&
   !item.huddle &&
   !item.metadataPending &&
   !item.pending &&
@@ -433,9 +442,26 @@ function ForwardMessageDialog({
     session.channels.subscribeList,
     session.channels.list,
   );
-  const destinations = channels.channels.filter(writableDestination);
+  const resolveAny = useIdentityNames(session.names);
+  const destinations = useMemo(
+    () =>
+      channels.channels.filter(writableDestination).map(
+        (item): RecipientChannel =>
+          item.channelType === "dm"
+            ? {
+                id: item.id,
+                name: dmLabel(item.participants, profiles, resolveAny),
+                private: true,
+                kind: "dm",
+              }
+            : item.channelType === "solo"
+              ? { ...item, kind: "solo" }
+              : item,
+      ),
+    [channels, profiles, resolveAny],
+  );
   const destinationName = channel
-    ? `#${channel.name}`
+    ? destinationLabel(channel)
     : named.length > 2
       ? `${named.length} people`
       : named.map((person) => person.name).join(" and ");
@@ -560,6 +586,7 @@ function ForwardMessageDialog({
                   id: channel.id,
                   name: channel.name,
                   private: channel.private,
+                  ...(channel.kind ? { kind: channel.kind } : {}),
                 },
                 note,
               }),
@@ -588,7 +615,7 @@ function ForwardMessageDialog({
       close();
       const { id, channelId } = sent;
       const to = sent.channel
-        ? `#${sent.channel.name}`
+        ? destinationLabel(sent.channel)
         : sent.people.map((person) => person.name).join(", ");
       // You stay where you forwarded from; the notice opens what you sent.
       setNotice({
@@ -795,7 +822,7 @@ function ForwardMessageDialog({
               id={privacyId}
               audience={
                 channel
-                  ? `Everyone in #${channel.name}`
+                  ? `Everyone in ${destinationLabel(channel)}`
                   : destinationName || "The recipients"
               }
             />

@@ -455,3 +455,36 @@ it("keeps the settings and tags of the record it replaces", async () => {
     ],
   });
 });
+
+it("has the agent leave by itself a channel its owner isn't in, naming the channel when it can't", async () => {
+  const shared = `${"a".repeat(8)}-channel`,
+    foreign = `${"c".repeat(8)}-channel`;
+  const { fixture, instance } = setup(viewer, {
+    [shared]: [agent.pubkey, viewer.pubkey],
+    [foreign]: [agent.pubkey],
+  });
+  const leave = vi.fn(async (id: string): Promise<void> => {
+    throw new Error(`restricted: cannot remove the last owner of ${id}.`);
+  });
+  const removeFromChannels = () =>
+    removeAgentFromChannels(
+      instance.session,
+      agent.pubkey,
+      new AbortController().signal,
+      leave,
+    );
+  await expect(removeFromChannels()).rejects.toThrow(
+    `It couldn't leave #${"c".repeat(8)}: restricted: cannot remove the last owner of ${foreign}`,
+  );
+  leave.mockImplementation(async (id) => {
+    fixture.channels[id] = (fixture.channels[id] ?? []).filter(
+      (member) => member !== agent.pubkey,
+    );
+  });
+  await removeFromChannels();
+  expect(leave.mock.calls.map(([id]) => id)).toEqual([foreign, foreign]);
+  expect(fixture.published.map((event) => event.tags[0])).toEqual([
+    ["h", shared],
+  ]);
+  expect(Object.values(fixture.channels).flat()).not.toContain(agent.pubkey);
+});

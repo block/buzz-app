@@ -22,10 +22,7 @@ import type { PageTabTarget } from "../../src/features/conversation/contracts";
 import type { RelayData } from "../../src/features/relay/service";
 import { ModelPicker } from "../../src/features/agents/ModelPicker";
 import { PanelSubview } from "../../src/features/panels/PanelSubview";
-import {
-  FolderOpenIcon,
-  ListChecksIcon,
-} from "../../src/shared/design-system/icons";
+import { FolderOpenIcon } from "../../src/shared/design-system/icons";
 import type { PanelProps } from "../../src/features/panels/service";
 import type { NotificationInput } from "../../src/features/notifications/service";
 
@@ -88,7 +85,6 @@ declare global {
     fixtureLinkSetup?: (status: "checking" | "ready" | "needs-setup") => void;
     stalePanelClose?: () => void;
     fixtureNavigation?: Navigation;
-    fixtureWorkspaceCreateRuns?: string[];
     fixtureNotify?: (input: NotificationInput) => Promise<boolean>;
     /** Adds or removes the reader's aside in place; undefined follows the route. */
     fixtureAside?: (size: AsideSize | null | undefined) => void;
@@ -244,29 +240,6 @@ export const fixturePlugins: readonly BundledPlugin[] = [
   },
   soloRegionFixture,
   newChatFixture,
-  {
-    manifest: {
-      id: "fixture.workspace-create",
-      name: "Workspace create action fixture",
-      apiVersion: 1,
-    },
-    module: {
-      inject: ["soloNavigation"],
-      apply(ctx) {
-        if (!new URL(location.href).searchParams.has("workspace-create"))
-          return;
-        const runs: string[] = [];
-        window.fixtureWorkspaceCreateRuns = runs;
-        ctx.soloNavigation.registerWorkspaceCreateAction?.({
-          id: "new-task",
-          label: "New task",
-          icon: <ListChecksIcon />,
-          preferred: true,
-          run: ({ place }) => void runs.push(place.id),
-        });
-      },
-    },
-  },
   {
     manifest: {
       id: "fixture.details-policy",

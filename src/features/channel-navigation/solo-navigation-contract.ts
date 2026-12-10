@@ -313,7 +313,7 @@ export type SoloWorkspaceCreateAction = Readonly<{
   label: string;
   /** Decorative artwork for the split button's primary: an `svg` element,
    * such as a Tabler icon, which the host sizes like its own. */
-  icon: ReactNode;
+  icon: ReactElement;
   /** Offer this as the primary until the person picks another item from the
    * menu. Among preferred actions the first in menu order wins. */
   preferred?: boolean | undefined;

@@ -1,4 +1,5 @@
 import { Service, type Context } from "@deepseek-ai/cordis";
+import { isValidElement } from "react";
 import {
   createContributions,
   type Contribution,
@@ -649,7 +650,7 @@ export class SoloNavigationService extends Service implements SoloNavigation {
       typeof action.label !== "string" ||
       !action.label.trim() ||
       action.label.length > 40 ||
-      action.icon == null ||
+      !isValidElement(action.icon) ||
       typeof action.run !== "function" ||
       (action.preferred !== undefined &&
         typeof action.preferred !== "boolean") ||

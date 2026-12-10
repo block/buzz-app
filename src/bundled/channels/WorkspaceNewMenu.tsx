@@ -8,6 +8,7 @@ import type { ButtonProps } from "../../shared/design-system/ui/Button";
 import { MenuItem } from "../../shared/design-system/ui/Menu";
 import { SplitButton } from "../../shared/design-system/ui/SplitButton";
 import { readView, writeView } from "../../shared/view-state";
+import { ContributionBoundary } from "../../features/conversation/ContributionBoundary";
 
 const labels = {
   chat: "New chat",
@@ -110,8 +111,10 @@ export function WorkspaceNewMenu({
   if (menuAnchor) return <>{items}</>;
   const remembered = createItems.length
     ? (createItems.find((item) => item.key === picked) ??
+      // The legacy key holds the latest built-in pick, including ones made
+      // while no item was contributed.
       (builtIn(picked)
-        ? picked
+        ? legacy
         : (createItems.find((item) => item.preferred) ?? legacy)))
     : legacy;
   // An unavailable remembered action falls back to New chat, always enabled.
@@ -126,7 +129,16 @@ export function WorkspaceNewMenu({
     title: label,
     onClick: (event) => choose(shown.key, event.currentTarget),
     // The aria-label names the button, so contributed artwork stays unread.
-    children: shown.icon,
+    children: builtIn(shown.key) ? (
+      shown.icon
+    ) : (
+      <ContributionBoundary
+        fallback={builtInItem("chat").icon}
+        resetIdentity={shown}
+      >
+        {shown.icon}
+      </ContributionBoundary>
+    ),
   } satisfies ButtonProps;
   return (
     <SplitButton

@@ -1624,6 +1624,15 @@ it("offers a plugin's preferred create action in a workspace header while the pl
       (await screen.findAllByRole("menuitem")).map((item) => item.textContent),
     ).toEqual(["New doc", "New chat", "New channel", "New DM"]);
     await user.keyboard("{Escape}");
+    // A cached connection has no Solo binding to run the action with.
+    act(() => h.cache());
+    expect(
+      await screen.findByRole("button", { name: "New chat in Work" }),
+    ).toBeVisible();
+    act(() => h.cache(false));
+    expect(
+      await screen.findByRole("button", { name: "New doc in Work" }),
+    ).toBeVisible();
     await act(() => plugin.dispose());
     expect(
       await screen.findByRole("button", { name: "New chat in Work" }),

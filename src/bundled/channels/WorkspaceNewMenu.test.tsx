@@ -27,6 +27,7 @@ const meeting: WorkspaceCreateItem = {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   clearViewScope(scope);
 });
 
@@ -112,6 +113,32 @@ it("remembers a contributed pick, and falls back when its plugin is gone", async
   render(menu());
   expect(
     screen.getByRole("button", { name: "New channel in Work" }),
+  ).toBeVisible();
+});
+
+it("keeps the latest built-in pick, even one made while no item was contributed", async () => {
+  const user = userEvent.setup();
+  const withDoc = render(menu([doc]));
+  await menuItems(user);
+  await user.click(screen.getByRole("menuitem", { name: "New chat" }));
+  withDoc.unmount();
+  const without = render(menu());
+  await menuItems(user);
+  await user.click(screen.getByRole("menuitem", { name: "New DM" }));
+  without.unmount();
+  render(menu([doc]));
+  expect(screen.getByRole("button", { name: "New DM in Work" })).toBeVisible();
+});
+
+it("keeps the header when a contributed icon fails to render", () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const Broken = () => {
+    throw new Error("broken icon");
+  };
+  render(menu([{ ...doc, icon: <Broken /> }]));
+  expect(screen.getByRole("button", { name: "New doc in Work" })).toBeVisible();
+  expect(
+    screen.getByRole("button", { name: "New options in Work" }),
   ).toBeVisible();
 });
 

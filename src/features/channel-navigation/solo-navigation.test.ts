@@ -7,6 +7,7 @@ import { createSoloRegionFixture } from "./solo-navigation-testing";
 import { prepareSoloMove } from "./solo-navigation";
 import type { SoloWorkspaceCreateAction } from "./solo-navigation-contract";
 import { afterEach, assert, expect, it, vi } from "vitest";
+import { createElement } from "react";
 
 function deferred() {
   let resolve = () => {};
@@ -968,7 +969,7 @@ it("allows explicit recovery reveal with cached connection coordinates while ref
 it("lists workspace create actions from running plugins by order, then plugin and action IDs", async () => {
   const h = fixture();
   const run = () => {};
-  const icon = "+";
+  const icon = createElement("svg");
   let removeLate = () => {};
   const plugin = (id: string, apply: (ctx: typeof h.root) => void) =>
     h.root.extend({ pluginOwner: { id, revision: "one" } }).plugin(apply);
@@ -979,6 +980,9 @@ it("lists workspace create actions from running plugins by order, then plugin an
       navigation.registerWorkspaceCreateAction?.(action);
     register({ id: "new-doc", label: "New doc", icon, run });
     expect(() => register({ id: "", label: "New", icon, run })).toThrow();
+    expect(() =>
+      register({ id: "x", label: "New", icon: "" as never, run }),
+    ).toThrow();
     expect(() =>
       register({ id: "x", label: "New", icon, run, order: Number.NaN }),
     ).toThrow();

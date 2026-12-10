@@ -10260,6 +10260,17 @@ it("stops it first, and deletes its key only after it left its channels and was 
     expect.any(AbortSignal),
     expect.any(Function),
   );
+  // Where its owner can't remove it, it leaves with its own key.
+  const leave = leaveChannels.mock.calls[0]?.[3];
+  await leave?.("channel-id");
+  expect(native.publish).toHaveBeenCalledWith(member(bot), {
+    kind: 9001,
+    content: "",
+    tags: [
+      ["h", "channel-id"],
+      ["p", bot],
+    ],
+  });
   expect(archives.request).toHaveBeenCalledWith(
     "archive",
     bot,
@@ -23106,6 +23117,34 @@ it("reads execution placement from saved state before projecting native defaults
   } finally {
     cached.mockRestore();
     await storage.set(key, null);
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it("reads an agent a Delete left half done as needing that Delete, not as on another device", async () => {
+  const f = await setup({
+    listed: [record(sibling)],
+    identities: [{ ...here(sibling), name: "Stuck", deleting: true }],
+  });
+  await f.service.create({ type: "example/echo", name: "Reader" });
+  await vi.waitFor(() => expect(f.plugin.agents.handle(bot)).toBeDefined());
+  const handle = f.plugin.agents.handle(bot);
+  if (!handle?.readAgents) throw new Error("Missing read handle");
+  const unavailable =
+    "Stuck's Delete didn't finish. Delete it again to finish.";
+  const stuck = {
+    pubkey: sibling,
+    unavailable,
+    modelSettings: { unavailable },
+  };
+  try {
+    expect(await handle.readAgents(sibling)).toMatchObject(stuck);
+    const all = await handle.readAgents();
+    expect(all).toContainEqual(expect.objectContaining(stuck));
+    expect(
+      [all].flat().filter(({ pubkey }) => pubkey === sibling),
+    ).toHaveLength(1);
+  } finally {
     await f.ctx.fiber.dispose();
   }
 });

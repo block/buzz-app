@@ -240,15 +240,25 @@ export async function removeAgentFromChannels(
   // Nothing new is signed or published for a cancelled Delete.
   const active = () => !signal.aborted;
   // Keep each operation as it is enqueued: a later enqueue can still throw,
-  // for example when the outbox is full.
-  const operations: { id: string; done: Promise<unknown>; event?: string }[] =
-    [];
+  // for example when the outbox is full. Each holds its outcome, handled as
+  // it starts, so a refusal waits unhandled for nothing.
+  const operations: { done: Promise<string[]>; event?: string }[] = [];
+  const settle = (id: string, done: Promise<unknown>) =>
+    done.then(
+      () => [],
+      (error: unknown) => [`${label(id)}: ${reason(error)}`],
+    );
   let enqueueFailure: unknown;
   try {
     for (const { id } of selfLeaving) {
       // The agent's own publish can't be cancelled once started.
       if (!leave || !active()) break;
-      operations.push({ id, done: leave(id) });
+      operations.push({
+        done: settle(
+          id,
+          Promise.resolve().then(() => leave(id)),
+        ),
+      });
     }
     for (const { id } of removing) {
       if (!outbox) break;
@@ -278,13 +288,15 @@ export async function removeAgentFromChannels(
           active,
         );
       operations.push({
-        id,
         event,
-        done: delivered(
-          outbox,
-          event,
-          signal,
-          "Channel removal is not confirmed. Retry.",
+        done: settle(
+          id,
+          delivered(
+            outbox,
+            event,
+            signal,
+            "Channel removal is not confirmed. Retry.",
+          ),
         ),
       });
     }
@@ -293,14 +305,7 @@ export async function removeAgentFromChannels(
   }
   // Settle every operation before reporting a failure, so no channel removal
   // is still sending when the caller cleans up or its view goes away.
-  const outcomes = await Promise.all(
-    operations.map(({ id, done }) =>
-      done.then(
-        () => [],
-        (error: unknown) => [`${label(id)}: ${reason(error)}`],
-      ),
-    ),
-  );
+  const outcomes = await Promise.all(operations.map(({ done }) => done));
   if (enqueueFailure !== undefined) throw enqueueFailure;
   signal.throwIfAborted();
   const failed = outcomes.flat();
@@ -325,11 +330,11 @@ export async function removeAgentFromChannels(
   );
 }
 
+/** The relay's reason, without the agent publish's own wrapping. */
 function reason(error: unknown) {
-  return (error instanceof Error ? error.message : String(error)).replace(
-    /\.$/,
-    "",
-  );
+  return (error instanceof Error ? error.message : String(error))
+    .replace(/^The community refused the agent event: /, "")
+    .replace(/\.$/, "");
 }
 
 /** `fence` keeps anything new from being admitted, while a publish already

@@ -1,4 +1,5 @@
 import {
+  type CSSProperties,
   type ReactNode,
   type SyntheticEvent,
   useCallback,
@@ -19,6 +20,7 @@ import { LinkDismissContext } from "../conversation/LinkLabelContext";
 import type {
   ContributionReader,
   LinkPreviewContent,
+  LinkPreviewProps,
   LinkPreviewRenderer,
   LinkPreviewSettings,
   LinkPreviewStatus,
@@ -28,6 +30,7 @@ import { ScrollRow } from "../../shared/design-system/ui/ScrollRow";
 import { combineStatuses, linkPreviewStatus } from "./link-preview-status";
 import type { PreviewLink } from "./preview-links";
 import { briefOf } from "./live-media";
+import { cardChoice, cardSize, largeRow } from "./card-sizes";
 import styles from "./LinkPreviews.module.css";
 
 /** A message previews this many of its links; the rest stay plain links. */
@@ -63,6 +66,7 @@ function LinkPreviewCard({
   messageId,
   registry,
   renderer,
+  size,
   open,
   dismiss,
   report,
@@ -71,6 +75,7 @@ function LinkPreviewCard({
   messageId: string | undefined;
   registry: ContributionReader<LinkPreviewRenderer>;
   renderer: Contribution<LinkPreviewRenderer>;
+  size: LinkPreviewProps["size"];
   open(): boolean;
   dismiss: (() => Promise<void>) | undefined;
   report(content: LinkPreviewContent): void;
@@ -82,7 +87,7 @@ function LinkPreviewCard({
     opener,
     dismiss,
     report,
-    ...(renderer.rail ? { size: "small" as const } : {}),
+    ...(size ? { size } : {}),
   };
   if (renderer.drafts) {
     const Preview = renderer.component;
@@ -275,6 +280,14 @@ export function LinkPreviews({
       { url, at, renderer, status, key: `${contributionKey(renderer)}:${url}` },
     ];
   });
+  // From what the cards' renderers declare, never from what they draw, so
+  // every card is its final size on the first frame.
+  const choices = new Map(
+    cards.flatMap(({ url, renderer, status, key }) =>
+      status === "ready" ? [[key, cardChoice(renderer, url)] as const] : [],
+    ),
+  );
+  const large = largeRow([...choices.values()]);
   const [contents, setContents] = useState<
     ReadonlyMap<string, LinkPreviewContent>
   >(() => new Map());
@@ -431,6 +444,8 @@ export function LinkPreviews({
             />
           );
         }
+        const choice = choices.get(cardKey);
+        const size = choice && cardSize(choice, large);
         return (
           // Kept mounted while hidden, so the card goes on reporting.
           <div
@@ -441,7 +456,12 @@ export function LinkPreviews({
             }
             hidden={blanks.has(cardKey) || hidden.has(cardKey)}
             data-link-preview-card={cardKey}
-            data-rail-slot={renderer.rail ? "small" : undefined}
+            data-rail-slot={size}
+            style={
+              size === "large"
+                ? ({ "--rail-ratio": choice?.large } as CSSProperties)
+                : undefined
+            }
           >
             <ContributionBoundary fallback={null} resetIdentity={key}>
               <LinkPreviewCard
@@ -449,6 +469,7 @@ export function LinkPreviews({
                 messageId={messageId}
                 registry={reader}
                 renderer={renderer}
+                size={size}
                 open={() =>
                   live.current && reader.snapshot().includes(renderer)
                     ? onOpenLink(url)

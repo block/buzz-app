@@ -16,7 +16,7 @@ import type {
   LinkPreviewRenderer,
 } from "../conversation/contracts";
 import { TargetOpenerProvider } from "../conversation/opener";
-import { LinkPreviews } from "./LinkPreviews";
+import { LinkPreviews, RailSlot } from "./LinkPreviews";
 
 afterEach(() => {
   cleanup();
@@ -100,6 +100,63 @@ it("tells only cards whose renderer opts into the rail which slot they get", () 
   );
   expect(screen.getByText("https://rail.example/ small")).toBeTruthy();
   expect(screen.getByText("https://free.example/ own size")).toBeTruthy();
+});
+
+it("draws a mixed rail by the row rule, the same in the composer as in a message", () => {
+  const sized = ({ url, size }: LinkPreviewProps) => (
+    <span>
+      {url} {size}
+    </span>
+  );
+  const renderer = (
+    id: string,
+    sizes?: LinkPreviewRenderer["sizes"],
+  ): Contribution<LinkPreviewRenderer> =>
+    ({
+      ...entry(id, (url) => url.includes(id), 0, sized),
+      rail: true,
+      drafts: true,
+      sizes,
+    }) as Contribution<LinkPreviewRenderer>;
+  const registry = reader([
+    renderer("frame", () => ({ large: { aspect: 16 / 9 } })),
+    renderer("chart", () => ({ small: true, large: { aspect: 1 } })),
+    renderer("issue"),
+  ]);
+  const links = ["frame", "chart", "issue"].map((id) => ({
+    url: `https://${id}.example/`,
+  }));
+  const slots = () =>
+    [...document.querySelectorAll("[data-rail-slot]")].map((slot) => [
+      slot.textContent,
+      slot.getAttribute("data-rail-slot"),
+    ]);
+  const expected = [
+    ["notes.md", "small"],
+    ["https://frame.example/ large", "large"],
+    ["https://chart.example/ large", "large"],
+    ["https://issue.example/ small", "small"],
+  ];
+  const file = <RailSlot key="file">notes.md</RailSlot>;
+  const view = render(
+    <LinkPreviews
+      links={links}
+      messageId="m"
+      registry={registry}
+      onOpenLink={() => true}
+      attachments={[file]}
+    />,
+  );
+  expect(slots()).toEqual(expected);
+  view.rerender(
+    <LinkPreviews
+      links={links}
+      registry={registry}
+      onOpenLink={() => true}
+      attachments={[file]}
+    />,
+  );
+  expect(slots()).toEqual(expected);
 });
 
 it("draws every link's card and opens links through the host", () => {

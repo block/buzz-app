@@ -1,3 +1,4 @@
+import { animatedImage } from "../messages/prepare-attachment";
 import { videoDemuxer } from "../relay/video-preparation";
 
 export type GloopieParts = { poster: File; animation: File };
@@ -7,6 +8,8 @@ const NOT_GLOOPIE =
 const TOO_LARGE = "This ZIP is too large for an avatar.";
 const UNSUPPORTED = "This ZIP uses a format this app can't open.";
 const DAMAGED = "This ZIP is damaged. Download it again.";
+const MOVING_POSTER =
+  "This ZIP's PNG is animated. A Gloopie's PNG must be a still image.";
 
 const MIB = 1024 * 1024;
 
@@ -134,6 +137,13 @@ export async function readGloopieZip(
     videoDemuxer(webmHead) !== "matroska"
   )
     throw new Error(NOT_GLOOPIE);
+  // The poster is what small avatars, reduced motion and other clients show,
+  // so it must never move.
+  const moving = await animatedImage(png).catch(() => {
+    throw new Error(NOT_GLOOPIE);
+  });
+  signal.throwIfAborted();
+  if (moving) throw new Error(MOVING_POSTER);
   return {
     poster: new File([png], "avatar.png", { type: "image/png" }),
     animation: new File([webm], "avatar.webm", { type: "video/webm" }),

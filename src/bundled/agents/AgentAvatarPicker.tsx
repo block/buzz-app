@@ -41,6 +41,7 @@ import {
   uploadAnimatedAvatar,
   uploadAvatar,
 } from "../../features/profiles/avatar-upload";
+import { readGloopieZip } from "../../features/profiles/gloopie-zip";
 import {
   useAvatarAnimation,
   useAvatarPreview,
@@ -198,7 +199,7 @@ export const avatarSourceName = (name: string) =>
   name.normalize("NFKC").trim().replace(/\s+/g, " ");
 
 const sourceTab = (key: string) => `source:${key}`;
-const uploadTabLabel = "Upload image";
+const uploadTabLabel = "Upload image or Gloopie ZIP";
 // A pick must display wherever the draft shows (picker, intro), so it obeys
 // the shared avatar parser's inline cap: 512 KiB of base64 text.
 const maxPickBytes = 380 * 1024;
@@ -750,7 +751,8 @@ export function AgentAvatarPicker({
     try {
       const parts = stillOnly
         ? undefined
-        : await readAnimatedAvatarImage(file, request.signal);
+        : ((await readGloopieZip(file, request.signal)) ??
+          (await readAnimatedAvatarImage(file, request.signal)));
       request.signal.throwIfAborted();
       if (parts === "still-only") {
         kept.current = null;
@@ -760,6 +762,13 @@ export function AgentAvatarPicker({
       const image = stillOnly
         ? await prepareAvatarStill(file, request.signal)
         : file;
+      // A browser can unzip a Gloopie, leaving the picker with just its video.
+      if (
+        !parts &&
+        (/^video\/(webm|mp4)$/.test(file.type) ||
+          /\.(webm|mp4)$/i.test(file.name))
+      )
+        throw new Error("Choose the Gloopie's ZIP, not the video inside it.");
       const url = URL.createObjectURL(parts?.poster ?? image);
       setLocal({ url });
       setReading(false);
@@ -1023,7 +1032,7 @@ export function AgentAvatarPicker({
         <input
           ref={input}
           type="file"
-          accept="image/*"
+          accept="image/*,.zip,application/zip"
           aria-label="Upload an image"
           hidden
           onChange={(event) => {

@@ -3,9 +3,31 @@ import { deflateRawSync } from "node:zlib";
 import { expect, it } from "vitest";
 import { readGloopieZip } from "./gloopie-zip";
 
-const png = Uint8Array.from([
-  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4,
-]);
+/** A PNG's chunk layout (CRCs unchecked): IHDR, then `extra`, then IEND. */
+function pngWith(...extra: string[]) {
+  const chunk = (kind: string, length: number) => [
+    0,
+    0,
+    0,
+    length,
+    ...new TextEncoder().encode(kind),
+    ...new Array<number>(length + 4).fill(0),
+  ];
+  return Uint8Array.from([
+    0x89,
+    0x50,
+    0x4e,
+    0x47,
+    0x0d,
+    0x0a,
+    0x1a,
+    0x0a,
+    ...chunk("IHDR", 13),
+    ...extra.flatMap((kind) => chunk(kind, 8)),
+    ...chunk("IEND", 0),
+  ]);
+}
+const png = pngWith("IDAT");
 const webm = Uint8Array.from([0x1a, 0x45, 0xdf, 0xa3, 5, 6, 7, 8, 9]);
 const mp4 = Uint8Array.from([0, 0, 0, 8, 0x66, 0x74, 0x79, 0x70]);
 const gloopie: [string, Uint8Array<ArrayBuffer>][] = [
@@ -109,4 +131,26 @@ it("rejects an entry whose contents don't match its declared size", async () => 
       ),
     ),
   ).rejects.toThrow("damaged");
+});
+
+it("rejects a poster that moves, which reduced motion would play", async () => {
+  await expect(
+    read(
+      zip([
+        ["gloopie.webm", webm],
+        ["gloopie.png", pngWith("acTL", "fcTL", "IDAT")],
+      ]),
+    ),
+  ).rejects.toThrow("PNG is animated");
+});
+
+it("rejects a poster with only a PNG's signature", async () => {
+  await expect(
+    read(
+      zip([
+        ["gloopie.webm", webm],
+        ["gloopie.png", png.slice(0, 12)],
+      ]),
+    ),
+  ).rejects.toThrow("isn't an animated Gloopie");
 });

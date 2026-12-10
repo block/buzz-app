@@ -1,7 +1,11 @@
 import { prepareAttachment } from "../messages/prepare-attachment";
 import { cleanWebp, readGif, webpChunks } from "../messages/image-metadata";
 import { mediaUrl } from "../relay/transport";
-import { UploadError, type UploadProgress } from "../relay/attachments";
+import {
+  UploadError,
+  type UploadedAttachment,
+  type UploadProgress,
+} from "../relay/attachments";
 import { nativeIdentityEnabled } from "../identity/service";
 import { nativeMediaUrl } from "../relay/native";
 import { connectCommunityTransport } from "../communities/connection";
@@ -160,16 +164,33 @@ export async function uploadAnimatedAvatar(
   if (!transport.uploadAttachment)
     throw new Error("Image uploads are unavailable on this connection.");
   const poster = await prepareAttachment(parts.poster, signal, true);
+  const needsConversion = parts.animation.type === "video/webm";
   // Each upload reports its own bytes, so give each part a fixed share.
   const share =
     (start: number, size: number): UploadProgress =>
     (sent, total) =>
       progress?.(start + size * Math.min(1, total ? sent / total : 0), 1);
-  const moving = await transport.uploadAttachment(
-    parts.animation,
-    signal,
-    progress && share(0, 0.9),
-  );
+  let moving: UploadedAttachment;
+  try {
+    moving = await transport.uploadAttachment(
+      parts.animation,
+      signal,
+      progress && share(0, 0.9),
+      needsConversion ? "animation" : undefined,
+    );
+  } catch (error) {
+    if (needsConversion && error instanceof UploadError) {
+      if (error.code === "video")
+        throw new Error(
+          "Couldn't convert this Gloopie's animation. If it keeps failing, check that FFmpeg supports VP9 (libvpx).",
+        );
+      if (error.code === "size")
+        throw new Error(
+          "This Gloopie's animation is too large for an avatar once converted. Try a different Gloopie.",
+        );
+    }
+    throw error;
+  }
   signal.throwIfAborted();
   const still = await transport.uploadAttachment(
     poster,
@@ -177,7 +198,10 @@ export async function uploadAnimatedAvatar(
     progress && share(0.9, 0.1),
   );
   signal.throwIfAborted();
-  if (moving.type !== parts.animation.type || !still.type.startsWith("image/"))
+  if (
+    moving.type !== (needsConversion ? "image/png" : parts.animation.type) ||
+    !still.type.startsWith("image/")
+  )
     throw new Error("The server did not return an animated avatar.");
   return animatedAvatarPicture(still.url, moving.url);
 }

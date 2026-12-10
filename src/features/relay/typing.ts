@@ -1,7 +1,12 @@
 import type { RelayEvent } from "./events";
 import { threadReference } from "./thread-reference";
 import { freezeArray } from "../../shared/freeze-array.ts";
-import { backgroundLane, channelsOf } from "./background-lane";
+import {
+  type Background,
+  backgroundLane,
+  channelsOf,
+  foreground,
+} from "./background-lane";
 
 const ACTIVITY_LIFETIME_MS = 8_000;
 const POST_MESSAGE_QUIET_MS = 2_000;
@@ -24,13 +29,13 @@ export function createTyping(
   viewer: string,
   canAccess: (channelId: string) => boolean,
   notify: (listener: () => void) => void,
-  /** Whether a conversation is shown. Typing elsewhere is folded at once but
-   * announced through the background lane. */
-  shown: (channelId: string) => boolean = () => true,
+  /** Typing in conversations not shown is folded at once but announced
+   * through the background lane. */
+  background: Background = foreground(),
 ) {
   let closed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const lane = backgroundLane({ shown, fold: refresh, announce });
+  const lane = backgroundLane({ fold: refresh, announce }, background);
   const publish = lane.now;
   /** The snapshot changed since subscribers last heard. */
   let owed = false;

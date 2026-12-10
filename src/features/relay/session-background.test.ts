@@ -1,0 +1,162 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { BACKGROUND_MS } from "./background-lane";
+import type { LiveCallbacks } from "./live";
+import { createRelaySession } from "./session";
+import { keypair, roster, scriptedTransport, signed } from "./testing";
+
+// Messages in conversations that are not shown reach the session's
+// subscribers at a fixed rate. These cases send the same per-agent cadence
+// from 50 and 300 agents and check that subscribers hear no more from the
+// larger crowd, while reads, shown conversations and access changes stay
+// immediate.
+afterEach(() => vi.useRealTimers());
+
+const CHANNELS = 60;
+const epoch = 1_800_000_000;
+
+function background() {
+  const viewer = keypair(),
+    relay = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  let live!: LiveCallbacks;
+  const owner = createRelaySession(
+    {
+      ...wire.transport,
+      subscribe(callbacks) {
+        live = callbacks;
+        return { update() {}, retry() {}, dispose() {} };
+      },
+    },
+    { outboxStorage: { load: () => [], save() {} }, backgroundLane: true },
+  );
+  live.state({ status: "connected", routes: [] });
+  const channels = [
+    ...Array.from({ length: CHANNELS }, (_, index) => `c${index}`),
+    "shown",
+  ];
+  live.receive(channels.map((id) => roster(relay, id, [viewer.pubkey])));
+  const stopWindow = owner.session.channels.subscribeWindow("shown", () => {});
+  const heard = { list: 0, inbox: 0 };
+  /** When any subscriber woke. One wake can reach a subscriber through more
+   * than one of the session's projections. */
+  const woke = new Set<number>();
+  owner.session.channels.subscribeList(() => {
+    heard.list++;
+    woke.add(Date.now());
+  });
+  owner.session.unread.subscribeInbox(() => {
+    heard.inbox++;
+    woke.add(Date.now());
+  });
+  let serial = 0;
+  const say = (
+    key: ReturnType<typeof keypair>,
+    channelId: string,
+    at = Math.floor(Date.now() / 1000),
+  ) => {
+    const event = signed(key, {
+      kind: 9,
+      content: `message ${++serial}`,
+      created_at: at,
+      tags: [["h", channelId]],
+    });
+    live.receive([event], { phase: "live", channelId });
+    return event;
+  };
+  const preview = (id: string) =>
+    owner.session.channels.list().channels.find((channel) => channel.id === id)
+      ?.preview;
+  return {
+    owner,
+    live,
+    viewer,
+    relay,
+    heard,
+    woke,
+    say,
+    preview,
+    dispose() {
+      stopWindow();
+      owner.dispose();
+    },
+  };
+}
+
+/** Messages per conversation in their latest second. Messages in one second
+ * order by id, so any of them can lead the preview. */
+function sameSecond() {
+  const latest = new Map<string, { at: number; contents: string[] }>();
+  return {
+    add(channelId: string, event: { created_at: number; content: string }) {
+      const second = latest.get(channelId);
+      if (second?.at === event.created_at) second.contents.push(event.content);
+      else
+        latest.set(channelId, {
+          at: event.created_at,
+          contents: [event.content],
+        });
+    },
+    of: (channelId: string) => latest.get(channelId)?.contents ?? [],
+  };
+}
+
+it("tells session subscribers of background messages at a fixed rate, however many agents post", () => {
+  const keys = Array.from({ length: 300 }, () => keypair());
+  const run = (agents: number) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(epoch * 1000);
+    const h = background();
+    try {
+      h.woke.clear();
+      const latest = sameSecond();
+      // Each agent posts every 2s in a conversation that is not shown.
+      for (let ms = 0; ms < 10_000; ms += 10) {
+        for (const [index, key] of keys.slice(0, agents).entries())
+          if (Math.floor((index * 2000) / agents / 10) * 10 === ms % 2000) {
+            const channelId = `c${index % CHANNELS}`;
+            const event = h.say(key, channelId);
+            latest.add(channelId, event);
+            // Reads see each message at once.
+            expect(latest.of(channelId)).toContain(h.preview(channelId));
+          }
+        vi.advanceTimersByTime(10);
+      }
+      const wakes = h.woke.size;
+      // A shown conversation hears at once.
+      const before = h.heard.list;
+      const [key = keypair()] = keys;
+      h.say(key, "shown");
+      expect(h.heard.list).toBeGreaterThan(before);
+      return wakes;
+    } finally {
+      h.dispose();
+    }
+  };
+  const ticks = 10_000 / BACKGROUND_MS;
+  for (const agents of [50, 300]) {
+    expect(run(agents)).toBeLessThanOrEqual(ticks);
+  }
+});
+
+it("tells subscribers at once of access changes and the viewer's own messages in background conversations", () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(epoch * 1000);
+  const h = background();
+  try {
+    h.say(keypair(), "c1");
+    const owed = h.heard.list;
+    h.live.receive([roster(h.relay, "added", [h.viewer.pubkey], epoch)]);
+    expect(h.heard.list).toBeGreaterThan(owed);
+    expect(
+      h.owner.session.channels
+        .list()
+        .channels.some((channel) => channel.id === "added"),
+    ).toBe(true);
+    const before = h.heard.list;
+    h.say(h.viewer, "c3");
+    expect(h.heard.list).toBeGreaterThan(before);
+    expect(h.preview("c3")).toBeDefined();
+  } finally {
+    h.dispose();
+  }
+});

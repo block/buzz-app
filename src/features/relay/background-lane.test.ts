@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createAgentActivity } from "../agents/activity";
 import type { LiveSnapshot } from "./live";
-import { BACKGROUND_MS } from "./background-lane";
+import { BACKGROUND_MS, backgroundClock } from "./background-lane";
 import { createTyping } from "./typing";
 import { keypair, signed } from "./testing";
 
@@ -41,7 +41,7 @@ it("tells subscribers of background agents at a fixed rate, however many agents 
       undefined,
       undefined,
       undefined,
-      (channel) => channel === "shown",
+      { shown: (channel) => channel === "shown", clock: backgroundClock() },
     );
     const release = activity.queries.activate();
     activity.state(connected);
@@ -106,7 +106,7 @@ it("tells subscribers of background typing at a fixed rate, however many agents 
       viewer.pubkey,
       () => true,
       (fn) => fn(),
-      (id) => id === "shown",
+      { shown: (id) => id === "shown", clock: backgroundClock() },
     );
     let heard = 0;
     owner.capability.subscribe(() => heard++);

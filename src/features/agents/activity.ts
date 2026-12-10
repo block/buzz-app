@@ -16,7 +16,11 @@ import {
 } from "./observer";
 import { controlResult, type ControlResult } from "./agent-control";
 import { freezeArray, publishStable } from "../../shared/freeze-array.ts";
-import { backgroundLane } from "../relay/background-lane";
+import {
+  type Background,
+  backgroundLane,
+  foreground,
+} from "../relay/background-lane";
 
 export const ACTIVITY_RECORD_LIMIT = 200;
 export const ACTIVITY_BYTE_LIMIT = 2 * 1024 * 1024;
@@ -157,10 +161,10 @@ export function createAgentActivity(
   notify = (listener: () => void) => listener(),
   findMessage?: (id: string) => EventData | undefined,
   local?: { source: LocalAgentSource; scope: string },
-  /** Whether a conversation is shown. Evidence for any other conversation is
-   * folded at once but announced through the background lane, so background
-   * agents cost subscribers a fixed rate, not one call per frame. */
-  shown: (channelId: string) => boolean = () => true,
+  /** Evidence for conversations not shown is folded at once but announced
+   * through the background lane, so background agents cost subscribers a
+   * fixed rate, not one call per frame. */
+  background: Background = foreground(),
 ) {
   let closed = false,
     leases = 0,
@@ -175,7 +179,7 @@ export function createAgentActivity(
     evidenceFloor = 0;
   let turnsTrimmed = false;
   let timer: ReturnType<typeof setInterval> | undefined;
-  const lane = backgroundLane({ shown, fold: refresh, announce });
+  const lane = backgroundLane({ fold: refresh, announce }, background);
   const publish = lane.now;
   /** What the next announcement owes which subscribers. */
   const owed = { all: false, working: false, channels: new Set<string>() };

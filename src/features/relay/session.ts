@@ -190,6 +190,12 @@ import {
   type VisibleEvent,
 } from "./projection";
 import { freezeArray, publishStable } from "../../shared/freeze-array.ts";
+import {
+  type Background,
+  backgroundBatch,
+  backgroundClock,
+  quietListeners,
+} from "./background-lane";
 
 const EMPTY_LOCAL_WRITES: readonly OutgoingEvent[] = Object.freeze([]);
 
@@ -280,6 +286,9 @@ export function createRelaySession(
     /** Overrides the 30-day read floor, for fixtures on a toy clock. */
     readStateFloor?: () => number;
     deliveryTimeoutMs?: number;
+    /** Live evidence for conversations that are not shown reaches subscribers
+     * at a fixed rate (`BACKGROUND_MS`) instead of once per event. */
+    backgroundLane?: boolean;
   } = {},
 ) {
   let closed = false;
@@ -350,8 +359,17 @@ export function createRelaySession(
   let revoking = 0;
   const notifications = new Set<() => void>();
   let batchLocal: readonly OutgoingEvent[] | undefined;
+  /** Open thread views per conversation. */
+  const threadChannels = new Map<string, number>();
+  /** Live evidence for any other conversation is announced at a fixed rate. */
+  const shown = options.backgroundLane
+    ? (id: string) => channels.watched(id) || threadChannels.has(id)
+    : () => true;
+  const lanes: Background = { shown, clock: backgroundClock() };
+  const quiet = quietListeners(lanes.clock, (listener) => notify(listener));
   const notify = (listener: () => void) => {
     if (revoking) notifications.add(listener);
+    else if (quiet.active()) quiet.owe(listener);
     else {
       // A subscriber can open or close retained windows or admit a new batch.
       batchLocal = undefined;
@@ -359,10 +377,6 @@ export function createRelaySession(
     }
   };
   let canAccess: (id: string) => boolean = () => true;
-  /** Open thread views per conversation. */
-  const threadChannels = new Map<string, number>();
-  /** Live evidence for any other conversation is announced at a fixed rate. */
-  const shown = (id: string) => channels.watched(id) || threadChannels.has(id);
   const typing = createTyping(
     transport?.viewer ?? "",
     (id) =>
@@ -370,7 +384,7 @@ export function createRelaySession(
       channels.canParticipate(id) &&
       channels.queries.list().channels.some((channel) => channel.id === id),
     notify,
-    shown,
+    lanes,
   );
   const recent = new ByteLru<{
     event: RelayEvent;
@@ -615,9 +629,12 @@ export function createRelaySession(
       update();
     } finally {
       if (--revoking === 0) {
-        const pending = [...notifications];
+        // An access change also settles what background batches still owe.
+        const pending = new Set([...notifications, ...quiet.take()]);
         notifications.clear();
-        for (const listener of pending) notify(listener);
+        quiet.immediately(() => {
+          for (const listener of pending) notify(listener);
+        });
         for (const revoked of [...followRevocations]) revoked();
       }
     }
@@ -1287,7 +1304,7 @@ export function createRelaySession(
     options.localAgents && transport
       ? { source: options.localAgents, scope: transportPartition(transport) }
       : undefined,
-    shown,
+    lanes,
   );
   const channelActivity = createChannelActivity(
     transport?.channelActivity
@@ -4514,37 +4531,43 @@ export function createRelaySession(
             if (name === "h" && id) channels.granted(id);
       const epoch = accessEpoch;
       const generation = liveGeneration;
-      const visible = accept(events, true, undefined, undefined, provenance);
-      // Completion subscribers can synchronously clear, revoke or retire this
-      // live delivery. Do not admit its remaining pulses into the new lifetime.
-      if (
-        !closed &&
-        epoch === accessEpoch &&
-        generation === liveGeneration &&
-        liveSnapshot.status === "connected"
-      )
-        typing.accept(
-          events.filter((event) => event.kind === 20002),
-          true,
-        );
-      if (
-        !closed &&
-        epoch === accessEpoch &&
-        generation === liveGeneration &&
-        liveSnapshot.status === "connected"
-      )
-        activity.channelEvents(
-          events.filter((event) => event.pubkey !== transport.viewer),
-        );
-      if (
-        !closed &&
-        epoch === accessEpoch &&
-        generation === liveGeneration &&
-        liveSnapshot.status === "connected"
-      )
-        channelActivity.accept(visible);
-      if (!closed && epoch === accessEpoch && generation === liveGeneration)
-        inboxFeed.reactions.receive(events, provenance?.phase);
+      // Subscribers hear of conversations that are not shown at a fixed rate.
+      // Notifications and plugin listeners below still get every event.
+      const quietBatch = backgroundBatch(events, transport.viewer, shown);
+      const visible = quiet.during(quietBatch, () => {
+        const visible = accept(events, true, undefined, undefined, provenance);
+        // Completion subscribers can synchronously clear, revoke or retire this
+        // live delivery. Do not admit its remaining pulses into the new lifetime.
+        if (
+          !closed &&
+          epoch === accessEpoch &&
+          generation === liveGeneration &&
+          liveSnapshot.status === "connected"
+        )
+          typing.accept(
+            events.filter((event) => event.kind === 20002),
+            true,
+          );
+        if (
+          !closed &&
+          epoch === accessEpoch &&
+          generation === liveGeneration &&
+          liveSnapshot.status === "connected"
+        )
+          activity.channelEvents(
+            events.filter((event) => event.pubkey !== transport.viewer),
+          );
+        if (
+          !closed &&
+          epoch === accessEpoch &&
+          generation === liveGeneration &&
+          liveSnapshot.status === "connected"
+        )
+          channelActivity.accept(visible);
+        if (!closed && epoch === accessEpoch && generation === liveGeneration)
+          inboxFeed.reactions.receive(events, provenance?.phase);
+        return visible;
+      });
       const replay = provenance?.phase === "replay";
       if (
         (provenance?.phase === "live" || replay) &&
@@ -4879,6 +4902,8 @@ export function createRelaySession(
       recovery?.dispose();
       repositories.clearHomes();
       typing.dispose();
+      quiet.stop();
+      lanes.clock.stop();
       channelWrites.cancelPendingRosterReads();
       lifetime.abort();
       activity.dispose();

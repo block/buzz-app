@@ -512,12 +512,12 @@ it("registers a composer default and withdraws it with its plugin", async () => 
     apply(ctx) {
       expect(() =>
         ctx.conversation.registerComposerDefault({
-          id: "lead",
+          id: "owner",
           recipient: () => undefined,
         } as never),
       ).toThrow("id, recipient and subscribe");
       ctx.conversation.registerComposerDefault({
-        id: "lead",
+        id: "owner",
         recipient: () => "a".repeat(64),
         subscribe: () => () => {},
       });

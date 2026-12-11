@@ -96,6 +96,8 @@ import {
 import type { ChannelLifecycleAction } from "../../features/relay/channel-lifecycle-protocol";
 import type { CommunityMembership } from "../moderation/membership";
 import { useFirstChannel } from "./first-channel";
+import { bestieConversationTarget } from "../bestie/routes";
+import { useBestieConversation } from "../../app/shell/bestie-context";
 import { SoloHeading, SoloToolbar, useSoloMoveRecovery } from "./SoloHeading";
 import { NewMessage } from "../../features/direct-messages/NewMessage";
 import { Panel } from "../../shared/design-system/ui/Panel";
@@ -275,6 +277,20 @@ export function ChannelsPage({
     settled,
     settled,
   );
+  // Messages omits the promoted Bestie DM's row, so a pending visit to it that
+  // Bestie can present opens there instead, before this page presents it. A
+  // settled visit stays, even while another opening keeps this page shown.
+  const bestieDm = useBestieConversation(session.session);
+  const bestie =
+    navigator.snapshot().status === "opening" &&
+    navigator.snapshot().attempt.entry.id === navigation?.entryId &&
+    navigation.target.kind === "conversation" &&
+    navigation.target.channelId === bestieDm
+      ? bestieConversationTarget(navigation.target)
+      : undefined;
+  useLayoutEffect(() => {
+    if (bestie) sessionNavigation?.resolve(bestie);
+  }, [sessionNavigation, bestie]);
   const presentedSession = useRef<
     | {
         scope: typeof session.scope;
@@ -393,7 +409,7 @@ export function ChannelsPage({
             </div>
           )}
         </PanelFrame>
-      ) : (
+      ) : bestie ? null : (
         <ChannelWorkspace
           chatMenus={chatMenus}
           extensions={extensions}

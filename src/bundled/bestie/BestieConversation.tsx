@@ -51,6 +51,7 @@ import {
   type OpenLayer,
 } from "../../features/messages/view-layer";
 import { MessageManagementStatus } from "../../features/messages/MessageManagement";
+import { useMessageOpening } from "../../features/messages/use-message-opening";
 import type { Navigation } from "../../features/navigation/controller";
 import type { PageNavigation } from "../../features/navigation/service";
 import { targetKey } from "../../features/navigation/targets";
@@ -76,7 +77,9 @@ import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
   type BestieRoute,
   bestieBaseTarget,
+  bestieConversationTarget,
   bestieRoute,
+  bestieMessageRoute,
   bestieThreadTarget,
   bestieDetailRoute,
   bestieDetailTarget,
@@ -169,6 +172,10 @@ export function BestieConversation({
     navigation?.target.kind === "page"
       ? bestieRoute(navigation.target.route?.params)
       : undefined;
+  const exact =
+    navigation?.target.kind === "page"
+      ? bestieMessageRoute(navigation.target.route?.params)
+      : undefined;
   const detail =
     navigation?.target.kind === "page"
       ? bestieDetailRoute(navigation.target.route?.params)
@@ -177,7 +184,92 @@ export function BestieConversation({
     navigation?.target.kind === "page"
       ? bestieInlineRoute(navigation.target.route?.params)
       : undefined;
-  const addressed = routed ?? detail ?? inline;
+  const addressed = routed ?? exact ?? detail ?? inline;
+  // A visit handed off from Messages shows its message in the chat history on
+  // its first presentation: a thread visit's root beside the thread, once it
+  // is loaded or found in older history; a message visit's message, or its
+  // thread when it is a reply or isn't in history. Threads Bestie opens itself
+  // and Back/Forward leave the history where the reader left it.
+  const opened = useRef<{ from: string; target: string; entryId?: string }>(
+    undefined,
+  );
+  const own = opened.current;
+  if (navigation && own && navigation.entryId !== own.from) {
+    if (!own.entryId && targetKey(navigation.target) === own.target)
+      own.entryId = navigation.entryId;
+    else if (own.entryId !== navigation.entryId) opened.current = undefined;
+  }
+  const handedOff =
+    !!navigation &&
+    !navigation.traversal &&
+    !preserveNavigation &&
+    opened.current?.entryId !== navigation.entryId &&
+    addressed?.channelId === channel.id;
+  const visits = useRef(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new visit asks again for the same message.
+  const visit = useMemo(() => ++visits.current, [navigation?.entryId]);
+  // A thread visit's address names its root as the link's hint. The context
+  // reveal follows the root a thread's reader verifies for the visit's own
+  // message, recorded on the visit by the tab store: neither a hint naming an
+  // unrelated message nor that message's already-open thread, verified for an
+  // earlier visit, marks it; until then nothing is sought.
+  const record = navigation
+    ? state.routedVisits?.[navigation.entryId]
+    : undefined;
+  const sought = handedOff
+    ? routed
+      ? record?.verified
+        ? record.rootId
+        : undefined
+      : exact?.messageId
+    : undefined;
+  // The reader's own move in the chat during a thread visit, a scroll or a
+  // send, ends its context reveal: the root is no longer sought. A message
+  // visit's reveal is the visit itself and stays, as it does in Messages: a
+  // revealed activity row the chat otherwise hides keeps its place and focus.
+  const [movedOn, setMovedOn] = useState<number>();
+  const stayed = movedOn !== visit;
+  const context = useRef<number>(undefined);
+  context.current = handedOff && routed && stayed ? visit : undefined;
+  const moveOn = useCallback(() => {
+    if (context.current !== undefined) setMovedOn(context.current);
+  }, []);
+  // A message visit that opened as a thread returns to that thread. The tab
+  // store's record outlives this page's mount and is pruned with history.
+  const recorded = exact ? record : undefined;
+  // Without that record, as when the visit was left before history answered
+  // or after a reload, Back and Forward decide again between the chat and the
+  // thread, without revealing the message.
+  const unresolved =
+    exact?.channelId === channel.id && !recorded ? exact.messageId : undefined;
+  const inTimeline = useMessageOpening(
+    session.channels,
+    channel.id,
+    (stayed ? sought : undefined) ?? unresolved,
+    visit,
+  );
+  const thread =
+    routed ??
+    (recorded
+      ? {
+          channelId: recorded.channelId,
+          messageId: recorded.messageId,
+          threadRootId: recorded.rootId,
+        }
+      : exact && inTimeline === false
+        ? { ...exact, threadRootId: exact.messageId }
+        : undefined);
+  const revealKey =
+    sought && stayed && inTimeline
+      ? JSON.stringify([sought, visit])
+      : undefined;
+  const [reveal, setReveal] = useState<{ key: string; signal: AbortSignal }>();
+  useEffect(() => {
+    if (!revealKey) return;
+    const request = new AbortController();
+    setReveal({ key: revealKey, signal: request.signal });
+    return () => request.abort();
+  }, [revealKey]);
   const ownsCurrentVisit = useCallback(
     () =>
       !navigation ||
@@ -203,6 +295,7 @@ export function BestieConversation({
         return false;
       const route =
         bestieRoute(target.route?.params) ??
+        bestieMessageRoute(target.route?.params) ??
         bestieDetailRoute(target.route?.params) ??
         bestieInlineRoute(target.route?.params);
       return !!route && route.channelId !== channel.id;
@@ -256,16 +349,30 @@ export function BestieConversation({
       from: navigation.entryId,
       target: targetKey(fallback),
     };
-    // Predicates also retire known addresses after reload, when local tab records
-    // have not been reconstructed for every earlier visit.
-    navigator.dismiss((target) => {
+    // Visits recorded as showing a closing thread, however addressed: a
+    // message visit may have opened as its thread. Addresses also retire known
+    // visits after reload, when local tab records have not been reconstructed
+    // for every earlier visit.
+    const shown = new Set(
+      tabs.flatMap((tab) =>
+        tab.kind === "thread"
+          ? state.threadVisits(tab.channelId, rootOfTab(tab))
+          : [],
+      ),
+    );
+    navigator.dismiss((target, entryId) => {
+      if (shown.has(entryId)) return true;
       if (
         target.kind !== "page" ||
         targetKey(bestieBaseTarget(target)) !== targetKey(base)
       )
         return false;
-      const thread = bestieRoute(target.route?.params);
+      const thread =
+        bestieRoute(target.route?.params) ??
+        bestieMessageRoute(target.route?.params);
       const panel = bestieDetailRoute(target.route?.params);
+      // An unrecorded message visit showed a thread only when its message was
+      // a reply: the closing tab's root differs from it. Otherwise, the chat.
       return (
         !!(
           thread &&
@@ -273,8 +380,11 @@ export function BestieConversation({
             (tab) =>
               tab.kind === "thread" &&
               tab.channelId === thread.channelId &&
-              (rootOfTab(tab) === thread.threadRootId ||
-                tab.messageId === thread.messageId),
+              (thread.threadRootId
+                ? rootOfTab(tab) === thread.threadRootId ||
+                  tab.messageId === thread.messageId
+                : tab.messageId === thread.messageId &&
+                  rootOfTab(tab) !== thread.messageId),
           )
         ) ||
         !!(
@@ -311,9 +421,43 @@ export function BestieConversation({
       communityOrigin: scope.slice(0, -65),
     });
     if (!target || !ownsCurrentVisit()) return false;
-    openFromTab(navigator, target, pane);
+    // A link into this DM is this page's own visit, not a Messages round trip.
+    const here =
+      target.kind === "conversation" && target.channelId === channel.id
+        ? bestieConversationTarget(target)
+        : undefined;
+    openFromTab(navigator, here ?? target, pane);
     return true;
   };
+  const { readingOnly } = useComposerWrites(session, channel.id, false);
+  const composes = composesIn(channel, readingOnly);
+  // Placement presents the incoming address; it must not replace it and lose
+  // the linked message, visit proof or reader-intent cancellation. Decide once
+  // per presentation, as opening a tab does, rather than following tab churn.
+  const placement = useRef<{ visit: string; inline: boolean }>(undefined);
+  const threadVisit =
+    navigation && thread ? `${navigation.entryId}:thread` : undefined;
+  if (threadVisit && placement.current?.visit !== threadVisit)
+    placement.current = {
+      visit: threadVisit,
+      inline:
+        placeOpening(
+          { kind: "thread" },
+          {
+            hasTab: state.tabs.some(
+              (tab) =>
+                tab.kind === "thread" &&
+                tab.channelId === channel.id &&
+                rootOfTab(tab) === (record?.rootId ?? thread?.threadRootId),
+            ),
+            canHold: composes,
+          },
+        ) === "inline",
+    };
+  const projectedInline =
+    !!threadVisit &&
+    placement.current?.visit === threadVisit &&
+    placement.current.inline;
   const secondary = useConversationTabs({
     state,
     relay: host.relay,
@@ -335,8 +479,11 @@ export function BestieConversation({
     mainPane: true,
     openLink,
     routed:
-      routed?.channelId === channel.id && navigation && !preserveNavigation
-        ? { channelId: channel.id, messageId: routed.messageId, navigation }
+      thread?.channelId === channel.id &&
+      navigation &&
+      !preserveNavigation &&
+      !projectedInline
+        ? { channelId: channel.id, messageId: thread.messageId, navigation }
         : undefined,
     onVisitPanel: visitPanel,
     onClosePanel: (entry) =>
@@ -354,61 +501,33 @@ export function BestieConversation({
     },
     onCloseTabs: (tabs, entries) => dismissContent(tabs, entries, "main"),
   });
-  const { readingOnly } = useComposerWrites(session, channel.id, false);
-  const composes = composesIn(channel, readingOnly);
   const appliedVisit = useRef<string>(undefined);
   useLayoutEffect(() => {
     if (!navigation) return;
     // Keyed like the visit it enters, so a thread address the page resolves
     // in place to an inline one still enters the conversation.
-    const visit = `${navigation.entryId}:${routed ? "thread" : detail ? "detail" : "channel"}`;
+    const visit = `${navigation.entryId}:${thread ? "thread" : detail ? "detail" : "channel"}`;
     if (
       !ownsCurrentVisit() ||
       (addressed?.channelId && addressed.channelId !== channel.id) ||
+      // A message visit waits for history to say whether it is a thread visit.
+      (exact && !thread && inTimeline === undefined) ||
       appliedVisit.current === visit
     )
       return;
     appliedVisit.current = visit;
     setLayer(undefined);
-    // A thread's address, as from a link or history, reads inline as its row
-    // does. The page settles its visit before the conversation is found, so
-    // the visit is replaced when it can no longer be resolved.
-    if (
-      routed &&
-      navigation.target.kind === "page" &&
-      placeOpening(
-        { kind: "thread" },
-        {
-          hasTab: state.tabs.some(
-            (tab) =>
-              tab.kind === "thread" &&
-              tab.channelId === channel.id &&
-              rootOfTab(tab) === routed.threadRootId,
-          ),
-          canHold: composes,
-        },
-      ) === "inline"
-    ) {
-      const target = bestieInlineTarget(bestieBaseTarget(navigation.target), {
-        channelId: channel.id,
-        inline: routed.threadRootId,
-        ...(routed.messageId !== routed.threadRootId && {
-          inlineMessage: routed.messageId,
-        }),
-      });
-      if (!navigation.resolve(target))
-        navigator.dismiss([navigation.entryId], target);
-      return;
-    }
     state.enterVisit(
       visit,
-      routed && {
+      thread && {
         channelId: channel.id,
-        messageId: routed.messageId,
-        rootId: routed.threadRootId,
+        messageId: thread.messageId,
+        rootId: thread.threadRootId,
       },
       !!detail,
       detail && { channelId: channel.id, target: detail.detail },
+      undefined,
+      projectedInline,
     );
     if (detail) {
       const opening = panelOpening(
@@ -426,13 +545,13 @@ export function BestieConversation({
     addressed,
     channel.id,
     state.enterVisit,
-    routed,
+    exact,
+    inTimeline,
+    thread,
     detail,
     host.panels,
     secondary.open,
-    composes,
-    navigator,
-    state.tabs,
+    projectedInline,
   ]);
   const hasThreadTab = (rootId: string) =>
     state.tabs.some(
@@ -481,29 +600,60 @@ export function BestieConversation({
     }
     state.leaveVisit();
     state.openThreadTab(channel.id, messageId, rootId, intent);
-    if (navigation?.target.kind === "page")
-      void navigator.open(
-        bestieThreadTarget(navigation.target, {
-          channelId: channel.id,
-          messageId,
-          threadRootId: rootId,
+    if (navigation?.target.kind === "page") {
+      const target = bestieThreadTarget(navigation.target, {
+        channelId: channel.id,
+        messageId,
+        threadRootId: rootId,
+      });
+      const key = targetKey(target);
+      opened.current = {
+        from: navigation.entryId,
+        target: key,
+        // Opening the shown thread again restarts this visit under its id.
+        ...(key === targetKey(navigation.target) && {
+          entryId: navigation.entryId,
         }),
-      );
+      };
+      void navigator.open(target);
+    }
   };
-  const inlineThread =
-    inline?.channelId === channel.id && composes && !hasThreadTab(inline.inline)
+  const inlineThread = projectedInline
+    ? (record?.rootId ?? thread?.threadRootId)
+    : inline?.channelId === channel.id &&
+        composes &&
+        !hasThreadTab(inline.inline)
       ? inline.inline
       : undefined;
+  const inlineMessage = projectedInline
+    ? thread?.messageId
+    : inline?.inlineMessage;
+  // Correcting a hint must not remount the reader that verified it.
+  const inlineKey = projectedInline ? threadVisit : inline?.inline;
   /** ✕ or Escape on the inline thread, or Move to side panel: its visits
    * retire and `fallback` takes their place. */
   const dismissInline = (rootId: string, fallback?: BestieRoute) => {
     if (navigation?.target.kind !== "page" || !ownsCurrentVisit()) return;
     const base = bestieBaseTarget(navigation.target);
     navigator.dismiss(
-      (target) =>
-        target.kind === "page" &&
-        targetKey(bestieBaseTarget(target)) === targetKey(base) &&
-        bestieInlineRoute(target.route?.params)?.inline === rootId,
+      (target, entryId) => {
+        if (
+          target.kind !== "page" ||
+          targetKey(bestieBaseTarget(target)) !== targetKey(base)
+        )
+          return false;
+        const route =
+          bestieRoute(target.route?.params) ??
+          bestieMessageRoute(target.route?.params);
+        return (
+          bestieInlineRoute(target.route?.params)?.inline === rootId ||
+          state.threadVisits(channel.id, rootId).includes(entryId) ||
+          (projectedInline && entryId === navigation.entryId) ||
+          (!state.routedVisits?.[entryId] &&
+            route?.channelId === channel.id &&
+            route.threadRootId === rootId)
+        );
+      },
       fallback ? bestieThreadTarget(base, fallback) : base,
     );
   };
@@ -512,10 +662,20 @@ export function BestieConversation({
   const handInlineToTab = (rootId: string, pane?: "side") => {
     if (navigation?.target.kind !== "page" || !ownsCurrentVisit()) return;
     state.leaveVisit();
-    state.openThreadTab(channel.id, rootId, rootId, "focus", pane);
+    const messageId = inlineMessage ?? rootId;
+    state.openThreadTab(channel.id, messageId, rootId, "focus", pane);
+    const fallback = bestieThreadTarget(bestieBaseTarget(navigation.target), {
+      channelId: channel.id,
+      messageId,
+      threadRootId: rootId,
+    });
+    dismissedTo.current = {
+      from: navigation.entryId,
+      target: targetKey(fallback),
+    };
     dismissInline(rootId, {
       channelId: channel.id,
-      messageId: rootId,
+      messageId,
       threadRootId: rootId,
     });
   };
@@ -523,7 +683,9 @@ export function BestieConversation({
   const tabbedInline =
     inline?.channelId === channel.id && hasThreadTab(inline.inline)
       ? inline.inline
-      : undefined;
+      : projectedInline && inlineThread && hasThreadTab(inlineThread)
+        ? inlineThread
+        : undefined;
   useLayoutEffect(() => {
     if (tabbedInline) handInlineToTab(tabbedInline);
   });
@@ -766,8 +928,31 @@ export function BestieConversation({
                                   viewer={session.viewer}
                                   cached={!!channel.cached}
                                   revealMessageId={sent}
+                                  // Mount the list once, at the message, not while it
+                                  // is sought. A thread's root is context: the list
+                                  // stays, and the thread keeps focus.
+                                  holding={
+                                    !!exact &&
+                                    !!sought &&
+                                    inTimeline === undefined
+                                  }
+                                  inlineTarget={
+                                    sought &&
+                                    reveal &&
+                                    reveal.key === revealKey &&
+                                    !reveal.signal.aborted
+                                      ? {
+                                          messageId: sought,
+                                          signal: reveal.signal,
+                                          focus:
+                                            !routed &&
+                                            navigation?.focus !== "preserve",
+                                        }
+                                      : undefined
+                                  }
                                   marksRead
                                   onOpenThread={openThread}
+                                  onReaderIntent={moveOn}
                                 />
                                 <ConversationComposer
                                   label={`Message ${bestie}`}
@@ -775,16 +960,40 @@ export function BestieConversation({
                                     secondary.selectedMain === "conversation"
                                   }
                                   focusRequest={composerFocus}
-                                  onSend={setSent}
+                                  onSend={(id) => {
+                                    setSent(id);
+                                    moveOn();
+                                  }}
                                 />
                                 {inlineThread && (
                                   <InlineThreadSheet
-                                    key={inlineThread}
+                                    key={inlineKey}
                                     session={session}
                                     channelId={channel.id}
                                     channel={channel}
                                     rootId={inlineThread}
-                                    messageId={inline?.inlineMessage}
+                                    messageId={
+                                      routed &&
+                                      routed.messageId === routed.threadRootId
+                                        ? undefined
+                                        : inlineMessage
+                                    }
+                                    navigation={
+                                      projectedInline ? navigation : undefined
+                                    }
+                                    onResolvedRoot={(rootId, messageId) => {
+                                      if (
+                                        projectedInline &&
+                                        navigation &&
+                                        ownsCurrentVisit()
+                                      )
+                                        state.verifyThreadVisit(
+                                          navigation.entryId,
+                                          channel.id,
+                                          rootId,
+                                          messageId,
+                                        );
+                                    }}
                                     tall={layer?.rootId === inlineThread}
                                     close={() => dismissInline(inlineThread)}
                                     moveToTab={() =>

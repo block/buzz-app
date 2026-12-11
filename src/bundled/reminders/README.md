@@ -12,9 +12,15 @@ Keeps messages you want to come back to, with a label and an optional reminder.
 
 ## Details
 
-- With a decisions provider set up under **Settings → Buzz → Decisions API**,
-  a new save's text goes to it to pick the label and, when it's confident, a
-  reminder time. It never replaces a label or time you chose.
+- While a decisions provider can answer (Builderlab with decisions, the
+  default when signed in, or one set up under **Settings → Buzz → Decisions
+  API**), Save, Save and mark unread and Remind me send up to 4,000 characters
+  of a new save's text to it, as does saving again a completed item with no
+  label, to pick
+  the label and, when it's confident, a reminder time. It never replaces a
+  label or time you chose. Saves from direct messages, Solo chats and system
+  channels are never sent; they stay unlabeled until you file them.
+- Saved items are stored self-encrypted on your relay.
 - An item without a label shows **No label** and appears only under **All**.
   Choose the chip on its row to give it one.
 - A reminder in a channel you aren't in still alerts when it's due. Its banner

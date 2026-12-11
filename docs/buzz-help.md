@@ -696,13 +696,17 @@ Hover a message and choose the bookmark, or right-click it and choose
 **Save**, to keep it in **Saved**. Choose the bookmark again to remove it. **⋯ → Remind me** saves it with a due time, which notifies you when
 it arrives, and **⋯ → Save and mark unread** also leaves it unread. Saved lists items under **Due now** and **Later**, and filters them
 by label (**To-do**, **Follow up** or **Keep**) or shows **Completed** ones. Saving a completed message again moves it back out of Completed with its label. While a
-decisions provider is set up under **Settings → Buzz → Decisions API**, Buzz
-sends a new save's text to it to pick the label and, when it's confident, a
-reminder time; a time you chose stays. Without a provider, or when it fails or
-isn't sure, the item shows **No label** and appears only under **All**, as does
-an item filed under a label this version doesn't offer; change its label from
-the chip on its row. Saved items are encrypted so only you can read
-them, and sync across your devices.
+decisions provider can answer (Builderlab with decisions, the default when
+signed in, or one set up under **Settings → Buzz → Decisions API**), saving a
+message with the bookmark, **Save and mark unread** or **Remind me**, or saving
+again a completed one that has no label, sends up to 4,000 characters of its text to
+that provider to pick the label and, when it's confident, a reminder time. A
+label or time you chose stays. Saves from direct messages, Solo chats and system
+channels are never sent. Without a provider, in those channels, or when it fails
+or isn't sure, the item shows **No label** and appears only under **All**, as
+does an item filed under a label this version doesn't offer; change its label
+from the chip on its row. Saved items are stored encrypted on your relay so only
+you can read them, and sync across your devices.
 
 ## Smart routing
 

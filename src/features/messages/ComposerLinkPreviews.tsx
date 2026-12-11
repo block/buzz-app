@@ -17,19 +17,26 @@ export const SETTLE_MS = 600;
 
 type Edit = Readonly<{ start: number; end: number; text: string }>;
 
-/** The draft's text once typing pauses, or "" while it has no links. A
- * draft that opens with links settles at once. */
-export function useSettledLinks(text: string) {
-  const linked = /https:\/\//i.test(text);
-  const [settled, setSettled] = useState(linked ? text : "");
+/** The draft's text once typing pauses, or "" while it has no links. Pass
+ * `undefined` while the composer holds something else, such as an edit. A
+ * draft that opens or comes back with links settles at once. */
+export function useSettledLinks(text: string | undefined) {
+  const linked = text && /https:\/\//i.test(text) ? text : "";
+  const [settled, setSettled] = useState(linked);
+  const shown = text !== undefined;
+  const [wasShown, setWasShown] = useState(shown);
+  if (wasShown !== shown) {
+    setWasShown(shown);
+    setSettled(linked);
+  }
   // A draft without links has nothing to wait for, and a link typed later
   // must not briefly show the cards of one deleted earlier.
   if (!linked && settled) setSettled("");
   useEffect(() => {
-    if (!linked || text === settled) return;
-    const timer = setTimeout(() => setSettled(text), SETTLE_MS);
+    if (!linked || linked === settled) return;
+    const timer = setTimeout(() => setSettled(linked), SETTLE_MS);
     return () => clearTimeout(timer);
-  }, [linked, text, settled]);
+  }, [linked, settled]);
   return [linked ? settled : "", setSettled] as const;
 }
 

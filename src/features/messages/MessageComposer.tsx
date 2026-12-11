@@ -4777,7 +4777,9 @@ function Composer({
       "forum"
       ? fullSession(session)
       : undefined;
-  const [settledLinks, settleLinks] = useSettledLinks(draft);
+  const [settledLinks, settleLinks] = useSettledLinks(
+    editing.target ? undefined : draft,
+  );
   const linked = !!extensions?.linkPreviews && !!settledLinks;
   const [linksDrawn, setLinksDrawn] = useState(false);
   // The attachments section animates out over 150 ms; the form's gap and

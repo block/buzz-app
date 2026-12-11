@@ -12857,6 +12857,45 @@ describe("a turn closing or reloading the app stopped", () => {
     }
   });
 
+  it("forgets every saved steer when a queued Resume is discarded", async () => {
+    const asked = mention();
+    const steer = ownerMessage(
+      channel,
+      "Echo, change the request",
+      asked.created_at + 1,
+      [["p", bot]],
+    );
+    const storage = memoryStorage();
+    await writeInterrupted(storage, bot, {
+      [asked.id]: channel,
+      [steer.id]: { channel, steeredInto: asked.id },
+    });
+    const app = await setup({
+      storage,
+      identities: [echo],
+      resumes: true,
+      history: [asked, steer],
+      answer: working,
+    });
+    const busy = ownerMessage(
+      channel,
+      "Echo, stay busy",
+      asked.created_at + 2,
+      [["p", bot]],
+    );
+    app.emit({ events: [busy], channelId: channel });
+    await vi.waitFor(() => expect(app.run).toHaveBeenCalledOnce());
+    app.service.resumeInterrupted();
+    await vi.waitFor(() =>
+      expect(app.activity.reader.work()).toContainEqual(
+        expect.objectContaining({ messageId: asked.id, state: "waiting" }),
+      ),
+    );
+    await app.service.remove(bot);
+    expect(readInterrupted(storage)).toEqual({});
+    expect(app.run).toHaveBeenCalledOnce();
+  });
+
   it("resumes a placed mention in the place, and with the notes, its first turn was given", async () => {
     const first = await setup({ identities: [echo], resumes: true });
     await first.ctx

@@ -3883,7 +3883,12 @@ export class AgentRunners {
    * working too; otherwise they stay saved for the copy that runs the agent. */
   private dropMentions(runner: Runner, forget = false) {
     const resumed = runner.queues.mention.flatMap(({ trigger }) =>
-      trigger.type === "mention" && trigger.resumed ? [trigger.event.id] : [],
+      trigger.type === "mention" && trigger.resumed
+        ? [
+            trigger.event.id,
+            ...(trigger.resumeSteers?.map(({ id }) => id) ?? []),
+          ]
+        : [],
     );
     for (const job of [...runner.queues.mention])
       job.guardedWake?.drop("unavailable");

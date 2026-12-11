@@ -673,8 +673,8 @@ export function createUnread({
    * root a held reply verified. A root can leave the evidence window or the
    * structural cache before its replies do; they, and later replies naming
    * it, keep their thread and with it the thread's read state, instead of
-   * each becoming its own row. `indexEvidence` drops replies no longer held,
-   * and their roots with the last of them. */
+   * each becoming its own row. `indexEvidence` drops replies no longer held
+   * or deleted, and their roots with the last of them. */
   const verifiedRoots = new Map<string, string>();
   const rootChannels = new Map<string, string>();
   function root(event: RelayEvent): string | undefined {
@@ -705,7 +705,7 @@ export function createUnread({
   }
   function pruneRoots() {
     for (const id of verifiedRoots.keys())
-      if (!events.has(id)) verifiedRoots.delete(id);
+      if (!events.has(id) || tombstones.has(id)) verifiedRoots.delete(id);
     const held = new Set(verifiedRoots.values());
     for (const id of rootChannels.keys())
       if (!held.has(id)) rootChannels.delete(id);
@@ -908,7 +908,6 @@ export function createUnread({
     own.clear();
     joined.clear();
     ownThreads.clear();
-    pruneRoots();
     for (const event of events.values()) markReferenced(event);
     for (const event of lookupEvents.values()) markReferenced(event);
     for (const event of events.values()) {
@@ -923,6 +922,7 @@ export function createUnread({
           tombstones.add(target.id);
       }
     }
+    pruneRoots();
     for (const event of events.values())
       if (contentKind(event) && !tombstones.has(event.id)) indexContent(event);
     for (const { channelId, evidence } of lookups.values()) {

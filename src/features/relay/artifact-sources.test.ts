@@ -531,6 +531,7 @@ it("confirms an exact explicitly unbound revision by writer readback after a los
 it("resumes the saved signed dispatch revision under a fresh authorized activation", async () => {
   const journal = simulatedJournal();
   let held = true;
+  let complete = true;
   let head: RelayEvent | undefined;
   const sign = vi.fn(simulatedTransport().signRevision);
   const publish = vi.fn(async (signed: RelayEvent) => {
@@ -545,16 +546,18 @@ it("resumes the saved signed dispatch revision under a fresh authorized activati
     signRevision: sign,
     publishRevision: publish,
     readEvents: async () => (head ? [head] : []),
-    query: async (filter) =>
-      filter.operation
-        ? Response.json({
-            operation: { held, admitted: !!head, mode: "dispatch" },
-          })
-        : Response.json(
-            await proofResponse({
-              rows: head ? [{ ...row, revision: head.id }] : [],
-            }),
-          ),
+    async query(filter) {
+      if (filter.operation)
+        return Response.json({
+          operation: { held, admitted: !!head, mode: "dispatch" },
+        });
+      const rows = head ? [{ ...row, revision: head.id }] : [];
+      return Response.json(
+        complete
+          ? await proofResponse({ rows })
+          : { rows, coverage: "incomplete", generation: 3 },
+      );
+    },
   });
   const first = await fixture(configure);
   const open = ({ ctx, consumer }: typeof first) => {
@@ -602,6 +605,10 @@ it("resumes the saved signed dispatch revision under a fresh authorized activati
     expect.objectContaining({ id: revision }),
     expect.any(AbortSignal),
   );
+  complete = false;
+  expect(await after.currentRevision(coordinate)).toBe(true);
+  expect(await after.resumeRevision(coordinate)).toBe(false);
+  complete = true;
   held = false;
   expect(await after.resumeRevision(coordinate)).toBe(false);
 });

@@ -307,7 +307,7 @@ export class SourceRevisions {
   ) {
     if (!(await this.currentRevision(coordinate, signal))) return false;
     if (guard.kind === "unbound") return true;
-    const { rows } = await this.options.inventory(signal);
+    const { rows, proof } = await this.options.inventory(signal);
     const visible = rows.some(
       (row) =>
         row.artifact === coordinate.artifact &&
@@ -315,10 +315,9 @@ export class SourceRevisions {
         row.revision === coordinate.revision,
     );
     if (!visible) return false;
-    return (
-      guard.kind !== "dispatch" ||
-      this.dispatchHeld(guard.operation, true, signal)
-    );
+    if (guard.kind !== "dispatch") return true;
+    // A relay can keep existing rows and held claims readable in recovery mode.
+    return !!proof && this.dispatchHeld(guard.operation, true, signal);
   }
 
   async resume(coordinate: RevisionCoordinate, signal: AbortSignal) {

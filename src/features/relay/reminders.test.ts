@@ -46,10 +46,15 @@ describe("NIP-ER reminder parsing", () => {
     expect(
       parseReminder(tagged, { target, status: "pending", extra: 1 }),
     ).toBeDefined();
-    expect(
-      parseReminder(tagged, { target, status: "pending", label: "reply" })
-        ?.label,
-    ).toBe("reply");
+    // Label ids mirror the native rule: 1-64 of `a-z`, `0-9` and `-`.
+    for (const label of [
+      "reply",
+      "0b8e2a3c-1d4f-4a5b-8c6d-7e8f9a0b1c2d",
+      "a".repeat(64),
+    ])
+      expect(
+        parseReminder(tagged, { target, status: "pending", label })?.label,
+      ).toBe(label);
   });
 
   it("fails closed on off-shape plaintext", () => {
@@ -63,8 +68,15 @@ describe("NIP-ER reminder parsing", () => {
       { note: 3, status: "pending" },
       { target: { ...target, eventId: 1 }, status: "pending" },
       { target: { id: "x", a: "y", relays: [] }, status: "pending" },
-      { target, status: "pending", label: "Reply later" },
-      { target, status: "pending", label: "" },
+      ...[
+        "",
+        "a".repeat(65),
+        "Reply",
+        "0B8E2A3C-1D4F-4A5B-8C6D-7E8F9A0B1C2D",
+        "café",
+        null,
+        1,
+      ].map((label) => ({ target, status: "pending", label })),
     ])
       expect(parseReminder(tagged, content)).toBeUndefined();
     expect(
@@ -195,7 +207,11 @@ describe("reminder writes and reconciliation", () => {
       [100, "done", "bookmark"],
       [101, "pending", "bookmark"],
     ]);
-    expect(h.head()).toMatchObject({ createdAt: 101, status: "pending" });
+    expect(h.head()).toMatchObject({
+      createdAt: 101,
+      status: "pending",
+      label: "bookmark",
+    });
   });
 
   it("recovers after a failed write", async () => {

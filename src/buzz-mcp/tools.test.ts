@@ -513,6 +513,35 @@ it("signs the turn's triggering request separately from the flattened reply", as
   expect(published).toHaveLength(1);
 });
 
+it("claims a new top-level agents post as its thread's title only where the title row shows it", async () => {
+  const { client, published } = fake(community);
+  const context = { channel: "chan", root };
+  await callTool(client, context, "send", {
+    channel: "chan",
+    text: "Task 1: fix the flaky login test",
+    audience: "agents",
+    title: true,
+  });
+  expect(published[0]?.tags).toEqual([
+    ["h", "chan"],
+    ["audience", "agents"],
+    ["thread-title", "1"],
+  ]);
+  const top = { channel: "chan", text: "Task 2", audience: "agents" };
+  for (const [args, refusal] of [
+    [{ ...top, title: "yes" }, "title must be true or false."],
+    [{ ...top, channel: undefined }, "send it without reply"],
+    [{ ...top, audience: "everyone" }, "title needs audience agents."],
+    [{ ...top, audience: "details" }, "title needs audience agents."],
+    [{ ...top, text: "Task 2\nThe brief" }, "title needs one line of text"],
+    [{ ...top, path: "brief.md" }, "title takes no path or files."],
+  ] as const)
+    await expect(
+      callTool(client, context, "send", { title: true, ...args }),
+    ).rejects.toThrow(refusal);
+  expect(published).toHaveLength(1);
+});
+
 it("tags details for people to open, as written", async () => {
   const { client, published } = fake(community);
   const context = { channel: "chan", root };

@@ -733,6 +733,13 @@ it("draws a thread-title root as one line that opens its thread, and in full in 
     // A failed send keeps its full row, so its Retry stays in the timeline.
     rerender(<MessageRow row={{ ...title, delivery: "failed" }} {...props} />);
     expect(screen.queryByRole("button", { name: /^Thread by/ })).toBeNull();
+    // An agents-only title keeps its line; a details post keeps its brief.
+    rerender(<MessageRow row={{ ...title, audience: "agents" }} {...props} />);
+    expect(
+      screen.getByRole("button", { name: /^Thread by Alex: / }),
+    ).toBeInTheDocument();
+    rerender(<MessageRow row={{ ...title, audience: "details" }} {...props} />);
+    expect(screen.queryByRole("button", { name: /^Thread by/ })).toBeNull();
     // A Send to channel copy keeps its full row, which opens its source thread.
     rerender(
       <MessageRow

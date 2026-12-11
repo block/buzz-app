@@ -114,7 +114,12 @@ shows the full message instead of the line when:
 - the claim comes from the original, and the current content, after an edit,
   holds more than one line;
 - the content would show as an empty title;
-- a message renderer handles the message.
+- a message renderer handles the message;
+- the message has an `audience` tag of `details`, so its brief stays.
+
+A title with an `audience` tag of `agents` shows as the same line and stays
+quiet: it doesn't fold into a run of agent activity, and like other
+agents-only messages it never counts as unread or notifies.
 
 A claim made in an edit covers the content the author keeps, however many
 lines it has: the title is the whole content flattened onto one line and cut

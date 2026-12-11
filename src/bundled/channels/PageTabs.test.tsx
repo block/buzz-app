@@ -11,8 +11,8 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { use } from "react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { use, type ContextType } from "react";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { ConversationHostServices } from "../../features/conversation/ConversationHost";
 import type { ConversationExtensions } from "../../features/conversation/contracts";
 import { LinkThreadTabContext } from "../../features/conversation/LinkLabelContext";
@@ -60,6 +60,7 @@ vi.mock("./ConversationTab", async () => {
       channel,
       visit,
       onResolvedRoot,
+      onDifferentThread,
       parent,
       intro,
       trailing,
@@ -72,6 +73,7 @@ vi.mock("./ConversationTab", async () => {
       channel: { name: string };
       visit: boolean;
       onResolvedRoot?: (rootId: string) => void;
+      onDifferentThread?: (requested: string, kept: string) => void;
       parent?: { label: string; open(): void };
       canOpenLink(target: string): boolean;
       openLink(target: string): boolean;
@@ -99,6 +101,14 @@ vi.mock("./ConversationTab", async () => {
         {onResolvedRoot && (
           <button type="button" onClick={() => onResolvedRoot("older")}>
             Resolve root
+          </button>
+        )}
+        {onDifferentThread && tab.messageId && (
+          <button
+            type="button"
+            onClick={() => onDifferentThread(tab.messageId as string, "root")}
+          >
+            Different thread
           </button>
         )}
         {parent && (
@@ -130,6 +140,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
   localStorage.clear();
 });
+
+// The page's message links open threads through this, as its rows do.
+let linkedOpener: ContextType<typeof LinkThreadTabContext>;
+function LinkedOpener() {
+  linkedOpener = use(LinkThreadTabContext);
+  return null;
+}
 
 function fixture(visits?: boolean) {
   const channels = [
@@ -185,13 +202,6 @@ function fixture(visits?: boolean) {
   let close: (target: PageTabTarget) => boolean = () => false;
   let isOpen: (target: PageTabTarget) => boolean = () => false;
   const openers = new Set<typeof open>();
-  // What a message link's Open link calls for a thread in another channel.
-  let link: (channelId: string, rootId: string) => boolean = () => false;
-  function Links() {
-    const linked = use(LinkThreadTabContext);
-    link = (channelId, rootId) => !!linked?.(channelId, rootId, rootId);
-    return null;
-  }
   render(
     <PageTabs
       id="switchboard"
@@ -210,7 +220,7 @@ function fixture(visits?: boolean) {
         return (
           <>
             <p>Chat list</p>
-            <Links />
+            <LinkedOpener />
           </>
         );
       }}
@@ -232,7 +242,19 @@ function fixture(visits?: boolean) {
     link(channelId: string, rootId: string) {
       let opened = false;
       act(() => {
-        opened = link(channelId, rootId);
+        opened = !!linkedOpener?.(channelId, rootId, rootId);
+      });
+      return opened;
+    },
+    openLinked(
+      channelId: string,
+      messageId: string,
+      rootId: string,
+      returnFocus?: HTMLElement,
+    ) {
+      let opened = false;
+      act(() => {
+        opened = !!linkedOpener?.(channelId, messageId, rootId, returnFocus);
       });
       return opened;
     },
@@ -395,6 +417,235 @@ it("reopens a thread opened at a reply in its tab once its root resolves", () =>
   expect(thread()).toHaveAttribute("data-reveal", "1");
   expect(page.isOpen({ channelId: "alpha", threadId: "older" })).toBe(true);
 });
+
+it.each([
+  ["in its tab", false],
+  ["in the thread's open tab it merges with", true],
+] as const)(
+  "a thread linked at a reply returns focus where its link named once its root resolves, %s",
+  (_, merging) => {
+    setThreadPlacementPreference("side");
+    const page = fixture();
+    // The media that opened a review, which the followed link left.
+    const media = document.createElement("button");
+    document.body.append(media);
+    onTestFinished(() => media.remove());
+    if (merging) page.open({ channelId: "alpha", threadId: "older" });
+    // A link at a reply, without its thread, hints the reply as the root.
+    expect(page.openLinked("alpha", "reply", "reply", media)).toBe(true);
+    const reader = screen
+      .getAllByText("thread in alpha")
+      .find((item) => item.dataset.tab === "thread:alpha:reply");
+    fireEvent.click(
+      within(reader as HTMLElement).getByRole("button", {
+        name: "Resolve root",
+      }),
+    );
+    expect(side()).toHaveLength(1);
+    expect(page.isOpen({ channelId: "alpha", threadId: "older" })).toBe(true);
+
+    const pane = screen
+      .getAllByRole("tablist")
+      .find((item) => item.getAttribute("aria-label") !== "Switchboard tabs")
+      ?.closest<HTMLElement>("[data-panel-workspace]");
+    fireEvent.click(
+      within(pane as HTMLElement).getByRole("button", {
+        name: /^Close .* tab$/,
+      }),
+    );
+    expect(page.isOpen({ channelId: "alpha", threadId: "older" })).toBe(false);
+    expect(media).toHaveFocus();
+  },
+);
+
+it.each([
+  ["a reply link and then a root link keep the root link's target", true],
+  ["a root link and then a reply link keep the reply link's target", false],
+] as const)(
+  "merging a resolved reply tab into its thread's tab keeps the latest link's return target: %s",
+  (_, replyFirst) => {
+    setThreadPlacementPreference("side");
+    const page = fixture();
+    const target = () => {
+      const media = document.createElement("button");
+      document.body.append(media);
+      onTestFinished(() => media.remove());
+      return media;
+    };
+    const first = target();
+    const latest = target();
+    // A link at a reply, without its thread, hints the reply as the root.
+    const reply = (media: HTMLElement) =>
+      expect(page.openLinked("alpha", "reply", "reply", media)).toBe(true);
+    const root = (media: HTMLElement) =>
+      expect(page.openLinked("alpha", "older", "older", media)).toBe(true);
+    if (replyFirst) {
+      reply(first);
+      root(latest);
+    } else {
+      root(first);
+      reply(latest);
+    }
+    const reader = screen
+      .getAllByText("thread in alpha")
+      .find((item) => item.dataset.tab === "thread:alpha:reply");
+    fireEvent.click(
+      // The reply's tab is unselected when the root link came last.
+      within(reader as HTMLElement).getByRole("button", {
+        name: "Resolve root",
+        hidden: true,
+      }),
+    );
+    expect(side()).toHaveLength(1);
+
+    const pane = screen
+      .getAllByRole("tablist")
+      .find((item) => item.getAttribute("aria-label") !== "Switchboard tabs")
+      ?.closest<HTMLElement>("[data-panel-workspace]");
+    fireEvent.click(
+      within(pane as HTMLElement).getByRole("button", {
+        name: /^Close .* tab$/,
+      }),
+    );
+    expect(page.isOpen({ channelId: "alpha", threadId: "older" })).toBe(false);
+    expect(latest).toHaveFocus();
+  },
+);
+
+it("an ordinary reply link that merges into its thread's tab replaces the earlier link's return target", () => {
+  setThreadPlacementPreference("side");
+  const page = fixture();
+  const media = document.createElement("button");
+  document.body.append(media);
+  onTestFinished(() => media.remove());
+  expect(page.openLinked("alpha", "older", "older", media)).toBe(true);
+  expect(page.openLinked("alpha", "reply", "reply")).toBe(true);
+  const reader = screen
+    .getAllByText("thread in alpha")
+    .find((item) => item.dataset.tab === "thread:alpha:reply");
+  fireEvent.click(
+    within(reader as HTMLElement).getByRole("button", { name: "Resolve root" }),
+  );
+  expect(side()).toHaveLength(1);
+  const pane = screen
+    .getAllByRole("tablist")
+    .find((item) => item.getAttribute("aria-label") !== "Switchboard tabs")
+    ?.closest<HTMLElement>("[data-panel-workspace]");
+  fireEvent.click(
+    within(pane as HTMLElement).getByRole("button", { name: /^Close .* tab$/ }),
+  );
+  expect(page.isOpen({ channelId: "alpha", threadId: "older" })).toBe(false);
+  expect(media).not.toHaveFocus();
+});
+
+it.each([
+  ["the linked thread returns focus where its link named", true],
+  ["the hinted thread returns focus where its own link named", false],
+] as const)(
+  "a link whose root hint named another open thread takes its return target to the thread it resolves to: %s",
+  (_, linkedLast) => {
+    setThreadPlacementPreference("side");
+    const page = fixture();
+    const target = () => {
+      const media = document.createElement("button");
+      document.body.append(media);
+      onTestFinished(() => media.remove());
+      return media;
+    };
+    const own = target();
+    const media = target();
+    expect(page.openLinked("alpha", "root", "root", own)).toBe(true);
+    // A comment's link names a reply in another thread, hinting this one.
+    expect(page.openLinked("alpha", "reply", "root", media)).toBe(true);
+    const reader = (id: string) =>
+      screen
+        .getAllByText("thread in alpha")
+        .find((item) => item.dataset.tab === id) as HTMLElement;
+    // The hinted thread's reader rejects the reply; a provisional tab takes it.
+    fireEvent.click(
+      within(reader("thread:alpha:root")).getByRole("button", {
+        name: "Different thread",
+      }),
+    );
+    fireEvent.click(
+      within(reader("thread:alpha:reply")).getByRole("button", {
+        name: "Resolve root",
+      }),
+    );
+    expect(side()).toEqual(["Root text", "Thread · alpha"]);
+
+    const close = (name: string) =>
+      fireEvent.click(
+        screen.getByRole("button", { name: `Close ${name} tab` }),
+      );
+    // Only the side pane's last tab returns focus to its link's target.
+    close(linkedLast ? "Root text" : "Thread · alpha");
+    expect(own).not.toHaveFocus();
+    expect(media).not.toHaveFocus();
+    close(linkedLast ? "Thread · alpha" : "Root text");
+    expect(linkedLast ? media : own).toHaveFocus();
+  },
+);
+
+// jsdom applies no stylesheet; the dock's computed position is what tells the
+// page that its side pane floats over it (useCoveredByDock).
+function floatSidePane() {
+  const computed = window.getComputedStyle.bind(window);
+  const spy = vi
+    .spyOn(window, "getComputedStyle")
+    .mockImplementation((element, pseudo) => {
+      const style = computed(element, pseudo);
+      return element.matches("[data-panel-dock]")
+        ? new Proxy(style, {
+            get: (target, key) =>
+              key === "position" ? "absolute" : Reflect.get(target, key),
+          })
+        : style;
+    });
+  onTestFinished(() => spy.mockRestore());
+}
+
+it.each([
+  ["returns focus where its link named once the close uncovers it", true],
+  ["leaves a target in an unselected main tab to the page", false],
+] as const)(
+  "closing the only side thread of a floating pane %s",
+  (_, selected) => {
+    setThreadPlacementPreference("side");
+    floatSidePane();
+    const page = fixture();
+    // The media that opened a review, in a thread moved to the main pane.
+    page.open({ channelId: "alpha", threadId: "root" });
+    act(() => {
+      fireEvent.keyDown(screen.getByRole("tab", { name: /Root text/ }), {
+        key: "ArrowLeft",
+        altKey: true,
+        shiftKey: true,
+      });
+    });
+    const media = screen.getByRole("button", { name: "Resolve root" });
+    const main = screen.getByRole("tablist", { name: "Switchboard tabs" });
+    if (!selected)
+      fireEvent.click(screen.getByRole("tab", { name: "Switchboard" }));
+    expect(page.openLinked("alpha", "linked", "linked", media)).toBe(true);
+    // The pane covers the page, and with it the media, until the close commits.
+    expect(main.closest('[inert][aria-hidden="true"]')).toContainElement(media);
+
+    const pane = screen
+      .getAllByRole("tablist")
+      .find((item) => item.getAttribute("aria-label") !== "Switchboard tabs")
+      ?.closest<HTMLElement>("[data-panel-workspace]");
+    fireEvent.click(
+      within(pane as HTMLElement).getByRole("button", {
+        name: /^Close .* tab$/,
+      }),
+    );
+    expect(page.isOpen({ channelId: "alpha", threadId: "linked" })).toBe(false);
+    expect(main.closest("[inert]")).toBeNull();
+    if (selected) expect(media).toHaveFocus();
+    else expect(main.closest('[tabindex="-1"]')).toHaveFocus();
+  },
+);
 
 it("opens a page's tabs without visiting their conversations when it asks", () => {
   const page = fixture(false);

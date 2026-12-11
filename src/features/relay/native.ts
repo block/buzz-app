@@ -657,6 +657,8 @@ export async function connectNativeTransport(
                 "background",
                 artifactIncrementalFailure,
               ),
+            // One memo per connection: a reset's known-ID pass re-reads its full pass's events.
+            createEventVerifier(verifyNativeSignatures),
           ),
         }
       : {}),

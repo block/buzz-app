@@ -12,8 +12,8 @@ import {
   createArtifactIncrementalReader,
   type ArtifactIncrementalReader,
 } from "./artifact-incremental-reader";
-import { keypair, signed } from "./testing";
-import { eventDto } from "./events";
+import { keypair, signed, verifyTestSignatures } from "./testing";
+import { createEventVerifier, eventDto } from "./events";
 const channel = "11111111-1111-4111-8111-111111111111";
 const id = "22222222-2222-4222-8222-222222222222";
 const event = eventDto(
@@ -30,6 +30,7 @@ const event = eventDto(
   }),
 );
 const old = JSON.stringify({ protocol: "incremental-v1", checkpoint: "old" });
+const verify = () => createEventVerifier(verifyTestSignatures);
 function setup(checkpoint: string | null = old) {
   const rows = new Map<string, ArtifactEntry>();
   const controller = new AbortController();
@@ -162,7 +163,7 @@ it("continues an incremental pass through the relay request validator", async ()
     },
   );
   await reconcileArtifactDelta(
-    createArtifactIncrementalReader(request),
+    createArtifactIncrementalReader(request, verify()),
     h.collection as unknown as HostArtifactCollection,
     "test.task",
     h.controller.signal,
@@ -306,7 +307,7 @@ it.each(["success", "bootstrap failure", "revalidation failure"])(
         });
       }
       return Response.json(h.page);
-    });
+    }, verify());
     const pass = reconcileArtifactDelta(
       reader,
       h.collection as unknown as HostArtifactCollection,
@@ -368,7 +369,7 @@ it.each(["cursor", "response", "request"])(
     const reader =
       failure === "request"
         ? h.reader
-        : createArtifactIncrementalReader(request);
+        : createArtifactIncrementalReader(request, verify());
     if (failure === "request")
       h.reader.delta.mockRejectedValue(
         new ArtifactIncrementalError("incremental_invalid", "Invalid request"),

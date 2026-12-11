@@ -8,8 +8,8 @@ import {
   type ArtifactIncrementalQuery,
   type ArtifactIncrementalRequest,
 } from "./artifact-incremental-reader";
-import { hasEventProof } from "./events";
-import { keypair, signed } from "./testing";
+import { createEventVerifier, hasEventProof } from "./events";
+import { keypair, signed, verifyTestSignatures } from "./testing";
 
 const artifactId = "11111111-1111-4111-8111-111111111111";
 const channelId = "22222222-2222-4222-8222-222222222222";
@@ -21,6 +21,10 @@ const query = {
 } as const;
 const author = keypair();
 const signal = () => new AbortController().signal;
+const incremental = (
+  request: Parameters<typeof createArtifactIncrementalReader>[0],
+  signatures = verifyTestSignatures,
+) => createArtifactIncrementalReader(request, createEventVerifier(signatures));
 const tags = [
   ["ar", "1"],
   ["d", artifactId],
@@ -76,7 +80,9 @@ it("reads signed changes and gives a checkpoint only on the final page", async (
       checkpoint: null,
     }),
   );
-  const reader = createArtifactIncrementalReader(request);
+  // Each page's signatures settle in one host call, off the page's main thread.
+  const signatures = vi.fn(verifyTestSignatures);
+  const reader = incremental(request, signatures);
   const first = await reader.delta(
     query,
     { checkpoint: "prior-checkpoint" },
@@ -92,6 +98,9 @@ it("reads signed changes and gives a checkpoint only on the final page", async (
   const change = first.changes[0];
   expect(change?.type).toBe("upsert");
   if (change?.type === "upsert") expect(hasEventProof(change.event)).toBe(true);
+  expect(signatures.mock.calls.map(([claims]) => claims)).toEqual([
+    [{ id: event.id, pubkey: event.pubkey, sig: event.sig }],
+  ]);
   request.mockImplementationOnce(async () => Response.json(page()));
   const last = await reader.delta(query, { cursor: "page-two" }, signal());
   expect(last.checkpoint).toBe("checkpoint-final");
@@ -120,7 +129,7 @@ it.each([
     })),
   },
 ])("rejects invalid page fields %j", async (fields) => {
-  const reader = createArtifactIncrementalReader(async () =>
+  const reader = incremental(async () =>
     Response.json({ ...page(), ...fields }),
   );
   await expect(reader.delta(query, {}, signal())).rejects.toMatchObject({
@@ -136,7 +145,7 @@ it.each([
   "2026-10-21T22:00:01.123456",
   "2026-10-21T22:00:01.123456+24:00",
 ])("rejects invalid sync time %s", async (value) => {
-  const reader = createArtifactIncrementalReader(async () =>
+  const reader = incremental(async () =>
     Response.json({ ...page(), startedAt: value }),
   );
   await expect(reader.delta(query, {}, signal())).rejects.toMatchObject({
@@ -150,11 +159,11 @@ it.each([
   "2026-10-21T22:00:01.123456789Z",
   "2024-02-29T22:00:01.123456+05:30",
 ])("accepts relay sync time %s", async (time) => {
-  const reader = createArtifactIncrementalReader(async () =>
+  const reader = incremental(async () =>
     Response.json({ ...page(), startedAt: time }),
   );
   expect((await reader.delta(query, {}, signal())).startedAt).toBe(time);
-  const current = createArtifactIncrementalReader(async () =>
+  const current = incremental(async () =>
     Response.json({
       version: 1,
       startedAt: time,
@@ -182,7 +191,7 @@ it.each(
 )(
   "rejects signed events with invalid artifact tags %j",
   async ({ eventTags }) => {
-    const reader = createArtifactIncrementalReader(async () =>
+    const reader = incremental(async () =>
       Response.json(
         page([{ type: "upsert", artifactId, event: revision(eventTags) }]),
       ),
@@ -192,12 +201,14 @@ it.each(
     });
   },
 );
-it("rejects a wrong event kind or a modified signed body", async () => {
+it("rejects a wrong event kind, a modified signed body or a forged signature", async () => {
   for (const event of [
     revision(tags, 9),
     { ...revision(), content: "modified" },
+    // Another event's valid signature.
+    { ...revision(), sig: revision(tags, 9).sig },
   ]) {
-    const reader = createArtifactIncrementalReader(async () =>
+    const reader = incremental(async () =>
       Response.json(page([{ type: "upsert", artifactId, event }])),
     );
     await expect(reader.delta(query, {}, signal())).rejects.toMatchObject({
@@ -205,15 +216,26 @@ it("rejects a wrong event kind or a modified signed body", async () => {
     });
   }
 });
+it("reports a failed host signature check as unavailable", async () => {
+  const reader = incremental(
+    async () =>
+      Response.json(page([{ type: "upsert", artifactId, event: revision() }])),
+    async () => {
+      throw new Error("verifier unavailable");
+    },
+  );
+  await expect(reader.delta(query, {}, signal())).rejects.toMatchObject({
+    code: "incremental_unavailable",
+    message: "Artifact signature check fails",
+  });
+});
 it.each([
   { type: "remove", artifactId: "local-id" },
   { type: "remove", artifactId: "00000000-0000-0000-0000-000000000000" },
   { type: "removeChannel", channelId: "local-channel" },
   { type: "unknown", artifactId },
 ])("rejects invalid delta identities %j", async (change) => {
-  const reader = createArtifactIncrementalReader(async () =>
-    Response.json(page([change])),
-  );
+  const reader = incremental(async () => Response.json(page([change])));
   await expect(reader.delta(query, {}, signal())).rejects.toMatchObject({
     code: "incremental_invalid",
   });
@@ -230,7 +252,7 @@ it("requires one current result for each requested ID and accepts a uniform remo
       ],
     }),
   );
-  const rows = await createArtifactIncrementalReader(request).current(
+  const rows = await incremental(request).current(
     query,
     [artifactId, "local-id"],
     signal(),
@@ -256,7 +278,7 @@ it.each(
 )(
   "rejects missing, duplicate or unrelated current results %j",
   async ({ rows }) => {
-    const reader = createArtifactIncrementalReader(async () =>
+    const reader = incremental(async () =>
       Response.json({ version: 1, startedAt, changes: rows }),
     );
     await expect(
@@ -275,13 +297,13 @@ it.each(
 )("rejects invalid current input before a request %j", async ({ ids }) => {
   const request = vi.fn();
   await expect(
-    createArtifactIncrementalReader(request).current(query, ids, signal()),
+    incremental(request).current(query, ids, signal()),
   ).rejects.toMatchObject({ code: "incremental_invalid" });
   expect(request).not.toHaveBeenCalled();
 });
 it("admits 100 bounded current IDs", async () => {
   const ids = Array.from({ length: 100 }, (_, i) => `${i}-${"é".repeat(126)}`);
-  const reader = createArtifactIncrementalReader(async () =>
+  const reader = incremental(async () =>
     Response.json({
       version: 1,
       startedAt,
@@ -301,11 +323,7 @@ it.each([
 ])("rejects unsupported queries before a request %j", async (value) => {
   const request = vi.fn();
   await expect(
-    createArtifactIncrementalReader(request).delta(
-      value as ArtifactIncrementalQuery,
-      {},
-      signal(),
-    ),
+    incremental(request).delta(value as ArtifactIncrementalQuery, {}, signal()),
   ).rejects.toMatchObject({ code: "incremental_invalid" });
   expect(request).not.toHaveBeenCalled();
 });
@@ -317,7 +335,7 @@ it.each([
 ])("rejects invalid input tokens %j", async (position) => {
   const request = vi.fn();
   await expect(
-    createArtifactIncrementalReader(request).delta(query, position, signal()),
+    incremental(request).delta(query, position, signal()),
   ).rejects.toMatchObject({ code: "incremental_invalid" });
   expect(request).not.toHaveBeenCalled();
 });
@@ -327,7 +345,7 @@ it.each([
   "incremental_reset",
   "incremental_unavailable",
 ] as const)("preserves error code %s without relay text", async (code) => {
-  const reader = createArtifactIncrementalReader(async () =>
+  const reader = incremental(async () =>
     Response.json(
       { code, reason: "policy_changed", error: "private relay detail" },
       { status: 409 },
@@ -356,7 +374,7 @@ it("rejects unknown error metadata and hides request failures", async () => {
       reason: "unknown",
     }),
   ).toBeUndefined();
-  const reader = createArtifactIncrementalReader(async () => {
+  const reader = incremental(async () => {
     throw new Error("private transport detail");
   });
   await expect(reader.delta(query, {}, signal())).rejects.toBeInstanceOf(
@@ -370,9 +388,7 @@ it("rejects unknown error metadata and hides request failures", async () => {
 it.each(["not json", new Uint8Array([0xff])])(
   "rejects invalid response encoding",
   async (body) => {
-    const reader = createArtifactIncrementalReader(
-      async () => new Response(body),
-    );
+    const reader = incremental(async () => new Response(body));
     await expect(reader.delta(query, {}, signal())).rejects.toMatchObject({
       code: "incremental_invalid",
     });
@@ -380,7 +396,7 @@ it.each(["not json", new Uint8Array([0xff])])(
 );
 it("bounds response bytes and cancels the stream", async () => {
   const cancel = vi.fn();
-  const reader = createArtifactIncrementalReader(
+  const reader = incremental(
     async () =>
       new Response(
         new ReadableStream({
@@ -406,12 +422,12 @@ it("fences cancellation before requests and during response consumption", async 
   stopped.abort();
   const request = vi.fn();
   await expect(
-    createArtifactIncrementalReader(request).delta(query, {}, stopped.signal),
+    incremental(request).delta(query, {}, stopped.signal),
   ).rejects.toMatchObject({ name: "AbortError" });
   expect(request).not.toHaveBeenCalled();
   const controller = new AbortController();
   const cancel = vi.fn();
-  const reader = createArtifactIncrementalReader(
+  const reader = incremental(
     async () =>
       new Response(
         new ReadableStream(

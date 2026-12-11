@@ -1,4 +1,4 @@
-import { eventDto, type RelayEvent } from "./events";
+import type { EventVerifier, PreparedEvent, RelayEvent } from "./events";
 import { yieldToHost } from "./yield";
 import { freezeArray } from "../../shared/freeze-array.ts";
 
@@ -231,64 +231,134 @@ async function responseValue(response: Response, signal: AbortSignal) {
     reader.releaseLock();
   }
 }
+
+/** What a page must match: the queried type and, for a current read, the requested IDs. */
+type PageScope = Readonly<{ type: string; ids?: ReadonlySet<string> }>;
+type PreparedChange =
+  | Exclude<ArtifactIncrementalChange, { type: "upsert" }>
+  | Readonly<{ type: "upsert"; artifactId: string; event: PreparedEvent }>;
+
+const REVISION_OPS = new Set(["create", "update", "move", "restore"]);
+
+/** The value of a tag that the event has exactly once, with exactly one value. */
+function singleTag(event: PreparedEvent, name: string) {
+  const tags = event.tags.filter(([key]) => key === name);
+  return tags.length === 1 && tags[0]?.length === 2 ? tags[0][1] : undefined;
+}
+
+function isArtifactRevision(
+  event: PreparedEvent,
+  artifactId: string,
+  type: string,
+) {
+  const expected: Readonly<Record<string, string>> = {
+    d: artifactId,
+    type,
+    ar: "1",
+  };
+  const tagsMatch = Object.entries(expected).every(
+    ([name, value]) => singleTag(event, name) === value,
+  );
+  const knownOp = REVISION_OPS.has(singleTag(event, "op") ?? "");
+  return (
+    event.kind === 45010 && uuid(singleTag(event, "h")) && tagsMatch && knownOp
+  );
+}
+
+/** A remove row in scope, or undefined for any other row. */
+function removalChange(
+  change: Record<string, unknown>,
+  scope: PageScope,
+): PreparedChange | undefined {
+  if (change.type === "removeChannel" && uuid(change.channelId))
+    return Object.freeze({ type: change.type, channelId: change.channelId });
+  if (change.type !== "remove" || typeof change.artifactId !== "string")
+    return undefined;
+  const inScope = scope.ids
+    ? scope.ids.has(change.artifactId)
+    : uuid(change.artifactId);
+  return inScope
+    ? Object.freeze({ type: change.type, artifactId: change.artifactId })
+    : undefined;
+}
+
+function upsertChange(
+  change: Record<string, unknown>,
+  scope: PageScope,
+  verify: EventVerifier,
+): PreparedChange {
+  if (change.type !== "upsert" || !uuid(change.artifactId)) throw invalid();
+  let event: PreparedEvent;
+  try {
+    event = verify.prepare(change.event);
+  } catch {
+    throw invalid();
+  }
+  if (!isArtifactRevision(event, change.artifactId, scope.type))
+    throw invalid();
+  return Object.freeze({
+    type: change.type,
+    artifactId: change.artifactId,
+    event,
+  });
+}
+
+function preparedChange(
+  change: unknown,
+  scope: PageScope,
+  verify: EventVerifier,
+): PreparedChange {
+  if (!object(change)) throw invalid();
+  return removalChange(change, scope) ?? upsertChange(change, scope, verify);
+}
+
+/** Checks the page's signatures in one host call, off the page's main thread. */
+async function settledChanges(
+  rows: readonly PreparedChange[],
+  signal: AbortSignal,
+  verify: EventVerifier,
+): Promise<readonly ArtifactIncrementalChange[]> {
+  const prepared = rows.flatMap((row) =>
+    row.type === "upsert" ? [row.event] : [],
+  );
+  let proven: readonly (RelayEvent | undefined)[];
+  try {
+    proven = await verify.settle(prepared, signal);
+  } catch {
+    signal.throwIfAborted();
+    throw new ArtifactIncrementalError(
+      "incremental_unavailable",
+      "Artifact signature check fails",
+    );
+  }
+  signal.throwIfAborted();
+  let next = 0;
+  return freezeArray(
+    rows.map((row): ArtifactIncrementalChange => {
+      if (row.type !== "upsert") return row;
+      const event = proven[next++];
+      if (!event) throw invalid();
+      return Object.freeze({ ...row, event });
+    }),
+  );
+}
+
 async function changes(
   raw: unknown,
-  type: string,
+  scope: PageScope,
   signal: AbortSignal,
-  currentIds?: ReadonlySet<string>,
+  verify: EventVerifier,
 ): Promise<readonly ArtifactIncrementalChange[]> {
   if (!Array.isArray(raw) || raw.length > ARTIFACT_INCREMENTAL_LIMITS.pageRows)
     throw invalid();
-  const result: ArtifactIncrementalChange[] = [];
+  const rows: PreparedChange[] = [];
   for (const change of raw) {
     signal.throwIfAborted();
-    if (!object(change)) throw invalid();
-    if (change.type === "removeChannel" && uuid(change.channelId)) {
-      result.push(
-        Object.freeze({ type: change.type, channelId: change.channelId }),
-      );
-    } else if (
-      change.type === "remove" &&
-      typeof change.artifactId === "string" &&
-      (currentIds ? currentIds.has(change.artifactId) : uuid(change.artifactId))
-    ) {
-      result.push(
-        Object.freeze({ type: change.type, artifactId: change.artifactId }),
-      );
-    } else if (change.type === "upsert" && uuid(change.artifactId)) {
-      let event: RelayEvent;
-      try {
-        event = eventDto(change.event);
-      } catch {
-        throw invalid();
-      }
-      const one = (name: string) => {
-        const tags = event.tags.filter(([key]) => key === name);
-        return tags.length === 1 && tags[0]?.length === 2
-          ? tags[0][1]
-          : undefined;
-      };
-      if (
-        event.kind !== 45010 ||
-        one("d") !== change.artifactId ||
-        !uuid(one("h")) ||
-        one("type") !== type ||
-        one("ar") !== "1" ||
-        !["create", "update", "move", "restore"].includes(one("op") ?? "")
-      )
-        throw invalid();
-      result.push(
-        Object.freeze({
-          type: change.type,
-          artifactId: change.artifactId,
-          event,
-        }),
-      );
-    } else throw invalid();
-    if (result.length % 12 === 0) await yieldToHost();
+    rows.push(preparedChange(change, scope, verify));
+    if (rows.length % 12 === 0) await yieldToHost();
   }
   signal.throwIfAborted();
-  return freezeArray(result);
+  return settledChanges(rows, signal, verify);
 }
 
 /** Sync covers permanent channels only. The authenticated transport owns POST requests. */
@@ -297,6 +367,7 @@ export function createArtifactIncrementalReader(
     filter: ArtifactIncrementalRequest,
     signal: AbortSignal,
   ) => Promise<Response>,
+  verify: EventVerifier,
 ): ArtifactIncrementalReader {
   const send = async (
     filter: ArtifactIncrementalRequest,
@@ -349,7 +420,7 @@ export function createArtifactIncrementalReader(
       return Object.freeze({
         startedAt: raw.startedAt as string,
         overlapSeconds: 120,
-        changes: await changes(raw.changes, type, signal),
+        changes: await changes(raw.changes, { type }, signal, verify),
         nextCursor: raw.nextCursor as string | null,
         checkpoint: raw.checkpoint as string | null,
       });
@@ -375,9 +446,9 @@ export function createArtifactIncrementalReader(
       );
       const rows = await changes(
         raw.changes,
-        type,
+        { type, ids: new Set(artifactIds) },
         signal,
-        new Set(artifactIds),
+        verify,
       );
       const wanted = new Set(artifactIds);
       for (const row of rows) {

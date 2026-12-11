@@ -10,11 +10,13 @@
 //! identity never changes within a process, and signing out deletes the whole
 //! cache directory.
 //!
-//! Full-size photos are saved beside the thumbnails they belong to, in the
-//! same folders, so purges drop them too. Only the eviction scan tells them
-//! apart, by size, and gives them their own smaller, shorter-lived budget, so
-//! photos cannot evict the avatars and thumbnails every view needs. Older
-//! builds read the same layout and count photos against their single budget.
+//! Originals, such as full-size photos, are saved beside the relay thumbnails
+//! of the same channel or community, so purges drop them too. Their file names
+//! end in `.original` and count against a separate, shorter-lived budget, so
+//! they cannot evict the avatars and thumbnails every view needs. Thumbnails
+//! keep the names older builds use. Older builds never read an `.original`
+//! file but still count and evict it; this build never reads the plain-named
+//! originals they save, which age out with the thumbnails.
 
 use sha2::{Digest, Sha256};
 use std::{
@@ -29,16 +31,16 @@ use url::Url;
 
 /// The cache's folder in the app cache directory.
 pub(crate) const DIR: &str = "media";
-/// Bytes kept on disk for small images, then for full-size ones, before the
+/// Bytes kept on disk for relay thumbnails, then for originals, before the
 /// least recently used entries of each are deleted.
 const BUDGETS: [u64; 2] = [256 * 1024 * 1024, 256 * 1024 * 1024];
-/// Larger entries, such as full-size photos, count against the second budget.
-const SMALL_MAX: u64 = 2 * 1024 * 1024;
+/// Ends the file name of an original, the second budget's entries.
+const ORIGINAL: &str = ".original";
 /// Larger images are fetched each time, so one cannot take much of a budget.
 pub(super) const ENTRY_MAX: usize = 16 * 1024 * 1024;
-/// Full-size photos not read for this long are deleted by the next scan,
-/// which runs at least once a launch.
-const PHOTO_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// Originals not read for this long are deleted by the next scan, which runs
+/// at least once a launch.
+const ORIGINAL_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const CLEARED: &str = ".cleared";
 /// A hit refreshes its age at most this often, so reads rarely write.
 const TOUCH_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
@@ -58,9 +60,10 @@ fn digest(value: &str) -> String {
     hex::encode(Sha256::digest(value.as_bytes()))
 }
 
-/// Which of `BUDGETS` an entry of `len` bytes on disk counts against.
-fn bucket(len: u64) -> usize {
-    usize::from(len > SMALL_MAX)
+/// Anything but a relay thumbnail (`/media/<sha256>.thumb.<ext>`): what the
+/// uploader sent, such as a full-size photo, emoji or GIF.
+fn is_original(url: &Url) -> bool {
+    !url.path().contains(".thumb.")
 }
 
 /// A file in the cache: when it was last read, its size and where it is.
@@ -146,7 +149,8 @@ impl MediaCache {
         if let Some(channel) = channel {
             path.push(digest(channel));
         }
-        Some(path.join(digest(url.as_str())))
+        let suffix = if is_original(url) { ORIGINAL } else { "" };
+        Some(path.join(digest(url.as_str()) + suffix))
     }
 
     /// Taken before a fetch and passed to `put`.
@@ -204,7 +208,7 @@ impl MediaCache {
                 return Ok(());
             }
             file.persist(&path).map_err(|error| error.error)?;
-            let bucket = bucket(size);
+            let bucket = usize::from(is_original(url));
             state.bytes[bucket] += size;
             state.written[bucket] += size;
             let over = state.bytes[bucket] > self.0.budgets[bucket];
@@ -230,13 +234,13 @@ impl MediaCache {
     /// used entries over it. Runs without the lock, so writes may land
     /// meanwhile.
     fn trim(&self, root: &Path) -> [u64; 2] {
-        let (large, small): (Vec<_>, Vec<_>) = self
+        let (originals, thumbnails): (Vec<_>, Vec<_>) = self
             .entries(root)
             .into_iter()
-            .partition(|(_, len, _)| bucket(*len) == 1);
+            .partition(|(_, _, path)| path.to_string_lossy().ends_with(ORIGINAL));
         [
-            shed(small, self.0.budgets[0]),
-            shed(expire(large), self.0.budgets[1]),
+            shed(thumbnails, self.0.budgets[0]),
+            shed(expire(originals), self.0.budgets[1]),
         ]
     }
 
@@ -353,13 +357,12 @@ impl MediaCache {
     }
 }
 
-/// Deletes the full-size photos not read for `PHOTO_MAX_AGE` and returns the
-/// rest.
-fn expire(photos: Vec<Entry>) -> Vec<Entry> {
-    let Some(cutoff) = SystemTime::now().checked_sub(PHOTO_MAX_AGE) else {
-        return photos;
+/// Deletes the originals not read for `ORIGINAL_MAX_AGE` and returns the rest.
+fn expire(originals: Vec<Entry>) -> Vec<Entry> {
+    let Some(cutoff) = SystemTime::now().checked_sub(ORIGINAL_MAX_AGE) else {
+        return originals;
     };
-    photos
+    originals
         .into_iter()
         .filter(|(at, _, path)| *at >= cutoff || fs::remove_file(path).is_err())
         .collect()
@@ -427,6 +430,14 @@ mod tests {
     fn url(name: &str) -> Url {
         Url::parse(&format!(
             "https://relay.example.org/media/{}.thumb.webp",
+            name.repeat(64)
+        ))
+        .unwrap()
+    }
+
+    fn photo(name: &str) -> Url {
+        Url::parse(&format!(
+            "https://relay.example.org/media/{}.jpg",
             name.repeat(64)
         ))
         .unwrap()
@@ -522,54 +533,60 @@ mod tests {
     }
 
     #[test]
-    fn full_size_photos_are_saved_without_evicting_small_images() {
+    fn originals_are_saved_without_evicting_thumbnails() {
         let dir = tempfile::tempdir().unwrap();
-        let photo = vec![0; SMALL_MAX as usize + 1];
-        let cache = MediaCache::with_budgets(Some(dir.path().into()), [100, 3 * SMALL_MAX]);
+        let cache = MediaCache::with_budgets(Some(dir.path().into()), [100, 8 << 20]);
+        let large = vec![0; 3 << 20];
         cache
             .put(&url("a"), None, cache.ticket(), "image/webp", &[0; 30])
             .unwrap();
-        for name in ["b", "c", "d"] {
+        // Emoji are small originals; photos are large ones.
+        for (name, body) in [
+            ("e", &[0; 30][..]),
+            ("f", &[0; 30]),
+            ("b", &large),
+            ("c", &large),
+            ("d", &large),
+        ] {
             cache
                 .put(
-                    &url(name),
+                    &photo(name),
                     Some("channel"),
                     cache.ticket(),
                     "image/jpeg",
-                    &photo,
+                    body,
                 )
                 .unwrap();
         }
         assert!(cache.get(&url("a"), None).is_some());
-        let saved = cache.get(&url("d"), Some("channel"));
+        let saved = cache.get(&photo("d"), Some("channel"));
         assert_eq!(
             saved.map(|(kind, body)| (kind, body.len())),
-            Some(("image/jpeg".into(), photo.len()))
+            Some(("image/jpeg".into(), large.len()))
         );
-        let photos = ["b", "c", "d"].map(|name| cache.get(&url(name), Some("channel")).is_some());
+        let photos = ["b", "c", "d"].map(|name| cache.get(&photo(name), Some("channel")).is_some());
         assert_eq!(photos.iter().filter(|kept| **kept).count(), 2);
     }
 
     #[test]
-    fn photos_unread_for_a_week_are_dropped_on_the_next_launch() {
+    fn originals_unread_for_a_week_are_dropped_on_the_next_launch() {
         let dir = tempfile::tempdir().unwrap();
         let cache = MediaCache::new(Some(dir.path().into()));
-        let photo = vec![0; SMALL_MAX as usize + 1];
         for name in ["a", "b"] {
             cache
                 .put(
-                    &url(name),
+                    &photo(name),
                     Some("channel"),
                     cache.ticket(),
                     "image/jpeg",
-                    &photo,
+                    &[0; 30],
                 )
                 .unwrap();
         }
-        let old = SystemTime::now() - PHOTO_MAX_AGE - Duration::from_secs(60);
+        let old = SystemTime::now() - ORIGINAL_MAX_AGE - Duration::from_secs(60);
         fs::File::options()
             .write(true)
-            .open(cache.path(&url("a"), Some("channel")).unwrap())
+            .open(cache.path(&photo("a"), Some("channel")).unwrap())
             .unwrap()
             .set_modified(old)
             .unwrap();
@@ -577,8 +594,8 @@ mod tests {
         relaunched
             .put(&url("c"), None, relaunched.ticket(), "image/webp", &[0; 30])
             .unwrap();
-        assert!(relaunched.get(&url("a"), Some("channel")).is_none());
-        assert!(relaunched.get(&url("b"), Some("channel")).is_some());
+        assert!(relaunched.get(&photo("a"), Some("channel")).is_none());
+        assert!(relaunched.get(&photo("b"), Some("channel")).is_some());
     }
 
     #[test]

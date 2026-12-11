@@ -72,11 +72,12 @@ export type Reminders = Readonly<{
   snooze(id: string, notBefore: number | undefined): Promise<void>;
   /** Moves a reminder to another label, or to none when undefined. */
   relabel(id: string, label: string | undefined): Promise<void>;
-  /** Files an item under a suggested label, and gives it a suggested due
-   * time while it has none, in one write. `revision` is the item's `eventId`
-   * when the suggestion was asked for: once anything has changed the item
-   * since, or when that revision is closed or already labeled, it writes
-   * nothing, so a suggestion never undoes the user's edits. */
+  /** Files an unlabeled pending item under a suggested label, in one write.
+   * `revision` is the item's `eventId` when the suggestion was asked for: at
+   * that revision an undated item also takes the suggested due time. A newer
+   * head is the user's edit, such as a due time set or cleared since, so it
+   * keeps its due time and takes only the label. A closed or labeled item
+   * stays as it is, so a suggestion never undoes the user's edits. */
   suggest(
     id: string,
     revision: string,
@@ -440,15 +441,15 @@ export function createReminders(options: {
       );
       if (await accept(latest)) publishChange();
       return replace(id, (current) => {
-        // Only onto the unlabeled pending item it was asked for: a newer head
-        // that is closed or labeled, from another device, stays as it is.
-        if (
-          current.eventId !== revision ||
-          current.status !== "pending" ||
-          current.label !== undefined
-        )
+        // Only onto an unlabeled pending item: one closed or labeled since,
+        // here or on another device, stays as it is.
+        if (current.status !== "pending" || current.label !== undefined)
           return undefined;
-        const due = current.notBefore ?? notBefore;
+        // A newer head keeps the due time the user gave it, or took away.
+        const due =
+          current.eventId === revision
+            ? (current.notBefore ?? notBefore)
+            : current.notBefore;
         return {
           ...(due !== undefined ? { notBefore: due } : {}),
           content: content(current, "pending", label),

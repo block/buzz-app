@@ -256,7 +256,7 @@ describe("reminder writes and reconciliation", () => {
     ]);
   });
 
-  it("applies a suggestion in one write, only while the item is unchanged since it was asked", async () => {
+  it("applies a suggestion in one write, and only its label once the user has changed the item", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: 100_000 });
     const h = harness();
     await h.model.capability.refresh();
@@ -277,22 +277,38 @@ describe("reminder writes and reconciliation", () => {
     // A second answer for the same save changes nothing.
     await h.model.capability.suggest(id, asked, { label: "bookmark" });
     expect(h.signed).toHaveLength(2);
-    // Nor does one that arrives after the user's edit, even an edit that
-    // left the item pending, unlabeled and undated.
-    const edited = await h.model.capability.create(target, 900);
-    const before = revisionOf(edited);
-    await h.model.capability.snooze(edited, undefined);
-    await h.model.capability.suggest(edited, before, {
+    // One that arrives after the user's edit files the label but keeps the
+    // edit's due time: one set, and one taken away.
+    const snoozed = await h.model.capability.create(target);
+    const asked1 = revisionOf(snoozed);
+    await h.model.capability.snooze(snoozed, 900);
+    await h.model.capability.suggest(snoozed, asked1, {
+      label: "reply",
+      notBefore: 1,
+    });
+    expect(h.signed[4]).toMatchObject({
+      d: snoozed,
+      notBefore: 900,
+      content: { label: "reply" },
+    });
+    const cleared = await h.model.capability.create(target, 900);
+    const before = revisionOf(cleared);
+    await h.model.capability.snooze(cleared, undefined);
+    await h.model.capability.suggest(cleared, before, {
       label: "bookmark",
       notBefore: 1,
     });
-    expect(h.signed).toHaveLength(4);
+    expect(h.signed[7]).toMatchObject({
+      d: cleared,
+      content: { label: "bookmark" },
+    });
+    expect(h.signed[7]?.notBefore).toBeUndefined();
     // Nor after another device's edit that only the relay has seen yet.
     const elsewhere = await h.model.capability.create(target);
     const asked2 = revisionOf(elsewhere);
     h.setHistory([wire("other", 100_500, "cancelled", elsewhere)]);
     await h.model.capability.suggest(elsewhere, asked2, { label: "reply" });
-    expect(h.signed).toHaveLength(5);
+    expect(h.signed).toHaveLength(9);
     expect(revisionOf(elsewhere)).toBe("other");
     h.setHistory([]);
     // A dated save keeps its own due time.
@@ -301,7 +317,7 @@ describe("reminder writes and reconciliation", () => {
       label: "bookmark",
       notBefore: 1,
     });
-    expect(h.signed[6]).toMatchObject({
+    expect(h.signed[10]).toMatchObject({
       notBefore: 900,
       content: { label: "bookmark" },
     });

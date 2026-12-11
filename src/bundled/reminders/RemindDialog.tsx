@@ -78,7 +78,7 @@ export function RemindDialog({
         if (closed.label === undefined) onSaved?.(closed.id);
       }
       // A save of it still landing gets the due time once it lands, rather
-      // than a second item; that save already asked for its label.
+      // than a second item; the label that save asked for still lands on it.
       else if (landing) await reminders.snooze(await landing, notBefore);
       else {
         const id = await createFor(reminders, message.id, () =>

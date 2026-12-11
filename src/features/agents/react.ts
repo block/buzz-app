@@ -6,12 +6,20 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
 import type { ChannelQueries } from "../relay/contracts";
 import type { ChannelChoice } from "./attention";
 import type { Agents, Models, SessionPlace, SessionState } from "./service";
+import {
+  type InstructionBlocks,
+  type InstructionSources,
+  instructionBlocks,
+  readInstructionCanvas,
+} from "../agent-harness/instruction-blocks";
+import type { OwnerCanvas } from "../agent-harness/project";
 
 const noSubscribe = () => () => {};
 const none = () => undefined;
@@ -269,4 +277,102 @@ export function useChannelChoices(
         .sort((a, b) => a.name.localeCompare(b.name)),
     [list],
   );
+}
+
+/** The host's reads of what each local agent's next turn carries, for the
+ * composer's instructions control; absent where the app does not run agents
+ * (the composer then shows no control). Not part of the plugin API. */
+export type InstructionReader = Readonly<{
+  sources(pubkey: string, place: SessionPlace): InstructionSources | undefined;
+  subscribe(listener: () => void): () => void;
+  /** A plugin's name, as Settings shows it. */
+  pluginName(id: string): string;
+}>;
+export const InstructionReaderContext = createContext<
+  InstructionReader | undefined
+>(undefined);
+
+/** Each chat's Canvas as an agent's turn last read it, by agent and place:
+ * null for none. Kept across mounts, so the badge shows at once. */
+const canvases = new Map<string, OwnerCanvas | null>();
+/** The Canvas reads still going, by the same key. */
+const reading = new Set<string>();
+const placeKey = (pubkey: string, { channelId, root }: SessionPlace) =>
+  JSON.stringify([pubkey, channelId, root ?? ""]);
+
+export type AgentInstructionBlocks = Readonly<{
+  pubkey: string;
+  /** Undefined when the agent runs elsewhere, so its blocks are unknown. */
+  blocks?: InstructionBlocks;
+}>;
+
+/** The instruction blocks each of `pubkeys`' next turn in `place` carries,
+ * read at once from what this device knows, its Canvas as last read.
+ * `refresh` reads everything again, the Canvas included. */
+export function useInstructionBlocks(
+  pubkeys: readonly string[],
+  place: SessionPlace,
+) {
+  const reader = useContext(InstructionReaderContext);
+  const [version, setVersion] = useState(0);
+  const bump = useCallback(() => setVersion((value) => value + 1), []);
+  useEffect(() => reader?.subscribe(bump), [reader, bump]);
+  const key = [...new Set(pubkeys)].join(":");
+  const { channelId, root } = place;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `version` reads the sources again.
+  const sources = useMemo(
+    () =>
+      (key ? key.split(":") : []).map((pubkey) => ({
+        pubkey,
+        sources: reader?.sources(pubkey, { channelId, ...(root && { root }) }),
+      })),
+    [reader, key, channelId, root, version],
+  );
+  const [asked, setAsked] = useState(0);
+  const handled = useRef(0);
+  // Reads each Solo chat's Canvas the first time, and all again on `refresh`.
+  useEffect(() => {
+    const again = handled.current !== asked;
+    handled.current = asked;
+    for (const entry of sources) {
+      const read = entry.sources;
+      const cached = placeKey(entry.pubkey, {
+        channelId,
+        ...(root && { root }),
+      });
+      if (
+        !read?.solo ||
+        reading.has(cached) ||
+        (canvases.has(cached) && !again)
+      )
+        continue;
+      reading.add(cached);
+      void readInstructionCanvas(read)
+        .then((canvas) => {
+          // Not read in time: keep what the last read gave.
+          if (canvas === undefined) return;
+          canvases.set(cached, canvas);
+          bump();
+        })
+        .finally(() => reading.delete(cached));
+    }
+  }, [sources, asked, bump, channelId, root]);
+  const agents = useMemo<readonly AgentInstructionBlocks[]>(
+    () =>
+      sources.map(({ pubkey, sources: read }) => {
+        if (!read) return { pubkey };
+        const cached = placeKey(pubkey, { channelId, ...(root && { root }) });
+        return {
+          pubkey,
+          blocks: instructionBlocks(read, canvases.get(cached)),
+        };
+      }),
+    // `sources` is read again after each Canvas read.
+    [sources, channelId, root],
+  );
+  const refresh = useCallback(() => {
+    bump();
+    setAsked((value) => value + 1);
+  }, [bump]);
+  return { agents, refresh, pluginName: reader?.pluginName ?? String };
 }

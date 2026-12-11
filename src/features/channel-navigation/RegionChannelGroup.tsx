@@ -35,6 +35,7 @@ import { SpringLoadedNavigationItem } from "./SpringLoadedNavigationItem";
 import { conversationTarget, matchesConversation } from "./routes";
 import rowStyles from "../../bundled/channels/SoloWorkspaces.module.css";
 import styles from "./RegionChannelGroup.module.css";
+import { isElement, isNode } from "../../shared/dom-realm";
 
 const ChannelGroupsContext = createContext<ReadonlyMap<string, ChannelSummary>>(
   new Map(),
@@ -469,17 +470,16 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
         ?.getAttribute("data-sidebar-section") ?? "";
     const enter = (event: FocusEvent) => {
       const target = event.target;
-      slotFocus.current =
-        target instanceof Element
-          ? { destination: !!target.closest("[data-solo-destination-root]") }
-          : undefined;
+      slotFocus.current = isElement(target)
+        ? { destination: !!target.closest("[data-solo-destination-root]") }
+        : undefined;
     };
     const leave = (event: FocusEvent) => {
       const next = event.relatedTarget;
-      if (next instanceof Node && portalSlot.contains(next)) return;
+      if (isNode(next) && portalSlot.contains(next)) return;
       if (next) slotFocus.current = undefined;
       // Focus moved to the page, not out with a removed control.
-      else if (event.target instanceof Node) {
+      else if (isNode(event.target)) {
         const target = event.target;
         queueMicrotask(() => {
           if (target.isConnected) slotFocus.current = undefined;

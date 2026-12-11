@@ -22,6 +22,7 @@ import {
   useSeen,
 } from "./seen-context";
 import { tidyShow } from "./tidy-show";
+import { isElement } from "../../shared/dom-realm";
 
 const never = () => () => {};
 
@@ -379,7 +380,7 @@ export function SidebarCardResize({
     };
     // A row, or a row's needs-you marker, arriving or leaving.
     const matters = (node: Node) =>
-      node instanceof Element &&
+      isElement(node) &&
       (node.matches(watched) || !!node.querySelector(watched));
     // Only rows coming or going, a row starting or stopping needing you, or
     // another conversation opening change what the card shows; other badges

@@ -52,6 +52,7 @@ import { channelDurationLabel } from "./ChannelDurationField";
 import { writeClipboardText } from "../../shared/clipboard";
 import { useCopyFeedback } from "../../shared/CopyFeedback";
 import { diagnosticsAvailable } from "../../features/developer/mode";
+import { isElement } from "../../shared/dom-realm";
 
 const MAX_DATE_SECONDS = 8_640_000_000_000;
 const editPencil = (
@@ -292,7 +293,7 @@ export function ChannelSettingsPanel({
                                 // Links, Markdown controls, and text selection keep their own behavior.
                                 if (
                                   event.defaultPrevented ||
-                                  !(target instanceof Element) ||
+                                  !isElement(target) ||
                                   !currentTarget.contains(target) ||
                                   target.closest(
                                     'a, button, input, [role="link"], [role="button"]',

@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import styles from "./SidebarFrame.module.css";
+import { isNode } from "../../shared/dom-realm";
 import "./sidebar-page-transition.css";
 
 /** A second page in the same viewport and navigation landmark as the list. */
@@ -40,7 +41,7 @@ export function SidebarListPage({
         if (
           event.key !== "Escape" ||
           event.defaultPrevented ||
-          !(event.target instanceof Node) ||
+          !isNode(event.target) ||
           !event.currentTarget.contains(event.target)
         )
           return;

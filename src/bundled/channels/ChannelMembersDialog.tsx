@@ -124,6 +124,7 @@ import { avatarMedia } from "../../shared/avatar-source";
 import { channelIcon, channelText } from "../../features/channels/channel-icon";
 import { writeClipboardText } from "../../shared/clipboard";
 import { messagePersonLink } from "../../features/direct-messages/message-person";
+import { isElement } from "../../shared/dom-realm";
 
 const INVITATION_GROUP_SIZE = 4;
 const MEMBER_PAGE_SIZE = 50;
@@ -2687,7 +2688,7 @@ export function ChannelMembersDialog({
                                 // Portaled menus bubble here too; keep only rows.
                                 if (
                                   event.currentTarget.contains(event.target) &&
-                                  event.target instanceof HTMLElement
+                                  isElement(event.target)
                                 )
                                   listFocus.current = {
                                     control: event.target,

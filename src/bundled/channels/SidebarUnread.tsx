@@ -19,6 +19,7 @@ import styles from "./Channels.module.css";
 import { dmIdentity } from "../../features/identity-names/participant-order";
 import { avatarMedia } from "../../shared/avatar-source";
 import type { ChannelSummary, Profile } from "../../features/relay/contracts";
+import { isElement } from "../../shared/dom-realm";
 
 export type UnreadDmPreview = {
   name: string;
@@ -288,7 +289,7 @@ export function SidebarUnread({
       schedulePosition();
     }
     const indicatorTarget = (target: Node) =>
-      (target instanceof Element ? target : target.parentElement)?.closest(
+      (isElement(target) ? target : target.parentElement)?.closest(
         "[data-channel-indicators]",
       ) !== null;
     const mutations = new MutationObserver((records) => {
@@ -307,7 +308,7 @@ export function SidebarUnread({
           records.some(
             ({ attributeName, target }) =>
               attributeName === "data-moving" &&
-              target instanceof Element &&
+              isElement(target) &&
               !target.hasAttribute("data-moving"),
           ),
         );

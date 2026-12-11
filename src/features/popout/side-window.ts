@@ -124,9 +124,3 @@ export const sideWindowMount = {
     changed();
   },
 };
-
-/** Nodes drawn in the side window belong to its realm, where `instanceof Element` is false. */
-export const isElement = (value: unknown): value is HTMLElement =>
-  typeof value === "object" &&
-  value !== null &&
-  (value as Partial<Node>).nodeType === 1;

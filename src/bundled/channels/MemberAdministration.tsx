@@ -38,6 +38,7 @@ import {
 } from "../../shared/design-system/ui/Menu";
 import { DotsThreeIcon } from "../../shared/design-system/icons";
 import styles from "./ChannelMembersDialog.module.css";
+import { isElement } from "../../shared/dom-realm";
 
 export function memberAccessLabel(role: MemberChange["expectedRole"]) {
   return {
@@ -235,8 +236,7 @@ export function MemberMenus({
         open={open === "button"}
         triggerId={open === "button" ? target?.trigger : null}
         onOpenChange={(next, details) => {
-          const trigger =
-            details.trigger instanceof HTMLElement ? details.trigger : null;
+          const trigger = isElement(details.trigger) ? details.trigger : null;
           const at = trigger && rowAt(trigger);
           if (next && at) {
             setTarget({ id: at.id, returnTo: trigger, trigger: trigger.id });

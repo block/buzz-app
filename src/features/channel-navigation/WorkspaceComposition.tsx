@@ -53,6 +53,7 @@ import type { SoloWorkspaceProps } from "./solo-navigation-contract";
 import channelStyles from "../../bundled/channels/Channels.module.css";
 import workspaceStyles from "../../bundled/channels/SoloWorkspaces.module.css";
 import styles from "./WorkspaceComposition.module.css";
+import { isElement, isNode } from "../../shared/dom-realm";
 
 export type WorkspaceHeaderTrailing = NavigationSectionTrailing & {
   hasInteractiveDecoration: boolean;
@@ -638,7 +639,7 @@ function IndependentRegionWorkspace(props: SoloWorkspaceProps) {
     }
   };
   const ownsContextTarget = ({ target, currentTarget }: SyntheticEvent) =>
-    target instanceof Element &&
+    isElement(target) &&
     currentTarget.contains(target) &&
     !target.closest(
       "[data-solo-workspace-accessory], [data-solo-leading-action]",
@@ -752,13 +753,13 @@ function IndependentRegionWorkspace(props: SoloWorkspaceProps) {
         data-solo-workspace={section.id}
         onFocusCapture={(event) => {
           ownsFocusRef.current = !(
-            event.target instanceof Element &&
+            isElement(event.target) &&
             event.target.closest("[data-solo-destination-root]")
           );
         }}
         onBlurCapture={(event) => {
           const next = event.relatedTarget;
-          if (!(next instanceof Node) || !event.currentTarget.contains(next))
+          if (!isNode(next) || !event.currentTarget.contains(next))
             ownsFocusRef.current = false;
         }}
       >

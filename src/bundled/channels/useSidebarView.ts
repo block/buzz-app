@@ -13,6 +13,7 @@ import {
   conversationScrollport,
 } from "./conversation-rows";
 import { contributedSidebarSectionKey } from "./sidebar-sections";
+import { isElement } from "../../shared/dom-realm";
 
 type SidebarView = {
   collapsed: string[];
@@ -123,7 +124,7 @@ function revealCurrent(viewport: HTMLElement, sectionKey?: string) {
             )
           : undefined;
         const proxy = heading ?? node.previousElementSibling;
-        if (proxy instanceof HTMLElement) owner = proxy;
+        if (isElement(proxy)) owner = proxy;
       }
       // A row past a resized card's edge is shown through the card's rows.
       else if (node.hasAttribute("data-card-clipped"))

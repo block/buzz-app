@@ -46,10 +46,10 @@ import { eligibleSolo } from "../../features/solo/labels";
 import { WorkspaceSettings } from "../../features/solo/WorkspaceSettings";
 import { PortalContainer } from "../../shared/design-system/ui/portal-container";
 import {
-  isElement,
   sideWindowMount,
   sideWindowPick,
 } from "../../features/popout/side-window";
+import { isElement } from "../../shared/dom-realm";
 import {
   resetNewChatProject,
   soloDraftInput,

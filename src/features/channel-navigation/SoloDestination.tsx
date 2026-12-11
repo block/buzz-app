@@ -52,6 +52,7 @@ import type {
 } from "./solo-navigation-contract";
 import rowStyles from "../../bundled/channels/SoloWorkspaces.module.css";
 import styles from "./SoloDestination.module.css";
+import { isElement } from "../../shared/dom-realm";
 
 export const RegionDestinationContext = createContext<
   | {
@@ -523,7 +524,7 @@ function useDestinationFocus(
         // A roster change can detach the row before its effect cleans up.
         const active = root.current.ownerDocument.activeElement;
         departure.current = captureSidebarDeparture(
-          active instanceof HTMLElement && root.current.contains(active)
+          isElement(active) && root.current.contains(active)
             ? active
             : root.current,
         );
@@ -542,8 +543,7 @@ function useDestinationFocus(
       const active = document.activeElement;
       const owner = active?.closest("[data-solo-destination-root]");
       if (!node || (owner ? owner !== node : !focused.current)) return;
-      const departing =
-        owner === node && active instanceof HTMLElement ? active : node;
+      const departing = owner === node && isElement(active) ? active : node;
       const position = departure.current ?? captureSidebarDeparture(departing);
       const candidates = () => {
         if (document.activeElement !== document.body) return;

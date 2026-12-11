@@ -59,6 +59,19 @@ function writeChecked(scope: string, at: number) {
   }
 }
 
+/** Whether a save in this channel goes to the decisions provider for a
+ * label. Direct messages, Solo chats and system channels stay on the device,
+ * and so does a channel not in the list yet: their saves are filed by hand. */
+export function suggestsIn(session: RelaySession, channelId: string) {
+  const channel = session.channels
+    .list()
+    .channels.find((item) => item.id === channelId);
+  return (
+    channel !== undefined &&
+    !["dm", "solo", "system"].includes(channel.channelType ?? "stream")
+  );
+}
+
 export const apply: PluginModule["apply"] = (ctx) => {
   const relay = ctx.relay;
   // Checks, and a tick while the page is open, advance `now` for the badge and
@@ -280,6 +293,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
       const reminders = session.reminders;
       const item = reminders?.snapshot().reminders.find((r) => r.id === id);
       if (!decisions || !reminders || !item) return;
+      if (!suggestsIn(session, message.channelId)) return;
       const connection = relay.snapshot();
       void suggestFor(decisions, {
         content: message.content,

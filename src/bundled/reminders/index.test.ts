@@ -11,7 +11,7 @@ import { NotificationsService } from "../../features/notifications/service";
 import { createNotificationPreferences } from "../../features/notifications/preferences";
 import type { NotificationPlatform } from "../../features/notifications/platform";
 import type { Navigation } from "../../features/navigation/controller";
-import { apply } from "./index";
+import { apply, suggestsIn } from "./index";
 import type { MessageAction } from "../../features/conversation/contracts";
 import type { ChannelMessage } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
@@ -1371,4 +1371,20 @@ it("offers Save and mark unread only where the message can be marked unread", ()
   expect(
     action?.matches({ ...message, delivery: "failed" }, session(joined)),
   ).toBe(false);
+});
+
+it("asks for a label only in channels whose text may leave the device", () => {
+  const session = (channels: object[]) =>
+    ({
+      channels: { list: () => ({ status: "ready", channels }) },
+    }) as unknown as RelaySession;
+  const of = (channelType?: string) => session([{ id: "c", channelType }]);
+  expect(suggestsIn(of("stream"), "c")).toBe(true);
+  expect(suggestsIn(of("forum"), "c")).toBe(true);
+  expect(suggestsIn(of(undefined), "c")).toBe(true);
+  expect(suggestsIn(of("dm"), "c")).toBe(false);
+  expect(suggestsIn(of("solo"), "c")).toBe(false);
+  expect(suggestsIn(of("system"), "c")).toBe(false);
+  // Unknown until the list holds it: kept on the device.
+  expect(suggestsIn(session([]), "c")).toBe(false);
 });

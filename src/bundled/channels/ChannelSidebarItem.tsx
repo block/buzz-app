@@ -31,6 +31,7 @@ import { channelDurationLabel } from "./ChannelDurationField";
 import { ChatSharedMark, soloSharedMarkId } from "./ChatSharedMark";
 import { ChannelSidebarRow } from "./ChannelSidebarRow";
 import { ChannelSidebarTile } from "./ChannelSidebarTile";
+import { SideWindowRoute } from "./side-window-route";
 import { SidebarCardDisplayContext } from "./SidebarCardDisplay";
 import { DmTypingBadge } from "./DmTypingBadge";
 import { usePresenceStatus } from "../../features/presence/react";
@@ -132,9 +133,21 @@ export const ChannelSidebarItem = memo(function ChannelSidebarItem(
   );
   const needs = useNeedsYou(session, channel.id);
   const ordinary = backlog || (solo && needs.waiting);
+  const side = useContext(SideWindowRoute);
+  const route = side
+    ? {
+        selected: side.selected,
+        onSelect: side.open,
+        navigation: undefined,
+        pendingClick: undefined,
+        onOpenThread: side.open,
+        onOpenMessage: side.open,
+      }
+    : undefined;
   return (
     <ChannelSidebarItemCore
       {...props}
+      {...route}
       agents={agents}
       agentProfiles={agentProfiles}
       waiting={waiting}

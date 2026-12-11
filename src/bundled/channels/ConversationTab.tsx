@@ -106,6 +106,8 @@ export function ConversationTab({
   );
   if (reply !== restoredReply.current) restoredReply.current = undefined;
   const soloConversation = channel.channelType === "solo";
+  // Only a pop-out window's reader is given a channel the viewer can't post in.
+  const readOnly = !!channel.readOnly || !!channel.archived;
   // Likewise a saved unread request.
   const unread = tab.kind === "thread" ? tab.unreadRequest : undefined;
   const restoredUnread = useRef(
@@ -280,14 +282,22 @@ export function ConversationTab({
                   {/* Until the lookup shows this composer is the target's, it
                     stays held: a sought reply opens its thread, whose composer
                     takes released text instead. */}
-                  <MainComposer known={!target || inTimeline !== undefined}>
-                    <ConversationComposer
-                      // Shown follows the tab, not whether showing it visits the chat.
-                      shown={active}
-                      onSend={setSent}
-                      {...(focusRequest ? { focusRequest } : {})}
-                    />
-                  </MainComposer>
+                  {readOnly ? (
+                    <p role="status" className={messageStyles.empty}>
+                      {channel.archived
+                        ? "This conversation is archived."
+                        : "You have read-only access to this conversation."}
+                    </p>
+                  ) : (
+                    <MainComposer known={!target || inTimeline !== undefined}>
+                      <ConversationComposer
+                        // Shown follows the tab, not whether showing it visits the chat.
+                        shown={active}
+                        onSend={setSent}
+                        {...(focusRequest ? { focusRequest } : {})}
+                      />
+                    </MainComposer>
+                  )}
                 </SoloColumn>
               )}
             </ComposerScopeProvider>

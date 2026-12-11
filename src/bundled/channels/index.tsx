@@ -14,7 +14,18 @@ import { ConversationWorkspace, PageTabs } from "./PageTabs";
 import { registerCanvas } from "./canvas-panel";
 import { registerPins } from "./pins-panel";
 import { ChannelTemplateSettings } from "./ChannelTemplateSettings";
-import { ChatCircleIcon, CopyIcon } from "../../shared/design-system/icons";
+import {
+  ArrowSquareOutIcon,
+  ChatCircleIcon,
+  CopyIcon,
+} from "../../shared/design-system/icons";
+import { ConversationWindows } from "./ConversationWindows";
+import {
+  OpenInWindowItem,
+  opensThreadWindow,
+  threadWindowLabel,
+  threadWindowTarget,
+} from "./OpenInWindow";
 import { isApplePlatform } from "../../features/shortcuts/format";
 import type { ArchiveShortcut, ReadShortcut } from "./ChannelsPage";
 import { createConversationFocus } from "./conversation-focus";
@@ -114,6 +125,26 @@ export const apply: PluginModule["apply"] = (ctx) => {
   );
   const relay = ctx.relay;
   const navigator = ctx.navigation;
+  ctx.pages.registerOverlay({
+    id: "conversation-windows",
+    component: () => <ConversationWindows host={ctx} extensions={extensions} />,
+  });
+  ctx.conversation.registerMessageAction({
+    id: "open-thread-window",
+    title: "Open thread in new window",
+    placement: "menu",
+    group: "more",
+    icon: () => <ArrowSquareOutIcon size={16} aria-hidden="true" />,
+    matches: opensThreadWindow,
+    component: ({ message, session }) => (
+      <OpenInWindowItem
+        target={threadWindowTarget(message)}
+        label={threadWindowLabel(message, session)}
+      >
+        Open thread in new window
+      </OpenInWindowItem>
+    ),
+  });
   ctx.conversation.registerMessageAction({
     id: "start-solo-chat",
     title: "Start Solo chat",

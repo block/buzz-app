@@ -9,6 +9,7 @@ import {
 import { behindActiveOverlay, observeOverlays } from "../overlayLayer";
 import { hoverOpenTiming, type HoverOpen } from "./hoverIntent";
 import { anchor, node, oneOf, pluginProps, str } from "../plugin-props";
+import { usePortalContainer } from "./portal-container";
 
 export type PreviewCardProps = {
   /** The one interactive element that anchors and reveals this preview. */
@@ -184,6 +185,7 @@ export function PreviewCard({
   }, []);
   const focusedTrigger = useRef<HTMLElement | null>(null);
   const closingPopup = useRef<HTMLDivElement | null>(null);
+  const portalContainer = usePortalContainer();
   const restoreFocus = () => {
     const trigger = triggerRef.current;
     if (!trigger) return;
@@ -295,7 +297,7 @@ export function PreviewCard({
           }
         }}
       />
-      <BasePreviewCard.Portal>
+      <BasePreviewCard.Portal container={portalContainer}>
         <PreviewCardPositioner
           triggerRef={triggerRef}
           side={side}

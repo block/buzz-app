@@ -70,6 +70,8 @@ type HostProps = {
   extensions?: ConversationExtensions | undefined;
   /** Tells other plugins which tab is in view; see `conversationFocus`. */
   focus?: FocusPublisher | undefined;
+  /** Shows a channel the viewer can only read, without a composer, as a window's own reader. */
+  readableOnly?: boolean | undefined;
 };
 
 export function ConversationWorkspace(
@@ -105,6 +107,7 @@ export function PageTabs({
   navigation,
   focus,
   workspace,
+  readableOnly,
 }: PageTabsProps &
   HostProps & {
     workspace?: ConversationWorkspaceProps;
@@ -620,7 +623,9 @@ export function PageTabs({
                         >
                           {primaryTab &&
                           primaryChannel &&
-                          secondary.canOpenConversation(primaryChannel.id) ? (
+                          (secondary.canOpenConversation(primaryChannel.id) ||
+                            (readableOnly &&
+                              secondary.canOpenThread(primaryChannel.id))) ? (
                             <HeldReplies key={JSON.stringify(primaryTarget)}>
                               <ConversationReader
                                 tab={primaryTab}

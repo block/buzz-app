@@ -21,6 +21,7 @@ import {
   str,
   valueFn,
 } from "../plugin-props";
+import { usePortalContainer } from "./portal-container";
 
 export type SelectGroup = {
   label: string;
@@ -94,6 +95,7 @@ export function Select({
     value === "" && !items.some((option) => option.value === "") ? null : value;
   const choices = JSON.stringify(items.map((item) => item.value));
   const committedChoices = useRef(choices);
+  const portalContainer = usePortalContainer();
   useLayoutEffect(() => {
     committedChoices.current = choices;
   }, [choices]);
@@ -223,7 +225,7 @@ export function Select({
             )}
           />
         )}
-        <BaseSelect.Portal>
+        <BaseSelect.Portal container={portalContainer}>
           <BaseSelect.Positioner
             className="buzz-select-positioner"
             sideOffset={4}

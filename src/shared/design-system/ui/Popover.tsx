@@ -11,6 +11,7 @@ import {
   str,
   valueFn,
 } from "../plugin-props";
+import { usePortalContainer } from "./portal-container";
 
 export const PopoverRoot = BasePopover.Root;
 
@@ -86,8 +87,9 @@ export function PopoverPopup({
   ...props
 }: PopoverPopupProps) {
   const focus = useFinalFocusUnlessMoved(finalFocus, ref);
+  const portalContainer = usePortalContainer();
   return (
-    <BasePopover.Portal>
+    <BasePopover.Portal container={portalContainer}>
       <BasePopover.Positioner
         className="buzz-popover-positioner"
         side={side}

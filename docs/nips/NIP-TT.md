@@ -85,13 +85,18 @@ original's own tag decides, as above. The original must be a top-level kind
   replace the content, as an agent owner's edit of the agent's message can.
 - Edits are ordered as for content: newest `created_at` first, then by ID.
 
-An edit that claims the title should copy the content verbatim and keep the
+An edit that makes or withdraws a claim should copy the content and keep the
 attachments, custom emoji and other display tags as they are, so readers that
-ignore the tag see the message unchanged. A client should write it only once
-it holds the message's newest edit, read from the relay rather than assumed
-from a possibly stale view, with a `created_at` after that edit's. Readers do not
-mark such an edit as an edit when it is a well-formed decision by the
-original's signer that changes nothing else the message shows.
+ignore the tag see the message unchanged. Content with leading or trailing
+whitespace is copied trimmed, as every edit's content is. A client should
+write the edit only once it holds the message's newest edit, read from the
+relay rather than assumed from a possibly stale view, with a `created_at`
+after that edit's. When that newest edit is signed by another key, such as an
+agent owner's, the client should not write a decision: copying the signer's
+own body would replace the other edit. Readers do not mark an edit as an edit
+when it is a well-formed decision by the original's signer that changes
+nothing else the message shows; an edit that trimmed the content does change
+it.
 
 ## Presentation
 

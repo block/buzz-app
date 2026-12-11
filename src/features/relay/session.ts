@@ -3608,27 +3608,40 @@ export function createRelaySession(
                 priority: "foreground",
               } as const;
               // Strong reads: an edit made on another device a moment ago
-              // must be in the body a title decision republishes.
-              const scope = {
-                "#h": [channelId],
-                limit: 500,
-                consistency: "strong",
-              } as const;
-              const overlays: readonly EventData[] = await session.read(
-                [{ kinds: [5, 9005, 40003], "#e": [original.id], ...scope }],
-                settings,
+              // must be in the body a title decision republishes. Overlays
+              // are read by `#e` alone, as a thread does: a deletion need not
+              // carry the channel's `h` tag.
+              const scope = { limit: 500, consistency: "strong" } as const;
+              // The read projects local writes into its result. One the relay
+              // refused is shown by no other client, so it can't be the body.
+              const refused = new Set(
+                local().flatMap((item) =>
+                  item.refused
+                    ? [item.event.id, ...(item.signed ? [item.signed.id] : [])]
+                    : [],
+                ),
+              );
+              const delivered = (events: readonly EventData[]) =>
+                events.filter((event) => !refused.has(event.id));
+              const overlays = delivered(
+                await session.read(
+                  [{ kinds: [5, 9005, 40003], "#e": [original.id], ...scope }],
+                  settings,
+                ),
               );
               const edits = overlays.filter((event) => event.kind === 40003);
-              const removals: readonly EventData[] = edits.length
-                ? await session.read(
-                    [
-                      {
-                        kinds: [5, 9005],
-                        "#e": edits.map((event) => event.id),
-                        ...scope,
-                      },
-                    ],
-                    settings,
+              const removals = edits.length
+                ? delivered(
+                    await session.read(
+                      [
+                        {
+                          kinds: [5, 9005],
+                          "#e": edits.map((event) => event.id),
+                          ...scope,
+                        },
+                      ],
+                      settings,
+                    ),
                   )
                 : [];
               const unsent = local().flatMap(({ event, signed, refused }) =>
@@ -3651,7 +3664,10 @@ export function createRelaySession(
                 channelId,
                 transport.relayAuthor,
                 events,
-                { signingAuthority: transport.archiveAuthority },
+                {
+                  signingAuthority: transport.archiveAuthority,
+                  agentOwner: profiles.queries.owner,
+                },
               ).find((item) => item.id === original.id);
               return row && { row, events };
             }

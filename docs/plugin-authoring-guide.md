@@ -404,8 +404,8 @@ copies what it shows, so it is not marked edited, older clients keep the full
 message, and an edit made on another device is never rolled back. The promise
 rejects for a reply or another person's message, for a claim on a message the
 title line can't show (attachments, a Send to channel copy, structured
-`message-data`), for a withdrawal that would drop `message-data`, and when the
-read fails. It resolves to the edit's event ID; delivery follows the outbox
+`message-data`), for a withdrawal that would drop `message-data`, for a
+message that shows its agent owner's edit, and when the read fails. It resolves to the edit's event ID; delivery follows the outbox
 like any edit.
 
 ### Customize a thread-title gutter mark

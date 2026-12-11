@@ -173,6 +173,19 @@ describe("cross-client rich content compatibility", () => {
       ["e", original.id, "", "reply"],
     ]);
     const theirs = message(keypair(), channel, "Not mine", 13);
+    // An agent's message its owner edited: copying the agent's own body
+    // would roll the owner's edit back.
+    const owner = keypair();
+    const owned = message(alice, channel, "Draft from the agent", 16);
+    const ownerEdit = signed(owner, {
+      kind: 40003,
+      content: "Fixed by the owner",
+      created_at: 17,
+      tags: [
+        ["h", channel],
+        ["e", owned.id],
+      ],
+    });
     const gone = message(alice, channel, "Deleted", 14);
     const removal = signed(alice, {
       kind: 5,
@@ -193,11 +206,14 @@ describe("cross-client rich content compatibility", () => {
       theirs,
       gone,
       removal,
+      owned,
+      ownerEdit,
     ];
     const messages = createMessages(
       outbox,
       alice.pubkey,
-      (id) => [original, media, reply, theirs, gone].find((e) => e.id === id),
+      (id) =>
+        [original, media, reply, theirs, gone, owned].find((e) => e.id === id),
       // The emoji catalog no longer has :party:.
       () => [],
       () => {},
@@ -212,16 +228,19 @@ describe("cross-client rich content compatibility", () => {
       async (target) => {
         const row = foldMessages(channel, relay.pubkey, relayHeld, {
           includeReplies: true,
+          agentOwner: (pubkey) =>
+            pubkey === alice.pubkey ? owner.pubkey : undefined,
         }).find((item) => item.id === target.id);
         return row && { row, events: relayHeld };
       },
     );
-    // The caller's row is the original: the host publishes the corrected body.
+    // The caller's row is the original: the host publishes the corrected
+    // body, trimmed as both signers require of an edit.
     const id = await messages.setThreadTitle(original, true);
     const claim = outbox.snapshot().find((item) => item.event.id === id)?.event;
     expect(claim).toMatchObject({
       kind: 40003,
-      content: corrected.content,
+      content: corrected.content.trim(),
     });
     expect(claim?.tags.filter(([name]) => name !== "client-id")).toEqual([
       ["h", channel],
@@ -231,16 +250,17 @@ describe("cross-client rich content compatibility", () => {
     ]);
     if (!claim) throw new Error("missing claim");
     expect(claim.created_at).toBeGreaterThan(corrected.created_at);
-    // The claimed row shows what the message showed, as a title.
+    // The claimed row shows what the message showed, trimmed, as a title.
     expect(fold([original, corrected, claim as EventData])).toEqual({
       ...fold([original, corrected]),
+      content: corrected.content.trim(),
       editId: claim.id,
       threadTitle: true,
       threadTitleFromEdit: true,
     });
-    // A row the title line can't show, a reply, someone else's message, and
-    // one deleted since it loaded.
-    for (const event of [media, reply, theirs, gone])
+    // A row the title line can't show, a reply, someone else's message, one
+    // deleted since it loaded, and one showing its agent owner's edit.
+    for (const event of [media, reply, theirs, gone, owned])
       await expect(messages.setThreadTitle(event, true)).rejects.toThrow();
   });
 });

@@ -482,12 +482,22 @@ it("makes a thread title from the body the relay holds, even an edit the window 
   const history = [root];
   const h = fixture(history);
   await h.open();
-  // Another device corrected it while this window's stream was down, with a
-  // clock ahead of this one.
+  // The relay refused an edit made here; no other client shows it.
+  const refusedId = h.session.messages.edit(root.id, "Not shown", root.id);
+  await h.sign();
+  const publication = h.publications.shift();
+  assert.exists(publication);
+  publication.result.reject(new PublishRejected("blocked"));
+  await flush();
+  expect(
+    h.session.outbox?.snapshot().find((item) => item.event.id === refusedId)
+      ?.refused,
+  ).toBe(true);
+  // Another device corrected it while this window's stream was down.
   const corrected = signed(viewer, {
     kind: 40003,
     content: "Find the flaky login test\n\nLogs",
-    created_at: now + 20,
+    created_at: now - 50,
     tags: [
       ["h", "c"],
       ["e", root.id],
@@ -497,7 +507,7 @@ it("makes a thread title from the body the relay holds, even an edit the window 
   expect(
     h.session.channels.window("c").rows.find((row) => row.id === root.id)
       ?.content,
-  ).toBe(root.content);
+  ).not.toBe(corrected.content);
   const claiming = h.session.messages.setThreadTitle(root, true);
   const claim = await h.sign();
   await expect(claiming).resolves.toBe(claim.id);

@@ -863,7 +863,8 @@ export function createMessages(
      * message's edits from the relay first, so an edit made on another device
      * is never rolled back. Rejects for a reply, another person's message, a
      * claim on a message the title line can't show, and a withdrawal that
-     * would drop structured `message-data`. Resolves to the edit's event ID;
+     * would drop structured `message-data`, and a message whose shown edit
+     * isn't its signer's. Resolves to the edit's event ID;
      * delivery follows the outbox like any edit. Hosts without this method do
      * not read claims in edits. */
     async setThreadTitle(
@@ -882,11 +883,20 @@ export function createMessages(
       if (!channelId) throw new Error("Message has no channel");
       if (!currentMessage)
         throw new Error("This connection can’t read the message’s edits");
+      const outbox = writer(40003, channelId);
       // The body comes from the relay, never the caller or a window that may
       // have missed an edit: a stale body would roll that edit back.
       const current = await currentMessage(original);
       if (!current) throw new Error("This message was deleted");
       const { row, events } = current;
+      // An agent owner's edit shows, but a decision copies only the signer's
+      // edits: republishing those would roll the owner's edit back.
+      if (
+        row.editId &&
+        events.find((event) => event.id === row.editId)?.pubkey !==
+          original.pubkey
+      )
+        throw new Error("This message shows an edit by someone else");
       if (claimed && !canClaimThreadTitle(row))
         throw new Error("This message can’t be shown as a thread title");
       if (!claimed && row.messageData)
@@ -895,7 +905,7 @@ export function createMessages(
         );
       const decision = threadTitleDecision(original, events, claimed);
       if (!decision.content.trim()) throw new Error("Message is empty");
-      return writer(40003, channelId).send({
+      return outbox.send({
         kind: 40003,
         content: decision.content,
         tags: [["h", channelId], ["e", original.id], ...decision.tags],

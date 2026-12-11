@@ -315,10 +315,11 @@ function titleDecisionOnly(
 }
 
 /** The NIP-TT decision edit of `event` that changes nothing else the fold
- * shows: the newest edit's content verbatim, the attachments and custom emoji
- * the fold takes, and the newest observed edit's created_at, which the edit
- * must follow. `events` holds the edits and deletions read for `event`; as in
- * the fold, only edits by its signer count. */
+ * shows: the newest edit's content, trimmed as every edit must be, the
+ * attachments and custom emoji the fold takes, and the newest observed edit's
+ * created_at, which the edit must follow. `events` holds the edits and
+ * deletions read for `event`; only edits by its signer count, so the caller
+ * refuses a message whose shown edit is an agent owner's. */
 export function threadTitleDecision(
   event: EventData,
   events: readonly EventData[],
@@ -349,7 +350,7 @@ export function threadTitleDecision(
   const media = edits.find((edit) => has(edit, "imeta")) ?? event;
   const emoji = newest && has(newest, "emoji") ? newest : event;
   return {
-    content: newest?.content ?? event.content,
+    content: (newest?.content ?? event.content).trim(),
     tags: [
       ...media.tags.filter((tag) => tag[0] === "imeta").map((tag) => [...tag]),
       ...emoji.tags.filter((tag) => tag[0] === "emoji").map((tag) => [...tag]),

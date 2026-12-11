@@ -588,6 +588,75 @@ describe("bind", () => {
       identity: { pubkey_hex: key },
       correlation_id: correlationId,
     });
+  it.each([
+    ["challenge", 403, "unauthorized", false],
+    ["verify", 403, "unauthorized", true],
+    ["verify", 409, "pubkey_already_bound", true],
+    ["verify", 409, "identity_already_bound", false],
+    ["verify", 403, "invalid_challenge", false],
+    ["verify", 503, "unauthorized", false],
+  ] as const)(
+    "marks only a verify refusal for first-run repair (%s/%s/%s)",
+    async (stage, status, code, refused) => {
+      vi.mocked(invoke).mockResolvedValue(event);
+      const { request } = kgoose(
+        unbound,
+        stage === "challenge" ? refusal(status, code) : answer(200, challenge),
+        ...(stage === "verify" ? [refusal(status, code)] : []),
+      );
+      const account = forwardedAccount(credential, request, untouched);
+      const error = await account.bind(pubkey).catch((error: unknown) => error);
+      if (refused) expect(error).toHaveProperty("repairPubkey", pubkey);
+      else expect(error).not.toHaveProperty("repairPubkey");
+    },
+  );
+  it.each([false, true])(
+    "requires the actual first-run capability before reading eligibility (%s)",
+    async (enabled) => {
+      const { request } = kgoose(
+        answer(200, { capabilities: { can_repair_identity: enabled } }),
+        ...(enabled
+          ? [answer(200, { state: "eligible", pubkey_hex: pubkey })]
+          : []),
+      );
+      await expect(
+        forwardedAccount(credential, request, untouched).repairEligibility?.(
+          pubkey,
+        ),
+      ).resolves.toEqual({ state: enabled ? "eligible" : "unavailable" });
+      expect(request).toHaveBeenCalledTimes(enabled ? 2 : 1);
+    },
+  );
+  it.each(["retired", "waiting", "unknown"])(
+    "first run reads authoritative key eligibility (%s)",
+    async (state) => {
+      const { request } = kgoose(
+        answer(200, { capabilities: { can_repair_identity: true } }),
+        state === "retired"
+          ? refusal(404, "identity_action_unavailable")
+          : state === "waiting"
+            ? {
+                ...refusal(429, "identity_repair_cooldown"),
+                headers: { "Retry-After": "90" },
+              }
+            : refusal(503, "request_failed"),
+      );
+      const result = forwardedAccount(
+        credential,
+        request,
+        untouched,
+      ).repairEligibility?.(pubkey);
+      if (state === "unknown")
+        await expect(result).rejects.toMatchObject({ status: 503 });
+      else if (state === "retired")
+        await expect(result).resolves.toEqual({ state: "unavailable" });
+      else
+        await expect(result).resolves.toMatchObject({
+          state: "waiting",
+          message: expect.stringContaining("1 minute 30 seconds"),
+        });
+    },
+  );
   const at = (origin: string) => ({
     method: "POST",
     headers: {

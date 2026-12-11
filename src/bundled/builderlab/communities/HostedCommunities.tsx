@@ -633,9 +633,9 @@ export function HostedCommunities({
                   setConfirm({
                     title: `Switch to this device’s identity${where}?`,
                     description: canUnpair
-                      ? "Unpair the account’s current key and connect this device’s identity. The old key can be re-paired after a waiting period. Local agents will be disconnected and need explicit approval in Buzz desktop after re-pairing. Hosted agents are kept. If connecting this device fails, the account will remain unpaired."
+                      ? "Unpair the account’s current key and connect this device’s identity. To return to your old key, unpair the replacement first. After the waiting period, re-pair the old key and approve its local agents. Hosted agents are kept. If connecting this device fails, the account will remain unpaired."
                       : "The key your account uses now will be permanently unlinked. It can never be linked to a Builderlab account again. If this device’s key was unlinked before, Builderlab refuses it too, and your account is left with no key.",
-                    ...(!canUnpair ? { caution: "permanent" as const } : {}),
+                    caution: canUnpair ? "guarded" : "permanent",
                     action: "Switch identity",
                     run: async () => {
                       if (!bound)
@@ -662,8 +662,8 @@ export function HostedCommunities({
               </Button>
               {switchUnavailable && (
                 <p className="text-body-sm">
-                  This device-bound sign-in does not support identity switching
-                  yet. Restore your key or contact your provider.
+                  This sign-in method doesn’t support identity switching yet.
+                  Restore your key or contact your provider.
                 </p>
               )}
             </div>

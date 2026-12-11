@@ -17,6 +17,9 @@ export type IdentityAccountState = Readonly<{
   capabilities?: IdentityCapabilities;
   latest_repair_id?: string;
 }>;
+export type RepairEligibility =
+  | Readonly<{ state: "eligible" | "unavailable" }>
+  | Readonly<{ state: "waiting"; message: string }>;
 type Action = Readonly<{
   action_id?: string;
   purpose?: string;
@@ -101,7 +104,7 @@ export function identitySignInError(error: unknown): Error {
         : "";
   return new Error(
     code === "login-refused"
-      ? "Sign in as the same account that started this identity action, then try again."
+      ? "Sign-in didn’t complete for this identity action. Sign in again with the account that started it."
       : recoveryMessage(code),
   );
 }
@@ -250,8 +253,37 @@ export function identityActions(
       throw new Error("Could not read the account’s repair status.");
     return account;
   }
+  async function requireRepairEligibility() {
+    const eligibility = await post<Action>("repair-eligibility", {
+      pubkey_hex: pubkey,
+    });
+    if (eligibility.state !== "eligible" || eligibility.pubkey_hex !== pubkey)
+      throw new Error("Could not confirm re-pair availability.");
+  }
+  async function repairEligibility(): Promise<RepairEligibility> {
+    try {
+      await requireRepairEligibility();
+      return { state: "eligible" };
+    } catch (error) {
+      if (error instanceof IdentityActionError) {
+        if (
+          error.status === 404 &&
+          error.code === "identity_action_unavailable"
+        )
+          return { state: "unavailable" };
+        if (
+          error.status === 429 &&
+          (error.code === "identity_repair_cooldown" ||
+            error.code === "identity_repair_pending")
+        )
+          return { state: "waiting", message: error.message };
+      }
+      throw error;
+    }
+  }
   return {
     state,
+    repairEligibility,
     async unpair() {
       // A plain fresh login is not account-bound. On 401 the UI asks for
       // sign-in, re-reads current, and requires a new Unpair confirmation.
@@ -262,11 +294,7 @@ export function identityActions(
         );
     },
     async repair() {
-      const eligibility = await post<Action>("repair-eligibility", {
-        pubkey_hex: pubkey,
-      });
-      if (eligibility.state !== "eligible" || eligibility.pubkey_hex !== pubkey)
-        throw new Error("This identity cannot be re-paired right now.");
+      await requireRepairEligibility();
       const actionId = await verified("REPAIR");
       const reply = await post<Record<string, unknown>>("challenge", {
         origin,

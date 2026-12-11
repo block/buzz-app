@@ -28,23 +28,6 @@ const ROUTES: Record<string, readonly [string, readonly string[]]> = {
   identity: ["/v1/buzz/nostr-identities/current", []],
   unbind: ["/v1/buzz/nostr-identities/unpair", ["expected_pubkey_hex"]],
   "legacy-unbind": ["/v1/buzz/nostr-identities/delete", []],
-  "repair-eligibility": [
-    "/v1/buzz/nostr-identities/repair-eligibility",
-    ["pubkey_hex"],
-  ],
-  "actions/start": [
-    "/v1/buzz/nostr-identities/actions/start",
-    ["purpose", "pubkey_hex"],
-  ],
-  "actions/status": ["/v1/buzz/nostr-identities/actions/status", ["action_id"]],
-  retire: [
-    "/v1/buzz/nostr-identities/retire",
-    ["action_id", "expected_pubkey_hex"],
-  ],
-  "agent-consents": [
-    "/v1/buzz/nostr-identities/agent-consents",
-    ["expected_owner_pubkey_hex", "target_repair_id", "agent_pubkeys"],
-  ],
   list: ["/v1/buzz/communities/list", []],
   availability: ["/v1/buzz/communities/availability", ["name"]],
   create: ["/v1/buzz/communities", ["name"]],
@@ -243,35 +226,11 @@ export function createNativeBackend(
     const body: Record<string, unknown> = {};
     for (const field of fields) {
       const value = input?.[field];
-      if (field === "agent_pubkeys") {
-        if (
-          !Array.isArray(value) ||
-          !value.length ||
-          value.length > 20 ||
-          value.some(
-            (key) => typeof key !== "string" || !/^[0-9a-f]{64}$/.test(key),
-          )
-        )
-          throw new Error("Choose up to 20 local agents");
-        body[field] = value;
-        continue;
-      }
       if (typeof value !== "string" || !value || value.length > 253)
         throw new Error(`Missing ${field}`);
       if (field.endsWith("pubkey_hex") && !/^[0-9a-f]{64}$/.test(value))
         throw new Error("Invalid public key");
       body[field] = value;
-    }
-    for (const optional of action === "actions/start"
-      ? ["target_repair_id"]
-      : action === "agent-consents"
-        ? ["action_id"]
-        : []) {
-      if (input?.[optional] !== undefined) {
-        if (typeof input[optional] !== "string" || input[optional].length > 253)
-          throw new Error(`Invalid ${optional}`);
-        body[optional] = input[optional];
-      }
     }
     if (action === "unbind" || action === "legacy-unbind") {
       const expected = input?.expected_pubkey_hex;

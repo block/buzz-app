@@ -11,10 +11,12 @@ import {
   LocalAgentRelinkError,
   type IdentityAccountState,
   type RelinkCandidate,
+  type RepairEligibility,
 } from "./identity-actions";
 import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
 import { Button } from "../../shared/design-system/ui/Button";
-import { Checkbox } from "../../shared/design-system/ui/Checkbox";
+import { ChoiceRow } from "../../shared/design-system/ui/ChoiceRow";
+import { Header } from "../../shared/design-system/ui/Header";
 import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
 import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
 import { publicKeyLabels } from "../../shared/identity/public-key";
@@ -48,7 +50,13 @@ export function IdentityLifecycle({
     scope: object;
     revision: string;
     state: IdentityAccountState;
+    eligibility?: RepairEligibility | { state: "unknown" };
   }>();
+  const [retiredScope, setRetiredScope] = useState<object>();
+  const retired = retiredScope === scope;
+  const [localFeedback, setLocalFeedback] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [agentsChecked, setAgentsChecked] = useState(false);
   const [agents, setAgents] = useState<readonly RelinkCandidate[]>([]);
   const [selected, setSelected] = useState<readonly string[]>([]);
   const [confirm, setConfirm] = useState<"unpair" | "retire">();
@@ -70,6 +78,10 @@ export function IdentityLifecycle({
     const id = ++read.current;
     if (!available || !revision) return;
     let active = true;
+    setChecking(true);
+    setAgentsChecked(false);
+    setAgents([]);
+    setSelected([]);
     const actions = identityActions(federated, viewer, {
       current: () =>
         active && scope.active && federated.snapshot().revision === revision,
@@ -78,33 +90,66 @@ export function IdentityLifecycle({
       .state()
       .then(async (state) => {
         if (!active || id !== read.current) return;
-        setAccount({ scope, revision, state });
-        setSelected([]);
-        setAgents([]);
+        let eligibility: RepairEligibility | { state: "unknown" } | undefined;
         if (
+          !retired &&
+          !state.identity &&
+          state.capabilities?.can_repair_identity === true
+        ) {
+          try {
+            eligibility = await actions.repairEligibility();
+          } catch {
+            eligibility = { state: "unknown" };
+          }
+        }
+        if (!active || id !== read.current) return;
+        setAccount({
+          scope,
+          revision,
+          state,
+          ...(eligibility ? { eligibility } : {}),
+        });
+        if (
+          !retired &&
           state.identity?.pubkey_hex === viewer &&
           state.latest_repair_id &&
-          state.capabilities?.can_reconsent_local_agents
+          state.capabilities?.can_reconsent_local_agents === true
         ) {
           try {
             const local = await actions.candidates();
-            if (active && id === read.current) setAgents(local);
+            if (active && id === read.current) {
+              setAgents(local);
+              setAgentsChecked(true);
+            }
           } catch {
-            if (active && id === read.current)
+            if (active && id === read.current) {
+              setLocalFeedback(true);
               setError(
                 "Could not check local agents. Choose Check local agents to retry.",
               );
+            }
           }
         }
       })
       .catch(() => {
         // A capabilities refusal hides the actions, not the rest of Identity settings.
         if (active && id === read.current) setAccount(undefined);
+      })
+      .finally(() => {
+        if (active && id === read.current) setChecking(false);
       });
     return () => {
       active = false;
     };
-  }, [available, federated, viewer, scope, session?.revision, refresh]);
+  }, [
+    available,
+    federated,
+    viewer,
+    scope,
+    session?.revision,
+    refresh,
+    retired,
+  ]);
   const state =
     account?.scope === scope &&
     account.revision === session?.revision &&
@@ -124,6 +169,7 @@ export function IdentityLifecycle({
     setMessage(undefined);
     setError(undefined);
     setNeedsFreshSignIn(false);
+    setLocalFeedback(operation === "relink");
     const controller = new AbortController();
     scope.operation = controller;
     const actions = identityActions(federated, viewer, {
@@ -157,6 +203,7 @@ export function IdentityLifecycle({
           throw new Error("Check the account and choose agents again.");
         await actions.relink(state.latest_repair_id, selected);
       } else await actions[operation]();
+      if (scope.active && operation === "retire") setRetiredScope(scope);
       if (scope.active)
         setMessage(
           operation === "unpair"
@@ -205,148 +252,288 @@ export function IdentityLifecycle({
   }
   const signingIn =
     busy && (session?.status === "signing-in" || session?.renewing === true);
-  if ((!available && !signingIn) || (!caps && !busy && !message && !error))
+  const eligibility = state ? account?.eligibility : undefined;
+  const canUnpair = !retired && paired && caps?.can_repair_identity === true;
+  const canRetire =
+    !retired && paired && caps?.can_permanently_retire_identity === true;
+  const canRepair =
+    !retired &&
+    state &&
+    !state.identity &&
+    caps?.can_repair_identity === true &&
+    (eligibility?.state === "eligible" || eligibility?.state === "waiting");
+  const uncertainRepair =
+    !retired &&
+    state &&
+    !state.identity &&
+    caps?.can_repair_identity === true &&
+    eligibility?.state === "unknown";
+  const canRelink =
+    !retired &&
+    paired &&
+    state?.latest_repair_id &&
+    caps?.can_reconsent_local_agents === true;
+  const hasFeedback = busy || (checking && !!state) || !!message || !!error;
+  if (
+    (!available && !signingIn) ||
+    (!canUnpair &&
+      !canRetire &&
+      !canRepair &&
+      !uncertainRepair &&
+      !canRelink &&
+      !hasFeedback)
+  )
     return null;
   const labels = publicKeyLabels(agents.map((agent) => agent.pubkey));
-  return (
-    <section aria-label="Account identity">
-      <SettingsGroup>
-        {paired && caps?.can_repair_identity && (
-          <PreferenceRow
-            title="Unpair identity"
-            subtitle="Disconnect from communities without deleting this device’s key. Re-pairing is possible after a waiting period. Local agents need your approval to reconnect; hosted agents are kept."
-            accessibleTitle="Unpair identity"
-            disabled={busy}
-            aria-haspopup="dialog"
-            onClick={() => setConfirm("unpair")}
-          />
-        )}
-        {state && !state.identity && caps?.can_repair_identity && (
-          <PreferenceRow
-            title="Re-pair identity"
-            subtitle="Reconnect this device’s previously unpaired key with a fresh browser sign-in. A permanently retired key cannot be re-paired."
-            accessibleTitle="Re-pair identity"
-            disabled={busy}
-            onClick={() => void run("repair")}
-          />
-        )}
-        {paired && caps?.can_permanently_retire_identity && (
-          <PreferenceRow
-            title="Permanently retire identity"
-            subtitle="Irreversible. This key can never be paired again, even by support."
-            accessibleTitle="Permanently retire identity"
-            tone="danger"
-            disabled={busy}
-            aria-haspopup="dialog"
-            onClick={() => setConfirm("retire")}
-          />
-        )}
-        {paired &&
-          state?.latest_repair_id &&
-          caps?.can_reconsent_local_agents && (
-            <div className="grid gap-3">
-              <p className="text-body-sm">
-                Relink local agents: choose the agents you approve to reconnect.
-                No agent is selected automatically.
-              </p>
+  const server =
+    session?.authority?.organization ||
+    (session?.authority
+      ? new URL(session.authority.identityOrigin).host
+      : "this sign-in server");
+  const accountLabel = session?.email
+    ? `${session.email} on ${server}`
+    : server;
+  const feedback = (
+    <>
+      {(busy || (checking && !!state)) && (
+        <PreferenceRow
+          title={
+            <span role="status">
+              {signingIn
+                ? "Finish sign-in in your browser"
+                : busy
+                  ? "Completing identity action…"
+                  : "Checking account…"}
+            </span>
+          }
+          subtitle={
+            signingIn ? "Buzz will check it before continuing." : undefined
+          }
+          trailing={
+            signingIn ? (
               <Button
-                disabled={busy}
+                variant="subtle"
                 onClick={() => {
-                  setError(undefined);
-                  setRefresh((value) => value + 1);
+                  scope.operation?.abort();
+                  void federated.cancelSignIn().catch(() => {});
                 }}
               >
-                Check local agents
+                Cancel sign-in
               </Button>
-              {agents.length === 0 && (
-                <p className="text-body-sm">
-                  No local agents found for this account on this device.
-                </p>
-              )}
-              {agents.map((agent) => (
-                <Checkbox
-                  key={agent.pubkey}
-                  disabled={busy}
-                  label={`${agent.name || "Local agent"} · ${labels.get(agent.pubkey)}${agent.stopped ? " · Disconnected" : ""}`}
-                  checked={selected.includes(agent.pubkey)}
-                  onCheckedChange={(checked) =>
-                    setSelected((before) =>
-                      checked
-                        ? [...before, agent.pubkey]
-                        : before.filter((key) => key !== agent.pubkey),
-                    )
-                  }
-                />
-              ))}
-              {agents.length > 0 && (
-                <Button
-                  disabled={
-                    busy || selected.length === 0 || selected.length > 20
-                  }
-                  onClick={() => void run("relink")}
-                >
-                  Relink local agents
-                </Button>
-              )}
-            </div>
+            ) : undefined
+          }
+        />
+      )}
+      {message && (
+        <PreferenceRow
+          title="Identity action"
+          feedback={<span role="status">{message}</span>}
+        />
+      )}
+      {error && (
+        <PreferenceRow
+          title="Identity action couldn’t finish"
+          feedback={<span role="alert">{error}</span>}
+          trailing={
+            needsFreshSignIn ? (
+              <Button disabled={busy} onClick={() => void run("authenticate")}>
+                Sign in again
+              </Button>
+            ) : undefined
+          }
+        />
+      )}
+    </>
+  );
+  return (
+    <section aria-label="Account identity" className="grid gap-3">
+      <Header
+        level={3}
+        title="Account identity"
+        subtitle={<span className="break-words">{accountLabel}</span>}
+      />
+      {(canUnpair ||
+        canRetire ||
+        canRepair ||
+        uncertainRepair ||
+        (hasFeedback && !(localFeedback && canRelink))) && (
+        <SettingsGroup>
+          {canUnpair && (
+            <PreferenceRow
+              title="Unpair identity"
+              subtitle="Disconnect from communities without deleting this device’s key. Re-pairing is possible after a waiting period. Local agents need your approval to reconnect; hosted agents are kept."
+              accessibleTitle="Unpair identity"
+              disabled={busy || checking}
+              aria-haspopup="dialog"
+              onClick={() => setConfirm("unpair")}
+            />
           )}
-        {signingIn ? (
-          <div role="status">
-            <p>
-              Finish sign-in in your browser. Buzz will check it before
-              continuing.
-            </p>
-            <Button
-              variant="subtle"
-              onClick={() => {
-                scope.operation?.abort();
-                void federated.cancelSignIn().catch(() => {});
-              }}
-            >
-              Cancel sign-in
-            </Button>
-          </div>
-        ) : busy ? (
-          <p role="status">Completing identity action…</p>
-        ) : null}
-        {message && <p role="status">{message}</p>}
-        {error && <p role="alert">{error}</p>}
-        {needsFreshSignIn && (
-          <Button disabled={busy} onClick={() => void run("authenticate")}>
-            Sign in again
-          </Button>
-        )}
-        {confirm && (
-          <AlertDialog
-            title={
-              confirm === "unpair"
-                ? "Unpair this identity?"
-                : "Permanently retire this identity?"
-            }
-            description={
-              confirm === "unpair"
-                ? "You will lose community access until you re-pair. Local agents will be disconnected and need your explicit approval after re-pairing. Your key stays on this device. Hosted agents are kept."
-                : "This is irreversible. This identity will lose community access and can never be paired again. Local agents will be revoked. A fresh browser sign-in is required before retirement."
-            }
-            onClose={() => setConfirm(undefined)}
-            actions={
-              <>
-                <Button onClick={() => setConfirm(undefined)}>Cancel</Button>
+          {canRepair && (
+            <PreferenceRow
+              title="Re-pair identity"
+              subtitle={
+                eligibility?.state === "waiting"
+                  ? eligibility.message
+                  : "Reconnect this device’s previously unpaired key with a fresh browser sign-in."
+              }
+              accessibleTitle="Re-pair identity"
+              aria-description={
+                eligibility?.state === "waiting"
+                  ? eligibility.message
+                  : undefined
+              }
+              disabled={busy || checking || eligibility?.state !== "eligible"}
+              onClick={() => void run("repair")}
+            />
+          )}
+          {(uncertainRepair ||
+            (canRepair && eligibility?.state === "waiting")) && (
+            <PreferenceRow
+              title="Re-pair availability"
+              subtitle={
+                uncertainRepair
+                  ? "Could not check whether this key can be re-paired. No action has been taken."
+                  : "Check again when the waiting period has passed."
+              }
+              trailing={
                 <Button
-                  variant="destructive"
-                  onClick={() =>
-                    void run(confirm === "unpair" ? "unpair" : "retire")
-                  }
+                  disabled={busy || checking}
+                  focusableWhenDisabled
+                  onClick={() => setRefresh((value) => value + 1)}
                 >
-                  {confirm === "unpair"
-                    ? "Unpair identity"
-                    : "Permanently retire"}
+                  Check account
                 </Button>
-              </>
-            }
+              }
+            />
+          )}
+          {canRetire && (
+            <PreferenceRow
+              title="Permanently retire identity"
+              subtitle="Irreversible. This key can never be paired again, even by support."
+              accessibleTitle="Permanently retire identity"
+              tone="danger"
+              disabled={busy || checking}
+              aria-haspopup="dialog"
+              onClick={() => setConfirm("retire")}
+            />
+          )}
+          {!(localFeedback && canRelink) && feedback}
+        </SettingsGroup>
+      )}
+      {canRelink && (
+        <section aria-label="Local agents" className="grid gap-3">
+          <Header
+            level={3}
+            title="Local agents"
+            subtitle="Choose the agents you approve to reconnect. No agent is selected automatically."
           />
-        )}
-      </SettingsGroup>
+          <SettingsGroup>
+            <PreferenceRow
+              title="Local agents on this device"
+              subtitle={
+                checking
+                  ? "Checking local agents…"
+                  : !agentsChecked
+                    ? "The local agent list is unavailable. Check again."
+                    : agents.length === 0
+                      ? "No local agents found for this account on this device."
+                      : `${selected.length} selected`
+              }
+              trailing={
+                <Button
+                  disabled={busy || checking}
+                  focusableWhenDisabled
+                  onClick={() => {
+                    setError(undefined);
+                    setRefresh((value) => value + 1);
+                  }}
+                >
+                  Check local agents
+                </Button>
+              }
+            />
+            {agents.length > 0 && (
+              <div className="grid">
+                {agents.map((agent) => (
+                  <Button
+                    key={agent.pubkey}
+                    shape="control"
+                    size="row"
+                    variant={
+                      selected.includes(agent.pubkey) ? "subtle" : "plain"
+                    }
+                    aria-pressed={selected.includes(agent.pubkey)}
+                    disabled={busy || checking}
+                    onClick={() =>
+                      setSelected((before) =>
+                        before.includes(agent.pubkey)
+                          ? before.filter((key) => key !== agent.pubkey)
+                          : [...before, agent.pubkey],
+                      )
+                    }
+                  >
+                    <ChoiceRow
+                      label={agent.name || "Local agent"}
+                      description={`${labels.get(agent.pubkey)}${agent.stopped ? " · Disconnected" : ""}`}
+                    />
+                  </Button>
+                ))}
+              </div>
+            )}
+            {agents.length > 0 && (
+              <PreferenceRow
+                title="Approve selected agents"
+                subtitle="Only these local agents will be re-enrolled."
+                trailing={
+                  <Button
+                    variant="prominent"
+                    disabled={
+                      busy ||
+                      checking ||
+                      selected.length === 0 ||
+                      selected.length > 20
+                    }
+                    onClick={() => void run("relink")}
+                  >
+                    Relink local agents
+                  </Button>
+                }
+              />
+            )}
+            {localFeedback && feedback}
+          </SettingsGroup>
+        </section>
+      )}
+      {confirm && (
+        <AlertDialog
+          title={
+            confirm === "unpair"
+              ? "Unpair this identity?"
+              : "Permanently retire this identity?"
+          }
+          description={
+            confirm === "unpair"
+              ? `Unpair the identity for ${accountLabel}. You will lose community access until you re-pair. Local agents will be disconnected and need your explicit approval after re-pairing. Your key stays on this device. Hosted agents are kept.`
+              : `This permanently retires the identity for ${accountLabel}. It will lose community access and can never be paired again. Local agents will be revoked. A fresh browser sign-in is required before retirement.`
+          }
+          onClose={() => setConfirm(undefined)}
+          actions={
+            <>
+              <Button onClick={() => setConfirm(undefined)}>Cancel</Button>
+              <Button
+                variant="destructive"
+                onClick={() =>
+                  void run(confirm === "unpair" ? "unpair" : "retire")
+                }
+              >
+                {confirm === "unpair"
+                  ? "Unpair identity"
+                  : "Permanently retire"}
+              </Button>
+            </>
+          }
+        />
+      )}
     </section>
   );
 }

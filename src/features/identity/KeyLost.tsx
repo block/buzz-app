@@ -111,11 +111,11 @@ export function KeyLost({
         }
         subtitle={
           mode === "reversible"
-            ? "With a copy of the old key, you can re-pair it after a waiting period. Local agents will need your approval to reconnect."
+            ? "To return to your old key, unpair the replacement first. After the waiting period, re-pair the old key and approve its local agents."
             : mode === "permanent"
               ? "Starting over permanently unlinks your old key."
               : mode === "unavailable"
-                ? "This device-bound sign-in does not support reversible unpairing yet. Restore your key or contact your provider."
+                ? "This sign-in method doesn’t support reversible unpairing yet. Restore your key or contact your provider."
                 : "Wait for the account check before starting over."
         }
       />

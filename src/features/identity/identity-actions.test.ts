@@ -108,7 +108,7 @@ it("re-pairs with the exact purpose login, then signs and verifies only that act
   ).toBe(true);
 });
 it.each([
-  ["login-refused", /same account/i],
+  ["login-refused", /sign-in didn’t complete.*account that started/i],
   ["sign-in-timed-out", /sign-in timed out/i],
 ] as const)(
   "explains native action-login rejection %s without continuing",

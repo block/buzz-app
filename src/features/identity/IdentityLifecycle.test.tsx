@@ -54,6 +54,8 @@ function fixture({
           can_reconsent_local_agents: true,
         },
       });
+    if (route === "repair-eligibility")
+      return answer({ state: "eligible", pubkey_hex: owner });
     writes.push({ route: route as string, body });
     if (route === "unpair") {
       await unpairWait;
@@ -182,7 +184,7 @@ it.each([false, true])(
 );
 
 it.each([
-  ["login-refused", /same account/i],
+  ["login-refused", /sign-in didn’t complete.*account that started/i],
   ["sign-in-timed-out", /sign-in timed out/i],
 ] as const)(
   "explains native Unpair reauthentication failure %s",
@@ -330,12 +332,13 @@ it.each([false, true])(
     expect(relink).toBeDisabled();
     expect(
       screen
-        .getAllByRole("checkbox")
-        .every((checkbox) => checkbox.getAttribute("aria-checked") !== "true"),
-    ).toBe(true);
-    await userEvent.click(screen.getByRole("checkbox", { name: /^Atlas/ }));
+        .getAllByRole("button")
+        .filter((button) => /Atlas|Birch/.test(button.textContent ?? ""))
+        .map((button) => button.getAttribute("aria-pressed")),
+    ).toEqual(["false", "false"]);
+    await userEvent.click(screen.getByRole("button", { name: /^Atlas/ }));
     if (partial)
-      await userEvent.click(screen.getByRole("checkbox", { name: /^Birch/ }));
+      await userEvent.click(screen.getByRole("button", { name: /^Birch/ }));
     await userEvent.click(relink);
     await waitFor(() =>
       expect(h.writes).toEqual([
@@ -370,6 +373,172 @@ it.each([false, true])(
     }
   },
 );
+it("a failed local-agent read is not presented as an empty list", async () => {
+  const h = fixture();
+  h.request.mockResolvedValue(
+    answer({
+      identity: { pubkey_hex: owner },
+      latest_repair_id: repairId,
+      capabilities: { can_reconsent_local_agents: true },
+    }),
+  );
+  vi.mocked(invoke).mockRejectedValue(new Error("unavailable"));
+  render(<IdentityLifecycle federated={h.service} viewer={owner} />);
+  await screen.findByRole("alert");
+  expect(screen.getByText(/local agent list is unavailable/)).toBeVisible();
+  expect(screen.queryByText(/No local agents found/)).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "Check local agents" }),
+  ).toBeEnabled();
+});
+
+it.each(["eligible", "cooldown", "pending", "unavailable", "transient"])(
+  "reads re-pair eligibility before offering recovery (%s)",
+  async (outcome) => {
+    const h = fixture();
+    const result = deferred<ReturnType<typeof answer>>();
+    h.request.mockImplementation(async ({ path }) =>
+      path.endsWith("/current")
+        ? answer({
+            identity: null,
+            capabilities: { can_repair_identity: true },
+          })
+        : result.promise,
+    );
+    const { container } = render(
+      <IdentityLifecycle federated={h.service} viewer={owner} />,
+    );
+    await waitFor(() => expect(h.request).toHaveBeenCalledTimes(2));
+    expect(
+      screen.queryByRole("button", { name: "Re-pair identity" }),
+    ).toBeNull();
+    await act(async () =>
+      result.resolve(
+        outcome === "eligible"
+          ? answer({ state: "eligible", pubkey_hex: owner })
+          : outcome === "unavailable"
+            ? answer({ error: "identity_action_unavailable" }, 404)
+            : outcome === "transient"
+              ? answer({ error: "request_failed" }, 503)
+              : {
+                  ...answer(
+                    {
+                      error:
+                        outcome === "cooldown"
+                          ? "identity_repair_cooldown"
+                          : "identity_repair_pending",
+                    },
+                    429,
+                  ),
+                  headers: { "Retry-After": "90" },
+                },
+      ),
+    );
+    if (outcome === "eligible")
+      expect(
+        screen.getByRole("button", { name: "Re-pair identity" }),
+      ).toBeEnabled();
+    else if (outcome === "cooldown" || outcome === "pending") {
+      const repair = screen.getByRole("button", { name: "Re-pair identity" });
+      expect(repair).toBeDisabled();
+      expect(repair).toHaveTextContent("1 minute 30 seconds");
+      expect(repair).toHaveAccessibleDescription(/1 minute 30 seconds/);
+      await userEvent.click(repair);
+    } else {
+      expect(
+        screen.queryByRole("button", { name: "Re-pair identity" }),
+      ).toBeNull();
+      if (outcome === "unavailable") expect(container).toBeEmptyDOMElement();
+      else
+        expect(
+          screen.getByRole("button", { name: "Check account" }),
+        ).toBeEnabled();
+    }
+    if (
+      outcome === "cooldown" ||
+      outcome === "pending" ||
+      outcome === "transient"
+    ) {
+      h.request.mockImplementation(async ({ path }) =>
+        path.endsWith("/current")
+          ? answer({
+              identity: null,
+              capabilities: { can_repair_identity: true },
+            })
+          : answer({ state: "eligible", pubkey_hex: owner }),
+      );
+      await userEvent.click(
+        screen.getByRole("button", { name: "Check account" }),
+      );
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: "Re-pair identity" }),
+        ).toBeEnabled(),
+      );
+    }
+    expect(h.service.signIn).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+  },
+);
+
+it("a confirmed retirement never offers re-pair even if a later read advertises eligibility", async () => {
+  const h = fixture();
+  render(<IdentityLifecycle federated={h.service} viewer={owner} />);
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Permanently retire identity" }),
+  );
+  await userEvent.click(
+    within(screen.getByRole("alertdialog")).getByRole("button", {
+      name: "Permanently retire",
+    }),
+  );
+  await screen.findByText(/Identity permanently retired/);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(screen.queryByRole("button", { name: "Re-pair identity" })).toBeNull();
+});
+
+it.each(["unpair", "retire"])(
+  "names the account in the section and %s confirmation",
+  async (action) => {
+    const h = fixture();
+    const authority = h.service.snapshot().authority;
+    if (!authority) throw new Error("Missing fixture authority");
+    h.publish({
+      email: "person@example.org",
+      authority: { ...authority, organization: "Example Organization" },
+    });
+    render(<IdentityLifecycle federated={h.service} viewer={owner} />);
+    const trigger = await screen.findByRole("button", {
+      name:
+        action === "unpair" ? "Unpair identity" : "Permanently retire identity",
+    });
+    expect(
+      screen.getByRole("region", { name: "Account identity" }),
+    ).toHaveTextContent("person@example.org on Example Organization");
+    await userEvent.click(trigger);
+    expect(screen.getByRole("alertdialog")).toHaveAccessibleDescription(
+      /person@example.org on Example Organization/,
+    );
+  },
+);
+
+it("renders no empty lifecycle section when no capability applies", async () => {
+  const h = fixture();
+  const reply = deferred<ReturnType<typeof answer>>();
+  h.request.mockReturnValue(reply.promise);
+  const { container } = render(
+    <IdentityLifecycle federated={h.service} viewer={owner} />,
+  );
+  await act(async () =>
+    reply.resolve(
+      answer({ identity: { pubkey_hex: owner }, capabilities: {} }),
+    ),
+  );
+  expect(container).toBeEmptyDOMElement();
+});
+
 it("DPoP builds do not fetch or present self-service actions", async () => {
   const h = fixture();
   h.publish({ deviceBound: true });

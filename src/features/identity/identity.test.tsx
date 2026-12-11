@@ -8387,8 +8387,8 @@ it.each(["same", "different", "canceled"])(
     await user.click(await screen.findByRole("button", { name: SIGN_IN }));
     await screen.findByRole("alert");
     expect(
-      screen.getByRole("button", { name: "Re-pair identity" }),
-    ).toBeEnabled();
+      screen.queryByRole("button", { name: "Re-pair identity" }),
+    ).toBeNull();
     await user.click(screen.getByRole("button", { name: "Try again" }));
     // The retry signs in to the account Create account made.
     await waitFor(() =>
@@ -9251,9 +9251,7 @@ it("unavailable device-bound unpairing disables Start over before any key is cre
   await act(async () => consequences.resolve("unavailable"));
   expect(start).toBeDisabled();
   expect(
-    screen.getByText(
-      /device-bound sign-in does not support reversible unpairing/,
-    ),
+    screen.getByText(/sign-in method doesn’t support reversible unpairing/),
   ).toBeVisible();
   await user.click(start);
   expect(identity.snapshot().status).toBe("missing");
@@ -9309,6 +9307,11 @@ it("I lost my key lists the communities the old key owns, Back returns to Welcom
     screen.getByRole("button", { name: "Start over with a new key" }),
   ).toBeDisabled();
   await act(async () => consequences.resolve("reversible"));
+  expect(
+    screen.getByText(
+      /To return to your old key, unpair the replacement first.*approve its local agents/,
+    ),
+  ).toBeVisible();
   // Starting over is the new key's backup consent, so the page says so.
   expect(
     screen.getByText(
@@ -11428,14 +11431,153 @@ it("a sign-in from the landing a failed setup left, whose account has no key, li
   identity.dispose();
 });
 
+it.each([
+  "verify-enabled",
+  "verify-disabled",
+  "verify-409",
+  "verify-retired",
+  "verify-waiting",
+  "verify-unknown",
+  "verify-409-unknown",
+  "verify-foreign",
+  "link-transient",
+  "backup-refusal",
+])(
+  "offers first-run repair only for an eligible provider refusal (%s)",
+  async (failure) => {
+    keyOnDevice(viewer, false);
+    let eligibility: "eligible" | "waiting" | "unknown" | "unavailable" =
+      failure === "verify-waiting"
+        ? "waiting"
+        : failure === "verify-unknown" || failure === "verify-409-unknown"
+          ? "unknown"
+          : ["verify-disabled", "verify-retired", "verify-foreign"].includes(
+                failure,
+              )
+            ? "unavailable"
+            : "eligible";
+    const account: AccountFor = (...args) => ({
+      ...unlinkedWith(
+        async () => {
+          if (failure === "backup-refusal") return;
+          throw Object.assign(
+            new Error("The link failed."),
+            failure.startsWith("verify")
+              ? {
+                  repairPubkey: viewer,
+                  code: [
+                    "verify-409",
+                    "verify-409-unknown",
+                    "verify-foreign",
+                  ].includes(failure)
+                    ? "pubkey_already_bound"
+                    : "unauthorized",
+                }
+              : {},
+          );
+        },
+        {
+          backUp: async () => {
+            throw new BackupError("refused");
+          },
+        },
+      )(...args),
+      repairEligibility: async () => {
+        if (eligibility === "unknown") throw new Error("Unavailable");
+        return eligibility === "waiting"
+          ? { state: "waiting", message: "Try again in 1 minute 30 seconds." }
+          : { state: eligibility };
+      },
+      repair: async () => {},
+    });
+    const identity = createIdentity();
+    const user = userEvent.setup();
+    render(
+      <Welcome
+        identity={identity}
+        communities={communitiesFor(identity)}
+        invites={invites}
+        account={
+          ["verify-409", "verify-409-unknown", "verify-foreign"].includes(
+            failure,
+          )
+            ? afterRefusedLink(account)
+            : account
+        }
+        connect={async () => credential}
+      >
+        <p>Signed in</p>
+      </Welcome>,
+    );
+    if (
+      ["verify-409", "verify-409-unknown", "verify-foreign"].includes(failure)
+    ) {
+      await leaveWithKey(user);
+      await user.click(screen.getByRole("button", { name: SESSION_SIGN_IN }));
+    } else
+      await user.click(await screen.findByRole("button", { name: SIGN_IN }));
+    if (failure === "verify-foreign")
+      await screen.findByRole("alertdialog", {
+        name: "This identity belongs to another account",
+      });
+    else await screen.findByRole("alert");
+    if (failure === "verify-enabled" || failure === "verify-409")
+      expect(
+        await screen.findByRole("button", { name: "Re-pair identity" }),
+      ).toBeEnabled();
+    else if (
+      failure === "verify-waiting" ||
+      failure === "verify-unknown" ||
+      failure === "verify-409-unknown"
+    ) {
+      const check = await screen.findByRole("button", {
+        name: "Check re-pair availability",
+      });
+      if (failure === "verify-waiting") {
+        const repair = screen.getByRole("button", { name: "Re-pair identity" });
+        expect(repair).toBeDisabled();
+        expect(repair).toHaveAccessibleDescription(/1 minute 30 seconds/);
+      } else
+        expect(
+          screen.queryByRole("button", { name: "Re-pair identity" }),
+        ).toBeNull();
+      if (failure === "verify-409-unknown")
+        expect(
+          screen.queryByRole("alertdialog", {
+            name: "This identity belongs to another account",
+          }),
+        ).toBeNull();
+      eligibility = "eligible";
+      await user.click(check);
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: "Re-pair identity" }),
+        ).toBeEnabled(),
+      );
+    } else {
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(
+        screen.queryByRole("button", { name: "Re-pair identity" }),
+      ).toBeNull();
+    }
+    expect(identity.snapshot()).toEqual({ status: "ready", viewer });
+    identity.dispose();
+  },
+);
+
 it("Use a different account releases the renewed first-run session after a repair status failure", async () => {
   keyOnDevice(viewer, false);
   const fi = federatedFixture();
   const held = { ...credential, revision: "first-run-owned" };
   const account: AccountFor = (...args) => ({
     ...unlinkedWith(async () => {
-      throw new Error("The initial link request failed.");
+      throw Object.assign(new Error("The initial link request failed."), {
+        repairPubkey: viewer,
+      });
     })(...args),
+    repairEligibility: async () => ({ state: "eligible" }),
     repair: async (_pubkey, _current, options) => {
       const renewed = fi.publish({
         status: "signed-in",
@@ -11466,7 +11608,9 @@ it("Use a different account releases the renewed first-run session after a repai
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "The initial link request failed.",
   );
-  await user.click(screen.getByRole("button", { name: "Re-pair identity" }));
+  await user.click(
+    await screen.findByRole("button", { name: "Re-pair identity" }),
+  );
   await waitFor(() =>
     expect(screen.getByRole("alert")).toHaveTextContent(
       "The repair status request failed.",
@@ -11489,10 +11633,11 @@ it.each(["retry", "switch account"])(
     keyOnDevice(viewer, false);
     let reason = "The initial link request failed.";
     const bind = async () => {
-      throw new Error(reason);
+      throw Object.assign(new Error(reason), { repairPubkey: viewer });
     };
     const account: AccountFor = (...args) => ({
       ...unlinkedWith(bind)(...args),
+      repairEligibility: async () => ({ state: "eligible" }),
       repair: async () => {
         throw new Error("The repair request failed.");
       },
@@ -11512,7 +11657,9 @@ it.each(["retry", "switch account"])(
     );
     await user.click(await screen.findByRole("button", { name: SIGN_IN }));
     expect(await screen.findByRole("alert")).toHaveTextContent(reason);
-    await user.click(screen.getByRole("button", { name: "Re-pair identity" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Re-pair identity" }),
+    );
     await waitFor(() =>
       expect(screen.getByRole("alert")).toHaveTextContent(
         "The repair request failed.",

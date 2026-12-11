@@ -15,7 +15,9 @@ import "../../src/shared/styles/globals.css";
 const owner = "ab".repeat(32);
 const agent = "cd".repeat(32);
 const actionId = "00000000-0000-4000-8000-000000000001";
-let paired = true;
+const cooling =
+  new URLSearchParams(location.search).get("eligibility") === "cooldown";
+let paired = !cooling;
 let repaired = false;
 let approved = false;
 let purpose: string | undefined;
@@ -107,7 +109,13 @@ const federated: FederatedIdentity = {
       return response({ state: "unpaired" });
     }
     if (route === "repair-eligibility")
-      return response({ state: "eligible", pubkey_hex: owner });
+      return cooling
+        ? {
+            status: 429,
+            headers: { "Retry-After": "90" },
+            body: JSON.stringify({ error: "identity_repair_cooldown" }),
+          }
+        : response({ state: "eligible", pubkey_hex: owner });
     if (route === "actions/start") {
       purpose = body.purpose;
       return response({

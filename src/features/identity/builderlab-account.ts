@@ -19,7 +19,7 @@ import type { HostResponse } from "../host/service";
 import { BackupError, backUpWith } from "./backup";
 import type { BackupFailureKind } from "./backup-failure";
 import type { FirstRunAccountSeed } from "./first-run-seed";
-import { identityActions } from "./identity-actions";
+import { identityActions, type RepairEligibility } from "./identity-actions";
 import {
   type Identity,
   RECOVERY_UNAVAILABLE,
@@ -101,6 +101,8 @@ export type FirstRunAccount = Readonly<{
    * verifies a signature by any other key.
    */
   bind(pubkey: string): Promise<void>;
+  /** Read-only capability and key eligibility check before offering first-run repair. */
+  repairEligibility?(pubkey: string): Promise<RepairEligibility>;
   /** Explicit re-pair after an unpair, retaining the device key and adopting the fresh CLI session. */
   repair?(
     pubkey: string,
@@ -416,6 +418,16 @@ export function federatedBuilderlabAccount(
   );
   const guarded: FirstRunAccount = {
     ...account,
+    async repairEligibility(pubkey) {
+      if (federated.snapshot().deviceBound) return { state: "unavailable" };
+      if (federated.snapshot().revision !== revision)
+        throw new Error(SIGNED_OUT);
+      const actions = identityActions(federated, pubkey);
+      const state = await actions.state();
+      if (state.capabilities?.can_repair_identity !== true || state.identity)
+        return { state: "unavailable" };
+      return actions.repairEligibility();
+    },
     async unpairing() {
       const mode = (await account.unpairing?.()) ?? "permanent";
       return mode === "reversible" && federated.snapshot().deviceBound
@@ -574,7 +586,12 @@ function kgooseAccount(
     {
       limit,
       quotaLimit,
-    }: { limit?: number; quotaLimit?: number | undefined } = {},
+      repairPubkey,
+    }: {
+      limit?: number;
+      quotaLimit?: number | undefined;
+      repairPubkey?: string;
+    } = {},
   ) => {
     const response = await post(path, body).catch((error: unknown) => {
       throw transient(asError(error));
@@ -588,6 +605,13 @@ function kgooseAccount(
         response,
       );
     } catch (error) {
+      if (
+        repairPubkey &&
+        error instanceof ApiFailure &&
+        ((response.status === 403 && error.code === "unauthorized") ||
+          (response.status === 409 && error.code === "pubkey_already_bound"))
+      )
+        Object.assign(error, { repairPubkey });
       const id = reply?.correlation_id;
       if (id && error instanceof Error)
         Object.assign(error, { correlationId: id });
@@ -683,6 +707,7 @@ function kgooseAccount(
         nonce: challenge.nonce,
         signed_payload: JSON.stringify(event),
       },
+      { repairPubkey: signer },
     );
     return signer;
   }

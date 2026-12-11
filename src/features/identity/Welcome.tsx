@@ -68,6 +68,7 @@ import { InviteCodeField } from "./InviteCodeField";
 import { Invited } from "./Invited";
 import styles from "./IdentitySetup.module.css";
 import { parseFirstRunAccountSeed } from "./first-run-seed";
+import type { RepairEligibility } from "./identity-actions";
 import { JoinCommunity } from "./JoinCommunity";
 import { KeyImport } from "./KeyImport";
 import { KeyLost } from "./KeyLost";
@@ -407,6 +408,82 @@ export function Welcome({
   // gate lifts when it exits.
   const [profileStep, setProfileStep] = useState<ProfileStepState>();
   const viewer = state.status === "ready" ? state.viewer : undefined;
+  const [repairAvailability, setRepairAvailability] = useState<{
+    attempt: SetupSnapshot;
+    account: FirstRunAccount;
+    revision: string | undefined;
+    pending: boolean;
+    eligibility?: RepairEligibility | { state: "unknown" };
+  }>();
+  const [repairRead, setRepairRead] = useState(0);
+  useEffect(() => {
+    void repairRead;
+    const account = reads.current;
+    if (
+      progress.status !== "failed" ||
+      !viewer ||
+      progress.repairPubkey !== viewer ||
+      auth.status !== "signed-in" ||
+      repairing ||
+      session?.deviceBound ||
+      !account?.repair ||
+      !account.repairEligibility
+    )
+      return;
+    let active = true;
+    const revision = session?.revision;
+    setRepairAvailability((before) => ({
+      attempt: progress,
+      account,
+      revision,
+      pending: true,
+      ...(before?.attempt === progress &&
+      before.account === account &&
+      before.revision === revision &&
+      before.eligibility
+        ? { eligibility: before.eligibility }
+        : {}),
+    }));
+    void account.repairEligibility(viewer).then(
+      (eligibility) => {
+        if (active)
+          setRepairAvailability({
+            attempt: progress,
+            account,
+            revision,
+            eligibility,
+            pending: false,
+          });
+      },
+      () => {
+        if (active)
+          setRepairAvailability({
+            attempt: progress,
+            account,
+            revision,
+            eligibility: { state: "unknown" },
+            pending: false,
+          });
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [
+    progress,
+    viewer,
+    auth.status,
+    session?.revision,
+    session?.deviceBound,
+    repairing,
+    repairRead,
+  ]);
+  const repairState =
+    repairAvailability?.attempt === progress &&
+    repairAvailability.account === reads.current &&
+    repairAvailability.revision === session?.revision
+      ? repairAvailability.eligibility
+      : undefined;
   // A key on this device on the landing a failed setup left to.
   const keyLanding = !!viewer && leftSetup;
   const inApp =
@@ -916,7 +993,27 @@ export function Welcome({
                 try {
                   await current.bind(here.viewer);
                 } catch (error) {
-                  if (boundElsewhere(error)) return askToReplace(here.viewer);
+                  if (boundElsewhere(error)) {
+                    if (
+                      !(error instanceof Error) ||
+                      !("repairPubkey" in error) ||
+                      error.repairPubkey !== here.viewer ||
+                      !current.repairEligibility
+                    )
+                      return askToReplace(here.viewer);
+                    error.message =
+                      "This key could not be linked. Check re-pair availability before continuing.";
+                    try {
+                      if (
+                        (await current.repairEligibility(here.viewer)).state ===
+                        "unavailable"
+                      )
+                        return askToReplace(here.viewer);
+                    } catch {
+                      // Unknown eligibility is not proof this key should be replaced.
+                      // Keep it and let the failed step offer a read-only recheck.
+                    }
+                  }
                   throw error;
                 }
                 return { next: afterLink };
@@ -2226,6 +2323,12 @@ export function Welcome({
           onRepair={
             auth.status === "signed-in" &&
             viewer &&
+            progress.repairPubkey === viewer &&
+            repairAvailability?.attempt === progress &&
+            repairAvailability.account === reads.current &&
+            repairAvailability.revision === session?.revision &&
+            (repairState?.state === "eligible" ||
+              repairState?.state === "waiting") &&
             reads.current?.repair &&
             !session?.deviceBound
               ? () => {
@@ -2234,8 +2337,14 @@ export function Welcome({
                   if (
                     !account?.repair ||
                     repairing ||
+                    repairAbort.current !== null ||
                     login.snapshot().status !== "signed-in" ||
-                    attempt.status !== "failed"
+                    repairAvailability?.pending ||
+                    repairState?.state !== "eligible" ||
+                    repairAvailability?.attempt !== attempt ||
+                    repairAvailability.account !== account ||
+                    attempt.status !== "failed" ||
+                    attempt.repairPubkey !== viewer
                   )
                     return;
                   const generation = ++repairGeneration.current;
@@ -2295,6 +2404,25 @@ export function Welcome({
                         setRepairing(false);
                     });
                 }
+              : undefined
+          }
+          repairWait={
+            repairState?.state === "waiting" ? repairState.message : undefined
+          }
+          repairChecking={repairAvailability?.pending}
+          repairNotice={
+            repairState?.state === "unknown"
+              ? "Could not check re-pair availability. Check again before choosing an action."
+              : undefined
+          }
+          onCheckRepair={
+            auth.status === "signed-in" &&
+            viewer &&
+            progress.repairPubkey === viewer &&
+            !session?.deviceBound &&
+            (repairState?.state === "waiting" ||
+              repairState?.state === "unknown")
+              ? () => setRepairRead((value) => value + 1)
               : undefined
           }
           note={
@@ -2417,6 +2545,10 @@ function Failure({
   onContinue,
   onSwitchAccount,
   onRepair,
+  repairWait,
+  repairChecking,
+  repairNotice,
+  onCheckRepair,
   signedInAs,
   busy,
 }: {
@@ -2444,6 +2576,10 @@ function Failure({
   onSwitchAccount?: (() => void) | undefined;
   /** Explicit re-pair after a refused link; eligibility and fresh purpose login precede signing. */
   onRepair?: (() => void) | undefined;
+  repairWait?: string | undefined;
+  repairChecking?: boolean | undefined;
+  repairNotice?: string | undefined;
+  onCheckRepair?: (() => void) | undefined;
   /** An invite was asked for: who Buzz is signed in as, in case it's the wrong identity. */
   signedInAs?: { viewer: string; name?: string | undefined } | undefined;
   /** Which action is in flight: Try again's read, or the code's claim. */
@@ -2485,15 +2621,35 @@ function Failure({
       )}
       {publicKey && <PublicKeyPanel publicKey={publicKey} />}
       {next}
-      {onRepair && (
+      {(onRepair || onCheckRepair) && (
         <div>
           <p className="text-body-sm">
-            Previously unpaired this device’s key? Re-pair it with a fresh
-            browser sign-in. A permanently retired key cannot be re-paired.
+            {repairWait ||
+              repairNotice ||
+              "Previously unpaired this device’s key? Re-pair it with a fresh browser sign-in. A permanently retired key cannot be re-paired."}
           </p>
-          <Button disabled={!!busy} onClick={onRepair}>
-            Re-pair identity
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            {onRepair && (
+              <Button
+                disabled={!!busy || repairWait !== undefined || repairChecking}
+                aria-description={repairWait}
+                onClick={onRepair}
+              >
+                Re-pair identity
+              </Button>
+            )}
+            {onCheckRepair && (
+              <Button
+                variant="ghost"
+                disabled={!!busy || repairChecking}
+                loading={!!repairChecking}
+                focusableWhenDisabled
+                onClick={onCheckRepair}
+              >
+                Check re-pair availability
+              </Button>
+            )}
+          </div>
         </div>
       )}
       {/* Footer order: secondary first, primary last. */}

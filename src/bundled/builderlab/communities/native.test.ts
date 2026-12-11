@@ -87,6 +87,32 @@ function setup(
   };
   return { backend, session, signIn, holdLink, requests, invoke };
 }
+it("does not forward lifecycle routes unused by Hosted Communities", async () => {
+  const h = setup({});
+  await h.signIn();
+  const key = "ab".repeat(32),
+    id = "00000000-0000-4000-8000-000000000001";
+  for (const route of [
+    "repair-eligibility",
+    "actions/start",
+    "actions/status",
+    "retire",
+    "agent-consents",
+  ]) {
+    await expect(
+      h.backend.send(route, {
+        pubkey_hex: key,
+        purpose: "REPAIR",
+        action_id: id,
+        expected_pubkey_hex: key,
+        expected_owner_pubkey_hex: key,
+        target_repair_id: id,
+      }),
+    ).rejects.toThrow("Unknown Builderlab route");
+  }
+  expect(h.requests).toEqual([]);
+});
+
 const signedIn = {
   "/v1/auth/me": {
     body: {

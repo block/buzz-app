@@ -256,8 +256,20 @@ it("pauses create and offers a warned switch when the account uses another ident
     screen.getByRole("button", { name: "Switch to this device’s identity" }),
   );
   const warning = await screen.findByRole("alertdialog");
-  expect(within(warning).getByRole("button", { name: "Cancel" })).toBeEnabled();
+  await waitFor(() =>
+    expect(
+      within(warning).getByRole("button", { name: "Cancel" }),
+    ).toHaveFocus(),
+  );
+  expect(warning).toHaveAccessibleDescription(
+    /unpair the replacement first.*approve its local agents/,
+  );
+  await userEvent.keyboard("{Enter}");
+  expect(screen.queryByRole("alertdialog")).toBeNull();
   expect(calls.map(([url]) => url)).not.toContain("/api/builderlab/unbind");
+  fireEvent.click(
+    screen.getByRole("button", { name: "Switch to this device’s identity" }),
+  );
   fireEvent.click(
     within(await screen.findByRole("alertdialog")).getByRole("button", {
       name: "Switch identity",
@@ -290,7 +302,7 @@ it("device-bound reversible switching is unavailable, not downgraded to permanen
   });
   expect(button).toBeDisabled();
   expect(region).toHaveTextContent(
-    /device-bound sign-in does not support identity switching/,
+    /sign-in method doesn’t support identity switching/,
   );
   await userEvent.click(button);
   expect(screen.queryByRole("alertdialog")).toBeNull();
@@ -320,6 +332,11 @@ it.each([false, true])(
     );
     const dialog = screen.getByRole("alertdialog");
     expect(dialog).toHaveAccessibleDescription(/permanently unlinked/);
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole("button", { name: "Cancel" }),
+      ).toHaveFocus(),
+    );
     expect(calls.some(([url]) => url.endsWith("legacy-unbind"))).toBe(false);
     await userEvent.click(
       within(dialog).getByRole("button", { name: "Switch identity" }),

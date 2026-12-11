@@ -162,6 +162,8 @@ export type {
 export type {
   NewChatProps,
   ConversationWorkspaceProps,
+  ConversationWorkspaceHandle,
+  WorkspaceMessageTarget,
   WorkspaceSlots,
   WorkspaceAsideWidth,
   PageTabTarget,

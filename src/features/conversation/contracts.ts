@@ -746,6 +746,8 @@ export type WorkspaceSlots = Readonly<{
   aside?: true;
   replyHold?: true;
   composerDefault?: true;
+  /** The workspace's `ref` takes a `ConversationWorkspaceHandle`. */
+  openMessage?: true;
 }>;
 /** The ordinary Solo New chat editor in a plugin-owned page. */
 export type NewChatProps = Readonly<{
@@ -757,8 +759,30 @@ export type NewChatProps = Readonly<{
     requestedWorkspaceId?: string | undefined;
   }): void;
 }>;
+/** A message a page shows from its workspace, as a conversation link names
+ * it: `threadRootId` is a hint, and without it `messageId` reads as its
+ * thread's root until the thread finds the real one. */
+export type WorkspaceMessageTarget = {
+  channelId: string;
+  messageId: string;
+  threadRootId?: string;
+};
+/** What a page can ask of its mounted workspace through `ref`. */
+export type ConversationWorkspaceHandle = {
+  /** Shows the message's thread where the viewer's thread setting puts
+   * threads opened in the workspace: under Inline, in a sheet over the main
+   * composer, which leaves the page as it was when it closes; otherwise, or
+   * when a tab already shows the thread, in a side-pane tab. The thread may
+   * belong to another conversation the viewer can read. False when the
+   * workspace can't show it: unmounted, or the viewer can't read that
+   * conversation. */
+  openMessage(target: WorkspaceMessageTarget): boolean;
+};
 /** A page-owned conversation with the host's reader, composer, and side pane. */
 export type ConversationWorkspaceProps = {
+  /** Set when `workspaceSlots.openMessage` is true; older hosts leave it
+   * unset. */
+  ref?: Ref<ConversationWorkspaceHandle> | undefined;
   id: string;
   session: RelaySession;
   scope: string;

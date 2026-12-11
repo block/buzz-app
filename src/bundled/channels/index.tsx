@@ -100,7 +100,12 @@ export const apply: PluginModule["apply"] = (ctx) => {
   ));
   extensions.registerWorkspace(
     (props) => (
-      <ConversationWorkspace {...props} host={ctx} extensions={extensions} />
+      <ConversationWorkspace
+        {...props}
+        host={ctx}
+        extensions={extensions}
+        seen={ctx.reflect.get("seen")}
+      />
     ),
     {
       slots: {
@@ -109,6 +114,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
         aside: true,
         replyHold: true,
         composerDefault: true,
+        openMessage: true,
       },
     },
   );

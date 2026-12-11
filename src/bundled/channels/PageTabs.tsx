@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffectEvent,
+  useImperativeHandle,
   useLayoutEffect,
   useRef,
   useState,
@@ -13,7 +14,14 @@ import type {
   PageTabOptions,
   PageTabsProps,
   PageTabTarget,
+  WorkspaceMessageTarget,
 } from "../../features/conversation/contracts";
+import { useComposerWrites } from "../../features/messages/composer-writes";
+import {
+  setReplyTarget,
+  threadDraftKey,
+} from "../../features/messages/reply-target";
+import type { Seen } from "../../features/seen/service";
 import type { ConversationHostServices } from "../../features/conversation/ConversationHost";
 import {
   buzzLinkTarget,
@@ -59,6 +67,8 @@ import { BOARD_MAIN_MIN_REM } from "./panel-split";
 import { WorkspaceRow } from "./WorkspaceRow";
 import { HeldReplies, ReplyHold } from "../../features/messages/reply-hold";
 import { ConversationActionProviders } from "../../features/conversation/Conversation";
+import { InlineThreadSheet } from "./InlineThreadSheet";
+import { composesIn, placeOpening } from "./placement";
 
 export type { PageTabOptions, PageTabsProps, PageTabTarget };
 
@@ -70,7 +80,22 @@ type HostProps = {
   extensions?: ConversationExtensions | undefined;
   /** Tells other plugins which tab is in view; see `conversationFocus`. */
   focus?: FocusPublisher | undefined;
+  /** Records one-time experiences, such as the inline thread intro. */
+  seen?: Seen | undefined;
 };
+
+/** The thread read inline over a workspace's main composer. It belongs to
+ * the mounted workspace, not to the page's visit: closing it leaves the page
+ * as it was, and a new workspace `id` or target starts without it. */
+type Sheet = Readonly<{
+  /** The workspace and target it was opened over. */
+  owner: string;
+  /** Each opening draws the thread afresh; a resolved root keeps it. */
+  key: number;
+  channelId: string;
+  rootId: string;
+  messageId?: string | undefined;
+}>;
 
 export function ConversationWorkspace(
   props: ConversationWorkspaceProps & HostProps,
@@ -104,6 +129,7 @@ export function PageTabs({
   visits,
   navigation,
   focus,
+  seen,
   workspace,
 }: PageTabsProps &
   HostProps & {
@@ -455,6 +481,125 @@ export function PageTabs({
   const primaryChannel =
     primaryTarget &&
     channels.find((channel) => channel.id === primaryTarget.channelId);
+  const { readingOnly } = useComposerWrites(
+    session,
+    primaryChannel?.id,
+    primaryChannel?.channelType === "solo",
+  );
+  // As in Channels, an inline thread takes the place of a composer on
+  // screen; a Solo chat's threads open beside it.
+  const holdsSheet =
+    !!workspace &&
+    !!primaryChannel &&
+    primaryChannel.channelType !== "solo" &&
+    composesIn(primaryChannel, readingOnly) &&
+    secondary.canOpenConversation(primaryChannel.id);
+  const sheetOwner = JSON.stringify([scope, id, primaryTarget]);
+  const [sheetState, setSheet] = useState<Sheet>();
+  const sheetKey = useRef(0);
+  const sheetTrigger = useRef<HTMLElement | null>(null);
+  const hasThreadTab = (channelId: string, rootId: string) =>
+    !!threadTab(tabState.tabs, channelId, rootId);
+  // A thread is never inline and in a tab at once: its tab wins.
+  const sheet =
+    sheetState?.owner === sheetOwner &&
+    holdsSheet &&
+    !hasThreadTab(sheetState.channelId, sheetState.rootId)
+      ? sheetState
+      : undefined;
+  useLayoutEffect(() => {
+    if (sheetState && !sheet) setSheet(undefined);
+  });
+  /** Whether a thread opened in the workspace reads inline over its main
+   * composer, as the thread setting places one opened in Channels. */
+  const inlineHere = (channelId: string, rootId: string) =>
+    placeOpening(
+      { kind: "thread" },
+      {
+        hasTab: hasThreadTab(channelId, rootId),
+        canHold:
+          holdsSheet &&
+          secondary.selectedMain === "conversation" &&
+          !covered &&
+          secondary.canOpenThread(channelId),
+      },
+    ) === "inline";
+  const showSheet = (
+    channelId: string,
+    rootId: string,
+    messageId: string | undefined,
+    intent?: "reply",
+  ) => {
+    sheetTrigger.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    // Reply on a row answers its thread, so a reply the thread's draft was
+    // aimed at before is dropped, as a tab's reply request drops it.
+    if (intent === "reply")
+      setReplyTarget(
+        session,
+        scope,
+        threadDraftKey(channelId, rootId),
+        undefined,
+      );
+    setSheet({
+      owner: sheetOwner,
+      key: ++sheetKey.current,
+      channelId,
+      rootId,
+      ...(messageId && messageId !== rootId && { messageId }),
+    });
+  };
+  const closeSheet = () => {
+    setSheet(undefined);
+    // Focus goes back to what opened the sheet, unless it has moved on.
+    const trigger = sheetTrigger.current;
+    sheetTrigger.current = null;
+    requestAnimationFrame(() => {
+      const focused = document.activeElement;
+      if (
+        trigger?.isConnected &&
+        (!focused || focused === document.body || !focused.isConnected)
+      )
+        trigger.focus({ preventScroll: true });
+    });
+  };
+  const openingMessage = useRef<(target: WorkspaceMessageTarget) => boolean>(
+    () => false,
+  );
+  useLayoutEffect(() => {
+    openingMessage.current = ({ channelId, messageId, threadRootId }) => {
+      if (!mounted.current || !workspace) return false;
+      const rootId = threadRootId ?? messageId;
+      if (inlineHere(channelId, rootId)) {
+        showSheet(channelId, rootId, messageId);
+        return true;
+      }
+      // Beside the page: a reply in its thread's tab, a message at its place
+      // in a conversation tab, or in its thread's when the viewer can only
+      // read that conversation.
+      return (
+        opening.current(
+          threadRootId
+            ? { channelId, threadId: threadRootId, messageId }
+            : { channelId, messageId },
+        ) ||
+        (!threadRootId &&
+          opening.current({ channelId, threadId: messageId, messageId }))
+      );
+    };
+  });
+  useImperativeHandle(
+    workspace?.ref,
+    () => ({ openMessage: (target) => openingMessage.current(target) }),
+    [],
+  );
+  const sheetView =
+    sheet && primaryChannel
+      ? secondary.inlineThread(sheet.channelId, sheet.rootId, sheet.messageId)
+      : undefined;
+  const linkedSheet = !!sheet && sheet.channelId !== primaryChannel?.id;
   const primaryTab: ConversationTab | undefined = primaryTarget && {
     id: "conversation",
     channelId: primaryTarget.channelId,
@@ -646,14 +791,79 @@ export function PageTabs({
                                 }
                                 canOpenLink={secondary.canOpenLink}
                                 openThread={(messageId, rootId, intent) =>
-                                  secondary.openConversationThread(
-                                    primaryChannel.id,
-                                    messageId,
-                                    rootId,
-                                    intent,
-                                  )
+                                  inlineHere(primaryChannel.id, rootId)
+                                    ? showSheet(
+                                        primaryChannel.id,
+                                        rootId,
+                                        messageId,
+                                        intent,
+                                      )
+                                    : secondary.openConversationThread(
+                                        primaryChannel.id,
+                                        messageId,
+                                        rootId,
+                                        intent,
+                                      )
                                 }
                                 close={() => {}}
+                                sheet={
+                                  sheet && (
+                                    <InlineThreadSheet
+                                      key={sheet.key}
+                                      session={session}
+                                      channelId={sheet.channelId}
+                                      channel={
+                                        linkedSheet
+                                          ? sheetView?.channel
+                                          : primaryChannel
+                                      }
+                                      linked={
+                                        linkedSheet
+                                          ? {
+                                              scope,
+                                              extensions,
+                                              // Its links open as a thread
+                                              // tab's do, beside the page.
+                                              openLink: (url, origin) =>
+                                                secondary.openConversationLink(
+                                                  sheet.channelId,
+                                                  url,
+                                                  origin,
+                                                ),
+                                              canOpenLink:
+                                                secondary.canOpenLink,
+                                            }
+                                          : undefined
+                                      }
+                                      parent={
+                                        (linkedSheet && sheetView?.parent) ||
+                                        undefined
+                                      }
+                                      rootId={sheet.rootId}
+                                      messageId={sheet.messageId}
+                                      tall={false}
+                                      seen={seen}
+                                      close={closeSheet}
+                                      moveToTab={() => {
+                                        setSheet(undefined);
+                                        opening.current({
+                                          channelId: sheet.channelId,
+                                          threadId: sheet.rootId,
+                                          ...(sheet.messageId && {
+                                            messageId: sheet.messageId,
+                                          }),
+                                        });
+                                      }}
+                                      onResolvedRoot={(rootId) =>
+                                        setSheet((open) =>
+                                          open?.key === sheet.key
+                                            ? { ...open, rootId }
+                                            : open,
+                                        )
+                                      }
+                                    />
+                                  )
+                                }
                               />
                             </HeldReplies>
                           ) : (

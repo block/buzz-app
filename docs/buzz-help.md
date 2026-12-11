@@ -84,9 +84,11 @@ if that desktop app is up and running.
   or canvas there or from **Pinned messages**, opens as a tab in its channel's
   side pane, not as a sheet, and a sheet already open stays. A link in a
   conversation to a thread in another channel opens that thread over the
-  conversation you are in. A thread opened from a page, such as a plugin's
-  link to a message, returns you to that page when you close it. The
-  channel's name at the top of a thread shown
+  conversation you are in. A page with a conversation of its own, such as a
+  task's, shows its threads, and messages it opens, in a sheet over its own
+  message box, so you stay on the page. A thread another page opens, such as
+  a plugin's link to a message, returns you to that page when you close it.
+  The channel's name at the top of a thread shown
   outside its channel goes to that channel at the thread's first message,
   with the thread closed. Calls and apps always open as tabs on the
   right.

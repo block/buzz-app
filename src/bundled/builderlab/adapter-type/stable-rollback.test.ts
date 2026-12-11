@@ -1,5 +1,5 @@
 import { createTestSession } from "../test-helpers";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Host, HostResponse } from "../../../features/host/service";
 import type { RelayData } from "../../../features/relay/service";
 import { createAgentClient } from "../agents/client";
@@ -218,26 +218,47 @@ it("leaves a different request's record alone when Stable completes", async () =
   expect(JSON.parse(storage.get(slot ?? "") ?? "{}").key).toBe(newer);
 });
 
-it("restores a first agent's provenance after Stable recovered its lost registration as an ordinary one", async () => {
-  const before = await beta();
-  lose = true;
-  await expect(
-    before.remote.provision({ ...provision, firstAgent: true }),
-  ).rejects.toThrow("Retry the same name");
-  lose = false;
-  const original = sent[0]?.key as string;
-  stableReplays(before.target);
-  before.session.dispose();
-
-  const after = await beta();
-  sent.length = 0;
-  expect(
-    await after.remote.reregister?.({
+describe("after Stable recovered a lost first agent's request as an ordinary one", () => {
+  const reregister = (h: Awaited<ReturnType<typeof beta>>) =>
+    h.remote.reregister?.({
       pubkey,
       name: provision.name,
       community: provision.community,
       signal: provision.signal,
-    }),
-  ).toEqual({ pubkey, firstAgent: true });
-  expect(sent).toEqual([{ key: original, first: true }]);
+    });
+  const recoveredByStable = async () => {
+    const before = await beta();
+    lose = true;
+    await expect(
+      before.remote.provision({ ...provision, firstAgent: true }),
+    ).rejects.toThrow("Retry the same name");
+    lose = false;
+    const original = sent[0]?.key as string;
+    stableReplays(before.target);
+    before.session.dispose();
+    const after = await beta();
+    sent.length = 0;
+    return { after, original };
+  };
+
+  it("replays the original request as the first agent's, restoring its provenance", async () => {
+    const { after, original } = await recoveredByStable();
+    expect(await reregister(after)).toEqual({ pubkey, firstAgent: true });
+    expect(sent).toEqual([{ key: original, first: true }]);
+  });
+
+  it("restores its provenance without registering once the request is too old to replay", async () => {
+    const { after } = await recoveredByStable();
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 7 * 86_400_000);
+    expect(await reregister(after)).toEqual({ pubkey, firstAgent: true });
+    expect(sent).toEqual([]);
+  });
+
+  it("leaves an ordinary agent of the same name ordinary", async () => {
+    const h = await beta();
+    await h.remote.provision(provision);
+    sent.length = 0;
+    expect(await reregister(h)).toEqual({ pubkey });
+    expect(sent).toEqual([]);
+  });
 });

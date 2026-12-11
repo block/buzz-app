@@ -239,19 +239,36 @@ export function firstAgentHoldingSlot(
     : undefined;
 }
 
-/** The community of the first agent's request saved under `key` for `name`,
- * which a build that knows no first agents may have replayed and recorded as
- * an ordinary request. */
+/** The community of the first agent's request saved under exactly `key` for
+ * `name`, which a build that knows no first agents may have replayed and
+ * recorded as an ordinary request. It names provenance only, so it is found
+ * past the replay window too; one the Stable build completed is not. */
 export function firstAgentRequest(
   target: string,
   subject: string,
   name: string,
   key: string,
 ): Readonly<{ community: string }> | undefined {
-  const found = firstAgentIntents(target, subject, name).find(
-    ({ intent }) => intent.key === key,
-  );
-  return found && { community: found.community };
+  const keyAt = (storageKey: string) => {
+    try {
+      return JSON.parse(localStorage.getItem(storageKey) ?? "null")?.key;
+    } catch {
+      return undefined;
+    }
+  };
+  const firstPrefix = `${ordinarySlot(target, subject, name).slice(0, -1)},${JSON.stringify(FIRST_AGENT)},`;
+  for (let i = 0; i < localStorage.length; i++) {
+    const storageKey = localStorage.key(i);
+    if (!storageKey?.startsWith(firstPrefix) || keyAt(storageKey) !== key)
+      continue;
+    if (
+      wasMirrored(storageKey) &&
+      keyAt(ordinarySlot(target, subject, name)) !== key
+    )
+      return undefined;
+    return { community: JSON.parse(storageKey.slice(PREFIX.length))[4] };
+  }
+  return undefined;
 }
 
 /** Persist only the intent, never the credential or owner proof. */

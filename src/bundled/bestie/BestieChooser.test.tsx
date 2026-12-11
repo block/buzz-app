@@ -13,6 +13,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { AgentChoicesSnapshot } from "../../features/agents/choices";
 import {
   AdoptExistingAgent,
+  adoptionOpened,
   pendingAdoption,
   rememberAdoption,
 } from "../../features/agents/adopt-existing-agent";
@@ -505,8 +506,17 @@ it("saves the claimed agent's greeted DM before a manual choice of it is kept", 
   expect(welcomedChat(scope, pollen)).toBe(claim.channel);
 });
 
-it("asks the provider to end a saved adoption once a fresh chooser opens its winner", async () => {
-  const opened = vi.fn();
+it("ends the active account's saved adoption, and only it, once a chooser opened after a restart picks its winner", async () => {
+  const community = "wss://community.example";
+  const mine = ["target", "owner", "Pollen", community] as const;
+  const theirs = ["target", "other", "Pollen", community] as const;
+  rememberAdoption(mine, pollen, "request-1");
+  rememberAdoption(theirs, pollen, "request-2");
+  // As the Builderlab adapter does, for its signed-in account.
+  const opened = vi.fn(
+    ({ pubkey, community }: { pubkey: string; community: string }) =>
+      adoptionOpened(["target", "owner"], pubkey, community),
+  );
   const type = { key: "test/hosted", remote: { opened } };
   const f = fixture(async () => {}, undefined, "hosted", [type]);
   f.mount();
@@ -521,10 +531,9 @@ it("asks the provider to end a saved adoption once a fresh chooser opens its win
   await waitFor(() =>
     expect(f.session.mainAgent?.write).toHaveBeenCalledWith(pollen),
   );
-  expect(opened).toHaveBeenCalledWith({
-    pubkey: pollen,
-    community: "wss://community.example",
-  });
+  expect(opened).toHaveBeenCalledWith({ pubkey: pollen, community });
+  expect(pendingAdoption(mine)).toBeUndefined();
+  expect(pendingAdoption(theirs)).toMatchObject({ pubkey: pollen });
 });
 
 it("retires the lost first-agent request once the claim of another device is chosen", async () => {

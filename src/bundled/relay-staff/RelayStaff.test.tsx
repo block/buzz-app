@@ -3755,7 +3755,9 @@ it("a backfill action sends a fresh request id and reloads the list", async () =
     return controlAnswer(request, "applied");
   };
   await openBackfills();
-  fireEvent.click(await screen.findByRole("button", { name: "Pause notes.v1" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Pause notes.v1" }),
+  );
   expect(await screen.findByText("Pause notes.v1: done.")).toBeInTheDocument();
   expect(
     await screen.findByRole("button", { name: "Resume notes.v1" }),
@@ -3787,9 +3789,13 @@ it("an unconfirmed backfill action is sent again with the same request id", asyn
     });
   };
   await openBackfills();
-  fireEvent.click(await screen.findByRole("button", { name: "Pause notes.v1" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Pause notes.v1" }),
+  );
   const again = await screen.findByRole("button", { name: "Send again" });
-  expect(screen.getByRole("button", { name: "Validate notes.v1" })).toBeDisabled();
+  expect(
+    screen.getByRole("button", { name: "Validate notes.v1" }),
+  ).toBeDisabled();
   fireEvent.click(again);
   expect(await screen.findByText("Pause notes.v1: done.")).toBeInTheDocument();
   const [a, b] = sent("controlBackfill");
@@ -3808,10 +3814,10 @@ it("a refused backfill action shows the relay's reason and is not held", async (
       message: "backfill pause: conflict: the row is completed",
     });
   await openBackfills();
-  fireEvent.click(await screen.findByRole("button", { name: "Pause notes.v1" }));
-  expect(
-    await screen.findByText(/the row is completed/),
-  ).toBeInTheDocument();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Pause notes.v1" }),
+  );
+  expect(await screen.findByText(/the row is completed/)).toBeInTheDocument();
   expect(
     screen.queryByRole("button", { name: "Send again" }),
   ).not.toBeInTheDocument();

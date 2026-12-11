@@ -177,7 +177,12 @@ export type BackfillState =
   | "validating"
   | "completed";
 
-export type BackfillAction = "start" | "pause" | "resume" | "retry" | "validate";
+export type BackfillAction =
+  | "start"
+  | "pause"
+  | "resume"
+  | "retry"
+  | "validate";
 
 /** One backfill as the relay reads it from PostgreSQL on every request. */
 export type BackfillDto = {

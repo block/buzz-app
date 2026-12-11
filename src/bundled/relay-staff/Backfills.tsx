@@ -31,16 +31,18 @@ const LABELS: Record<BackfillAction, string> = {
   retry: "Retry",
   validate: "Validate",
 };
-const TONES: Record<BackfillState, "neutral" | "success" | "warning" | "danger"> =
-  {
-    pending: "neutral",
-    running: "neutral",
-    validating: "neutral",
-    paused: "warning",
-    blocked: "warning",
-    failed: "danger",
-    completed: "success",
-  };
+const TONES: Record<
+  BackfillState,
+  "neutral" | "success" | "warning" | "danger"
+> = {
+  pending: "neutral",
+  running: "neutral",
+  validating: "neutral",
+  paused: "warning",
+  blocked: "warning",
+  failed: "danger",
+  completed: "success",
+};
 const OUTCOMES: Record<BackfillControlDto["outcome"], string> = {
   applied: "done",
   unchanged: "already in that state",
@@ -83,7 +85,8 @@ export function Backfills() {
         <div className="flex flex-col gap-4">
           <div className="flex items-center gap-2">
             <p className="flex-1 text-body-sm text-secondary">
-              Progress counts only committed work. A backfill has no known total.
+              Progress counts only committed work. A backfill has no known
+              total.
             </p>
             <Button size="sm" variant="ghost" onClick={reload}>
               Refresh
@@ -161,15 +164,22 @@ export function Backfills() {
  * The last action's result. One the relay did not confirm stays held:
  * Send again repeats its request ID, Discard gives it up.
  */
-function LastControl({ write }: { write: ReturnType<typeof useWrite<Control>> }) {
+function LastControl({
+  write,
+}: {
+  write: ReturnType<typeof useWrite<Control>>;
+}) {
   const { held, busy, frozen } = write;
   const outcome = busy ? null : held?.outcome;
   const sent = held?.sent;
   if (!outcome || !sent) return null;
   const what = `${LABELS[sent.action]} ${sent.id}`;
   if (outcome.ok) {
-    const { outcome: result, detail, replayed } =
-      outcome.value as BackfillControlDto;
+    const {
+      outcome: result,
+      detail,
+      replayed,
+    } = outcome.value as BackfillControlDto;
     return (
       <p className="text-body-sm" role="status">
         {what}: {OUTCOMES[result]}

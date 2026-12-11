@@ -1587,6 +1587,37 @@ fn each_dto_field_and_status_is_checked() {
                 ("/channelId", s()),
                 ("/kind", json!("one")),
             ],
+            "listBackfills" => vec![
+                ("/backfills", json!(null)),
+                ("/backfills/0/state", json!("done")),
+                ("/backfills/0/state", json!(null)),
+                ("/backfills/0/items", json!("5")),
+                ("/backfills/0/retryEligible", json!("no")),
+                ("/backfills/0/claim", json!({"until": "t"})),
+                (
+                    "/backfills/0/validation",
+                    json!({"outcome": "current_state"}),
+                ),
+                (
+                    "/backfills/0/diagnosticValidation",
+                    json!({"outcome": "maybe", "at": "t", "requestId": "q"}),
+                ),
+                ("/backfills/0/lastError", s()),
+                ("/backfills/0/inBuild", json!(null)),
+                ("/backfills/0/registeredAt", json!(null)),
+            ],
+            // A control must echo its request, with an outcome its action has.
+            "controlBackfill" => vec![
+                ("/id", json!("other")),
+                ("/action", json!("resume")),
+                ("/requestId", json!("2f5b8f2e-3c1a-4c7e-9a43-2b6f0d1e9a11")),
+                ("/requestId", json!("q")),
+                ("/outcome", json!("conflict")),
+                ("/outcome", json!("success")),
+                ("/replayed", json!("no")),
+                ("/detail", json!(1)),
+                ("/backfill", json!({"id": "notes"})),
+            ],
             _ => vec![],
         }
     };
@@ -1907,7 +1938,8 @@ fn refused(status: &str, code: &str, answer: &str) -> Reply {
 async fn a_backfill_control_settles_only_on_an_answer_that_echoes_it() {
     use Category as C;
     let other = control("pause", "conflict").replace(ID, "2f5b8f2e-3c1a-4c7e-9a43-2b6f0d1e9a11");
-    let cases: Vec<(Reply, &str, Result<&str, (C, Option<&str>)>)> = vec![
+    type Want<'a> = Result<&'a str, (C, Option<&'a str>)>;
+    let cases: Vec<(Reply, &str, Want)> = vec![
         (
             refused(
                 "409 Conflict",

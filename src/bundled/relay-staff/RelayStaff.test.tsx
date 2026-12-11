@@ -4012,6 +4012,29 @@ it("a backfill that never started offers no Validate, and a deferred retry shows
   expect(screen.getByText(/Next retry/)).toBeInTheDocument();
 });
 
+it("a retried run shows its worker, its kept validation and a labelled last error", async () => {
+  routes.listBackfills = () =>
+    ok({
+      backfills: [
+        backfillRow({
+          state: "running",
+          claim: { owner: "relay-pod-7f9c", until: "2026-12-02T00:00:00Z" },
+          validation: {
+            outcome: "failure",
+            detail: "3 rows differ",
+            at: "2026-12-01T00:00:00Z",
+          },
+          lastError: "connection reset",
+        }),
+      ],
+    });
+  await openBackfills();
+  expect(await screen.findByText("relay-pod-7f9c")).toBeInTheDocument();
+  expect(screen.getByText("Validation")).toBeInTheDocument();
+  expect(screen.getByText("Last error")).toBeInTheDocument();
+  expect(screen.getByText("connection reset")).toBeInTheDocument();
+});
+
 it("Send again keeps focus and the last result while its resend is in flight", async () => {
   routes.listBackfills = () => ok({ backfills: [backfillRow()] });
   routes.controlBackfill = () =>

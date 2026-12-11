@@ -5,7 +5,6 @@ import { Button } from "../../shared/design-system/ui/Button";
 import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
 import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
 import { WarningCircleIcon } from "../../shared/design-system/icons";
-import { relativeTimestamp } from "../../shared/relative-timestamp";
 import type {
   BackfillAction,
   BackfillControlDto,
@@ -96,17 +95,13 @@ export function Backfills() {
       action,
       requestId: crypto.randomUUID(),
     });
+  // One stable place above the list, so a reload never remounts it and
+  // focus stays on Send again.
   const last = useLastControl(write);
-  // The last action shows on its backfill's row. Without that row (the list
-  // failed or no longer has it) it shows above, with its recovery.
-  const onRow =
-    last !== null &&
-    list.state === "ok" &&
-    list.value.backfills.some(({ id }) => id === last.id);
 
   return (
     <div className="flex flex-col gap-4">
-      {last && !onRow && last.node}
+      {last}
       <Loaded
         read={list}
         onRetry={reload}
@@ -130,11 +125,7 @@ export function Backfills() {
             ) : (
               <ul className="flex flex-col gap-4">
                 {backfills.map((backfill) => (
-                  <Backfill
-                    key={backfill.id}
-                    backfill={backfill}
-                    feedback={last?.id === backfill.id ? last.node : undefined}
-                  >
+                  <Backfill key={backfill.id} backfill={backfill}>
                     {canMutate &&
                       actions(backfill).map((action) => {
                         const missing =
@@ -238,46 +229,33 @@ function useLastControl(write: ReturnType<typeof useWrite<Control>>) {
       detail,
       replayed,
     } = outcome.value as BackfillControlDto;
-    return {
-      id: sent.id,
-      node: (
-        <div className="flex flex-wrap items-center gap-2">
-          <p className="text-body-sm" role="status">
-            {what}: {OUTCOMES[result]}
-            {detail ? ` (${detail})` : ""}
-            {replayed ? ". This repeats an earlier answer." : "."}
-          </p>
-          {recovery}
-        </div>
-      ),
-    };
-  }
-  return {
-    id: sent.id,
-    node: (
+    return (
       <div className="flex flex-wrap items-center gap-2">
-        <p
-          className="flex items-center gap-1.5 text-body-sm text-danger"
-          role="alert"
-        >
-          <WarningCircleIcon /> {what}: {describe(outcome.failure)}
+        <p className="text-body-sm" role="status">
+          {what}: {OUTCOMES[result]}
+          {detail ? ` (${detail})` : ""}
+          {replayed ? ". This repeats an earlier answer." : "."}
         </p>
         {recovery}
       </div>
-    ),
-  };
+    );
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <p
+        className="flex items-center gap-1.5 text-body-sm text-danger"
+        role="alert"
+      >
+        <WarningCircleIcon /> {what}: {describe(outcome.failure)}
+      </p>
+      {recovery}
+    </div>
+  );
 }
 
 /** A source position as the definition records it. */
 const position = (value: unknown) =>
   value === null || value === undefined ? "—" : JSON.stringify(value);
-
-/** A past instant as "3 hours ago", with the exact time on hover. */
-function Ago({ at }: { at: string }) {
-  const ms = new Date(at).getTime();
-  if (Number.isNaN(ms)) return <>{at}</>;
-  return <span title={absoluteTime(at)}>{relativeTimestamp(ms / 1000)}</span>;
-}
 
 /** A labelled value in a backfill's summary strip. */
 function Fact({
@@ -292,7 +270,7 @@ function Fact({
   return (
     <div className="flex min-w-0 flex-col gap-0.5">
       <span className="text-caption text-secondary">{label}</span>
-      <span className={`text-body-sm ${mono ? "truncate font-mono" : ""}`}>
+      <span className={`text-body-sm ${mono ? "break-all font-mono" : ""}`}>
         {children}
       </span>
     </div>
@@ -305,11 +283,9 @@ function Fact({
  */
 function Backfill({
   backfill: b,
-  feedback,
   children,
 }: {
   backfill: BackfillDto;
-  feedback: ReactNode;
   children: ReactNode;
 }) {
   const check = b.diagnosticValidation;
@@ -336,40 +312,34 @@ function Backfill({
           }
           subtitle={b.description || undefined}
           trailing={<span className="flex items-center gap-1">{children}</span>}
-          feedback={feedback || undefined}
         />
-        <div className="grid grid-cols-4 gap-4 py-3">
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] gap-4 py-3">
           <Fact label="Items">{b.items.toLocaleString()}</Fact>
           <Fact label="Batches">{b.batches.toLocaleString()}</Fact>
-          {b.completedAt ? (
-            <Fact label="Completed">
-              <Ago at={b.completedAt} />
-            </Fact>
-          ) : (
-            <Fact label="Started">
-              {b.startedAt ? <Ago at={b.startedAt} /> : "Not started"}
-            </Fact>
+          <Fact label="Started">
+            {b.startedAt ? time(b.startedAt) : "Not started"}
+          </Fact>
+          {b.completedAt && (
+            <Fact label="Completed">{time(b.completedAt)}</Fact>
           )}
-          {b.validation ? (
+          {b.validation && (
             <Fact label="Validation">
-              {b.validation.outcome === "success" ? "Passed " : "Failed "}
-              {b.validation.at && <Ago at={b.validation.at} />}
-            </Fact>
-          ) : (
-            <Fact label="Worker" mono={b.claim !== null}>
-              {b.claim?.owner ?? "—"}
+              {b.validation.outcome === "success" ? "Passed" : "Failed"}
+              {b.validation.at && ` ${time(b.validation.at)}`}
             </Fact>
           )}
+          <Fact label="Worker" mono={b.claim !== null}>
+            {b.claim?.owner ?? "—"}
+          </Fact>
         </div>
-        {b.lastError ? (
+        {b.lastError && (
           <PreferenceRow
             tone="danger"
-            title={b.lastError}
-            subtitle={retry ?? undefined}
+            title="Last error"
+            subtitle={b.lastError}
           />
-        ) : (
-          retry && <PreferenceRow title="Retry" subtitle={retry} />
         )}
+        {retry && <PreferenceRow title="Retry" subtitle={retry} />}
         {b.validation?.detail && (
           <PreferenceRow
             title="Validation detail"

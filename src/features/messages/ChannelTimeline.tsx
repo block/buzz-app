@@ -24,6 +24,7 @@ import {
   withoutStartingAgents,
 } from "./membership-rows";
 import {
+  agentsPostingAfter,
   useActivityPresentation,
   useStableRowActivity,
 } from "./activity-presentation";
@@ -920,6 +921,10 @@ function Timeline({
     chronologicalRows,
     queries.agentActivity,
     agentPubkeys,
+  );
+  const followingAgents = useMemo(
+    () => agentsPostingAfter(chronologicalRows, agentPubkeys),
+    [chronologicalRows, agentPubkeys],
   );
   // Relayed runs fold, focus and restore through the same disclosures as activity.
   const activity = useMemo(
@@ -1928,11 +1933,15 @@ function Timeline({
     let lastScrollTop = element.scrollTop;
     let readerMoved = false;
     const consumeMovement = (offset = element.scrollTop) => {
-      // Browser clamping after shrink is layout, not reader movement.
-      const baseline = Math.min(
-        lastScrollTop,
-        Math.max(0, element.scrollHeight - element.clientHeight, offset),
-      );
+      // Browser clamping after shrink is layout, not reader movement. Only an
+      // offset at the new maximum was clamped: a shrink in the same frame as a
+      // smooth scroll step can put the maximum between the last sample and the
+      // reader's new offset, and all of that step is still the reader's.
+      const maximum = Math.max(0, element.scrollHeight - element.clientHeight);
+      const baseline =
+        offset < maximum - 1
+          ? lastScrollTop
+          : Math.min(lastScrollTop, Math.max(maximum, offset));
       const delta = offset - baseline;
       if (delta) readerMoved = true;
       anchor.y -= delta;
@@ -2014,17 +2023,20 @@ function Timeline({
     measure();
     // Virtua committed sizes or offsets, or mounted rows.
     const listMutated = (rowsRestyled: boolean, rowsMounted = false) => {
-      consumeMovement();
-      // Ignore list-only pointer-events changes during input. A row's offsets
-      // can change even when the sum of its siblings' heights does not, and a
-      // held row the range had not mounted can mount at its index's size,
-      // changing neither.
+      // Ignore list-only pointer-events changes during input, and style
+      // changes inside a row. A row's offsets can change even when the sum of
+      // its siblings' heights does not, and a held row the range had not
+      // mounted can mount at its index's size, changing neither. A change that
+      // moves no row reads no geometry: reading scrollTop here would force a
+      // layout for each one. The next scroll event or correction takes up the
+      // reader's movement instead.
       if (
         list.style.height === height &&
         !rowsRestyled &&
         !(rowsMounted && !mounted)
       )
         return;
+      consumeMovement();
       height = list.style.height;
       measure();
       const row = top();
@@ -2928,6 +2940,10 @@ function Timeline({
                     `replied:${row.id}`,
                     presentation.repliedAgents.get(row.id),
                   )}
+                  followingAgents={stableActivity.agents(
+                    `following:${row.id}`,
+                    followingAgents.get(row.id),
+                  )}
                   stoppedRequest={stoppedRequest(row.id)}
                   recordedActivity={stableActivity.activity(
                     row.id,
@@ -3021,6 +3037,7 @@ function Timeline({
                     {"gutter" in disclosure ? (
                       <GutterMarkRun
                         rows={disclosure.gutter}
+                        gutterMarks={extensions?.gutterMarks}
                         session={queries}
                         profiles={profiles}
                         agentPubkeys={agentPubkeys}

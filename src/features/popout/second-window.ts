@@ -37,8 +37,10 @@ type Message =
   | { type: "closed" }
   | { type: "close" }
   | { type: "focus" }
-  /** The person clicked or typed in main, so main keeps focus. */
-  | { type: "busy" };
+  /** The side window has loaded and asks whether it may come forward. */
+  | { type: "ready" }
+  /** Main's answer: the person clicked or typed in main since Pop out. */
+  | { type: "settle"; busy: boolean };
 
 const channelName = "buzz.side-window";
 type Listener = () => void;
@@ -47,7 +49,8 @@ let open = secondaryWindow;
 /** The community the side window's sidebar shows, as its sidebar scope. */
 let shown: string | undefined;
 let channel: BroadcastChannel | undefined;
-let mainBusy = false;
+/** In main: when Pop out was asked, and whether input in main followed. */
+let opening: { busy: boolean } | undefined;
 
 function setOpen(next: boolean, scope = next ? shown : undefined) {
   if (open === next && shown === scope) return;
@@ -85,30 +88,29 @@ if (typeof BroadcastChannel !== "undefined" && typeof window !== "undefined") {
       if (message.type === "ping") post({ type: "open", scope: shown });
       else if (message.type === "close") closeSelf();
       else if (message.type === "focus") focusSelf();
-      else if (message.type === "busy") mainBusy = true;
+      else if (message.type === "settle" && !message.busy) focusSelf();
       return;
     }
-    if (message.type === "open") setOpen(true, message.scope);
+    if (message.type === "ready") {
+      post({ type: "settle", busy: !!opening?.busy });
+      opening = undefined;
+    } else if (message.type === "open") setOpen(true, message.scope);
     else if (message.type === "closed") setOpen(false);
   };
   if (secondaryWindow) {
     // Main reacts to the window opening (its sidebar changes) and can take
-    // focus back; come forward once it has.
-    window.addEventListener(
-      "load",
-      () =>
-        setTimeout(() => {
-          if (!mainBusy) focusSelf();
-        }, 400),
-      { once: true },
-    );
+    // focus back; once that settles, come forward unless the person has
+    // since clicked or typed in main.
+    const ready = () => setTimeout(() => post({ type: "ready" }), 400);
+    // Module scripts can run after the page has already loaded.
+    if (document.readyState === "complete") ready();
+    else window.addEventListener("load", ready, { once: true });
     post({ type: "open" });
     window.addEventListener("pagehide", () => post({ type: "closed" }));
   } else {
     post({ type: "ping" });
-    // While the side window loads, a click or key in main means main keeps focus.
     const busy = () => {
-      if (open) post({ type: "busy" });
+      if (opening) opening.busy = true;
     };
     window.addEventListener("pointerdown", busy, true);
     window.addEventListener("keydown", busy, true);
@@ -145,6 +147,7 @@ export const sideWindow = {
       focusSelf();
       return true;
     }
+    if (!open) opening = { busy: false };
     if (isTauri()) {
       void invoke("side_window_open").catch((error) =>
         console.error("Couldn't open the side window", error),

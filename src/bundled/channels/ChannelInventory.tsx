@@ -893,10 +893,9 @@ export function ChannelInventory({
     kind: NonNullable<typeof chatTool>["kind"],
   ) => {
     const visit = navigator.snapshot().attempt.signal;
-    const container = null;
     requestAnimationFrame(() => {
       if (mounted.current && !visit.aborted)
-        setChatTool({ channel, kind, visit, container });
+        setChatTool({ channel, kind, visit, container: null });
     });
   };
   const [createChannelOpen, setCreateChannelOpen] = useState(false);
@@ -1950,14 +1949,13 @@ export function ChannelInventory({
       }
     | undefined
   >(undefined);
-  const actionsContainer = null;
   useLayoutEffect(() => {
     if (actionsChannel && actionsMenuContent !== undefined) {
       lastActionsMenu.current = {
         channelId: actionsChannel.id,
         label: `Actions for ${actionsChannel.name}`,
         content: actionsMenuContent,
-        container: actionsContainer,
+        container: null,
       };
     }
   }, [actionsChannel, actionsMenuContent]);
@@ -1966,7 +1964,7 @@ export function ChannelInventory({
         channelId: actionsChannel.id,
         label: `Actions for ${actionsChannel.name}`,
         content: actionsMenuContent,
-        container: actionsContainer,
+        container: null,
       }
     : lastActionsMenu.current;
   const activeContextMenu =

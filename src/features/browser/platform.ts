@@ -1,4 +1,5 @@
 import type { BuilderlabViewerSession } from "./api";
+import { secondaryWindow } from "../popout/second-window";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 const MAX_URL_BYTES = 2048;
 const encoder = new TextEncoder();
@@ -139,7 +140,9 @@ function normalizedUrl(url: string): string {
 }
 
 export function createBrowserPlatform(): BrowserPlatform {
+  // The embedded browser attaches to main, so the side window opens links outside.
   const available =
+    !secondaryWindow &&
     isTauri() &&
     typeof navigator !== "undefined" &&
     /Mac/i.test(navigator.platform);

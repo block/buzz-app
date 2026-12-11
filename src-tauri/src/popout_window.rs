@@ -64,7 +64,8 @@ fn open<R: Runtime>(
 /// which the page runs in its secondary role (no notifications, local agents
 /// or host processes of its own). Opening it again brings it forward.
 #[tauri::command]
-pub(crate) fn side_window_open<R: Runtime>(window: WebviewWindow<R>) -> Result<(), String> {
+// Async: building a webview inside a synchronous command deadlocks WebView2.
+pub(crate) async fn side_window_open<R: Runtime>(window: WebviewWindow<R>) -> Result<(), String> {
     if window.label() != "main" {
         return Err("Only the main window opens the side window".into());
     }

@@ -42,7 +42,7 @@ const plugin = {
 const consumerPlugin = {
   ...plugin,
   manifest: { id: "example.dispatch", name: "Dispatch", apiVersion: 1 },
-};
+} satisfies PluginInfo;
 const row = {
   resource,
   source: "  {opaque:é}  ",

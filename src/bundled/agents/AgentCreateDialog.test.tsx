@@ -3680,37 +3680,67 @@ describe("Recommended setup", () => {
   });
 });
 
-it("creates what an edited form asks for instead of retrying the agent adopted for the earlier request", async () => {
-  const localType = carrying("test/local", "Local", false);
-  const onAdopted = vi
-    .fn<(adopted: { pubkey: string }) => Promise<void>>()
-    .mockRejectedValueOnce(new Error("Not available here yet."));
-  const { agents, dialog, user } = setup(
-    [localType],
-    async (input) => {
-      if (input.name === "Nova") throw new AdoptExistingAgent("9".repeat(64));
-      return made;
+it.each([
+  {
+    edited: "name",
+    edit: async (
+      dialog: HTMLElement,
+      user: ReturnType<typeof userEvent.setup>,
+    ) => {
+      const name = within(dialog).getByLabelText("Name");
+      await user.clear(name);
+      await user.type(name, "Vega");
     },
-    undefined,
-    undefined,
-    undefined,
-    { onAdopted },
-  );
-  const name = within(dialog).getByLabelText("Name");
-  await user.type(name, "Nova");
-  await user.click(createButton());
-  expect(await within(dialog).findByRole("alert")).toHaveTextContent(
-    "Not available here yet.",
-  );
-  await user.clear(name);
-  await user.type(name, "Vega");
-  await user.click(createButton());
-  await waitFor(() => expect(agents.create).toHaveBeenCalledTimes(2));
-  expect(agents.create).toHaveBeenLastCalledWith(
-    expect.objectContaining({ name: "Vega" }),
-  );
-  expect(onAdopted).toHaveBeenCalledOnce();
-});
+    asked: { type: "test/local", name: "Vega" },
+  },
+  {
+    edited: "harness",
+    edit: async (
+      dialog: HTMLElement,
+      user: ReturnType<typeof userEvent.setup>,
+    ) => {
+      await user.click(
+        within(dialog).getByRole("combobox", { name: "Harness" }),
+      );
+      await user.click(await screen.findByRole("option", { name: "Other" }));
+    },
+    asked: { type: "test/other", name: "Nova" },
+  },
+])(
+  "creates what a form with an edited $edited asks for instead of retrying the agent adopted for the earlier request",
+  async ({ edit, asked }) => {
+    const onAdopted = vi
+      .fn<(adopted: { pubkey: string }) => Promise<void>>()
+      .mockRejectedValueOnce(new Error("Not available here yet."));
+    const { agents, dialog, user } = setup(
+      [
+        carrying("test/local", "Local", false),
+        carrying("test/other", "Other", false),
+      ],
+      async (input) => {
+        if (input.type === "test/local" && input.name === "Nova")
+          throw new AdoptExistingAgent("9".repeat(64));
+        return made;
+      },
+      undefined,
+      undefined,
+      undefined,
+      { onAdopted },
+    );
+    await user.type(within(dialog).getByLabelText("Name"), "Nova");
+    await user.click(createButton());
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "Not available here yet.",
+    );
+    await edit(dialog, user);
+    await user.click(createButton());
+    await waitFor(() => expect(agents.create).toHaveBeenCalledTimes(2));
+    expect(agents.create).toHaveBeenLastCalledWith(
+      expect.objectContaining(asked),
+    );
+    expect(onAdopted).toHaveBeenCalledOnce();
+  },
+);
 
 it("stays open with the error and tries again when the adopted agent is not available yet", async () => {
   const localType = carrying("test/local", "Local", false);

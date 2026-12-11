@@ -434,6 +434,9 @@ function ActivityPopupBody({
   // one row, unless a reply mentions the viewer. They stay unread.
   const listed = items.filter((item) => !item.agentsOnly || item.mention);
   const folded = items.filter((item) => item.agentsOnly && !item.mention);
+  // The fold sets agent updates apart from the rest. With nothing else to
+  // show, its rows are the list.
+  const unfolded = !activeAgents.length && !mentions.length && !listed.length;
   const [expanded, setExpanded] = useState(false);
   const foldId = useId();
   const threadRow = (item: ThreadActivityItem) => (
@@ -535,7 +538,8 @@ function ActivityPopupBody({
             Unread threads
           </h2>
           {listed.map(threadRow)}
-          {folded.length > 0 && (
+          {unfolded && folded.map(threadRow)}
+          {!unfolded && folded.length > 0 && (
             <>
               <div className={activityStyles.activityItem}>
                 <NavigationItem

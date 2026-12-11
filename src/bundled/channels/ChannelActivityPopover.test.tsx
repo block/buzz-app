@@ -570,6 +570,81 @@ test("threads only agents replied to fold into one row that expands in place, an
   expect(openThread).toHaveBeenCalledExactlyOnceWith(report);
 });
 
+test("with only agent updates to show, their threads are listed without a fold", async () => {
+  const user = userEvent.setup();
+  const agent = "a".repeat(64);
+  const thread = (
+    rootId: string,
+    preview: string,
+    createdAt: number,
+  ): ThreadActivityItem => ({
+    channelId: "studio",
+    rootId,
+    latestMessageId: `${rootId}-reply`,
+    authorId: agent,
+    createdAt,
+    preview,
+    unreadCount: 1,
+    agentsOnly: true,
+  });
+  const snapshot: ThreadActivitySnapshot = {
+    channelId: "studio",
+    items: [
+      thread("report", "The telemetry work is complete", 5),
+      thread("checks", "CI is green again", 2),
+    ],
+    coverage: "observed",
+    freshness: "observed",
+  };
+  const profiles = new Map([[agent, { name: "Zoord", isAgent: true }]]);
+  const session = {
+    agentChoices: { snapshot: () => ({ identities: [] }) },
+    unread: {
+      activity: () => snapshot,
+      inbox: () => ({
+        status: "ready" as const,
+        items: [],
+        freshness: "unknown" as const,
+      }),
+      subscribeInbox: () => () => {},
+      subscribeActivity: () => () => {},
+    },
+    agentActivity: {
+      snapshot: () => ({ records: [], turns: [], typing: [] }),
+      subscribe: () => () => {},
+    },
+    profiles: {
+      snapshot: () => profiles,
+      subscribe: () => () => {},
+      ensure: async () => {},
+    },
+    inboxFeed: settledFeed,
+    media: (url: string) => url,
+  } as unknown as RelaySession;
+  render(
+    <ChannelActivityPopover
+      session={session}
+      channelId="studio"
+      channelName="Studio"
+      trigger={<Button>Activity</Button>}
+      onOpenThread={vi.fn()}
+      onOpenMention={vi.fn()}
+    />,
+  );
+  await user.hover(screen.getByRole("button", { name: "Activity" }));
+  const popup = await screen.findByRole("dialog", {
+    name: "Activity in Studio",
+  });
+  expect(
+    within(popup)
+      .getAllByRole("button", { name: /^Open unread thread|agent updates$/ })
+      .map((row) => row.getAttribute("aria-label") ?? row.textContent),
+  ).toEqual([
+    "Open unread thread from Zoord: The telemetry work is complete",
+    "Open unread thread from Zoord: CI is green again",
+  ]);
+});
+
 test("a mention whose edits or deletions are unchecked shows the Inbox placeholder until they settle", async () => {
   const user = userEvent.setup();
   const body = "@you can you sign off?";

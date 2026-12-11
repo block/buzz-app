@@ -107,6 +107,15 @@ it("keeps menu choices in sync with ordinary, needs-you and working sidebar indi
     screen.getByRole("img", { name: /1 observed unread/ }),
   ).toBeInTheDocument();
   expect(item.querySelector("[data-channel-needs-you]")).toBeNull();
+  // A followed thread only agents replied in still needs you, but says so.
+  act(() => {
+    setInbox([{ unreadCount: 1, thread: true, agentsOnly: true }]);
+    publish();
+  });
+  expect(item.querySelector("[data-channel-needs-you]")).toBeInTheDocument();
+  expect(
+    screen.getByRole("img", { name: "1 unread from agents" }),
+  ).toBeInTheDocument();
   act(() => {
     unread = { ...unread, attentionCount: 1 };
     activity = {

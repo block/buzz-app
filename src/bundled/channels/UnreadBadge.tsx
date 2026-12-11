@@ -65,7 +65,8 @@ export function useUnreadState(
   return { snapshot, count, manual, unread, ordinary, muted };
 }
 
-const needsYouLabel = (count: number) => `${count} unread`;
+const needsYouLabel = (count: number, agentsOnly = false) =>
+  `${count} unread${agentsOnly ? " from agents" : ""}`;
 
 export function UnreadBadge({
   session,
@@ -111,8 +112,8 @@ export function UnreadBadge({
   // it replaces the observed count; a manual mark still adds its note.
   const status = needs.waiting
     ? manual
-      ? `${needsYouLabel(needs.count)}. ${unreadLabel}`
-      : needsYouLabel(needs.count)
+      ? `${needsYouLabel(needs.count, !!needs.agentsOnly)}. ${unreadLabel}`
+      : needsYouLabel(needs.count, !!needs.agentsOnly)
     : unreadLabel;
   const dot = labelUnread === "ordinary" && !preserveUnread;
   return (
@@ -146,6 +147,8 @@ export function UnreadBadge({
         <span
           className={dot ? styles.needsYouDot : undefined}
           data-channel-needs-you=""
+          // Only agents replied: still a cue, but a faint one.
+          data-agents-only={needs.agentsOnly}
           aria-hidden="true"
         />
       )}

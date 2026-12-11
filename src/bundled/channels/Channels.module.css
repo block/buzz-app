@@ -912,6 +912,10 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
   border-radius: 50%;
   background: var(--affordance-prominent-mark);
 }
+/* Only agents and workflows replied: no person is waiting on you. */
+.needsYouDot[data-agents-only] {
+  background: var(--text-quiet-control);
+}
 .activityStale {
   margin: 0;
   padding: var(--space-1h) var(--space-3);

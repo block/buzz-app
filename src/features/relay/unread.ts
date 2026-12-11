@@ -1988,6 +1988,33 @@ export function createUnread({
                 messageId: lastReply.event.id,
               });
             const shownRow = rowsById.get(shown.id);
+            const manual =
+              !!reads.localUnread(targetKey(target)) ||
+              readThrough.some(
+                ({ target }) => !!reads.localUnread(targetKey(target)),
+              ) ||
+              (timeline &&
+                (entries.some(
+                  (entry) => !!reads.localUnread(`msg:${entry.event.id}`),
+                ) ||
+                  // A Solo chat marked unread as a whole: the mark that
+                  // bolds its row also makes it need you.
+                  snapshot({ kind: "channel", channelId: channel.id })
+                    .manual !== "none"));
+            // The thread activity fold's rule: an agent's owner is verified,
+            // a workflow's is the relay's; anyone else is a person.
+            const agentsOnly =
+              !dm &&
+              !timeline &&
+              !manual &&
+              unread.length > 0 &&
+              unread.every(
+                ({ event, parentId, mentioned }) =>
+                  parentId !== undefined &&
+                  !mentioned &&
+                  (!!workflowOwner(event, workflowAuthority) ||
+                    !!recordedOwner(messageAuthor(event, signingAuthority))),
+              );
             return Object.freeze({
               id: `${channel.id}:${id}`,
               channelId: channel.id,
@@ -2037,19 +2064,8 @@ export function createUnread({
               ),
               thread: entries.some((entry) => entry.parentId !== undefined),
               unreadCount: unread.length,
-              manual:
-                !!reads.localUnread(targetKey(target)) ||
-                readThrough.some(
-                  ({ target }) => !!reads.localUnread(targetKey(target)),
-                ) ||
-                (timeline &&
-                  (entries.some(
-                    (entry) => !!reads.localUnread(`msg:${entry.event.id}`),
-                  ) ||
-                    // A Solo chat marked unread as a whole: the mark that
-                    // bolds its row also makes it need you.
-                    snapshot({ kind: "channel", channelId: channel.id })
-                      .manual !== "none")),
+              manual,
+              ...(agentsOnly ? { agentsOnly: true as const } : {}),
               ...(timeline ? { timeline: true as const } : {}),
               readThrough: freezeArray(
                 readThrough.map((step) =>

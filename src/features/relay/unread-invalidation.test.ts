@@ -19,6 +19,7 @@ import {
   type Key,
 } from "./testing";
 import { DiscoveryState } from "./discovery";
+import { needsYou } from "./inbox";
 import { createUnread } from "./unread";
 
 const owners: ReturnType<typeof createUnread>[] = [];
@@ -460,7 +461,7 @@ it.each(["deny", "omit", "all"] as const)(
   },
 );
 
-it("marks thread activity agent-only once every unread reply author's agent owner is verified, until a person replies", async () => {
+it("marks thread activity, and what needs you, agent-only once every unread reply author's agent owner is verified, until a person replies", async () => {
   const first = keypair(),
     second = keypair(),
     person = keypair();
@@ -485,6 +486,7 @@ it("marks thread activity agent-only once every unread reply author's agent owne
     reply(second, "The build is green", 14),
   ]);
   const item = () => h.unread.activity("c0").items?.[0];
+  const needs = () => needsYou(h.unread.inbox(), "c0");
   // Both cold: the item names every author whose profile decides it, not
   // only the newest one, so a view can load them all.
   expect(item()).toMatchObject({
@@ -493,17 +495,21 @@ it("marks thread activity agent-only once every unread reply author's agent owne
     replyAuthorIds: [first.pubkey, second.pubkey].sort(),
   });
   expect(item()).not.toHaveProperty("agentsOnly");
+  expect(needs()).toEqual({ waiting: true, count: 2 });
   // Until each owner is verified, its agent counts as a person.
   verified.set(second.pubkey, h.viewer.pubkey);
   notify();
   expect(item()).not.toHaveProperty("agentsOnly");
+  expect(needs()).toEqual({ waiting: true, count: 2 });
   verified.set(first.pubkey, h.viewer.pubkey);
   notify();
   expect(item()).toMatchObject({ unreadCount: 2, agentsOnly: true });
+  expect(needs()).toEqual({ waiting: true, count: 2, agentsOnly: true });
   h.owner.accept([reply(person, "Thanks, merging", 15)]);
   expect(item()).toMatchObject({
     unreadCount: 3,
     replyAuthorIds: [first.pubkey, second.pubkey, person.pubkey].sort(),
   });
   expect(item()).not.toHaveProperty("agentsOnly");
+  expect(needs()).toEqual({ waiting: true, count: 3 });
 });

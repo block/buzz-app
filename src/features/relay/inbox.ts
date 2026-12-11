@@ -50,6 +50,10 @@ export type InboxItem = Readonly<{
   thread: boolean;
   unreadCount: number;
   manual: boolean;
+  /** Every unread message is a reply from a workflow or an agent with a
+   * verified owner, none mentions the viewer, and nothing is marked unread:
+   * no person is waiting on the viewer here. Never set on a DM. */
+  agentsOnly?: true;
   /** A session's top-level timeline row: its explicit read is one
    * `markTimelineRead` over `messageIds`, and `readThrough` is empty. */
   timeline?: true;
@@ -89,19 +93,30 @@ export function activityCount(
  * you, or a reply in a thread you follow. Ordinary channel backlog never
  * does; it only makes a row bold.
  */
-export type NeedsYou = Readonly<{ waiting: boolean; count: number }>;
+export type NeedsYou = Readonly<{
+  waiting: boolean;
+  count: number;
+  /** Every conversation that needs you is `agentsOnly`: only agents and
+   * workflows replied, so its cue can stay faint. */
+  agentsOnly?: true;
+}>;
 
 export const nothingNeedsYou: NeedsYou = Object.freeze({
   waiting: false,
   count: 0,
 });
 
-const waitingByCount = new Map<number, NeedsYou>();
-function waitingNeedsYou(count: number): NeedsYou {
-  let entry = waitingByCount.get(count);
+const waitingByCount = new Map<string, NeedsYou>();
+function waitingNeedsYou(count: number, agentsOnly: boolean): NeedsYou {
+  const key = `${count}:${agentsOnly}`;
+  let entry = waitingByCount.get(key);
   if (!entry) {
-    entry = Object.freeze({ waiting: true, count });
-    waitingByCount.set(count, entry);
+    entry = Object.freeze({
+      waiting: true,
+      count,
+      ...(agentsOnly ? { agentsOnly: true as const } : {}),
+    });
+    waitingByCount.set(key, entry);
   }
   return entry;
 }
@@ -115,18 +130,20 @@ const needsYouCache = new WeakMap<
 function needsYouByChannel(inbox: InboxSnapshot) {
   let channels = needsYouCache.get(inbox);
   if (!channels) {
-    const counts = new Map<string, number>();
+    const counts = new Map<string, { count: number; agentsOnly: boolean }>();
     for (const item of inbox.items)
-      if (hasUnread(item))
-        counts.set(
-          item.channelId,
+      if (hasUnread(item)) {
+        const known = counts.get(item.channelId);
+        counts.set(item.channelId, {
           // Marked unread with nothing counted still counts the one marked.
-          (counts.get(item.channelId) ?? 0) + Math.max(item.unreadCount, 1),
-        );
+          count: (known?.count ?? 0) + Math.max(item.unreadCount, 1),
+          agentsOnly: (known?.agentsOnly ?? true) && !!item.agentsOnly,
+        });
+      }
     channels = new Map(
-      [...counts].map(([channelId, count]) => [
+      [...counts].map(([channelId, { count, agentsOnly }]) => [
         channelId,
-        waitingNeedsYou(count),
+        waitingNeedsYou(count, agentsOnly),
       ]),
     );
     needsYouCache.set(inbox, channels);

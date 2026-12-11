@@ -716,13 +716,11 @@ it.each(["accessories", "gutterMarks"] as const)(
   async (registry) => {
     const register = (ctx: Context) => {
       if (registry === "gutterMarks") {
-        const Badge = ctx.conversation.ui.SubtaskIcon;
-        if (!Badge) throw new Error("The host must provide its subtask icon");
         ctx.conversation.registerGutterMark?.({
-          id: "task",
-          title: "Task",
+          id: "review",
+          title: "Review",
           matches: () => true,
-          badge: Badge,
+          badge: Component,
           open: () => false,
         });
       } else

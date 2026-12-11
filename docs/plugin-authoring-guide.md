@@ -436,8 +436,10 @@ for several threads always expand. Reply and the reply count always open the
 host thread. Without a matching
 contribution, the host uses its thread badge and thread destination.
 
-The optional `ctx.conversation.ui.SubtaskIcon` supplies the host's decorative
-subtask badge; check it before use on older hosts.
+Ship your own artwork for `badge`, such as an inline `svg` drawn in
+`currentColor` at `1em`, as you do for other icons. The host doesn't supply
+badge icons. `ctx.conversation.ui.SubtaskIcon` is deprecated: it remains only
+so plugins that already use it keep their badge, and may be absent.
 
 ### Route a message link to your page
 

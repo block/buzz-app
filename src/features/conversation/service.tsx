@@ -159,7 +159,12 @@ export type Conversation = {
    * composer's checks. Rejects when the session can't send it. */
   publish(session: RelaySession, message: OutgoingMessage): Promise<string>;
   ui: {
-    /** Decorative task badge; absent on hosts from before gutter contributions. */
+    /**
+     * @deprecated Pass your own artwork as a gutter mark's `badge` or a
+     * message action's `icon`. Kept so plugins built against it keep their
+     * badge; it was never a general icon set. Absent on hosts from before
+     * gutter contributions.
+     */
     readonly SubtaskIcon?: ForwardRefExoticComponent<IconProps> | undefined;
     /** Host member picker, with optional plugin-owned actions, settings and link. */
     MembersDialog: ComponentType<ChannelMembersDialogProps>;

@@ -275,6 +275,8 @@ export function agentConfigs(
   const sidesOf = new Map<string, ReadonlyMap<Side, WriteSide>>();
   /** Each agent's attach in flight; attaches chain, so two never race. */
   const running = new Map<string, Promise<void>>();
+  /** Agents whose last attach failed, for the next attach to retry. */
+  const failed = new Set<string>();
   /** Agents whose queued attach hasn't begun. */
   const queued = new Set<string>();
   /** History changes without a new head, by `channel d`, so History reloads
@@ -505,7 +507,9 @@ export function agentConfigs(
         const agent = agents.get(pubkey);
         return agent && attach(agent, bind);
       })
+      .then(() => void failed.delete(pubkey))
       .catch((error: unknown) => {
+        failed.add(pubkey);
         // Stays as it was: retried on the next connection or discovery.
         console.warn("Agent config channel was not attached", error);
       })
@@ -547,7 +551,7 @@ export function agentConfigs(
             ? start(agent.pubkey, group)
             : gained.includes(agent) ||
                 // Its last attach failed: try it again.
-                (!bindings.has(agent.pubkey) && !running.has(agent.pubkey))
+                (failed.has(agent.pubkey) && !running.has(agent.pubkey))
               ? start(agent.pubkey)
               : running.get(agent.pubkey),
         ),
@@ -744,6 +748,7 @@ export function agentConfigs(
       if (channel) sync.unbind(channel.id);
       agents.delete(pubkey);
       bindings.delete(pubkey);
+      failed.delete(pubkey);
       sidesOf.delete(pubkey);
       input.changed();
     },

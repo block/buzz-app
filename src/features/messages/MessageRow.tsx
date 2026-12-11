@@ -116,7 +116,12 @@ import { useReferenceDirectory } from "./ReferenceText";
 import { withoutRelayNotice } from "../relay/relayed-from";
 import { EditedMarker, MessageMarkdown } from "./MessageMarkdown";
 import { type DetailsState, DetailsMessage } from "./DetailsMessage";
-import { MessageAttachments, useAttachmentGroups } from "./MessageAttachments";
+import {
+  attachmentCards,
+  inRail,
+  MessageAttachments,
+  useAttachmentGroups,
+} from "./MessageAttachments";
 import { createMediaSeek, type MediaSeek } from "./collapsed-media";
 import { useComposerScope } from "./composer-overlay";
 import {
@@ -938,16 +943,33 @@ function MessageRowContent({
     keepMounted: keepRowMounted,
     onOpenMediaReview,
   };
-  const attachmentContent = (copied = false) =>
-    attachmentGroups.some(
+  const copiedGroups = (copied: boolean) =>
+    attachmentGroups.filter(
       (group) => copiedUrls.has(group[0]?.url ?? "") === copied,
-    ) && (
+    );
+  const railCards = (copied = false) =>
+    attachmentCards({
+      ...attachmentList,
+      attachments: copiedGroups(copied).filter(inRail).flat(),
+      onLent: trackLent,
+    });
+  const railProps = {
+    messageId: row.id,
+    onOpenLink: openLink,
+    list: observeAttachments,
+    onMedia: trackMedia,
+    brief: row.audience === "details" ? row.id : undefined,
+  };
+  const copiedCards = railCards(true);
+  const cards = railCards();
+  const attachmentContent = (copied = false) =>
+    copiedGroups(copied).some((group) => !inRail(group)) && (
       <MessageAttachments
         {...attachmentList}
-        groups={attachmentGroups.filter(
-          (group) => copiedUrls.has(group[0]?.url ?? "") === copied,
-        )}
+        groups={copiedGroups(copied).filter((group) => !inRail(group))}
         forwarded={copied}
+        // A forward keeps its list.
+        masonry={!copied}
         mode={mediaMode}
         scope={scope}
         mediaSeek={mediaSeek}
@@ -995,7 +1017,19 @@ function MessageRowContent({
           snapshot={row.forward.snapshot}
           session={session}
           onOpenLink={openLink}
-          attachments={attachmentContent(true)}
+          attachments={
+            <>
+              {attachmentContent(true)}
+              {copiedCards.length > 0 && (
+                <LinkPreviews
+                  {...railProps}
+                  links={[]}
+                  registry={undefined}
+                  attachments={copiedCards}
+                />
+              )}
+            </>
+          }
         >
           <MessageMarkdown
             directory={directory}
@@ -1869,19 +1903,19 @@ function MessageRowContent({
                   {reactionsInBubble && !withoutReactions && reactionContent}
                 </div>
               )}
-              {previewed.length > 0 && (
+              {attachmentContent()}
+              {(previewed.length > 0 || cards.length > 0) && (
                 <LinkDismissalScope row={shown} session={session}>
                   <LinkPreviews
+                    {...railProps}
                     links={previewed}
-                    messageId={row.id}
                     registry={linkPreviewRegistry}
-                    onOpenLink={openLink}
                     settings={extensions?.settings}
+                    attachments={cards}
                     align={viewerAligned ? "end" : "start"}
                   />
                 </LinkDismissalScope>
               )}
-              {attachmentContent()}
               {!editedInBody && !editedInBubble && shown.edited && (
                 <EditedMarker />
               )}

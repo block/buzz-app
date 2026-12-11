@@ -108,6 +108,10 @@ export type AttachmentRendererProps = Readonly<{
   message?: ChannelMessage | undefined;
   FileCard?: ComponentType<FileCardProps> | undefined;
   onRemove?: (() => void) | undefined;
+  /** The slot the host draws the card in, present only when its renderer
+   * sets `rail` and the card sits in a message's preview rail, as
+   * `LinkPreviewProps.size` is. Buzz 1.0.16 and later. */
+  size?: "small" | undefined;
 }> &
   TargetOpener;
 export type AttachmentRenderer = Readonly<{
@@ -116,6 +120,12 @@ export type AttachmentRenderer = Readonly<{
   matches(attachment: Attachment): boolean;
   /** Claim strength when several renderers match an attachment; see `MatchOrder`. */
   order?: MatchOrder<Attachment> | undefined;
+  /** Opts a file or audio card into the message's preview rail, as
+   * `LinkPreviewRenderer.rail` does: the host gives it the small slot, clips
+   * whatever draws past it and passes `size`. Images and videos stay out of
+   * the rail. Buzz 1.0.16 and later; set `minBuzzVersion` rather than
+   * checking. */
+  rail?: true | undefined;
   component: ComponentType<AttachmentRendererProps>;
 }>;
 export type ReactionToolProps = Readonly<{

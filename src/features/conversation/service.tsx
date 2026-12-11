@@ -183,8 +183,8 @@ export type Conversation = {
     /** The host's card for a preview rail's small slot: a tile, a title, a
      * caption, an optional status and one action. A link preview renderer
      * that sets `rail` can draw it to look like the host's own cards.
-     * Absent on hosts that predate it. */
-    SmallCard?: (props: SmallCardProps) => ReactNode;
+     * Buzz 1.0.16 and later; set `minBuzzVersion` rather than checking. */
+    SmallCard: (props: SmallCardProps) => ReactNode;
     /** Controlled native reply grouping for caller-owned retained readers. */
     ReplyBranch: typeof ReplyBranch;
     /** Native reply summary from the caller's count and participant facts. */

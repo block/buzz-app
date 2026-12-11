@@ -590,11 +590,19 @@ and passes `size: "small"`. Hosts that predate it ignore `rail` and pass no
 8. **Leave room for remove.** When `dismiss` is present, the top-right
    28 × 28 corner holds the remove control.
 
+A message's files and audio clips sit in the same rail, ahead of its link
+cards. An attachment renderer for them can set `rail: true` too: the host
+gives its card the slot and passes `size: "small"` there, and the rules above
+apply. Photos and videos stay out of the rail, above it. Like `SmallCard`,
+this needs Buzz 1.0.16, so set `"minBuzzVersion": "1.0.16"`.
+
 `ctx.conversation.ui.SmallCard` follows all of these, so drawing it is the
 simplest way to opt in. Pass it `url`, `open` and `dismiss` from your props,
 then `title`, and optionally `caption`, `image` or `icon` for the tile,
-`status` and `action`. Its look may change; its props won't. It is absent on
-hosts that predate it, so check for it before you set `rail`:
+`status` and `action`. Its look may change; its props won't. Buzz 1.0.16 is
+the first release with it, so set `"minBuzzVersion": "1.0.16"` in your
+manifest and draw only the rail card. An older Buzz keeps the version of your
+plugin it already has, so it never draws a half-migrated card:
 
 ```tsx
 const { SmallCard } = ctx.conversation.ui;
@@ -602,20 +610,17 @@ ctx.conversation.registerLinkPreview({
   id: "issues",
   title: "Issues",
   matches: (url) => url.startsWith("https://tracker.example.com/issues/"),
-  ...(SmallCard ? { rail: true } : {}),
-  component: ({ url, open, dismiss }) =>
-    SmallCard ? (
-      <SmallCard
-        url={url}
-        open={open}
-        dismiss={dismiss}
-        title="Upload retries twice"
-        caption="tracker.example.com · #42"
-        status="Open"
-      />
-    ) : (
-      <OwnCard url={url} open={open} />
-    ),
+  rail: true,
+  component: ({ url, open, dismiss }) => (
+    <SmallCard
+      url={url}
+      open={open}
+      dismiss={dismiss}
+      title="Upload retries twice"
+      caption="tracker.example.com · #42"
+      status="Open"
+    />
+  ),
 });
 ```
 

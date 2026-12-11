@@ -21,8 +21,11 @@ import {
   type DeliveryMode,
   type Expressions,
   type GatewayIntegration,
+  expressionsBody,
   gatewayMessage,
   httpsOrigin,
+  type IntegrationSettings,
+  integrationSettings,
   listGatewayIntegrations,
   notApplied,
   PROVIDER_DEFAULTS,
@@ -122,45 +125,77 @@ function Secret({
   gateway,
   relay,
   provider,
-  registered,
+  integrationId,
+  initialRevision,
   onSaved,
+  reset = false,
 }: {
   gateway: Gateway;
   relay: string;
   provider: WebhookGatewayProvider;
-  registered: Registered;
-  onSaved: (registered: Registered) => void;
+  integrationId: string;
+  initialRevision?: number | undefined;
+  onSaved?: ((settings: unknown) => void) | undefined;
+  reset?: boolean;
 }) {
+  const [editing, setEditing] = useState(!reset);
+  const [revision, setRevision] = useState(initialRevision);
   const [secret, setSecret] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
-  const pending =
-    useRef<Readonly<{ secret: string; body: ReturnType<typeof secretBody> }>>(
-      undefined,
-    );
+  const pending = useRef<ReturnType<typeof secretBody>>(undefined);
+
+  function close() {
+    pending.current = undefined;
+    setSecret("");
+    setError("");
+    setEditing(false);
+  }
 
   async function save() {
+    const value = secret.trim();
+    if (saving || !value) return;
     setSaving(true);
     setError("");
+    setSaved(false);
     try {
-      const value = secret.trim();
       if (pending.current?.secret !== value)
-        pending.current = {
-          secret: value,
-          body: secretBody(registered.revision + 1, value),
-        };
-      const { body } = pending.current;
-      await gateway.putIntegrationSecret(relay, registered.integrationId, body);
+        pending.current = secretBody((revision ?? 1) + 1, value);
+      let result: Record<string, unknown>;
+      try {
+        result = await gateway.putIntegrationSecret(
+          relay,
+          integrationId,
+          pending.current,
+        );
+      } catch (reason) {
+        const current = staleRevision(reason);
+        // The owner list can omit the revision; a confirmed refusal names it for the first save.
+        if (revision !== undefined || current === undefined) throw reason;
+        setRevision(current);
+        pending.current = secretBody(current + 1, value);
+        result = await gateway.putIntegrationSecret(
+          relay,
+          integrationId,
+          pending.current,
+        );
+      }
+      setRevision(pending.current.revision);
       pending.current = undefined;
       setSecret("");
       setSaved(true);
-      onSaved({ ...registered, revision: body.revision });
+      onSaved?.({ revision: result.revision, config: result });
+      if (reset) setEditing(false);
     } catch (reason) {
-      if (staleRevision(reason) !== undefined) {
+      const current = staleRevision(reason);
+      if (current !== undefined) {
         pending.current = undefined;
+        if (reset) setRevision(current);
         setError(
-          "This webhook changed somewhere else after it was created. The secret wasn't saved, so that change isn't overwritten.",
+          reset
+            ? "This webhook changed elsewhere. Review the new secret and select Save secret again."
+            : "This webhook changed somewhere else after it was created. The secret wasn't saved, so that change isn't overwritten.",
         );
       } else setError(gatewayMessage(reason));
     } finally {
@@ -168,11 +203,41 @@ function Secret({
     }
   }
 
+  const savedMessage = saved && (
+    <p role={reset ? "status" : undefined} className={styles.help}>
+      Secret saved. It can't be read back.
+    </p>
+  );
+  if (!editing)
+    return (
+      <>
+        <div className={styles.buttons}>
+          <Button
+            variant="subtle"
+            onClick={() => {
+              setRevision(
+                (current) =>
+                  Math.max(current ?? 0, initialRevision ?? 0) || undefined,
+              );
+              setSaved(false);
+              setEditing(true);
+            }}
+          >
+            Reset secret
+          </Button>
+        </div>
+        {savedMessage}
+      </>
+    );
   return (
     <>
       <Field
-        label="Signing secret"
-        description={`Paste the secret ${provider.name} shows after you create the subscription.`}
+        label={reset ? "New signing secret" : "Signing secret"}
+        description={
+          reset
+            ? `Paste the new secret from ${provider.name}. Saving replaces the current secret immediately.`
+            : `Paste the secret ${provider.name} shows after you create the subscription.`
+        }
       >
         <Input
           type="password"
@@ -183,6 +248,11 @@ function Secret({
         />
       </Field>
       <div className={styles.buttons}>
+        {reset && (
+          <Button variant="subtle" disabled={saving} onClick={close}>
+            Cancel
+          </Button>
+        )}
         <Button
           variant="prominent"
           loading={saving}
@@ -197,8 +267,189 @@ function Secret({
           {error}
         </p>
       )}
-      {saved && (
-        <p className={styles.help}>Secret saved. It can't be read back.</p>
+      {savedMessage}
+    </>
+  );
+}
+
+function EditExpressions({
+  gateway,
+  relay,
+  id,
+  settings,
+  onSaved,
+  reload,
+}: {
+  gateway: Gateway;
+  relay: string;
+  id: string;
+  settings: IntegrationSettings;
+  onSaved: (settings: unknown) => void;
+  reload: () => Promise<IntegrationSettings>;
+}) {
+  const [draft, setDraft] = useState<IntegrationSettings>();
+  const [busy, setBusy] = useState(false);
+  const [conflict, setConflict] = useState(false);
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
+  const pending = useRef<ReturnType<typeof expressionsBody>>(undefined);
+
+  async function save(current: IntegrationSettings) {
+    if (busy || conflict) return;
+    pending.current ??= expressionsBody(
+      current.revision + 1,
+      current.expressions,
+    );
+    const body = pending.current;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await gateway.putIntegration(relay, id, body);
+      const next = { revision: result.revision, config: result };
+      if (
+        result.id !== id ||
+        result.revision !== body.revision ||
+        !integrationSettings(next)
+      )
+        throw new Error("The gateway couldn't confirm the saved settings.");
+      onSaved(next);
+      pending.current = undefined;
+      setDraft(undefined);
+      setSaved(true);
+    } catch (reason) {
+      if (staleRevision(reason) !== undefined) {
+        pending.current = undefined;
+        setConflict(true);
+        setError(
+          "This webhook changed elsewhere. Reload its settings before editing again.",
+        );
+      } else {
+        if (notApplied(reason)) pending.current = undefined;
+        setError(gatewayMessage(reason));
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function refresh() {
+    setBusy(true);
+    setError("");
+    try {
+      setDraft(await reload());
+      setConflict(false);
+    } catch (reason) {
+      setError(gatewayMessage(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!draft)
+    return (
+      <>
+        <div className={styles.buttons}>
+          <Button
+            variant="subtle"
+            onClick={() => {
+              setSaved(false);
+              setDraft(settings);
+            }}
+          >
+            Edit expressions
+          </Button>
+        </div>
+        {saved && (
+          <p role="status" className={styles.help}>
+            Expressions saved.
+          </p>
+        )}
+      </>
+    );
+
+  const callerSelects = draft.mode === "caller_selects_channel";
+  const locked = busy || conflict || !!pending.current;
+  const edit = (key: keyof Expressions) => (value: string) =>
+    setDraft({
+      ...draft,
+      expressions: { ...draft.expressions, [key]: value },
+    });
+  const grouping = UPDATE_BEHAVIOURS.find(
+    ([action]) => action === draft.action,
+  )?.[1];
+  return (
+    <>
+      <Expression
+        label="Channel expression"
+        description={
+          callerSelects
+            ? "Required. Resolves each delivery to a channel ID."
+            : "Used when the provider selects the destination channel."
+        }
+        value={draft.expressions.channel}
+        disabled={locked}
+        onChange={edit("channel")}
+      />
+      <Expression
+        label="Message expression"
+        description="Leave blank to use the gateway's default message."
+        value={draft.expressions.message}
+        disabled={locked}
+        onChange={edit("message")}
+      />
+      <Expression
+        label="Message data expression"
+        description="Optional. A card layout for the message."
+        rows={draft.expressions.messageData ? 10 : 2}
+        value={draft.expressions.messageData}
+        disabled={locked}
+        onChange={edit("messageData")}
+      />
+      <Expression
+        label="Group id expression"
+        description={`Leave blank to post each delivery as a new message. For a repeated group ID, this webhook uses “${grouping}”.`}
+        value={draft.expressions.groupId}
+        disabled={locked}
+        onChange={edit("groupId")}
+      />
+      <div className={styles.buttons}>
+        <Button
+          variant="subtle"
+          disabled={busy || !!pending.current}
+          onClick={() => {
+            setDraft(undefined);
+            setConflict(false);
+            setError("");
+          }}
+        >
+          Cancel
+        </Button>
+        {conflict ? (
+          <Button
+            variant="prominent"
+            loading={busy}
+            disabled={busy}
+            onClick={() => void refresh()}
+          >
+            Reload settings
+          </Button>
+        ) : (
+          <Button
+            variant="prominent"
+            loading={busy}
+            disabled={
+              busy || (callerSelects && !draft.expressions.channel.trim())
+            }
+            onClick={() => void save(draft)}
+          >
+            {pending.current && !busy ? "Retry save" : "Save expressions"}
+          </Button>
+        )}
+      </div>
+      {error && (
+        <p role="alert" className={styles.error}>
+          {error}
+        </p>
       )}
     </>
   );
@@ -548,8 +799,8 @@ function Form({
               gateway={gateway}
               relay={relay}
               provider={provider}
-              registered={registered}
-              onSaved={setRegistered}
+              integrationId={registered.integrationId}
+              initialRevision={registered.revision}
             />
           )}
         </div>
@@ -596,22 +847,38 @@ function useSubscribedChannels(session: Session, agent: string) {
 
 function IntegrationDetail({
   session,
+  gateway,
+  relay,
   integration,
   channelName,
   copyText,
   remove,
+  onSaved,
+  reload,
 }: {
   session: Session;
+  gateway: Gateway;
+  relay: string;
   integration: Readonly<{
+    id: string;
     agent: string;
     name: string;
     owner?: string | undefined;
     url?: string | undefined;
+    provider?: string | undefined;
+    settings?: unknown;
   }>;
   channelName: (id: string) => string;
   copyText: Services["host"]["writeClipboardText"];
   remove: (() => Promise<void>) | undefined;
+  onSaved: (settings: unknown) => void;
+  reload: () => Promise<IntegrationSettings>;
 }) {
+  const provider = PROVIDERS.find(
+    (entry) => entry.provider === integration.provider,
+  );
+  const owned = remove !== undefined;
+  const settings = integrationSettings(integration.settings);
   const { subscriptions, error } = useSubscribedChannels(
     session,
     integration.agent,
@@ -643,10 +910,10 @@ function IntegrationDetail({
           {ownerLabel(session.viewer, integration.owner)} · source agent{" "}
           {integration.agent.slice(0, 8)}
         </p>
-        {integration.owner !== session.viewer && (
+        {!owned && (
           <p className={styles.help}>
-            Only its owner can see its webhook URL, change its secret or delete
-            it.
+            Its owner can view the webhook URL, edit settings and delete the
+            webhook.
           </p>
         )}
       </header>
@@ -654,6 +921,37 @@ function IntegrationDetail({
         <section aria-label="Delivery" className={styles.section}>
           <h4 className={styles.sectionTitle}>Webhook URL</h4>
           <WebhookUrl url={integration.url} copyText={copyText} />
+        </section>
+      )}
+      {owned && (
+        <section aria-label="Expressions" className={styles.section}>
+          {settings ? (
+            <EditExpressions
+              gateway={gateway}
+              relay={relay}
+              id={integration.id}
+              settings={settings}
+              onSaved={onSaved}
+              reload={reload}
+            />
+          ) : (
+            <p className={styles.help}>
+              This gateway didn’t return the saved expressions.
+            </p>
+          )}
+        </section>
+      )}
+      {owned && provider && provider.secret !== "none" && (
+        <section aria-label="Signing secret" className={styles.section}>
+          <Secret
+            gateway={gateway}
+            relay={relay}
+            provider={provider}
+            integrationId={integration.id}
+            initialRevision={settings?.revision}
+            onSaved={onSaved}
+            reset
+          />
         </section>
       )}
       <section aria-label="Channels" className={styles.section}>
@@ -839,10 +1137,12 @@ function Webhooks({
   const [draft, setDraft] = useState(0);
   const created = useRef(false);
   const mine = (entries ?? []).map(
-    ({ id, source_agent: agent, provider, delivery_url: url }) => ({
+    ({ id, source_agent: agent, provider, delivery_url: url, settings }) => ({
       id,
       agent,
+      provider,
       url,
+      settings,
       name:
         namesByAgent.get(agent) ??
         PROVIDERS.find((entry) => entry.provider === provider)?.name ??
@@ -858,6 +1158,8 @@ function Webhooks({
       owner: ownerOf.get(source.agent),
       id: source.agent,
       url: undefined,
+      provider: undefined,
+      settings: undefined,
     }))
     .filter(
       (source) =>
@@ -878,6 +1180,33 @@ function Webhooks({
     list.channels.map((channel) => [channel.id, channel.name]),
   );
   const channelName = (id: string) => names.get(id) ?? id.slice(0, 8);
+
+  function updateSettings(id: string, saved: unknown) {
+    const next = integrationSettings(saved);
+    if (next)
+      setEntries((previous) =>
+        previous?.map((entry) =>
+          entry.id === id &&
+          (integrationSettings(entry.settings)?.revision ?? 0) <= next.revision
+            ? { ...entry, settings: saved }
+            : entry,
+        ),
+      );
+  }
+
+  async function reloadSettings(id: string) {
+    const refreshed = await listGatewayIntegrations(
+      gateway.listIntegrations,
+      relay,
+      new AbortController().signal,
+    );
+    const entry = refreshed.find((item) => item.id === id);
+    const settings = integrationSettings(entry?.settings);
+    if (!settings)
+      throw new Error("The gateway couldn't load the current settings.");
+    updateSettings(id, entry?.settings);
+    return settings;
+  }
 
   async function remove(id: string, agent: string) {
     if (archives?.writable) {
@@ -997,7 +1326,11 @@ function Webhooks({
         <IntegrationDetail
           key={current.id}
           session={session}
+          gateway={gateway}
+          relay={relay}
           integration={current}
+          onSaved={(saved) => updateSettings(current.id, saved)}
+          reload={() => reloadSettings(current.id)}
           channelName={channelName}
           copyText={host.writeClipboardText}
           remove={

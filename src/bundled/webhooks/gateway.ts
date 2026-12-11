@@ -27,6 +27,8 @@ const GATEWAY_MESSAGES: Readonly<Record<string, string>> = {
   stale_revision:
     "This webhook changed somewhere else. Reopen it and try again.",
   secret_required: "This provider needs a signing secret.",
+  invalid_expression:
+    "The gateway rejected an expression. Check the CEL syntax and result types.",
   not_found: "This webhook no longer exists.",
 };
 
@@ -53,7 +55,9 @@ export function staleRevision(reason: unknown): number | undefined {
   const { code, current } = reason as { code?: unknown; current?: unknown };
   return code === "stale_revision" &&
     typeof current === "number" &&
-    Number.isSafeInteger(current)
+    Number.isSafeInteger(current) &&
+    current >= 1 &&
+    current < Number.MAX_SAFE_INTEGER
     ? current
     : undefined;
 }
@@ -115,6 +119,7 @@ export type GatewayIntegration = Readonly<{
   source_agent: string;
   provider: string;
   delivery_url?: string;
+  settings?: unknown;
 }>;
 
 function isGatewayIntegration(value: unknown): value is GatewayIntegration {
@@ -276,6 +281,82 @@ export function configureBody(
       group_key_action: behaviour,
     }),
     ...(input.secret && { secret: input.secret }),
+  };
+}
+
+export type IntegrationSettings = Readonly<{
+  revision: number;
+  mode: DeliveryMode;
+  action: Exclude<UpdateBehaviour, "new_message">;
+  expressions: Expressions;
+}>;
+
+function isOptionalExpression(value: unknown): value is string | null {
+  return value === null || typeof value === "string";
+}
+
+export function integrationSettings(
+  value: unknown,
+): IntegrationSettings | undefined {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    !("revision" in value) ||
+    !("config" in value)
+  )
+    return;
+  const { revision, config } = value;
+  if (
+    typeof revision !== "number" ||
+    !Number.isSafeInteger(revision) ||
+    revision < 1 ||
+    revision >= Number.MAX_SAFE_INTEGER ||
+    !config ||
+    typeof config !== "object"
+  )
+    return;
+  const {
+    delivery_mode,
+    group_key_action,
+    channel_expr,
+    message_expr,
+    message_data_expr,
+    group_key_expr,
+  } = config as Record<string, unknown>;
+  if (
+    (delivery_mode !== "channel_subscriptions" &&
+      delivery_mode !== "caller_selects_channel") ||
+    (group_key_action !== "reply_in_thread" &&
+      group_key_action !== "update_message") ||
+    !isOptionalExpression(channel_expr) ||
+    !isOptionalExpression(message_expr) ||
+    !isOptionalExpression(message_data_expr) ||
+    !isOptionalExpression(group_key_expr)
+  )
+    return;
+  return {
+    revision,
+    mode: delivery_mode,
+    action: group_key_action,
+    expressions: {
+      channel: channel_expr ?? "",
+      message: message_expr ?? "",
+      messageData: message_data_expr ?? "",
+      groupId: group_key_expr ?? "",
+    },
+  };
+}
+
+export function expressionsBody(revision: number, expressions: Expressions) {
+  const optional = (expression: string) =>
+    expression.trim() ? expression : null;
+  return {
+    operation_id: crypto.randomUUID(),
+    revision,
+    channel_expr: optional(expressions.channel),
+    message_expr: optional(expressions.message),
+    message_data_expr: optional(expressions.messageData),
+    group_key_expr: optional(expressions.groupId),
   };
 }
 

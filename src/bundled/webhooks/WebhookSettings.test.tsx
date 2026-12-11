@@ -84,6 +84,14 @@ const registration = (
   delivery_url: `https://relay.example.org/webhooks/${id}`,
 });
 
+const savedConfig = {
+  delivery_mode: "caller_selects_channel",
+  group_key_action: "update_message",
+  channel_expr: "payload.channel",
+  message_expr: "payload.title",
+  message_data_expr: "payload.layout",
+  group_key_expr: "payload.incident_id",
+};
 let hotkey = createTrigger();
 async function setup({
   status = "confirmed",
@@ -259,6 +267,13 @@ async function setup({
           registrations.push(created);
         return { id: CREATED, delivery_url: URL_ };
       },
+    ),
+    putIntegration: vi.fn(
+      async (_relay: string, id: string, body: Record<string, unknown>) => ({
+        id,
+        ...savedConfig,
+        ...body,
+      }),
     ),
     putIntegrationSecret: vi.fn(
       async (_relay: string, id: string, _body: Record<string, unknown>) => {
@@ -980,13 +995,19 @@ it("lists other people's integrations read-only after yours and hides deleted an
   ).toBeTruthy();
   expect(
     within(detail).getByText(
-      "Only its owner can see its webhook URL, change its secret or delete it.",
+      "Its owner can view the webhook URL, edit settings and delete the webhook.",
     ),
   ).toBeTruthy();
   expect(
     within(detail).queryByRole("textbox", { name: "Webhook URL" }),
   ).toBeNull();
   expect(within(detail).queryByRole("button", { name: "Delete" })).toBeNull();
+  expect(
+    within(detail).queryByRole("button", { name: "Reset secret" }),
+  ).toBeNull();
+  expect(
+    within(detail).queryByRole("button", { name: "Edit expressions" }),
+  ).toBeNull();
   const channels = await within(detail).findByRole("list");
   expect(
     within(channels)
@@ -1188,4 +1209,178 @@ it("keeps the formatting preset collapsed and opens it for a provider without on
   expect(
     screen.getByText("GitHub has no preset. Write the message expression."),
   ).toBeTruthy();
+});
+
+const stale = (current: number) =>
+  Object.assign(new Error("Stale revision"), {
+    status: 409,
+    code: "stale_revision",
+    current,
+  });
+const detailPane = async () =>
+  within(await screen.findByRole("region", { name: "Integration detail" }));
+
+it("resets an existing signing secret and retries an unconfirmed save with the same operation", async () => {
+  const { webhookGateway } = await setup({
+    creating: false,
+    registrations: [registration(CREATED, AGENT, "github")],
+  });
+  webhookGateway.putIntegrationSecret
+    .mockRejectedValueOnce(stale(4))
+    .mockRejectedValueOnce(new Error("The gateway response was lost"));
+  const detail = await detailPane();
+  fireEvent.click(detail.getByRole("button", { name: "Reset secret" }));
+  const secret = detail.getByLabelText<HTMLInputElement>(/New signing secret/);
+  expect(secret.type).toBe("password");
+  fireEvent.change(secret, { target: { value: " replacement-secret " } });
+  fireEvent.click(detail.getByRole("button", { name: "Save secret" }));
+  await detail.findByText("The gateway response was lost");
+  fireEvent.click(detail.getByRole("button", { name: "Save secret" }));
+  await detail.findByText("Secret saved. It can't be read back.");
+
+  const [first, next, retry] = webhookGateway.putIntegrationSecret.mock.calls;
+  expect(must(first)[2]).toMatchObject({
+    revision: 2,
+    secret: "replacement-secret",
+  });
+  expect(must(next)[2]).toMatchObject({
+    revision: 5,
+    secret: "replacement-secret",
+  });
+  expect(must(next)[2].operation_id).not.toBe(must(first)[2].operation_id);
+  expect(must(retry)[2]).toBe(must(next)[2]);
+  expect(detail.queryByDisplayValue("replacement-secret")).toBeNull();
+  expect(webhookGateway.createIntegration).not.toHaveBeenCalled();
+  expect(webhookGateway.deleteIntegration).not.toHaveBeenCalled();
+});
+
+it("replaces saved expressions and retries an unconfirmed save with the same body", async () => {
+  const { webhookGateway } = await setup({
+    creating: false,
+    registrations: [
+      {
+        ...registration(CREATED, AGENT),
+        settings: { revision: 4, config: savedConfig },
+      },
+    ],
+  });
+  webhookGateway.putIntegration.mockRejectedValueOnce(
+    new Error("The gateway response was lost"),
+  );
+  const detail = await detailPane();
+  fireEvent.click(detail.getByRole("button", { name: "Edit expressions" }));
+  const field = (name: string) =>
+    detail.getByLabelText<HTMLTextAreaElement>(name);
+  expect(
+    [
+      "Channel expression",
+      "Message expression",
+      "Message data expression",
+      "Group id expression",
+    ].map((name) => field(name).value),
+  ).toEqual([
+    "payload.channel",
+    "payload.title",
+    "payload.layout",
+    "payload.incident_id",
+  ]);
+  const save = () =>
+    detail.getByRole<HTMLButtonElement>("button", { name: "Save expressions" });
+  fireEvent.change(field("Channel expression"), { target: { value: "" } });
+  expect(disabled(save())).toBe(true);
+  fireEvent.change(field("Channel expression"), {
+    target: { value: "payload.destination" },
+  });
+  fireEvent.change(field("Message expression"), {
+    target: { value: "payload.summary" },
+  });
+  fireEvent.change(field("Message data expression"), { target: { value: "" } });
+  fireEvent.click(save());
+  await detail.findByText("The gateway response was lost");
+  expect(field("Message expression").disabled).toBe(true);
+  fireEvent.click(detail.getByRole("button", { name: "Retry save" }));
+  await detail.findByText("Expressions saved.");
+
+  const [first, retry] = webhookGateway.putIntegration.mock.calls;
+  expect(first).toEqual([
+    "https://relay.example.org",
+    CREATED,
+    {
+      operation_id: expect.any(String),
+      revision: 5,
+      channel_expr: "payload.destination",
+      message_expr: "payload.summary",
+      message_data_expr: null,
+      group_key_expr: "payload.incident_id",
+    },
+  ]);
+  expect(must(retry)[2]).toBe(must(first)[2]);
+  fireEvent.click(detail.getByRole("button", { name: "Edit expressions" }));
+  expect(field("Message expression").value).toBe("payload.summary");
+});
+
+it("reloads expressions after a concurrent edit before allowing another save", async () => {
+  const registrations: GatewayIntegration[] = [
+    {
+      ...registration(CREATED, AGENT),
+      settings: { revision: 4, config: savedConfig },
+    },
+  ];
+  const { webhookGateway } = await setup({ creating: false, registrations });
+  webhookGateway.putIntegration.mockRejectedValueOnce(stale(5));
+  const detail = await detailPane();
+  fireEvent.click(detail.getByRole("button", { name: "Edit expressions" }));
+  fireEvent.change(detail.getByLabelText("Message expression"), {
+    target: { value: "payload.local" },
+  });
+  fireEvent.click(detail.getByRole("button", { name: "Save expressions" }));
+  expect((await detail.findByRole("alert")).textContent).toContain(
+    "Reload its settings",
+  );
+  registrations[0] = {
+    ...must(registrations[0]),
+    settings: {
+      revision: 5,
+      config: { ...savedConfig, message_expr: "payload.remote" },
+    },
+  };
+  fireEvent.click(detail.getByRole("button", { name: "Reload settings" }));
+  await waitFor(() =>
+    expect(
+      detail.getByLabelText<HTMLTextAreaElement>("Message expression").value,
+    ).toBe("payload.remote"),
+  );
+  fireEvent.click(detail.getByRole("button", { name: "Save expressions" }));
+  await detail.findByText("Expressions saved.");
+  expect(webhookGateway.putIntegration.mock.calls[1]?.[2]).toMatchObject({
+    revision: 6,
+    message_expr: "payload.remote",
+  });
+});
+
+it("asks for a fresh save after a concurrent secret update", async () => {
+  const { webhookGateway } = await setup({
+    creating: false,
+    registrations: [registration(CREATED, AGENT)],
+  });
+  webhookGateway.putIntegrationSecret
+    .mockRejectedValueOnce(stale(4))
+    .mockRejectedValueOnce(stale(5));
+  const detail = await detailPane();
+  fireEvent.click(detail.getByRole("button", { name: "Reset secret" }));
+  fireEvent.change(detail.getByLabelText(/New signing secret/), {
+    target: { value: "new-secret" },
+  });
+  fireEvent.click(detail.getByRole("button", { name: "Save secret" }));
+  expect((await detail.findByRole("alert")).textContent).toContain(
+    "This webhook changed elsewhere.",
+  );
+  expect(webhookGateway.putIntegrationSecret).toHaveBeenCalledTimes(2);
+
+  fireEvent.click(detail.getByRole("button", { name: "Save secret" }));
+  await detail.findByText("Secret saved. It can't be read back.");
+  expect(webhookGateway.putIntegrationSecret.mock.calls[2]?.[2]).toMatchObject({
+    revision: 6,
+    secret: "new-secret",
+  });
 });

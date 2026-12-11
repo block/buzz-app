@@ -211,6 +211,7 @@ const confirmedMutes = (
 
 /** The most rows the People and Agents groups each show. */
 const PERSON_ROWS = 6;
+const AUTHOR_ROWS = 12;
 const NO_SUPPLEMENTS: SupplementSource["entries"] = [];
 const NO_SCOPE: SupplementSource["scope"] = { viewer: "", communityOrigin: "" };
 const noMembers: readonly string[] = [];
@@ -1006,6 +1007,7 @@ export function SearchResults({
     .replace(/^@/, "")
     .toLowerCase();
   const showAuthorPicker = pickerPrompt || showAmbiguousPicker;
+  const blankAuthorPicker = pickerPrompt && !authorNeedle;
   const agents = useAgentChoices(session, showAuthorPicker && !offline);
   // People and agents are destinations for plain typed text outside a
   // conversation scope; an operator asks for messages. `@` asks for a person
@@ -1150,300 +1152,16 @@ export function SearchResults({
   const members = effectiveChannelId
     ? (session.channels.get?.(effectiveChannelId)?.members ?? [])
     : [];
-  const knownAgents = new Set(agents.identities.map(({ pubkey }) => pubkey));
-  const selectableAgents = new Map(
-    agents.selectable.map((agent) => [agent.pubkey, agent]),
-  );
-  const remoteAuthors = searchedProfiles(
-    authorAnswer?.remote ?? [],
-    session.profiles.verifiedAuthority?.(),
-  );
-  const candidates = new Map([
-    ...members.map(
-      (pubkey) =>
-        [
-          pubkey,
-          profiles.get(pubkey) ?? {
-            name: pubkey.slice(0, 10),
-            nameIsFallback: true,
-          },
-        ] as const,
-    ),
-    ...agents.selectable.map(
-      (agent) =>
-        [
-          agent.pubkey,
-          profiles.get(agent.pubkey) ?? {
-            name: agent.name,
-            isAgent: true as const,
-            ...(agent.avatar ? { picture: agent.avatar } : {}),
-          },
-        ] as const,
-    ),
-    ...remoteAuthors,
-  ]);
-  const authorPeople = (showAuthorPicker ? [...candidates] : []).map(
-    ([pubkey, profile]) => ({
-      pubkey,
-      ...profile,
-    }),
-  );
-  const authorVerified = useVerifiedNames(
-    session,
-    [...candidates].map(([pubkey, profile]) => ({
-      pubkey,
-      isAgent: profile.isAgent || knownAgents.has(pubkey),
-    })),
-    {
-      key: query,
-      settled: showAuthorPicker && !!authorAnswer && !savedOnly,
-    },
-  );
-  const preference = useNamePreference();
-  const namedAuthors = withVerifiedNames(
-    authorPeople,
-    authorVerified,
-    profiles,
-    preference,
-  );
-  const authorNames = session.names.scope(
-    effectiveChannelId ? members : undefined,
-    namedAuthors.filter(
-      ({ pubkey }) =>
-        authorVerified.has(pubkey) && !profiles.get(pubkey)?.verified,
-    ),
-  );
-  // Match both verified names regardless of the display preference, retaining
-  // the profile and selectable-agent aliases the picker already accepted.
-  const originalAuthors = foldProfiles(
-    [...candidates.keys()].flatMap((pubkey) => {
-      const event = session.profiles.event?.(pubkey);
-      return event ? [event] : [];
-    }),
-  );
-  const rankedAuthors = namedAuthors.map((profile) => {
-    const { pubkey } = profile;
-    const original = originalAuthors.get(pubkey);
-    const found = authorNames(pubkey);
-    const verified =
-      profiles.get(pubkey)?.verified ?? authorVerified.get(pubkey);
-    const label =
-      (found?.source === "public-profile" && authorVerified.has(pubkey)
-        ? undefined
-        : found?.name) ?? profile.name;
-    const tier = Math.min(
-      ...[
-        label,
-        profile.name,
-        profile.username,
-        profile.fullName,
-        ...(profile.profileNames ?? []),
-        original?.name,
-        original?.username,
-        selectableAgents.get(pubkey)?.name,
-      ].map((alias) =>
-        alias === undefined
-          ? Infinity
-          : (matchPerson(alias, authorNeedle)?.tier ?? Infinity),
-      ),
-    );
-    return { pubkey, profile, label, verified, tier };
-  });
-  const authorChoices =
-    authorToken && showAuthorPicker && authorAnswer
-      ? rankedAuthors
-          .filter(({ tier }) => tier < 4)
-          .filter(
-            ({ pubkey }) =>
-              !archiveHides(session.archives, pubkey, session.viewer) &&
-              (!knownAgents.has(pubkey) || selectableAgents.has(pubkey)),
-          )
-          // Exact names survive the cap when the resolver reports ambiguity.
-          .sort(
-            (
-              { pubkey: left, profile: leftProfile, tier: leftTier },
-              { pubkey: right, profile: rightProfile, tier: rightTier },
-            ) =>
-              Number(rightTier === 0) - Number(leftTier === 0) ||
-              Number(!!leftProfile.isAgent || knownAgents.has(left)) -
-                Number(!!rightProfile.isAgent || knownAgents.has(right)) ||
-              Number(members.includes(right)) - Number(members.includes(left)),
-          )
-          .slice(0, 12)
-          .map(({ pubkey, profile, label, verified }) => ({
-            pubkey,
-            profile,
-            label,
-            // The name the label is not: a verified person's other verified
-            // name, else a handle that differs from the label.
-            name: verified
-              ? otherVerifiedName(verifiedLabel(verified, preference), verified)
-              : profile.username && profile.username !== label
-                ? `@${profile.username}`
-                : undefined,
-          }))
-          .map(({ pubkey, profile, label, name }, _, rows) => {
-            const agent = selectableAgents.get(pubkey);
-            const isAgent = !!agent || !!profile.isAgent;
-            // Rows that read alike name different people: a key label tells
-            // them apart, as in the recipient picker.
-            const alike = rows.filter(
-              (row) => row.label === label && row.name === name,
-            );
-            const detail = [
-              name,
-              alike.length > 1 &&
-                publicKeyLabels(alike.map((row) => row.pubkey)).get(
-                  pubkey.toLowerCase(),
-                ),
-            ]
-              .filter(Boolean)
-              .join(" · ");
-            return {
-              key: `author:${pubkey}`,
-              label,
-              ...(detail ? { detail } : {}),
-              icon: ChatCircleIcon,
-              avatar: {
-                src: avatarMedia(
-                  profile.picture ?? agent?.avatar,
-                  session.media,
-                ),
-                shape: isAgent ? ("squircle" as const) : ("circle" as const),
-              },
-              isAgent,
-              run: () => {
-                const conversation = /^in:/i.test(authorToken[0].trimStart());
-                const operator = conversation ? "in" : "from";
-                const tokenEnd = authorToken.index + authorToken[0].length;
-                selectChip(
-                  tokenEnd - authorToken[0].trimStart().length,
-                  tokenEnd,
-                  personChip(
-                    operator,
-                    pubkey,
-                    label,
-                    conversation ? `in:@${pubkey}` : `from:${pubkey}`,
-                  ),
-                );
-              },
-            };
-          })
-      : [];
-  const publicChannels = usePublicChannelSearch(
-    session,
-    scopedChannelId || hasOperator || offline ? "" : parsed.text,
-    list.status === "ready",
-  );
-  // Scoped search passes no text, so the lookup is idle there.
-  const slowChannels = useDelayedSearch(publicChannels.loading);
-  const slowPeople = useDelayedSearch(peopleActive && personDirectory.loading);
-
-  const profileKey = withMentionedIds(
-    [
-      ...channels.flatMap((channel) =>
-        channel.channelType === "dm" ? (channel.participants ?? []) : [],
-      ),
-      ...messageHits.flatMap((message) => [
-        message.authorId,
-        ...(message.workflowOwnerId ? [message.workflowOwnerId] : []),
-      ]),
-      ...personDirectory.people.flatMap((person) =>
-        person.ownerPubkey ? [person.ownerPubkey] : [],
-      ),
-      ...(search.namedAuthor ? [search.namedAuthor] : []),
-      ...[
-        isViewerHandle(parsed.from ?? "")
-          ? (session.viewer ?? "")
-          : (parsed.from ?? ""),
-        operatorPersonKey ?? "",
-      ].filter(isHexPubkey),
-    ],
-    messageHits.map((message) => message.mentioned),
-  )
-    .sort()
-    .slice(0, 1024)
-    .join(":");
-  const profileGeneration = useProfileGeneration(session.profiles);
-  useEffect(() => {
-    void profileGeneration;
-    if (profileKey)
-      void session.profiles
-        .ensure(profileKey.split(":"), "background")
-        .catch(() => {});
-  }, [session, profileKey, profileGeneration]);
-  // A finished filter that picking would chip shows as that chip. A name
-  // chips as the person or conversation search resolved it to, and a person's
-  // chip waits for their profile, which names it.
-  const namedIn = operatorChannelId && inOperand(inMatches[0]);
-  const namedAuthor =
-    profiles.get(search.namedAuthor ?? "") && `from:${search.namedAuthor}`;
-  const namedOperands: Record<string, string | undefined> = {
-    from: namedAuthor,
-    in: namedIn,
-  };
-  const resolvedFilters = asking
-    ? []
-    : finishedFilters(query, chipPrefix.length)
-        // Searching one conversation ignores `in:`.
-        .filter(({ kind }) => !scopedChannelId || kind !== "in")
-        .flatMap((filter) => {
-          // A key waits for the profile that names its chip.
-          const key = filter.token
-            .slice(filter.kind.length + 1)
-            .replace(/^@/, "");
-          if (isHexPubkey(key) && !profiles.get(key)) return [];
-          const chip =
-            restoreChips(filter.token).chips[0] ??
-            restoreChips(namedOperands[filter.kind] ?? "").chips[0];
-          return chip ? [{ ...filter, chip }] : [];
-        });
-  const resolvedKey =
-    resolvedFilters.length > 0 &&
-    `${query}\n${resolvedFilters.map(({ chip }) => chip.operand).join(" ")}`;
-  // Choosing rewrites the query, so it waits for the render that resolved it,
-  // before paint, so a key typed in between isn't lost. A token at the caret
-  // may still be growing, like `from:me` on the way to `from:megan`, so it
-  // waits for a space typed after it. It can land after focus moved on, so it
-  // leaves focus where it is.
-  const chipResolvedFilter = useEffectEvent(() => {
-    const field = input.current;
-    const caret =
-      field instanceof HTMLInputElement && field === document.activeElement
-        ? chipPrefix.length + (field.selectionEnd ?? 0)
-        : undefined;
-    const filter = resolvedFilters.find(({ end }) => end !== caret);
-    if (filter) selectChip(filter.start, filter.end, filter.chip, false);
-  });
-  useLayoutEffect(() => {
-    if (resolvedKey) chipResolvedFilter();
-  }, [resolvedKey]);
-  const needle = parsed.text.toLowerCase().replace(/^#/, "");
   // Read once per opening, so usage recorded while it is open cannot reorder it.
   const usage = useMemo(
     () => (usageScope ? readSearchUsage(usageScope) : noSearchUsage),
     [usageScope],
   );
-  const recentSearches = useMemo(
-    () => (usageScope ? readRecentSearches(usageScope) : []),
-    [usageScope],
-  );
-  const remember = () => {
-    if (usageScope && query.trim()) recordRecentSearch(usageScope, query);
-  };
-  const choose =
-    (key: string, run: () => void, record = true) =>
-    () => {
-      if (usageScope && record) recordChoice(usageScope, needle, key);
-      remember();
-      cancelPersonOpen(key);
-      run();
-    };
   const messageableAgents = new Map(
     agents.identities.map((agent) => [agent.pubkey, agent]),
   );
   const people: (PersonCandidate & { picture?: string | undefined })[] = [];
-  if (peopleActive) {
+  if (peopleActive || blankAuthorPicker) {
     const relationships = peopleRelationships(
       list.channels,
       new Set(messageableAgents.keys()),
@@ -1568,6 +1286,352 @@ export function SearchResults({
       });
     }
   }
+  // An empty name lists the viewer, then the people they're closest to, in
+  // the order typed text lists People.
+  const closestAuthors = blankAuthorPicker
+    ? [
+        ...(session.viewer ? [session.viewer] : []),
+        ...rankPeople(
+          people.filter(({ agent }) => !agent),
+          "",
+          usage,
+          undefined,
+        )
+          .slice(0, AUTHOR_ROWS)
+          .map(({ person }) => person.pubkey),
+      ]
+    : [];
+  const knownAgents = new Set(agents.identities.map(({ pubkey }) => pubkey));
+  const selectableAgents = new Map(
+    agents.selectable.map((agent) => [agent.pubkey, agent]),
+  );
+  const remoteAuthors = searchedProfiles(
+    authorAnswer?.remote ?? [],
+    session.profiles.verifiedAuthority?.(),
+  );
+  const candidates = new Map([
+    ...[...closestAuthors, ...members].map(
+      (pubkey) =>
+        [
+          pubkey,
+          profiles.get(pubkey) ?? {
+            name: pubkey.slice(0, 10),
+            nameIsFallback: true,
+          },
+        ] as const,
+    ),
+    ...agents.selectable.map(
+      (agent) =>
+        [
+          agent.pubkey,
+          profiles.get(agent.pubkey) ?? {
+            name: agent.name,
+            isAgent: true as const,
+            ...(agent.avatar ? { picture: agent.avatar } : {}),
+          },
+        ] as const,
+    ),
+    ...remoteAuthors,
+  ]);
+  const authorPeople = (showAuthorPicker ? [...candidates] : []).map(
+    ([pubkey, profile]) => ({
+      pubkey,
+      ...profile,
+    }),
+  );
+  const authorVerified = useVerifiedNames(
+    session,
+    [...candidates].map(([pubkey, profile]) => ({
+      pubkey,
+      isAgent: profile.isAgent || knownAgents.has(pubkey),
+    })),
+    {
+      key: query,
+      settled: showAuthorPicker && !!authorAnswer && !savedOnly,
+    },
+  );
+  const preference = useNamePreference();
+  const namedAuthors = withVerifiedNames(
+    authorPeople,
+    authorVerified,
+    profiles,
+    preference,
+  );
+  const authorNames = session.names.scope(
+    effectiveChannelId ? members : undefined,
+    namedAuthors.filter(
+      ({ pubkey }) =>
+        authorVerified.has(pubkey) && !profiles.get(pubkey)?.verified,
+    ),
+  );
+  // Match both verified names regardless of the display preference, retaining
+  // the profile and selectable-agent aliases the picker already accepted.
+  const originalAuthors = foldProfiles(
+    [...candidates.keys()].flatMap((pubkey) => {
+      const event = session.profiles.event?.(pubkey);
+      return event ? [event] : [];
+    }),
+  );
+  const rankedAuthors = namedAuthors.map((profile) => {
+    const { pubkey } = profile;
+    const original = originalAuthors.get(pubkey);
+    const found = authorNames(pubkey);
+    const verified =
+      profiles.get(pubkey)?.verified ?? authorVerified.get(pubkey);
+    const label =
+      (found?.source === "public-profile" && authorVerified.has(pubkey)
+        ? undefined
+        : found?.name) ?? profile.name;
+    const tier = Math.min(
+      ...[
+        label,
+        profile.name,
+        profile.username,
+        profile.fullName,
+        ...(profile.profileNames ?? []),
+        original?.name,
+        original?.username,
+        selectableAgents.get(pubkey)?.name,
+      ].map((alias) =>
+        alias === undefined
+          ? Infinity
+          : (matchPerson(alias, authorNeedle)?.tier ?? Infinity),
+      ),
+    );
+    return { pubkey, profile, label, verified, tier };
+  });
+  const isAgentAuthor = (pubkey: string, profile: { isAgent?: boolean }) =>
+    !!profile.isAgent || knownAgents.has(pubkey);
+  const authorChoices =
+    authorToken && showAuthorPicker && authorAnswer
+      ? rankedAuthors
+          .filter(({ tier }) => tier < 4)
+          .filter(
+            ({ pubkey }) =>
+              !archiveHides(session.archives, pubkey, session.viewer) &&
+              (!knownAgents.has(pubkey) || selectableAgents.has(pubkey)),
+          )
+          // Exact names survive the cap when the resolver reports ambiguity.
+          .sort(
+            (
+              { pubkey: left, profile: leftProfile, tier: leftTier },
+              { pubkey: right, profile: rightProfile, tier: rightTier },
+            ) =>
+              Number(rightTier === 0) - Number(leftTier === 0) ||
+              Number(isAgentAuthor(left, leftProfile)) -
+                Number(isAgentAuthor(right, rightProfile)) ||
+              Number(members.includes(right)) - Number(members.includes(left)),
+          )
+          // An empty name fills People without crowding out Agents.
+          .filter(
+            ({ pubkey, profile }, index, rows) =>
+              index <
+              AUTHOR_ROWS +
+                (blankAuthorPicker && isAgentAuthor(pubkey, profile)
+                  ? rows.findIndex((row) =>
+                      isAgentAuthor(row.pubkey, row.profile),
+                    )
+                  : 0),
+          )
+          .map(({ pubkey, profile, label, verified }) => ({
+            pubkey,
+            profile,
+            label,
+            // The name the label is not: a verified person's other verified
+            // name, else a handle that differs from the label.
+            name: verified
+              ? otherVerifiedName(verifiedLabel(verified, preference), verified)
+              : profile.username && profile.username !== label
+                ? `@${profile.username}`
+                : undefined,
+          }))
+          .map(({ pubkey, profile, label, name }, _, rows) => {
+            const agent = selectableAgents.get(pubkey);
+            const isAgent = !!agent || !!profile.isAgent;
+            // Rows that read alike name different people: a key label tells
+            // them apart, as in the recipient picker.
+            const alike = rows.filter(
+              (row) => row.label === label && row.name === name,
+            );
+            const detail = [
+              name,
+              alike.length > 1 &&
+                publicKeyLabels(alike.map((row) => row.pubkey)).get(
+                  pubkey.toLowerCase(),
+                ),
+            ]
+              .filter(Boolean)
+              .join(" · ");
+            const self = pubkey === session.viewer;
+            return {
+              key: `author:${pubkey}`,
+              label: self ? `${label} (you)` : label,
+              ...(detail ? { detail } : {}),
+              icon: ChatCircleIcon,
+              avatar: {
+                src: avatarMedia(
+                  profile.picture ?? agent?.avatar,
+                  session.media,
+                ),
+                shape: isAgent ? ("squircle" as const) : ("circle" as const),
+              },
+              isAgent,
+              run: () => {
+                const conversation = /^in:/i.test(authorToken[0].trimStart());
+                const operator = conversation ? "in" : "from";
+                const tokenEnd = authorToken.index + authorToken[0].length;
+                selectChip(
+                  tokenEnd - authorToken[0].trimStart().length,
+                  tokenEnd,
+                  // The viewer chips as a typed `from:me` does.
+                  (self && !conversation
+                    ? restoreChips("from:me").chips[0]
+                    : undefined) ??
+                    personChip(
+                      operator,
+                      pubkey,
+                      label,
+                      conversation ? `in:@${pubkey}` : `from:${pubkey}`,
+                    ),
+                );
+              },
+            };
+          })
+      : [];
+  const publicChannels = usePublicChannelSearch(
+    session,
+    scopedChannelId || hasOperator || offline ? "" : parsed.text,
+    list.status === "ready",
+  );
+  // Scoped search passes no text, so the lookup is idle there.
+  const slowChannels = useDelayedSearch(publicChannels.loading);
+  const slowPeople = useDelayedSearch(peopleActive && personDirectory.loading);
+
+  const profileKey = withMentionedIds(
+    [
+      ...channels.flatMap((channel) =>
+        channel.channelType === "dm" ? (channel.participants ?? []) : [],
+      ),
+      ...messageHits.flatMap((message) => [
+        message.authorId,
+        ...(message.workflowOwnerId ? [message.workflowOwnerId] : []),
+      ]),
+      ...personDirectory.people.flatMap((person) =>
+        person.ownerPubkey ? [person.ownerPubkey] : [],
+      ),
+      ...(search.namedAuthor ? [search.namedAuthor] : []),
+      ...[
+        isViewerHandle(parsed.from ?? "")
+          ? (session.viewer ?? "")
+          : (parsed.from ?? ""),
+        operatorPersonKey ?? "",
+      ].filter(isHexPubkey),
+    ],
+    messageHits.map((message) => message.mentioned),
+  )
+    .sort()
+    .slice(0, 1024)
+    .join(":");
+  const profileGeneration = useProfileGeneration(session.profiles);
+  useEffect(() => {
+    void profileGeneration;
+    if (profileKey)
+      void session.profiles
+        .ensure(profileKey.split(":"), "background")
+        .catch(() => {});
+  }, [session, profileKey, profileGeneration]);
+  // A finished filter that picking would chip shows as that chip. A name
+  // chips as the person or conversation search resolved it to, and a person's
+  // chip waits for their profile, which names it.
+  const namedIn = operatorChannelId && inOperand(inMatches[0]);
+  const namedAuthor =
+    profiles.get(search.namedAuthor ?? "") && `from:${search.namedAuthor}`;
+  const namedOperands: Record<string, string | undefined> = {
+    from: namedAuthor,
+    in: namedIn,
+  };
+  const resolvedFilters = asking
+    ? []
+    : finishedFilters(query, chipPrefix.length)
+        // Searching one conversation ignores `in:`.
+        .filter(({ kind }) => !scopedChannelId || kind !== "in")
+        .flatMap((filter) => {
+          // A key waits for the profile that names its chip.
+          const key = filter.token
+            .slice(filter.kind.length + 1)
+            .replace(/^@/, "");
+          if (isHexPubkey(key) && !profiles.get(key)) return [];
+          const chip =
+            restoreChips(filter.token).chips[0] ??
+            restoreChips(namedOperands[filter.kind] ?? "").chips[0];
+          return chip ? [{ ...filter, chip }] : [];
+        });
+  const resolvedKey =
+    resolvedFilters.length > 0 &&
+    `${query}\n${resolvedFilters.map(({ chip }) => chip.operand).join(" ")}`;
+  const chipCaret = useRef<{ value: string; at: number }>(undefined);
+  // Ahead of the chip's effect, so it reads the caret the chip computed only
+  // once the shortened text has rendered.
+  useLayoutEffect(() => {
+    const pending = chipCaret.current;
+    chipCaret.current = undefined;
+    const field = input.current;
+    if (
+      pending &&
+      field instanceof HTMLInputElement &&
+      field.value === pending.value
+    )
+      field.setSelectionRange(pending.at, pending.at);
+  });
+  // Choosing rewrites the query, so it waits for the render that resolved it,
+  // before paint, so a key typed in between isn't lost. A token at the caret
+  // may still be growing, like `from:me` on the way to `from:megan`, so it
+  // waits for a space typed after it. It can land after focus moved on, so it
+  // leaves focus where it is.
+  const chipResolvedFilter = useEffectEvent(() => {
+    const field = input.current;
+    const caret =
+      field instanceof HTMLInputElement && field === document.activeElement
+        ? chipPrefix.length + (field.selectionEnd ?? 0)
+        : undefined;
+    const filter = resolvedFilters.find(({ end }) => end !== caret);
+    if (!filter) return;
+    if (caret !== undefined) {
+      // The chip takes its token and the space after it out of the text, and
+      // a caret past them keeps its place in what's left.
+      const cut = query.length - query.slice(filter.end).trimStart().length;
+      const at =
+        caret <= filter.start
+          ? caret
+          : caret < cut
+            ? filter.start
+            : caret - (cut - filter.start);
+      chipCaret.current = {
+        value: query.slice(chipPrefix.length, filter.start) + query.slice(cut),
+        at: at - chipPrefix.length,
+      };
+    }
+    selectChip(filter.start, filter.end, filter.chip, false);
+  });
+  useLayoutEffect(() => {
+    if (resolvedKey) chipResolvedFilter();
+  }, [resolvedKey]);
+  const needle = parsed.text.toLowerCase().replace(/^#/, "");
+  const recentSearches = useMemo(
+    () => (usageScope ? readRecentSearches(usageScope) : []),
+    [usageScope],
+  );
+  const remember = () => {
+    if (usageScope && query.trim()) recordRecentSearch(usageScope, query);
+  };
+  const choose =
+    (key: string, run: () => void, record = true) =>
+    () => {
+      if (usageScope && record) recordChoice(usageScope, needle, key);
+      remember();
+      cancelPersonOpen(key);
+      run();
+    };
   // Several passes below rank the same names; rank each once per render.
   const ranks = new Map<string, MatchRank | undefined>();
   const rankName = (label: string) => {

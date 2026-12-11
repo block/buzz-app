@@ -7644,6 +7644,78 @@ it("shows a from:me chip as the viewer by name, keeping from:me", async () => {
   }
 });
 
+it("lists the viewer, then the people they're closest to, for an empty from:", async () => {
+  const relay = keypair(),
+    viewer = keypair(),
+    ada = keypair(),
+    dana = keypair();
+  const { owner } = operatorSession(viewer, relay, [
+    metadata(relay, "crew", "crew"),
+    roster(relay, "crew", [viewer.pubkey, ada.pubkey]),
+    profile(viewer, { display_name: "Charlie Croom" }),
+    profile(ada, { display_name: "Ada" }),
+    profile(dana, { display_name: "Dana" }),
+  ]);
+  const dm = {
+    id: "dm-dana",
+    name: "",
+    channelType: "dm" as const,
+    participants: [dana.pubkey],
+    lastActivityAt: Math.floor(Date.now() / 1000),
+  };
+  // The joined channels load after mount, so the DM joins each snapshot.
+  const withDm = new WeakMap<object, ChannelList>();
+  const list = () => {
+    const base = owner.session.channels.list();
+    const joined = withDm.get(base) ?? {
+      ...base,
+      channels: [...base.channels, dm],
+    };
+    withDm.set(base, joined);
+    return joined;
+  };
+  const session = {
+    ...owner.session,
+    channels: { ...owner.session.channels, list },
+  } as typeof owner.session;
+  const change = vi.fn();
+  try {
+    await act(async () => {
+      await owner.session.profiles.ensure([
+        viewer.pubkey,
+        ada.pubkey,
+        dana.pubkey,
+      ]);
+    });
+    render(
+      <SearchResults
+        {...operatorProps}
+        session={session}
+        query="from:"
+        onQueryChange={change}
+      />,
+    );
+    const people = within(await screen.findByRole("group", { name: "People" }));
+    await waitFor(() =>
+      expect(
+        people.getAllByRole("option").map((row) => row.textContent),
+      ).toEqual([
+        expect.stringContaining("Charlie Croom (you)"),
+        expect.stringContaining("Dana"),
+        expect.stringContaining("Ada"),
+      ]),
+    );
+    // Choosing the viewer chips as a typed `from:me` does.
+    fireEvent.click(
+      people.getByRole("option", { name: /Charlie Croom \(you\)/ }),
+    );
+    expect(change).toHaveBeenLastCalledWith("from:me ");
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
 it("waits for a space typed after a filter ahead of other text", async () => {
   const relay = keypair(),
     viewer = keypair();
@@ -7687,6 +7759,8 @@ it("waits for a space typed after a filter ahead of other text", async () => {
       },
     });
     await waitFor(() => expect(changes.at(-1)).toBe("from:me deploy error"));
+    // The caret stays ahead of `error`, where the next word goes.
+    expect((field as HTMLInputElement).selectionStart).toBe(7);
   } finally {
     cleanup();
     owner.dispose();

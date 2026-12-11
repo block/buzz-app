@@ -276,20 +276,36 @@ mod tests {
             validate_content(&json!({"target": target(), "status": "pending"}), "pending").is_ok()
         );
         assert!(validate_content(&json!({"note": "call", "status": "done"}), "done").is_ok());
-        // Saved items carry a label id; older clients must still read them.
-        assert!(validate_content(
-            &json!({"target": target(), "status": "pending", "label": "0b8e2a3c-1d4f-4a5b-8c6d-7e8f9a0b1c2d"}),
-            "pending"
-        )
-        .is_ok());
+        // Saved items carry a label id of 1-64 `a-z0-9-`; older clients must still read them.
+        let labeled =
+            |label: Value| json!({"target": target(), "status": "pending", "label": label});
+        for good in [
+            json!("0b8e2a3c-1d4f-4a5b-8c6d-7e8f9a0b1c2d"),
+            json!("a".repeat(64)),
+        ] {
+            assert!(
+                validate_content(&labeled(good.clone()), "pending").is_ok(),
+                "{good}"
+            );
+        }
+        for bad in [
+            json!(""),
+            json!("a".repeat(65)),
+            json!("Reply"),
+            json!("0B8E2A3C-1D4F-4A5B-8C6D-7E8F9A0B1C2D"),
+            json!("ré"),
+            json!(1),
+            Value::Null,
+        ] {
+            assert!(
+                validate_content(&labeled(bad.clone()), "pending").is_err(),
+                "{bad}"
+            );
+        }
         // NIP-ER spec shape, unknown keys, status mismatch and empty records stay rejected.
         for bad in [
             json!({"target": {"id": "x", "a": "y", "relays": [], "preview": "p"}, "status": "pending"}),
             json!({"target": target(), "status": "pending", "extra": 1}),
-            json!({"target": target(), "status": "pending", "label": ""}),
-            json!({"target": target(), "status": "pending", "label": "Reply later"}),
-            json!({"target": target(), "status": "pending", "label": "a".repeat(65)}),
-            json!({"target": target(), "status": "pending", "label": 1}),
             json!({"target": target(), "status": "done"}),
             json!({"note": "", "status": "pending"}),
             json!("text"),
@@ -344,9 +360,11 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(decoded_undated["content"]["status"], "pending");
-        let pending = sign_reminder(&host, intent(Some(now + 60), None, "pending"), now)
-            .await
-            .unwrap();
+        let labeled = ReminderIntent {
+            content: json!({"target": target(), "status": "pending", "label": "reply"}),
+            ..intent(Some(now + 60), None, "pending")
+        };
+        let pending = sign_reminder(&host, labeled, now).await.unwrap();
         assert_eq!(pending["kind"], 30300);
         assert_eq!(pending["tags"][1], json!(["not_before", "1000060"]));
         admit_reminder(&host, &pending).await.unwrap();
@@ -360,6 +378,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(decoded["content"]["target"], target());
+        assert_eq!(decoded["content"]["label"], json!("reply"));
         assert_eq!(pending["pubkey"], viewer);
 
         let done = sign_reminder(&host, intent(None, Some(now + 40 * DAY), "done"), now)
@@ -400,6 +419,11 @@ mod tests {
 
     /// Encrypt and sign arbitrary content, as beta or mobile may have written it.
     async fn seal(host: &IdentityHost, content: Value) -> Value {
+        seal_tagged(host, content, vec!["not_before".into(), "1000060".into()]).await
+    }
+
+    /// `seal` with any schedule tag; an empty one leaves only the `d` tag, an undated saved item.
+    async fn seal_tagged(host: &IdentityHost, content: Value, schedule: Vec<String>) -> Value {
         let plaintext = content.to_string();
         let sealed = host
             .with_key(move |secret, _| {
@@ -413,10 +437,13 @@ mod tests {
             kind: KIND,
             created_at: 1_000_000,
             content: sealed,
-            tags: vec![
+            tags: [
                 vec!["d".into(), "0123456789abcdef0123456789abcdef".into()],
-                vec!["not_before".into(), "1000060".into()],
-            ],
+                schedule,
+            ]
+            .into_iter()
+            .filter(|tag| !tag.is_empty())
+            .collect(),
         })
         .await
         .unwrap()
@@ -436,6 +463,15 @@ mod tests {
         .await;
         let decoded = decode(labeled).await.unwrap().unwrap();
         assert_eq!(decoded["content"]["label"], json!("bookmark"));
+        // A newer client's undated saved item has only a `d` tag.
+        let undated = seal_tagged(
+            &host,
+            json!({"target": target(), "status": "pending", "label": "a".repeat(64)}),
+            vec![],
+        )
+        .await;
+        let decoded = decode(undated).await.unwrap().unwrap();
+        assert_eq!(decoded["content"]["label"], json!("a".repeat(64)));
         let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}".repeat(100);
         let mut emoji = target();
         emoji["preview"] = json!(family);
@@ -458,6 +494,10 @@ mod tests {
             (
                 "17,000-char note",
                 json!({"note": "n".repeat(17_000), "status": "pending"}),
+            ),
+            (
+                "uppercase label",
+                json!({"target": target(), "status": "pending", "label": "Reply"}),
             ),
         ] {
             let event = seal(&host, content).await;

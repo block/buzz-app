@@ -2622,7 +2622,7 @@ function ThreadMessages({
             >
               <hr className="sr-only select-none" aria-label="New messages" />
               <span className="select-none" aria-hidden="true">
-                New messages
+                New
               </span>
             </div>
           )}

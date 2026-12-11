@@ -3951,13 +3951,12 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   width: min(100%, var(--timeline-measure));
   display: flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-1);
   margin: var(--space-2) auto;
   color: var(--text-unread-divider);
   @apply text-caption;
 }
-.newMessages::before,
-.newMessages::after {
+.newMessages::before {
   content: "";
   height: 1px;
   min-width: 0;

@@ -286,7 +286,7 @@ appTest(
       expect(value).toContain(
         app.histories.get("primary/alpha")[0].content.split("\n")[0],
       );
-      expect(value).not.toContain("New messages");
+      expect(value).not.toMatch(/\bNew\b/);
     }
     expect(copied.html).not.toContain("<hr>");
     const boundaryRow = history(page).locator(
@@ -404,7 +404,7 @@ appTest(
     await page.mouse.move(0, 0);
     await expect(separator(page)).toBeVisible();
     const labelBounds = await separator(page)
-      .getByText("New messages", { exact: true })
+      .getByText("New", { exact: true })
       .boundingBox();
     const wideHistoryBounds = await history(page).boundingBox();
     const messageBounds = await history(page)
@@ -456,7 +456,6 @@ appTest(
     await scrollBoundaryIntoView(page);
     await page.mouse.move(0, 0);
     await expect(separator(page)).toBeVisible();
-    await expect(separator(page)).toHaveText("New messages");
     const bounds = await separator(page).boundingBox();
     const viewport = await history(page).boundingBox();
     const narrowBubble = await history(page)

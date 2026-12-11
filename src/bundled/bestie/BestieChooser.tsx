@@ -240,9 +240,9 @@ export function BestieChooser({
       rememberGreeted(winner, adopted.channel);
       if (!(await selectableAfterRefresh(session, winner)))
         setError(anotherDevice);
-      // A Bestie chosen or removed meanwhile is newer, and stays.
+      // A Bestie chosen or removed meanwhile is newer, and stays, leaving the
+      // adoption pending until the winner opens.
       else if (unchanged()) await choose(winner, true, true);
-      else completeAdoption(adopted);
     } catch (reason) {
       setError(message(reason));
     } finally {

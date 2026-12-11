@@ -648,8 +648,9 @@ it.each([
     settles: true,
   },
 ])(
-  "keeps a Bestie $newer while the adopted agent's inventory is read",
+  "keeps a Bestie $newer while the adopted agent's inventory is read, and the adoption pending",
   async ({ start, change, settles }) => {
+    expect(rememberAdoption(pendingFor, pollen, "request-1")).toBe(true);
     const held = deferred();
     let writes = 0;
     const f = fixture(
@@ -686,6 +687,7 @@ it.each([
     await changed;
     expect(f.session.mainAgent?.write).not.toHaveBeenCalledWith(pollen);
     expect(f.session.mainAgent?.write).toHaveBeenCalledTimes(made);
+    expect(pendingAdoption(pendingFor)).toMatchObject({ pubkey: pollen });
   },
 );
 

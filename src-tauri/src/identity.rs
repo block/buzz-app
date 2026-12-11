@@ -60,7 +60,7 @@ pub(crate) struct EventTemplate {
 
 pub(crate) struct ArtifactSourceIdentity {
     pub viewer: String,
-    pub relay: nostr::PublicKey,
+    pub relay: nostr::key::PublicKey,
 }
 
 impl Key {

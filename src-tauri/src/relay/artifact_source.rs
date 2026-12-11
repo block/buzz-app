@@ -1,6 +1,6 @@
 use super::{hex_key, origin, validation::validate_event, Result};
 use crate::identity::{ArtifactSourceIdentity, EventTemplate, IdentityHost};
-use nostr::PublicKey;
+use nostr::{event::Event, key::PublicKey};
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
@@ -37,7 +37,7 @@ pub(crate) enum Command {
         resource: String,
         mode: Mode,
         #[serde(skip_serializing_if = "Option::is_none")]
-        proof: Option<Box<nostr::Event>>,
+        proof: Option<Box<Event>>,
     },
     Release {
         scope: Uuid,
@@ -182,7 +182,7 @@ pub(crate) async fn relay_artifact_source_sign(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nostr::{nips::nip44, Event, Keys};
+    use nostr::{key::Keys, nips::nip44};
     use serde_json::json;
 
     #[tokio::test]

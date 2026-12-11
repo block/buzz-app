@@ -20,7 +20,7 @@ const sourcePayload = (value: unknown): value is string =>
   typeof value === "string" &&
   value.length > 0 &&
   value.length <= 1_024 &&
-  value.isWellFormed() &&
+  !/[\uD800-\uDFFF]/u.test(value) &&
   !value.includes("\0") &&
   encoder.encode(value).byteLength <= 1_024;
 const natural = (value: unknown): value is number =>
@@ -68,37 +68,42 @@ export type SourceCommand =
     }
   | { action: "release"; scope: string; operation: string };
 
-export function artifactSourceLimits(info: Record<string, unknown>) {
-  const source = record(info.artifacts) ? info.artifacts.source : undefined;
-  if (
-    !record(source) ||
-    source.version !== 1 ||
-    source.command_kind !== ARTIFACT_SOURCE_KIND ||
-    !bounded(source.max_inventory, MAX_ROWS) ||
-    !bounded(source.max_inventory_row_bytes, MAX_ROW_BYTES) ||
-    !bounded(source.proof_seconds, MAX_PROOF_SECONDS)
-  )
-    return;
-  return {
-    rows: source.max_inventory,
-    rowBytes: source.max_inventory_row_bytes,
-    proofSeconds: source.proof_seconds,
-  };
-}
-
 function invalid() {
   return new Error("Invalid artifact source response");
 }
 
+function required<T>(valid: (value: unknown) => value is T, value: unknown): T {
+  if (!valid(value)) throw invalid();
+  return value;
+}
+
+const boolean = (value: unknown): value is boolean =>
+  typeof value === "boolean";
+
+export function artifactSourceLimits(info: Record<string, unknown>) {
+  if (!record(info.artifacts)) return;
+  const source = info.artifacts.source;
+  if (!record(source)) return;
+  if (source.version !== 1 || source.command_kind !== ARTIFACT_SOURCE_KIND)
+    return;
+  const { max_inventory, max_inventory_row_bytes, proof_seconds } = source;
+  if (!bounded(max_inventory, MAX_ROWS)) return;
+  if (!bounded(max_inventory_row_bytes, MAX_ROW_BYTES)) return;
+  if (!bounded(proof_seconds, MAX_PROOF_SECONDS)) return;
+  return {
+    rows: max_inventory,
+    rowBytes: max_inventory_row_bytes,
+    proofSeconds: proof_seconds,
+  };
+}
+
 /** Cap the full envelope before JSON allocation, including the terminal proof. */
-export async function readSourceResponse(
+async function readSourceResponse(
   response: Response,
   maxBytes: number,
   signal: AbortSignal,
 ): Promise<unknown> {
-  if (!response.ok || !response.body)
-    throw new Error("Artifact source query unavailable");
-  const reader = response.body.getReader();
+  const reader = sourceBody(response).getReader();
   const cancel = () => void reader.cancel().catch(() => {});
   signal.addEventListener("abort", cancel, { once: true });
   const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -123,70 +128,73 @@ export async function readSourceResponse(
   }
 }
 
-function readBinding(raw: unknown): ArtifactSourceBinding | undefined {
-  if (!record(raw)) return;
-  const { resource, source, worker, channel, root, archived } = raw;
-  if (
-    !sourceHash(resource) ||
-    !sourcePayload(source) ||
-    !sourceHash(worker) ||
-    !sourceUuid(channel) ||
-    (root !== null && !sourceHash(root)) ||
-    typeof archived !== "boolean"
-  )
-    return;
-  return { resource, source, worker, channel, root, archived };
+function sourceBody(response: Response) {
+  if (!response.ok || !response.body)
+    throw new Error("Artifact source query unavailable");
+  return response.body;
+}
+
+function readBinding(raw: Record<string, unknown>): ArtifactSourceBinding {
+  return {
+    resource: required(sourceHash, raw.resource),
+    source: required(sourcePayload, raw.source),
+    worker: required(sourceHash, raw.worker),
+    channel: required(sourceUuid, raw.channel),
+    root: raw.root === null ? null : required(sourceHash, raw.root),
+    archived: required(boolean, raw.archived),
+  };
+}
+
+function readRow(value: unknown): ArtifactSourceRow {
+  const raw = required(record, value);
+  return Object.freeze({
+    ...readBinding(raw),
+    artifact: required(sourceUuid, raw.artifact),
+    home: required(sourceUuid, raw.home),
+    revision: required(sourceHash, raw.revision),
+  });
 }
 
 function readRows(raw: unknown, limits: ArtifactSourceLimits) {
   if (!Array.isArray(raw) || raw.length > limits.rows) throw invalid();
-  const rows: ArtifactSourceRow[] = [];
-  const artifacts = new Set<string>();
-  let bytes = 0;
-  for (const value of raw) {
-    const binding = readBinding(value);
-    if (!binding || !record(value)) throw invalid();
-    const { artifact, home, revision } = value;
-    if (
-      !sourceUuid(artifact) ||
-      !sourceUuid(home) ||
-      !sourceHash(revision) ||
-      artifacts.has(artifact)
-    )
-      throw invalid();
-    bytes += encoder.encode(JSON.stringify(value)).byteLength;
-    if (bytes > limits.rowBytes) throw invalid();
-    artifacts.add(artifact);
-    rows.push(Object.freeze({ ...binding, artifact, home, revision }));
-  }
+  const rows = raw.map(readRow);
+  const bytes = encoder.encode(JSON.stringify(raw)).byteLength;
+  if (bytes > limits.rowBytes + rows.length + 2) throw invalid();
+  if (new Set(rows.map(({ artifact }) => artifact)).size !== rows.length)
+    throw invalid();
   return Object.freeze(rows);
 }
 
 function readProof(raw: unknown, expected: SourceCoordinate & SourcePrincipal) {
-  if (
-    !record(raw) ||
-    encoder.encode(JSON.stringify(raw)).byteLength > MAX_PROOF_BYTES
-  )
+  required(record, raw);
+  if (encoder.encode(JSON.stringify(raw)).byteLength > MAX_PROOF_BYTES)
     throw invalid();
   const event = eventDto(raw);
   if (
     event.pubkey !== expected.relayAuthor ||
-    event.kind !== ARTIFACT_SOURCE_KIND ||
-    event.tags.length !== 0
+    event.kind !== ARTIFACT_SOURCE_KIND
   )
     throw invalid();
-  const data: unknown = JSON.parse(event.content);
-  if (
-    !record(data) ||
-    data.community !== expected.community ||
-    data.owner !== expected.viewer ||
-    data.channel !== expected.channel ||
-    data.scope !== expected.scope ||
-    !natural(data.generation) ||
-    !natural(data.started_at)
-  )
+  if (event.tags.length !== 0) throw invalid();
+
+  return { event, startedAt: proofStart(event.content, expected) };
+}
+
+function proofStart(
+  content: string,
+  expected: SourceCoordinate & SourcePrincipal,
+) {
+  const data = required(record, JSON.parse(content));
+  const coordinates = {
+    community: expected.community,
+    owner: expected.viewer,
+    channel: expected.channel,
+    scope: expected.scope,
+  };
+  if (Object.entries(coordinates).some(([key, value]) => data[key] !== value))
     throw invalid();
-  return { event, startedAt: data.started_at };
+  required(natural, data.generation);
+  return required(natural, data.started_at);
 }
 
 export async function readSourceInventory(
@@ -195,39 +203,46 @@ export async function readSourceInventory(
   limits: ArtifactSourceLimits,
   signal: AbortSignal,
 ) {
-  const raw = await readSourceResponse(
-    response,
-    limits.rowBytes + limits.rows + MAX_PROOF_BYTES + 256,
-    signal,
+  const raw = required(
+    record,
+    await readSourceResponse(
+      response,
+      limits.rowBytes + limits.rows + MAX_PROOF_BYTES + 256,
+      signal,
+    ),
   );
-  if (!record(raw)) throw invalid();
-  const { coverage, generation, proof } = raw;
   const rows = readRows(raw.rows, limits);
-  if (coverage === "incomplete" && proof === undefined) {
-    if (generation !== undefined && !natural(generation)) throw invalid();
-    return { rows, generation };
-  }
-  if (coverage !== "complete" || !natural(generation)) throw invalid();
+  if (raw.coverage === "incomplete" && raw.proof === undefined)
+    return {
+      rows,
+      generation:
+        raw.generation === undefined
+          ? undefined
+          : required(natural, raw.generation),
+    };
+  if (raw.coverage !== "complete") throw invalid();
   // The envelope generation is the coverage CAS. The proof signs the snapshot generation.
-  return { rows, generation, proof: readProof(proof, expected) };
+  return {
+    rows,
+    generation: required(natural, raw.generation),
+    proof: readProof(raw.proof, expected),
+  };
 }
 
 export async function readSourceOperation(
   response: Response,
   signal: AbortSignal,
 ) {
-  const raw = await readSourceResponse(response, 256, signal);
-  if (!record(raw)) throw invalid();
-  if (raw.operation === null) return null;
-  if (!record(raw.operation)) throw invalid();
-  const { held, mode, admitted } = raw.operation;
-  if (
-    typeof held !== "boolean" ||
-    !sourceMode(mode) ||
-    typeof admitted !== "boolean" ||
-    (mode === "sweep" && admitted)
-  )
-    throw invalid();
+  const { operation } = required(
+    record,
+    await readSourceResponse(response, 256, signal),
+  );
+  if (operation === null) return null;
+  const value = required(record, operation);
+  const held = required(boolean, value.held);
+  const mode = required(sourceMode, value.mode);
+  const admitted = required(boolean, value.admitted);
+  if (mode === "sweep" && admitted) throw invalid();
   return Object.freeze({ held, mode, admitted });
 }
 
@@ -236,30 +251,31 @@ export function sourceTag(event: EventTemplate, name: string) {
   return tags.length === 1 && tags[0]?.length === 2 ? tags[0][1] : undefined;
 }
 
+const hostTags = new Set(["ar-source", "auth", "ms", "client-id"]);
 export function sourceRevision(
   revision: EventTemplate,
   declaration: (ArtifactSourceBinding & { dispatch?: string }) | "unbound",
   artifactType: string,
 ) {
   const tag = (name: string) => sourceTag(revision, name);
-  const home = tag("h");
-  const artifact = tag("d");
+  if (revision.kind !== ARTIFACT_KIND || tag("ar") !== "1")
+    throw new Error("Invalid artifact source revision");
   if (
-    revision.kind !== ARTIFACT_KIND ||
-    tag("ar") !== "1" ||
     tag("type") !== artifactType ||
-    !sourceUuid(home) ||
-    !sourceUuid(artifact) ||
-    revision.tags.some(([key]) =>
-      ["ar-source", "auth", "ms", "client-id"].includes(key ?? ""),
-    )
+    revision.tags.some(([key]) => hostTags.has(key ?? ""))
   )
     throw new Error("Invalid artifact source revision");
-  if (declaration === "unbound")
-    return { home, artifact, binding: declaration };
-  const binding = readBinding(declaration);
-  const dispatch = declaration.dispatch;
-  if (!binding || (dispatch !== undefined && !sourceUuid(dispatch)))
-    throw new Error("Invalid artifact source declaration");
-  return { home, artifact, binding: { ...binding, dispatch } };
+  const home = required(sourceUuid, tag("h"));
+  const artifact = required(sourceUuid, tag("d"));
+  const binding =
+    declaration === "unbound" ? declaration : guardedBinding(declaration);
+  return { home, artifact, binding };
+}
+
+function guardedBinding(
+  declaration: ArtifactSourceBinding & { dispatch?: string },
+): ArtifactSourceBinding & { dispatch?: string } {
+  const binding = readBinding(required(record, declaration));
+  if (declaration.dispatch === undefined) return binding;
+  return { ...binding, dispatch: required(sourceUuid, declaration.dispatch) };
 }

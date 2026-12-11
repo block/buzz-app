@@ -57,38 +57,16 @@ afterEach(async () => {
   await Promise.all(disposals.splice(0).map((dispose) => dispose()));
 });
 
-async function fixture(
-  configure: (transport: ArtifactSourceTransport) => ArtifactSourceTransport,
-) {
-  const root = new Context();
-  const connection = new AbortController();
-  const session = createRelaySession(null);
-  let snapshot: RelaySnapshot = {
-    status: "ready",
-    generation: 1,
-    session: session.session,
-    viewer,
-    communityId: community,
-  };
-  const listeners = new Set<() => void>();
-  root.provide("relay", {
-    snapshot: () => snapshot,
-    subscribe: (fn) => {
-      listeners.add(fn);
-      return () => listeners.delete(fn);
-    },
-    retry() {},
-    tryAgain() {},
-    disconnect() {},
-    async clearCache() {},
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
   });
-  const loaded = Promise.withResolvers<Context>();
-  const runtime = new PluginRuntime(root, async () => ({
-    apply: (ctx) => {
-      loaded.resolve(ctx);
-    },
-  }));
-  const transport = configure({
+  return { resolve, promise };
+}
+
+function simulatedTransport(): ArtifactSourceTransport {
+  return {
     principal: { viewer, community, relayAuthor },
     limits: { rows: 100, rowBytes: 8_192, proofSeconds: 45 },
     async query() {
@@ -117,7 +95,41 @@ async function fixture(
     async readEvents() {
       return [];
     },
+  };
+}
+
+async function fixture(
+  configure: (transport: ArtifactSourceTransport) => ArtifactSourceTransport,
+) {
+  const root = new Context();
+  const connection = new AbortController();
+  const session = createRelaySession(null);
+  let snapshot: RelaySnapshot = {
+    status: "ready",
+    generation: 1,
+    session: session.session,
+    viewer,
+    communityId: community,
+  };
+  const listeners = new Set<() => void>();
+  root.provide("relay", {
+    snapshot: () => snapshot,
+    subscribe: (fn) => {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    retry() {},
+    tryAgain() {},
+    disconnect() {},
+    async clearCache() {},
   });
+  const loaded = deferred<Context>();
+  const runtime = new PluginRuntime(root, async () => ({
+    apply: (ctx) => {
+      loaded.resolve(ctx);
+    },
+  }));
+  const transport = configure(simulatedTransport());
   attachArtifactSourceTransport(session.session, transport, connection.signal);
   disposals.push(async () => {
     connection.abort();
@@ -231,7 +243,7 @@ it("rejects a misplaced signed proof and malformed rows before invoking the mapp
 });
 
 it("abandons an interrupted inventory when the selected relay changes", async () => {
-  const started = Promise.withResolvers<void>();
+  const started = deferred<void>();
   const { handle, deselect } = await fixture((transport) => ({
     ...transport,
     query: async () =>

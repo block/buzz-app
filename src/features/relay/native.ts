@@ -508,16 +508,25 @@ async function nativeRefusals(origin: string) {
 
 function nativeArtifactSources({
   origin,
-  principal,
-  limits,
-  frameBytes,
+  info,
+  artifactSupport,
+  relayAuthor,
+  transport,
   writer,
-  readEvents,
-}: Pick<ArtifactSourceTransport, "principal" | "limits" | "readEvents"> & {
+}: {
   origin: string;
-  frameBytes: number;
+  info: Record<string, unknown>;
+  artifactSupport: boolean;
+  relayAuthor: string;
+  transport: ReadTransport;
   writer: RelayWriter;
-}): ArtifactSourceTransport {
+}): Pick<ReadTransport, "artifactSources"> {
+  if (!artifactSupport || !transport.viewer) return {};
+  const community = readSnapshotCommunity(info.read_state_snapshot);
+  const limits = artifactSourceLimits(info);
+  if (!community || !limits) return {};
+  const principal = { community, viewer: transport.viewer, relayAuthor };
+  const frameBytes = artifactFrameLimit(info);
   const sign = async (request: unknown, kind: number, signal: AbortSignal) => {
     signal.throwIfAborted();
     const event = eventDto(
@@ -535,10 +544,10 @@ function nativeArtifactSources({
       throw new Error("Invalid artifact source signature");
     return event;
   };
-  return {
+  const artifactSources: ArtifactSourceTransport = {
     principal,
     limits,
-    readEvents,
+    readEvents: transport.query,
     query: (filter, signal) =>
       admitSignedRequest(
         origin,
@@ -565,6 +574,7 @@ function nativeArtifactSources({
       ),
     publishRevision: writer.publish,
   };
+  return { artifactSources };
 }
 
 export async function connectNativeTransport(
@@ -615,22 +625,6 @@ export async function connectNativeTransport(
   const readCommunity = readSnapshotCommunity(info.read_state_snapshot);
   const activityApi = activityApiSupported(info);
   if (!writer) throw new Error("Native relay writer is unavailable");
-  const sourceLimits = artifactSourceLimits(info);
-  const artifactSources =
-    artifactSupport && readCommunity && transport.viewer && sourceLimits
-      ? nativeArtifactSources({
-          origin,
-          principal: {
-            community: readCommunity,
-            viewer: transport.viewer,
-            relayAuthor: author,
-          },
-          limits: sourceLimits,
-          frameBytes: artifactFrameBytes,
-          writer,
-          readEvents: transport.query,
-        })
-      : undefined;
   const commandWriter = (
     route:
       | "channel-details"
@@ -686,7 +680,14 @@ export async function connectNativeTransport(
   return {
     ...transport,
     observeRefusal,
-    ...(artifactSources ? { artifactSources } : {}),
+    ...nativeArtifactSources({
+      origin,
+      info,
+      artifactSupport,
+      relayAuthor: author,
+      transport,
+      writer,
+    }),
     ...(activityApi
       ? {
           activityApi: {

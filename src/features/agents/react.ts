@@ -300,6 +300,8 @@ export const InstructionReaderContext = createContext<
 const canvases = new Map<string, OwnerCanvas | null>();
 /** The Canvas reads still going, by the same key. */
 const reading = new Set<string>();
+/** Those asked for again while still going. */
+const stale = new Set<string>();
 const placeKey = (pubkey: string, { channelId, root }: SessionPlace) =>
   JSON.stringify([pubkey, channelId, root ?? ""]);
 
@@ -351,21 +353,28 @@ export function useInstructionBlocks(
         channelId,
         ...(root && { root }),
       });
-      if (
-        !read?.solo ||
-        reading.has(cached) ||
-        (canvases.has(cached) && !again)
-      )
+      if (!read?.solo || (canvases.has(cached) && !again)) continue;
+      // A refresh during a read reads again once that read settles, so
+      // the newer Canvas wins.
+      if (reading.has(cached)) {
+        if (again) stale.add(cached);
         continue;
-      reading.add(cached);
-      void readInstructionCanvas(read)
-        .then((canvas) => {
-          // Not read in time: keep what the last read gave.
-          if (canvas === undefined) return;
-          canvases.set(cached, canvas);
-          bump();
-        })
-        .finally(() => reading.delete(cached));
+      }
+      const start = () => {
+        reading.add(cached);
+        void readInstructionCanvas(read)
+          .then((canvas) => {
+            // Not read in time: keep what the last read gave.
+            if (canvas === undefined) return;
+            canvases.set(cached, canvas);
+            bump();
+          })
+          .finally(() => {
+            reading.delete(cached);
+            if (stale.delete(cached)) start();
+          });
+      };
+      start();
     }
   }, [sources, asked, bump, channelId, root]);
   const agents = useMemo<readonly AgentInstructionBlocks[]>(

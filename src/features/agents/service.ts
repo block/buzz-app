@@ -4892,29 +4892,47 @@ export class AgentsService extends Service implements Agents {
     const channelType = reads?.channelLabel(place.channelId)?.channelType;
     const solo = channelType === "solo";
     const scope = type.sessionControls?.scope(agent) ?? "thread";
-    // Harnesses run a DM, a Solo chat and a channel-scoped agent's channel
-    // as one conversation. A channel's top-level message starts a thread
-    // that has nothing of its own yet.
+    // Harnesses run a DM, a Solo chat and a channel- or community-scoped
+    // agent's channel as one session. A channel's top-level message starts
+    // a thread that has nothing of its own yet.
     const whole = solo || channelType === "dm" || scope !== "thread";
     const root = whole ? undefined : place.root;
     const fresh = !whole && !root;
+    // A community session's base has only the owner's choices, as its
+    // launch reads them for "@community".
+    const sections =
+      fresh || scope === "community"
+        ? this.turnSections(agent)
+        : this.turnSections(agent, place.channelId, root);
+    // Conversation instructions are kept per thread unless the channel is
+    // one conversation, and a community agent's turns read its thread's.
+    const noteRoot =
+      solo || channelType === "dm" || scope === "channel"
+        ? undefined
+        : place.root;
+    const noted =
+      scope === "community"
+        ? !!place.root || solo || channelType === "dm"
+        : !fresh;
     const conversation = { channelId: place.channelId, ...(root && { root }) };
-    const sections = fresh
-      ? this.turnSections(agent)
-      : this.turnSections(agent, place.channelId, root);
     const started = this.resolve(
       agent,
       (this.records[agent.pubkey] ?? agent).config,
     );
+    const carried = started.ok ? type.carry?.(started.config) : undefined;
+    // A community session works in the agent's workspace, never a
+    // conversation's folder.
+    const folder =
+      fresh || scope === "community"
+        ? undefined
+        : this.conversationFolder(agent.key, conversation);
     const canvas = reads?.canvas?.bind(reads);
     return {
       plugins: this.turnInstructions(agent),
-      conversation: fresh
-        ? undefined
-        : this.turnConversationInstructions(agent, place.channelId, root),
-      instructions: started.ok
-        ? (type.carry?.(started.config).instructions ?? "")
-        : "",
+      conversation: noted
+        ? this.turnConversationInstructions(agent, place.channelId, noteRoot)
+        : undefined,
+      instructions: carried?.instructions ?? "",
       team: this.teamSections(agent.key),
       teams: this.allTeams()
         .filter((team) => team.members.includes(agent.pubkey))
@@ -4925,12 +4943,14 @@ export class AgentsService extends Service implements Agents {
         place: placeOf(
           whole ? place.channelId : `${place.channelId}/${root ?? "new"}`,
         ),
+        // A conversation with its own folder starts there, and its base
+        // names the agent's workspace, here as its settings spell it.
+        ...(folder && carried?.workspace
+          ? { ownFolder: carried.workspace }
+          : {}),
       },
       solo,
-      elsewhere: worksElsewhere(
-        fresh ? undefined : this.conversationFolder(agent.key, conversation),
-        sections,
-      ),
+      elsewhere: worksElsewhere(folder, sections),
       ...(solo && canvas
         ? { canvas: () => canvas(place.channelId, agent.owner) }
         : {}),

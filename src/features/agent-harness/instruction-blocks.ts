@@ -44,7 +44,8 @@ type Block<Kind extends string, Extra = unknown> = Readonly<
     kind: Kind;
     /** The text the owner wrote or the plugin gave. */
     text: string;
-    /** The section the turn carries, exactly. */
+    /** The section the turn carries, as harnesses built on `section()`
+     * frame it. Codex frames agent and team text its own way. */
     section: string;
   } & Extra
 >;

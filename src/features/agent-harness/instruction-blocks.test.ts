@@ -5,11 +5,17 @@ import { setup } from "../agents/service-setup";
 import { bot, channel, event, viewer } from "../agents/service-testing";
 import type { Delivery } from "../agents/service";
 import { workspaceCanvas } from "../solo/workspace";
-import { attachedCount, readInstructionBlocks } from "./instruction-blocks";
+import {
+  attachedCount,
+  instructionBlocks,
+  readInstructionBlocks,
+} from "./instruction-blocks";
 
 // What the composer shows must be what the agent's turn carries: the blocks
 // are compared with the prompt the harness kit builds for the same turn.
-it("lists the sections the agent's next turn carries, exactly", async () => {
+// Harnesses built on `section()` carry these sections as they are; Codex
+// frames the same agent and team text its own way.
+it("lists the sections the agent's next turn carries", async () => {
   const canvas = workspaceCanvas({
     canvas: "## Notes\n\nKeep copy short and plain.",
     folders: ["~/Projects/example-site"],
@@ -138,4 +144,64 @@ it("lists the sections the agent's next turn carries, exactly", async () => {
   expect(
     f.service.instructionSources("e".repeat(64), { channelId: channel }),
   ).toBeUndefined();
+});
+
+// The base and the conversation instructions follow the session the turn
+// runs in: an assigned folder's base, and a community agent's thread.
+it("follows a conversation's folder and a community agent's thread", async () => {
+  const root = "e".repeat(64);
+  const thread = { channelId: channel, root };
+  const f = await setup({ conversationFolders: true });
+  const agent = await f.service.create({ type: "example/echo", name: "Honey" });
+  await vi.waitFor(() => expect(f.native.claim).toHaveBeenCalled());
+  f.ctx.provide("host", {
+    resolveDirectory: async (path: string) => path.replace(/^~/, "/home/me"),
+  });
+  await f.plugin.agents.assignConversationFolder(agent.key, thread, "~/site");
+  const sources = f.service.instructionSources(bot, thread);
+  if (!sources || sources === "remote") throw new Error("no sources");
+  // As harnesses do, the conversation starts in its folder and the base
+  // names the agent's workspace.
+  const delivery = { agent: { ...agent, promptSections: undefined } };
+  const system = await f.service.harness.systemPrompt(delivery as never, {
+    scope: "thread",
+    cwd: "/home/me/site",
+    workspace: "~/echo",
+    instructions: "",
+    conversation: { channel, root, key: `${channel}/${root}` } as never,
+  });
+  const read = await readInstructionBlocks(sources);
+  expect(read.composeBase()).toContain("~/echo");
+  expect(system).toContain(`<base>\n${read.composeBase()}\n</base>`);
+
+  // A community session keeps conversation instructions per thread.
+  const g = await setup({
+    sessionControls: {
+      state: () => "idle",
+      run: async () => {},
+      scope: () => "community",
+    } as never,
+  });
+  const member = await g.service.create({
+    type: "example/echo",
+    name: "Juniper",
+  });
+  await g.plugin.agents.setConversationInstructions(
+    member.key,
+    thread,
+    "This thread tracks the example.org launch.",
+  );
+  const inThread = g.service.instructionSources(bot, thread);
+  const topLevel = g.service.instructionSources(bot, { channelId: channel });
+  if (!inThread || inThread === "remote" || !topLevel || topLevel === "remote")
+    throw new Error("no sources");
+  expect(instructionBlocks(inThread).blocks).toContainEqual(
+    expect.objectContaining({
+      kind: "conversation",
+      text: "This thread tracks the example.org launch.",
+    }),
+  );
+  expect(
+    instructionBlocks(topLevel).blocks.some((b) => b.kind === "conversation"),
+  ).toBe(false);
 });

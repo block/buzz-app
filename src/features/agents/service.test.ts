@@ -13980,16 +13980,32 @@ it.each([false, true])(
   },
 );
 
-it.each([
+describe.each([
   { label: "every message matches", rate: 5, matching: 5, only: false },
   { label: "one in ten matches", rate: 10, matching: 1, only: true },
-])(
-  "does not give a busy watch's messages again after a restart: $label",
-  async ({ rate, matching, only }) => {
-    vi.useFakeTimers({ now: 1_000_000_000 });
+])("a busy watch where $label", ({ rate, matching, only }) => {
+  const start = 1_000_000_000;
+  const stranger = keypair();
+  let sent: RelayEvent[];
+  beforeAll(() => {
+    // Signed relay fixtures are setup, not part of the test's time budget:
+    // signing and checking these took nearly all of it. Each carries the
+    // second the test's clock reads when it is sent.
+    sent = Array.from({ length: 60 * rate }, (_, index) =>
+      eventDto(
+        message(
+          index % rate < matching ? author : stranger,
+          channel,
+          `message ${index}`,
+          start / 1000 + Math.floor(index / rate),
+        ),
+      ),
+    );
+  });
+  it("does not give its messages again after a restart", async () => {
+    vi.useFakeTimers({ now: start });
     try {
       const storage = memoryStorage();
-      const stranger = keypair();
       const first = await setup({ storage, identities: [echo] });
       await first.service.save(bot, {
         attentionEnabled: true,
@@ -14003,18 +14019,9 @@ it.each([
       });
       await vi.advanceTimersByTimeAsync(0);
       // A minute of traffic: more than the last read's lag holds at once.
-      const sent: ReturnType<typeof posted>[] = [];
-      for (let index = 0; index < 60 * rate; index++) {
-        const busy = eventDto(
-          message(
-            index % rate < matching ? author : stranger,
-            channel,
-            `message ${index}`,
-            nowSeconds(),
-          ),
-        );
+      for (const busy of sent) {
+        expect(busy.created_at).toBe(nowSeconds());
         first.history.push(busy);
-        sent.push(busy);
         first.emit({ events: [busy] });
         await vi.advanceTimersByTimeAsync(1_000 / rate);
       }
@@ -14031,8 +14038,8 @@ it.each([
     } finally {
       vi.useRealTimers();
     }
-  },
-);
+  });
+});
 
 it("does not wake a watch widened since for a message it heard before a restart", async () => {
   vi.useFakeTimers({ now: 1_000_000_000 });
@@ -14423,36 +14430,50 @@ it("finds an event stored late below where an interrupted read went on, and give
   }
 });
 
-it("gives no live message again after a restart when a polled watch hears more than it keeps", async () => {
-  vi.useFakeTimers({ now: 1_000_000_000 });
-  try {
-    const storage = memoryStorage();
-    const first = await setup({ storage, identities: [echo] });
-    await first.service.save(bot, {
-      attentionEnabled: true,
-      attention: {
-        "watch/chat": { ...chat["watch/chat"], channels: "all" },
-        "watch/channel": null,
-      },
-    });
-    await vi.advanceTimersByTimeAsync(2_000);
-    // More than a stream keeps as heard, inside one overlap, while polls run.
-    const sent: ReturnType<typeof posted>[] = [];
-    for (let index = 0; index < 300; index++) {
-      const live = posted(`live ${index}`, nowSeconds());
-      first.history.push(live);
-      sent.push(live);
-      first.emit({ events: [live], channelId: channel });
+describe("a polled watch hearing a message every two seconds", () => {
+  const start = 1_000_000_000;
+  let sent: RelayEvent[];
+  beforeAll(() => {
+    // Signed relay fixtures are setup, not part of the test's time budget:
+    // signing these took most of it. Each carries the second the test's
+    // clock reads when it is sent.
+    sent = Array.from({ length: 300 }, (_, index) =>
+      posted(`live ${index}`, start / 1000 + 2 + 2 * index),
+    );
+  });
+  it("gives no live message again after a restart when a polled watch hears more than it keeps", async () => {
+    vi.useFakeTimers({ now: start });
+    try {
+      const storage = memoryStorage();
+      const first = await setup({ storage, identities: [echo] });
+      await first.service.save(bot, {
+        attentionEnabled: true,
+        attention: {
+          "watch/chat": { ...chat["watch/chat"], channels: "all" },
+          "watch/channel": null,
+        },
+      });
       await vi.advanceTimersByTimeAsync(2_000);
+      // More than a stream keeps as heard, inside one overlap, while polls run.
+      for (const live of sent) {
+        expect(live.created_at).toBe(nowSeconds());
+        first.history.push(live);
+        first.emit({ events: [live], channelId: channel });
+        await vi.advanceTimersByTimeAsync(2_000);
+      }
+      expect(heard(first.run).length).toBeGreaterThan(0);
+      first.connect(false);
+      const second = await setup({
+        storage,
+        identities: [echo],
+        history: sent,
+      });
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      expect(heard(second.run)).toEqual([]);
+    } finally {
+      vi.useRealTimers();
     }
-    expect(heard(first.run).length).toBeGreaterThan(0);
-    first.connect(false);
-    const second = await setup({ storage, identities: [echo], history: sent });
-    await vi.advanceTimersByTimeAsync(2 * 60_000);
-    expect(heard(second.run)).toEqual([]);
-  } finally {
-    vi.useRealTimers();
-  }
+  });
 });
 
 describe("a polled watch hearing ten messages a second", () => {

@@ -5744,7 +5744,7 @@ it("refuses a new DM with an archived identity, but opens an existing one", asyn
   expect(await callTool(existing, {}, "dm", { to: [bob] })).toBe("dm-bob");
 });
 
-it("always includes the agent's owner in a DM it opens", async () => {
+it("includes the agent's owner in a DM it opens unless they turned it off", async () => {
   const dm = (id: string, ...people: string[]) =>
     event({
       kind: 39000,
@@ -5753,9 +5753,11 @@ it("always includes the agent's owner in a DM it opens", async () => {
   // The DM with Bob alone is never reused: the owner would not see it.
   const events = [...community, dm("dm-bob", bob)];
   const { client: base, published } = fake(events);
+  let dmOwner = true;
   const client = {
     ...base,
     owner: alice,
+    dmOwner: () => dmOwner,
     publish: vi.fn(async (template: Template) => {
       events.push(dm("dm-bob-alice", bob, alice));
       return base.publish(template);
@@ -5784,6 +5786,13 @@ it("always includes the agent's owner in a DM it opens", async () => {
   expect(await callTool(client, {}, "dm", { to: [bob, alice] })).toMatch(
     /^dm-bob-alice/,
   );
+  expect(published).toHaveLength(1);
+  // Turned off, the DM with Bob alone is the one it opens and @Bob names.
+  dmOwner = false;
+  expect(await callTool(client, {}, "dm", { to: [bob] })).toMatch(
+    /^dm-bob(?!-)/,
+  );
+  expect(await searched()).toEqual(["dm-bob"]);
   expect(published).toHaveLength(1);
 });
 

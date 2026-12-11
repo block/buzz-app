@@ -158,6 +158,9 @@ export type Agent<Config = unknown> = Readonly<{
   /** Whether its watches and timers wake it: true while a plugin shows
    * Attention. Off keeps every object. */
   attentionEnabled: boolean;
+  /** False when its owner turned off being added to the DMs it opens with
+   * its dm tool; absent means they are added. */
+  dmOwner?: false;
   /** Attention is shown, but its attention is on the relay and this session
    * has not read its complete set yet: its watches and timers wait, and each
    * watch keeps its checkpoint, so it catches up from there once the set is
@@ -181,6 +184,8 @@ export type AgentChange<Config = unknown> = Readonly<{
   /** @deprecated A no-op: Attention runs for every agent while a plugin
    * shows it. Still stored, but nothing reads it. */
   attentionEnabled?: boolean;
+  /** False stops adding the owner to the DMs it opens; true adds them again. */
+  dmOwner?: boolean;
   /** Slug to new value; `null` deletes the object. */
   attention?: Readonly<Record<string, AttentionValue | null>>;
   /** Rejects an Attention edit if any displayed object changed before saving. */
@@ -530,6 +535,9 @@ export type AgentHandle = Readonly<{
   relay: string;
   name: string;
   owner: string;
+  /** Whether its dm tool adds `owner` to the DMs it opens now: false once the
+   * owner turned that off for it. */
+  dmOwner?(): boolean;
   /** Waits while its community reloads in place, until ready again; at once
    * otherwise. Resolves when the reload fails too, so the call fails as on
    * any reconnect. With `gateway`, for a gateway turn, it then waits for

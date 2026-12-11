@@ -430,6 +430,8 @@ export function createRunnerHandle(
       relay: agent.relay,
       name: agent.name,
       owner: agent.owner,
+      // Read when the tool runs, so turning it off applies to the next DM.
+      dmOwner: () => host.record(agent.key).dmOwner !== false,
       // What acts as the agent stops with it: a turn still working once it
       // is deleted, removed from this community or retyped can't.
       publish: async (

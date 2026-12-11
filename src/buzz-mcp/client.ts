@@ -162,6 +162,9 @@ export interface BuzzClient {
   isTaskThread?(channel: string, root: string): boolean;
   /** The agent's owner, as its host records it. */
   readonly owner?: string | undefined;
+  /** Whether the dm tool adds `owner` to the DMs it opens: false when the
+   * owner turned that off for this agent. Absent means it does. */
+  dmOwner?(): boolean;
   /** Trusted connection authorities, never inferred from query results. */
   readonly relayAuthor?: string | undefined;
   /** Without `relayAuthor`: learns the relay's key when a people search first

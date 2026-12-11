@@ -526,7 +526,7 @@ export const TOOLS: readonly Tool[] = [
   ),
   tool(
     "dm",
-    "Open a DM with people, never agents; returns its channel. Your owner is added, so they see what you say there. A new DM with anyone the relay archived is refused.",
+    "Open a DM with people, never agents; returns its channel. Your owner is added, so they see what you say there, unless they turned that off for you. A new DM with anyone the relay archived is refused.",
     { to: strs },
     ["to"],
   ),
@@ -2486,10 +2486,14 @@ class Tools {
       .map((event) => event.pubkey);
   }
 
-  /** `people` and your owner, when the host knows it: the people of every
-   * DM the dm tool opens, so the owner sees what the agent says there. */
+  /** `people` and your owner, when the host knows it and the owner hasn't
+   * turned this off: the people of every DM the dm tool opens, so the owner
+   * sees what the agent says there. */
   withOwner(people: readonly string[]) {
-    const owner = this.client.owner && pubkey(this.client.owner);
+    const owner =
+      this.client.owner &&
+      this.client.dmOwner?.() !== false &&
+      pubkey(this.client.owner);
     return [
       ...new Set(
         owner && owner !== this.client.pubkey ? [...people, owner] : people,

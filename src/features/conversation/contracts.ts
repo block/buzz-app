@@ -108,6 +108,10 @@ export type AttachmentRendererProps = Readonly<{
   message?: ChannelMessage | undefined;
   FileCard?: ComponentType<FileCardProps> | undefined;
   onRemove?: (() => void) | undefined;
+  /** The slot the host draws the card in, present only when its renderer
+   * sets `rail` and the card sits in a message's preview rail, as
+   * `LinkPreviewProps.size` is. Buzz 1.0.16 and later. */
+  size?: "small" | undefined;
 }> &
   TargetOpener;
 export type AttachmentRenderer = Readonly<{
@@ -116,6 +120,12 @@ export type AttachmentRenderer = Readonly<{
   matches(attachment: Attachment): boolean;
   /** Claim strength when several renderers match an attachment; see `MatchOrder`. */
   order?: MatchOrder<Attachment> | undefined;
+  /** Opts a file or audio card into the message's preview rail, as
+   * `LinkPreviewRenderer.rail` does: the host gives it the small slot, clips
+   * whatever draws past it and passes `size`. Images and videos stay out of
+   * the rail. Buzz 1.0.16 and later; set `minBuzzVersion` rather than
+   * checking. */
+  rail?: true | undefined;
   component: ComponentType<AttachmentRendererProps>;
 }>;
 export type ReactionToolProps = Readonly<{
@@ -299,10 +309,25 @@ export type ComposerAccessoryProps = Readonly<{
   /** Agents with a later public reply to this request; their outcome captions
    * follow that reply instead of this message. */
   repliedAgents?: readonly string[] | undefined;
+  /** Agents with a later public message in this message's conversation,
+   * whatever it answers. A host passes one of these two lists, by where it
+   * shows their work still running.
+   *
+   * `followingAgents`: in the conversation's own activity cue, at its end.
+   * The work stays under this message until that cue shows it. */
+  followingAgents?: readonly string[] | undefined;
+  /** `anchoredAgents`: under a later message of the agent's, which the host
+   * names with `useWorkPlaces` and marks with `anchorsWork`. The work stays
+   * under this message while the host names none or its row is not mounted,
+   * and never goes to the conversation's cue. */
+  anchoredAgents?: readonly string[] | undefined;
+  /** This row is where its host places its author's work still running on an
+   * earlier message. */
+  anchorsWork?: boolean | undefined;
   /** The request this row is its author's latest public reply to; that
    * author's outcome caption follows this row. */
   stoppedRequest?: ChannelMessage | undefined;
-  /** Host geometry for response-side accessories. */
+  /** Host geometry for response- and summary-placed accessories. */
   messageLayout?: "timeline" | "thread" | "continuation" | undefined;
   /** A single selected decorator may wrap the host summary with its preview.
    * Render without activity when idle; the host owns reply counts/navigation. */
@@ -323,8 +348,12 @@ export type ComposerAccessoryProps = Readonly<{
 }>;
 export type ComposerAccessory = Readonly<{
   /** Defaults to the composer. Message accessories sit beside reactions;
-   * response accessories occupy an incoming row after the triggering message. */
-  placement?: "composer" | "message" | "response";
+   * response accessories occupy an incoming row after the triggering message.
+   * Summary accessories sit inline after a message's reply summary, on the
+   * host's summary line, only while that summary shows; every matching one
+   * renders. Hosts that support it set `conversation.summaryAccessories`;
+   * older hosts refuse the placement. */
+  placement?: "composer" | "message" | "response" | "summary";
   /** Opt into decorating the message summary; only the first ordered owner wins. */
   decoratesMessageSummary?: boolean;
   id: string;

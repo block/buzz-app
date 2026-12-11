@@ -256,9 +256,6 @@ const emptySidebarSections: SidebarSections = {
 };
 
 /** Channel data, actions and notices; the primary sidebar owns their framing. */
-/** Where focus goes when a conversation's row is gone from its card: the
- * card's last row still showing, which sat above it, or its heading when the
- * card is collapsed or shows none. Undefined once the card itself is gone. */
 /** The side window's page while it shows this row, so the row's menus and dialogs open there. */
 function rowLayerContainer(channelId: string, sectionKey: string) {
   const mount = sideWindowMount.snapshot();
@@ -269,6 +266,9 @@ function rowLayerContainer(channelId: string, sectionKey: string) {
     : null;
 }
 
+/** Where focus goes when a conversation's row is gone from its card: the
+ * card's last row still showing, which sat above it, or its heading when the
+ * card is collapsed or shows none. Undefined once the card itself is gone. */
 function cardFocusFallback(
   list: HTMLElement | null | undefined,
   sectionKey: string,

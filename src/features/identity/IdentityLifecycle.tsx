@@ -7,6 +7,7 @@ import { useSession } from "./LinkedKeyCheck";
 import {
   identityActions,
   IdentityActionError,
+  identitySignInError,
   LocalAgentRelinkError,
   type IdentityAccountState,
   type RelinkCandidate,
@@ -132,7 +133,11 @@ export function IdentityLifecycle({
     try {
       if (operation === "authenticate") {
         const before = federated.snapshot();
-        const renewed = await federated.signIn({ forceLogin: true });
+        const renewed = await federated
+          .signIn({ forceLogin: true })
+          .catch((error: unknown) => {
+            throw identitySignInError(error);
+          });
         if (
           renewed.status !== "signed-in" ||
           renewed.revision === before.revision ||

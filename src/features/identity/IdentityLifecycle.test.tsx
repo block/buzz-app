@@ -181,6 +181,47 @@ it.each([false, true])(
   },
 );
 
+it.each([
+  ["login-refused", /same account/i],
+  ["sign-in-timed-out", /sign-in timed out/i],
+] as const)(
+  "explains native Unpair reauthentication failure %s",
+  async (code, message) => {
+    const h = fixture();
+    vi.mocked(h.service.signIn).mockRejectedValue(new Error(code));
+    h.request.mockImplementation(async (request) => {
+      const route = request.path.split("/nostr-identities/")[1];
+      if (route === "current")
+        return answer({
+          identity: { pubkey_hex: owner },
+          capabilities: { can_repair_identity: true },
+        });
+      h.writes.push({
+        route: route as string,
+        body: JSON.parse(request.body ?? "{}"),
+      });
+      return answer({ error: "fresh_authentication_required" }, 401);
+    });
+    render(<IdentityLifecycle federated={h.service} viewer={owner} />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Unpair identity" }),
+    );
+    await userEvent.click(
+      within(screen.getByRole("alertdialog")).getByRole("button", {
+        name: "Unpair identity",
+      }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Sign in again" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(message);
+    expect(screen.getByRole("alert")).not.toHaveTextContent(code);
+    expect(h.writes).toEqual([
+      { route: "unpair", body: { expected_pubkey_hex: owner } },
+    ]);
+  },
+);
+
 it.each(["cancel", "finish"])(
   "offers Cancel sign-in only during the actual retirement login (%s)",
   async (choice) => {

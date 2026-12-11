@@ -2224,13 +2224,17 @@ export function Welcome({
           reference={progress.reference}
           busy={repairing ? "read" : undefined}
           onRepair={
-            viewer && reads.current?.repair && !session?.deviceBound
+            auth.status === "signed-in" &&
+            viewer &&
+            reads.current?.repair &&
+            !session?.deviceBound
               ? () => {
                   const account = reads.current;
                   const attempt = setup.snapshot();
                   if (
                     !account?.repair ||
                     repairing ||
+                    login.snapshot().status !== "signed-in" ||
                     attempt.status !== "failed"
                   )
                     return;

@@ -5,6 +5,7 @@ import {
   type SessionSnapshot,
 } from "../federated-identity/service";
 import type { HostResponse } from "../host/service";
+import { recoveryMessage } from "../federated-identity/CommunitySignIn";
 
 export type IdentityCapabilities = Readonly<{
   can_repair_identity?: boolean;
@@ -90,6 +91,21 @@ export class LocalAgentRelinkError extends Error {
   }
 }
 
+/** Explain native sign-in failures in the context of an identity action. */
+export function identitySignInError(error: unknown): Error {
+  const code =
+    error instanceof Error
+      ? error.message
+      : typeof error === "string"
+        ? error
+        : "";
+  return new Error(
+    code === "login-refused"
+      ? "Sign in as the same account that started this identity action, then try again."
+      : recoveryMessage(code),
+  );
+}
+
 function decode(response: HostResponse): Record<string, unknown> {
   let value: unknown;
   try {
@@ -169,10 +185,14 @@ export function identityActions(
     const before = ensure();
     if (!federated.signIn)
       throw new Error("This action requires Buzz desktop sign-in.");
-    const session = await federated.signIn({
-      forceLogin: true,
-      nostrIdentityActionId: actionId,
-    });
+    const session = await federated
+      .signIn({
+        forceLogin: true,
+        nostrIdentityActionId: actionId,
+      })
+      .catch((error: unknown) => {
+        throw identitySignInError(error);
+      });
     if (
       session.status !== "signed-in" ||
       session.deviceBound ||

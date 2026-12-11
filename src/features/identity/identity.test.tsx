@@ -8362,14 +8362,15 @@ it.each(["same", "different", "canceled"])(
     if (outcome === "canceled")
       connect.mockRejectedValueOnce(new Error("Canceled"));
     else connect.mockResolvedValueOnce(refreshed);
-    const account = vi.fn((value: Credential) =>
-      unlinkedWith(async () => {}, {
+    const account = vi.fn((value: Credential) => ({
+      ...unlinkedWith(async () => {}, {
         backUp:
           value.revision === "refreshed-token"
             ? refreshedBackup
             : expiredBackup,
       })(value, identity),
-    );
+      repair: async () => {},
+    }));
     const identity = createIdentity();
     const user = userEvent.setup();
     render(
@@ -8385,6 +8386,9 @@ it.each(["same", "different", "canceled"])(
     );
     await user.click(await screen.findByRole("button", { name: SIGN_IN }));
     await screen.findByRole("alert");
+    expect(
+      screen.getByRole("button", { name: "Re-pair identity" }),
+    ).toBeEnabled();
     await user.click(screen.getByRole("button", { name: "Try again" }));
     // The retry signs in to the account Create account made.
     await waitFor(() =>
@@ -8403,6 +8407,9 @@ it.each(["same", "different", "canceled"])(
           ? `Sign in as ${credential.account.email}`
           : "Sign in again",
       );
+      expect(
+        screen.queryByRole("button", { name: "Re-pair identity" }),
+      ).toBeNull();
       expect(refreshedBackup).not.toHaveBeenCalled();
       expect(account).toHaveBeenCalledTimes(1);
       expect(screen.queryByRole("button", { name: "Back" })).toBeNull();

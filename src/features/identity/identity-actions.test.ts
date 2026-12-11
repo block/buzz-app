@@ -107,6 +107,23 @@ it("re-pairs with the exact purpose login, then signs and verifies only that act
     h.wire.slice(2).every((request) => request.revision === "user:1"),
   ).toBe(true);
 });
+it.each([
+  ["login-refused", /same account/i],
+  ["sign-in-timed-out", /sign-in timed out/i],
+] as const)(
+  "explains native action-login rejection %s without continuing",
+  async (code, message) => {
+    const h = fixture();
+    vi.mocked(h.service.signIn).mockRejectedValue(new Error(code));
+    await expect(h.actions.repair()).rejects.toThrow(message);
+    expect(h.wire.map((request) => request.route)).toEqual([
+      "repair-eligibility",
+      "actions/start",
+    ]);
+    expect(invoke).not.toHaveBeenCalled();
+  },
+);
+
 it.each(["challenge_id", "nonce", "verification_code", "origin", "expires_at"])(
   "does not invoke the signer when the challenge lacks %s",
   async (field) => {

@@ -11,7 +11,10 @@ import {
   type Reply,
 } from "../../bundled/builderlab/communities/api";
 import { enteredRelayOrigin, relayAddress } from "../communities/destination";
-import type { FederatedIdentity } from "../federated-identity/service";
+import type {
+  FederatedIdentity,
+  SessionSnapshot,
+} from "../federated-identity/service";
 import type { HostResponse } from "../host/service";
 import { BackupError, backUpWith } from "./backup";
 import type { BackupFailureKind } from "./backup-failure";
@@ -25,7 +28,11 @@ import {
 
 /** A community the signed-in account owns: its hostname and the canonical origin a join uses. */
 export type OwnedCommunity = Readonly<{ host: string; url: string }>;
-export type UnpairMode = "reversible" | "permanent";
+export type UnpairMode = "reversible" | "permanent" | "unavailable";
+export type RepairOptions = Readonly<{
+  signal?: AbortSignal;
+  adopted?: (session: SessionSnapshot) => void;
+}>;
 
 /**
  * The account's community list. `canCreate` is the Builderlab communities
@@ -95,7 +102,11 @@ export type FirstRunAccount = Readonly<{
    */
   bind(pubkey: string): Promise<void>;
   /** Explicit re-pair after an unpair, retaining the device key and adopting the fresh CLI session. */
-  repair?(pubkey: string, current?: () => boolean): Promise<void>;
+  repair?(
+    pubkey: string,
+    current?: () => boolean,
+    options?: RepairOptions,
+  ): Promise<void>;
   /**
    * Binds installed old Buzz's key, which native signs with straight from old
    * Buzz's storage and never saves, and resolves to it; then it may be saved
@@ -380,7 +391,7 @@ export async function backupOfferedFor(
 export function federatedBuilderlabAccount(
   credential: Pick<Credential, "revision">,
   federated: Pick<FederatedIdentity, "snapshot" | "request"> &
-    Partial<Pick<FederatedIdentity, "signIn">>,
+    Partial<Pick<FederatedIdentity, "signIn" | "subscribe">>,
   identity: BackupIdentity,
 ): FirstRunAccount {
   let revision = credential.revision;
@@ -403,20 +414,33 @@ export function federatedBuilderlabAccount(
     () => revision,
     identity,
   );
-  if (!federated.signIn) return account;
-  return {
+  const guarded: FirstRunAccount = {
     ...account,
+    async unpairing() {
+      const mode = (await account.unpairing?.()) ?? "permanent";
+      return mode === "reversible" && federated.snapshot().deviceBound
+        ? "unavailable"
+        : mode;
+    },
     async unbind(old, replacement, confirmedMode) {
-      if (confirmedMode === "reversible" && federated.snapshot().deviceBound)
+      if (
+        confirmedMode === "unavailable" ||
+        (confirmedMode === "reversible" && federated.snapshot().deviceBound)
+      )
         throw new Error(
           "This sign-in does not support reversible unpairing yet.",
         );
       await account.unbind(old, replacement, confirmedMode);
     },
-    async repair(pubkey, stillCurrent = () => true) {
+  };
+  if (!federated.signIn) return guarded;
+  return {
+    ...guarded,
+    async repair(pubkey, stillCurrent = () => true, options = {}) {
       if (federated.snapshot().revision !== revision)
         throw new Error(SIGNED_OUT);
       const actions = identityActions(federated, pubkey, {
+        ...(options.signal ? { signal: options.signal } : {}),
         current: () => {
           const state = identity.snapshot();
           return (
@@ -427,6 +451,7 @@ export function federatedBuilderlabAccount(
         },
         adopted: (session) => {
           revision = session.revision;
+          options.adopted?.(session);
         },
       });
       if (!(await actions.state()).capabilities?.can_repair_identity)

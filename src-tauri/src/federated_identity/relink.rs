@@ -133,11 +133,15 @@ pub(crate) async fn federated_identity_relink_agents(
         let pubkey = row.pubkey.clone();
         // The issuer's agent-grant exchange consumes the live consent for this
         // owner/agent/session and latest repair. No local flag can grant authority.
-        let enrolled = agents
-            .relink_identity_agent(row, id, &session)
-            .await
-            .is_ok();
-        results.push(RelinkResult { pubkey, outcome: if enrolled { "enrolled" } else { "failed" }, message: if enrolled { None } else { Some("This local agent could not be re-enrolled. Check the account and approve it again.") } });
+        let (outcome, message) = match agents.relink_identity_agent(row, id, &session).await {
+            Ok(()) => ("enrolled", None),
+            Err(failure) => (failure.outcome(), Some(failure.message())),
+        };
+        results.push(RelinkResult {
+            pubkey,
+            outcome,
+            message,
+        });
     }
     cli_session(&host, server.as_deref(), Some(&session))?;
     Ok(results)

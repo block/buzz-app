@@ -1,9 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { FederatedIdentity } from "../federated-identity/service";
+import {
+  waitForSignInSnapshot,
+  type FederatedIdentity,
+} from "../federated-identity/service";
 import { useSession } from "./LinkedKeyCheck";
 import {
   identityActions,
   IdentityActionError,
+  LocalAgentRelinkError,
   type IdentityAccountState,
   type RelinkCandidate,
 } from "./identity-actions";
@@ -24,13 +28,19 @@ export function IdentityLifecycle({
 }) {
   const session = useSession(federated);
   const scope = useMemo(
-    () => ({ federated, viewer, active: true }),
+    () => ({
+      federated,
+      viewer,
+      active: true,
+      operation: null as AbortController | null,
+    }),
     [federated, viewer],
   );
   useEffect(() => {
     scope.active = true;
     return () => {
       scope.active = false;
+      scope.operation?.abort();
     };
   }, [scope]);
   const [account, setAccount] = useState<{
@@ -113,19 +123,30 @@ export function IdentityLifecycle({
     setMessage(undefined);
     setError(undefined);
     setNeedsFreshSignIn(false);
+    const controller = new AbortController();
+    scope.operation = controller;
     const actions = identityActions(federated, viewer, {
+      signal: controller.signal,
       current: () => scope.active,
     });
     try {
       if (operation === "authenticate") {
-        const before = federated.snapshot().revision;
+        const before = federated.snapshot();
         const renewed = await federated.signIn({ forceLogin: true });
         if (
           renewed.status !== "signed-in" ||
-          renewed.revision === before ||
-          federated.snapshot().revision !== renewed.revision
+          renewed.revision === before.revision ||
+          renewed.authority?.id !== before.authority?.id
         )
           throw new Error("Sign-in did not complete. Try again.");
+        await waitForSignInSnapshot(
+          federated,
+          renewed,
+          [before.revision],
+          controller.signal,
+        );
+        if (!scope.active || controller.signal.aborted)
+          throw new Error("Identity action canceled. Start again.");
       } else if (operation === "relink") {
         if (!state?.latest_repair_id)
           throw new Error("Check the account and choose agents again.");
@@ -150,13 +171,26 @@ export function IdentityLifecycle({
             reason.status === 401 &&
             reason.code === "fresh_authentication_required",
         );
-        setError(
+        let message =
           reason instanceof Error
             ? reason.message
-            : "Could not complete the identity action.",
-        );
+            : "Could not complete the identity action.";
+        if (reason instanceof LocalAgentRelinkError) {
+          const labels = publicKeyLabels(
+            reason.failures.map((failure) => failure.pubkey),
+          );
+          const details = reason.failures.map(({ pubkey, message }) => {
+            const name =
+              agents.find((agent) => agent.pubkey === pubkey)?.name ||
+              "Local agent";
+            return `${name} · ${labels.get(pubkey)}: ${message}`;
+          });
+          message = `${message} ${details.join(" ")}`;
+        }
+        setError(message);
       }
     } finally {
+      if (scope.operation === controller) scope.operation = null;
       pending.current = false;
       if (scope.active) {
         setBusy(false);
@@ -259,7 +293,10 @@ export function IdentityLifecycle({
             </p>
             <Button
               variant="subtle"
-              onClick={() => void federated.cancelSignIn().catch(() => {})}
+              onClick={() => {
+                scope.operation?.abort();
+                void federated.cancelSignIn().catch(() => {});
+              }}
             >
               Cancel sign-in
             </Button>

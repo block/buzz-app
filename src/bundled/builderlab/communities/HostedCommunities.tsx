@@ -90,6 +90,7 @@ export function HostedCommunities({
   active,
   join,
   sharedSignIn = false,
+  deviceBound = false,
   onOverview,
   navigation,
   initialCreate = false,
@@ -105,6 +106,7 @@ export function HostedCommunities({
   join?: ((address: string) => boolean) | undefined;
   /** The surrounding page owns sign-in, sign-out and the account row. */
   sharedSignIn?: boolean;
+  deviceBound?: boolean;
   onOverview?: OverviewObserver;
   navigation?: ReactNode;
   /** Picker entry opens the existing form once the account checks complete. */
@@ -138,7 +140,9 @@ export function HostedCommunities({
   const [local, setLocal] = useState<string | null>();
   const [unsupported, setUnsupported] = useState("");
   const [action, setAction] = useState<string | null>(null);
-  const [canUnpair, setCanUnpair] = useState(false);
+  const [repairCapable, setRepairCapable] = useState(false);
+  const canUnpair = repairCapable && !deviceBound;
+  const switchUnavailable = repairCapable && deviceBound;
   const [error, setError] = useState("");
   // Builderlab refused to link this device's key because another account
   // holds it: the card offers another email in place of a Connect that
@@ -187,7 +191,7 @@ export function HostedCommunities({
       check(current, "Could not load the connected Buzz identity.");
     if (!list.error?.setup_needed) check(list, "Could not load communities.");
     setIdentityLoadFailed(false);
-    setCanUnpair(current.capabilities?.can_repair_identity === true);
+    setRepairCapable(current.capabilities?.can_repair_identity === true);
     const nextIdentity = current.identity ?? null;
     const nextCommunities = list.communities ?? [];
     const nextQuota = quota(list);
@@ -624,7 +628,7 @@ export function HostedCommunities({
               <Button
                 // Keep the existing account as the first choice offered.
                 variant={switchAccount ? "outline" : "primary"}
-                disabled={busy || !local}
+                disabled={busy || !local || switchUnavailable}
                 onClick={() =>
                   setConfirm({
                     title: `Switch to this device’s identity${where}?`,
@@ -656,6 +660,12 @@ export function HostedCommunities({
               >
                 Switch to this device’s identity
               </Button>
+              {switchUnavailable && (
+                <p className="text-body-sm">
+                  This device-bound sign-in does not support identity switching
+                  yet. Restore your key or contact your provider.
+                </p>
+              )}
             </div>
           </section>
         ) : sharedSignIn ? null : (

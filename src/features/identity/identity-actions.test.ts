@@ -118,6 +118,52 @@ it.each(["challenge_id", "nonce", "verification_code", "origin", "expires_at"])(
   },
 );
 
+it.each(["pushed", "superseded", "cancel"])(
+  "waits for the fresh IPC revision before repair requests (%s)",
+  async (ending) => {
+    const h = fixture();
+    const installed = {
+      ...h.service.snapshot(),
+      revision: "installed",
+      renewing: false,
+    };
+    vi.mocked(h.service.signIn).mockImplementation(async () => {
+      h.publish({ renewing: true });
+      return installed;
+    });
+    const abort = new AbortController();
+    let finished = false;
+    const result = identityActions(h.service, owner, { signal: abort.signal })
+      .repair()
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      )
+      .finally(() => {
+        finished = true;
+      });
+    // The IPC reply arrives in this turn; the pushed event is deliberately later.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(finished).toBe(false);
+    expect(h.wire.at(-1)?.route).toBe("actions/start");
+    if (ending === "pushed") h.publish(installed);
+    else if (ending === "superseded")
+      h.publish({ revision: "newer", renewing: false });
+    else abort.abort();
+    const error = await result;
+    if (ending === "pushed") {
+      expect(error).toBeUndefined();
+      expect(
+        h.wire.slice(2).every((request) => request.revision === "installed"),
+      ).toBe(true);
+    } else {
+      expect(error).toBeInstanceOf(Error);
+      expect(h.wire.at(-1)?.route).toBe("actions/start");
+      expect(invoke).not.toHaveBeenCalled();
+    }
+  },
+);
+
 it.each([
   ["1", "1 second"],
   ["90", "1 minute 30 seconds"],
@@ -290,9 +336,15 @@ it("reports partial native relink failure without calling every approved agent a
     });
   vi.mocked(invoke).mockResolvedValue([
     { pubkey: agent, outcome: "enrolled" },
-    { pubkey: other, outcome: "failed" },
+    { pubkey: other, outcome: "refused", message: "Approval was refused." },
   ]);
-  await expect(h.actions.relink(generation, [agent, other])).rejects.toThrow(
+  const failure = await h.actions
+    .relink(generation, [agent, other])
+    .catch((error: unknown) => error);
+  expect(failure).toMatchObject({
+    failures: [{ pubkey: other, message: "Approval was refused." }],
+  });
+  expect((failure as Error).message).toContain(
     "1 local agent(s) could not reconnect",
   );
   expect(h.service.signIn).not.toHaveBeenCalled();

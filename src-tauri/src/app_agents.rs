@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use crate::federated_identity::{
-    agent::{Admission, AgentTokens, Stamp},
+    agent::{Admission, AgentTokens, RelinkFailure, Stamp},
     assertion,
 };
 
@@ -142,12 +142,18 @@ impl AppAgentHost {
         row: AppAgent,
         server: &str,
         session: &str,
-    ) -> Result<(), String> {
-        let current = self.agent(row.pubkey.clone(), row.relay.clone()).await?;
+    ) -> Result<(), RelinkFailure> {
+        let current = self
+            .agent(row.pubkey.clone(), row.relay.clone())
+            .await
+            .map_err(|_| RelinkFailure::Changed)?;
         if current.owner != row.owner || current.auth != row.auth || current.deleting {
-            return Err("Agent changed; choose it again".into());
+            return Err(RelinkFailure::Changed);
         }
-        let (agent, key) = self.key(current).await?;
+        let (agent, key) = self
+            .key(current)
+            .await
+            .map_err(|_| RelinkFailure::Storage)?;
         self.tokens.relink(&agent, &key, server, session).await
     }
 

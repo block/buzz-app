@@ -2076,16 +2076,22 @@ impl FederatedIdentity {
         };
         // Persistence/install/late cleanup still serialize with sign-out.
         let _operation = self.0.operation.lock().await;
-        {
+        let changing = {
             let mut state = self.state();
             if cancel.is_cancelled() || state.closed || state.snapshot.revision != revision {
                 return Err("session-changed".into());
             }
+            let changing = matches!(&state.account, Some(previous) if *previous != record.email);
+            // A purpose login renews this account only. Reject before recording
+            // a retirement, preparing derived tokens or persisting any session.
+            if purpose_login && changing {
+                return Err("login-refused".into());
+            }
             // Commit point: past here a renewal can't be canceled, only ended
             // with its session, so nothing below has to undo a cancel.
             self.set_renewal(&mut state, None);
-        }
-        let changing = matches!(&self.state().account, Some(previous) if *previous != record.email);
+            changing
+        };
         // Held until this renewal installs or fails.
         let _retiring = if changing {
             self.record_retirement()

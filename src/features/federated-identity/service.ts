@@ -484,6 +484,52 @@ class CommunitySession implements FederatedIdentity {
   }
 }
 
+/** Wait for the event stream to admit an IPC sign-in result before using its revision. */
+export function waitForSignInSnapshot(
+  identity: Pick<FederatedIdentity, "snapshot"> &
+    Partial<Pick<FederatedIdentity, "subscribe">>,
+  session: SessionSnapshot,
+  earlier: readonly string[],
+  signal?: AbortSignal,
+): Promise<SessionSnapshot> {
+  return new Promise((resolve, reject) => {
+    let done = false;
+    let stop = () => {};
+    const finish = (value?: SessionSnapshot) => {
+      if (done) return;
+      done = true;
+      stop();
+      signal?.removeEventListener("abort", check);
+      if (value) resolve(value);
+      else reject(new Error("Sign-in was canceled or replaced. Try again."));
+    };
+    function check() {
+      if (done) return;
+      if (signal?.aborted) {
+        finish();
+        return;
+      }
+      const now = identity.snapshot();
+      if (now.revision === session.revision) {
+        finish(now.status === "signed-in" ? now : undefined);
+      } else if (
+        now.status !== "signing-in" &&
+        !earlier.includes(now.revision)
+      ) {
+        finish();
+      }
+    }
+    if (identity.subscribe) stop = identity.subscribe(check);
+    if (done) {
+      stop();
+      return;
+    }
+    signal?.addEventListener("abort", check, { once: true });
+    check();
+    if (!done && !identity.subscribe) finish();
+  });
+}
+
 /** `onSignedIn` for every sign-in server but the build's Builderlab. */
 export function onCommunitySignedIn(reauthorize: () => void) {
   if (!nativeIdentityEnabled()) return () => {};

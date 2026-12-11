@@ -1,7 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
-import type {
-  FederatedIdentity,
-  SessionSnapshot,
+import {
+  waitForSignInSnapshot,
+  type FederatedIdentity,
+  type SessionSnapshot,
 } from "../federated-identity/service";
 import type { HostResponse } from "../host/service";
 
@@ -28,7 +29,7 @@ export type RelinkCandidate = Readonly<{
   stopped: boolean;
 }>;
 export type ActionSession = Pick<FederatedIdentity, "snapshot" | "request"> &
-  Partial<Pick<FederatedIdentity, "signIn" | "cancelSignIn">>;
+  Partial<Pick<FederatedIdentity, "signIn" | "cancelSignIn" | "subscribe">>;
 
 const ROOT = "v1/buzz/nostr-identities/";
 const KEY = /^[0-9a-f]{64}$/;
@@ -79,6 +80,16 @@ export class IdentityActionError extends Error {
     );
   }
 }
+export class LocalAgentRelinkError extends Error {
+  constructor(
+    readonly failures: readonly { pubkey: string; message: string }[],
+  ) {
+    super(
+      `${failures.length} local agent(s) could not reconnect. Other approved agents may have reconnected. Check local agents and approve only those you want to retry.`,
+    );
+  }
+}
+
 function decode(response: HostResponse): Record<string, unknown> {
   let value: unknown;
   try {
@@ -116,15 +127,19 @@ export function identityActions(
   {
     adopted,
     current = () => true,
+    signal,
   }: {
     adopted?: (session: SessionSnapshot) => void;
     current?: () => boolean;
+    signal?: AbortSignal;
   } = {},
 ) {
   let revision = federated.snapshot().revision;
   const authority = federated.snapshot().authority;
   const origin = authority && new URL(authority.identityOrigin).origin;
   function ensure() {
+    if (signal?.aborted)
+      throw new Error("Identity action canceled. Start again.");
     const session = federated.snapshot();
     if (
       !KEY.test(pubkey) ||
@@ -159,15 +174,17 @@ export function identityActions(
       nostrIdentityActionId: actionId,
     });
     if (
-      !current() ||
       session.status !== "signed-in" ||
       session.deviceBound ||
       session.revision === before.revision ||
-      session.authority?.id !== authority?.id ||
-      federated.snapshot().revision !== session.revision
+      session.authority?.id !== authority?.id
     )
       throw new Error(CHANGED);
+    // Native has installed the purpose-bound renewal already. Keep its owner
+    // current even if waiting for the event or the later status request fails.
     revision = session.revision;
+    adopted?.(session);
+    await waitForSignInSnapshot(federated, session, [before.revision], signal);
     ensure();
   }
   async function verified(purpose: string, targetRepairId?: string) {
@@ -197,9 +214,6 @@ export function identityActions(
       (status.target_repair_id ?? undefined) !== targetRepairId
     )
       throw new Error(RESTART);
-    // Only this purpose's verified status proves that a fresh login still
-    // belongs to the account that started it. Do not adopt a wrong-account login.
-    adopted?.(ensure());
     return start.action_id;
   }
   async function state() {
@@ -365,7 +379,7 @@ export function identityActions(
         throw new Error("Local agent approval was not confirmed.");
       ensure();
       const outcomes = await invoke<
-        readonly { pubkey: string; outcome: string }[]
+        readonly { pubkey: string; outcome: string; message?: string }[]
       >("federated_identity_relink_agents", {
         request: {
           expectedOwnerPubkeyHex: pubkey,
@@ -384,11 +398,20 @@ export function identityActions(
         throw new Error(
           "Could not confirm local agent re-enrollment. Check local agents before trying again.",
         );
-      const failed = outcomes.filter((item) => item.outcome !== "enrolled");
-      if (failed.length)
-        throw new Error(
-          `${failed.length} local agent(s) could not reconnect. Other approved agents may have reconnected. Check local agents and approve only those you want to retry.`,
-        );
+      const failed = outcomes
+        .filter((item) => item.outcome !== "enrolled")
+        .map((item) => ({
+          pubkey: item.pubkey,
+          // Native returns curated reasons, never raw issuer/credential errors.
+          message:
+            typeof item.message === "string" &&
+            item.message.length > 0 &&
+            item.message.length <= 200 &&
+            !/[\r\n]/.test(item.message)
+              ? item.message
+              : "Re-enrollment did not finish. Check the sign-in and approve this agent again.",
+        }));
+      if (failed.length) throw new LocalAgentRelinkError(failed);
     },
   };
 }

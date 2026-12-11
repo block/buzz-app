@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Credential } from "../../bundled/builderlab/session";
+import { createFirstRunLogin } from "../../bundled/builderlab/oauth/first-run";
 import type { HostRequest, HostResponse } from "../host/service";
 import { BackupError, type BackupStatus, createBackupStatus } from "./backup";
 import { BACKUP_FAILURES } from "./backup-failure";
@@ -1465,9 +1466,9 @@ describe("backup", () => {
 });
 
 describe("federatedBuilderlabAccount", () => {
-  it.each([true, false])(
-    "a refused stored key can re-pair only after a same-account verified action (verified=%s)",
-    async (verified) => {
+  it.each([false, true])(
+    "a refused stored key can retry repair with the installed session (transient status failure=%s)",
+    async (transientStatus) => {
       const h = federatedFixture();
       const authority = h.service.snapshot().authority;
       if (!authority) throw new Error("Missing fixture authority");
@@ -1479,6 +1480,7 @@ describe("federatedBuilderlabAccount", () => {
       const actionId = "00000000-0000-4000-8000-000000000001";
       let repaired = false;
       let repairChallenge = false;
+      let statuses = 0;
       const paths: string[] = [];
       h.request.mockImplementation(async ({ path, body }) => {
         paths.push(path);
@@ -1499,14 +1501,14 @@ describe("federatedBuilderlabAccount", () => {
             pubkey_hex: pubkey,
           });
         if (path.endsWith("/actions/status"))
-          return verified
+          return !transientStatus || statuses++ > 0
             ? answer(200, {
                 action_id: actionId,
                 state: "verified",
                 purpose: "REPAIR",
                 pubkey_hex: pubkey,
               })
-            : refusal(404, "identity_action_unavailable");
+            : refusal(503, "temporarily_unavailable");
         if (path.endsWith("/challenge")) {
           repairChallenge =
             JSON.parse(body ?? "{}").nostr_identity_action_id === actionId;
@@ -1531,22 +1533,31 @@ describe("federatedBuilderlabAccount", () => {
         ...untouched,
         snapshot: () => ({ status: "ready", viewer: pubkey }),
       });
+      const login = createFirstRunLogin(async () => credential);
+      await login.signIn();
+      const repair = () => {
+        const held = login.credential().revision;
+        return account.repair?.(pubkey, () => true, {
+          adopted: (session) => {
+            login.adoptRevision(held, session.revision);
+          },
+        });
+      };
       await expect(account.bind(pubkey)).rejects.toMatchObject({
         code: "unauthorized",
       });
-      if (verified) {
-        await account.repair?.(pubkey);
-        await expect(account.linkedKey()).resolves.toBe(pubkey);
-      } else {
-        await expect(account.repair?.(pubkey)).rejects.toMatchObject({
-          status: 404,
-        });
-        const before = paths.length;
-        // A fresh wrong-account login must not replace the first-run account's fence.
-        await expect(account.linkedKey()).rejects.toThrow(signedOut);
-        expect(paths).toHaveLength(before);
+      if (transientStatus) {
+        await expect(repair()).rejects.toMatchObject({ status: 503 });
+        // Native already installed this same-account purpose renewal. A failed
+        // status read must not strand the first-run account on the old revision.
+        await expect(account.linkedKey()).resolves.toBeNull();
+        expect(login.credential().revision).toBe(h.service.snapshot().revision);
+        expect(paths.at(-1)).toContain("/current");
         expect(repaired).toBe(false);
       }
+      await repair();
+      await expect(account.linkedKey()).resolves.toBe(pubkey);
+      expect(login.credential().revision).toBe(h.service.snapshot().revision);
     },
   );
 
@@ -1558,6 +1569,34 @@ describe("federatedBuilderlabAccount", () => {
       credential: { ...credential, revision: fi.service.snapshot().revision },
     };
   };
+
+  it.each([false, true])(
+    "device-bound Start over is unavailable only for reversible unpairing (capability=%s)",
+    async (reversible) => {
+      const fi = await signedIn();
+      fi.publish({ deviceBound: true });
+      fi.request.mockResolvedValue(
+        answer(200, {
+          identity: { pubkey_hex: pubkey },
+          capabilities: { can_repair_identity: reversible },
+        }),
+      );
+      const account = federatedBuilderlabAccount(
+        fi.credential,
+        fi.service,
+        untouched,
+      );
+      await expect(account.unpairing?.()).resolves.toBe(
+        reversible ? "unavailable" : "permanent",
+      );
+      if (reversible) {
+        await expect(
+          account.unbind(pubkey, "b".repeat(64), "unavailable"),
+        ).rejects.toThrow("does not support reversible");
+        expect(fi.request).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
 
   it("sends the card's routes through the NIP-FI forwarder under the session's API base, with no session credential", async () => {
     vi.mocked(invoke).mockResolvedValue({

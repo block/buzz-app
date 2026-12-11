@@ -20,6 +20,7 @@ let repaired = false;
 let approved = false;
 let purpose: string | undefined;
 let finishLogin: ((complete: boolean) => void) | undefined;
+let publishLogin: (() => void) | undefined;
 let state: SessionSnapshot = {
   status: "signed-in",
   authority: {
@@ -61,13 +62,22 @@ const federated: FederatedIdentity = {
     const completed = await new Promise<boolean>((resolve) => {
       finishLogin = resolve;
     });
-    state = {
+    const installed = {
       ...state,
       renewing: false,
       ...(completed ? { revision: crypto.randomUUID() } : {}),
     };
-    publish();
-    return state;
+    if (completed) {
+      // Native can answer IPC before the final session event reaches the UI.
+      publishLogin = () => {
+        state = installed;
+        publish();
+      };
+    } else {
+      state = installed;
+      publish();
+    }
+    return installed;
   },
   async cancelSignIn() {
     finishLogin?.(false);
@@ -177,6 +187,14 @@ function Fixture() {
           }}
         >
           Complete simulated login
+        </Button>
+        <Button
+          onClick={() => {
+            publishLogin?.();
+            publishLogin = undefined;
+          }}
+        >
+          Publish sign-in event
         </Button>
       </aside>
       <h1 className="text-heading">Identity</h1>

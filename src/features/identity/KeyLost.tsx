@@ -105,14 +105,18 @@ export function KeyLost({
             ? "Your old key will be unpaired"
             : mode === "permanent"
               ? "Your old key can’t be linked again"
-              : "Checking identity actions…"
+              : mode === "unavailable"
+                ? "Starting over is unavailable"
+                : "Checking identity actions…"
         }
         subtitle={
           mode === "reversible"
             ? "With a copy of the old key, you can re-pair it after a waiting period. Local agents will need your approval to reconnect."
             : mode === "permanent"
               ? "Starting over permanently unlinks your old key."
-              : "Wait for the account check before starting over."
+              : mode === "unavailable"
+                ? "This device-bound sign-in does not support reversible unpairing yet. Restore your key or contact your provider."
+                : "Wait for the account check before starting over."
         }
       />
       {failed && (
@@ -132,9 +136,9 @@ export function KeyLost({
         <Button
           size="lg"
           variant="destructive"
-          disabled={!mode}
+          disabled={!mode || mode === "unavailable"}
           onClick={() => {
-            if (mode) onStartOver(mode);
+            if (mode && mode !== "unavailable") onStartOver(mode);
           }}
         >
           Start over with a new key

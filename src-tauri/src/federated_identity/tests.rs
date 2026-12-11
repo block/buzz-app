@@ -1985,6 +1985,51 @@ async fn a_canceled_or_failed_renewal_leaves_the_session_intact() {
 }
 
 #[tokio::test]
+async fn a_wrong_account_purpose_login_keeps_the_session_and_agent_grants() {
+    use super::agent::grant::{tests::MemoryGrants, Grant, GrantStore};
+    let (base, server) = adapter(vec![
+        serde_json::json!({"session_credential":"other-session-token","expires_at":"2099-02-01T00:00:00Z"}),
+        serde_json::json!({"expires_at":"2099-02-01T00:00:00Z","email":"b@example.com"}),
+    ]).await;
+    let store = Arc::new(Memory::default());
+    let (host, old) = signed_in_at(store.clone(), base, "a@example.com");
+    let grants = Arc::new(MemoryGrants::default());
+    let tokens = super::agent::tests::requiring(host.clone(), grants.clone());
+    let (owner, agent) = ("b".repeat(64), "c".repeat(64));
+    let listed = (owner.clone(), agent.clone());
+    tokens.watch(move || Ok(vec![listed.clone()]));
+    grants
+        .write(
+            &host.agent_grant_key(&owner, &agent),
+            &Grant::new(
+                owner,
+                agent,
+                "a@example.com".into(),
+                "issuer".into(),
+                "working-grant".into(),
+            ),
+        )
+        .unwrap();
+    let before = grants.0.lock().unwrap().clone();
+    let revision = host.snapshot().revision;
+    let retirements = host.retirements();
+    let cancel = host.state().cancellation.child_token();
+    let result = host
+        .finish_login_flow("code", "secret", &revision, &cancel, None, true)
+        .await;
+    assert_eq!(
+        result.err().map(|failure| failure.code),
+        Some("login-refused")
+    );
+    assert_eq!(host.snapshot().revision, revision);
+    assert_eq!(host.snapshot().email.as_deref(), Some("a@example.com"));
+    assert_eq!(host.retirements(), retirements);
+    assert_eq!(store.raw.lock().unwrap().as_deref(), Some(&*old.raw));
+    assert_eq!(*grants.0.lock().unwrap(), before);
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn a_renewal_into_another_account_retires_derived_state() {
     let (base, server) = adapter(vec![
         serde_json::json!({"session_token":"other-session-token","expires_at":"2099-02-01T00:00:00Z"}),

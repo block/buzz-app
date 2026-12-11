@@ -320,8 +320,11 @@ export function Welcome({
     message: string;
   }>();
   const repairGeneration = useRef(0);
+  const repairAbort = useRef<AbortController | null>(null);
   const resetRepair = useCallback(() => {
     repairGeneration.current++;
+    repairAbort.current?.abort();
+    repairAbort.current = null;
     setRepairError(undefined);
     setRepairing(false);
   }, []);
@@ -426,6 +429,7 @@ export function Welcome({
     mounted.current = true;
     return () => {
       mounted.current = false;
+      repairAbort.current?.abort();
     };
   }, []);
   /** The owner's fence: still shown, and `entry` still the journal's record. */
@@ -1674,7 +1678,9 @@ export function Welcome({
               back("welcome-back", restorable ? "restore" : "import")
             }
             unpairing={current.unpairing}
+            key={session?.revision}
             onStartOver={(mode) => {
+              if (mode === "unavailable") return;
               setLinked(undefined);
               setOwned(undefined);
               void setup.start([
@@ -2229,6 +2235,9 @@ export function Welcome({
                   )
                     return;
                   const generation = ++repairGeneration.current;
+                  const controller = new AbortController();
+                  repairAbort.current = controller;
+                  const heldRevision = login.credential().revision;
                   const current = () =>
                     mounted.current &&
                     repairGeneration.current === generation &&
@@ -2237,7 +2246,23 @@ export function Welcome({
                   setRepairing(true);
                   setRepairError(undefined);
                   void account
-                    .repair(viewer, current)
+                    .repair(viewer, current, {
+                      signal: controller.signal,
+                      adopted: (session) => {
+                        if (
+                          !mounted.current ||
+                          !login.adoptRevision(heldRevision, session.revision)
+                        ) {
+                          // An abandoned first-run owner must not leave its late
+                          // renewal behind, or sign out a newer unrelated one.
+                          if (federatedIdentity)
+                            void releaseFirstRunSession(
+                              federatedIdentity,
+                              session.revision,
+                            ).catch(() => {});
+                        }
+                      },
+                    })
                     .then(
                       () => {
                         if (current()) {
@@ -2257,6 +2282,8 @@ export function Welcome({
                       },
                     )
                     .finally(() => {
+                      if (repairAbort.current === controller)
+                        repairAbort.current = null;
                       if (
                         mounted.current &&
                         repairGeneration.current === generation

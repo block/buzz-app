@@ -9219,6 +9219,41 @@ function callLog(created: Promise<string> = Promise.resolve(viewer)) {
   return { calls, step };
 }
 
+it("unavailable device-bound unpairing disables Start over before any key is created", async () => {
+  const consequences = deferred<"unavailable">();
+  const { calls, step } = callLog();
+  const identity = createIdentity();
+  const user = userEvent.setup();
+  await welcomeBackPage(
+    user,
+    identity,
+    replacedBy(
+      step("unbind"),
+      step("bind"),
+      async () => [],
+      {},
+      () => consequences.promise,
+    ),
+  );
+  if (!screen.queryByRole("button", { name: "I lost my key" }))
+    await user.click(screen.getByRole("button", { name: /^Saved key,/ }));
+  await user.click(screen.getByRole("button", { name: "I lost my key" }));
+  const start = await screen.findByRole("button", {
+    name: "Start over with a new key",
+  });
+  await act(async () => consequences.resolve("unavailable"));
+  expect(start).toBeDisabled();
+  expect(
+    screen.getByText(
+      /device-bound sign-in does not support reversible unpairing/,
+    ),
+  ).toBeVisible();
+  await user.click(start);
+  expect(identity.snapshot().status).toBe("missing");
+  expect(calls).toEqual(["identity_restore", "identity_legacy_available"]);
+  identity.dispose();
+});
+
 it("I lost my key lists the communities the old key owns, Back returns to Welcome back, and Start over creates the new key before unlinking the old one, then links the new key and backs it up", async () => {
   const created = deferred<string>();
   const { calls, step } = callLog(created.promise);
@@ -11383,6 +11418,61 @@ it("a sign-in from the landing a failed setup left, whose account has no key, li
   expect(bind.mock.calls).toEqual([[viewer]]);
   expect(backUp.mock.calls).toEqual([[viewer]]);
   expect(commands().filter((c) => c === "identity_create")).toHaveLength(1);
+  identity.dispose();
+});
+
+it("Use a different account releases the renewed first-run session after a repair status failure", async () => {
+  keyOnDevice(viewer, false);
+  const fi = federatedFixture();
+  const held = { ...credential, revision: "first-run-owned" };
+  const account: AccountFor = (...args) => ({
+    ...unlinkedWith(async () => {
+      throw new Error("The initial link request failed.");
+    })(...args),
+    repair: async (_pubkey, _current, options) => {
+      const renewed = fi.publish({
+        status: "signed-in",
+        revision: "first-run-renewed",
+      });
+      options?.adopted?.(renewed);
+      throw new Error("The repair status request failed.");
+    },
+  });
+  const identity = createIdentity();
+  const user = userEvent.setup();
+  render(
+    <Welcome
+      identity={identity}
+      communities={communitiesFor(identity)}
+      invites={invites}
+      account={account}
+      federatedIdentity={fi.service}
+      connect={async () => {
+        fi.publish({ status: "signed-in", revision: held.revision });
+        return held;
+      }}
+    >
+      <p>Signed in</p>
+    </Welcome>,
+  );
+  await user.click(await screen.findByRole("button", { name: SIGN_IN }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "The initial link request failed.",
+  );
+  await user.click(screen.getByRole("button", { name: "Re-pair identity" }));
+  await waitFor(() =>
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "The repair status request failed.",
+    ),
+  );
+  await user.click(
+    screen.getByRole("button", { name: "Use a different account" }),
+  );
+  await screen.findByRole("button", { name: SESSION_SIGN_IN });
+  expect(fi.service.signOut).toHaveBeenLastCalledWith({
+    revision: "first-run-renewed",
+  });
+  expect(fi.service.snapshot().status).toBe("signed-out");
   identity.dispose();
 });
 

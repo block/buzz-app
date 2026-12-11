@@ -55,6 +55,14 @@ test("identity confirmations preserve keyboard focus and remain usable at narrow
   await page
     .getByRole("button", { name: "Complete simulated login", exact: true })
     .click();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Cancel sign-in", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole("checkbox")).toHaveCount(0);
+  await page
+    .getByRole("button", { name: "Publish sign-in event", exact: true })
+    .click();
   const relink = page.getByRole("button", {
     name: "Relink local agents",
     exact: true,

@@ -13,6 +13,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { afterEach, expect, it, vi } from "vitest";
 import { federatedFixture } from "../federated-identity/testing";
 import { IdentityLifecycle } from "./IdentityLifecycle";
+import { publicKeyLabels } from "../../shared/identity/public-key";
 import { deferred } from "../../bundled/builderlab/test-helpers";
 import type { SessionSnapshot } from "../federated-identity/service";
 
@@ -121,46 +122,64 @@ it("Unpair requires confirmation and never offers browser cancellation while its
   ]);
   expect(invoke).not.toHaveBeenCalled();
 });
-it("a freshness login into another account cannot replay the earlier Unpair confirmation", async () => {
-  const h = fixture();
-  h.request.mockImplementation(async (request) => {
-    const route = request.path.split("/nostr-identities/")[1];
-    if (route === "current")
-      return answer({
-        identity: {
-          pubkey_hex:
-            h.service.snapshot().revision === "user:0" ? owner : otherAgent,
-        },
-        capabilities: { can_repair_identity: true },
+it.each([false, true])(
+  "a freshness login cannot replay the earlier Unpair confirmation (delayed event=%s)",
+  async (delayed) => {
+    const h = fixture();
+    const renewed = {
+      ...h.service.snapshot(),
+      revision: "user:1",
+      renewing: false,
+    };
+    if (delayed)
+      vi.mocked(h.service.signIn).mockImplementation(async () => {
+        h.publish({ renewing: true });
+        return renewed;
       });
-    h.writes.push({
-      route: route as string,
-      body: JSON.parse(request.body ?? "{}"),
+    h.request.mockImplementation(async (request) => {
+      const route = request.path.split("/nostr-identities/")[1];
+      if (route === "current")
+        return answer({
+          identity: {
+            pubkey_hex:
+              h.service.snapshot().revision === "user:0" ? owner : otherAgent,
+          },
+          capabilities: { can_repair_identity: true },
+        });
+      h.writes.push({
+        route: route as string,
+        body: JSON.parse(request.body ?? "{}"),
+      });
+      return answer({ error: "fresh_authentication_required" }, 401);
     });
-    return answer({ error: "fresh_authentication_required" }, 401);
-  });
-  render(<IdentityLifecycle federated={h.service} viewer={owner} />);
-  await userEvent.click(
-    await screen.findByRole("button", { name: "Unpair identity" }),
-  );
-  await userEvent.click(
-    within(screen.getByRole("alertdialog")).getByRole("button", {
-      name: "Unpair identity",
-    }),
-  );
-  await userEvent.click(
-    await screen.findByRole("button", { name: "Sign in again" }),
-  );
-  await waitFor(() => expect(h.service.snapshot().revision).toBe("user:1"));
-  await waitFor(() =>
-    expect(
-      screen.queryByRole("button", { name: "Unpair identity" }),
-    ).toBeNull(),
-  );
-  expect(h.writes).toEqual([
-    { route: "unpair", body: { expected_pubkey_hex: owner } },
-  ]);
-});
+    render(<IdentityLifecycle federated={h.service} viewer={owner} />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Unpair identity" }),
+    );
+    await userEvent.click(
+      within(screen.getByRole("alertdialog")).getByRole("button", {
+        name: "Unpair identity",
+      }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Sign in again" }),
+    );
+    if (delayed) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(screen.queryByRole("alert")).toBeNull();
+      await act(async () => h.publish(renewed));
+    }
+    await waitFor(() => expect(h.service.snapshot().revision).toBe("user:1"));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Unpair identity" }),
+      ).toBeNull(),
+    );
+    expect(h.writes).toEqual([
+      { route: "unpair", body: { expected_pubkey_hex: owner } },
+    ]);
+  },
+);
 
 it.each(["cancel", "finish"])(
   "offers Cancel sign-in only during the actual retirement login (%s)",
@@ -219,71 +238,97 @@ it.each(["cancel", "finish"])(
     }
   },
 );
-it("local-agent relink starts with no selection and approves only checked local keys", async () => {
-  const h = fixture();
-  h.request.mockImplementation(async (request) => {
-    const route = request.path.split("/nostr-identities/")[1];
-    if (route === "current")
-      return answer({
-        identity: { pubkey_hex: owner },
-        latest_repair_id: repairId,
-        capabilities: { can_reconsent_local_agents: true },
+it.each([false, true])(
+  "local-agent relink approves only checked keys and identifies failures (partial=%s)",
+  async (partial) => {
+    const h = fixture();
+    const selected = partial ? [agent, otherAgent] : [agent];
+    h.request.mockImplementation(async (request) => {
+      const route = request.path.split("/nostr-identities/")[1];
+      if (route === "current")
+        return answer({
+          identity: { pubkey_hex: owner },
+          latest_repair_id: repairId,
+          capabilities: { can_reconsent_local_agents: true },
+        });
+      h.writes.push({
+        route: route as string,
+        body: JSON.parse(request.body ?? "{}"),
       });
-    h.writes.push({
-      route: route as string,
-      body: JSON.parse(request.body ?? "{}"),
-    });
-    if (route === "agent-consents")
-      return answer({
-        state: "consented",
-        pubkey_hex: owner,
-        target_repair_id: repairId,
-      });
-    throw new Error("Unexpected route");
-  });
-  vi.mocked(invoke).mockImplementation(async (command) =>
-    command === "federated_identity_relink_candidates"
-      ? [
-          { pubkey: agent, name: "Atlas", stopped: true },
-          { pubkey: otherAgent, name: "Birch", stopped: false },
-        ]
-      : [{ pubkey: agent, outcome: "enrolled" }],
-  );
-  render(<IdentityLifecycle federated={h.service} viewer={owner} />);
-  const relink = await screen.findByRole("button", {
-    name: "Relink local agents",
-  });
-  expect(relink).toBeDisabled();
-  expect(
-    screen
-      .getAllByRole("checkbox")
-      .every((checkbox) => checkbox.getAttribute("aria-checked") !== "true"),
-  ).toBe(true);
-  await userEvent.click(screen.getByRole("checkbox", { name: /^Atlas/ }));
-  await userEvent.click(relink);
-  await waitFor(() =>
-    expect(h.writes).toEqual([
-      {
-        route: "agent-consents",
-        body: {
-          expected_owner_pubkey_hex: owner,
+      if (route === "agent-consents")
+        return answer({
+          state: "consented",
+          pubkey_hex: owner,
           target_repair_id: repairId,
-          agent_pubkeys: [agent],
+        });
+      throw new Error("Unexpected route");
+    });
+    vi.mocked(invoke).mockImplementation(async (command) =>
+      command === "federated_identity_relink_candidates"
+        ? [
+            { pubkey: agent, name: "Atlas", stopped: true },
+            { pubkey: otherAgent, name: "Birch", stopped: false },
+          ]
+        : [
+            { pubkey: agent, outcome: "enrolled" },
+            ...(partial
+              ? [
+                  {
+                    pubkey: otherAgent,
+                    outcome: "refused",
+                    message: "Approval was refused.",
+                  },
+                ]
+              : []),
+          ],
+    );
+    render(<IdentityLifecycle federated={h.service} viewer={owner} />);
+    const relink = await screen.findByRole("button", {
+      name: "Relink local agents",
+    });
+    expect(relink).toBeDisabled();
+    expect(
+      screen
+        .getAllByRole("checkbox")
+        .every((checkbox) => checkbox.getAttribute("aria-checked") !== "true"),
+    ).toBe(true);
+    await userEvent.click(screen.getByRole("checkbox", { name: /^Atlas/ }));
+    if (partial)
+      await userEvent.click(screen.getByRole("checkbox", { name: /^Birch/ }));
+    await userEvent.click(relink);
+    await waitFor(() =>
+      expect(h.writes).toEqual([
+        {
+          route: "agent-consents",
+          body: {
+            expected_owner_pubkey_hex: owner,
+            target_repair_id: repairId,
+            agent_pubkeys: selected,
+          },
         },
-      },
-    ]),
-  );
-  expect(h.service.signIn).not.toHaveBeenCalled();
-  await waitFor(() =>
-    expect(invoke).toHaveBeenCalledWith("federated_identity_relink_agents", {
-      request: {
-        expectedOwnerPubkeyHex: owner,
-        agentPubkeys: [agent],
-        session: "user:0",
-      },
-    }),
-  );
-});
+      ]),
+    );
+    expect(h.service.signIn).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("federated_identity_relink_agents", {
+        request: {
+          expectedOwnerPubkeyHex: owner,
+          agentPubkeys: selected,
+          session: "user:0",
+        },
+      }),
+    );
+    if (partial) {
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("Birch");
+      expect(alert).toHaveTextContent(
+        publicKeyLabels([otherAgent]).get(otherAgent) as string,
+      );
+      expect(alert).toHaveTextContent("Approval was refused.");
+      expect(alert).not.toHaveTextContent("Atlas");
+    }
+  },
+);
 it("DPoP builds do not fetch or present self-service actions", async () => {
   const h = fixture();
   h.publish({ deviceBound: true });

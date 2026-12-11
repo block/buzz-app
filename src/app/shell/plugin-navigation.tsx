@@ -1,34 +1,27 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import type { RegisteredPage } from "../../features/pages/service";
 import type { PluginManager } from "../../plugins/manager";
-import { AllPlugins } from "./AllPlugins";
-import type { AllPluginsEntry } from "./all-plugins";
-import { PageIcon } from "./PageIcon";
 import {
   pinPluginsTurnedOn,
+  savePluginOverflowOrder,
   savePluginPins,
+  savedPluginPins,
   useSavedPluginPins,
 } from "./plugin-pins";
 import {
   addPinsByLabel,
   orderPages,
   listsInSidebar,
-  pagePresentation,
   resolvePluginPins,
 } from "./presentation";
 
-/** The Plugins card's pins and its All plugins row, which lists every plugin
- * that is on and has a page. */
+/** The Plugins card's saved pins. */
 export function usePluginNavigation({
   plugins,
   pages,
-  selected,
-  onSelect,
 }: {
   plugins: PluginManager;
   pages: readonly RegisteredPage[];
-  selected: string;
-  onSelect: (key: string) => void;
 }) {
   const { configuration, activation } = useSyncExternalStore(
     plugins.subscribe,
@@ -44,17 +37,24 @@ export function usePluginNavigation({
     () => orderPages(pages.filter(listsInSidebar)),
     [pages],
   );
-  const pins = useMemo(
-    () =>
-      resolvePluginPins(
-        saved,
-        catalog
-          ?.filter((plugin) => plugin.source === "bundled" && plugin.enabled)
-          .map((plugin) => plugin.manifest.id),
-        sidebarPages,
-      ),
-    [catalog, saved, sidebarPages],
+  const available = useMemo(
+    () => new Set(sidebarPages.map(({ pluginId }) => pluginId)),
+    [sidebarPages],
   );
+  const pins = useMemo(() => {
+    const resolved = resolvePluginPins(
+      saved,
+      catalog
+        ?.filter((plugin) => plugin.source === "bundled" && plugin.enabled)
+        .map((plugin) => plugin.manifest.id),
+      sidebarPages,
+    );
+    const first = sidebarPages[0]?.pluginId;
+    // Earlier versions allowed an empty card. Keep one available plugin in view.
+    return resolved && first && !resolved.some((id) => available.has(id))
+      ? [...resolved, first]
+      : resolved;
+  }, [catalog, saved, sidebarPages, available]);
 
   // Turning a plugin on pins it, wherever it was turned on. Waits for the
   // pages, so pins shown by default are known before any are saved.
@@ -75,60 +75,46 @@ export function usePluginNavigation({
     );
   }, [catalog, activation, pins, ready, sidebarPages]);
 
-  const entries = useMemo((): readonly AllPluginsEntry[] => {
-    const pinned = new Map((pins ?? []).map((id, index) => [id, index]));
-    return sidebarPages
-      .map((page) => {
-        const { label, icon, image } = pagePresentation(page);
-        return {
-          key: page.key,
-          pluginId: page.pluginId,
-          label,
-          icon: (
-            <PageIcon icon={icon} image={image} size={16} strokeWidth={2.5} />
-          ),
-          pinned: pinned.has(page.pluginId),
-          active: page.key === selected,
-        };
-      })
-      .sort(
-        (a, b) =>
-          (pinned.get(a.pluginId) ?? Number.POSITIVE_INFINITY) -
-          (pinned.get(b.pluginId) ?? Number.POSITIVE_INFINITY),
-      );
-  }, [pins, sidebarPages, selected]);
-
   const pin = useCallback(
     (id: string, on: boolean) => {
-      const current = pins ?? [];
-      savePluginPins(
-        on
-          ? addPinsByLabel(current, [id], sidebarPages)
-          : current.filter((pinned) => pinned !== id),
-      );
+      const saved = savedPluginPins() ?? pins ?? [];
+      const current = saved.some((pin) => available.has(pin))
+        ? saved
+        : (pins ?? saved);
+      if (on === current.includes(id)) return;
+      const next = on ? [...current, id] : current.filter((pin) => pin !== id);
+      if (!on && !next.some((pin) => available.has(pin))) return;
+      savePluginPins(next);
     },
-    [pins, sidebarPages],
+    [available, pins],
   );
   const reorder = useCallback(
     (ids: readonly string[]) => {
-      // The popover reorders the pins it shows; pins of plugins that are off
+      // Reorder the visible pins. Pins of plugins that are off
       // or not installed here keep their places after them.
       const shown = new Set(ids);
       savePluginPins([...ids, ...(pins ?? []).filter((id) => !shown.has(id))]);
     },
     [pins],
   );
-  const allPlugins = useMemo(
-    () =>
-      pins ? (
-        <AllPlugins
-          plugins={entries}
-          onOpen={onSelect}
-          onPinnedChange={pin}
-          onPinnedOrderChange={reorder}
-        />
-      ) : undefined,
-    [pins, entries, onSelect, pin, reorder],
+  const resizePins = useCallback(
+    (order: readonly string[], shown: readonly string[]) => {
+      const current = savedPluginPins() ?? pins ?? [];
+      const available = new Set(order);
+      const visible = shown.length === 0 ? order.slice(0, 1) : shown;
+      const next = [...visible, ...current.filter((id) => !available.has(id))];
+      if (
+        next.length === current.length &&
+        next.every((id, i) => id === current[i])
+      )
+        return;
+      if (savePluginPins(next)) {
+        // A row that crosses below the grip stays ahead of the existing
+        // overflow, so reversing the gesture brings back the same row.
+        savePluginOverflowOrder(order.slice(visible.length));
+      }
+    },
+    [pins],
   );
-  return { pins, allPlugins };
+  return { pins, pin, reorder, resizePins };
 }

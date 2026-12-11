@@ -377,6 +377,19 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
   );
   const restoring = client.status === "loading" || !!connection.restoring;
   const settings = route.target.kind === "settings";
+  const managePlugins = useMemo(
+    () =>
+      startup === "ready" || startup === "recovery"
+        ? () =>
+            void services.navigation.open({
+              version: 1,
+              kind: "settings",
+              section: "plugins",
+              scope: selectedSettingsScope(services),
+            })
+        : undefined,
+    [services, startup],
+  );
   // Settings must take focus again each time it opens.
   if (settingsFocused && (!settings || launching)) setSettingsFocused(false);
   // Someone without a community starts by joining one. Having had one this
@@ -599,8 +612,6 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
   const pluginNavigation = usePluginNavigation({
     plugins,
     pages: startup === "ready" ? route.pages : noPages,
-    selected: workspace.selected,
-    onSelect: select,
   });
   const presentation = workspace.page
     ? pagePresentation(workspace.page)
@@ -1052,7 +1063,10 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
           companion={companionPageKey ? undefined : companion}
           pages={startup === "ready" ? route.pages : []}
           pluginPins={pluginNavigation.pins}
-          allPlugins={pluginNavigation.allPlugins}
+          reorderPluginPins={pluginNavigation.reorder}
+          changePluginPin={pluginNavigation.pin}
+          resizePluginPins={pluginNavigation.resizePins}
+          managePlugins={managePlugins}
           selected={workspace.selected}
           settingsOpen={settings}
           navigationAttempt={workspace.attempt}

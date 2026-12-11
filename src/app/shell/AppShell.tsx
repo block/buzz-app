@@ -1,10 +1,13 @@
+import { PluginsSidebarContext } from "../../features/sidebar/plugin-sidebar";
 import { useToastClearance } from "../../shared/design-system/ui/Toast";
 import { ActivityNavigationProvider } from "./ActivityNavigation";
 import { PageNavigation } from "./PageNavigation";
+import { savePluginOverflowOrder, usePluginOverflowOrder } from "./plugin-pins";
 import {
   navigationOwner,
   listsInSidebar,
   pinnedPages,
+  orderPages,
   legacySidebarAvailable,
 } from "./presentation";
 import {
@@ -100,7 +103,10 @@ function AppShellContent({
   creationAction,
   creationInSidebar = true,
   pluginPins,
-  allPlugins,
+  reorderPluginPins,
+  changePluginPin,
+  resizePluginPins,
+  managePlugins,
   children,
 }: {
   pages: readonly RegisteredPage[];
@@ -117,8 +123,12 @@ function AppShellContent({
   sidebar?: (pages: ReactNode, creationAction: ReactNode) => ReactNode;
   /** Plugin ids pinned to the Plugins card, in order; undefined lists every page. */
   pluginPins?: readonly string[] | undefined;
-  /** The Plugins card's last row, which opens every plugin. */
-  allPlugins?: ReactNode;
+  reorderPluginPins?: ((ids: readonly string[]) => void) | undefined;
+  changePluginPin?: ((id: string, pinned: boolean) => void) | undefined;
+  resizePluginPins?:
+    | ((order: readonly string[], shown: readonly string[]) => void)
+    | undefined;
+  managePlugins?: (() => void) | undefined;
   sidebarAvailable?: boolean;
   communities: Communities;
   /** Unread for communities other than the selected one, on the switcher. */
@@ -269,33 +279,84 @@ function AppShellContent({
     }
     setNavigationOpen(false);
   }, [navigationAttempt]);
+  const overflowOrder = usePluginOverflowOrder();
   // Toggling the sidebar changes only this shell's own state. Keep the
   // navigation element stable across those renders so React skips the whole
   // sidebar subtree instead of re-rendering every row on each click.
   const navigation = useMemo(() => {
     // Sidebars retain their documented app-link and creation slots.
-    const sidebarPages = pinnedPages(
-      pages.filter(listsInSidebar),
-      pluginPins,
-      selected,
+    const pluginPages = pages.filter(listsInSidebar);
+    const sidebarPages = pinnedPages(pluginPages, pluginPins, selected);
+    const pins = pinnedPages(pluginPages, pluginPins, "");
+    const pinnedKeys = new Set(pins.map(({ key }) => key));
+    const overflowRank = new Map(overflowOrder.map((id, index) => [id, index]));
+    const rank = (id: string) => overflowRank.get(id) ?? overflowOrder.length;
+    const ordered = orderPages(pluginPages);
+    for (const { pluginId } of ordered) {
+      if (!overflowRank.has(pluginId))
+        overflowRank.set(pluginId, overflowRank.size);
+    }
+    const overflow = ordered
+      .filter(({ key }) => !pinnedKeys.has(key))
+      .sort((a, b) => rank(a.pluginId) - rank(b.pluginId));
+    const allPages = [...pins, ...overflow];
+    const pluginOrder = [...new Set(allPages.map(({ pluginId }) => pluginId))];
+    const canResizePins = !!resizePluginPins && !!pluginPins;
+    const pinControls =
+      pluginPins && changePluginPin && reorderPluginPins
+        ? {
+            order: pluginPins,
+            reorder: reorderPluginPins,
+            change: changePluginPin,
+          }
+        : undefined;
+    const pageList = (entries: readonly RegisteredPage[], full = false) => (
+      <nav aria-label="Pages" className="shell-pages">
+        <PageNavigation
+          pages={entries}
+          selected={selected}
+          onSelect={onSelect}
+          previews={!full}
+          showPinButtons={full}
+          reorderOverflow={full ? savePluginOverflowOrder : undefined}
+          pinControls={pinControls}
+        />
+      </nav>
     );
     const content = sidebar
       ? sidebar(
-          (sidebarPages.length > 0 || !!allPlugins) && (
-            <nav aria-label="Pages" className="shell-pages">
-              <PageNavigation
-                pages={sidebarPages}
-                selected={selected}
-                onSelect={onSelect}
-                previews
-              />
-              {allPlugins}
-            </nav>
-          ),
+          (pluginPages.length > 0 || !!managePlugins) &&
+            pageList(canResizePins ? allPages : sidebarPages),
           creationInNavigation ? <div ref={setCreationContainer} /> : null,
         )
       : null;
-    return content;
+    return (
+      <PluginsSidebarContext.Provider
+        value={{
+          manage: managePlugins,
+          fullList: pluginPages.length > 0 && pageList(allPages, true),
+          hasOverflow:
+            pluginPages.length > (canResizePins ? pins : sidebarPages).length,
+          pinRange: canResizePins
+            ? {
+                size: pins.length,
+                resize: (size) =>
+                  resizePluginPins(pluginOrder, [
+                    ...new Set(
+                      allPages.slice(0, size).map(({ pluginId }) => pluginId),
+                    ),
+                  ]),
+                count: new Set(pins.map(({ pluginId }) => pluginId)).size,
+                total: pluginOrder.length,
+                resizeCount: (count) =>
+                  resizePluginPins(pluginOrder, pluginOrder.slice(0, count)),
+              }
+            : undefined,
+        }}
+      >
+        {content}
+      </PluginsSidebarContext.Provider>
+    );
   }, [
     pages,
     selected,
@@ -303,7 +364,11 @@ function AppShellContent({
     onSelect,
     creationInNavigation,
     pluginPins,
-    allPlugins,
+    reorderPluginPins,
+    changePluginPin,
+    resizePluginPins,
+    overflowOrder,
+    managePlugins,
   ]);
   return (
     <div

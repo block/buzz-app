@@ -1258,6 +1258,12 @@ export function ChannelInventory({
   // Filtering keeps the open conversation, any that need you and the row being
   // acted on, so Mark read in an Unreads card keeps your place; the card's size
   // then cuts off what the filter leaves.
+  // Older clients may still save an Unreads workspace filter. On this
+  // sidebar, workspace unreads are ordered by the existing sort preference.
+  const filters = sectionPreferences(preferences.data?.filters);
+  for (const [key, mode] of Object.entries(filters)) {
+    if (key.startsWith("group:") && mode === "unreads") delete filters[key];
+  }
   const shownSections = useSidebarFilters(
     orderedSections
       .filter(({ key }) => !workspaceFrames.has(key))
@@ -1266,7 +1272,7 @@ export function ChannelInventory({
           ? { ...section, rows: [] }
           : section,
       ),
-    sectionPreferences(preferences.data?.filters),
+    filters,
     current?.id,
     moved || actingOn
       ? new Set(
@@ -2538,6 +2544,7 @@ export function ChannelInventory({
                         move={sectionMove(section.key)}
                         sectionKey={section.key}
                         title={section.title}
+                        heightScope={scope}
                         hideMoreActions={!orderWritable}
                         open={!sidebar.collapsed.includes(section.key)}
                         onToggle={(open) => sidebar.toggle(section.key, open)}
@@ -2725,7 +2732,9 @@ export function ChannelInventory({
                                 const group = preferenceGroup(section.key);
                                 const mode = preferences.data.filters?.[group];
                                 return {
-                                  unreads: mode === "unreads",
+                                  unreads:
+                                    mode === "unreads" &&
+                                    !section.key.startsWith("group:"),
                                   days:
                                     mode === "active"
                                       ? (preferences.data.activeWindowSeconds?.[
@@ -2791,157 +2800,174 @@ export function ChannelInventory({
                             : undefined
                         }
                       >
-                        <SectionRowContextMenu
-                          sectionKey={section.key}
-                          open={
-                            contextMenuOpen &&
-                            contextRowMenu?.sectionKey === section.key
-                          }
-                          activeMenu={
-                            contextRowMenu?.sectionKey === section.key
-                              ? activeContextMenu
-                              : undefined
-                          }
-                          onOpenTarget={openContextForTarget}
-                          onClose={closeRowMenu}
-                          onClosed={handleContextMenuClosed}
-                          onFinalFocus={rowMenuFinalFocus}
-                        >
-                          <ChannelSidebarRows
-                            open={
-                              !sidebar.collapsed.includes(section.key) ||
-                              renamingSection === section.key
-                            }
-                          >
-                            {[
-                              ...(composedChatSections.has(section.key)
-                                ? []
-                                : sectionDrafts(section.key)),
-                              ...section.rows.map((channel) => {
-                                if (channel.id === renamingChat)
-                                  return (
-                                    <SoloChatName
-                                      key={channel.id}
-                                      session={queries}
-                                      id={channel.id}
-                                      title={channel.name}
-                                      className={styles.unifiedChatName}
-                                      onAbandon={() => {
-                                        const ids = section.rows.map(
-                                          ({ id }) => id,
-                                        );
-                                        const index = ids.indexOf(channel.id);
-                                        const neighbors = [
-                                          ...ids.slice(index + 1),
-                                          ...ids.slice(0, index).reverse(),
-                                        ];
-                                        const rows = activeChannelRows(
-                                          sidebar.list.current,
-                                        );
-                                        const target = neighbors
-                                          .map((id) =>
-                                            rows.find(
-                                              (row) =>
-                                                row.dataset.channelId === id,
-                                            ),
-                                          )
-                                          .find(Boolean);
-                                        (
-                                          target ??
-                                          sidebar.list.current?.querySelector<HTMLElement>(
-                                            `[data-sidebar-section="${CSS.escape(section.key)}"] summary`,
-                                          )
-                                        )?.focus({ preventScroll: true });
-                                      }}
-                                      close={(focus) => {
-                                        renameFocus.current = focus
-                                          ? {
-                                              id: channel.id,
-                                              from: document.activeElement,
-                                            }
-                                          : undefined;
-                                        setRenamingChat(undefined);
-                                      }}
-                                    />
-                                  );
-                                const selected =
-                                  !preserveSidebar && current?.id === channel.id
-                                    ? current.id
-                                    : undefined;
-                                // Every row offers Copy link; build items only for the open
-                                // menu. useChannelRowMenu closes a menu left with none.
-                                const rowMenuMatches =
-                                  rowMenu?.channelId === channel.id &&
-                                  rowMenu.sectionKey === section.key;
-                                const rowContextOpen =
-                                  (rowMenuMatches && !rowMenu.triggerId) ||
-                                  (contextMenuPresent?.channelId ===
-                                    channel.id &&
-                                    contextMenuPresent.sectionKey ===
-                                      section.key);
-                                const rowActionsOpen =
-                                  rowMenuMatches && !!rowMenu.triggerId;
-                                const identity =
-                                  channel.channelType === "dm"
-                                    ? dmIdentity(channel.participants ?? [])
-                                    : undefined;
-                                return (
-                                  <ChannelSidebarItem
-                                    profile={
-                                      identity && "face" in identity
-                                        ? dmProfiles.get(identity.face)
-                                        : undefined
-                                    }
-                                    key={channel.id}
-                                    channel={channel}
-                                    chatIcon={
-                                      channel.channelType === "solo"
-                                        ? chatIcon
-                                        : undefined
-                                    }
-                                    rowContributions={rowContributions}
-                                    onHiddenChange={setRowHidden}
-                                    session={queries}
-                                    working={workingChannels.has(channel.id)}
-                                    selected={
-                                      composingMessage ? undefined : selected
-                                    }
-                                    held={
-                                      movedId === channel.id ||
-                                      actingOn === channel.id ||
-                                      lifecycleDialog?.channel.id === channel.id
-                                    }
-                                    onSelect={select}
-                                    navigation={navigator}
-                                    pendingClick={pendingChatClick}
-                                    onRename={
-                                      channel.channelType === "solo" &&
-                                      !renamingChat &&
-                                      canEditLifetime(queries, channel)
-                                        ? renameChat
-                                        : undefined
-                                    }
-                                    onOpenThread={openActivityThread}
-                                    onOpenMessage={openActivityMessage}
-                                    onOpenWorkingAgent={openWorkingAgent}
-                                    onOpenAgentActivity={openAgentActivity}
-                                    menuEnabled
-                                    actionsMenuHandle={actionsMenuHandle}
-                                    actionsMenuOpen={rowActionsOpen}
-                                    sectionKey={section.key}
-                                    selectFrame={
-                                      regions.managed.has(channel.id)
-                                        ? undefined
-                                        : DraggableChannel
-                                    }
-                                    onOpenMenu={openRowMenu}
-                                    menuOpen={rowContextOpen}
-                                  />
-                                );
-                              }),
-                            ]}
-                          </ChannelSidebarRows>
-                        </SectionRowContextMenu>
+                        {(full) => {
+                          const sectionRows =
+                            full && section.key.startsWith("group:")
+                              ? section.allRows
+                              : section.rows;
+                          return (
+                            <SectionRowContextMenu
+                              sectionKey={section.key}
+                              open={
+                                contextMenuOpen &&
+                                contextRowMenu?.sectionKey === section.key
+                              }
+                              activeMenu={
+                                contextRowMenu?.sectionKey === section.key
+                                  ? activeContextMenu
+                                  : undefined
+                              }
+                              onOpenTarget={openContextForTarget}
+                              onClose={closeRowMenu}
+                              onClosed={handleContextMenuClosed}
+                              onFinalFocus={rowMenuFinalFocus}
+                            >
+                              <ChannelSidebarRows
+                                open={
+                                  !sidebar.collapsed.includes(section.key) ||
+                                  renamingSection === section.key
+                                }
+                              >
+                                {[
+                                  ...(composedChatSections.has(section.key)
+                                    ? []
+                                    : sectionDrafts(section.key)),
+                                  ...sectionRows.map((channel) => {
+                                    if (channel.id === renamingChat)
+                                      return (
+                                        <SoloChatName
+                                          key={channel.id}
+                                          session={queries}
+                                          id={channel.id}
+                                          title={channel.name}
+                                          className={styles.unifiedChatName}
+                                          onAbandon={() => {
+                                            const ids = sectionRows.map(
+                                              ({ id }) => id,
+                                            );
+                                            const index = ids.indexOf(
+                                              channel.id,
+                                            );
+                                            const neighbors = [
+                                              ...ids.slice(index + 1),
+                                              ...ids.slice(0, index).reverse(),
+                                            ];
+                                            const rows = activeChannelRows(
+                                              sidebar.list.current,
+                                            );
+                                            const target = neighbors
+                                              .map((id) =>
+                                                rows.find(
+                                                  (row) =>
+                                                    row.dataset.channelId ===
+                                                    id,
+                                                ),
+                                              )
+                                              .find(Boolean);
+                                            (
+                                              target ??
+                                              sidebar.list.current?.querySelector<HTMLElement>(
+                                                `[data-sidebar-section="${CSS.escape(section.key)}"] summary`,
+                                              )
+                                            )?.focus({ preventScroll: true });
+                                          }}
+                                          close={(focus) => {
+                                            renameFocus.current = focus
+                                              ? {
+                                                  id: channel.id,
+                                                  from: document.activeElement,
+                                                }
+                                              : undefined;
+                                            setRenamingChat(undefined);
+                                          }}
+                                        />
+                                      );
+                                    const selected =
+                                      !preserveSidebar &&
+                                      current?.id === channel.id
+                                        ? current.id
+                                        : undefined;
+                                    // Every row offers Copy link; build items only for the open
+                                    // menu. useChannelRowMenu closes a menu left with none.
+                                    const rowMenuMatches =
+                                      rowMenu?.channelId === channel.id &&
+                                      rowMenu.sectionKey === section.key;
+                                    const rowContextOpen =
+                                      (rowMenuMatches && !rowMenu.triggerId) ||
+                                      (contextMenuPresent?.channelId ===
+                                        channel.id &&
+                                        contextMenuPresent.sectionKey ===
+                                          section.key);
+                                    const rowActionsOpen =
+                                      rowMenuMatches && !!rowMenu.triggerId;
+                                    const identity =
+                                      channel.channelType === "dm"
+                                        ? dmIdentity(channel.participants ?? [])
+                                        : undefined;
+                                    return (
+                                      <ChannelSidebarItem
+                                        profile={
+                                          identity && "face" in identity
+                                            ? dmProfiles.get(identity.face)
+                                            : undefined
+                                        }
+                                        key={channel.id}
+                                        channel={channel}
+                                        chatIcon={
+                                          channel.channelType === "solo"
+                                            ? chatIcon
+                                            : undefined
+                                        }
+                                        rowContributions={rowContributions}
+                                        onHiddenChange={setRowHidden}
+                                        session={queries}
+                                        working={workingChannels.has(
+                                          channel.id,
+                                        )}
+                                        selected={
+                                          composingMessage
+                                            ? undefined
+                                            : selected
+                                        }
+                                        held={
+                                          movedId === channel.id ||
+                                          actingOn === channel.id ||
+                                          lifecycleDialog?.channel.id ===
+                                            channel.id
+                                        }
+                                        onSelect={select}
+                                        navigation={navigator}
+                                        pendingClick={pendingChatClick}
+                                        onRename={
+                                          channel.channelType === "solo" &&
+                                          !renamingChat &&
+                                          canEditLifetime(queries, channel)
+                                            ? renameChat
+                                            : undefined
+                                        }
+                                        onOpenThread={openActivityThread}
+                                        onOpenMessage={openActivityMessage}
+                                        onOpenWorkingAgent={openWorkingAgent}
+                                        onOpenAgentActivity={openAgentActivity}
+                                        menuEnabled
+                                        actionsMenuHandle={actionsMenuHandle}
+                                        actionsMenuOpen={rowActionsOpen}
+                                        sectionKey={section.key}
+                                        selectFrame={
+                                          regions.managed.has(channel.id)
+                                            ? undefined
+                                            : DraggableChannel
+                                        }
+                                        onOpenMenu={openRowMenu}
+                                        menuOpen={rowContextOpen}
+                                      />
+                                    );
+                                  }),
+                                ]}
+                              </ChannelSidebarRows>
+                            </SectionRowContextMenu>
+                          );
+                        }}
                       </DroppableSidebarSection>
                     )
                   }

@@ -325,13 +325,6 @@
     transition: none;
   }
 }
-/* The pages card has no grip, but keeps the room a grip adds under the last
-   row. */
-[data-sidebar-cards]
-  .channelSection[data-sidebar-section="pages"]
-  > .sectionContent {
-  padding-block-end: var(--space-1);
-}
 [data-sidebar-cards] .channelSection[data-sidebar-card][data-drop-target] {
   border-radius: var(--radius-container);
 }
@@ -1265,6 +1258,17 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
   .cardResize::after {
     transition: none;
   }
+}
+
+/* All and Custom span both columns of workspace filters. */
+.workspaceFilterColumns {
+  display: grid;
+  width: min(23rem, calc(var(--available-width) - 2 * var(--floating-inset)));
+  grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr));
+  column-gap: var(--space-2);
+}
+.workspaceFilterColumns > [role="menuitemradio"] {
+  grid-column: 1 / -1;
 }
 
 /* See all sits after the last visible conversation. */

@@ -29,7 +29,7 @@ import type { RelaySession } from "../../features/relay/session";
 import type { Agents } from "../../features/agents/service";
 import type { Navigation } from "../../features/navigation/controller";
 import type { OpenTarget } from "../../features/navigation/targets";
-import { SidebarSubnavScope } from "./SidebarSectionSubnav";
+import { SidebarSubnavHost, SidebarSubnavScope } from "./SidebarSectionSubnav";
 import { OwnedContribution } from "../../plugins/OwnedContribution";
 import type {
   RegisteredSidebarRestriction,
@@ -159,6 +159,7 @@ function ScopedSidebar({
   const inventory =
     !!session && (connection.status === "ready" || !!connection.cached);
   const floatingAction = useRef<HTMLDivElement>(null);
+  const fallbackList = useRef<HTMLElement>(null);
   const footer = props.creationAction && (
     <div
       ref={floatingAction}
@@ -352,72 +353,80 @@ function ScopedSidebar({
             connection.status === "connecting" ? "required" : undefined
           }
         >
-          <SidebarList>
-            {props.children && (
-              <SidebarSection
-                sectionKey={SIDEBAR_PAGES_SECTION}
-                title={sidebarSectionTitle(SIDEBAR_PAGES_SECTION)}
-                hideMoreActions
-                open={pagesOpen}
-                onToggle={setPagesOpen}
-              >
-                {props.children}
-              </SidebarSection>
-            )}
-            {/* A connection retrying by itself is still connecting; only a
+          <SidebarSubnavScope list={fallbackList}>
+            <SidebarList
+              navigation={{ label: "Sidebar destinations", ref: fallbackList }}
+              layer={<SidebarSubnavHost />}
+            >
+              {props.children && (
+                <SidebarSection
+                  sectionKey={SIDEBAR_PAGES_SECTION}
+                  title={sidebarSectionTitle(SIDEBAR_PAGES_SECTION)}
+                  hideMoreActions
+                  heightScope={scope}
+                  open={pagesOpen}
+                  onToggle={setPagesOpen}
+                >
+                  {props.children}
+                </SidebarSection>
+              )}
+              {/* A connection retrying by itself is still connecting; only a
                   settled failure asks for Try again, right beside its notice. */}
-            <div className={styles.statusCard} data-sidebar-card="">
-              {refused ? (
-                <CommunityRefusalNotice
-                  // A refusal while connecting is the relay's about access.
-                  refusal={connection.refusal ?? "access"}
-                  identity={communityIdentity(
-                    props.federatedIdentity,
-                    connection.origin,
-                  )}
-                  retry={props.relay.tryAgain}
-                  relay={connection.origin}
-                  memberships={props.memberships}
-                  attempt={connection.generation}
-                />
-              ) : (
-                <div className={styles.connectionStatus}>
-                  <p>
-                    {connection.status === "connecting" || connection.retrying
-                      ? "Connecting…"
-                      : connection.status === "error"
-                        ? "Couldn’t load channels."
-                        : "Choose a community to see channels."}
-                  </p>
-                  {(connection.status === "connecting" ||
-                    connection.retrying) && (
-                    <SavedSignInTrouble
-                      identity={communityIdentity(
-                        props.federatedIdentity,
-                        connection.origin,
-                      )}
-                    />
-                  )}
-                  {connection.status === "error" && !connection.retrying && (
-                    <>
-                      <CommunitySignIn
+              <div className={styles.statusCard} data-sidebar-card="">
+                {refused ? (
+                  <CommunityRefusalNotice
+                    // A refusal while connecting is the relay's about access.
+                    refusal={connection.refusal ?? "access"}
+                    identity={communityIdentity(
+                      props.federatedIdentity,
+                      connection.origin,
+                    )}
+                    retry={props.relay.tryAgain}
+                    relay={connection.origin}
+                    memberships={props.memberships}
+                    attempt={connection.generation}
+                  />
+                ) : (
+                  <div className={styles.connectionStatus}>
+                    <p>
+                      {connection.status === "connecting" || connection.retrying
+                        ? "Connecting…"
+                        : connection.status === "error"
+                          ? "Couldn’t load channels."
+                          : "Choose a community to see channels."}
+                    </p>
+                    {(connection.status === "connecting" ||
+                      connection.retrying) && (
+                      <SavedSignInTrouble
                         identity={communityIdentity(
                           props.federatedIdentity,
                           connection.origin,
                         )}
-                        error={connection.error}
-                        retry={props.relay.tryAgain}
-                        relay={connection.origin}
-                        memberships={props.memberships}
-                        asksAgain
                       />
-                      <Button onClick={props.relay.tryAgain}>Try again</Button>
-                    </>
-                  )}
-                </div>
-              )}
-            </div>
-          </SidebarList>
+                    )}
+                    {connection.status === "error" && !connection.retrying && (
+                      <>
+                        <CommunitySignIn
+                          identity={communityIdentity(
+                            props.federatedIdentity,
+                            connection.origin,
+                          )}
+                          error={connection.error}
+                          retry={props.relay.tryAgain}
+                          relay={connection.origin}
+                          memberships={props.memberships}
+                          asksAgain
+                        />
+                        <Button onClick={props.relay.tryAgain}>
+                          Try again
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            </SidebarList>
+          </SidebarSubnavScope>
         </props.Frame>
       )}
     </SidebarBoundary>

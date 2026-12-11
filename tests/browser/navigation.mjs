@@ -7,6 +7,19 @@ export async function clickSidebarHeadingAction(action) {
   await action.click();
 }
 
+export async function openPluginsMenuAction(page, name) {
+  const actions = page.getByRole("button", {
+    name: "More actions for Plugins",
+    exact: true,
+  });
+  await clickSidebarHeadingAction(actions);
+  await page.getByRole("menuitem", { name, exact: true }).click();
+}
+
+export async function openManagePlugins(page) {
+  await openPluginsMenuAction(page, "Manage plugins");
+}
+
 export async function pageChoices(page, query = "") {
   await page.getByRole("button", { name: "Search Buzz", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Search Buzz", exact: true });

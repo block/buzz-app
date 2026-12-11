@@ -107,12 +107,21 @@ if that desktop app is up and running.
   **Small** (default), **Medium** and **Large**. Interface size scales them with
   the text.
 - **Left Sidebar**: a stack of cards. The **Plugins** card includes your pinned
-  plugin pages. Open **All plugins** to find other pages, pin or unpin a plugin,
-  or reorder your pins. Then come **Solo**,
-  **Favorites**, your workspaces (which organize groups of channels/chats/dms),
+  plugin pages. Drag the bottom grip down to reveal and pin more plugins, or
+  drag up to unpin them. Release the grip to save the visible rows. You can
+  also set the number of pins from **Filter** in the Plugins heading menu.
+  Choose **See all** to browse every plugin page in a full-height view. Hover a
+  row or focus it with the keyboard to show its pin and ⋯ buttons. The pin
+  button adds the page at the end of the pinned group. In the full list,
+  drag a row or its ⋯ button to reorder it among pinned or unpinned pages,
+  or use **Move up** or **Move down** from its menu. Then
+  come **Solo**, **Favorites**, your workspaces (which organize groups of channels/chats/dms),
   **Team** and **Direct messages**, with "new" buttons for creating more of the
-  same. Cards that plugins add, including extra Solo sections, start at the
-  bottom. Drag a card to move it, or choose **Move up** / **Move down** in its
+  same. Drag a workspace's grip to show its first few items. Choose a day
+  range to show all conversations that match it. **Sort → Unreads first**
+  brings unread conversations to the top.
+  Choose **Show all** at the bottom of a filtered workspace to browse its full
+  list. Cards that plugins add, including extra Solo sections, start at the bottom. Drag a card to move it, or choose **Move up** / **Move down** in its
   menu. Plugin cards and extra Solo sections keep their position on this device.
   Drag a card's bottom edge to choose how many rows it shows.
 - **Search**: the top bar (⌘K or ⌘T; Ctrl elsewhere). ⌘F searches the current

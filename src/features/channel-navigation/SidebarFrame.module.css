@@ -11,6 +11,8 @@
   /* Figma specifies true Semibold for unread rows, rather than the legacy 500 alias. */
   --type-weight-semibold: 600;
   --sidebar-padding: var(--space-2);
+  --sidebar-action-hover-delay: var(--duration-fast);
+  --sidebar-action-fade-duration: var(--duration-fast);
   --sidebar-padding-inline: var(--space-1h);
   --sidebar-padding-end: var(--sidebar-padding-inline);
   /* Blank space a resize holds at the list's end, so shrinking a card never
@@ -19,6 +21,11 @@
   --channel-row-radius: var(--radius-control);
   --sidenav-emoji-size: 0.8125rem;
   padding-inline: var(--sidebar-padding-inline) var(--sidebar-padding-end);
+}
+@media (prefers-reduced-motion: reduce) {
+  .sidebar {
+    --sidebar-action-fade-duration: 0ms;
+  }
 }
 .sidebarFilter {
   container-type: inline-size;

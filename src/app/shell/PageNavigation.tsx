@@ -1,8 +1,39 @@
+import {
+  DndContext,
+  PointerSensor,
+  pointerWithin,
+  useDndMonitor,
+  useDraggable,
+  useDroppable,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
+import {
+  ArrowDownIcon,
+  ArrowUpIcon,
+  DotsThreeIcon,
+  PinFilledIcon,
+  PinIcon,
+} from "../../shared/design-system/icons";
+import { DropLine } from "../../shared/design-system/ui/DropLine";
+import { IconButton } from "../../shared/design-system/ui/IconButton";
+import {
+  ContextMenuRoot,
+  ContextMenuTrigger,
+  MenuIcon,
+  MenuItem,
+  MenuPopup,
+  MenuRoot,
+  MenuSeparator,
+  MenuTrigger,
+} from "../../shared/design-system/ui/Menu";
 import { ACTIVITY_PAGE } from "./activity-context";
 import { ActivityNavigationIcon } from "./ActivityNavigation";
 import {
   cloneElement,
+  useCallback,
   useEffect,
+  useId,
   useRef,
   useState,
   type ComponentProps,
@@ -34,18 +65,71 @@ export function PageNavigation({
   selected,
   onSelect,
   previews = false,
+  showPinButtons = false,
+  reorderOverflow,
+  pinControls,
 }: {
   pages: readonly RegisteredPage[];
   selected: string;
   onSelect(key: string, options?: Pick<NavigationOpenOptions, "focus">): void;
   /** Show inactive page previews in this navigation surface on hover-capable devices. */
   previews?: boolean;
+  showPinButtons?: boolean;
+  reorderOverflow?: ((ids: readonly string[]) => void) | undefined;
+  pinControls?:
+    | {
+        order: readonly string[];
+        reorder(ids: readonly string[]): void;
+        change(id: string, pinned: boolean): void;
+      }
+    | undefined;
 }) {
   const presentation = usePagePresentation();
   const hover = useHoverPointer();
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+  );
+  const [dragging, setDragging] = useState<string>();
+  const [over, setOver] = useState<string>();
+  const visiblePins = (pinControls?.order ?? []).filter((id) =>
+    pages.some((page) => page.pluginId === id),
+  );
+  const pinnedIds = new Set(visiblePins);
+  const overflowIds = reorderOverflow
+    ? [...new Set(pages.map(({ pluginId }) => pluginId))].filter(
+        (id) => !pinnedIds.has(id),
+      )
+    : [];
+  const groupFor = (id: string) =>
+    pinnedIds.has(id) ? visiblePins : overflowIds;
+  const pluginFor = (id: string | number | undefined) =>
+    pages.find(({ key }) => key === id)?.pluginId;
+  const move = (from: string, to: string | undefined) => {
+    const group = groupFor(from);
+    const index = to === undefined ? -1 : group.indexOf(to);
+    if (!pinControls || index < 0 || from === to || !group.includes(from))
+      return;
+    const next = group.filter((id) => id !== from);
+    next.splice(index, 0, from);
+    if (group === overflowIds) {
+      reorderOverflow?.(next);
+      return;
+    }
+    let visible = 0;
+    pinControls.reorder(
+      pinControls.order.map((id) =>
+        pinnedIds.has(id) ? (next[visible++] ?? id) : id,
+      ),
+    );
+  };
+  const finishDrag = () => {
+    setDragging(undefined);
+    setOver(undefined);
+  };
+  const draggedPlugin = pluginFor(dragging);
   const previewed = (page: RegisteredPage) =>
-    previews && hover && page.key !== selected;
-  return pages.map((page) => {
+    previews && hover && !dragging && page.key !== selected;
+  const rows = pages.map((page) => {
     const { label, icon, image, avatar, placeholder } = presentation(page);
     const Badge = page.badge;
     const badge = Badge && (
@@ -97,20 +181,315 @@ export function PageNavigation({
         icon={<span className="shell-page-icon">{pageIcon}</span>}
       />
     );
-    return page.preview ? (
-      <PagePreview
+    const preview = (trigger: typeof item) =>
+      page.preview ? (
+        <PagePreview
+          key={page.key}
+          page={page}
+          preview={page.preview}
+          label={label}
+          enabled={previewed(page)}
+        >
+          {trigger}
+        </PagePreview>
+      ) : (
+        trigger
+      );
+    if (!pinControls) return preview(item);
+    const group = groupFor(page.pluginId);
+    const index = group.indexOf(page.pluginId);
+    const from = draggedPlugin ? group.indexOf(draggedPlugin) : -1;
+    return (
+      <PluginPageRow
         key={page.key}
-        page={page}
-        preview={page.preview}
+        id={page.key}
+        pluginId={page.pluginId}
+        pinned={pinnedIds.has(page.pluginId)}
+        reorderable={index >= 0}
+        showPinButton={showPinButtons}
         label={label}
-        enabled={previewed(page)}
+        edge={
+          over === page.key && from >= 0 && from !== index && index >= 0
+            ? from >= 0 && from < index
+              ? "after"
+              : "before"
+            : undefined
+        }
+        moveUp={
+          index > 0 ? () => move(page.pluginId, group[index - 1]) : undefined
+        }
+        moveDown={
+          index >= 0 && index < group.length - 1
+            ? () => move(page.pluginId, group[index + 1])
+            : undefined
+        }
+        pinDisabled={pinnedIds.has(page.pluginId) && visiblePins.length === 1}
+        togglePin={() =>
+          pinControls.change(page.pluginId, !pinnedIds.has(page.pluginId))
+        }
       >
-        {item}
-      </PagePreview>
-    ) : (
-      item
+        {(listeners) => preview(cloneElement(item, listeners))}
+      </PluginPageRow>
     );
   });
+  if (!pinControls) return rows;
+  return (
+    <DndContext
+      sensors={sensors}
+      collisionDetection={(args) => {
+        const from = pluginFor(args.active.id);
+        if (!from) return [];
+        const group = groupFor(from);
+        const viewport = args.droppableContainers
+          .find(({ id }) => id === args.active.id)
+          ?.node.current?.closest("[data-sidebar-page-rows]")
+          ?.getBoundingClientRect();
+        const pointer = args.pointerCoordinates;
+        // Scrolled rows stay mounted behind the Plugins header.
+        const insideViewport =
+          !viewport ||
+          (pointer &&
+            pointer.x >= viewport.left &&
+            pointer.x <= viewport.right &&
+            pointer.y >= viewport.top &&
+            pointer.y <= viewport.bottom);
+        return pointerWithin({
+          ...args,
+          droppableContainers: args.droppableContainers.filter(
+            ({ id, node }) => {
+              if (node.current?.inert) return false;
+              if (!insideViewport) return false;
+              const target = pluginFor(id);
+              return !!target && groupFor(target) === group;
+            },
+          ),
+        });
+      }}
+      accessibility={{ container: document.body }}
+      onDragStart={({ active }) => {
+        setDragging(String(active.id));
+      }}
+      onDragOver={({ over }) => {
+        setOver(over ? String(over.id) : undefined);
+      }}
+      onDragCancel={finishDrag}
+      onDragEnd={({ active, over }) => {
+        const from = pluginFor(active.id);
+        finishDrag();
+        if (from) move(from, pluginFor(over?.id));
+      }}
+    >
+      {rows}
+    </DndContext>
+  );
+}
+
+function PluginPageRow({
+  id,
+  pluginId,
+  pinned,
+  reorderable,
+  showPinButton,
+  label,
+  edge,
+  moveUp,
+  moveDown,
+  pinDisabled,
+  togglePin,
+  children,
+}: {
+  id: string;
+  pluginId: string;
+  pinned: boolean;
+  reorderable: boolean;
+  showPinButton: boolean;
+  label: string;
+  edge: "before" | "after" | undefined;
+  moveUp: (() => void) | undefined;
+  moveDown: (() => void) | undefined;
+  pinDisabled: boolean;
+  togglePin(): void;
+  children(
+    listeners: ReturnType<typeof useDraggable>["listeners"],
+  ): ReactElement;
+}) {
+  const drag = useDraggable({ id, disabled: !reorderable });
+  const { setNodeRef: setDropRef } = useDroppable({
+    id,
+    disabled: !reorderable,
+  });
+  const { setNodeRef: setDragRef } = drag;
+  const rowRef = useCallback(
+    (node: HTMLElement | null) => {
+      setDragRef(node);
+      setDropRef(node);
+    },
+    [setDragRef, setDropRef],
+  );
+  const menuTrigger = useRef<HTMLButtonElement>(null);
+  const pinButton = useRef<HTMLButtonElement>(null);
+  const menuId = useId();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const pressedMenuForDrag = useRef(false);
+  const dragged = useRef(false);
+  useDndMonitor({
+    onDragStart: ({ active }) => {
+      if (active.id === id) dragged.current = true;
+    },
+  });
+  const actions = (
+    <>
+      <MenuItem
+        disabled={pinDisabled}
+        onClick={() => {
+          const trigger = menuTrigger.current;
+          const heading = trigger
+            ?.closest("[data-sidebar-section]")
+            ?.querySelector<HTMLElement>("summary");
+          togglePin();
+          setMenuOpen(false);
+          if (pinned && trigger)
+            requestAnimationFrame(() => {
+              if (!trigger.isConnected || trigger.closest("[inert]"))
+                (pinButton.current ?? heading)?.focus({ preventScroll: true });
+            });
+        }}
+      >
+        <MenuIcon>
+          <PinIcon size={14} />
+        </MenuIcon>
+        {pinned ? "Unpin" : "Pin"}
+      </MenuItem>
+      {reorderable && (
+        <>
+          <MenuSeparator />
+          <MenuItem disabled={!moveUp} onClick={moveUp}>
+            <MenuIcon>
+              <ArrowUpIcon size={14} />
+            </MenuIcon>
+            Move up
+          </MenuItem>
+          <MenuItem disabled={!moveDown} onClick={moveDown}>
+            <MenuIcon>
+              <ArrowDownIcon size={14} />
+            </MenuIcon>
+            Move down
+          </MenuItem>
+        </>
+      )}
+    </>
+  );
+  return (
+    <ContextMenuRoot>
+      <ContextMenuTrigger
+        ref={rowRef}
+        className="shell-pinned-page"
+        data-card-row=""
+        data-plugin-id={pluginId}
+        data-show-pin-button={showPinButton || undefined}
+        data-two-pin-actions={(showPinButton && reorderable) || undefined}
+        data-dragging={drag.isDragging || undefined}
+        onPointerDownCapture={(event) => {
+          if (
+            event.target instanceof Node &&
+            event.currentTarget.contains(event.target)
+          ) {
+            dragged.current = false;
+          }
+        }}
+        onClickCapture={(event) => {
+          // Escape can cancel the drag before the pointer is released.
+          if (
+            dragged.current &&
+            event.detail !== 0 &&
+            event.target instanceof Node &&
+            event.currentTarget.contains(event.target)
+          ) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+        }}
+      >
+        {edge && <DropLine edge={edge} />}
+        {children(reorderable ? drag.listeners : undefined)}
+        {showPinButton && (
+          <IconButton
+            ref={pinButton}
+            data-pin-actions=""
+            data-pin-toggle=""
+            disabled={pinDisabled}
+            variant="bare"
+            size="compact"
+            aria-label={`${pinned ? "Unpin" : "Pin"} ${label}`}
+            icon={pinned ? <PinFilledIcon size={15} /> : <PinIcon size={15} />}
+            onClick={(event) => {
+              const button = event.currentTarget;
+              setMenuOpen(false);
+              togglePin();
+              // Moving between the pinned and unpinned rows can blur the button.
+              if (event.detail === 0)
+                requestAnimationFrame(() => {
+                  if (
+                    button.isConnected &&
+                    document.activeElement === document.body
+                  )
+                    button.focus({ preventScroll: true });
+                });
+            }}
+          />
+        )}
+        {(!showPinButton || reorderable) && (
+          <MenuRoot
+            open={menuOpen}
+            triggerId={menuId}
+            onOpenChange={(open, details) => {
+              if (
+                pressedMenuForDrag.current &&
+                details.event.type === "mousedown"
+              ) {
+                // Let a pointer press become either a drag or a completed click.
+                details.cancel();
+                return;
+              }
+              setMenuOpen(open);
+            }}
+          >
+            <MenuTrigger
+              id={menuId}
+              ref={menuTrigger}
+              onPointerDown={(event) => {
+                pressedMenuForDrag.current =
+                  showPinButton &&
+                  event.pointerType === "mouse" &&
+                  event.button === 0;
+                if (pressedMenuForDrag.current)
+                  drag.listeners?.onPointerDown?.(event);
+              }}
+              onClick={(event) => {
+                if (!pressedMenuForDrag.current || event.detail === 0) return;
+                event.preventBaseUIHandler();
+                setMenuOpen((open) => !open);
+              }}
+              render={(props) => (
+                <IconButton
+                  {...props}
+                  data-pin-actions=""
+                  variant="bare"
+                  size="compact"
+                  aria-label={`More actions for ${label}`}
+                  icon={<DotsThreeIcon size={15} strokeWidth={2.5} />}
+                />
+              )}
+            />
+            <MenuPopup align="end" aria-label={`Actions for ${label}`}>
+              {actions}
+            </MenuPopup>
+          </MenuRoot>
+        )}
+      </ContextMenuTrigger>
+      <MenuPopup aria-label={`Actions for ${label}`}>{actions}</MenuPopup>
+    </ContextMenuRoot>
+  );
 }
 
 const hoverQuery = "(hover: hover) and (pointer: fine)";

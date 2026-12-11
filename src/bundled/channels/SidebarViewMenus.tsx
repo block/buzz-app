@@ -21,6 +21,7 @@ import {
   MenuSubmenuTrigger,
 } from "../../shared/design-system/ui/Menu";
 import { ChannelSidebarMenuItem } from "./ChannelSidebarMenuItem";
+import styles from "./Channels.module.css";
 
 export type SidebarViewSort = {
   value: SidebarSortMode;
@@ -36,6 +37,7 @@ export type SidebarViewSortModifier = {
 };
 
 /** Preset windows for "active in the last N days". */
+const SIDEBAR_FILTER_COUNTS: readonly number[] = [1, 5, 10, 20];
 export const SIDEBAR_FILTER_DAYS = [1, 3, 7, 30] as const;
 
 export type SidebarViewFilter = {
@@ -70,6 +72,7 @@ export function SidebarViewMenuItems({
   unreadsFirst,
   sortModifiers,
   filter,
+  rowLimit,
   hidden,
   customFilter,
   display,
@@ -79,6 +82,13 @@ export function SidebarViewMenuItems({
   unreadsFirst?: { on: boolean; set: (on: boolean) => void } | undefined;
   sortModifiers?: readonly SidebarViewSortModifier[] | undefined;
   filter?: SidebarViewFilter | undefined;
+  rowLimit?:
+    | {
+        count: number | undefined;
+        active: boolean;
+        change(count?: number): Promise<void>;
+      }
+    | undefined;
   hidden?: SidebarViewHidden | undefined;
   /** Opens the custom window dialog. */
   customFilter?: (() => void) | undefined;
@@ -87,17 +97,28 @@ export function SidebarViewMenuItems({
     | undefined;
 }) {
   const hasSortToggles = !!unreadsFirst || !!sortModifiers?.length;
-  if (!sort && !hasSortToggles && !filter && !display) return null;
+  if (!sort && !hasSortToggles && !filter && !rowLimit && !display) return null;
+  const contentFiltered = !!filter?.unreads || filter?.days !== undefined;
   const preset =
     filter?.days === undefined ||
     (SIDEBAR_FILTER_DAYS as readonly number[]).includes(filter.days);
+  const count =
+    rowLimit?.active && !contentFiltered ? rowLimit.count : undefined;
+  const customCount =
+    count !== undefined && !SIDEBAR_FILTER_COUNTS.includes(count)
+      ? count
+      : undefined;
   const filterValue = filter?.unreads
     ? "unreads"
-    : filter?.days === undefined
-      ? "all"
-      : preset
+    : filter?.days !== undefined
+      ? preset
         ? String(filter.days)
-        : "custom";
+        : "custom"
+      : customCount !== undefined
+        ? "custom"
+        : count !== undefined
+          ? `count:${count}`
+          : "all";
   return (
     <>
       {(sort || hasSortToggles) && (
@@ -153,7 +174,7 @@ export function SidebarViewMenuItems({
           </MenuSubmenuPopup>
         </MenuSubmenu>
       )}
-      {filter && (
+      {(filter || rowLimit) && (
         <MenuSubmenu>
           <MenuSubmenuTrigger>
             <MenuIcon>
@@ -161,14 +182,32 @@ export function SidebarViewMenuItems({
             </MenuIcon>
             Filter
           </MenuSubmenuTrigger>
-          <MenuSubmenuPopup aria-label={`Filter ${title}`} finalFocus={false}>
+          <MenuSubmenuPopup
+            aria-label={`Filter ${title}`}
+            finalFocus={false}
+            size={rowLimit && filter ? "wide" : "default"}
+          >
             <MenuRadioGroup
+              className={
+                rowLimit && filter ? styles.workspaceFilterColumns : undefined
+              }
               value={filterValue}
               onValueChange={(value) => {
                 // Custom opens its dialog from the item's click instead.
                 if (value === "custom") return;
+                if (
+                  rowLimit &&
+                  (value === "all" || value.startsWith("count:"))
+                ) {
+                  const count =
+                    value === "all"
+                      ? undefined
+                      : Number(value.slice("count:".length));
+                  void rowLimit.change(count).catch(() => {});
+                  return;
+                }
                 void Promise.resolve(
-                  filter.change(
+                  filter?.change(
                     value === "all"
                       ? undefined
                       : value === "unreads"
@@ -181,41 +220,62 @@ export function SidebarViewMenuItems({
               <MenuRadioItem
                 value="all"
                 selection="highlight"
-                disabled={filter.disabled}
+                disabled={filter?.disabled && (!rowLimit || contentFiltered)}
               >
                 All
               </MenuRadioItem>
-              <MenuRadioItem
-                value="unreads"
-                selection="highlight"
-                disabled={filter.disabled}
-              >
-                Unreads
-              </MenuRadioItem>
-              {SIDEBAR_FILTER_DAYS.map((days) => (
-                <MenuRadioItem
-                  key={days}
-                  value={String(days)}
-                  selection="highlight"
-                  disabled={filter.disabled}
-                >
-                  {daysLabel(days)}
-                </MenuRadioItem>
-              ))}
+              <div>
+                {rowLimit &&
+                  SIDEBAR_FILTER_COUNTS.map((count) => (
+                    <MenuRadioItem
+                      key={count}
+                      value={`count:${count}`}
+                      selection="highlight"
+                      disabled={filter?.disabled && contentFiltered}
+                    >
+                      {count} {count === 1 ? "item" : "items"}
+                    </MenuRadioItem>
+                  ))}
+                {!rowLimit && (
+                  <MenuRadioItem
+                    value="unreads"
+                    selection="highlight"
+                    disabled={filter?.disabled}
+                  >
+                    Unreads
+                  </MenuRadioItem>
+                )}
+              </div>
+              {filter && (
+                <div>
+                  {SIDEBAR_FILTER_DAYS.map((days) => (
+                    <MenuRadioItem
+                      key={days}
+                      value={String(days)}
+                      selection="highlight"
+                      disabled={filter?.disabled}
+                    >
+                      {daysLabel(days)}
+                    </MenuRadioItem>
+                  ))}
+                </div>
+              )}
               {customFilter && (
                 <MenuRadioItem
                   value="custom"
                   selection="highlight"
-                  disabled={filter.disabled}
+                  disabled={filter?.disabled}
                   onClick={customFilter}
                 >
-                  {preset || filter.days === undefined
-                    ? "Custom…"
-                    : `Custom (${daysLabel(filter.days)})`}
+                  {customCount !== undefined
+                    ? `Custom (${customCount} items)`
+                    : !preset && filter?.days !== undefined
+                      ? `Custom (${daysLabel(filter.days)})`
+                      : "Custom…"}
                 </MenuRadioItem>
               )}
             </MenuRadioGroup>
-            {filterValue !== "all" && hidden && hidden.rows.length > 0 && (
+            {filter && contentFiltered && hidden && hidden.rows.length > 0 && (
               <>
                 <MenuSeparator />
                 <MenuGroup>
@@ -253,7 +313,7 @@ export function SidebarViewMenuItems({
       )}
       {display && (
         <>
-          {(sort || hasSortToggles || filter) && <MenuSeparator />}
+          {(sort || hasSortToggles || filter || rowLimit) && <MenuSeparator />}
           <MenuGroup>
             <MenuGroupLabel emphasis="quiet">Layout</MenuGroupLabel>
             <MenuRadioGroup

@@ -2379,6 +2379,16 @@
         }
       }
     }
+
+    [data-sidebar-card]:not([data-context-menu-present])
+      > .navigation-section-heading:hover:not(
+        :focus-within,
+        :has([aria-expanded="true"][aria-haspopup])
+      )
+      [data-navigation-reveal] {
+      transition: opacity var(--sidebar-action-fade-duration, 0ms)
+        var(--easing-state) var(--sidebar-action-hover-delay, 0ms);
+    }
   }
 
   @media (hover: none) {

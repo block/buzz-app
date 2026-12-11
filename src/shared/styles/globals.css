@@ -284,6 +284,92 @@
     /* Match the sidebar frame's true Semibold unread weight even in plugin-owned sidebars. */
     --type-weight-semibold: 600;
   }
+  .shell-pinned-page {
+    --plugin-row-action-size: var(--sidebar-row-action-size, var(--space-7));
+    --plugin-row-actions-width: var(--plugin-row-action-size);
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    position: relative;
+  }
+  .shell-pinned-page[data-two-pin-actions] {
+    --plugin-row-actions-width: calc(2 * var(--plugin-row-action-size));
+  }
+  .shell-pinned-page > .navigation-item {
+    flex: 1;
+    min-width: 0;
+  }
+  .shell-pinned-page[data-dragging] {
+    opacity: 0.4;
+  }
+  .shell-pinned-page [data-pin-actions] {
+    flex: none;
+    width: var(--plugin-row-action-size);
+    height: var(--plugin-row-action-size);
+    min-height: 0;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .shell-pinned-page [data-pin-actions] {
+      position: absolute;
+      inset-inline-end: var(--sidebar-row-action-end, var(--space-2));
+      opacity: 0;
+      pointer-events: none;
+    }
+    .shell-pinned-page[data-two-pin-actions] > [data-pin-toggle] {
+      inset-inline-end: calc(
+        var(--sidebar-row-action-end, var(--space-2)) +
+        var(--plugin-row-action-size)
+      );
+    }
+    .shell-pinned-page:has(> .navigation-item[data-selected])
+      [data-pin-actions] {
+      color: var(--text-sidebar-selected);
+    }
+    .shell-pinned-page:has(
+        > [data-pin-actions]:is(:hover, [aria-expanded="true"])
+      )
+      > .navigation-item:not([data-selected]) {
+      background: var(--interaction-row-hover);
+    }
+    .shell-pinned-page .navigation-item-label {
+      mask-image: linear-gradient(black, black);
+    }
+    .shell-pinned-page:is(
+        :hover,
+        :has(> [data-pin-actions][aria-expanded="true"])
+      ),
+    :where(html[data-keyboard-navigation])
+      .shell-pinned-page:has(:focus-visible) {
+      & > [data-pin-actions] {
+        opacity: 1;
+        pointer-events: auto;
+      }
+      & .navigation-item-label {
+        mask-image: linear-gradient(
+          to left,
+          transparent var(--plugin-row-actions-width),
+          black calc(var(--plugin-row-actions-width) + var(--space-2))
+        );
+      }
+      & .navigation-item-trailing {
+        transform: translateX(calc(-1 * var(--plugin-row-action-size)));
+      }
+      &:dir(rtl) .navigation-item-label {
+        mask-image: linear-gradient(
+          to right,
+          transparent var(--plugin-row-actions-width),
+          black calc(var(--plugin-row-actions-width) + var(--space-2))
+        );
+      }
+      &:dir(rtl) .navigation-item-trailing {
+        transform: translateX(var(--plugin-row-action-size));
+      }
+      &[data-show-pin-button] .navigation-item-trailing {
+        opacity: 0;
+        transform: none;
+      }
+    }
+  }
   .shell-pages
     .navigation-item[data-variant="row"]:has(
       > .navigation-item-trailing [data-navigation-unread="true"]

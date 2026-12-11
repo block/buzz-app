@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import {
   subscribeView,
   viewRevision,
@@ -45,6 +45,38 @@ const subscribe = (listener: () => void) => subscribeView(SCOPE, listener, KEY);
 
 export function useSavedPluginPins() {
   return useSyncExternalStore(subscribe, savedPluginPins, savedPluginPins);
+}
+
+const OVERFLOW_KEY = "plugin-overflow-order";
+const subscribeOverflow = (listener: () => void) =>
+  subscribeView(SCOPE, listener, OVERFLOW_KEY);
+const overflowRevision = () => viewRevision(SCOPE, OVERFLOW_KEY);
+
+function parseOverflow(text: string | null | undefined) {
+  try {
+    return parse(JSON.parse(text ?? "null")) ?? [];
+  } catch {
+    return [];
+  }
+}
+
+export function usePluginOverflowOrder() {
+  const revision = useSyncExternalStore(
+    subscribeOverflow,
+    overflowRevision,
+    overflowRevision,
+  );
+  return useMemo(() => parseOverflow(revision), [revision]);
+}
+
+export function savePluginOverflowOrder(ids: readonly string[]) {
+  const current = parseOverflow(overflowRevision());
+  const visible = new Set(ids);
+  const next = [...ids];
+  const order = current.map((id) =>
+    visible.has(id) ? (next.shift() ?? id) : id,
+  );
+  writeView(SCOPE, OVERFLOW_KEY, [...order, ...next]);
 }
 
 /** Plugins this device last saw turned on, so one turned on since, from

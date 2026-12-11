@@ -15,6 +15,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { SidebarSection } from "./SidebarSection";
 import { SidebarCardDisplayContext } from "./SidebarCardDisplay";
 import { MenuItem } from "../../shared/design-system/ui/Menu";
+import { SIDEBAR_PAGES_SECTION } from "../../features/relay/sidebar-preferences";
 afterEach(cleanup);
 
 it("offers only Sort in the card's menu, with Unreads first enabled", async () => {
@@ -48,6 +49,32 @@ it("offers only Sort in the card's menu, with Unreads first enabled", async () =
     name: "Unreads first",
   });
   expect(first).not.toHaveAttribute("aria-disabled", "true");
+});
+
+it("keeps conversation sorting out of the resizable Plugins menu", async () => {
+  const user = userEvent.setup();
+  render(
+    <SidebarSection
+      sectionKey={SIDEBAR_PAGES_SECTION}
+      title="Plugins"
+      open
+      onToggle={() => {}}
+      heightScope="plugins-menu-test"
+      move={{ down: () => {} }}
+    >
+      <p>Plugin rows</p>
+    </SidebarSection>,
+  );
+  await user.click(
+    screen.getByRole("button", { name: "More actions for Plugins" }),
+  );
+  const menu = await screen.findByRole("menu", {
+    name: "More actions for Plugins",
+  });
+  expect(
+    within(menu).getByRole("menuitem", { name: "Move down" }),
+  ).toBeEnabled();
+  expect(within(menu).queryByRole("menuitem", { name: "Sort" })).toBeNull();
 });
 
 it.each([true, false])(

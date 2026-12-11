@@ -1,3 +1,5 @@
+import { SIDEBAR_PAGES_SECTION } from "../../features/relay/sidebar-preferences";
+import { PluginsSidebarContext } from "../../features/sidebar/plugin-sidebar";
 import {
   SidebarViewMenuItems,
   type SidebarViewFilter,
@@ -8,6 +10,7 @@ import type { ChannelSummary } from "../../features/relay/contracts";
 import { SidebarActiveDialog } from "./SidebarActiveDialog";
 import { FadingLabel } from "./FadingLabel";
 import {
+  useContext,
   useEffect,
   useId,
   useRef,
@@ -30,6 +33,7 @@ import {
   ArrowUpIcon,
   CaretDownIcon,
   DotsThreeIcon,
+  GearIcon,
   PlusIcon,
   TrashIcon,
 } from "../../shared/design-system/icons";
@@ -42,7 +46,12 @@ import { NavigationSectionHeading } from "../../shared/design-system/ui/Navigati
 import type { RelaySession } from "../../features/relay/session";
 import { SidebarGroupIcon } from "./SidebarGroupIcon";
 import { SidebarStarIcon } from "./SidebarStarIcon";
-import { SidebarCardResize, useSidebarCardSize } from "./SidebarCardResize";
+import {
+  DEFAULT_CARD_SIZE,
+  FULL_CARD_SIZE,
+  SidebarCardResize,
+  useSidebarCardSize,
+} from "./SidebarCardResize";
 import {
   SidebarCardDisplayContext,
   useSidebarCardDisplay,
@@ -55,38 +64,7 @@ import { SidebarCardFrame } from "./SidebarCardFrame";
 import { SidebarSectionSubnav, useSidebarSubnav } from "./SidebarSectionSubnav";
 import styles from "./Channels.module.css";
 
-export function SidebarSection({
-  sectionKey,
-  title,
-  icon,
-  session,
-  open,
-  onToggle,
-  headerActions,
-  headerNotice,
-  hideMoreActions = false,
-  createChannel,
-  createSection,
-  newMessage,
-  sort,
-  sortModifiers,
-  filter,
-  hiddenChannels,
-  dropRef,
-  dropTarget = false,
-  dropEdge,
-  dragHandle,
-  dragging = false,
-  move,
-  onRemove,
-  menuActions,
-  channelCount,
-  removalFocus,
-  heightScope,
-  iconView = false,
-  rename,
-  children,
-}: {
+type SidebarSectionProps = {
   sectionKey: string;
   title: string;
   icon?: ReactNode;
@@ -158,7 +136,60 @@ export function SidebarSection({
   move?:
     | { up?: (() => void) | undefined; down?: (() => void) | undefined }
     | undefined;
-  children: ReactNode;
+  children: ReactNode | ((full: boolean) => ReactNode);
+};
+
+export function SidebarSection(props: SidebarSectionProps) {
+  return props.heightScope ? (
+    <SizedSidebarSection {...props} heightScope={props.heightScope} />
+  ) : (
+    <SidebarSectionView {...props} />
+  );
+}
+
+function SizedSidebarSection(
+  props: SidebarSectionProps & { heightScope: string },
+) {
+  const sizing = useSidebarCardSize(props.heightScope, props.sectionKey, {
+    defaultFull: props.sectionKey === SIDEBAR_PAGES_SECTION,
+  });
+  return <SidebarSectionView {...props} sizing={sizing} />;
+}
+
+function SidebarSectionView({
+  sectionKey,
+  title,
+  icon,
+  session,
+  open,
+  onToggle,
+  headerActions,
+  headerNotice,
+  hideMoreActions = false,
+  createChannel,
+  createSection,
+  newMessage,
+  sort,
+  sortModifiers,
+  filter,
+  hiddenChannels,
+  dropRef,
+  dropTarget = false,
+  dropEdge,
+  dragHandle,
+  dragging = false,
+  move,
+  onRemove,
+  menuActions,
+  channelCount,
+  removalFocus,
+  heightScope,
+  iconView = false,
+  rename,
+  children,
+  sizing,
+}: SidebarSectionProps & {
+  sizing?: ReturnType<typeof useSidebarCardSize>;
 }) {
   const id = useId();
   const cancelRemove = useRef<HTMLButtonElement>(null);
@@ -170,26 +201,35 @@ export function SidebarSection({
     iconView ? heightScope : undefined,
     sectionKey,
   );
-  const unreadsFirst = useSidebarUnreadsFirst(heightScope)(sectionKey);
+  const isPluginsSection = sectionKey === SIDEBAR_PAGES_SECTION;
+  const conversationScope = isPluginsSection ? undefined : heightScope;
+  const unreadsFirst = useSidebarUnreadsFirst(conversationScope)(sectionKey);
   // The menu unmounts while hidden, so it must not reopen when shown again.
-  const unreadsFirstChoice = heightScope
+  const unreadsFirstChoice = conversationScope
     ? {
         on: unreadsFirst,
         set: (on: boolean) =>
-          setSidebarUnreadsFirst(heightScope, sectionKey, on),
+          setSidebarUnreadsFirst(conversationScope, sectionKey, on),
       }
     : undefined;
   const displayChoice =
     iconView && heightScope ? { value: display, set: setDisplay } : undefined;
   // View choices stay reachable when the card's own actions are hidden.
+  const subnav = useSidebarSubnav();
+  const inSubnav = subnav?.card === sectionKey;
+  const plugins = useContext(PluginsSidebarContext);
+  const pinRange = isPluginsSection ? plugins.pinRange : undefined;
+  const pluginFilter = !!pinRange?.total && !inSubnav;
   const viewChoices = !!(
     sort ||
     unreadsFirstChoice ||
     sortModifiers?.length ||
     filter ||
-    displayChoice
+    displayChoice ||
+    pluginFilter
   );
-  const showMenu = !hideMoreActions || viewChoices;
+  const managePlugins = isPluginsSection ? plugins.manage : undefined;
+  const showMenu = !hideMoreActions || viewChoices || !!managePlugins;
   if (!showMenu && menuOpen) setMenuOpen(false);
   const [removeOpen, setRemoveOpen] = useState(false);
   const pendingToggle = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -210,8 +250,39 @@ export function SidebarSection({
       setRemoving(false);
     }
   };
-  const subnav = useSidebarSubnav();
-  const inSubnav = subnav?.card === sectionKey;
+  const rows = typeof children === "function" ? children(inSubnav) : children;
+  const workspace = sectionKey.startsWith("group:");
+  const filteredCount = workspace ? (hiddenChannels?.rows.length ?? 0) : 0;
+  const filterActive =
+    workspace && (!!filter?.unreads || filter?.days !== undefined);
+  const rowLimit =
+    pluginFilter && pinRange
+      ? {
+          count: pinRange.count,
+          active: pinRange.count < pinRange.total,
+          change: async (count?: number) => pinRange.resizeCount(count),
+        }
+      : workspace && filter && sizing
+        ? (() => {
+            const [size, resize] = sizing;
+            const total = channelCount ?? 0;
+            const savedLimit = size !== FULL_CARD_SIZE ? size : undefined;
+            const active =
+              size !== FULL_CARD_SIZE &&
+              (size !== undefined || total > DEFAULT_CARD_SIZE);
+            return {
+              count: savedLimit ?? (active ? DEFAULT_CARD_SIZE : undefined),
+              active,
+              change: async (next?: number) => {
+                // A row count is a device setting. Clear the shared content filter
+                // with its existing All value before applying the local limit.
+                if (filterActive) await filter.change(undefined);
+                resize(next ?? FULL_CARD_SIZE);
+              },
+            };
+          })()
+        : undefined;
+  const moveCard = isPluginsSection && inSubnav ? undefined : move;
   const titleLabel = (
     <span className={styles.sectionLabel}>
       {sectionKey === "starred" ? (
@@ -227,7 +298,6 @@ export function SidebarSection({
   const nameEditor = rename?.editing && (
     <SectionNameEditor title={title} save={rename.save} stop={rename.stop} />
   );
-  const workspace = sectionKey.startsWith("group:");
   const headingActions = (
     <>
       {showMenu && (
@@ -261,8 +331,8 @@ export function SidebarSection({
             )}
           />
           <MenuPopup
-            side={workspace ? "right" : "bottom"}
-            align={workspace ? "start" : "end"}
+            side={workspace || isPluginsSection ? "right" : "bottom"}
+            align={workspace || isPluginsSection ? "start" : "end"}
             aria-label={`More actions for ${title}`}
             finalFocus={() => !closedWithPointerToggle.current}
           >
@@ -272,17 +342,20 @@ export function SidebarSection({
               unreadsFirst={unreadsFirstChoice}
               sortModifiers={sortModifiers}
               filter={filter}
+              rowLimit={rowLimit}
               hidden={
-                hiddenChannels && {
-                  rows: hiddenChannels.rows,
-                  selected: hiddenChannels.selected,
-                  session,
-                  select: (channel) => {
-                    if (channel.channelType !== "solo") onToggle(true);
-                    hiddenChannels.select(channel.id);
-                    setMenuOpen(false);
-                  },
-                }
+                !workspace && hiddenChannels
+                  ? {
+                      rows: hiddenChannels.rows,
+                      selected: hiddenChannels.selected,
+                      session,
+                      select: (channel) => {
+                        if (channel.channelType !== "solo") onToggle(true);
+                        hiddenChannels.select(channel.id);
+                        setMenuOpen(false);
+                      },
+                    }
+                  : undefined
               }
               customFilter={() => {
                 setMenuOpen(false);
@@ -290,9 +363,18 @@ export function SidebarSection({
               }}
               display={displayChoice}
             />
+            {managePlugins && (
+              <MenuItem onClick={managePlugins}>
+                <MenuIcon>
+                  <GearIcon size={14} />
+                </MenuIcon>
+                Manage plugins
+              </MenuItem>
+            )}
+            {managePlugins && !hideMoreActions && moveCard && <MenuSeparator />}
             {viewChoices &&
               !hideMoreActions &&
-              (createSection || move || menuActions) && <MenuSeparator />}
+              (createSection || moveCard || menuActions) && <MenuSeparator />}
             {!hideMoreActions && createSection && (
               <MenuItem
                 disabled={!createSection.available}
@@ -308,12 +390,12 @@ export function SidebarSection({
                 Create workspace
               </MenuItem>
             )}
-            {!hideMoreActions && move && (
+            {!hideMoreActions && moveCard && (
               <>
                 <MenuItem
-                  disabled={!move.up}
+                  disabled={!moveCard.up}
                   onClick={() => {
-                    move.up?.();
+                    moveCard.up?.();
                     setMenuOpen(false);
                   }}
                 >
@@ -323,9 +405,9 @@ export function SidebarSection({
                   Move up
                 </MenuItem>
                 <MenuItem
-                  disabled={!move.down}
+                  disabled={!moveCard.down}
                   onClick={() => {
-                    move.down?.();
+                    moveCard.down?.();
                     setMenuOpen(false);
                   }}
                 >
@@ -371,21 +453,38 @@ export function SidebarSection({
           icon={<PlusIcon strokeWidth={2.5} size={15} />}
         />
       )}
-      {customFilterOpen && filter && (
+      {customFilterOpen && (filter || rowLimit) && (
         <SidebarActiveDialog
-          seconds={filter.days === undefined ? undefined : filter.days * 86400}
-          apply={async (seconds) => {
-            try {
-              await filter.change(seconds / 86400);
-            } catch (cause) {
-              // The dialog shows the failure; drop the card notice
-              // behind it so the error isn't shown twice.
-              filter.dismissError?.();
-              throw cause;
+          seconds={filter?.days === undefined ? undefined : filter.days * 86400}
+          itemLimit={
+            rowLimit && {
+              count: rowLimit.count,
+              startWithDays: filter?.days !== undefined,
+              apply: async (count) => {
+                try {
+                  await rowLimit.change(count);
+                } catch (cause) {
+                  filter?.dismissError?.();
+                  throw cause;
+                }
+              },
             }
-          }}
+          }
+          apply={
+            filter &&
+            (async (seconds) => {
+              try {
+                await filter.change(seconds / 86400);
+              } catch (cause) {
+                // The dialog shows the failure; drop the card notice
+                // behind it so the error isn't shown twice.
+                filter?.dismissError?.();
+                throw cause;
+              }
+            })
+          }
           close={() => {
-            filter.dismissError?.();
+            filter?.dismissError?.();
             setCustomFilterOpen(false);
           }}
           finalFocus={actionsTrigger}
@@ -518,25 +617,38 @@ export function SidebarSection({
           // Tiles keep the list's size, rounded up to fill their last row.
           <div className={styles.cardTiles} data-card-display="icons">
             <SidebarCardDisplayContext.Provider value="icons">
-              {heightScope ? (
+              {sizing ? (
                 <ResizableRows
-                  scope={heightScope}
+                  sizing={sizing}
                   card={sectionKey}
                   label={title}
+                  filteredCount={filteredCount}
+                  workspace={workspace}
+                  filterActive={filterActive}
                 >
-                  {children}
+                  {rows}
                 </ResizableRows>
               ) : (
-                children
+                rows
               )}
             </SidebarCardDisplayContext.Provider>
           </div>
-        ) : heightScope ? (
-          <ResizableRows scope={heightScope} card={sectionKey} label={title}>
-            {children}
+        ) : sizing ? (
+          <ResizableRows
+            sizing={sizing}
+            card={sectionKey}
+            label={title}
+            filteredCount={filteredCount}
+            workspace={workspace}
+            filterActive={filterActive}
+            hasOverflow={isPluginsSection && plugins.hasOverflow}
+            pinRange={isPluginsSection ? plugins.pinRange : undefined}
+            itemLabel={isPluginsSection ? "plugin pages" : undefined}
+          >
+            {rows}
           </ResizableRows>
         ) : (
-          <div>{children}</div>
+          <div>{rows}</div>
         )}
       </div>
       {heightScope && open && (
@@ -547,14 +659,16 @@ export function SidebarSection({
           actions={inSubnav ? headingActions : undefined}
           editor={inSubnav ? nameEditor : undefined}
         >
-          {display === "icons" ? (
+          {isPluginsSection ? (
+            plugins.fullList
+          ) : display === "icons" ? (
             <div className={styles.cardTiles} data-card-display="icons">
               <SidebarCardDisplayContext.Provider value="icons">
-                {children}
+                {rows}
               </SidebarCardDisplayContext.Provider>
             </div>
           ) : (
-            children
+            rows
           )}
         </SidebarSectionSubnav>
       )}
@@ -563,25 +677,50 @@ export function SidebarSection({
 }
 
 function ResizableRows({
-  scope,
+  sizing,
   card,
   label,
+  filteredCount,
+  workspace,
+  filterActive,
+  hasOverflow,
+  pinRange,
+  itemLabel,
   children,
 }: {
-  scope: string;
+  sizing: ReturnType<typeof useSidebarCardSize>;
   card: string;
   label: string;
+  filteredCount: number;
+  workspace: boolean;
+  filterActive: boolean;
+  hasOverflow?: boolean | undefined;
+  pinRange?: { size: number; resize: (size: number) => void } | undefined;
+  itemLabel?: string | undefined;
   children: ReactNode;
 }) {
-  const [size, resize, toggle, tidy] = useSidebarCardSize(scope, card);
+  const [size, resize, toggle, tidy] = sizing;
   const subnav = useSidebarSubnav();
   return (
     <SidebarCardResize
       label={label}
-      size={size}
-      onResize={resize}
-      onToggle={toggle}
-      tidy={tidy}
+      filteredCount={filteredCount}
+      size={pinRange?.size ?? (filterActive ? FULL_CARD_SIZE : size)}
+      workspace={workspace}
+      hideGrip={filterActive}
+      onResize={pinRange?.resize ?? resize}
+      onToggle={
+        pinRange
+          ? () =>
+              pinRange.resize(
+                pinRange.size > 0 && !hasOverflow ? 1 : FULL_CARD_SIZE,
+              )
+          : toggle
+      }
+      tidy={filterActive || pinRange ? undefined : tidy}
+      hasOverflow={hasOverflow}
+      resizePins={!!pinRange}
+      itemLabel={itemLabel}
       onSeeMore={subnav && ((opener) => subnav.show(card, opener))}
       away={subnav?.card === card}
     >

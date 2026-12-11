@@ -131,7 +131,7 @@ export function observeCommunityUnread(
     changed();
   };
   const stopPreferences = session.sidebarPreferences.subscribe(changed);
-  const stopRoster = session.channels.subscribeList(roster);
+  const stopRoster = session.channels.subscribeList(roster, { traffic: false });
   const stopGates = gates?.subscribe(roster) ?? (() => {});
   const stopLive = known ? session.live.subscribe(changed) : () => {};
   roster();
@@ -175,7 +175,7 @@ function repairOnRoster(
       .catch(() => {})
       .then(repaired);
   };
-  stop = session.channels.subscribeList(check);
+  stop = session.channels.subscribeList(check, { traffic: false });
   check();
   return () => stop();
 }

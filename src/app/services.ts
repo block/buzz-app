@@ -34,6 +34,7 @@ import {
   communityDestination,
   resolveCommunity,
 } from "../features/communities/destination";
+import { createNotificationPreferences } from "../features/notifications/preferences";
 import { NotificationsService } from "../features/notifications/service";
 import {
   bindMessageNotifications,
@@ -145,7 +146,9 @@ export function createServices() {
   const backdrops = new BackdropsService(ctx);
   const notices = new NoticesService(ctx);
   new SubjectLiftService(ctx);
-  const settings = deviceSettings(appearance);
+  // Made before both: the settings registry and the service share it.
+  const notificationPreferences = createNotificationPreferences();
+  const settings = deviceSettings(appearance, notificationPreferences);
   provideDeviceSettings(ctx, settings);
   const accountActions = new AccountActionsService(ctx);
   const conversation = new ConversationService(ctx);
@@ -251,7 +254,7 @@ export function createServices() {
     ctx,
     navigation,
     undefined,
-    undefined,
+    notificationPreferences,
     (target) => notificationAuthorized(communities, target),
   );
   ctx.effect(() =>
@@ -537,6 +540,7 @@ export function createServices() {
       identity?.dispose();
       appearance.dispose();
       installSchedule.dispose();
+      notificationPreferences.dispose();
       updates.dispose();
       shortcutBindings.dispose();
       // Start root cancellation without waiting for plugin-owned cleanup. Cordis

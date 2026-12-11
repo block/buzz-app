@@ -3,12 +3,18 @@ import { type Context as CordisContext, Context } from "@deepseek-ai/cordis";
 import { afterEach, expect, it, vi } from "vitest";
 import { PluginRuntime } from "../plugins/runtime";
 import type { PluginInfo } from "../plugins/types";
+import { createNotificationPreferences } from "../features/notifications/preferences";
 import { createAppearance } from "../shared/theme/service";
 import {
   type DeviceSettingKey,
-  deviceSettings,
+  deviceSettings as registry,
   provideDeviceSettings,
 } from "./device-settings";
+
+const deviceSettings = (
+  appearance: Parameters<typeof registry>[0],
+  notifications = createNotificationPreferences(window),
+) => registry(appearance, notifications);
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -22,7 +28,7 @@ const set = (
   value: unknown,
 ) => settings.set(key, value);
 
-it("offers appearance, clock, names and the message and agent preferences, and nothing else", () => {
+it("offers appearance, clock, names, notifications and the message and agent preferences, and nothing else", () => {
   const appearance = createAppearance(window);
   const expected = [
     { key: "appearance.mode", value: "system", saved: true },
@@ -60,6 +66,23 @@ it("offers appearance, clock, names and the message and agent preferences, and n
     { key: "agents.remember_mentioned", value: true, saved: true },
     { key: "search.unread_first", value: true, saved: true },
     { key: "search.message_sort", value: "relevance", saved: true },
+    { key: "notifications.enabled", value: true, saved: true },
+    { key: "notifications.paused_until", value: "", saved: true },
+    { key: "notifications.sound", value: true, saved: true },
+    { key: "notifications.notify_while_viewing", value: false, saved: true },
+    { key: "notifications.categories.mention", value: true, saved: true },
+    { key: "notifications.categories.direct", value: true, saved: true },
+    { key: "notifications.categories.thread", value: true, saved: true },
+    { key: "notifications.categories.agent", value: true, saved: true },
+    {
+      key: "notifications.categories.own_agent_messages",
+      value: true,
+      saved: true,
+    },
+    { key: "notifications.sounds.mention", value: "flutter", saved: true },
+    { key: "notifications.sounds.direct", value: "flutter", saved: true },
+    { key: "notifications.sounds.thread", value: "flutter", saved: true },
+    { key: "notifications.sounds.agent", value: "flutter", saved: true },
   ] as const;
   type ExpectedKey = (typeof expected)[number]["key"];
   // Keep DeviceSettingKey narrowed to the exact literal union, never `string`.
@@ -372,4 +395,77 @@ it("lets every plugin read and subscribe, and only one that declares host.device
   await runtime.dispose();
   await root.fiber.dispose();
   appearance.dispose();
+});
+
+it("lets an agent manage the signed-in account's notifications, pause included, and keeps them across a restart", () => {
+  vi.useFakeTimers({ now: Date.parse("2026-12-10T20:00:00Z") });
+  const appearance = createAppearance(window);
+  const viewer = "a".repeat(64);
+  const store = createNotificationPreferences(window);
+  try {
+    const settings = deviceSettings(appearance, store);
+    expect(() => set(settings, "notifications.enabled", false)).toThrow(
+      "No account is signed in",
+    );
+    store.selectViewer(viewer);
+    expect(
+      set(settings, "notifications.paused_until", "2026-12-10T15:00:00-08:00")
+        .value,
+    ).toBe("2026-12-10T23:00:00Z");
+    expect(() =>
+      set(settings, "notifications.paused_until", "2028-01-01T00:00:00Z"),
+    ).toThrow("no later than 2027-12-11T20:00:00Z");
+    set(settings, "notifications.categories.thread", false);
+    set(settings, "notifications.categories.own_agent_messages", false);
+    set(settings, "notifications.sounds.direct", "silent");
+    set(settings, "notifications.notify_while_viewing", true);
+    expect(store.snapshot().preferences).toMatchObject({
+      enabled: true,
+      notifyWhileViewing: true,
+      pausedUntil: Date.parse("2026-12-10T23:00:00Z") / 1000,
+      categories: { thread: false, "own-agent-messages": false, mention: true },
+      sounds: { direct: "silent", mention: "flutter" },
+    });
+    store.dispose();
+    // The next launch reads the pause, and clears it once it has ended.
+    const restarted = createNotificationPreferences(window);
+    restarted.selectViewer(viewer);
+    expect(
+      deviceSettings(appearance, restarted).get("notifications.paused_until")
+        .value,
+    ).toBe("2026-12-10T23:00:00Z");
+    restarted.dispose();
+    vi.setSystemTime(Date.parse("2026-12-11T09:00:00Z"));
+    const later = createNotificationPreferences(window);
+    later.selectViewer(viewer);
+    const after = deviceSettings(appearance, later);
+    expect(after.get("notifications.paused_until").value).toBe("");
+    // The ended end time stays saved and holds nothing.
+    expect(
+      localStorage.getItem(`buzz-notification-pause.v1:${viewer}`),
+    ).not.toBeNull();
+    expect(after.get("notifications.categories.thread").value).toBe(false);
+    later.dispose();
+  } finally {
+    store.dispose();
+    appearance.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it("tells agents the pause is for this computer and what the person's clock reads", () => {
+  vi.useFakeTimers({ now: Date.parse("2026-12-10T20:00:00Z") });
+  vi.stubEnv("TZ", "America/Los_Angeles");
+  const appearance = createAppearance(window);
+  try {
+    const { description } = deviceSettings(appearance).get(
+      "notifications.paused_until",
+    );
+    expect(description).toContain("on this computer only");
+    expect(description).toContain("2026-12-10T12:00:00-08:00");
+  } finally {
+    appearance.dispose();
+    vi.unstubAllEnvs();
+    vi.useRealTimers();
+  }
 });

@@ -11,6 +11,8 @@ import { threadPlacementSetting } from "../features/messages/thread-preferences"
 import { messageSortSetting } from "../features/search/message-sort-preference";
 import { unreadFirstSetting } from "../features/search/unread-first-preference";
 import { namePreferenceSetting } from "../features/profiles/name-preference";
+import type { createNotificationPreferences } from "../features/notifications/preferences";
+import { notificationSettings } from "../features/notifications/settings";
 import { clockSettings } from "../shared/clock-preference";
 import {
   createDeviceSettings,
@@ -21,10 +23,13 @@ import { appearanceSettings } from "../shared/theme/settings";
 
 // The Buzz settings every agent running here can read and change. Each feature
 // owns its definitions; add one here to offer it through the settings tools.
-// Settings with no synchronous setter, such as notifications, keep-awake and
-// plugins' own, aren't here yet. Keep out secrets, sign-in, grants and consent,
+// Settings with no synchronous setter, such as keep-awake and plugins' own,
+// aren't here yet. Keep out secrets, sign-in, grants and consent,
 // spending, models and anything destructive.
-export const deviceSettings = (appearance: Appearance) =>
+export const deviceSettings = (
+  appearance: Appearance,
+  notifications: ReturnType<typeof createNotificationPreferences>,
+) =>
   createDeviceSettings([
     ...appearanceSettings(appearance),
     ...clockSettings,
@@ -39,6 +44,7 @@ export const deviceSettings = (appearance: Appearance) =>
     rememberAgentsSetting,
     unreadFirstSetting,
     messageSortSetting,
+    ...notificationSettings(notifications),
   ]);
 
 /** The exact literal union of registered Buzz device setting keys. */

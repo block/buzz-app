@@ -5,6 +5,8 @@ import type { PluginModule } from "../../plugins/api";
 import { provideNavigation } from "../navigation/service";
 import { NotificationsService, type Notifications } from "./service";
 import { createNotificationPreferences } from "./preferences";
+import { notificationSettings } from "./settings";
+import { formatInstant } from "../../shared/device-settings";
 import type {
   NotificationPlatform,
   NotificationPermissionState,
@@ -43,6 +45,7 @@ function setup(
     localStorage: {
       getItem: (key: string) => values.get(key) ?? null,
       setItem: (key: string, value: string) => values.set(key, value),
+      removeItem: (key: string) => values.delete(key),
     },
     addEventListener() {},
     removeEventListener() {},
@@ -1161,6 +1164,224 @@ it("off takes effect despite storage failure and account preferences stay separa
   expect(t.service.updatePreferences({ enabled: false })).toBe(false);
   expect(t.service.snapshot().preferences.enabled).toBe(false);
   expect(t.service.snapshot().preferencesError).toContain("could not be saved");
+});
+
+it("a pause holds alerts until it ends, then resumes on its own without writing", async () => {
+  vi.useFakeTimers({ now: Date.parse("2026-12-10T20:00:00Z") });
+  try {
+    const t = setup();
+    await flush();
+    const until = Date.parse("2026-12-10T21:00:00Z") / 1000;
+    expect(t.service.pause(until)).toBe(true);
+    expect(t.service.snapshot()).toMatchObject({
+      paused: true,
+      preferences: { enabled: true, pausedUntil: until },
+    });
+    await t.submit("held");
+    await flush();
+    expect(t.platform.show).not.toHaveBeenCalled();
+    // Off wins on screen; the pause is kept for when alerts come back on.
+    t.service.updatePreferences({ enabled: false });
+    expect(t.service.snapshot()).toMatchObject({
+      paused: false,
+      preferences: { pausedUntil: until },
+    });
+    t.service.updatePreferences({ enabled: true });
+    expect(t.service.snapshot().paused).toBe(true);
+    vi.advanceTimersByTime(60 * 60 * 1000);
+    expect(t.service.snapshot().paused).toBe(false);
+    expect(t.service.snapshot().preferences).not.toHaveProperty("pausedUntil");
+    // The ended end time stays saved and holds nothing.
+    expect(t.values.get(`buzz-notification-pause.v1:${viewer}`)).toBe(
+      String(until),
+    );
+    expect(t.service.snapshot().preferencesError).toBeNull();
+    await t.submit("after");
+    await flush();
+    expect(t.platform.show).toHaveBeenCalledTimes(1);
+    expect(t.service.pause(until + 3600)).toBe(true);
+    t.service.resume();
+    expect(t.service.snapshot().paused).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("a window whose pause ended reads the saved pause before it alerts", async () => {
+  // Break-it's sequence: pause until 1 PM in two windows, extend to 3 PM in
+  // A, then wake B at 1:01 before A's storage event arrives and submit a
+  // mention. The test host never delivers storage events.
+  vi.useFakeTimers({ now: Date.parse("2026-12-10T12:00:00Z") });
+  try {
+    const values = new Map<string, string>();
+    const a = setup({ values });
+    const b = setup({ values });
+    await flush();
+    const one = Date.parse("2026-12-10T13:00:00Z") / 1000;
+    const three = Date.parse("2026-12-10T15:00:00Z") / 1000;
+    expect(a.service.pause(one)).toBe(true);
+    b.service.reloadPreferences();
+    expect(b.service.snapshot().preferences.pausedUntil).toBe(one);
+    expect(a.service.pause(three)).toBe(true);
+    // 1:01, and B's wake has not run yet.
+    vi.setSystemTime(Date.parse("2026-12-10T13:01:00Z"));
+    await b.submit("at-1:01");
+    await flush();
+    expect(b.platform.show).not.toHaveBeenCalled();
+    expect(b.plays).toEqual([]);
+    expect(b.service.snapshot()).toMatchObject({
+      paused: true,
+      preferences: { pausedUntil: three },
+    });
+    // The wake agrees, and a window opened now holds the same.
+    vi.advanceTimersByTime(60 * 1000);
+    expect(b.service.snapshot().preferences.pausedUntil).toBe(three);
+    const fresh = setup({ values });
+    await flush();
+    await fresh.submit("fresh");
+    await flush();
+    expect(fresh.platform.show).not.toHaveBeenCalled();
+    // Nothing was written by the pause ending in B.
+    expect(values.get(`buzz-notification-pause.v1:${viewer}`)).toBe(
+      String(three),
+    );
+    // At 3 PM both alert again.
+    vi.setSystemTime(Date.parse("2026-12-10T15:00:01Z"));
+    await b.submit("after");
+    await flush();
+    expect(b.platform.show).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("a pause end this window couldn't save gives way to the saved pause once it passes", async () => {
+  vi.useFakeTimers({ now: Date.parse("2026-12-10T12:00:00Z") });
+  try {
+    const values = new Map<string, string>();
+    const a = setup({ values });
+    const b = setup({ values });
+    await flush();
+    const one = Date.parse("2026-12-10T13:00:00Z") / 1000;
+    const three = Date.parse("2026-12-10T15:00:00Z") / 1000;
+    // B's pause until 1 PM fails to save; A then saves 3 PM.
+    const refuse = vi
+      .spyOn(b.host.localStorage, "setItem")
+      .mockImplementation(() => {
+        throw new Error("disk");
+      });
+    expect(b.service.pause(one)).toBe(false);
+    refuse.mockRestore();
+    expect(a.service.pause(three)).toBe(true);
+    // 1:01 in B, before its wake or A's storage event.
+    vi.setSystemTime(Date.parse("2026-12-10T13:01:00Z"));
+    await b.submit("at-1:01");
+    await flush();
+    expect(b.platform.show).not.toHaveBeenCalled();
+    expect(b.plays).toEqual([]);
+    expect(b.service.snapshot()).toMatchObject({
+      paused: true,
+      preferences: { pausedUntil: three },
+      preferencesError: null,
+    });
+    expect(values.get(`buzz-notification-pause.v1:${viewer}`)).toBe(
+      String(three),
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("Retry at the end of a pause this window couldn't save keeps another window's saved extension", async () => {
+  // Break-it: B's 1 PM pause fails to save, A saves 3 PM, then Retry in B at
+  // 1:01 before its wake or A's storage event.
+  vi.useFakeTimers({ now: Date.parse("2026-12-10T12:00:00Z") });
+  try {
+    const values = new Map<string, string>();
+    const a = setup({ values });
+    const b = setup({ values });
+    await flush();
+    const one = Date.parse("2026-12-10T13:00:00Z") / 1000;
+    const three = Date.parse("2026-12-10T15:00:00Z") / 1000;
+    const refuse = vi
+      .spyOn(b.host.localStorage, "setItem")
+      .mockImplementation(() => {
+        throw new Error("disk");
+      });
+    expect(b.service.pause(one)).toBe(false);
+    refuse.mockRestore();
+    expect(a.service.pause(three)).toBe(true);
+    vi.setSystemTime(Date.parse("2026-12-10T13:01:00Z"));
+    expect(b.service.updatePreferences({})).toBe(true);
+    expect(values.get(`buzz-notification-pause.v1:${viewer}`)).toBe(
+      String(three),
+    );
+    expect(b.service.snapshot().preferences.pausedUntil).toBe(three);
+    const fresh = setup({ values });
+    await flush();
+    await fresh.submit("fresh");
+    await flush();
+    expect(fresh.platform.show).not.toHaveBeenCalled();
+    expect(fresh.plays).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("the agent's pause read at the end of a pause shows another window's extension", async () => {
+  // Break-it: 1 PM saved in both windows, extended to 3 PM in A, then the
+  // agent reads notifications.paused_until in B at 1:01 before its wake or
+  // A's storage event.
+  vi.useFakeTimers({ now: Date.parse("2026-12-10T12:00:00Z") });
+  try {
+    const values = new Map<string, string>();
+    const a = setup({ values });
+    const b = setup({ values });
+    await flush();
+    const one = Date.parse("2026-12-10T13:00:00Z") / 1000;
+    const three = Date.parse("2026-12-10T15:00:00Z") / 1000;
+    expect(a.service.pause(one)).toBe(true);
+    b.service.reloadPreferences();
+    expect(a.service.pause(three)).toBe(true);
+    vi.setSystemTime(Date.parse("2026-12-10T13:01:00Z"));
+    const read = notificationSettings(b.preferences)
+      .find(({ key }) => key === "notifications.paused_until")
+      ?.read();
+    expect(read).toEqual({ value: formatInstant(three), unsaved: null });
+    expect(b.service.snapshot()).toMatchObject({
+      paused: true,
+      preferences: { pausedUntil: three },
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("a Resume this window couldn't save stays on top of the saved pause", async () => {
+  vi.useFakeTimers({ now: Date.parse("2026-12-10T12:00:00Z") });
+  try {
+    const t = setup();
+    await flush();
+    const three = Date.parse("2026-12-10T15:00:00Z") / 1000;
+    expect(t.service.pause(three)).toBe(true);
+    const refuse = vi
+      .spyOn(t.host.localStorage, "removeItem")
+      .mockImplementation(() => {
+        throw new Error("disk");
+      });
+    expect(t.service.resume()).toBe(false);
+    refuse.mockRestore();
+    vi.setSystemTime(Date.parse("2026-12-10T13:01:00Z"));
+    expect(t.service.snapshot()).toMatchObject({
+      paused: false,
+      preferencesError: expect.stringContaining("could not be saved"),
+    });
+    await t.submit("resumed");
+    await flush();
+    expect(t.platform.show).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("a slow old permission probe cannot strand an alert after Allow completes", async () => {

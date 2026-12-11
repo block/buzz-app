@@ -1,3 +1,4 @@
+import { allowsAlerts } from "./preferences";
 import type {
   LocalAgentSource,
   LocalWork,
@@ -72,16 +73,9 @@ export function completionToast(
 
 export function shouldShowForegroundCompletion(state: {
   developmentPaused: boolean;
-  preferences: {
-    enabled: boolean;
-    categories: Readonly<Record<string, boolean>>;
-  };
+  preferences: Parameters<typeof allowsAlerts>[0];
 }) {
-  return (
-    !state.developmentPaused &&
-    state.preferences.enabled &&
-    state.preferences.categories.agent !== false
-  );
+  return !state.developmentPaused && allowsAlerts(state.preferences, "agent");
 }
 
 export function isViewingCompletedWork(

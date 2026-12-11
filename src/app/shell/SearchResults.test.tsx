@@ -6334,9 +6334,9 @@ it.each([
   ["from:alice", "from:bob", "", ""],
   [
     "deploy in:crew after:2026-10-01 from:alice",
-    "deploy after:2026-10-01 from:bob",
-    "deploy after:2026-10-01 ",
-    "in:crew deploy after:2026-10-01 ",
+    "deploy from:bob",
+    "deploy ",
+    "after:2026-10-01 in:crew deploy ",
   ],
 ])(
   "replaces author chip in %s without leaking or restoring its filter",
@@ -6386,9 +6386,13 @@ it.each([
     }
     try {
       render(<Search />);
-      // The finished `in:crew` becomes its channel's chip.
-      if (query)
+      // The finished `in:crew` and date become their chips.
+      if (query) {
         await screen.findByRole("button", { name: "Remove channel crew" });
+        await screen.findByRole("button", {
+          name: "Remove date after:2026-10-01",
+        });
+      }
       fireEvent.click(
         await within(screen.getByRole("group", { name: "People" })).findByRole(
           "option",
@@ -7416,13 +7420,19 @@ it("chips a finished from: or in: that search resolved, with or without @ or #",
     participants: [baxen.pubkey],
     lastActivityAt: Math.floor(Date.now() / 1000),
   };
-  // The joined channels load after mount, so the DM joins each snapshot.
+  const group = {
+    ...dm,
+    id: "dm-crew",
+    name: "crew-dm",
+    participants: [baxen.pubkey, keypair().pubkey],
+  };
+  // The joined channels load after mount, so the DMs join each snapshot.
   const withDm = new WeakMap<object, ChannelList>();
   const list = () => {
     const base = owner.session.channels.list();
     const joined = withDm.get(base) ?? {
       ...base,
-      channels: [...base.channels, dm],
+      channels: [...base.channels, dm, group],
     };
     withDm.set(base, joined);
     return joined;
@@ -7447,13 +7457,82 @@ it("chips a finished from: or in: that search resolved, with or without @ or #",
     await finish("deploy in:@baxen ", `in:@${baxen.pubkey} deploy `);
     await finish("deploy in:builds ", "in:builds deploy ");
     await finish("in:#Buzz-Bugs ", "in:bugs ");
+    // A DM named without `@` chips as its person, as the `in:@` picker does.
+    await finish("in:Baxen ", `in:@${baxen.pubkey} `);
+    // A group DM has no one person to chip as.
+    change.mockClear();
+    view.rerender(<SearchResults {...props} query="in:crew-dm " />);
+    await act(
+      () => new Promise((done) => setTimeout(done, SEARCH_DEBOUNCE_MS + 100)),
+    );
+    expect(change).not.toHaveBeenCalled();
   } finally {
     cleanup();
     owner.dispose();
   }
 });
 
-it("leaves a from: or in: as typed when it names no one target, is unfinished, quoted or after ask:", async () => {
+it.each([
+  ["deploy during:7d ", "during:7d deploy "],
+  ["deploy from:me ", "from:me deploy "],
+])("chips a finished %s as picking it would", async (query, chipped) => {
+  const relay = keypair(),
+    viewer = keypair();
+  const { owner } = operatorSession(viewer, relay, []);
+  const change = vi.fn();
+  const props = {
+    ...operatorProps,
+    session: owner.session,
+    onQueryChange: change,
+  };
+  try {
+    render(<SearchResults {...props} query={query} />);
+    await waitFor(() => expect(change).toHaveBeenLastCalledWith(chipped));
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("leaves in: as typed while searching one conversation, which ignores it", async () => {
+  const relay = keypair(),
+    viewer = keypair();
+  const { owner } = operatorSession(viewer, relay, [
+    metadata(relay, "bugs", "buzz-bugs"),
+    roster(relay, "bugs", [viewer.pubkey]),
+    metadata(relay, "builds", "builds"),
+    roster(relay, "builds", [viewer.pubkey]),
+  ]);
+  const change = vi.fn();
+  const props = {
+    ...operatorProps,
+    session: owner.session,
+    onQueryChange: change,
+    scopedChannelId: "bugs",
+  };
+  const view = render(<SearchResults {...props} query="" />);
+  try {
+    await waitFor(() =>
+      expect(
+        owner.session.channels.list().channels.map(({ id }) => id),
+      ).toContain("builds"),
+    );
+    view.rerender(<SearchResults {...props} query="deploy in:builds " />);
+    await act(
+      () => new Promise((done) => setTimeout(done, SEARCH_DEBOUNCE_MS + 100)),
+    );
+    expect(change).not.toHaveBeenCalled();
+    view.rerender(<SearchResults {...props} query="deploy from:me " />);
+    await waitFor(() =>
+      expect(change).toHaveBeenLastCalledWith("from:me deploy "),
+    );
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("leaves a filter as typed when it names no one target or date, is unfinished, quoted or after ask:", async () => {
   const relay = keypair(),
     viewer = keypair(),
     cleo = keypair();
@@ -7479,6 +7558,7 @@ it("leaves a from: or in: as typed when it names no one target, is unfinished, q
     for (const query of [
       "from:baxen ",
       "in:buzz ",
+      "deploy after:lunch ",
       "from:cleo",
       '"notes from:cleo ',
       "ask: from:cleo ",
@@ -7550,11 +7630,15 @@ it("chips a finished from: once its lookup lands, unless the name was edited fir
     fireEvent.change(field, { target: { value: "from:Baxen deploy" } });
     await waitFor(() => expect(lookups).not.toHaveLength(0));
     expect(changes.at(-1)).toBe("from:Baxen deploy");
+    // Moving on before the lookup lands keeps focus where it went.
+    const filters = screen.getByRole("button", { name: "Filters" });
+    filters.focus();
     await act(async () => settle());
     await waitFor(() =>
       expect(changes.at(-1)).toBe(`from:${baxen.pubkey} deploy`),
     );
     expect(field).toHaveValue("deploy");
+    expect(filters).toHaveFocus();
   } finally {
     cleanup();
     owner.dispose();

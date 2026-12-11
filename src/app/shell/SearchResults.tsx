@@ -225,20 +225,36 @@ const isSearchAction = (key: string) =>
 const joined = (channel: ChannelSummary) =>
   !channel.readOnly || !!channel.cached || channel.viewerRole === "guest";
 
-/** Where the last token of `operand`'s kind sits in `query`, past the chip
- * operands that end at `from`, once a space has finished it. */
-function finishedFilter(query: string, operand: string, from: number) {
-  const kind = operand.slice(0, operand.indexOf(":"));
-  const match = operatorMatches(
+/** The filter tokens a space has finished in `query`, past the chip operands
+ * that end at `from`. Only the last of each kind counts: the parser reads the
+ * last `from:` and `in:`, and a chip replaces one of its own kind. */
+function finishedFilters(query: string, from: number) {
+  const last = new Set<string>();
+  return operatorMatches(
     query,
-    new RegExp(`(?:^|\\s)${kind}:\\S*`, "gi"),
-  ).at(-1);
-  if (!match) return undefined;
-  const end = match.index + match[0].length;
-  const start = end - match[0].trimStart().length;
-  return start >= from && end < query.length
-    ? { start, end, operand }
-    : undefined;
+    /(?:^|\s)(?:from|in|after|before|on|during|has):\S*/gi,
+  )
+    .reverse()
+    .flatMap((match) => {
+      const token = match[0].trimStart();
+      const end = match.index + match[0].length;
+      const start = end - token.length;
+      const kind = token.slice(0, token.indexOf(":")).toLowerCase();
+      if (last.has(kind)) return [];
+      last.add(kind);
+      return start >= from && end < query.length
+        ? [{ start, end, token, kind }]
+        : [];
+    })
+    .reverse();
+}
+
+/** The operand a named `in:` conversation chips as. A DM chips as its one
+ * person, as the `in:@` picker gives it; a group DM has no one person. */
+function inOperand(channel: ChannelSummary | undefined) {
+  if (channel?.channelType !== "dm") return channel && `in:${channel.id}`;
+  const people = channel.participants ?? [];
+  return people.length === 1 ? `in:@${people[0]}` : undefined;
 }
 
 function useDelayedSearch(pending: boolean) {
@@ -559,6 +575,7 @@ export function SearchResults({
     tokenStart: number,
     tokenEnd: number,
     chip: SearchChip,
+    focus = true,
   ) => {
     const operator = (operand: string) =>
       operand.slice(0, operand.indexOf(":")).toLowerCase();
@@ -576,7 +593,7 @@ export function SearchResults({
             .trimStart()
         : visible,
     );
-    input.current?.focus();
+    if (focus) input.current?.focus();
   };
   const [authorSuggestions, setAuthorSuggestions] = useState<{
     query: string;
@@ -1329,39 +1346,41 @@ export function SearchResults({
         .ensure(profileKey.split(":"), "background")
         .catch(() => {});
   }, [session, profileKey, profileGeneration]);
-  // A finished name that search resolved to one person or conversation shows
-  // as its chip, as if picked. Keys, ids and `me` stay as typed. A person's
+  // A finished filter that picking would chip shows as that chip. A name
+  // chips as the person or conversation search resolved it to, and a person's
   // chip waits for their profile, which names it.
-  const dmPerson = !operatorPersonKey && inMatches[0]?.participants?.[0];
-  const namedIn =
-    !operatorChannelId || isChannelUuid(operatorChannel)
-      ? undefined
-      : operatorPerson === undefined
-        ? `in:${operatorChannelId}`
-        : dmPerson
-          ? `in:@${dmPerson}`
-          : undefined;
+  const namedIn = operatorChannelId && inOperand(inMatches[0]);
   const namedAuthor =
-    search.namedAuthor && profiles.get(search.namedAuthor)
-      ? `from:${search.namedAuthor}`
-      : undefined;
+    profiles.get(search.namedAuthor ?? "") && `from:${search.namedAuthor}`;
+  const namedOperands: Record<string, string | undefined> = {
+    from: namedAuthor,
+    in: namedIn,
+  };
   const resolvedFilter = asking
     ? undefined
-    : [namedAuthor, namedIn]
-        .map((operand) =>
-          operand
-            ? finishedFilter(query, operand, chipPrefix.length)
-            : undefined,
-        )
+    : finishedFilters(query, chipPrefix.length)
+        // Searching one conversation ignores `in:`.
+        .filter(({ kind }) => !scopedChannelId || kind !== "in")
+        .map((filter) => {
+          const chip =
+            restoreChips(filter.token).chips[0] ??
+            restoreChips(namedOperands[filter.kind] ?? "").chips[0];
+          return chip ? { ...filter, chip } : undefined;
+        })
         .find((filter) => filter !== undefined);
   const resolvedKey =
     resolvedFilter &&
-    `${resolvedFilter.start}:${resolvedFilter.end}:${resolvedFilter.operand}`;
+    `${resolvedFilter.start}:${resolvedFilter.end}:${resolvedFilter.chip.operand}`;
   // Choosing rewrites the query, so it waits for the render that resolved it.
+  // It can land after focus moved on, so it leaves focus where it is.
   const chipResolvedFilter = useEffectEvent(() => {
-    const chip =
-      resolvedFilter && restoreChips(resolvedFilter.operand).chips[0];
-    if (chip) selectChip(resolvedFilter.start, resolvedFilter.end, chip);
+    if (resolvedFilter)
+      selectChip(
+        resolvedFilter.start,
+        resolvedFilter.end,
+        resolvedFilter.chip,
+        false,
+      );
   });
   useEffect(() => {
     if (resolvedKey) chipResolvedFilter();

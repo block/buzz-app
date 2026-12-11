@@ -2209,6 +2209,36 @@ fn native_downloads_only_accept_authenticated_media_urls() {
 }
 
 #[test]
+fn native_downloads_accept_a_variant_naming_its_own_original() {
+    let hash = "a".repeat(64);
+    let encode = |url: &str| {
+        percent_encoding::utf8_percent_encode(url, percent_encoding::NON_ALPHANUMERIC).to_string()
+    };
+    let emoji = format!("https://relay.test/media/{hash}.emoji.webp");
+    let download = |original: &str| {
+        download_target(&format!(
+            "buzz-media://localhost/{}?channel=c&original={}",
+            encode(&emoji),
+            encode(original)
+        ))
+        .map(String::from)
+    };
+    assert_eq!(
+        download(&format!("https://relay.test/media/{hash}.gif")).as_deref(),
+        Some(emoji.as_str())
+    );
+    assert_eq!(
+        download(&format!("https://other.test/media/{hash}.gif")),
+        None
+    );
+    assert_eq!(
+        download(&format!("https://relay.test/media/{}.gif", "b".repeat(64))),
+        None
+    );
+    assert_eq!(download("https://relay.test/query"), None);
+}
+
+#[test]
 fn clipboard_decodes_pixels_and_rejects_invalid_or_oversized_images() {
     use image::{ImageEncoder as _, Rgba, RgbaImage};
     let pixels = RgbaImage::from_fn(2, 1, |x, _| {

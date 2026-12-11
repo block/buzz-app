@@ -1739,9 +1739,9 @@ pub(crate) fn download_target(source: &str) -> Option<Url> {
         || url.port().is_some()
         || !url.username().is_empty()
         || url.password().is_some()
-        || url
+        || !url
             .query_pairs()
-            .any(|(key, value)| key != "channel" && (key != "cache" || value != "no-store"))
+            .all(|(key, value)| media_param(&key, &value))
         || url.fragment().is_some()
     {
         return None;
@@ -1749,7 +1749,19 @@ pub(crate) fn download_target(source: &str) -> Option<Url> {
     let target = percent_encoding::percent_decode_str(url.path().strip_prefix('/')?)
         .decode_utf8()
         .ok()?;
-    media_url(&target)
+    let target = media_url(&target)?;
+    url.query_pairs()
+        .filter(|(key, _)| key == "original")
+        .all(|(_, original)| {
+            media_url(&original).is_some_and(|original| same_blob(&original, &target))
+        })
+        .then_some(target)
+}
+
+/// The query `nativeMediaUrl` writes: a channel, a cache policy and a
+/// variant's original.
+fn media_param(key: &str, value: &str) -> bool {
+    key == "channel" || key == "original" || (key == "cache" && value == "no-store")
 }
 
 /// Never interpret untrusted attachment names as paths. A missing or invalid name

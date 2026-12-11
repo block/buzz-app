@@ -18,6 +18,7 @@ export const inject = [
   "pages",
   "federatedIdentity",
   "shortcuts",
+  "navigation",
 ];
 export function apply(ctx: Context) {
   const trusted = fromIntegrationSource(ctx.relay);
@@ -53,15 +54,7 @@ export function apply(ctx: Context) {
   });
   if (ctx.federatedIdentity.apiAvailable) {
     const create = createTrigger();
-    ctx.shortcuts.register({
-      id: "create-webhook",
-      title: "Create a webhook",
-      binding: { key: "i", mod: true, shift: true },
-      allowInEditable: true,
-      when: create.available,
-      run: create.fire,
-    });
-    registerWhereGatewayAdvertised(ctx, ctx.host, {
+    const listed = registerWhereGatewayAdvertised(ctx, ctx.host, {
       id: "webhooks",
       title: "Webhooks",
       primary: true,
@@ -72,6 +65,26 @@ export function apply(ctx: Context) {
         keys: agentKeys(ctx.federatedIdentity),
         create,
       }),
+    });
+    ctx.shortcuts.register({
+      id: "create-webhook",
+      title: "Create a webhook",
+      binding: { key: "i", mod: true, shift: true },
+      allowInEditable: true,
+      when: listed,
+      run: () => {
+        const open = create.available();
+        create.fire();
+        if (!open)
+          void Promise.resolve(
+            ctx.navigation.open({
+              version: 1,
+              kind: "page",
+              pluginId: "buzz.webhooks",
+              pageId: "webhooks",
+            }),
+          ).catch(create.cancel);
+      },
     });
   }
 }

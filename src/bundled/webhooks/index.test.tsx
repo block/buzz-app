@@ -391,23 +391,37 @@ it("ignores message data over 16 KiB", () => {
   expect(matches(message(padded(16 * 1024 + 1)))).toBe(false);
 });
 
-it("registers a create shortcut that stays idle until the Webhooks page is open", () => {
+it("registers a create shortcut that opens the Webhooks page where a gateway is advertised", async () => {
   const register = vi.fn();
+  const open = vi.fn(async () => {});
   apply({
     conversation: { registerMessage: vi.fn() },
     panels: { register: vi.fn() },
-    host: {},
-    pages: { register: vi.fn() },
+    host: {
+      webhookGateway: { discover: async () => "https://gateway.example.org" },
+    },
+    pages: { register: vi.fn(() => () => {}) },
     shortcuts: { register },
-    effect: vi.fn(),
+    navigation: { open },
+    effect: (start: () => void) => start(),
     federatedIdentity: { apiAvailable: true },
-    relay: { snapshot: () => ({ status: "connecting" }) },
+    relay: {
+      snapshot: () => ({ status: "ready", origin: "wss://relay.example.org" }),
+      subscribe: () => () => {},
+    },
   } as unknown as Context);
-  expect(register).toHaveBeenCalledWith(
-    expect.objectContaining({
-      id: "create-webhook",
-      title: "Create a webhook",
-    }),
-  );
-  expect(register.mock.calls[0]?.[0].when()).toBe(false);
+  const shortcut = register.mock.calls[0]?.[0];
+  expect(shortcut).toMatchObject({
+    id: "create-webhook",
+    title: "Create a webhook",
+  });
+  expect(shortcut.when()).toBe(false);
+  await vi.waitFor(() => expect(shortcut.when()).toBe(true));
+  shortcut.run();
+  expect(open).toHaveBeenCalledWith({
+    version: 1,
+    kind: "page",
+    pluginId: "buzz.webhooks",
+    pageId: "webhooks",
+  });
 });

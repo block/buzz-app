@@ -44,4 +44,5 @@ export function registerWhereGatewayAdvertised(
       remove?.();
     };
   });
+  return () => !!remove;
 }

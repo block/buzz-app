@@ -25,4 +25,4 @@ A PagerDuty integration can be filtered by event, service, team and urgency. Any
 
 In the same communities, the Webhooks page creates a webhook for a provider such as PagerDuty or GitHub. Buzz registers a source agent that you own, then registers it with the gateway and shows the URL to paste into the provider. The page also lists the community's integrations and lets you delete your own.
 
-Creating a webhook is opened with its keyboard shortcut (Create a webhook in Settings → Shortcuts) while the Webhooks page is open. It needs Buzz desktop and a community with a sign-in server, because the source agent is created there, on the server of the community it posts in.
+Creating a webhook is opened with its keyboard shortcut (Create a webhook in Settings → Shortcuts), which shows the Webhooks page with the form open. It needs Buzz desktop and a community with a sign-in server, because the source agent is created there, on the server of the community it posts in.

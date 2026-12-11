@@ -63,12 +63,20 @@ key, in the same communities.
 
 ## Make a change
 
-- Keep each PR to one change, and open it as a draft.
+- Keep each PR to one change, and open it as a draft. You can open a PR from a
+  branch in your fork.
 - Sign off every commit with `git commit --signoff`. The DCO check fails
   without it.
 - If a new feature fits the [plugin API](docs/plugin-authoring-guide.md),
   build it as a plugin in [buzz-plugins](https://github.com/block/buzz-plugins)
   first. Adding a plugin to this repository needs a core maintainer's agreement.
+- Bug fixes and performance improvements are welcome. Before starting a
+  significant visual or behavioral change to the core app, describe the problem
+  and proposed change in the [Buzz community](README.md#3-join-a-community) or
+  open a [GitHub issue](https://github.com/block/buzz-app/issues) to get early
+  feedback from maintainers.
+- For UI changes, follow the [design guide](src/shared/design-system/DESIGN.md).
+  Run `just design` to preview shared components and tokens in both themes.
 - This repository is public, and every feature must work for any community.
   Don't commit anything specific to one company, such as internal hosts, links
   or org names. Put that in a private plugin.
@@ -91,9 +99,21 @@ write tests for implementation details or for how the UI looks.
 
 ## Get it reviewed
 
-Try the change in the app yourself before you ask for review. When CI is green
-and you're happy with it, mark the PR ready for review. Visual changes in the app
-should include a screenshot, and bigger behavioral changes a video!
+Try the change in the app yourself before you ask for review. Include
+before-and-after screenshots for small visual changes and a short video for
+larger visual or behavioral changes. An interactive prototype can also help
+reviewers try the change. When CI is green and you're happy with the change,
+mark the PR ready for review.
+
+If GitHub Actions shows a workflow from your fork is awaiting approval, ask a
+maintainer on the PR to approve the run. See the
+[GitHub Actions approval docs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/approve-runs-from-forks).
+If the `github-security/external-pr-head-approved` check is pending, ask a
+maintainer to approve your latest commit. Each new commit requires fresh
+approval. See [Block's contributor guide](https://github.com/block/.github/blob/main/CONTRIBUTING.md#approval-of-the-latest-commit).
+
+If a change overlaps with work underway or falls outside the app's design
+direction, maintainers may close the PR and explain why.
 
 ## More detail
 

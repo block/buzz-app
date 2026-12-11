@@ -782,7 +782,8 @@ fn valid_product_feedback(event: &EventTemplate, media_origin: &Url) -> bool {
 fn valid_profile(event: &EventTemplate) -> bool {
     if event.kind != 0
         || event.created_at > MAX_SAFE_INTEGER
-        || !event.tags.is_empty()
+        // No tags, or only NIP-70's protected tag.
+        || !(event.tags.is_empty() || event.tags == [vec!["-".to_string()]])
         || event.content.len() > PROFILE_CONTENT_BYTES
     {
         return false;
@@ -1337,6 +1338,25 @@ mod tests {
             ev(9001, NOW, "", vec![tag(&["h", CHAN]), tag(&["p", &a])]),
         ] {
             assert!(validate_event_at(COMMUNITY, &invalid, NOW).is_err());
+        }
+    }
+
+    #[test]
+    fn profile_allows_only_the_protected_tag() {
+        let body = r#"{"name":"Ada"}"#;
+        let p = hex('b');
+        for (tags, ok) in [
+            (vec![], true),
+            (vec![tag(&["-"])], true),
+            (vec![tag(&["-"]), tag(&["p", &p])], false),
+            (vec![tag(&["x"])], false),
+            (vec![tag(&["-", "extra"])], false),
+        ] {
+            assert_eq!(
+                validate_event_at(COMMUNITY, &ev(0, NOW, body, tags.clone()), NOW).is_ok(),
+                ok,
+                "{tags:?}"
+            );
         }
     }
 

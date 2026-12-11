@@ -1,4 +1,5 @@
 import type { ArtifactSummaryReader } from "../relay/artifact-summaries";
+import type { VerifiedProfileAuthority } from "../relay/verified-profile";
 import type { PublishOptions } from "../../buzz-mcp/client";
 import type {
   AgentModelSettings,
@@ -534,6 +535,9 @@ export type AgentHandle = Readonly<{
    * any reconnect. With `gateway`, for a gateway turn, it then waits for
    * the gateway access check a reload started. Says whether it waited. */
   settle?(signal: AbortSignal, gateway?: boolean): Promise<boolean>;
+  /** Its community's verified-profile authority now, undefined while the
+   * community advertises none or is not connected. */
+  verifiedProfileAuthority?(): VerifiedProfileAuthority | undefined;
   /** Installed local types and owner-reviewed creation requests. */
   agentTypes?(): readonly Readonly<{ key: string; title: string }>[];
   createAgent?(
@@ -1542,6 +1546,9 @@ export type AgentsSnapshot = Readonly<{
   /** Running agents that were working when the app last closed or reloaded,
    * until the owner resumes or forgets those turns. */
   interrupted: readonly Agent[];
+  /** Interrupted agents this page resumed without asking, as the owner chose
+   * in Settings, until the owner dismisses the notice that says so. */
+  resumedAutomatically?: readonly Agent[];
   /** Local event-watch history failures for the viewer's running agents.
    * Absent on older hosts. Runtime only, cleared on app restart. */
   watchReadFailures?: readonly WatchReadFailure[];
@@ -1892,6 +1899,8 @@ export type Agents = {
   resumeInterrupted(): void;
   /** Forgets the turns `interrupted` agents were working on. */
   dismissInterrupted(): void;
+  /** Clears `resumedAutomatically`. */
+  dismissResumedAutomatically?(): void;
   /** Each mention an `interrupted` agent was working on, with its channel
    * when this device knows it. */
   interruptedTurns(agent: Agent): readonly InterruptedTurn[];

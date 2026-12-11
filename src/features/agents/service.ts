@@ -281,7 +281,17 @@ import {
   writeCheckpoints,
   type Checkpoints,
 } from "./catch-up";
-import { readInterrupted, writeInterrupted } from "./interrupted";
+import {
+  readInterrupted,
+  readSavedInterrupted,
+  writeInterrupted,
+} from "./interrupted";
+import {
+  autoResumes,
+  readAutoResumed,
+  readAutoResumes,
+  saveAutoResumed,
+} from "./auto-resume";
 import { AttentionSources, type AttentionProducer } from "./attention-sources";
 import { type AddedTool, BUZZ_SESSION } from "../../buzz-mcp/session-tools";
 import { nameSoloChat } from "./solo-chat-name";
@@ -875,6 +885,15 @@ export class AgentsService extends Service implements Agents {
   /** Agents whose community a reload made ready, with that session, until
    * their first wait sees its gateway access check answer or time out. */
   private reloaded = new Map<AgentKey, RelaySession>();
+  /** Agents held with stopped turns on this page. Each is considered once,
+   * when this copy first holds it; what still waits is the notice's to ask. */
+  private readonly autoTried = new Set<AgentKey>();
+  /** Those waiting for the device to check and save the try, kept out of the
+   * notice. */
+  private readonly autoSaving = new Set<AgentKey>();
+  /** Chats of turns this page resumed without asking. An agent first held
+   * later whose turn there asks pauses their follow-ups too. */
+  private readonly autoChats = new Set<string>();
   /** The local memberships gateway routing was last told about. */
   private gatewayKeys = new Set<AgentKey>();
   private readonly coreMemory: CoreMemoryCache;
@@ -1214,7 +1233,17 @@ export class AgentsService extends Service implements Agents {
       savedAttention: (key) => this.records[key]?.attention ?? EMPTY,
       member: (agent, event) => this.member(agent, event),
       reads: (agent, event) => this.reads(agent, event),
-      privateMentionsDue: (agent) => this.inbox(agent.key)?.due(),
+      // The inbox reads only while this copy runs the agent; a copy that
+      // does not would retry a read that always throws. It still keeps the
+      // stream's checkpoint, so a takeover catches up from it.
+      privateMentionsDue: (agent) => {
+        const due = this.inbox(agent.key)?.due();
+        return due === undefined
+          ? undefined
+          : due &&
+              runnersOf(this).runs(agent.key) &&
+              !!this.liveMember(agent.key);
+      },
       readPrivateMentions: (agent, filter, signal) => {
         const inbox = this.inbox(agent.key);
         if (!inbox) throw new Error("The agent has no reads of its own here");
@@ -1288,6 +1317,33 @@ export class AgentsService extends Service implements Agents {
       abandonFollowUps: (agent, turns) => {
         const session = this.bindingOf(agent)?.session;
         if (session) followUpQueue(session).pauseAfter(agent.pubkey, turns);
+        return !!session;
+      },
+      autoResumes: () =>
+        readAutoResumes(this.storage).catch((error) => {
+          console.warn(
+            "The choice to resume without asking was not read",
+            error,
+          );
+          return false;
+        }),
+      // As `readInterrupted` does: the session drops events of a channel
+      // known only from the saved roster, as at startup.
+      confirmChannels: async (agent, channels, signal) => {
+        const session = this.bindingOf(agent)?.session;
+        if (!session) return false;
+        try {
+          await listed(session.channels, signal);
+          if (channels.length)
+            await session.channels.resolve?.(channels, {
+              signal,
+              viewerLookup: false,
+            });
+          return true;
+        } catch (error) {
+          if (signal.aborted) throw error;
+          return false;
+        }
       },
       records: () => Object.values(this.records),
       checkpoints: {
@@ -1308,6 +1364,16 @@ export class AgentsService extends Service implements Agents {
         read: () => readInterrupted(this.storage),
         write: (key, turns) => writeInterrupted(this.storage, key, turns),
         changed: () => this.update(),
+        resumed: (key) => {
+          const agent = this.state.running.find((item) => item.key === key);
+          const shown = this.state.resumedAutomatically ?? [];
+          if (!agent || shown.some((prior) => prior.key === key)) return;
+          this.state = Object.freeze({
+            ...this.state,
+            resumedAutomatically: freezeArray([...shown, agent]),
+          });
+          this.notify();
+        },
       },
       scope: (agent) => this.bindingOf(agent)?.scope,
       attentionShown: () => this.attentionShown(),
@@ -1489,10 +1555,31 @@ export class AgentsService extends Service implements Agents {
         );
         // Hosted ones and ones on the owner's other devices, as listed here,
         // with their synced instructions where the owner can read them.
+        // Still here, but a Delete or Remove left it half done.
+        const stuck = this.identities.flatMap((entry) => {
+          const unfinished =
+            !entry.deleted &&
+            entry.owner === agent.owner &&
+            originOf(entry.relay) === origin &&
+            this.unfinishedRemoval(entry);
+          if (!unfinished) return [];
+          const readout = {
+            pubkey: entry.pubkey,
+            name: entry.name,
+            type: entry.type,
+            unavailable: unfinished,
+            modelSettings: { unavailable: unfinished },
+          };
+          return [{ entry, read: async () => readout }];
+        });
         const config = origin ? this.communityConfigs.get(origin) : undefined;
         const listed = this.listedAgents(
           origin,
-          new Set(held.map((identity) => identity.pubkey)),
+          new Set(
+            [...held, ...stuck.map(({ entry }) => entry)].map(
+              (identity) => identity.pubkey,
+            ),
+          ),
         ).filter((item) => item.owner === agent.owner && !item.unfinished);
         const remote = async (item: (typeof listed)[number]) => {
           const read = await config
@@ -1524,6 +1611,7 @@ export class AgentsService extends Service implements Agents {
             ...(await Promise.all(
               held.map((identity) => this.agentReadout(identity)),
             )),
+            ...(await Promise.all(stuck.map(({ read }) => read()))),
             ...(await Promise.all(listed.map(remote))),
           ];
         // Only the one asked for is read from the relay.
@@ -1532,6 +1620,7 @@ export class AgentsService extends Service implements Agents {
             entry,
             read: () => this.agentReadout(entry),
           })),
+          ...stuck,
           ...listed.map((entry) => ({ entry, read: () => remote(entry) })),
         ];
         return pick(
@@ -1596,6 +1685,14 @@ export class AgentsService extends Service implements Agents {
       handoff: (agent, { from, ...wake }) =>
         this.wakeIn(agent.key, wake, { from }),
       threadsApart: (agent, channelId) => this.threadsApart(agent, channelId),
+      verifiedProfileAuthority: (agent) => {
+        const snapshot = this.relay(agent.key)?.snapshot();
+        // Not knowing the authority is not having none: a session still
+        // connecting must not let a send skip the verified-name check.
+        if (snapshot?.status !== "ready")
+          throw new Error("The community session is not ready");
+        return snapshot.session.profiles.verifiedAuthority?.();
+      },
       isTaskThread: (agent, channelId, root) =>
         this.sessionAdmissions.routed(agent.key, agent.type, {
           channelId,
@@ -1833,6 +1930,7 @@ export class AgentsService extends Service implements Agents {
           agents: freezeArray([]),
           running: freezeArray([]),
           interrupted: freezeArray([]),
+          resumedAutomatically: freezeArray([]),
           syncsTeams: false,
         });
         this.notify();
@@ -2983,6 +3081,117 @@ export class AgentsService extends Service implements Agents {
     runnersOf(this).dismissInterrupted(this.interruptedKeys());
     this.update();
   };
+  dismissResumedAutomatically = () => {
+    if (!this.state.resumedAutomatically?.length) return;
+    this.state = Object.freeze({
+      ...this.state,
+      resumedAutomatically: freezeArray([]),
+    });
+    this.notify();
+  };
+  /** Resumes `held` agents' stopped turns without asking, when the owner
+   * chose that in Settings. Only agents this copy first holds now: one the
+   * notice already asks about keeps asking when the owner turns the setting
+   * on. A turn this device already resumed that way and the app stopped
+   * again asks instead, as that turn may be what stopped it; so do turns the
+   * runner finds old or from someone who can no longer direct the agent
+   * (`resumeInterrupted`'s `automatic`). */
+  private autoResume(held: readonly Agent[]) {
+    const fresh = held.filter((agent) => !this.autoTried.has(agent.key));
+    for (const agent of fresh) this.autoTried.add(agent.key);
+    const runners = runnersOf(this);
+    if (fresh.length && !autoResumes(this.storage))
+      runners.pauseFollowUps(
+        fresh.map((agent) => agent.key),
+        this.autoChats,
+      );
+    if (!fresh.length || !autoResumes(this.storage)) return;
+    for (const agent of fresh) this.autoSaving.add(agent.key);
+    const turns = (agent: Agent) =>
+      Object.keys(runners.interruptedTurns(agent.key));
+    // Another copy may have held these agents since this one started, and
+    // resumed or finished their turns, or the owner may have turned the
+    // setting off there: check what is saved now. An agent with a turn no
+    // longer saved, or already resumed this way, asks.
+    const check = async () => {
+      const [on, saved, tried] = await Promise.all([
+        readAutoResumes(this.storage),
+        readSavedInterrupted(this.storage),
+        Promise.all(
+          fresh.map((agent) => readAutoResumed(this.storage, agent.key)),
+        ),
+      ]);
+      if (!on) return { on, resuming: [] };
+      const resuming = fresh.filter((agent, index) => {
+        const ids = turns(agent);
+        const still = saved[agent.key] ?? {};
+        return (
+          ids.length && ids.every((id) => id in still && !tried[index]?.has(id))
+        );
+      });
+      // Saved before any turn starts, so a turn that stops the app again is
+      // known next time. Earlier tries still saved as stopped keep asking.
+      await Promise.all(
+        resuming.map((agent) => {
+          const still = saved[agent.key] ?? {};
+          const before = tried[fresh.indexOf(agent)] ?? new Set<string>();
+          return saveAutoResumed(this.storage, agent.key, [
+            ...new Set([
+              ...[...before].filter((id) => id in still),
+              ...turns(agent),
+            ]),
+          ]);
+        }),
+      );
+      return { on, resuming };
+    };
+    const done = ({
+      on,
+      resuming,
+    }: {
+      on: boolean;
+      resuming: readonly Agent[];
+    }) => {
+      for (const agent of fresh) {
+        this.autoSaving.delete(agent.key);
+        // Another copy took it during the check: considered again once held.
+        if (!runners.runs(agent.key)) this.autoTried.delete(agent.key);
+      }
+      const still = runners.interrupted();
+      const keys = resuming
+        .map((agent) => agent.key)
+        .filter((key) => still.has(key) && runners.runs(key));
+      if (on && keys.length && autoResumes(this.storage)) {
+        // Follow-ups in a chat these agents resume in, shared with an agent
+        // that asks, wait for the owner's Send rather than for these turns.
+        const chats = new Set(
+          keys.flatMap((key) =>
+            Object.values(runners.interruptedTurns(key)).filter(Boolean),
+          ),
+        );
+        runners.pauseFollowUps(
+          [...still].filter((key) => !keys.includes(key) && runners.runs(key)),
+          chats,
+        );
+        for (const chat of chats) this.autoChats.add(chat);
+        runners.resumeInterrupted(keys, true);
+      }
+      // So do ones first held now that ask, in chats resumed earlier.
+      runners.pauseFollowUps(
+        fresh
+          .map((agent) => agent.key)
+          .filter(
+            (key) => still.has(key) && !keys.includes(key) && runners.runs(key),
+          ),
+        this.autoChats,
+      );
+      this.update();
+    };
+    void check().then(done, (error) => {
+      console.warn("Stopped turns were not resumed automatically", error);
+      done({ on: false, resuming: [] });
+    });
+  }
   // Shown to the owner, so only what the owner's own session knows.
   interruptedTurns = (agent: Agent) =>
     Object.entries(runnersOf(this).interruptedTurns(agent.key)).map(
@@ -3507,8 +3716,9 @@ export class AgentsService extends Service implements Agents {
   }
   async readModelSettings(key: AgentKey): Promise<AgentModelSettingsReadout> {
     const identity = this.liveMember(key);
-    if (!identity || identity.deleting)
-      return { unavailable: "No such agent on this device" };
+    if (!identity) return { unavailable: "No such agent on this device" };
+    const unfinished = this.unfinishedRemoval(identity);
+    if (unfinished) return { unavailable: unfinished };
     return (await this.agentReadout(identity)).modelSettings;
   }
   private async agentReadout(identity: Member): Promise<AgentReadout> {
@@ -4236,6 +4446,7 @@ export class AgentsService extends Service implements Agents {
   async setMcp(key: AgentKey, list: McpList) {
     const agent = this.liveAgent(key);
     if (!agent) throw new Error("This agent isn't here");
+    this.refuseUnfinishedRemoval(key);
     // A type without synced settings, like Pi, keeps its list on this device.
     const synced = this.types().find(
       (type) => type.key === agent.type,
@@ -4254,6 +4465,24 @@ export class AgentsService extends Service implements Agents {
     const agent = this.liveAgent(key);
     return agent ? mcpStatus(agent.config) : undefined;
   }
+  /** Why a membership being removed, or one a Delete or Remove left half
+   * done, can't be used: it stays stopped, with its config unbound, until the
+   * removal finishes or is retried. */
+  private unfinishedRemoval(member: Member) {
+    if (!member.deleting) return undefined;
+    if (this.deleting.has(member.pubkey))
+      return `${member.name} is being deleted.`;
+    if (this.leaving.has(member.key))
+      return `${member.name} is being removed from this community.`;
+    return this.liveRows(member.pubkey).some((row) => !row.deleting)
+      ? `${member.name}'s Remove from this community didn't finish. Remove it again to finish.`
+      : `${member.name}'s Delete didn't finish. Delete it again to finish.`;
+  }
+  private refuseUnfinishedRemoval(key: AgentKey) {
+    const member = this.liveMember(key);
+    const unfinished = member && this.unfinishedRemoval(member);
+    if (unfinished) throw new Error(unfinished);
+  }
   private liveAgent(key: AgentKey) {
     const { agents, running } = this.snapshot();
     return [...agents, ...running].find((item) => item.key === key);
@@ -4268,6 +4497,7 @@ export class AgentsService extends Service implements Agents {
     if (!identity)
       return this.exclusive(key, () => this.saveHosted(key, change));
     if (!this.native) throw new Error("No such agent on this device");
+    this.refuseUnfinishedRemoval(key);
     const { pubkey } = identity;
     if (change.config !== undefined && runnersOf(this).transitioning(key))
       throw new Error(`${identity.name}'s provider is already changing`);
@@ -5077,6 +5307,7 @@ export class AgentsService extends Service implements Agents {
     const identity = this.liveMember(key);
     if (!this.native || !identity)
       throw new Error("No such agent on this device");
+    this.refuseUnfinishedRemoval(key);
     const kinds = new Map(this.types().map((kind) => [kind.key, kind]));
     const kind = kinds.get(type);
     if (!kind) throw new Error("That agent type is not available");
@@ -5454,7 +5685,8 @@ export class AgentsService extends Service implements Agents {
   }
   /** Keeps its key until each community it is in confirms it left every
    * channel and was archived, so nothing can import it back meanwhile, here
-   * or in another copy of the app. The owner signs each step. */
+   * or in another copy of the app. The owner signs each step, except that
+   * the agent leaves by itself a channel its owner isn't in. */
   private async removeLocal(pubkey: string) {
     const native = this.native;
     if (!native) throw new Error("Agents run only in the desktop app");
@@ -5507,6 +5739,7 @@ export class AgentsService extends Service implements Agents {
       throw new Error(unfinished("Its home community isn't connected."));
     const here = rows.filter((member) => originOf(member.relay) === shown);
     const left: Member[] = [];
+    const reasons: string[] = [];
     let offline = false;
     for (const member of [
       ...rows.filter((row) => !here.includes(row)),
@@ -5516,17 +5749,23 @@ export class AgentsService extends Service implements Agents {
       const departed = await this.depart(member, true);
       if (departed === "done") continue;
       left.push(member);
-      offline ||= departed === "offline";
+      if (departed === "offline") offline = true;
+      else if (departed.failed) reasons.push(sentence(departed.failed));
     }
-    if (left.length && rows.length === 1)
-      throw new Error(
-        offline ? unfinished("Its community isn't connected.") : unfinished(),
-      );
+    const why = [
+      ...(offline ? ["Its community isn't connected."] : []),
+      ...reasons,
+    ].join(" ");
+    if (left.length && rows.length === 1) throw new Error(unfinished(why));
     if (left.length) {
       // Shows it gone from the communities it did leave.
       await refresh();
       throw new Error(
-        unfinished(`It is still in ${left.map(hostOf).join(", ")}.`),
+        unfinished(
+          [`It is still in ${left.map(hostOf).join(", ")}.`, why]
+            .filter(Boolean)
+            .join(" "),
+        ),
       );
     }
     for (const origin of this.listings.keys()) this.unlist(origin, pubkey);
@@ -5569,7 +5808,10 @@ export class AgentsService extends Service implements Agents {
    * again afterwards. Its catalog share there goes too, as nothing there
    * lists it to unshare from after; Delete also archives its config channel
    * in its home, which keeps it. */
-  private async depart(member: Member, deleting = false) {
+  private async depart(
+    member: Member,
+    deleting = false,
+  ): Promise<"done" | "offline" | { failed: string }> {
     const native = this.native;
     const binding = this.bindingOf(member);
     if (!native || !binding) return "offline";
@@ -5588,6 +5830,16 @@ export class AgentsService extends Service implements Agents {
           binding.session,
           pubkey,
           signal,
+          // Its own leave, where its owner can't remove it.
+          (id) =>
+            native.publish(member, {
+              kind: 9001,
+              content: "",
+              tags: [
+                ["h", id],
+                ["p", pubkey],
+              ],
+            }),
           member.owner === binding.viewer
             ? {
                 issue: this.authorize,
@@ -5616,7 +5868,9 @@ export class AgentsService extends Service implements Agents {
           `Agent ${member.name} did not leave ${member.relay}`,
           error,
         );
-        return "failed";
+        return {
+          failed: error instanceof Error ? error.message : String(error),
+        };
       }
       await native.remove(member);
       this.setArchiveUnchecked(member.key, false);
@@ -5824,7 +6078,7 @@ export class AgentsService extends Service implements Agents {
     const departed = await this.depart(member);
     if (departed !== "done")
       throw new Error(
-        `Couldn't finish removing ${name} from ${hostOf(member)}; it's stopped there, but may still appear in some channels.${departed === "offline" ? " That community isn't connected." : ""} Try again.`,
+        `Couldn't finish removing ${name} from ${hostOf(member)}; it's stopped there, but may still appear in some channels.${departed === "offline" ? " That community isn't connected." : departed.failed ? ` ${sentence(departed.failed)}` : ""} Try again.`,
       );
     // Its home record keeps the agent's settings, but not what it paid
     // attention to there.
@@ -8048,9 +8302,11 @@ export class AgentsService extends Service implements Agents {
     this.syncGateway(identities);
     const left = runnersOf(this).interrupted();
     // Only the copy that holds an agent may resume or forget its turns.
-    const interrupted = running.filter(
+    const held = running.filter(
       (agent) => left.has(agent.key) && runnersOf(this).runs(agent.key),
     );
+    this.autoResume(held);
+    const interrupted = held.filter((agent) => !this.autoSaving.has(agent.key));
     const same = (next: readonly Agent[], prior: readonly Agent[]) =>
       next.length === prior.length &&
       next.every((agent, index) => agent === prior[index]);
@@ -8393,10 +8649,15 @@ async function leaveCommunity(
   session: RelaySession,
   pubkey: string,
   signal: AbortSignal,
+  leave: (channelId: string) => Promise<unknown>,
   owner?: OwnerConsent,
 ) {
-  await removeAgentFromChannels(session, pubkey, signal);
+  await removeAgentFromChannels(session, pubkey, signal, leave);
   await archiveAgent(session, pubkey, signal, owner);
+}
+/** `text` ending as a sentence, to go inside a longer message. */
+function sentence(text: string) {
+  return /[.!?]$/.test(text) ? text : `${text}.`;
 }
 /** After a finished Delete, rereads the shared agent choices, superseding any
  * read begun before it, so their inventory no longer offers it; then forgets

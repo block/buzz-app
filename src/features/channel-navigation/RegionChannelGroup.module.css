@@ -88,17 +88,23 @@
     }
   }
 
-  /* Keep the native Actions button at the edge when the task action is present.
-     The task action sits right beside it: Actions is the row's compact action
-     size, inset by the row fill's end. */
-  :where(.teamRow:has(> :first-child > [data-channel-row-action]))
-    > .teamRowSlot
-    > [data-solo-channel-new-task] {
-    inset-inline-end: calc(
-      var(--channel-row-fill-end, 0%) +
-      var(--space-6) +
-      var(--space-1)
-    );
+  /* New task follows Actions, as in group headings, so it keeps the edge and
+     Actions moves in beside it. Narrow rows hide New task: Actions stays put. */
+  @container solo-channel-group (width > 9rem) {
+    :where(.teamRow:has(> :first-child > [data-channel-row-action]))
+      > .teamRowSlot
+      > [data-solo-channel-new-task] {
+      inset-inline-end: var(--channel-row-fill-end, 0%);
+    }
+
+    .teamRow:has(> .teamRowSlot > [data-solo-channel-new-task])
+      > :first-child
+      > [data-channel-row-action] {
+      inset-inline-end: calc(
+        var(--channel-row-fill-end, 0%) +
+        var(--size-control-sm)
+      );
+    }
   }
 
   /* On the row's pill the action darkens instead of gaining its own fill. */
@@ -143,8 +149,11 @@
     opacity: 0;
   }
 
+  /* An open Actions menu holds this state after the pointer moves into it,
+     so the badges stay hidden instead of returning under the moved button. */
   .teamRow:has(
     > :first-child:hover,
+    > [data-action-menu-open],
     > .teamRowSlot > :not(.teamRowBody):hover,
     :focus-visible
   ) {
@@ -176,6 +185,7 @@
 
       &:has(
           > :first-child:hover,
+          > [data-action-menu-open],
           > .teamRowSlot > :not(.teamRowBody):hover,
           :focus-visible
         )
@@ -204,6 +214,7 @@
 
   .teamRow:has(
       > :first-child:hover,
+      > [data-action-menu-open],
       > .teamRowSlot > :not(.teamRowBody):hover,
       > :first-child :focus-visible,
       > .teamRowSlot > :not(.teamRowBody):focus-visible

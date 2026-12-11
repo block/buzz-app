@@ -2063,6 +2063,61 @@ it("reopens the shared server after it exits", async () => {
   await f.runtime.run(f.delivery("again"));
   await vi.waitFor(() => expect(servers(f)).toHaveLength(2));
 });
+it("finishes a running turn on the old Codex release and starts the next one on the new release", async () => {
+  const f = fixture();
+  const replacement = fixture();
+  // The old process outlives its close until the test lets it exit.
+  f.process.end.mockResolvedValue(undefined);
+  f.process.kill.mockResolvedValue(undefined);
+  f.runtime.followRelease("1.0.0");
+  await f.runtime.run(f.delivery("@Codex first"));
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  // Setup switches releases while the turn runs.
+  f.spawn.mockImplementation(replacement.spawn);
+  f.runtime.followRelease("2.0.0");
+  const call = await f.tool("send", { audience: "everyone", text: "STILL" });
+  expect(call?.result).toMatchObject({ success: true });
+  expect(f.process.end).not.toHaveBeenCalled();
+  await f.complete(0, "FIRST");
+  // Its last use over, the old server closes.
+  await vi.waitFor(() => expect(f.process.end).toHaveBeenCalled());
+  await vi.waitFor(() => expect(contents(f.publish)).toContain("FIRST"));
+  // The same conversation's next turn waits until the old process has let
+  // go of its thread, then resumes it on a server of the new release.
+  await f.runtime.run(f.delivery("@Codex second"));
+  await vi.waitFor(() => expect(servers(f)).toHaveLength(2));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(replacement.sent.map((wire) => wire.method)).not.toContain(
+    "thread/resume",
+  );
+  f.exits.resolve(0);
+  await vi.waitFor(() => expect(replacement.starts()).toHaveLength(1));
+  expect(
+    replacement.sent.find((wire) => wire.method === "thread/resume")?.params,
+  ).toMatchObject({ threadId: "thread-1" });
+  expect(f.sent.filter((wire) => wire.method === "turn/start")).toHaveLength(1);
+  await replacement.complete(0, "SECOND");
+  await vi.waitFor(() => expect(contents(f.publish)).toContain("SECOND"));
+});
+it("closes an idle server when Codex moves to a new release", async () => {
+  const f = fixture();
+  const replacement = fixture();
+  f.runtime.followRelease("1.0.0");
+  await f.runtime.run(f.delivery("@Codex first"));
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  await f.complete(0, "FIRST");
+  await vi.waitFor(() => expect(contents(f.publish)).toContain("FIRST"));
+  // The same release keeps its server.
+  f.runtime.followRelease("1.0.0");
+  expect(f.process.end).not.toHaveBeenCalled();
+  f.spawn.mockImplementation(replacement.spawn);
+  f.runtime.followRelease("2.0.0");
+  await vi.waitFor(() => expect(f.process.end).toHaveBeenCalled());
+  await f.runtime.run(f.delivery("@Codex other", "e".repeat(64)));
+  await vi.waitFor(() => expect(replacement.starts()).toHaveLength(1));
+  await replacement.complete(0, "OTHER");
+  await vi.waitFor(() => expect(contents(f.publish)).toContain("OTHER"));
+});
 it("refuses a synced effort its model lacks, where a local one falls back", async () => {
   const f = fixture();
   const xhigh = (content: string) => {

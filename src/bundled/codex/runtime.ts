@@ -349,6 +349,8 @@ type Lane = {
   behind: number;
   active?: Active;
   voice?: {
+    /** The server its thread is loaded on, which its typed turns use too. */
+    server: Server;
     loaded: Loaded;
     signal: AbortSignal;
     restore(): Promise<void>;
@@ -476,6 +478,13 @@ type Server = {
   /** Starts a turn of a thread. What it returns takes why the provider refused
    * that turn's model input, if it said. */
   explainer?(threadId: string): () => string | undefined;
+  /** The Codex release in use when it started, as `followRelease` last named. */
+  version?: string;
+  /** The work running on it now. */
+  uses?: number;
+  /** Once a newer release replaced it: settles when its process has exited,
+   * which it does after its last use ends. */
+  replaced?: Promise<void>;
 };
 type Startup = {
   servers: Map<string, Readonly<{ status: string; error: string | null }>>;
@@ -701,6 +710,11 @@ export class CodexRuntime {
   >();
   private server: Server | undefined;
   private closingSharedServer: Server | undefined;
+  /** The Codex release new servers start from, as setup last found it. */
+  private version: string | undefined;
+  /** Servers a newer Codex release replaced, until their process exits, and
+   * what closes each once its last use has ended. */
+  private replaced = new Map<Server, () => Promise<void>>();
   /** An agent's own server: a protected one, or an unprotected one for an
    * agent with environment variables of its own, which the shared one can't
    * carry for one agent alone. */
@@ -1170,92 +1184,98 @@ export class CodexRuntime {
       const routing = this.route(this.handle(agent.key));
       if (routing) await routing;
       const server = this.open(this.handle(agent.key));
-      const rpc = await server.opening;
-      const configured = this.resolveConfig(agent.config);
-      const settings = place.isolated
-        ? { ...configured, scope: "thread" as const }
-        : configured;
-      const conversation = {
-        channelId: place.channelId,
-        ...(settings.scope === "channel" || !place.root
-          ? {}
-          : { root: place.root }),
-      };
-      const { cwd: workspace, home } = await this.conversationPlace(
-        reads.scope,
-        agent.key,
-        conversation,
-        settings,
-      );
-      if (workspace !== thread.workspace)
-        throw new Error(
-          "The workspace changed. Send a message to start its session first.",
-        );
-      await rpc.confirmThreadReleased(thread.threadId);
-      signal.throwIfAborted();
-      const prepared = await this.prepare(
-        rpc,
-        agent,
-        settings,
-        workspace,
-        {},
-        undefined,
-        home,
-        conversation,
-      );
-      const { bridge } = prepared;
-      let { params } = prepared;
-      // Through the gateway where the agent's turns go, under the control's
-      // own context and the thread's Buzz session.
-      const gateway =
-        control?.kind === "eligible" ? control.gateway : undefined;
-      const headed = this.gatewayParams(prepared, gateway);
-      if (gateway && !headed) notice = this.unheaded();
+      const unuse = this.use(server);
       try {
-        if (gateway && headed) {
-          const bound = continueSession(gateway.route, thread.gateway);
-          if (bound.persist) {
-            // Keep the in-memory binding for this session and let the next
-            // turn retry the write if the local store is temporarily unavailable.
-            entry.saved[key] = { ...thread, gateway: bound.binding };
-            try {
-              await this.storage.set(
-                entry.storageKey,
-                JSON.stringify(entry.saved),
-              );
-            } catch {
-              notice = "Codex's Buzz session could not be saved.";
-            }
-          }
-          const routed = headed(
-            bound.binding,
-            controlTurn(place, settings.scope),
-          );
-          // Without its context, compaction still runs.
-          if (routed.ok) params = routed.value;
-          else notice = unattributed(routed.message);
-        }
-        signal.throwIfAborted();
-        bridge?.bind(thread.threadId);
-        await rpc.request("thread/resume", {
-          ...params,
-          threadId: thread.threadId,
-          excludeTurns: true,
-        });
-        signal.throwIfAborted();
-        await this.compact(rpc, signal, thread.threadId, agent.key, key);
-        this.status(agent.key, key, "Idle", notice);
-      } catch (error) {
-        this.status(
+        const rpc = await server.opening;
+        const configured = this.resolveConfig(agent.config);
+        const settings = place.isolated
+          ? { ...configured, scope: "thread" as const }
+          : configured;
+        const conversation = {
+          channelId: place.channelId,
+          ...(settings.scope === "channel" || !place.root
+            ? {}
+            : { root: place.root }),
+        };
+        const { cwd: workspace, home } = await this.conversationPlace(
+          reads.scope,
           agent.key,
-          key,
-          signal.aborted ? "Interrupted" : "Needs attention",
-          message(error),
+          conversation,
+          settings,
         );
-        throw error;
+        if (workspace !== thread.workspace)
+          throw new Error(
+            "The workspace changed. Send a message to start its session first.",
+          );
+        await this.released(rpc, thread.threadId, signal);
+        signal.throwIfAborted();
+        const prepared = await this.prepare(
+          rpc,
+          agent,
+          settings,
+          workspace,
+          {},
+          undefined,
+          home,
+          conversation,
+        );
+        const { bridge } = prepared;
+        let { params } = prepared;
+        // Through the gateway where the agent's turns go, under the control's
+        // own context and the thread's Buzz session.
+        const gateway =
+          control?.kind === "eligible" ? control.gateway : undefined;
+        const headed = this.gatewayParams(prepared, gateway);
+        if (gateway && !headed) notice = this.unheaded();
+        try {
+          if (gateway && headed) {
+            const bound = continueSession(gateway.route, thread.gateway);
+            if (bound.persist) {
+              // Keep the in-memory binding for this session and let the next
+              // turn retry the write if the local store is temporarily unavailable.
+              entry.saved[key] = { ...thread, gateway: bound.binding };
+              try {
+                await this.storage.set(
+                  entry.storageKey,
+                  JSON.stringify(entry.saved),
+                );
+              } catch {
+                notice = "Codex's Buzz session could not be saved.";
+              }
+            }
+            const routed = headed(
+              bound.binding,
+              controlTurn(place, settings.scope),
+            );
+            // Without its context, compaction still runs.
+            if (routed.ok) params = routed.value;
+            else notice = unattributed(routed.message);
+          }
+          signal.throwIfAborted();
+          bridge?.bind(thread.threadId);
+          await rpc.request("thread/resume", {
+            ...params,
+            threadId: thread.threadId,
+            excludeTurns: true,
+          });
+          server.threads.set(thread.threadId, agent.key);
+          signal.throwIfAborted();
+          await this.compact(rpc, signal, thread.threadId, agent.key, key);
+          this.status(agent.key, key, "Idle", notice);
+        } catch (error) {
+          this.status(
+            agent.key,
+            key,
+            signal.aborted ? "Interrupted" : "Needs attention",
+            message(error),
+          );
+          throw error;
+        } finally {
+          await bridge?.close();
+          await releaseThread(rpc, thread.threadId).catch(() => undefined);
+        }
       } finally {
-        await bridge?.close();
-        await releaseThread(rpc, thread.threadId).catch(() => undefined);
+        unuse();
       }
     });
   }
@@ -1299,8 +1319,10 @@ export class CodexRuntime {
       }
       const server = this.open(handle);
       const rpc = server.rpc;
-      await server.opening;
-      const models = await listModels(rpc);
+      const unuse = this.use(server);
+      const models = await server.opening
+        .then(() => listModels(rpc))
+        .finally(unuse);
       const model = resolveModel(settings.model, models);
       const offered = models.map((row) => {
         const efforts = row.supportedReasoningEfforts.map(
@@ -1680,11 +1702,82 @@ export class CodexRuntime {
   warm() {
     this.open();
   }
+  /** Moves new work to servers of the Codex release setup now uses. Work
+   * under way finishes on its server, which closes after its last use, so
+   * the host can remove the old release once no process runs from it. */
+  followRelease(version: string) {
+    const previous = this.version;
+    this.version = version;
+    const servers = [this.server, ...this.ownServers.values()];
+    for (const server of servers) {
+      if (!server || server.protection) continue;
+      // A server started before any release was known started from this one.
+      server.version ??= previous ?? version;
+      if (server.version !== version) this.replace(server);
+    }
+  }
+  private replace(server: Server) {
+    if (this.server === server) this.server = undefined;
+    for (const [agent, own] of this.ownServers)
+      if (own === server) this.ownServers.delete(agent);
+    let exited!: () => void;
+    let failed!: (error: unknown) => void;
+    server.replaced = new Promise((resolve, reject) => {
+      exited = resolve;
+      failed = reject;
+    });
+    void server.replaced.catch(() => undefined);
+    const closing = () =>
+      (async () => {
+        await server.opening.catch(() => undefined);
+        await server.rpc.close();
+      })().then(exited, failed);
+    let closed: Promise<void> | undefined;
+    const close = () => (closed ??= closing());
+    // Codex keeps an unsubscribed thread loaded until it has been idle for a
+    // while: until it says the thread closed, the thread is loaded here.
+    server.rpc.onMessage(({ method, params }) => {
+      const { threadId } = (params ?? {}) as { threadId?: unknown };
+      if (method === "thread/closed" && typeof threadId === "string")
+        server.threads.delete(threadId);
+      if (method === "connection/closed") void close();
+    });
+    this.replaced.set(server, close);
+    const forget = () => {
+      this.replaced.delete(server);
+    };
+    void server.replaced.then(forget, forget);
+    if (!server.uses) void close();
+  }
+  /** Counts work on `server` until the returned call ends it. */
+  private use(server: Server) {
+    server.uses = (server.uses ?? 0) + 1;
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      server.uses = (server.uses ?? 1) - 1;
+      if (!server.uses) void this.replaced.get(server)?.();
+    };
+  }
+  /** Waits until no replaced server has `threadId` loaded, so one thread
+   * never runs in two processes, then for `rpc` to confirm it released it. */
+  private async released(
+    rpc: AppServer,
+    threadId: string,
+    signal: AbortSignal,
+  ) {
+    for (const server of this.replaced.keys())
+      if (server.rpc !== rpc && server.threads.has(threadId) && server.replaced)
+        await abortable(server.replaced, signal);
+    await rpc.confirmThreadReleased(threadId);
+  }
   private close() {
     for (const server of this.ownServers.values()) void server.rpc.close();
     this.ownServers.clear();
     for (const server of this.unretired.values()) void server.rpc.close();
     this.unretired.clear();
+    for (const server of this.replaced.keys()) void server.rpc.close();
     void this.server?.rpc.close();
     this.server = undefined;
   }
@@ -1839,11 +1932,14 @@ export class CodexRuntime {
   ): Promise<{ servers: readonly McpInherited[]; taken: readonly string[] }> {
     if (agent.protection || this.target) return { servers: [], taken: [] };
     const server = this.shared();
-    await server.opening;
-    const cwd = await this.workspace(config(agent.config).workspace);
-    const read = await server.rpc.request<{
-      config: { mcp_servers?: Record<string, { enabled?: unknown }> };
-    }>("config/read", { cwd });
+    const unuse = this.use(server);
+    const read = await (async () => {
+      await server.opening;
+      const cwd = await this.workspace(config(agent.config).workspace);
+      return server.rpc.request<{
+        config: { mcp_servers?: Record<string, { enabled?: unknown }> };
+      }>("config/read", { cwd });
+    })().finally(unuse);
     const own = read.config.mcp_servers ?? {};
     return {
       servers: Object.entries(own)
@@ -1855,7 +1951,7 @@ export class CodexRuntime {
   /** Whether `rpc` is an unprotected server's, shared or an agent's own. */
   private ordinary(rpc: AppServer) {
     if (this.server?.rpc === rpc) return true;
-    for (const server of this.ownServers.values())
+    for (const server of [...this.ownServers.values(), ...this.replaced.keys()])
       if (server.rpc === rpc) return !server.protection;
     return false;
   }
@@ -1885,6 +1981,7 @@ export class CodexRuntime {
       rpc,
       threads: new Map(),
       opening: previous ? this.waitForSharedExit(previous).then(open) : open(),
+      ...(this.version ? { version: this.version } : {}),
     };
     rpc.onMessage((wire) => {
       if (wire.method !== "connection/closed") return;
@@ -1916,6 +2013,7 @@ export class CodexRuntime {
       opening: previous ? this.waitForSharedExit(previous).then(open) : open(),
       threads: new Map(),
       routed: new Set(),
+      ...(this.version ? { version: this.version } : {}),
     };
     rpc.onMessage((wire) => {
       if (wire.method !== "connection/closed" || this.server !== server) return;
@@ -2445,6 +2543,7 @@ export class CodexRuntime {
       },
     };
     const server = this.open(agent);
+    const unuse = this.use(server);
     let loaded: Loaded | undefined;
     let media: Awaited<ReturnType<typeof openVoice>> | undefined;
     let delegatedThinking = false;
@@ -2481,7 +2580,7 @@ export class CodexRuntime {
           entry.lanes.get(key) === lane
         )
           entry.lanes.delete(key);
-      })();
+      })().finally(unuse);
       if (rejected && lane.voice) {
         lane.voice.rejectedSpeechClosing = closing;
         lane.tail = Promise.all([tail.catch(() => {}), closing]).then(() => {});
@@ -2568,6 +2667,7 @@ export class CodexRuntime {
         const sections = this.showSections(agent.key, entry, key, loaded);
         const threadId = loaded.threadId;
         lane.voice = {
+          server,
           loaded,
           signal,
           end(error) {
@@ -3452,6 +3552,7 @@ export class CodexRuntime {
     if (turnSignal.aborted)
       return { ok: false, error: message(turnSignal.reason) };
     const server = this.open(agent);
+    const unuse = this.use(server);
     /** Why this turn ran without the Buzz context, for its Activity status. */
     let notice = delivery.gatewayFallback?.notice;
     let release!: () => void;
@@ -3578,6 +3679,7 @@ export class CodexRuntime {
       }
       entry.onces.delete(once);
       release();
+      unuse();
     }
   }
 
@@ -4658,7 +4760,7 @@ export class CodexRuntime {
       let fresh = !resuming;
       if (resuming) {
         const { threadId } = existing;
-        await rpc.confirmThreadReleased(threadId);
+        await this.released(rpc, threadId, signal);
         signal.throwIfAborted();
         const missing = (error: unknown) => {
           if (message(error) !== `no rollout found for thread id ${threadId}`)
@@ -4772,7 +4874,11 @@ export class CodexRuntime {
       }
       return;
     }
-    const server = this.open(request.agent);
+    // A seat's typed turns run on its thread, where its server loaded it.
+    const server =
+      (lane.voice && !lane.voice.ending && lane.voice.server) ||
+      this.open(request.agent);
+    const unuse = this.use(server);
     const active: Active = {
       rpc: server.rpc,
       ...(adopted !== undefined && lane.voice
@@ -5317,6 +5423,7 @@ export class CodexRuntime {
               this.status(agent.key, key, "Stopped");
           }
           release();
+          unuse();
         }
       }
     }

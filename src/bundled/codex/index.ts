@@ -254,6 +254,12 @@ export const apply: PluginModule["apply"] = (ctx) => {
   };
   const offAgents = ctx.agents.subscribe(sync);
   const offProvider = providerController.subscribe(sync);
+  // Each check reads the release in use, also one another Buzz build chose.
+  // A signed-out status can name a download not yet in use.
+  const offSetup = setup.subscribe(() => {
+    const status = setup.snapshot().status;
+    if (status?.state === "ready") runtime.followRelease(status.version);
+  });
   sync();
   const timer =
     spawn && setInterval(() => void setup.update(needed ?? false), UPDATE_MS);
@@ -262,6 +268,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     clearInterval(timer);
     offAgents();
     offProvider();
+    offSetup();
     for (const watch of relays.values()) watch.stop();
     relays.clear();
     providerController.dispose();

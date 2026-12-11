@@ -1513,3 +1513,18 @@ it("describes a custom sender's setup without naming a product", async () => {
   screen.getByText("Paste the secret your sender signs its requests with.");
   expect(screen.queryByText(/In Custom/)).toBeNull();
 });
+
+it("starts a new webhook from the New webhook row after one was created", async () => {
+  await setup();
+  await ready();
+  create();
+  await screen.findByText("Webhook created");
+  fireEvent.click(
+    await within(integrations()).findByRole("button", { name: /^PagerDuty/ }),
+  );
+  fireEvent.click(
+    within(integrations()).getByRole("button", { name: "+ New webhook" }),
+  );
+  expect(screen.queryByText("Webhook created")).toBeNull();
+  expect(disabled(nameField())).toBe(false);
+});

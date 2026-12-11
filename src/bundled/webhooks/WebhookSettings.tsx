@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -1271,18 +1272,15 @@ function Webhooks({
   }
 
   // Creating a webhook is opened only by its keyboard shortcut.
-  useEffect(
-    () =>
-      create.listen(() => {
-        if (created.current) {
-          created.current = false;
-          setDraft((count) => count + 1);
-        }
-        setOpened(true);
-        setSelected(CREATE);
-      }),
-    [create],
-  );
+  const openCreate = useCallback(() => {
+    if (created.current) {
+      created.current = false;
+      setDraft((count) => count + 1);
+    }
+    setOpened(true);
+    setSelected(CREATE);
+  }, []);
+  useEffect(() => create.listen(openCreate), [create, openCreate]);
 
   return (
     <div className={styles.split}>
@@ -1294,7 +1292,7 @@ function Webhooks({
               className={styles.row}
               data-add=""
               aria-current={creating || undefined}
-              onClick={() => setSelected(CREATE)}
+              onClick={openCreate}
             >
               + New webhook
             </button>

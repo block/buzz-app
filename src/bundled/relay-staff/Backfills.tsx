@@ -100,76 +100,76 @@ export function Backfills() {
       >
         {({ backfills }) => (
           <div className="flex flex-col gap-4">
-          <div className="flex items-center gap-2">
-            <p className="flex-1 text-body-sm text-secondary">
-              Progress counts only committed work. A backfill has no known
-              total.
-            </p>
-            <Button size="sm" variant="ghost" onClick={reload}>
-              Refresh
-            </Button>
-          </div>
-          {backfills.length === 0 ? (
-            <p className="text-body-sm text-secondary">
-              No backfills are registered.
-            </p>
-          ) : (
-            <ul className="flex flex-col gap-2">
-              {backfills.map((backfill) => (
-                <Backfill key={backfill.id} backfill={backfill}>
-                  {canMutate &&
-                    ACTIONS[backfill.state].map((action) => {
-                      const missing =
-                        NEEDS_BUILD.has(action) && !backfill.inBuild;
-                      return (
-                        <Button
-                          key={action}
-                          size="sm"
-                          variant="ghost"
-                          aria-label={`${LABELS[action]} ${backfill.id}`}
-                          title={missing ? NOT_IN_BUILD : undefined}
-                          disabled={locked || missing}
-                          loading={
-                            write.busy &&
-                            write.frozen?.id === backfill.id &&
-                            write.frozen.action === action
-                          }
-                          onClick={() =>
-                            action === "start"
-                              ? setStarting(backfill.id)
-                              : run(backfill.id, action)
-                          }
-                        >
-                          {LABELS[action]}
-                        </Button>
-                      );
-                    })}
-                </Backfill>
-              ))}
-            </ul>
-          )}
-          {starting && (
-            <AlertDialog
-              title={`Start ${starting}?`}
-              description="The relay captures the rows to change now and starts writing them. You can pause it later, but not undo it."
-              onClose={() => setStarting(null)}
-              actions={
-                <>
-                  <Button onClick={() => setStarting(null)}>Cancel</Button>
-                  <Button
-                    variant="primary"
-                    onClick={() => {
-                      const id = starting;
-                      setStarting(null);
-                      run(id, "start");
-                    }}
-                  >
-                    Start
-                  </Button>
-                </>
-              }
-            />
-          )}
+            <div className="flex items-center gap-2">
+              <p className="flex-1 text-body-sm text-secondary">
+                Progress counts only committed work. A backfill has no known
+                total.
+              </p>
+              <Button size="sm" variant="ghost" onClick={reload}>
+                Refresh
+              </Button>
+            </div>
+            {backfills.length === 0 ? (
+              <p className="text-body-sm text-secondary">
+                No backfills are registered.
+              </p>
+            ) : (
+              <ul className="flex flex-col gap-2">
+                {backfills.map((backfill) => (
+                  <Backfill key={backfill.id} backfill={backfill}>
+                    {canMutate &&
+                      ACTIONS[backfill.state].map((action) => {
+                        const missing =
+                          NEEDS_BUILD.has(action) && !backfill.inBuild;
+                        return (
+                          <Button
+                            key={action}
+                            size="sm"
+                            variant="ghost"
+                            aria-label={`${LABELS[action]} ${backfill.id}`}
+                            title={missing ? NOT_IN_BUILD : undefined}
+                            disabled={locked || missing}
+                            loading={
+                              write.busy &&
+                              write.frozen?.id === backfill.id &&
+                              write.frozen.action === action
+                            }
+                            onClick={() =>
+                              action === "start"
+                                ? setStarting(backfill.id)
+                                : run(backfill.id, action)
+                            }
+                          >
+                            {LABELS[action]}
+                          </Button>
+                        );
+                      })}
+                  </Backfill>
+                ))}
+              </ul>
+            )}
+            {starting && (
+              <AlertDialog
+                title={`Start ${starting}?`}
+                description="The relay captures the rows to change now and starts writing them. You can pause it later, but not undo it."
+                onClose={() => setStarting(null)}
+                actions={
+                  <>
+                    <Button onClick={() => setStarting(null)}>Cancel</Button>
+                    <Button
+                      variant="primary"
+                      onClick={() => {
+                        const id = starting;
+                        setStarting(null);
+                        run(id, "start");
+                      }}
+                    >
+                      Start
+                    </Button>
+                  </>
+                }
+              />
+            )}
           </div>
         )}
       </Loaded>

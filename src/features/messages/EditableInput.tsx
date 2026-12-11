@@ -63,6 +63,7 @@ import { scanMarkdown } from "../relay/message-content";
 import { pastedMentionRanges } from "./pasted-mentions";
 import type {
   AnnotationObservation,
+  ComposerObservation,
   ComposerResource,
 } from "../conversation/contracts";
 import {
@@ -127,6 +128,14 @@ import {
   shownAnnotations,
   type AnnotationMark,
 } from "./composer-annotations";
+import {
+  acceptSuggestion,
+  dismissSuggestion,
+  drawnSuggestion,
+  showSuggestion,
+  suggestionPlugin,
+  type SuggestionMark,
+} from "./composer-suggestion";
 import {
   buzzCopyDocument,
   externalLinkMarkdown,
@@ -597,6 +606,9 @@ export function EditableInput({
     settleHeld(): void;
     /** Nests the caret's list item, or outdents it; false outside a list. */
     indent(outdent: boolean): boolean;
+    /** Tab inserts the drawn inline suggestion, Escape hides it; false when
+     * none is drawn. */
+    suggestionKey(key: "Tab" | "Escape"): boolean;
   } | null>(null);
 
   useLayoutEffect(() => {
@@ -1048,7 +1060,8 @@ export function EditableInput({
           if (
             state.doc.childCount === 1 &&
             first?.type === composerSchema.nodes.paragraph &&
-            first.content.size === 0
+            first.content.size === 0 &&
+            !drawnSuggestion(state)
           ) {
             ranges.push(
               Decoration.node(0, first.nodeSize, {
@@ -1074,10 +1087,14 @@ export function EditableInput({
       },
     });
     let observed: { doc: EditorNode; value: AnnotationObservation } | undefined;
+    let suggestionObserved:
+      | { state: EditorState; value: ComposerObservation }
+      | undefined;
     const annotations = annotationPlugin(
       styles.annotation ?? "",
       () => composing.current || !!editor?.composing,
     );
+    const suggestions = suggestionPlugin(styles.suggestion ?? "");
     const state = (doc = initial) => {
       if (endsWithTable(doc))
         doc = doc.copy(doc.content.addToEnd(paragraph.create()));
@@ -1092,6 +1109,7 @@ export function EditableInput({
           history(),
           normalize,
           annotations,
+          suggestions,
           ...(current.current.markdownMode === "document"
             ? [documentTaskControls]
             : []),
@@ -3509,6 +3527,9 @@ export function EditableInput({
             separateHistory = savedSeparateHistory;
             emitted.current = savedDraft;
             editor.updateState(saved);
+            // Its suggester may have retired since; the host shows a current one.
+            const clear = showSuggestion(editor.state, 0, undefined);
+            if (clear) editor.dispatch(clear);
             tokenViews();
             selected();
           };
@@ -3560,6 +3581,47 @@ export function EditableInput({
           const tr = showAnnotations(editor.state, revision, marks);
           if (tr) editor.dispatch(tr);
           return !!tr || !marks.length;
+        },
+      },
+      suggestionObservation: {
+        configurable: true,
+        value: () => {
+          if (
+            view.current !== editor ||
+            !editable() ||
+            composing.current ||
+            editor.composing ||
+            !editor.hasFocus()
+          )
+            return null;
+          const { doc, selection } = editor.state;
+          if (
+            suggestionObserved?.state.doc !== doc ||
+            !suggestionObserved.state.selection.eq(selection)
+          ) {
+            const source = projection();
+            suggestionObserved = {
+              state: editor.state,
+              value: Object.freeze({
+                revision: annotationRevision(doc),
+                text: source.draft.text,
+                start: source.source(selection.from),
+                end: source.source(selection.to),
+              }),
+            };
+          }
+          return suggestionObserved.value;
+        },
+      },
+      showSuggestion: {
+        configurable: true,
+        value: (revision: number, mark: SuggestionMark | undefined) => {
+          if (view.current !== editor) return !mark;
+          if (mark && (!editable() || composing.current || editor.composing))
+            return false;
+          const tr = showSuggestion(editor.state, revision, mark);
+          if (tr) editor.dispatch(tr);
+          return !!tr || !mark;
         },
       },
       replaceAnnotation: {
@@ -3645,6 +3707,30 @@ export function EditableInput({
         return (outdent ? liftListItem : sinkListItem)(
           composerSchema.nodes.list_item,
         )(editor.state, (tr) => editor.dispatch(closeHistory(tr)));
+      },
+      suggestionKey(key) {
+        if (!editable() || composing.current || editor.composing) return false;
+        const handled =
+          key === "Tab"
+            ? acceptSuggestion(editor.state)
+            : dismissSuggestion(editor.state);
+        if (!handled) return false;
+        const before = editor.state.doc;
+        editor.dispatch(handled.tr.scrollIntoView());
+        if (key === "Escape") {
+          handled.mark.dismiss();
+          return true;
+        }
+        // The length limit can refuse the insertion; then the suggestion is
+        // hidden and not reported as accepted.
+        if (editor.state.doc === before) {
+          const hidden = dismissSuggestion(editor.state);
+          if (hidden) editor.dispatch(hidden.tr);
+          return true;
+        }
+        separateHistory = true;
+        handled.mark.accept();
+        return true;
       },
       sync(next, reset = false) {
         if (!reset) {
@@ -3824,7 +3910,20 @@ export function EditableInput({
             openAnnotation.current?.(view.current.state.selection.head)
           )
             event.preventDefault();
-          // After the host, which claims Tab to accept a completion.
+          // After the host, which claims Tab and Escape for a completion
+          // list, and before indenting.
+          if (
+            !event.defaultPrevented &&
+            (event.key === "Tab" || event.key === "Escape") &&
+            !event.altKey &&
+            !event.metaKey &&
+            !event.ctrlKey &&
+            !event.shiftKey &&
+            api.current?.suggestionKey(event.key)
+          ) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
           if (
             !event.defaultPrevented &&
             event.key === "Tab" &&

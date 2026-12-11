@@ -966,7 +966,7 @@ it("keeps a thread title's spoilers hidden, and the full row when it holds more 
     cleanup();
   }
 });
-it("keeps a thread title's Reply, reactions and accessories on its line", () => {
+it("keeps a thread title's Reply, reactions and accessories on its line, and summary accessories after a full row's summary", async () => {
   const subscribe = () => () => {};
   const channels = { channels: [], status: "ready" };
   const noTyping: never[] = [];
@@ -1005,16 +1005,36 @@ it("keeps a thread title's Reply, reactions and accessories on its line", () => 
       placement: "response" as const,
       component: () => <button type="button">Stop</button>,
     },
+    // Two unrelated owners share the summary line; neither excludes the other.
+    ...[
+      ["reminder", "Remind me", 2],
+      ["minimize", "Minimize", 1],
+    ].map(([id, label, order]) => ({
+      id: id as string,
+      key: `test:${id}`,
+      pluginId: "test",
+      revision: "1",
+      title: label as string,
+      order: order as number,
+      placement: "summary" as const,
+      component: (
+        props: import("../conversation/contracts").ComposerAccessoryProps,
+      ) =>
+        props.message ? (
+          <button type="button" onClick={() => props.openThread?.()}>
+            {label}
+          </button>
+        ) : null,
+    })),
   ];
   const open = vi.fn();
-  const view = renderMessage({
-    row: {
-      ...row,
-      content: "Fix the login test",
-      threadTitle: true,
-      reactions: [{ content: "👍", events: [{ id: "r1", authorId: "juno" }] }],
-    },
-    profile: { name: "Alex" },
+  const full = {
+    ...row,
+    content: "Fix the login test",
+    reactions: [{ content: "👍", events: [{ id: "r1", authorId: "juno" }] }],
+  };
+  const titled = { ...full, threadTitle: true as const };
+  const props = {
     session,
     scope: "test",
     onOpenThread: open,
@@ -1025,6 +1045,11 @@ it("keeps a thread title's Reply, reactions and accessories on its line", () => 
       tools: empty,
       accessories: { snapshot: () => entries, subscribe },
     },
+  };
+  const view = renderMessage({
+    row: titled,
+    profile: { name: "Alex" },
+    ...props,
   });
   try {
     const line = screen.getByRole("button", {
@@ -1042,6 +1067,51 @@ it("keeps a thread title's Reply, reactions and accessories on its line", () => 
     ).not.toBeNull();
     expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
     expect(entry?.querySelector("[data-message-reactions]")).not.toBeNull();
+    // A one-line title has no summary line for summary accessories.
+    expect(screen.queryByRole("button", { name: "Remind me" })).toBeNull();
+
+    view.rerender(
+      <MessageRow
+        row={full}
+        profile={{ name: "Alex" }}
+        media={() => undefined}
+        onOpenLink={() => false}
+        day={false}
+        retry={undefined}
+        {...props}
+      />,
+    );
+    const summary = screen.getByRole("button", { name: /^View thread: 23/ });
+    const summaryLine = summary.closest<HTMLElement>("[data-summary-line]");
+    // The decorator still wraps the line; accessories follow the summary.
+    expect(summaryLine?.closest("[data-decorated]")).not.toBeNull();
+    expect(
+      [...(summaryLine?.querySelectorAll("button") ?? [])].map(
+        (button) => button.textContent,
+      ),
+    ).toEqual([summary.textContent, "Minimize", "Remind me"]);
+    open.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Remind me" }));
+    expect(open).toHaveBeenCalledWith("root", "root");
+    // When the summary leaves, a focused accessory hands focus to the menu.
+    screen.getByRole("button", { name: "Remind me" }).focus();
+    view.rerender(
+      <MessageRow
+        row={{ ...full, replyCount: 0 }}
+        profile={{ name: "Alex" }}
+        media={() => undefined}
+        onOpenLink={() => false}
+        day={false}
+        retry={undefined}
+        {...props}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Remind me" })).toBeNull();
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "More message actions" }),
+      ).toHaveFocus(),
+    );
   } finally {
     view.unmount();
   }
@@ -1647,18 +1717,23 @@ it("copies a selection across media without its disclosure label", () => {
     media: (url) =>
       url === gif ? url : `/api/relay/media?url=${encodeURIComponent(url)}`,
   });
+  // Files sit in the rail above the media, so the selection ends after it.
+  const media = screen
+    .getByRole("button", { name: "Hide image" })
+    .closest("[data-message-attachments]");
+  if (!media) throw new Error("media attachments missing");
   const copy = (format: Parameters<typeof serializeSelection>[1] = "text") => {
     const selection = document.getSelection();
     if (!selection) throw new Error("jsdom selection missing");
     const range = document.createRange();
     range.setStart(screen.getByText("Root"), 0);
-    range.setEndAfter(screen.getByText("1 KB"));
+    range.setEndAfter(media);
     selection.removeAllRanges();
     selection.addRange(range);
     return serializeSelection(selection, format);
   };
   try {
-    expect(copy()).toBe(`Root\n${gif}\nnotes.txt`);
+    expect(copy()).toBe(`Root\nnotes.txt\n${gif}`);
     expect(copy("markdown")).not.toContain("Hide image");
     expect(copy("html")).not.toContain("Hide image");
     fireEvent.click(screen.getByRole("button", { name: "Hide image" }));
@@ -3126,7 +3201,7 @@ it.each([
   );
 });
 
-it("preserves interleaved file order and counts unavailable images but not unsafe URLs", () => {
+it("keeps the image runs a file splits, moves the file to the rail, and counts unavailable images but not unsafe URLs", () => {
   const html = renderToStaticMarkup(
     <MessageRow
       row={{
@@ -3167,15 +3242,15 @@ it("preserves interleaved file order and counts unavailable images but not unsaf
   expect(document.body.textContent).not.toContain("1 image");
   expect(html).toContain("Image unavailable");
   expect(html).not.toContain("javascript:");
-  expect(html.indexOf('href="https://image.test/first.png"')).toBeLessThan(
-    html.indexOf('href="https://files.test/notes.md"'),
-  );
+  const rail = html.indexOf('aria-label="Attachments"');
+  expect(rail).toBeGreaterThan(-1);
+  expect(rail).toBeLessThan(html.indexOf('href="https://files.test/notes.md"'));
   expect(html.indexOf('href="https://files.test/notes.md"')).toBeLessThan(
-    html.indexOf('href="https://image.test/last.png"'),
+    html.indexOf('href="https://image.test/first.png"'),
   );
 });
 
-it("keeps audio and video players between their original image runs", () => {
+it("keeps video between its image runs and moves audio to the rail", () => {
   const html = renderToStaticMarkup(
     <MessageRow
       row={{
@@ -3212,8 +3287,11 @@ it("keeps audio and video players between their original image runs", () => {
     'href="/api/relay/media?url=https%3A%2F%2Fimage.test%2Flast.png"',
   );
   expect(first).toBeGreaterThan(-1);
-  expect(first).toBeLessThan(html.indexOf("<audio"));
-  expect(html.indexOf("<audio")).toBeLessThan(html.indexOf("<video"));
+  expect(html.indexOf('aria-label="Attachments"')).toBeLessThan(
+    html.indexOf("<audio"),
+  );
+  expect(html.indexOf("<audio")).toBeLessThan(first);
+  expect(first).toBeLessThan(html.indexOf("<video"));
   expect(html.indexOf("<video")).toBeLessThan(last);
 });
 
@@ -4276,9 +4354,7 @@ it.each(["image", "file"] as const)(
         />,
       );
       const bubble = container.querySelector("[class*=messageBubble]");
-      const attachments = container.querySelector(
-        "[class*=messageAttachments]",
-      );
+      const attachments = container.querySelector("[data-message-attachments]");
       expect(bubble).toHaveTextContent("Photo caption");
       expect(attachments).not.toBeNull();
       expect(bubble?.contains(attachments)).toBe(false);

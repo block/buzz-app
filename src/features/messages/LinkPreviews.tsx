@@ -1,4 +1,7 @@
 import {
+  type ReactNode,
+  type SyntheticEvent,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -24,6 +27,7 @@ import { useTargetOpener } from "../conversation/opener";
 import { ScrollRow } from "../../shared/design-system/ui/ScrollRow";
 import { combineStatuses, linkPreviewStatus } from "./link-preview-status";
 import type { PreviewLink } from "./preview-links";
+import { briefOf } from "./live-media";
 import styles from "./LinkPreviews.module.css";
 
 /** A message previews this many of its links; the rest stay plain links. */
@@ -33,6 +37,25 @@ const none: readonly Contribution<LinkPreviewRenderer>[] = [];
 const noSubscribe = () => () => {};
 const noSnapshot = () => none;
 const noStatuses = combineStatuses([]);
+const noRegistry: ContributionReader<LinkPreviewRenderer> = {
+  snapshot: noSnapshot,
+  subscribe: noSubscribe,
+};
+
+/** The small slot of a preview rail, which clips the card it holds. */
+export function RailSlot({
+  hidden,
+  children,
+}: {
+  hidden?: boolean | undefined;
+  children: ReactNode;
+}) {
+  return (
+    <div hidden={hidden} className={styles.slot} data-rail-slot="small">
+      {children}
+    </div>
+  );
+}
 
 /** One card, with the host's opener for targets other than its link. */
 function LinkPreviewCard({
@@ -148,6 +171,10 @@ export function LinkPreviews({
   onOpenLink,
   settings,
   align = "start",
+  attachments,
+  list,
+  onMedia,
+  brief,
 }: {
   links: readonly PreviewLink[];
   /** Absent for a draft's links, which draw only renderers that set `drafts`. */
@@ -158,6 +185,16 @@ export function LinkPreviews({
   settings?: LinkPreviewSettings | undefined;
   /** The edge the cards line up with: a viewer's own message ends at the end. */
   align?: "start" | "end";
+  /** The message's file and audio cards, keyed, after its links: the content
+   * puts attachments after the text. */
+  attachments?: readonly ReactNode[] | undefined;
+  /** Makes the rail the row's attachment list, which its action bar and its
+   * media tracking find, while it holds attachments. */
+  list?: ((node: HTMLDivElement) => () => void) | undefined;
+  /** Media events from the attachments' players, plugin ones included. */
+  onMedia?: ((event: SyntheticEvent<HTMLDivElement>) => void) | undefined;
+  /** The message whose reader pauses these players; see `quietBriefs`. */
+  brief?: string | undefined;
 }) {
   const renderers = useSyncExternalStore(
     registry?.subscribe ?? noSubscribe,
@@ -296,6 +333,19 @@ export function LinkPreviews({
     });
     return () => observer.disconnect();
   });
+  const held = !!attachments?.length;
+  const listed = held ? list : undefined;
+  const rail = useCallback(
+    (node: HTMLDivElement) => {
+      container.current = node;
+      const release = listed?.(node);
+      return () => {
+        container.current = null;
+        release?.();
+      };
+    },
+    [listed],
+  );
   const focusLost = useRef(false);
   // A card that leaves while focused hands focus back here.
   const [guardFocus] = useState(() => (node: HTMLElement | null) => () => {
@@ -322,19 +372,33 @@ export function LinkPreviews({
     }
     root.focus({ preventScroll: true });
   });
-  if (!registry || !matched.length) return null;
-  const drawn = cards.some(({ key }) => !blanks.has(key));
+  if (!held && (!registry || !matched.length)) return null;
+  const reader = registry ?? noRegistry;
+  const drawn = held || cards.some(({ key }) => !blanks.has(key));
   return (
     <ScrollRow
-      ref={container}
+      ref={rail}
       className={styles.previews}
       role="group"
-      aria-label="Link previews"
+      aria-label={
+        !held
+          ? "Link previews"
+          : cards.length
+            ? "Link previews and attachments"
+            : "Attachments"
+      }
       tabIndex={-1}
       data-link-previews={cards.length ? "" : undefined}
       data-drawn={drawn ? "" : undefined}
       data-sent={messageId === undefined ? undefined : ""}
       data-align={align}
+      data-message-attachments={listed ? true : undefined}
+      {...(listed && brief ? { [briefOf]: brief } : {})}
+      onPlay={onMedia}
+      onPause={onMedia}
+      onEnded={onMedia}
+      onEmptied={onMedia}
+      onError={onMedia}
     >
       {cards.map(({ url, at, renderer, status, key: cardKey }) => {
         const key = contributionKey(renderer);
@@ -350,7 +414,7 @@ export function LinkPreviews({
               }}
               onOpenSettings={() => {
                 if (
-                  registry.snapshot().includes(renderer) &&
+                  reader.snapshot().includes(renderer) &&
                   settings.has(section)
                 )
                   settings.open(section);
@@ -374,10 +438,10 @@ export function LinkPreviews({
               <LinkPreviewCard
                 url={url}
                 messageId={messageId}
-                registry={registry}
+                registry={reader}
                 renderer={renderer}
                 open={() =>
-                  live.current && registry.snapshot().includes(renderer)
+                  live.current && reader.snapshot().includes(renderer)
                     ? onOpenLink(url)
                     : false
                 }
@@ -392,6 +456,7 @@ export function LinkPreviews({
           </div>
         );
       })}
+      {attachments}
     </ScrollRow>
   );
 }

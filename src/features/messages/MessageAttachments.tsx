@@ -19,6 +19,7 @@ import { CollapsibleMediaGroup } from "./CollapsibleMediaGroup";
 import { mediaGroupKey, type MediaSeek } from "./collapsed-media";
 import { FileAttachment } from "./FileAttachment";
 import { MediaAttachment, type MediaPlayback } from "./MediaAttachment";
+import { RailSlot } from "./LinkPreviews";
 import styles from "./Messages.module.css";
 import { briefOf, quietBriefs } from "./live-media";
 
@@ -76,9 +77,101 @@ export function useReaderAttachments(
   });
 }
 
-/** A message's attachments, as its row lists them under its text and as a
- * details message's reader lists them under the whole message: one list, so
- * the two cannot differ. */
+/** Files and audio clips go in the message's preview rail, after its links;
+ * images and videos stay in its attachment list. */
+export const inRail = (group: readonly Attachment[]) =>
+  group[0]?.kind === "file" || group[0]?.kind === "audio";
+
+const handoffOf = (row: ChannelMessage, reader: boolean) =>
+  reader
+    ? { messageId: row.id, reader: true }
+    : row.audience === "details"
+      ? { messageId: row.id }
+      : undefined;
+
+/** The message's file and audio cards for its preview rail, in the order it
+ * lists them, one block each so a copied selection puts each on its own line.
+ * The host's file card and the renderers that set `rail` get the small slot. */
+export function attachmentCards({
+  row,
+  attachments,
+  reader = false,
+  extensions,
+  media,
+  onOpenLink,
+  onLent,
+}: {
+  row: ChannelMessage;
+  attachments: readonly Attachment[];
+  reader?: boolean;
+  extensions?: ConversationExtensions | undefined;
+  media(url: string): string | undefined;
+  onOpenLink(url: string): boolean;
+  onLent?: ((lent: boolean) => void) | undefined;
+}) {
+  const handoff = handoffOf(row, reader);
+  return attachments.flatMap((item) => {
+    const url = safeMessageUrl(item.url);
+    if (!url) return [];
+    const attachment = { ...item, url };
+    const source = media(url);
+    const file = (
+      <RailSlot key={url}>
+        <FileAttachment
+          attachment={attachment}
+          source={source}
+          onOpenLink={onOpenLink}
+        />
+      </RailSlot>
+    );
+    if (attachment.kind === "file")
+      return source && extensions?.attachments ? (
+        <AttachmentView
+          key={url}
+          rail
+          registry={extensions.attachments}
+          attachment={attachment}
+          source={source}
+          placement="message"
+          message={row}
+          FileCard={FileAttachment}
+          fallback={file}
+        />
+      ) : (
+        file
+      );
+    if (!source || !(isProxySource(source) || isNativeMediaSource(source)))
+      return file;
+    const player = (
+      <RailSlot key={url}>
+        <AudioAttachment
+          attachment={attachment}
+          source={source}
+          {...(handoff ? { handoff, onLent } : {})}
+        />
+      </RailSlot>
+    );
+    return extensions?.attachments ? (
+      <AttachmentDownloadContext key={url} value={true}>
+        <AttachmentView
+          rail
+          registry={extensions.attachments}
+          attachment={attachment}
+          source={source}
+          placement="message"
+          message={row}
+          fallback={player}
+        />
+      </AttachmentDownloadContext>
+    ) : (
+      player
+    );
+  });
+}
+
+/** A message's images and videos, as its row lists them under its text and
+ * as a details message's reader lists them under the whole message: one list,
+ * so the two cannot differ. Its files and audio clips go in `attachmentCards`. */
 export function MessageAttachments({
   row,
   groups,
@@ -144,11 +237,7 @@ export function MessageAttachments({
   // A details message's reader takes the playback of its videos and audio
   // clips over from its row, and hands it back. A gallery's tiles never play,
   // so they hand nothing.
-  const handoff = reader
-    ? { messageId: row.id, reader: true }
-    : row.audience === "details"
-      ? { messageId: row.id }
-      : undefined;
+  const handoff = handoffOf(row, reader);
   // What its players do not take over, a plugin's player in the row, stops:
   // nothing in the row plays on under a reader on screen.
   const active = useConversationPresentation();
@@ -173,7 +262,6 @@ export function MessageAttachments({
         const images = group[0]?.kind === "image" || group[0]?.kind === "video";
         const imageOnly = group.every((item) => item.kind === "image");
         const mediaLabel = imageOnly ? "images" : "photos and videos";
-        const files = group[0]?.kind === "file";
         // Only collapse when the host can open the complete gallery.
         const collapsed = images && group.length > 4 && !!onOpenMediaReview;
         const previews = collapsed ? group.slice(0, 4) : group;
@@ -185,69 +273,6 @@ export function MessageAttachments({
           const url = safeMessageUrl(attachment.url);
           if (!url) return null;
           const source = attachmentMedia(url);
-          if (attachment.kind === "file") {
-            const fallback = (
-              <FileAttachment
-                key={url}
-                attachment={{ ...attachment, url }}
-                source={source}
-                onOpenLink={onOpenLink}
-              />
-            );
-            return source && extensions?.attachments ? (
-              <AttachmentView
-                key={url}
-                registry={extensions.attachments}
-                attachment={{ ...attachment, url }}
-                source={source}
-                placement="message"
-                message={row}
-                FileCard={FileAttachment}
-                fallback={fallback}
-              />
-            ) : (
-              fallback
-            );
-          }
-          if (attachment.kind === "audio") {
-            if (
-              source &&
-              (isProxySource(source) || isNativeMediaSource(source))
-            )
-              return extensions?.attachments ? (
-                <AttachmentDownloadContext key={url} value={true}>
-                  <AttachmentView
-                    registry={extensions.attachments}
-                    attachment={{ ...attachment, url }}
-                    source={source}
-                    placement="message"
-                    message={row}
-                    fallback={
-                      <AudioAttachment
-                        attachment={{ ...attachment, url }}
-                        source={source}
-                        {...(handoff ? { handoff, onLent } : {})}
-                      />
-                    }
-                  />
-                </AttachmentDownloadContext>
-              ) : (
-                <AudioAttachment
-                  key={url}
-                  attachment={{ ...attachment, url }}
-                  source={source}
-                  {...(handoff ? { handoff, onLent } : {})}
-                />
-              );
-            return (
-              <FileAttachment
-                key={url}
-                attachment={{ ...attachment, url }}
-                source={source}
-                onOpenLink={onOpenLink}
-              />
-            );
-          }
           if (attachment.kind === "image") {
             const small = attachmentMedia(url, "small");
             // Third-party URLs map to themselves: no thumbnail. JPEG
@@ -391,12 +416,6 @@ export function MessageAttachments({
             >
               {items}
             </div>
-          </div>
-        ) : files ? (
-          <div className={styles.fileGroup} key={group[0]?.url}>
-            {/* A block each, so a copied selection puts every
-                card on its own line. */}
-            {items.map((item) => item && <div key={item.key}>{item}</div>)}
           </div>
         ) : (
           items

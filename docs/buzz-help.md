@@ -5,6 +5,32 @@ implementation details. This is an overview, not a complete feature list. Use
 current app context and available tools to check anything it does not cover,
 and use only the options the app actually shows; don't invent a sequence.
 
+## Account identity on desktop
+
+When your sign-in provider supports it, **Settings → Identity** offers:
+
+- **Unpair identity** disconnects community access but keeps your private key
+  on this device. It revokes local-agent access; hosted-agent approvals are kept.
+- **Re-pair identity** reconnects this device’s previously unpaired key after
+  a waiting period and a fresh browser sign-in. Follow any cooldown or pending
+  disconnect message, then try again. Setup also offers Re-pair after a refused
+  link without discarding the saved key.
+- **Permanently retire identity** is separate and irreversible: that key can
+  never be paired again. Cancel the confirmation if you only meant to unpair.
+- After re-pairing, **Relink local agents** lists this account’s local agents
+  on this device, including idle agents that have not tried to reconnect yet.
+  Select only those you approve to reconnect. Nothing is selected automatically;
+  another fresh sign-in may be needed. **Check local agents** refreshes the list.
+  Agents on other devices must be approved
+  there. Hosted agents do not need this step.
+
+These self-service controls are unavailable for device-bound sign-ins or
+providers that do not offer them. Older providers keep the existing **Start
+over** and identity-switch actions, which permanently unlink the old key;
+read their permanent-unlink warning before confirming. Closing an unfinished action does not approve it; start again.
+**Remove from device** is different: it removes the local private key, not the
+account’s pairing. Save a copy or confirm its backup before removing it.
+
 ## Software updates
 
 On desktop, open **Settings → Software updates** to check for a release.

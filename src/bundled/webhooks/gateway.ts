@@ -159,6 +159,11 @@ export async function listGatewayIntegrations(
   return integrations;
 }
 
+/** A custom sender has no product of its own to name in setup steps. */
+export function isVendor(provider: WebhookGatewayProvider) {
+  return provider.provider !== "internal";
+}
+
 export const PROVIDERS: readonly WebhookGatewayProvider[] = [
   { provider: "pagerduty", name: "PagerDuty", secret: "optional" },
   { provider: "github", name: "GitHub", secret: "required" },

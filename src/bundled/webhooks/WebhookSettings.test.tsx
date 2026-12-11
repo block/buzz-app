@@ -246,7 +246,7 @@ async function setup({
       return [...profiles];
     }),
   };
-  const snapshot = {
+  let snapshot = {
     status: "ready",
     generation: 1,
     scope: "s",
@@ -297,14 +297,29 @@ async function setup({
   };
   const host = {
     prepareRemoteAgentAuthorization: vi.fn(async () => auth),
-    ...(gateway && { webhookGateway }),
+    // Like the app's host, a new object on each read.
+    get webhookGateway() {
+      return gateway ? { ...webhookGateway } : undefined;
+    },
     ...(clipboard && {
       writeClipboardText: vi.fn(async (_text: string) => {}),
     }),
   };
   hotkey = createTrigger();
+  const relayListeners = new Set<() => void>();
+  const rerender = () =>
+    act(async () => {
+      snapshot = { ...snapshot };
+      for (const listener of relayListeners) listener();
+    });
   const Settings = webhookSettings({
-    relay: { snapshot: () => snapshot, subscribe: () => () => {} },
+    relay: {
+      snapshot: () => snapshot,
+      subscribe: (listener: () => void) => {
+        relayListeners.add(listener);
+        return () => relayListeners.delete(listener);
+      },
+    },
     host,
     keys: agentKeys(identity as unknown as SignInServer),
     create: hotkey,
@@ -324,6 +339,7 @@ async function setup({
     session,
     profiles,
     release,
+    rerender,
   };
 }
 
@@ -1436,4 +1452,64 @@ it("keeps typed expressions when the secret is reset while they are being edited
     revision: 6,
     message_expr: "payload.typed",
   });
+});
+
+it("doesn't reload the list when the page renders again", async () => {
+  const { webhookGateway, rerender } = await setup({
+    creating: false,
+    registrations: [registration(CREATED, AGENT)],
+  });
+  await detailPane();
+  await rerender();
+  await rerender();
+  expect(webhookGateway.listIntegrations).toHaveBeenCalledTimes(1);
+});
+
+it("edits a new webhook's expressions after its secret was saved on the create form", async () => {
+  const registrations: GatewayIntegration[] = [];
+  const { webhookGateway } = await setup({ registrations });
+  await ready();
+  webhookGateway.createIntegration.mockImplementationOnce(async () => {
+    registrations.push({
+      ...registration(CREATED, AGENT),
+      settings: { revision: 1, config: savedConfig },
+    });
+    return { id: CREATED, delivery_url: URL_ };
+  });
+  webhookGateway.putIntegrationSecret.mockImplementationOnce(
+    async (_relay: string, id: string, body: Record<string, unknown>) => ({
+      id,
+      delivery_url: URL_,
+      ...savedConfig,
+      revision: body.revision,
+    }),
+  );
+  create();
+  fireEvent.change(await screen.findByLabelText("Signing secret"), {
+    target: { value: "from-pagerduty" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save secret" }));
+  await screen.findByText("Secret saved. It can't be read back.");
+  fireEvent.click(
+    await within(integrations()).findByRole("button", { name: /^PagerDuty/ }),
+  );
+  const detail = await detailPane();
+  fireEvent.click(detail.getByRole("button", { name: "Edit expressions" }));
+  fireEvent.click(detail.getByRole("button", { name: "Save expressions" }));
+  await detail.findByText("Expressions saved.");
+  expect(webhookGateway.putIntegration.mock.calls[0]?.[2]).toMatchObject({
+    revision: 3,
+  });
+});
+
+it("describes a custom sender's setup without naming a product", async () => {
+  await setup();
+  await ready();
+  await choose("Provider", "Custom");
+  expect(screen.queryByText(/Custom shows/)).toBeNull();
+  screen.getByText(/save the secret your sender signs its requests with/);
+  create();
+  await screen.findByText("Send your webhook requests to this URL:");
+  screen.getByText("Paste the secret your sender signs its requests with.");
+  expect(screen.queryByText(/In Custom/)).toBeNull();
 });

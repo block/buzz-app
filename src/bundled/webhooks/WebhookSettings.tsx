@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { Host } from "../../features/host/service";
 import { useRelayConnection } from "../../features/relay/react";
 import type { RelayData } from "../../features/relay/service";
@@ -24,6 +30,7 @@ import {
   expressionsBody,
   gatewayMessage,
   httpsOrigin,
+  isVendor,
   type IntegrationSettings,
   integrationSettings,
   listGatewayIntegrations,
@@ -138,6 +145,7 @@ function Secret({
   onSaved?: ((settings: unknown) => void) | undefined;
   reset?: boolean;
 }) {
+  const vendor = isVendor(provider);
   const [editing, setEditing] = useState(!reset);
   const [revision, setRevision] = useState(initialRevision);
   const [secret, setSecret] = useState("");
@@ -235,8 +243,10 @@ function Secret({
         label={reset ? "New signing secret" : "Signing secret"}
         description={
           reset
-            ? `Paste the new secret from ${provider.name}. Saving replaces the current secret immediately.`
-            : `Paste the secret ${provider.name} shows after you create the subscription.`
+            ? `${vendor ? `Paste the new secret from ${provider.name}.` : "Paste the new secret your sender signs its requests with."} Saving replaces the current secret immediately.`
+            : vendor
+              ? `Paste the secret ${provider.name} shows after you create the subscription.`
+              : "Paste the secret your sender signs its requests with."
         }
       >
         <Input
@@ -517,9 +527,11 @@ function Form({
   keys,
   community,
   onRegistered,
+  onSecretSaved,
 }: Shared & {
   community: string;
   onRegistered: () => void;
+  onSecretSaved: (id: string, settings: unknown) => void;
 }) {
   const relay = httpsOrigin(community);
   const first = PROVIDERS[0];
@@ -751,8 +763,9 @@ function Form({
             </Field>
           ) : (
             <p className={styles.help}>
-              {provider.name} shows a signing secret after you add the webhook
-              there. Save it here right after you create the webhook.
+              {isVendor(provider)
+                ? `${provider.name} shows a signing secret after you add the webhook there. Save it here right after you create the webhook.`
+                : "To have deliveries verified, save the secret your sender signs its requests with right after you create the webhook."}
             </p>
           )}
         </fieldset>
@@ -807,7 +820,9 @@ function Form({
             </span>
           </h4>
           <p className={styles.help}>
-            In {provider.name}, add a webhook subscription with this URL:
+            {isVendor(provider)
+              ? `In ${provider.name}, add a webhook subscription with this URL:`
+              : "Send your webhook requests to this URL:"}
           </p>
           <WebhookUrl url={registered.url} copyText={host.writeClipboardText} />
           {provider.secret === "optional" && (
@@ -817,6 +832,9 @@ function Form({
               provider={provider}
               integrationId={registered.integrationId}
               initialRevision={registered.revision}
+              onSaved={(saved) =>
+                onSecretSaved(registered.integrationId, saved)
+              }
             />
           )}
         </div>
@@ -1351,6 +1369,7 @@ function Webhooks({
             setSelected(CREATE);
             setRevision((count) => count + 1);
           }}
+          onSecretSaved={updateSettings}
         />
       </section>
       {current && (
@@ -1385,7 +1404,9 @@ function WebhookSettings({ relay, host, keys, create }: Services) {
       ? { ...connection, origin: connection.origin }
       : undefined;
   const advertised = useGateway(host, connected?.origin);
-  const gateway = host.webhookGateway;
+  // The host builds this object on each read; one per host keeps the list
+  // from reloading on every render.
+  const gateway = useMemo(() => host.webhookGateway, [host]);
   return (
     <section aria-label="Webhooks" className={styles.settings}>
       <Header title="Webhooks" />

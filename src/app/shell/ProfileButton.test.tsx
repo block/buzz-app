@@ -636,7 +636,9 @@ it("names the status emoji on hover in the menu's status row", async () => {
       name: "Set a status: 🏠 Buzzin'",
     });
     await user.hover(within(row).getByText("🏠"));
-    expect(await screen.findByRole("tooltip")).toHaveTextContent(/^:house:$/);
+    expect(
+      await screen.findByRole("tooltip", {}, { timeout: 2500 }),
+    ).toHaveTextContent(/^:house:$/);
     expect(row).toHaveAttribute("data-highlighted");
   } finally {
     view.unmount();

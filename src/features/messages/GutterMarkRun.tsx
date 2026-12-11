@@ -59,62 +59,172 @@ function textEdge(row: HTMLElement, last: boolean) {
 
 type Gap = { before: number; after: number; left: number; right: number };
 
-/** Keeps each mark, count chip and badge included, off the New messages line
- * beside its seam. Offsets are relative to the run's top before padding, as
- * the seam measurement reads them: `p` is the bottom of the face above and
- * `n` the top of the face below. */
-function clearNewMessagesLine(
+/** The edge of a neighboring row's painted content within a horizontal band:
+ * text, media and boxes with a fill, border or shadow, such as a bubble, a
+ * relayed line's pill or a thread summary. Popovers float above the timeline,
+ * and hidden or clipped parts (screen reader text, an ellipsis's overflow)
+ * paint nothing there, so none of them count. */
+function paintedEdge(
+  row: HTMLElement,
+  band: { left: number; right: number },
+  last: boolean,
+) {
+  const styles = new Map<Element, CSSStyleDeclaration>();
+  const style = (element: Element) => {
+    let computed = styles.get(element);
+    if (!computed) {
+      computed = getComputedStyle(element);
+      styles.set(element, computed);
+    }
+    return computed;
+  };
+  let edge: number | undefined;
+  const add = (from: Element, box: DOMRect) => {
+    let { left, right, top, bottom } = box;
+    for (
+      let parent: Element | null = from;
+      parent && parent !== row.parentElement;
+      parent = parent.parentElement
+    ) {
+      const computed = style(parent);
+      if (
+        computed.overflowX === "visible" &&
+        computed.overflowY === "visible" &&
+        computed.clipPath === "none" &&
+        computed.clip === "auto"
+      )
+        continue;
+      const clip = parent.getBoundingClientRect();
+      left = Math.max(left, clip.left);
+      right = Math.min(right, clip.right);
+      top = Math.max(top, clip.top);
+      bottom = Math.min(bottom, clip.bottom);
+    }
+    // A 1px box is how visually hidden text keeps its place.
+    if (right - left <= 1 || bottom - top <= 1) return;
+    if (right <= band.left || left >= band.right) return;
+    const at = last ? bottom : top;
+    edge =
+      edge === undefined ? at : last ? Math.max(edge, at) : Math.min(edge, at);
+  };
+  const walker = document.createTreeWalker(
+    row,
+    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+    {
+      acceptNode(node) {
+        if (node.nodeType === Node.TEXT_NODE)
+          return node.textContent?.trim()
+            ? NodeFilter.FILTER_ACCEPT
+            : NodeFilter.FILTER_REJECT;
+        const element = node as Element;
+        if (element.hasAttribute("popover")) return NodeFilter.FILTER_REJECT;
+        const computed = style(element);
+        return computed.display === "none" || computed.opacity === "0"
+          ? NodeFilter.FILTER_REJECT
+          : NodeFilter.FILTER_ACCEPT;
+      },
+    },
+  );
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const parent = node.parentElement;
+    if (node.nodeType === Node.TEXT_NODE) {
+      if (!parent || style(parent).visibility !== "visible") continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      if (typeof range.getClientRects === "function")
+        for (const box of Array.from(range.getClientRects())) add(parent, box);
+      continue;
+    }
+    const element = node as Element;
+    const box = element.getBoundingClientRect();
+    if (box.right <= band.left || box.left >= band.right) continue;
+    const computed = style(element);
+    if (
+      computed.visibility === "visible" &&
+      (/^(img|svg|video|canvas)$/i.test(element.tagName) ||
+        !/(?:transparent|[,/]\s*0\))$/.test(computed.backgroundColor) ||
+        computed.backgroundImage !== "none" ||
+        computed.boxShadow !== "none" ||
+        Number.parseFloat(computed.borderTopWidth) > 0 ||
+        Number.parseFloat(computed.borderBottomWidth) > 0)
+    )
+      add(element, box);
+  }
+  return edge;
+}
+
+/** Keeps each mark, count chip and badge included, off what borders its seam:
+ * the neighboring rows' painted content, a divider above the run and the New
+ * messages line. The seam measurement places marks first; this only moves a
+ * mark that would overlap, so other placements are unchanged. */
+function clearObstacles(
   list: HTMLElement,
   node: HTMLElement,
+  before: HTMLElement | undefined,
+  after: HTMLElement | undefined,
   y: number,
   total: number,
   gap: Gap,
-  faces: ReadonlyMap<
-    "left" | "right",
-    { p: number | undefined; n: number | undefined }
-  >,
 ) {
+  const clear = 2;
   const line = list
     .querySelector("[data-new-messages-boundary]")
     ?.getBoundingClientRect();
-  if (!line) return;
-  const clear = 2;
-  for (const [side, { p, n }] of faces) {
-    const mark = node.querySelector<HTMLElement>(
-      `[data-gutter-side="${side}"]`,
-    );
-    if (!mark) continue;
+  // Dividers draw their rules with pseudo elements, so they count whole.
+  const siblings = [...(node.parentElement?.children ?? [])];
+  const dividers = siblings
+    .slice(0, siblings.indexOf(node))
+    .map((divider) => divider.getBoundingClientRect());
+  for (const mark of node.querySelectorAll<HTMLElement>(
+    ":scope > [data-gutter-side]",
+  )) {
+    const side = mark.dataset.gutterSide as "left" | "right";
     const pill = mark.getBoundingClientRect();
     const boxes = [mark, ...mark.querySelectorAll("*")].map((part) =>
       part.getBoundingClientRect(),
     );
+    const band = {
+      left: Math.min(...boxes.map((box) => box.left)) - clear,
+      right: Math.max(...boxes.map((box) => box.right)) + clear,
+    };
     const center = (pill.top + pill.bottom) / 2;
     const up = center - Math.min(...boxes.map((box) => box.top));
     const down = Math.max(...boxes.map((box) => box.bottom)) - center;
-    // The mark's center sits at before + slide; rows below the run move with
-    // its padding.
-    if (line.top < y) {
-      // Above the seam: the line opens a new run, so lower the mark.
-      const slide = Math.ceil(line.bottom - y + clear + up - gap.before);
-      if (slide <= gap[side]) continue;
-      gap[side] = slide;
-      if (n !== undefined)
-        gap.after = Math.max(gap.after, Math.ceil(slide + down + clear - n));
-    } else {
-      // Below the seam: the line follows the run, so raise the mark, and
-      // open the seam when a face above leaves no room.
-      const below = line.top - y - total;
-      let slide = Math.floor(gap.after + below - down - clear);
-      if (slide >= gap[side]) continue;
-      if (p !== undefined && gap.before + slide - up < p + clear) {
-        slide = Math.ceil(p + clear + up - gap.before);
-        gap.after = Math.max(
-          gap.after,
-          Math.ceil(slide + down + clear - below),
-        );
-      }
-      gap[side] = slide;
+    // Edges above are relative to the run's top, which stays put; edges below
+    // are relative to its bottom, which moves with its padding.
+    const aboveEdges = [
+      before && paintedEdge(before, band, true),
+      ...dividers
+        .filter((box) => box.right > band.left && box.left < band.right)
+        .map((box) => box.bottom),
+      line && line.top < y ? line.bottom : undefined,
+    ].filter((edge): edge is number => edge !== undefined);
+    const belowEdges = [
+      after && paintedEdge(after, band, false),
+      line && line.top >= y ? line.top : undefined,
+    ].filter((edge): edge is number => edge !== undefined);
+    const above = aboveEdges.length ? Math.max(...aboveEdges) - y : undefined;
+    const below = belowEdges.length
+      ? Math.min(...belowEdges) - y - total
+      : undefined;
+    let at = gap.before + gap[side];
+    if (above !== undefined && at - up < above + clear)
+      at = Math.ceil(above + clear + up);
+    if (
+      below !== undefined &&
+      at + down > gap.before + gap.after + below - clear
+    ) {
+      const raised = Math.floor(gap.before + gap.after + below - clear - down);
+      at =
+        above === undefined || raised - up >= above + clear
+          ? raised
+          : Math.ceil(above + clear + up);
+      gap.after = Math.max(
+        gap.after,
+        Math.ceil(at + down + clear - gap.before - below),
+      );
     }
+    gap[side] = at - gap.before;
   }
 }
 const emptyGap: Gap = { before: 0, after: 0, left: 0, right: 0 };
@@ -306,10 +416,6 @@ export function GutterMarkRun({
       // commit of the result from the first one.
       const { top: y, height: total } = node.getBoundingClientRect();
       const result = { ...emptyGap };
-      const faces = new Map<
-        "left" | "right",
-        { p: number | undefined; n: number | undefined }
-      >();
       for (const side of sides.split(",") as ("left" | "right")[]) {
         const faceEdge = (row: HTMLElement | undefined, last: boolean) => {
           if (!row) return;
@@ -334,7 +440,6 @@ export function GutterMarkRun({
         };
         const p = faceEdge(before, true),
           n = faceEdge(after, false);
-        faces.set(side, { p, n });
         const nearP = p !== undefined && -p < 14;
         const nearN = n !== undefined && n < 14;
         result.before = Math.max(result.before, nearP ? 6 : 0);
@@ -347,7 +452,7 @@ export function GutterMarkRun({
               ? Math.min(0, (n ?? 0) - 16 + result.after)
               : 0;
       }
-      clearNewMessagesLine(list, node, y, total, result, faces);
+      clearObstacles(list, node, before, after, y, total, result);
       const unchanged = Object.keys(result).every(
         (key) =>
           appliedGap.current[key as keyof Gap] === result[key as keyof Gap],

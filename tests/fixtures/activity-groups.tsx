@@ -23,6 +23,10 @@ const splitDays = new URLSearchParams(location.search).has("split-days");
 const tailHistory = new URLSearchParams(location.search).has("tail-history");
 // Peer rows from this ID on are unread, so the New messages line lands there.
 const newMessages = new URLSearchParams(location.search).get("new-messages");
+// A one-line relayed row follows the viewer's titles, under a thread summary.
+const relayedNeighbor = new URLSearchParams(location.search).has(
+  "relayed-neighbor",
+);
 // Follows the system scheme, so its screenshots can show both themes.
 const appearance = titles ? createAppearance() : undefined;
 const viewer = keypair();
@@ -45,7 +49,7 @@ const owner = createRelaySession({
       ),
     ),
 });
-if (relayed !== null) owner.session.channels.ensureList();
+if (relayed !== null || relayedNeighbor) owner.session.channels.ensureList();
 const unreadFrom = (rows: readonly ChannelMessage[]) => {
   const first = rows.findIndex((row) => row.id === newMessages);
   return new Set(first < 0 ? [] : rows.slice(first).map((row) => row.id));
@@ -128,7 +132,17 @@ function Fixture() {
                 content: `Earlier message ${i}`,
               }))
             : []),
-          { ...update(0, false), content: "Ordinary chat message" },
+          {
+            ...update(0, false),
+            content: "Ordinary chat message",
+            ...(relayedNeighbor
+              ? {
+                  id: "5".repeat(64),
+                  replyCount: 11,
+                  participants: [agent, owner.session.viewer],
+                }
+              : {}),
+          },
           {
             ...update(1, false),
             // Thread read state is keyed by event ID.
@@ -156,14 +170,28 @@ function Fixture() {
             ? [
                 {
                   ...update(3, false),
+                  ...(relayedNeighbor
+                    ? { authorId: owner.session.viewer }
+                    : {}),
                   threadTitle: true,
                   content: "Third title",
                 },
-                {
-                  ...update(4, false),
-                  id: "4".repeat(64),
-                  content: "The surrounding conversation continues here.",
-                },
+                relayedNeighbor
+                  ? {
+                      ...update(4, false),
+                      id: "4".repeat(64),
+                      authorId: owner.session.viewer,
+                      content:
+                        "WORKER REPORT: candidate ready for review. The checks passed and the branch is up to date.",
+                      relayedFrom: { agent, channelId: source, verified: true },
+                      replyCount: 2,
+                      participants: [agent],
+                    }
+                  : {
+                      ...update(4, false),
+                      id: "4".repeat(64),
+                      content: "The surrounding conversation continues here.",
+                    },
               ]
             : []),
         ]

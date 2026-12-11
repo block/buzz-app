@@ -112,13 +112,13 @@ impl ToolCredentials {
     }
 }
 
-/// What a running process holds until it has exited.
+/// What a running process holds until it has exited; each releases on drop.
 #[derive(Default)]
 struct Leases {
     /// Holds managed deletion back while an attachment read runs.
-    read: Option<crate::host_files::FileReadLease>,
+    _read: Option<crate::host_files::FileReadLease>,
     /// Keeps the managed version it runs from installed.
-    version: Option<crate::managed_lease::VersionLease>,
+    _version: Option<crate::managed_lease::VersionLease>,
 }
 
 #[derive(Clone, Default)]
@@ -664,8 +664,8 @@ pub(crate) async fn plugin_host_process_spawn<R: tauri::Runtime>(
         credential,
         on_event,
         Leases {
-            read: read_lease,
-            version: version_lease,
+            _read: read_lease,
+            _version: version_lease,
         },
         claude_hooks,
         launch,

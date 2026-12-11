@@ -2,6 +2,10 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
 import { Badge } from "../../shared/design-system/ui/Badge";
 import { Button } from "../../shared/design-system/ui/Button";
+import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
+import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
+import { WarningCircleIcon } from "../../shared/design-system/icons";
+import { relativeTimestamp } from "../../shared/relative-timestamp";
 import type {
   BackfillAction,
   BackfillControlDto,
@@ -11,7 +15,7 @@ import type {
   StaffRequest,
 } from "../../features/relay-staff/contract";
 import { describe, useRead, useSession, useWrite } from "./session";
-import { absoluteTime, Loaded, Row, time } from "./ui";
+import { absoluteTime, Loaded, time } from "./ui";
 
 type Control = Extract<StaffRequest, { route: "controlBackfill" }>;
 
@@ -92,11 +96,17 @@ export function Backfills() {
       action,
       requestId: crypto.randomUUID(),
     });
+  const last = useLastControl(write);
+  // The last action shows on its backfill's row. Without that row (the list
+  // failed or no longer has it) it shows above, with its recovery.
+  const onRow =
+    last !== null &&
+    list.state === "ok" &&
+    list.value.backfills.some(({ id }) => id === last.id);
 
-  // The last action and its recovery stay visible when the list fails.
   return (
     <div className="flex flex-col gap-4">
-      <LastControl write={write} />
+      {last && !onRow && last.node}
       <Loaded
         read={list}
         onRetry={reload}
@@ -118,9 +128,13 @@ export function Backfills() {
                 No backfills are registered.
               </p>
             ) : (
-              <ul className="flex flex-col gap-2">
+              <ul className="flex flex-col gap-4">
                 {backfills.map((backfill) => (
-                  <Backfill key={backfill.id} backfill={backfill}>
+                  <Backfill
+                    key={backfill.id}
+                    backfill={backfill}
+                    feedback={last?.id === backfill.id ? last.node : undefined}
+                  >
                     {canMutate &&
                       actions(backfill).map((action) => {
                         const missing =
@@ -133,7 +147,9 @@ export function Backfills() {
                           <Button
                             key={action}
                             size="sm"
-                            variant="ghost"
+                            variant={
+                              action === "start" ? "prominent" : "subtle"
+                            }
                             aria-label={`${LABELS[action]} ${backfill.id}`}
                             title={missing ? NOT_IN_BUILD : undefined}
                             // The loading button keeps focus; a missing one
@@ -190,16 +206,12 @@ const actions = (backfill: BackfillDto) =>
   );
 
 /**
- * The last action's result. One the relay did not confirm, or a validation
- * still running, stays held: Send again repeats its request ID, Discard gives
- * it up. While Send again is in flight the last result stays shown, so focus
- * and context stay where they were.
+ * The last action's result, for the backfill it names. One the relay did not
+ * confirm, or a validation still running, stays held: Send again repeats its
+ * request ID, Discard gives it up. While Send again is in flight the last
+ * result stays shown, so focus and context stay where they were.
  */
-function LastControl({
-  write,
-}: {
-  write: ReturnType<typeof useWrite<Control>>;
-}) {
+function useLastControl(write: ReturnType<typeof useWrite<Control>>) {
   const { held, busy, frozen } = write;
   const last = useRef<{ outcome: StaffOutcome<unknown>; sent: Control }>(null);
   if (!busy && held?.outcome && held.sent)
@@ -226,81 +238,162 @@ function LastControl({
       detail,
       replayed,
     } = outcome.value as BackfillControlDto;
-    return (
+    return {
+      id: sent.id,
+      node: (
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="text-body-sm" role="status">
+            {what}: {OUTCOMES[result]}
+            {detail ? ` (${detail})` : ""}
+            {replayed ? ". This repeats an earlier answer." : "."}
+          </p>
+          {recovery}
+        </div>
+      ),
+    };
+  }
+  return {
+    id: sent.id,
+    node: (
       <div className="flex flex-wrap items-center gap-2">
-        <p className="text-body-sm" role="status">
-          {what}: {OUTCOMES[result]}
-          {detail ? ` (${detail})` : ""}
-          {replayed ? ". This repeats an earlier answer." : "."}
+        <p
+          className="flex items-center gap-1.5 text-body-sm text-danger"
+          role="alert"
+        >
+          <WarningCircleIcon /> {what}: {describe(outcome.failure)}
         </p>
         {recovery}
       </div>
-    );
-  }
+    ),
+  };
+}
+
+/** A source position as the definition records it. */
+const position = (value: unknown) =>
+  value === null || value === undefined ? "—" : JSON.stringify(value);
+
+/** A past instant as "3 hours ago", with the exact time on hover. */
+function Ago({ at }: { at: string }) {
+  const ms = new Date(at).getTime();
+  if (Number.isNaN(ms)) return <>{at}</>;
+  return <span title={absoluteTime(at)}>{relativeTimestamp(ms / 1000)}</span>;
+}
+
+/** A labelled value in a backfill's summary strip. */
+function Fact({
+  label,
+  children,
+  mono,
+}: {
+  label: string;
+  children: ReactNode;
+  mono?: boolean;
+}) {
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <p className="text-body-sm text-danger" role="alert">
-        {what}: {describe(outcome.failure)}
-      </p>
-      {recovery}
+    <div className="flex min-w-0 flex-col gap-0.5">
+      <span className="text-caption text-secondary">{label}</span>
+      <span className={`text-body-sm ${mono ? "truncate font-mono" : ""}`}>
+        {children}
+      </span>
     </div>
   );
 }
 
-/** A source position as the definition records it; none shows as a dash. */
-const position = (value: unknown) =>
-  value === null || value === undefined ? null : JSON.stringify(value);
-
+/**
+ * One backfill as a settings group: its header row with the actions, a
+ * summary strip, then only the rows its state needs.
+ */
 function Backfill({
   backfill: b,
+  feedback,
   children,
 }: {
   backfill: BackfillDto;
+  feedback: ReactNode;
   children: ReactNode;
 }) {
   const check = b.diagnosticValidation;
+  const retry =
+    b.attempts > 0 || b.retryAt
+      ? [
+          b.attempts > 0 ? `Attempt ${b.attempts}.` : null,
+          b.retryAt ? `Next retry ${absoluteTime(b.retryAt)}.` : null,
+        ]
+          .filter(Boolean)
+          .join(" ")
+      : null;
   return (
-    <li className="flex flex-col gap-1.5 rounded-md border px-3 py-2.5">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="font-mono text-body-sm">{b.id}</span>
-        <Badge tone={TONES[b.state]}>{b.state}</Badge>
-        {!b.inBuild && <Badge tone="warning">not in this build</Badge>}
-        {b.gatesReadiness && <Badge>gates readiness</Badge>}
-        <span className="flex flex-1 justify-end gap-1">{children}</span>
-      </div>
-      {b.description && (
-        <p className="text-body-sm text-secondary">{b.description}</p>
-      )}
-      <Row label="Items">{b.items}</Row>
-      <Row label="Batches">{b.batches}</Row>
-      <Row label="Bound" mono>
-        {position(b.upperBound)}
-      </Row>
-      <Row label="Checkpoint" mono>
-        {position(b.checkpoint)}
-      </Row>
-      {b.attempts > 0 && <Row label="Attempts">{b.attempts}</Row>}
-      {b.retryAt && <Row label="Next retry">{absoluteTime(b.retryAt)}</Row>}
-      {b.lastError && <Row label="Last error">{b.lastError}</Row>}
-      {b.validation && (
-        <Row label="Validation">
-          {`${b.validation.outcome === "success" ? "passed" : "failed"} ${time(b.validation.at)}`}
-          {b.validation.detail ? `: ${b.validation.detail}` : ""}
-        </Row>
-      )}
-      {check && (
-        <Row label="Last check">
-          {`${OUTCOMES[check.outcome]} ${time(check.at)}`}
-          {check.detail ? `: ${check.detail}` : ""}
-        </Row>
-      )}
-      {b.claim && (
-        <Row label="Worker" mono>
-          {b.claim.owner}
-        </Row>
-      )}
-      <Row label="Started">{b.startedAt ? time(b.startedAt) : null}</Row>
-      {b.completedAt && <Row label="Completed">{time(b.completedAt)}</Row>}
+    <li>
+      <SettingsGroup>
+        <PreferenceRow
+          title={
+            <span className="flex flex-wrap items-center gap-2">
+              <span className="font-mono">{b.id}</span>
+              <Badge tone={TONES[b.state]}>{b.state}</Badge>
+              {!b.inBuild && <Badge tone="warning">not in this build</Badge>}
+              {b.gatesReadiness && <Badge>gates readiness</Badge>}
+            </span>
+          }
+          subtitle={b.description || undefined}
+          trailing={<span className="flex items-center gap-1">{children}</span>}
+          feedback={feedback || undefined}
+        />
+        <div className="grid grid-cols-4 gap-4 py-3">
+          <Fact label="Items">{b.items.toLocaleString()}</Fact>
+          <Fact label="Batches">{b.batches.toLocaleString()}</Fact>
+          {b.completedAt ? (
+            <Fact label="Completed">
+              <Ago at={b.completedAt} />
+            </Fact>
+          ) : (
+            <Fact label="Started">
+              {b.startedAt ? <Ago at={b.startedAt} /> : "Not started"}
+            </Fact>
+          )}
+          {b.validation ? (
+            <Fact label="Validation">
+              {b.validation.outcome === "success" ? "Passed " : "Failed "}
+              {b.validation.at && <Ago at={b.validation.at} />}
+            </Fact>
+          ) : (
+            <Fact label="Worker" mono={b.claim !== null}>
+              {b.claim?.owner ?? "—"}
+            </Fact>
+          )}
+        </div>
+        {b.lastError ? (
+          <PreferenceRow
+            tone="danger"
+            title={b.lastError}
+            subtitle={retry ?? undefined}
+          />
+        ) : (
+          retry && <PreferenceRow title="Retry" subtitle={retry} />
+        )}
+        {b.validation?.detail && (
+          <PreferenceRow
+            title="Validation detail"
+            subtitle={b.validation.detail}
+          />
+        )}
+        {check && (
+          <PreferenceRow
+            title="Last check"
+            subtitle={`${OUTCOMES[check.outcome]} ${time(check.at)}${check.detail ? `: ${check.detail}` : ""}`}
+          />
+        )}
+        {b.startedAt && (
+          <PreferenceRow
+            title="Details"
+            subtitle={
+              <span className="font-mono">
+                Bound <span>{position(b.upperBound)}</span> · Checkpoint{" "}
+                <span>{position(b.checkpoint)}</span>
+              </span>
+            }
+          />
+        )}
+      </SettingsGroup>
     </li>
   );
 }

@@ -4009,7 +4009,7 @@ it("a backfill that never started offers no Validate, and a deferred retry shows
   expect(
     screen.queryByRole("button", { name: "Validate a" }),
   ).not.toBeInTheDocument();
-  expect(screen.getByText("Next retry")).toBeInTheDocument();
+  expect(screen.getByText(/Next retry/)).toBeInTheDocument();
 });
 
 it("Send again keeps focus and the last result while its resend is in flight", async () => {

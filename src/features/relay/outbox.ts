@@ -603,6 +603,10 @@ export function createOutbox(
             ? "failed"
             : "unknown",
       ...(item.error ? { error: clip(item.error) } : {}),
+      // A refusal survives a restart: a retry is what clears it.
+      ...(item.delivery === "failed" && item.refused === true
+        ? { refused: true as const }
+        : {}),
     });
   }
   function retireFulfilled(id: string) {

@@ -1,11 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import { createMessages } from "./messages";
 import { createOutbox, type OutboxStorage } from "./outbox";
-import type { EventData } from "./events";
+import { eventDto, type EventData } from "./events";
 import { foldMessages } from "./fold";
 import { MessageProjection } from "./message-projection";
 import { createRelayProfiler } from "./profiling";
 import { shareMessageRows } from "./row-identity";
+import type { ProfileQueries } from "./profile-directory";
+import { createHash } from "node:crypto";
+import { schnorr } from "@noble/curves/secp256k1.js";
+import { bytesToHex } from "nostr-tools/utils";
 import { keypair, message, signed } from "./testing";
 
 const relay = keypair(),
@@ -173,9 +177,39 @@ describe("cross-client rich content compatibility", () => {
       ["e", original.id, "", "reply"],
     ]);
     const theirs = message(keypair(), channel, "Not mine", 13);
+    // The viewer is an agent whose profile attests its owner. The owner
+    // cache is cold, so only a profile read finds the owner.
+    const owner = keypair();
+    const attested = eventDto(
+      signed(alice, {
+        kind: 0,
+        created_at: 1,
+        content: "{}",
+        tags: [
+          [
+            "auth",
+            owner.pubkey,
+            "",
+            bytesToHex(
+              schnorr.sign(
+                createHash("sha256")
+                  .update(`nostr:agent-auth:${alice.pubkey}:`)
+                  .digest(),
+                owner.secret,
+              ),
+            ),
+          ],
+        ],
+      }),
+    );
+    const profiles = {
+      ensure: async () => {},
+      event: (pubkey: string) =>
+        pubkey === alice.pubkey ? attested : undefined,
+      owner: () => undefined,
+    } as unknown as ProfileQueries;
     // An agent's message its owner edited: copying the agent's own body
     // would roll the owner's edit back.
-    const owner = keypair();
     const owned = message(alice, channel, "Draft from the agent", 16);
     const ownerEdit = signed(owner, {
       kind: 40003,
@@ -186,6 +220,28 @@ describe("cross-client rich content compatibility", () => {
         ["e", owned.id],
       ],
     });
+    // The owner's edit changed the attachment, and a later edit from a
+    // client that drops imeta changed only the text: the row shows the
+    // owner's attachment, which a withdrawal must keep.
+    const before = [
+      "imeta",
+      "url https://example.org/before.png",
+      "m image/png",
+    ];
+    const after = ["imeta", "url https://example.org/after.png", "m image/png"];
+    const pictured = message(alice, channel, "Diagram", 20);
+    const pictureEdit = (key: typeof alice, at: number, tags: string[][]) =>
+      signed(key, {
+        kind: 40003,
+        content: "Diagram, revised",
+        created_at: at,
+        tags: [["h", channel], ["e", pictured.id], ...tags],
+      });
+    const pictureEdits = [
+      pictureEdit(alice, 21, [before]),
+      pictureEdit(owner, 22, [after]),
+      pictureEdit(alice, 23, []),
+    ];
     const gone = message(alice, channel, "Deleted", 14);
     const removal = signed(alice, {
       kind: 5,
@@ -208,12 +264,16 @@ describe("cross-client rich content compatibility", () => {
       removal,
       owned,
       ownerEdit,
+      pictured,
+      ...pictureEdits,
     ];
     const messages = createMessages(
       outbox,
       alice.pubkey,
       (id) =>
-        [original, media, reply, theirs, gone, owned].find((e) => e.id === id),
+        [original, media, reply, theirs, gone, owned, pictured].find(
+          (e) => e.id === id,
+        ),
       // The emoji catalog no longer has :party:.
       () => [],
       () => {},
@@ -221,15 +281,15 @@ describe("cross-client rich content compatibility", () => {
       undefined,
       undefined,
       undefined,
+      profiles,
       undefined,
       undefined,
       undefined,
-      undefined,
-      async (target) => {
+      async (target, verified) => {
         const row = foldMessages(channel, relay.pubkey, relayHeld, {
           includeReplies: true,
           agentOwner: (pubkey) =>
-            pubkey === alice.pubkey ? owner.pubkey : undefined,
+            pubkey === alice.pubkey ? verified : undefined,
         }).find((item) => item.id === target.id);
         return row && { row, events: relayHeld };
       },
@@ -262,6 +322,13 @@ describe("cross-client rich content compatibility", () => {
     // deleted since it loaded, and one showing its agent owner's edit.
     for (const event of [media, reply, theirs, gone, owned])
       await expect(messages.setThreadTitle(event, true)).rejects.toThrow();
+    const withdrawn = await messages.setThreadTitle(pictured, false);
+    expect(
+      outbox
+        .snapshot()
+        .find((item) => item.event.id === withdrawn)
+        ?.event.tags.filter(([name]) => name === "imeta"),
+    ).toEqual([after]);
   });
 });
 

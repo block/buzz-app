@@ -3593,6 +3593,7 @@ export function createRelaySession(
         transport
           ? async (
               original: EventData,
+              owner: string | undefined,
             ): Promise<
               { row: ChannelMessage; events: readonly EventData[] } | undefined
             > => {
@@ -3612,8 +3613,26 @@ export function createRelaySession(
               // are read by `#e` alone, as a thread does: a deletion need not
               // carry the channel's `h` tag.
               const scope = { limit: 500, consistency: "strong" } as const;
-              // The read projects local writes into its result. One the relay
-              // refused is shown by no other client, so it can't be the body.
+              const overlays: readonly EventData[] = await session.read(
+                [{ kinds: [5, 9005, 40003], "#e": [original.id], ...scope }],
+                settings,
+              );
+              const edits = overlays.filter((event) => event.kind === 40003);
+              const removals: readonly EventData[] = edits.length
+                ? await session.read(
+                    [
+                      {
+                        kinds: [5, 9005],
+                        "#e": edits.map((event) => event.id),
+                        ...scope,
+                      },
+                    ],
+                    settings,
+                  )
+                : [];
+              // The reads project local writes into their results. One the
+              // relay refused, even during a read, is shown by no other
+              // client, so it can't be the body.
               const refused = new Set(
                 local().flatMap((item) =>
                   item.refused
@@ -3621,29 +3640,6 @@ export function createRelaySession(
                     : [],
                 ),
               );
-              const delivered = (events: readonly EventData[]) =>
-                events.filter((event) => !refused.has(event.id));
-              const overlays = delivered(
-                await session.read(
-                  [{ kinds: [5, 9005, 40003], "#e": [original.id], ...scope }],
-                  settings,
-                ),
-              );
-              const edits = overlays.filter((event) => event.kind === 40003);
-              const removals = edits.length
-                ? delivered(
-                    await session.read(
-                      [
-                        {
-                          kinds: [5, 9005],
-                          "#e": edits.map((event) => event.id),
-                          ...scope,
-                        },
-                      ],
-                      settings,
-                    ),
-                  )
-                : [];
               const unsent = local().flatMap(({ event, signed, refused }) =>
                 !refused &&
                 event.kind === 40003 &&
@@ -3655,9 +3651,9 @@ export function createRelaySession(
               );
               const events = [
                 ...new Map(
-                  [original, ...overlays, ...removals, ...unsent].map(
-                    (event) => [event.id, event],
-                  ),
+                  [original, ...overlays, ...removals, ...unsent]
+                    .filter((event) => !refused.has(event.id))
+                    .map((event) => [event.id, event]),
                 ).values(),
               ];
               const row = foldMessages(
@@ -3666,7 +3662,13 @@ export function createRelaySession(
                 events,
                 {
                   signingAuthority: transport.archiveAuthority,
-                  agentOwner: profiles.queries.owner,
+                  // Only this message's author matters, and its owner was
+                  // verified for this read rather than peeked from a cache.
+                  agentOwner: (pubkey) =>
+                    pubkey ===
+                    messageAuthor(original, transport.archiveAuthority)
+                      ? owner
+                      : undefined,
                 },
               ).find((item) => item.id === original.id);
               return row && { row, events };

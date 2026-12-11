@@ -316,14 +316,16 @@ function titleDecisionOnly(
 
 /** The NIP-TT decision edit of `event` that changes nothing else the fold
  * shows: the newest edit's content, trimmed as every edit must be, the
- * attachments and custom emoji the fold takes, and the newest observed edit's
- * created_at, which the edit must follow. `events` holds the edits and
- * deletions read for `event`; only edits by its signer count, so the caller
- * refuses a message whose shown edit is an agent owner's. */
+ * attachments of `attachmentSourceId` (the event the fold took them from,
+ * else `event`), the custom emoji the fold takes, and the newest observed
+ * edit's created_at, which the edit must follow. `events` holds the edits and
+ * deletions read for `event`; content comes only from its signer's edits, so
+ * the caller refuses a message whose shown edit is an agent owner's. */
 export function threadTitleDecision(
   event: EventData,
   events: readonly EventData[],
   claimed: boolean,
+  attachmentSourceId?: string,
 ): { content: string; tags: string[][]; after: number | undefined } {
   const about = (item: EventData, id: string) =>
     item.tags.some(([name, value]) => name === "e" && value === id);
@@ -347,7 +349,10 @@ export function threadTitleDecision(
     )
     .sort((a, b) => b.created_at - a.created_at || compareIds(a.id, b.id));
   const newest = edits[0];
-  const media = edits.find((edit) => has(edit, "imeta")) ?? event;
+  const media =
+    (attachmentSourceId !== undefined &&
+      events.find((item) => item.id === attachmentSourceId)) ||
+    event;
   const emoji = newest && has(newest, "emoji") ? newest : event;
   return {
     content: (newest?.content ?? event.content).trim(),

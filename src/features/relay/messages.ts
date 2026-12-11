@@ -93,9 +93,11 @@ export function createMessages(
    * resolved from `find` is reused between calls. */
   evidenceRevision?: () => string,
   /** A message as the relay holds it now, with this device's unsent edits of
-   * it: its row and the edits and deletions read. Undefined once deleted. */
+   * it: its row and the edits and deletions read, folding in edits by
+   * `owner`, its author's verified agent owner. Undefined once deleted. */
   currentMessage?: (
     message: EventData,
+    owner: string | undefined,
   ) => Promise<
     { row: ChannelMessage; events: readonly EventData[] } | undefined
   >,
@@ -110,6 +112,22 @@ export function createMessages(
     if (!outbox?.supports(kind))
       throw new Error("This connection cannot publish that operation");
     return outbox;
+  };
+  /** `author`'s agent owner, from its NIP-OA attestation in a profile read
+   * for this call, or undefined when it has none or it can't be verified. */
+  const verifiedOwner = async (author: string) => {
+    if (!profiles) return undefined;
+    await profiles.ensure([author]);
+    const profile = profiles.event?.(author);
+    if (
+      !profile ||
+      profile.pubkey !== author ||
+      profile.kind !== 0 ||
+      !hasEventProof(profile)
+    )
+      return undefined;
+    const owner = await attestedOwner(profile);
+    return profiles.event?.(author)?.id === profile.id ? owner : undefined;
   };
   const ownedMessage = (event: EventData) =>
     !!viewer && messageAuthor(event, signingAuthority) === viewer;
@@ -884,9 +902,14 @@ export function createMessages(
       if (!currentMessage)
         throw new Error("This connection can’t read the message’s edits");
       const outbox = writer(40003, channelId);
+      // An agent's owner can edit its messages. The owner is verified here,
+      // not peeked from a cache that may not have it yet.
+      const owner = await verifiedOwner(
+        messageAuthor(original, signingAuthority),
+      );
       // The body comes from the relay, never the caller or a window that may
       // have missed an edit: a stale body would roll that edit back.
-      const current = await currentMessage(original);
+      const current = await currentMessage(original, owner);
       if (!current) throw new Error("This message was deleted");
       const { row, events } = current;
       // An agent owner's edit shows, but a decision copies only the signer's
@@ -903,7 +926,12 @@ export function createMessages(
         throw new Error(
           "This message’s structured data can’t be kept in an edit",
         );
-      const decision = threadTitleDecision(original, events, claimed);
+      const decision = threadTitleDecision(
+        original,
+        events,
+        claimed,
+        row.attachmentSourceId,
+      );
       if (!decision.content.trim()) throw new Error("Message is empty");
       return outbox.send({
         kind: 40003,
@@ -926,16 +954,7 @@ export function createMessages(
       if (!original || !viewer || !profiles)
         throw new Error("Load the owned agent's message before editing it");
       const author = messageAuthor(original, signingAuthority);
-      await profiles.ensure([author]);
-      const profile = profiles.event?.(author);
-      if (
-        !profile ||
-        profile.pubkey !== author ||
-        profile.kind !== 0 ||
-        !hasEventProof(profile) ||
-        (await attestedOwner(profile)) !== viewer ||
-        profiles.event?.(author)?.id !== profile.id
-      )
+      if ((await verifiedOwner(author)) !== viewer)
         throw new Error("Only an agent's verified owner can edit its messages");
       const authorization = { agentId: author, ownerId: viewer };
       const { content, attachmentSourceId: source } =

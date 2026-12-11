@@ -451,6 +451,18 @@ it("replies keep their thread and its read state after the root leaves the windo
   ).not.toBeNull();
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(lookups()).toBe(asked);
+  const target = {
+    kind: "thread" as const,
+    channelId: "c0",
+    rootId: root.id,
+  };
+  expect(owner.capability.snapshot(target).observedCount).not.toBeNull();
+  // Deleted replies prove nothing either.
+  owner.accept(replies.map((r, i) => event(peer, 5, 40 + i, [["e", r.id]])));
+  expect(owner.capability.snapshot(target)).toMatchObject({
+    observedCount: null,
+    coverage: "unknown",
+  });
   // Once the replies leave too, nothing proves the thread any more.
   owner.accept(Array.from({ length: 4095 }, () => event(peer, 9, 30, [])));
   expect(

@@ -3737,6 +3737,32 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
 :where(html[data-message-density="compact"]) .message[data-stack-previous] {
   padding-top: var(--space-1);
 }
+/* A renderer that draws its own frame would touch the rows it stacks with, so
+   on those sides it keeps the 16px (compact: 12px) between ungrouped rows,
+   less what the stacked neighbour already pads. Activity and relayed bodies
+   keep their own rhythm. */
+.message[data-unboxed-row][data-stack-previous]:not(
+  :is(.audienceBody, .relayedBody) *
+) {
+  padding-top: var(--space-4);
+}
+.message[data-unboxed-row][data-stack-next]:not(
+  :is(.audienceBody, .relayedBody) *
+) {
+  padding-bottom: calc(var(--space-4) - var(--space-half));
+}
+:where(html[data-message-density="compact"])
+  .message[data-unboxed-row][data-stack-previous]:not(
+    :is(.audienceBody, .relayedBody) *
+  ) {
+  padding-top: var(--space-2);
+}
+:where(html[data-message-density="compact"])
+  .message[data-unboxed-row][data-stack-next]:not(
+    :is(.audienceBody, .relayedBody) *
+  ) {
+  padding-bottom: var(--space-2);
+}
 .message .byline {
   padding-inline-start: var(--space-4);
   font-size: var(--text-caption);

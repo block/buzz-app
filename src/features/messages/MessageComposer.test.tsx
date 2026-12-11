@@ -10215,16 +10215,16 @@ it("ends the remembered chain at the root when the viewer's latest message tagge
   expect(h.input()).toHaveValue("@Honey ");
 });
 
-/** A plugin default that answers `lead` for the "channel" conversation. */
+/** A plugin default that answers `current` for the "channel" conversation. */
 function pluginDefault(initial?: string) {
-  let lead = initial;
+  let current = initial;
   const listeners = new Set<() => void>();
   const entry: Contribution<ComposerDefault> = {
-    id: "lead",
-    key: "test/lead",
+    id: "default",
+    key: "test/default",
     pluginId: "test",
     revision: "1",
-    recipient: (channelId) => (channelId === "channel" ? lead : undefined),
+    recipient: (channelId) => (channelId === "channel" ? current : undefined),
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -10240,7 +10240,7 @@ function pluginDefault(initial?: string) {
     },
     answer(next: string | undefined) {
       act(() => {
-        lead = next;
+        current = next;
         for (const listener of listeners) listener();
       });
     },
@@ -10249,8 +10249,8 @@ function pluginDefault(initial?: string) {
 
 it("starts a channel composer addressed to a plugin's default, whoever the viewer's latest message tagged", () => {
   const viewer = "e".repeat(64);
-  const lead = pluginDefault();
-  const h = mount({ extensions: lead.extensions }, undefined, viewer);
+  const defaults = pluginDefault();
+  const h = mount({ extensions: defaults.extensions }, undefined, viewer);
   h.setProfiles(
     new Map([
       [first.pubkey, { name: "Honey", isAgent: true }],
@@ -10263,7 +10263,7 @@ it("starts a channel composer addressed to a plugin's default, whoever the viewe
   h.setRows([own("1", [first.pubkey])]);
   expect(h.input()).toHaveValue("@Honey ");
   // Its answer, arriving later (its records load), replaces that prefill.
-  lead.answer(second.pubkey);
+  defaults.answer(second.pubkey);
   expect(h.input()).toHaveValue("@Bea ");
   // The viewer's latest top-level message tagged no one: the default stays.
   h.setRows([own("1", [first.pubkey]), own("2", [])]);
@@ -10295,8 +10295,8 @@ it("starts a channel composer addressed to a plugin's default, whoever the viewe
 
 it("tags a plugin's default only once it is a member with a known name", () => {
   const outsider = "f".repeat(64);
-  const lead = pluginDefault(outsider);
-  const h = mount({ extensions: lead.extensions });
+  const defaults = pluginDefault(outsider);
+  const h = mount({ extensions: defaults.extensions });
   h.setProfiles(
     new Map([
       [outsider, { name: "Outsider", isAgent: true }],
@@ -10304,14 +10304,14 @@ it("tags a plugin's default only once it is a member with a known name", () => {
     ]),
   );
   expect(h.input()).toHaveValue("");
-  lead.answer(second.pubkey);
+  defaults.answer(second.pubkey);
   expect(h.input()).toHaveValue("@Bea ");
 });
 
 it("tags a plugin's default only into a draft holding nothing the viewer put in or edited", () => {
   const viewer = "e".repeat(64);
-  const lead = pluginDefault();
-  const h = mount({ extensions: lead.extensions }, undefined, viewer);
+  const defaults = pluginDefault();
+  const h = mount({ extensions: defaults.extensions }, undefined, viewer);
   h.setProfiles(
     new Map([
       [first.pubkey, { name: "Honey", isAgent: true }],
@@ -10328,7 +10328,7 @@ it("tags a plugin's default only into a draft holding nothing the viewer put in 
   expect(h.input()).toHaveValue("@Honey ");
   // The viewer clears the history seed before the plugin answers.
   h.fill("");
-  lead.answer(second.pubkey);
+  defaults.answer(second.pubkey);
   expect(h.input()).toHaveValue("");
   // Shown again, the empty draft takes the default.
   h.present(false);
@@ -10342,8 +10342,8 @@ it("keeps a plugin's default out of a draft holding only a GIF", () => {
     recipients: [],
     gifs: ["![Party](https://example.org/party.gif)"],
   });
-  const lead = pluginDefault(second.pubkey);
-  const h = mount({ extensions: lead.extensions });
+  const defaults = pluginDefault(second.pubkey);
+  const h = mount({ extensions: defaults.extensions });
   h.setProfiles(
     new Map([
       [first.pubkey, { name: "Honey", isAgent: true }],
@@ -10351,7 +10351,7 @@ it("keeps a plugin's default out of a draft holding only a GIF", () => {
     ]),
   );
   expect(h.input()).toHaveValue("");
-  lead.answer(first.pubkey);
+  defaults.answer(first.pubkey);
   h.present(false);
   h.present(true);
   expect(h.input()).toHaveValue("");
@@ -10362,7 +10362,7 @@ it("keeps a plugin's default out of a draft holding only a GIF", () => {
 
 it("keeps a plugin's default out of a draft holding only an attachment", async () => {
   const key = keypair();
-  const lead = pluginDefault(key.pubkey);
+  const defaults = pluginDefault(key.pubkey);
   const h = await mountUploadComposer({
     members: [key.pubkey],
     profiles: [
@@ -10372,7 +10372,7 @@ it("keeps a plugin's default out of a draft holding only an attachment", async (
         tags: [],
       }),
     ],
-    extensions: lead.extensions,
+    extensions: defaults.extensions,
   });
   await act(() => h.owner.session.profiles.ensure([key.pubkey]));
   await waitFor(() => expect(h.input()).toHaveValue("@Honey "));
@@ -10384,13 +10384,13 @@ it("keeps a plugin's default out of a draft holding only an attachment", async (
   );
   h.present(false);
   h.present(true);
-  lead.answer(key.pubkey);
+  defaults.answer(key.pubkey);
   expect(h.input()).toHaveValue("");
 });
 
 it("follows a plugin's later answers in its own untouched prefill", () => {
-  const lead = pluginDefault(second.pubkey);
-  const h = mount({ extensions: lead.extensions });
+  const defaults = pluginDefault(second.pubkey);
+  const h = mount({ extensions: defaults.extensions });
   h.setProfiles(
     new Map([
       [first.pubkey, { name: "Honey", isAgent: true }],
@@ -10398,18 +10398,18 @@ it("follows a plugin's later answers in its own untouched prefill", () => {
     ]),
   );
   expect(h.input()).toHaveValue("@Bea ");
-  // The Lead changes while the channel stays open.
-  lead.answer(first.pubkey);
+  // The default changes while the channel stays open.
+  defaults.answer(first.pubkey);
   expect(h.input()).toHaveValue("@Honey ");
   // The plugin no longer answers: its prefill is withdrawn.
-  lead.answer(undefined);
+  defaults.answer(undefined);
   expect(h.input()).toHaveValue("");
-  lead.answer(second.pubkey);
+  defaults.answer(second.pubkey);
   expect(h.input()).toHaveValue("@Bea ");
   expect(viewRevision("scope", "draft:channel")).toBeNull();
   // Once the viewer edits the draft, it is theirs.
   h.fill("@Bea thanks");
-  lead.answer(first.pubkey);
+  defaults.answer(first.pubkey);
   expect(h.input()).toHaveValue("@Bea thanks");
 });
 
@@ -10479,8 +10479,8 @@ it("puts a workspace's composerDefault in its own Solo chat's pill", () => {
 });
 
 it("prefers a workspace's composerDefault to a plugin's in its channel composer", () => {
-  const lead = pluginDefault(first.pubkey);
-  const h = mount({ extensions: lead.extensions });
+  const defaults = pluginDefault(first.pubkey);
+  const h = mount({ extensions: defaults.extensions });
   h.setProfiles(
     new Map([
       [first.pubkey, { name: "Honey", isAgent: true }],
@@ -10493,8 +10493,8 @@ it("prefers a workspace's composerDefault to a plugin's in its channel composer"
 });
 
 it("keeps a plugin's later answers out of a scheduled message being edited", () => {
-  const lead = pluginDefault(second.pubkey);
-  const h = mount({ extensions: lead.extensions });
+  const defaults = pluginDefault(second.pubkey);
+  const h = mount({ extensions: defaults.extensions });
   h.setProfiles(
     new Map([
       [first.pubkey, { name: "Honey", isAgent: true }],
@@ -10528,9 +10528,9 @@ it("keeps a plugin's later answers out of a scheduled message being edited", () 
   );
   expect(screen.getByText(/Editing message scheduled for/)).toBeInTheDocument();
   const scheduled = h.input().value;
-  lead.answer(first.pubkey);
+  defaults.answer(first.pubkey);
   expect(h.input()).toHaveValue(scheduled);
-  lead.answer(undefined);
+  defaults.answer(undefined);
   expect(h.input()).toHaveValue(scheduled);
 });
 
@@ -10541,8 +10541,8 @@ it.each([
   "replaces a history seed that tags others too with a plugin's default (%s)",
   (_order, mentions) => {
     const viewer = "e".repeat(64);
-    const lead = pluginDefault();
-    const h = mount({ extensions: lead.extensions }, undefined, viewer);
+    const defaults = pluginDefault();
+    const h = mount({ extensions: defaults.extensions }, undefined, viewer);
     h.setProfiles(
       new Map([
         [first.pubkey, { name: "Honey", isAgent: true }],
@@ -10553,7 +10553,7 @@ it.each([
       editableMessage({ id: "1".repeat(64), authorId: viewer, mentions }),
     ]);
     expect(h.input().value).toMatch(/^@(Honey @Bea|Bea @Honey) $/);
-    lead.answer(first.pubkey);
+    defaults.answer(first.pubkey);
     expect(h.input()).toHaveValue("@Honey ");
   },
 );

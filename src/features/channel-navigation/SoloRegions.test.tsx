@@ -3488,7 +3488,7 @@ it("renders native workspace controls for an independent source without consumin
             }}
             onNewTask={() => create("work")}
             headerLeading={{
-              icon: <span>Lead</span>,
+              icon: <span>Summary</span>,
               label: "Open Work summary",
               onActivate: leadingActivate,
             }}

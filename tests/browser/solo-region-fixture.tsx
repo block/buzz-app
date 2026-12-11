@@ -240,14 +240,14 @@ export const soloRegionFixture: BundledPlugin = {
                       icon: (
                         <Avatar
                           alt=""
-                          fallback="Lead agent"
+                          fallback="Contact"
                           size="fill"
                           shape="squircle"
                         />
                       ),
-                      text: "Lead",
-                      label: `Open Lead: ${id} Lead`,
-                      menuItem: { label: "Open Lead" },
+                      text: "Contact",
+                      label: `Open contact: ${id}`,
+                      menuItem: { label: "Open contact" },
                       selected: openControl === "agent",
                       onActivate: () => {
                         select(false);

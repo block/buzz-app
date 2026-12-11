@@ -1024,7 +1024,7 @@ appTest.describe("Solo header accessories", () => {
         const row = general.locator(
           "xpath=ancestor::*[@data-channel-sidebar-row][1]",
         );
-        const rowButton = row.getByRole("button", { name: "New Lead" });
+        const rowButton = row.getByRole("button", { name: "New sketch" });
         // The row's buttons fade together in their slot.
         const shown = row.locator("[data-row-button-slot]");
         // An unselected row has none.
@@ -1036,7 +1036,7 @@ appTest.describe("Solo header accessories", () => {
         // Point at the name: the button holds its place beside it.
         await general.hover({ position: { x: 20, y: 8 } });
         await expect(shown).toHaveCSS("opacity", "1");
-        await expect(rowButton).toHaveText("Lead");
+        await expect(rowButton).toHaveText("Sketch");
         // It follows the name, inside the row.
         const name = await general.evaluate((button) => {
           const range = document.createRange();
@@ -1057,7 +1057,7 @@ appTest.describe("Solo header accessories", () => {
         await expect(rowButton).toBeFocused();
         await expect(shown).toHaveCSS("opacity", "1");
         await page.keyboard.press("Enter");
-        await expect(page.getByText("New Lead for gamma")).toBeVisible();
+        await expect(page.getByText("New sketch for gamma")).toBeVisible();
 
         // A Team row with controls shows the button right after them, clear
         // of the revealed actions.
@@ -1069,9 +1069,9 @@ appTest.describe("Solo header accessories", () => {
         await review.click({ position: { x: 40, y: 8 } });
         await review.hover({ position: { x: 40, y: 8 } });
         const control = team.getByRole("button", {
-          name: "Open Lead: alpha Lead",
+          name: "Open contact: alpha",
         });
-        const teamButton = team.getByRole("button", { name: "New Lead" });
+        const teamButton = team.getByRole("button", { name: "New sketch" });
         await expect(control).toBeVisible();
         await expect(teamButton).toBeVisible();
         const controlBox = await control.boundingBox();
@@ -1086,7 +1086,7 @@ appTest.describe("Solo header accessories", () => {
           (await actions.boundingBox()).x,
         );
         await teamButton.click();
-        await expect(page.getByText("New Lead for alpha")).toBeVisible();
+        await expect(page.getByText("New sketch for alpha")).toBeVisible();
       },
     );
 
@@ -1107,17 +1107,17 @@ appTest.describe("Solo header accessories", () => {
         const row = general.locator(
           "xpath=ancestor::*[@data-channel-sidebar-row][1]",
         );
-        await expect(row.getByRole("button", { name: "New Lead" })).toHaveCount(
-          0,
-        );
+        await expect(
+          row.getByRole("button", { name: "New sketch" }),
+        ).toHaveCount(0);
         await page
           .getByRole("button", { name: "Channel actions", exact: true })
           .click();
         await page
           .getByRole("menu", { name: "Channel actions", exact: true })
-          .getByRole("menuitem", { name: "New Lead", exact: true })
+          .getByRole("menuitem", { name: "New sketch", exact: true })
           .click();
-        await expect(page.getByText("New Lead for gamma")).toBeVisible();
+        await expect(page.getByText("New sketch for gamma")).toBeVisible();
       },
     );
 
@@ -1134,7 +1134,7 @@ appTest.describe("Solo header accessories", () => {
           name: "design-review",
           exact: true,
         });
-        const rowButton = team.getByRole("button", { name: "New Lead" });
+        const rowButton = team.getByRole("button", { name: "New sketch" });
         const newTask = team.getByRole("button", {
           name: "New task in design-review",
         });
@@ -1149,7 +1149,7 @@ appTest.describe("Solo header accessories", () => {
             (await rowButton.boundingBox()).width,
         ).toBeLessThanOrEqual((await newTask.boundingBox()).x);
         await rowButton.click();
-        await expect(page.getByText("New Lead for alpha")).toBeVisible();
+        await expect(page.getByText("New sketch for alpha")).toBeVisible();
 
         // An ineligible channel has no button.
         await page.goto(
@@ -1265,7 +1265,7 @@ appTest.describe("Solo header accessories", () => {
         await openPage(page, "Messages");
         const group = page.locator('[data-team-row-channel-group="alpha"]');
         const first = group.getByRole("button", {
-          name: "Open Lead: alpha Lead",
+          name: "Open contact: alpha",
         });
         const last = group.getByRole("button", { name: "Open notes: alpha" });
         const channel = group.getByRole("button", { name: title, exact: true });
@@ -1338,7 +1338,9 @@ appTest.describe("Solo header accessories", () => {
             mode,
           );
           await page.mouse.move(0, 0);
-          await expect(first.getByText("Lead", { exact: true })).toBeVisible();
+          await expect(
+            first.getByText("Contact", { exact: true }),
+          ).toBeVisible();
           const rest = await layout();
           expect(rest.truncated).toBe(true);
           expectInOrder(rest);
@@ -1373,7 +1375,7 @@ appTest.describe("Solo header accessories", () => {
         await page.evaluate(() => {
           document.documentElement.style.fontSize = "20px";
         });
-        await expect(first.getByText("Lead", { exact: true })).toBeHidden();
+        await expect(first.getByText("Contact", { exact: true })).toBeHidden();
         await expect(last.getByText("Notes", { exact: true })).toBeVisible();
         const narrow = await layout();
         expectInOrder(narrow);

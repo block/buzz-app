@@ -84,7 +84,12 @@ export function SearchField({
       error={error}
     >
       {variant !== "default" ? (
-        <div data-buzz-ui="" className="search-field" data-variant={variant}>
+        <div
+          data-buzz-ui=""
+          className={`search-field${variant === "palette" ? " palette-field" : ""}`}
+          data-palette-field={variant === "palette" ? "" : undefined}
+          data-variant={variant}
+        >
           {icon}
           {prefix}
           {input}

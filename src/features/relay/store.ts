@@ -76,6 +76,7 @@ import type { WindowPage } from "./window";
 import { MatchRank, matchRank } from "../search/match";
 import { RESUME_READ_AGE } from "./live";
 import { freezeArray, publishStable } from "../../shared/freeze-array.ts";
+import { channelPositions, sharePositions } from "./list-index";
 
 type Listener = () => void;
 // Windows replace their event arrays and never edit one in place, so an index
@@ -627,8 +628,18 @@ export function createChannelStore(
   const notify = (listeners: Iterable<Listener> | undefined) => {
     for (const listener of listeners ?? []) notifyListener(listener);
   };
-  function subscribe(listeners: Set<Listener>, listener: Listener) {
+  const rosterOnly = new WeakSet<Listener>();
+  function notifyList(previewsOnly = false) {
+    for (const listener of listListeners)
+      if (!previewsOnly || !rosterOnly.has(listener)) notifyListener(listener);
+  }
+  function subscribe(
+    listeners: Set<Listener>,
+    listener: Listener,
+    skipPreviews = false,
+  ) {
     const callback = () => listener();
+    if (skipPreviews) rosterOnly.add(callback);
     listeners.add(callback);
     return () => {
       listeners.delete(callback);
@@ -660,21 +671,21 @@ export function createChannelStore(
   function setPreviews(ids: ReadonlySet<string>) {
     if ((discovery?.revision ?? 0) !== publishedDiscoveryRevision)
       return setList(list);
-    const patched = new Map<string, ChannelSummary>();
-    for (const channel of list.channels) {
-      if (!ids.has(channel.id)) continue;
-      const preview = previewOf(channel.id);
-      if (preview !== channel.preview)
-        patched.set(channel.id, Object.freeze({ ...channel, preview }));
+    const byId = channelPositions(list.channels);
+    let channels: ChannelSummary[] | undefined;
+    for (const id of ids) {
+      const at = byId.get(id);
+      const channel = at === undefined ? undefined : list.channels[at];
+      if (at === undefined || !channel) continue;
+      const preview = previewOf(id);
+      if (preview === (channels?.[at] ?? channel).preview) continue;
+      channels ??= list.channels.slice();
+      channels[at] = Object.freeze({ ...channel, preview });
     }
-    if (!patched.size) return;
-    list = Object.freeze({
-      ...list,
-      channels: publishStable(
-        list.channels.map((channel) => patched.get(channel.id) ?? channel),
-      ),
-    });
-    notify(listListeners);
+    if (!channels) return;
+    sharePositions(list.channels, channels);
+    list = Object.freeze({ ...list, channels: publishStable(channels) });
+    notifyList(true);
   }
   function setList(next: ChannelList, discoveryChanged = false) {
     const previous = new Map(
@@ -683,12 +694,15 @@ export function createChannelStore(
     const retained = new Set(next.channels.map((channel) => channel.id));
     for (const id of checkedMetadata)
       if (!retained.has(id)) checkedMetadata.delete(id);
-    const channels = next.channels.map((channel) => {
+    let previewsOnly = next.channels.length === list.channels.length;
+    const channels = next.channels.map((channel, index) => {
       const pending = metadataPending(channel.id);
       const metadataCached = savedMetadata(channel.id);
       const preview = previewOf(channel.id);
       const old = previous.get(channel.id);
-      return old &&
+      const same =
+        old &&
+        list.channels[index] === old &&
         old.name === channel.name &&
         old.description === channel.description &&
         old.metadataPending === pending &&
@@ -698,7 +712,6 @@ export function createChannelStore(
         old.viewerMembership?.pubkey === channel.viewerMembership?.pubkey &&
         old.viewerMembership?.joined === channel.viewerMembership?.joined &&
         old.viewerRole === channel.viewerRole &&
-        old.preview === preview &&
         old.hidden === channel.hidden &&
         old.private === channel.private &&
         old.autoJoin === channel.autoJoin &&
@@ -713,7 +726,9 @@ export function createChannelStore(
         old.pending === channel.pending &&
         sameKeys(old.members, channel.members) &&
         sameKeys(old.owners, channel.owners) &&
-        sameKeys(old.participants, channel.participants)
+        sameKeys(old.participants, channel.participants);
+      if (!same) previewsOnly = false;
+      return same && old.preview === preview
         ? old
         : Object.freeze({
             ...channel,
@@ -736,6 +751,13 @@ export function createChannelStore(
       next.rosterAsOf === list.rosterAsOf
     )
       return;
+    previewsOnly &&=
+      !discoveryChanged &&
+      discoveryRevision === publishedDiscoveryRevision &&
+      next.status === list.status &&
+      next.coverage === list.coverage &&
+      next.error === list.error &&
+      next.rosterAsOf === list.rosterAsOf;
     list = Object.freeze({
       ...next,
       channels: sameChannels ? list.channels : publishStable(channels),
@@ -745,7 +767,7 @@ export function createChannelStore(
         list.channels.flatMap((channel) => channel.participants ?? []),
       );
     publishedDiscoveryRevision = discoveryRevision;
-    notify(listListeners);
+    notifyList(previewsOnly);
   }
   /** A head read replaces a detached segment: its rows and floor go with it.
    * Live rows that arrived above it during the read join the head. */
@@ -858,7 +880,8 @@ export function createChannelStore(
     state.snapshot = Object.freeze(next);
     notify(windowListeners.get(state.channelId));
     if (state.ceiling === undefined) state.preview = messagePreview(rows);
-    if (previousPreview !== state.preview) setList(list);
+    if (previousPreview !== state.preview)
+      setPreviews(new Set([state.channelId]));
   }
   const idleWindows = new Map<string, ChannelWindow>();
   function idleWindow(channelId: string): ChannelWindow {
@@ -1642,7 +1665,7 @@ export function createChannelStore(
       `${head.rows.length} rows ${now() - startedAt}ms ${priority}`,
     );
     heads.set(channelId, head);
-    setList(list);
+    setPreviews(new Set([channelId]));
     // Durable message warmth must not wait behind optional name enrichment.
     const savedProfiles =
       generation === epoch ? save(channelId, head) : undefined;
@@ -3617,7 +3640,7 @@ export function createChannelStore(
           // Name references in mounted rows read the directory through the
           // list subscription; the list itself is unchanged.
           entry.open = openDirectoryChannels(entry.events);
-          notify(listListeners);
+          notifyList();
           notify(directoryListeners);
           land();
         },
@@ -4463,13 +4486,13 @@ export function createChannelStore(
             // Arm the retry first, so a throwing listener can't skip it.
             wakeReferences();
             // Its links stop waiting through the backoff.
-            notify(listListeners);
+            notifyList();
           },
         );
       }
       // Their links now wait for these answers, once per batch and after the
       // reads start. A withheld answer stays on screen while it is rechecked.
-      if (ids.some((id) => !state.withheld.has(id))) notify(listListeners);
+      if (ids.some((id) => !state.withheld.has(id))) notifyList();
     });
   }
   function referChannel(id: string) {
@@ -4569,7 +4592,8 @@ export function createChannelStore(
       ? { cachedOnly: true as const }
       : { refer: referChannel }),
     refreshRoster,
-    subscribeList: (listener: Listener) => subscribe(listListeners, listener),
+    subscribeList: (listener: Listener, options?: { traffic?: boolean }) =>
+      subscribe(listListeners, listener, options?.traffic === false),
     window: (channelId: string) =>
       windows.get(channelId)?.snapshot ?? idleWindow(channelId),
     subscribeWindow(channelId: string, listener: Listener) {

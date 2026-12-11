@@ -12942,9 +12942,9 @@ it("leaves plugin groups and inline settings to plain text, not a filter being t
     const { rerender } = render(results("usage"));
     await screen.findByRole("group", { name: "Tasks" });
     expect(screen.getByRole("group", { name: "Plugins" })).toBeVisible();
-    // A bare filter, before or after its picker closes, and most of a
-    // filter's name.
-    for (const query of ["from:", "from: ", "fro"]) {
+    // A bare filter, before or after its picker closes, and a filter's name
+    // of three or more letters, part or whole.
+    for (const query of ["from:", "from: ", "fro", "from"]) {
       rerender(results(query));
       await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
       expect(screen.queryByRole("group", { name: "Plugins" })).toBeNull();

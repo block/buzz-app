@@ -984,8 +984,8 @@ export function SearchResults({
       ? undefined
       : suggestFilters(visibleQuery, guide);
   // Plugin groups and inline settings answer plain text only, never a filter
-  // applied, being picked or being typed: a bare `from:`, or most of a
-  // filter's name.
+  // applied, being picked or being typed: a bare `from:`, or a filter's name
+  // of three or more letters. Shorter ones, such as "in", are common words.
   const plainText =
     !hasOperator &&
     !asking &&
@@ -993,7 +993,7 @@ export function SearchResults({
     !showAuthorPicker &&
     !showDateChoices &&
     !showChannelPicker &&
-    !typedFilter?.lead &&
+    (typedFilter?.typed.length ?? 0) < 3 &&
     !guide.some(
       ({ syntax }) =>
         syntax.endsWith(":") &&

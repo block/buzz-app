@@ -135,7 +135,11 @@ import {
 } from "./settings-sections";
 import { SettingsSectionLink } from "../features/navigation/SettingsSectionLink";
 
-import { pluginCategoryDefinitions } from "./plugin-categories";
+import {
+  pluginCategory,
+  pluginCategoryDefinitions,
+  otherPluginCategory,
+} from "./plugin-categories";
 import { scrollport } from "./scrollport";
 
 const EMPTY_PLUGIN_GROUPS: ReturnType<typeof groupPlugins> = [];
@@ -223,7 +227,9 @@ function groupPlugins(plugins: readonly PluginInfo[]) {
       core.push(plugin);
       continue;
     }
-    const group = known.get(plugin.manifest.discovery?.category ?? "");
+    const group = known.get(
+      pluginCategory(plugin.manifest.discovery?.category).id,
+    );
     (group ?? other).push(plugin);
   }
   for (const entries of known.values()) entries.sort(comparePlugins);
@@ -232,16 +238,16 @@ function groupPlugins(plugins: readonly PluginInfo[]) {
     ...(core.length
       ? [
           {
-            id: "core",
+            id: "core" as const,
             plugins: core.sort(comparePlugins),
           },
         ]
       : []),
-    ...pluginCategoryDefinitions.flatMap(({ id, label }) => {
-      const entries = known.get(id) ?? [];
-      return entries.length ? [{ id, label, plugins: entries }] : [];
+    ...pluginCategoryDefinitions.flatMap((category) => {
+      const entries = known.get(category.id) ?? [];
+      return entries.length ? [{ ...category, plugins: entries }] : [];
     }),
-    ...(other.length ? [{ id: "other", label: "Other", plugins: other }] : []),
+    ...(other.length ? [{ ...otherPluginCategory, plugins: other }] : []),
   ];
 }
 
@@ -1246,6 +1252,7 @@ export function Settings({
       >
         {!core && (
           <InlineHeader
+            icon={<group.icon size={18} />}
             id={`plugin-category-${group.id}`}
             title={
               <span className={styles.pluginCategoryTitle}>

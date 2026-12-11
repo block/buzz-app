@@ -649,7 +649,7 @@ function namedRows({ developmentPaused = false } = {}) {
               id: "example.reminders",
               name: "Reminders",
               description: "Reminder messages",
-              discovery: { category: "productivity" },
+              discovery: { category: "tasks-projects" },
             },
             enabled: true,
           },
@@ -658,7 +658,7 @@ function namedRows({ developmentPaused = false } = {}) {
               id: "buzz.channels",
               name: "Channels",
               description: "Channel conversations",
-              discovery: { category: "communication" },
+              discovery: { category: "people-communities" },
             },
             enabled: true,
           },
@@ -711,8 +711,18 @@ function namedRows({ developmentPaused = false } = {}) {
 }
 
 it.each([
-  ["reminders", "Reminders — Productivity", "Reminders", "Productivity"],
-  ["channels", "Channels — Communication", "Channels", "Communication"],
+  [
+    "reminders",
+    "Reminders — Tasks & projects",
+    "Reminders",
+    "Tasks & projects",
+  ],
+  [
+    "channels",
+    "Channels — People & communities",
+    "Channels",
+    "People & communities",
+  ],
   ["color mode", "Color mode — Appearance", "Color mode", "Appearance"],
   ["sound", "Sound — Notifications", "Sound", "Notifications"],
   [

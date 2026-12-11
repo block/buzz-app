@@ -650,6 +650,7 @@ function ReminderRow({
         id={`${id}-preview`}
         className={`text-body ${pending ? "text-standard" : "text-subtle"} ${styles.preview}`}
         data-message={reminder.target?.preview ? "" : undefined}
+        title={reminder.target?.preview ? undefined : preview}
       >
         {preview || sender}
       </span>
@@ -657,6 +658,7 @@ function ReminderRow({
         <span
           id={`${id}-note`}
           className={`text-caption text-subtle ${styles.note}`}
+          title={note}
         >
           {note}
         </span>

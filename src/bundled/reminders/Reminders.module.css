@@ -139,17 +139,20 @@
   overflow-wrap: anywhere;
 }
 
-/* Only a message preview clamps: the row opens the full message. Notes have
-   nowhere else to be read, so they always wrap in full. Three lines show
-   about 45 words. */
-.preview[data-message] {
+/* Long text clamps so one item can't take over the list: a message preview
+   at three lines (about 45 words), a note at four. The row opens the full
+   message, and a note's full text is in its tooltip and read aloud in full. */
+.preview,
+.note {
   display: -webkit-box;
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
 
-.note {
+.note,
+.preview:not([data-message]) {
+  -webkit-line-clamp: 4;
   white-space: pre-wrap;
 }
 

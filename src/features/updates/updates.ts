@@ -267,8 +267,8 @@ export function createUpdates(
         state: "installing",
         step: shown.isOlder ? "installing" : "checking",
       });
-      // Background checks pause while an update is ready. A replacement needs
-      // its own install action so the version on the button stays accurate.
+      // A newer release may have shipped since the last check. A replacement
+      // needs its own install action so the version on the button stays accurate.
       if (!shown.isOlder) {
         const channel = channelState.selected;
         const latest = await (channel

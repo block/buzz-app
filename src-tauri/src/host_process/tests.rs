@@ -1,4 +1,7 @@
 use super::*;
+
+#[cfg(unix)]
+mod managed;
 #[cfg(unix)]
 use tauri::ipc::InvokeResponseBody;
 #[cfg(unix)]
@@ -474,14 +477,13 @@ fn a_bundled_program_runs_from_the_app_bin_never_path() {
             &process(true),
             || Some(PathBuf::from("/app/resources")),
             path,
-            None
         )
         .unwrap(),
         PathBuf::from("/app/resources/bin/goose-acp")
     );
-    assert!(program_path(&process(true), || None, path, None).is_err());
+    assert!(program_path(&process(true), || None, path).is_err());
     // Only a bundled program asks for the resources.
-    assert!(program_path(&process(false), || unreachable!(), path, None).is_ok());
+    assert!(program_path(&process(false), || unreachable!(), path).is_ok());
 }
 
 #[cfg(target_os = "linux")]
@@ -498,7 +500,7 @@ async fn on_linux_the_plugins_path_picks_a_path_program() {
     let declared: HostProcess =
         serde_json::from_value(serde_json::json!({ "id": "tool", "program": "tool" })).unwrap();
     let path = composed.path().as_os_str();
-    let mut command = Command::new(program_path(&declared, || unreachable!(), path, None).unwrap());
+    let mut command = Command::new(program_path(&declared, || unreachable!(), path).unwrap());
     set_environment(
         &mut command,
         &[],
@@ -551,7 +553,7 @@ async fn the_hook_guard_says_why_it_stopped_a_worker() {
             command("/bin/sh", &["-c", script]),
             None,
             sender,
-            None,
+            Leases::default(),
             true,
             None,
         )
@@ -606,7 +608,7 @@ async fn a_guarded_worker_s_last_frame_reaches_the_page_after_it_exits() {
             command("/bin/sh", &["-c", script, "sh", &path]),
             None,
             channel,
-            None,
+            Leases::default(),
             true,
             None,
         )
@@ -691,20 +693,20 @@ fn artifact_program_requires_exact_executable_and_sibling_bytes() {
     }))
     .unwrap();
     assert_eq!(
-        program_path(&process, || unreachable!(), OsStr::new(""), None),
+        program_path(&process, || unreachable!(), OsStr::new("")),
         Ok(executable.clone())
     );
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(program_path(&process, || unreachable!(), OsStr::new(""), None).is_err());
+    assert!(program_path(&process, || unreachable!(), OsStr::new("")).is_err());
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(&sibling, "changed").unwrap();
-    assert!(program_path(&process, || unreachable!(), OsStr::new(""), None).is_err());
+    assert!(program_path(&process, || unreachable!(), OsStr::new("")).is_err());
     std::fs::write(&sibling, "original").unwrap();
     std::fs::remove_file(&executable).unwrap();
     let target = root.join("actual");
     std::fs::write(&target, "#!/bin/sh\nexit 0\n").unwrap();
     symlink(&target, &executable).unwrap();
-    assert!(program_path(&process, || unreachable!(), OsStr::new(""), None).is_err());
+    assert!(program_path(&process, || unreachable!(), OsStr::new("")).is_err());
 }
 
 #[test]
@@ -1112,7 +1114,7 @@ async fn a_protected_hosts_tool_credential_is_only_its_launched_agents() {
                 command("sh", &["-c", "read line"]),
                 None,
                 channel,
-                None,
+                Leases::default(),
                 false,
                 launch,
             )
@@ -1187,7 +1189,7 @@ async fn a_protection_change_revokes_a_protected_hosts_tool_credential() {
             command("sh", &["-c", "read line"]),
             None,
             channel,
-            None,
+            Leases::default(),
             false,
             Some(launch),
         )
@@ -1672,12 +1674,7 @@ fn on_windows_a_chosen_name_is_found_only_on_the_childs_path() {
     let cwd = std::env::current_dir().unwrap().join("chosen-probe.exe");
     std::fs::write(&cwd, "").unwrap();
     let path = |program: &str, path: &std::path::Path| {
-        program_path(
-            &declared(program),
-            || unreachable!(),
-            path.as_os_str(),
-            None,
-        )
+        program_path(&declared(program), || unreachable!(), path.as_os_str())
     };
     let found = [
         path("chosen-probe", bin.path()),

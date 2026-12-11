@@ -161,8 +161,13 @@ export function createUpdates(
   let installInFlight = false;
   let manualResultRequested = false;
   let refresh: RefreshStatus = null;
-  // The revision and version of a newer release downloading behind a ready one.
-  let replacement: { revision: number; version: string } | null = null;
+  // A newer release downloading behind a ready one. Its revision moves to an
+  // install that claims it, which then decides whether to keep or close it.
+  let replacement: {
+    revision: number;
+    handle: UpdateHandle;
+    download: Promise<void>;
+  } | null = null;
   let inlineViews = 0;
   let noticeRecovery = false;
   const listeners = new Set<() => void>();
@@ -196,11 +201,13 @@ export function createUpdates(
   /** Downloads a newer release behind the waiting one, then swaps it in. */
   const replace = async (waiting: UpdateHandle, found: UpdateHandle) => {
     const started = revision;
-    replacement = { revision: started, version: found.version };
-    if (refresh?.state === "checking")
-      setRefresh({ state: "downloading", version: found.version });
+    const download = found.download(undefined, {
+      timeout: UPDATE_DOWNLOAD_TIMEOUT_MS,
+    });
+    replacement = { revision: started, handle: found, download };
+    if (refresh) setRefresh({ state: "downloading", version: found.version });
     try {
-      await found.download(undefined, { timeout: UPDATE_DOWNLOAD_TIMEOUT_MS });
+      await download;
       if (
         !disposed &&
         started === revision &&
@@ -219,7 +226,8 @@ export function createUpdates(
     } finally {
       if (replacement?.revision === started) replacement = null;
     }
-    await found.close().catch(() => {});
+    // A claiming install closes or keeps the handle itself.
+    if (replacement?.handle !== found) await found.close().catch(() => {});
   };
 
   const closeUpdate = async () => {
@@ -258,9 +266,12 @@ export function createUpdates(
     )
       return;
     installInFlight = true;
-    // Retire checks and replacement downloads that started before the click.
+    // Retire checks that started before the click, and claim a replacement
+    // download so its release is not fetched twice.
+    const pending = replacement?.revision === revision ? replacement : null;
     revision++;
     manualResultRequested = false;
+    if (pending) replacement = { ...pending, revision };
     try {
       setStatus({
         ...shown,
@@ -287,21 +298,32 @@ export function createUpdates(
               isOlder: false,
               step: "downloading",
             });
+          const adopted =
+            newer && pending?.handle.version === latest.version
+              ? pending
+              : null;
+          if (adopted) await latest.close().catch(() => {});
+          const candidate = adopted?.handle ?? latest;
           const downloaded =
             newer &&
-            (await latest
-              .download(undefined, { timeout: UPDATE_DOWNLOAD_TIMEOUT_MS })
-              .then(
-                () => true,
-                () => false,
-              ));
+            (await (
+              adopted?.download ??
+              latest.download(undefined, {
+                timeout: UPDATE_DOWNLOAD_TIMEOUT_MS,
+              })
+            ).then(
+              () => true,
+              () => false,
+            ));
+          // The replacement has settled, so this install now owns its handle.
+          if (adopted) replacement = null;
           if (downloaded && !disposed) {
-            update = latest;
+            update = candidate;
             await current.close();
-            if (!disposed) setReady(latest);
+            if (!disposed) setReady(candidate);
             return;
           }
-          await latest.close();
+          await candidate.close();
         }
       }
       if (disposed) return;
@@ -329,6 +351,16 @@ export function createUpdates(
       });
     } finally {
       installInFlight = false;
+      // Release a claimed replacement this install did not use.
+      if (pending && replacement?.handle === pending.handle) {
+        void pending.download
+          .catch(() => {})
+          .then(() => {
+            if (replacement?.handle === pending.handle) replacement = null;
+            return pending.handle.close();
+          })
+          .catch(() => {});
+      }
       if (disposed) await closeUpdate();
     }
   };
@@ -343,7 +375,10 @@ export function createUpdates(
     const waiting = status.state === "ready" ? update : null;
     if (waiting && replacement?.revision === revision) {
       if (!background)
-        setRefresh({ state: "downloading", version: replacement.version });
+        setRefresh({
+          state: "downloading",
+          version: replacement.handle.version,
+        });
       return;
     }
     if (checkInFlight) {
@@ -368,7 +403,9 @@ export function createUpdates(
       if (!background) {
         if (waiting) setRefresh({ state: "checking" });
         else setStatus({ state: "checking" });
-      }
+      } else if (refresh?.state === "newest" || refresh?.state === "error")
+        // A settled result would go stale while this check runs.
+        setRefresh(null);
       if (!channelsLoaded) {
         const config = await platform.channels?.();
         if (disposed) return;

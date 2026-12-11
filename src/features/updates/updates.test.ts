@@ -322,18 +322,64 @@ it.each(["install", "channel switch"])(
       void updater.installAndRelaunch(updater.snapshot());
     } else updater.selectChannel("beta");
     newer.download.resolve();
-    await vi.waitFor(() => expect(newer.update.close).toHaveBeenCalledOnce());
     if (action === "install") {
       await vi.waitFor(() => expect(waiting.update.install).toHaveBeenCalled());
       expect(waiting.update.close).not.toHaveBeenCalled();
       waiting.install.resolve();
-    } else {
+    }
+    await vi.waitFor(() => expect(newer.update.close).toHaveBeenCalledOnce());
+    if (action !== "install") {
       expect(state()).toBe("idle");
       expect(waiting.update.close).toHaveBeenCalledOnce();
     }
     expect(newer.update.install).not.toHaveBeenCalled();
   },
 );
+
+it("reuses a replacement download when Update finds the same release", async () => {
+  const updater = start();
+  const waiting = await readyUpdate();
+  await vi.advanceTimersByTimeAsync(BACKGROUND_UPDATE_CHECK_INTERVAL_MS);
+  const newer = handle("1.2.4");
+  (await check(1)).resolve(newer.update);
+  await vi.waitFor(() => expect(newer.update.download).toHaveBeenCalled());
+  const installing = updater.installAndRelaunch(updater.snapshot());
+  const same = handle("1.2.4");
+  (await check(2)).resolve(same.update);
+  await vi.waitFor(() => expect(same.update.close).toHaveBeenCalledOnce());
+  newer.download.resolve();
+  await installing;
+  expect(same.update.download).not.toHaveBeenCalled();
+  expect(newer.update.download).toHaveBeenCalledOnce();
+  expect(newer.update.close).not.toHaveBeenCalled();
+  expect(waiting.update.close).toHaveBeenCalledOnce();
+  expect(updater.snapshot()).toEqual({
+    state: "ready",
+    version: "1.2.4",
+    isOlder: false,
+  });
+});
+
+it("drops a settled manual result when the hourly check runs again", async () => {
+  const updater = start();
+  await readyUpdate();
+  const manual = updater.checkForUpdate();
+  (await check(1)).resolve(null);
+  await manual;
+  expect(updater.refreshSnapshot()).toEqual({ state: "newest" });
+  await vi.advanceTimersByTimeAsync(BACKGROUND_UPDATE_CHECK_INTERVAL_MS);
+  expect(updater.refreshSnapshot()).toBeNull();
+  const newer = handle("1.2.4");
+  (await check(2)).resolve(newer.update);
+  await vi.waitFor(() => expect(newer.update.download).toHaveBeenCalled());
+  newer.download.reject(new Error("download interrupted"));
+  await vi.waitFor(() => expect(newer.update.close).toHaveBeenCalledOnce());
+  expect(updater.refreshSnapshot()).toBeNull();
+  expect(updater.snapshot()).toMatchObject({
+    state: "ready",
+    version: "1.2.3",
+  });
+});
 
 it("reports builds without the native updater as unavailable", async () => {
   const updates = start();

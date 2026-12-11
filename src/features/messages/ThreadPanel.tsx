@@ -2229,10 +2229,14 @@ function ThreadMessages({
     const element = scroller.current;
     if (!released || !element || !positioned.current || !follow.current) return;
     const since = intent.current;
+    // Latest details that no longer fit show from their start and stop
+    // following there; a later pass must not take that back.
+    let left = false;
     const restore = () => {
-      if (intent.current !== since || jumpingToLatest.current) return;
+      if (left || intent.current !== since || jumpingToLatest.current) return;
       follow.current = true;
       followEnd(element);
+      left = !follow.current;
     };
     // The composer remounts in the commit after this one, before paint; the
     // next frame catches a remount that lands later.

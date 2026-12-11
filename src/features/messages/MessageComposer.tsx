@@ -5864,7 +5864,7 @@ function Composer({
                         disabled={editingDisabled}
                         inviteAgents={agentChoices && !editing.target}
                         recipients={recipients}
-                        audience={audience}
+                        audience={externalAudiencePicker ? undefined : audience}
                         {...toolCommands}
                       />
                     ) : (

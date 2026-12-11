@@ -592,10 +592,17 @@ export function PageTabs({
   });
   const closingMessage = useRef(() => {});
   useLayoutEffect(() => {
-    // The page moves focus to what it reveals, so focus stays out of it.
+    // The page moves focus to what it reveals, so the sheet gives focus up
+    // first: a sheet closed with focus inside returns it to its opener.
     closingMessage.current = () => {
       if (!mounted.current || !sheetState) return;
       sheetTrigger.current = null;
+      const focused = document.activeElement;
+      if (
+        focused instanceof HTMLElement &&
+        focused.closest("[data-details-sheet-surface]")
+      )
+        focused.blur();
       setSheet(undefined);
     };
   });

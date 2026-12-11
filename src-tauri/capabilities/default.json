@@ -89,6 +89,7 @@
     "allow-relay-project-git",
     "allow-relay-project-git-cancel",
     "allow-relay-channel-sign",
+    "allow-relay-artifact-source-sign",
     "allow-relay-channel-publish",
     "allow-relay-kit-sign",
     "allow-relay-kit-prepare",

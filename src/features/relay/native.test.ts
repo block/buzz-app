@@ -2285,6 +2285,42 @@ it.each([
   },
 );
 
+it("queries artifact source inventory only with the matching native relay capability", async () => {
+  const channel = "79d874ac-8d26-4e5f-9049-1e9418c35337";
+  const scope = "8e2923ba-85e3-4ffc-acd0-6006cf3da171";
+  discovery = {
+    supported_extensions: ["nip-ar"],
+    read_state_snapshot: { version: 1, community_id: channel },
+  };
+  expect(
+    (await connectNativeTransport(community)).artifactSources,
+  ).toBeUndefined();
+  discovery.artifacts = {
+    source: {
+      version: 1,
+      command_kind: 45012,
+      max_inventory: 10_000,
+      max_inventory_row_bytes: 4_194_304,
+      proof_seconds: 45,
+    },
+  };
+  const transport = await connectNativeTransport(community);
+  assert.exists(transport.artifactSources);
+  const filter = {
+    artifact: "source" as const,
+    "#h": [channel] as [string],
+    scope,
+  };
+  respond = () => ({ body: { rows: [], coverage: "incomplete" } });
+  await transport.artifactSources.query(filter, new AbortController().signal);
+  expect(requests.at(-1)).toMatchObject({
+    community,
+    path: "/query",
+    method: "POST",
+    body: JSON.stringify([filter]),
+  });
+});
+
 it.each([
   "incremental_limit",
   "incremental_reset",

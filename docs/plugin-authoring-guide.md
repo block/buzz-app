@@ -553,6 +553,72 @@ its members, the host keeps the source on individual additions for the rest.
 Both calls report relay migration throttling with an error that starts with
 `rate-limited:`. Pause the import before issuing another write when you see it.
 
+## Artifact source admission
+
+A plugin that writes a namespaced artifact can use source admission to
+coordinate work on the same external resource across devices. For example,
+a service catalog can reserve a resource before it starts a worker or runs
+a cleanup. The host owns relay access, proof verification and signing.
+
+During plugin activation, check for the capability before opening a scope.
+Cordis can throw when a plugin reads an unknown property on an older host.
+
+```ts
+const sources = "artifactSources" in ctx ? ctx.artifactSources : undefined;
+const scope = sources?.open({ channelId, artifactType });
+```
+
+The artifact type must be the installed plugin ID followed by a dot and one final name.
+The `buzz.` prefix is reserved for the host. The handle applies to the
+selected signed-in community and the original channel. Older hosts and
+unsupported connections leave the handle unavailable.
+
+The relay enrollment namespace is `plugin.<plugin-id>`. The scope is
+UUIDv5 with the original channel UUID as the namespace and the UTF-8 string
+`buzz.artifact-source.v1:<owner-pubkey>:<artifact-type>` as the name. An
+operator enrolls and certifies coverage after the relay fleet and legacy
+writers are ready. The plugin capability does not change coverage.
+
+- Await `inventory({ verifyRows, signal })`. In `verifyRows(rows, signal)`,
+  decode every opaque `source` and verify its artifact identity. Return
+  `true` only when all rows match. Keep the same handle and pass its exact
+  `proof` object to the write methods. An incomplete, unmapped, failed, or
+  interrupted read gives no proof of absence. Await `inventory.checkAccess(signal?)`
+  before forwarding each page from a retained result. A false result retires
+  the inventory, including its proof. Open a fresh inventory to continue.
+- Save a new operation UUID with the resource hash and mode before calling
+  `reserve({ operation, resource, mode, proof }, signal?)`. A successful
+  reserve confirms a current holder. After an uncertain reply, use the same
+  UUID, resource and mode with a fresh proof. `operation(id, signal?)` reports
+  reservation and admission state for that UUID.
+- Use `prepareRevision({ event, binding, proof }, signal?)` for a kind 45010
+  revision of a bound artifact or to consume a dispatch reservation. Use
+  `prepareUnboundRevision(event, signal?)` for a revision with no source.
+- During legacy reconciliation, use `prepareAdoption({ event, binding },
+  signal?)` to bind a legacy artifact. Send an update with its exact current
+  `prev` to an enrolled scope whose coverage is incomplete.
+- Save the returned artifact, home and revision IDs before calling
+  `commit(signal?)`. The device saves the signed revision before preparation
+  returns. After interruption or restart, open the same authorized scope and
+  call `resumeRevision(coordinate, signal?)`. It can replay the saved signature
+  and returns true only when the exact revision is current and its write guard
+  is confirmed. Check for this method before preparing recoverable work on a
+  host that might predate it. `currentRevision` only reads the current head.
+- Call `release({ operation, outcome }, signal?)` only after a confirmed
+  terminal result or proof that the effect never started. Use
+  `"confirmed"` or `"never-started"` as the outcome. Keep the operation UUID
+  through a timeout or restart.
+
+A provider that already authorizes another plugin for a source scope can call
+`sources?.openForConsumer?.({ channelId, artifactType, consumer })`. Set
+`consumer.context` to the original context passed to that plugin's `apply`.
+Set `consumer.pluginId` to the ID from the provider's existing policy. The host
+checks the actual activation and binds the handle to this channel and artifact
+type. `isCurrent()` checks the activation lease. Await the inventory's
+`checkAccess()` for a retained page.
+The consumer handle exposes claim and guarded revision methods. The provider's
+own handle supplies adoption and unbound writes.
+
 ## Host access (`manifest.host`)
 
 Declare in `manifest.json` the commands, processes, network origins and files your plugin uses, then add `"host"` to `inject`. The host's own APIs only do what's declared, so this is how they get wired up. It isn't a security boundary: plugin code runs in the app and can reach past it.

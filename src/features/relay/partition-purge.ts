@@ -1,5 +1,6 @@
 import { purgeUsageCache, usageCacheSize } from "../agents/session-usage";
 import { purgeArtifactStorage } from "../artifact-storage/store";
+import { purgeArtifactSourceJournal } from "./artifact-source-journal";
 import { purgeOutboxStorage } from "./outbox-storage";
 import { relayPartition } from "./partition";
 import { clearNativeMedia, nativeMediaUsage } from "./native";
@@ -60,6 +61,9 @@ export async function purgeRelayPartition(
   await attempt("read state", () => purgeReadStateStorage(partition));
   await attempt("outbox", () => purgeOutboxStorage(partition));
   await attempt("artifacts", () => purgeArtifactStorage(viewer, origin));
+  await attempt("prepared artifact revisions", () =>
+    purgeArtifactSourceJournal(partition),
+  );
   await attempt("model and effort choices", () =>
     purgeSoloModelPicks(partition),
   );

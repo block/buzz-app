@@ -180,6 +180,7 @@ fn main() {
             "relay_project_git",
             "relay_project_git_cancel",
             "relay_channel_sign",
+            "relay_artifact_source_sign",
             "relay_channel_publish",
             "relay_kit_sign",
             "relay_kit_prepare",

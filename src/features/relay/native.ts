@@ -93,6 +93,13 @@ import type { AgentLibrary } from "../agents/library";
 import { OBSERVER_KIND, observerFrame } from "../agents/observer";
 import { ARTIFACT_KIND } from "../agents/agent-config-artifacts";
 import {
+  artifactSourceLimits,
+  ARTIFACT_SOURCE_KIND,
+} from "./artifact-source-protocol";
+import type { ArtifactSourceTransport } from "./artifact-sources";
+import { artifactSourceJournal } from "./artifact-source-journal";
+import { relayPartition } from "./partition";
+import {
   acceptPublish,
   acceptReadStatePublish,
   admitSignedRequest,
@@ -501,6 +508,80 @@ async function nativeRefusals(origin: string) {
   };
 }
 
+function nativeArtifactSources({
+  origin,
+  info,
+  artifactSupport,
+  relayAuthor,
+  transport,
+  writer,
+}: {
+  origin: string;
+  info: Record<string, unknown>;
+  artifactSupport: boolean;
+  relayAuthor: string;
+  transport: ReadTransport;
+  writer: RelayWriter;
+}): Pick<ReadTransport, "artifactSources"> {
+  if (!artifactSupport || !transport.viewer) return {};
+  const community = readSnapshotCommunity(info.read_state_snapshot);
+  const limits = artifactSourceLimits(info);
+  if (!community || !limits) return {};
+  const principal = { community, viewer: transport.viewer, relayAuthor };
+  const frameBytes = artifactFrameLimit(info);
+  const sign = async (request: unknown, kind: number, signal: AbortSignal) => {
+    signal.throwIfAborted();
+    const event = eventDto(
+      await nativeReadInvoke("relay_artifact_source_sign", {
+        signer: {
+          community: origin,
+          viewer: principal.viewer,
+          relay_author: principal.relayAuthor,
+        },
+        request,
+      }),
+    );
+    signal.throwIfAborted();
+    if (event.kind !== kind || event.pubkey !== principal.viewer)
+      throw new Error("Invalid artifact source signature");
+    return event;
+  };
+  const artifactSources: ArtifactSourceTransport = {
+    principal,
+    limits,
+    journal: artifactSourceJournal(
+      relayPartition(new URL(origin).origin, principal.viewer),
+    ),
+    readEvents: transport.query,
+    query: (filter, signal) =>
+      admitSignedRequest(
+        origin,
+        principal.viewer,
+        () => nativeRelayRequest(origin, "/query", [filter], signal),
+        signal,
+        "foreground",
+      ),
+    async command(channel, command, signal) {
+      const event = await sign(
+        { type: "command", channel, command },
+        ARTIFACT_SOURCE_KIND,
+        signal,
+      );
+      await writer.publish(event, signal);
+    },
+    signRevision: (event, binding, signal) =>
+      signArtifactWithinFrame(event, frameBytes, (candidate) =>
+        sign(
+          { type: "revision", event: candidate, binding },
+          ARTIFACT_KIND,
+          signal,
+        ),
+      ),
+    publishRevision: writer.publish,
+  };
+  return { artifactSources };
+}
+
 export async function connectNativeTransport(
   community: string,
   signal?: AbortSignal,
@@ -604,6 +685,14 @@ export async function connectNativeTransport(
   return {
     ...transport,
     observeRefusal,
+    ...nativeArtifactSources({
+      origin,
+      info,
+      artifactSupport,
+      relayAuthor: author,
+      transport,
+      writer,
+    }),
     ...(activityApi
       ? {
           activityApi: {

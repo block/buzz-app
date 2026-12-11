@@ -795,6 +795,24 @@ instead of a separate Solo region section. The handle must belong to the same
 plugin, its card `title` must match the source's title so reveal and recovery
 name the same section, and `component`, `actions`, and `header` are omitted.
 
+## Solo heading create actions
+
+In a Solo region, check `ui.headerCreateAction === true` before passing
+`headerCreateAction: { label, onActivate }` to `ui.Workspace` or
+`ui.ChannelGroup`. The host draws a compact **+** button among the heading's
+actions, with your `label` as its tooltip and "<label> in <name>" as its
+accessible name, and adds the same item to the heading's **Actions** menu,
+which keeps it reachable when the button has no room. Your plugin supplies
+the wording, such as "New doc" or "Log call", and decides what the action
+does. In a channel group the host offers the action only while the viewer can
+write to the live, unarchived channel, and checks again before it calls
+`onActivate`.
+
+Older hosts lack the flag and take only `onNewTask()`, which they show as
+"New task". Pass `onNewTask` there if you need the action on those hosts. It
+is deprecated: newer hosts still accept it, but ignore it when
+`headerCreateAction` is set.
+
 ## Solo draft titles
 
 `SoloRegionSource.draftHeader(binding, input)` can label a native Solo draft.

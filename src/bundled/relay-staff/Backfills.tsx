@@ -1,0 +1,251 @@
+import { useState, type ReactNode } from "react";
+import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
+import { Badge } from "../../shared/design-system/ui/Badge";
+import { Button } from "../../shared/design-system/ui/Button";
+import type {
+  BackfillAction,
+  BackfillControlDto,
+  BackfillDto,
+  BackfillState,
+  StaffRequest,
+} from "../../features/relay-staff/contract";
+import { describe, useRead, useSession, useWrite } from "./session";
+import { absoluteTime, Loaded, Row, time } from "./ui";
+
+type Control = Extract<StaffRequest, { route: "controlBackfill" }>;
+
+/** The actions the relay applies from each state (docs/data-backfills.md). */
+const ACTIONS: Record<BackfillState, BackfillAction[]> = {
+  pending: ["start"],
+  running: ["pause", "validate"],
+  validating: ["pause", "validate"],
+  paused: ["resume", "validate"],
+  blocked: ["retry", "validate"],
+  failed: ["retry", "validate"],
+  completed: ["validate"],
+};
+const LABELS: Record<BackfillAction, string> = {
+  start: "Start",
+  pause: "Pause",
+  resume: "Resume",
+  retry: "Retry",
+  validate: "Validate",
+};
+const TONES: Record<BackfillState, "neutral" | "success" | "warning" | "danger"> =
+  {
+    pending: "neutral",
+    running: "neutral",
+    validating: "neutral",
+    paused: "warning",
+    blocked: "warning",
+    failed: "danger",
+    completed: "success",
+  };
+const OUTCOMES: Record<BackfillControlDto["outcome"], string> = {
+  applied: "done",
+  unchanged: "already in that state",
+  failed: "the start failed",
+  success: "validation passed",
+  failure: "validation failed",
+  current_state: "no validation result",
+};
+/** Start and Validate run the definition, which another build may lack. */
+const NEEDS_BUILD = new Set<BackfillAction>(["start", "validate"]);
+const NOT_IN_BUILD = "This relay's build does not include this backfill";
+
+/**
+ * Deployment-wide data backfills: state and progress as PostgreSQL holds
+ * them, with the lifecycle actions. Every action carries a fresh request
+ * ID; an unconfirmed one is resent with the same ID, which replays the
+ * relay's recorded outcome.
+ */
+export function Backfills() {
+  const { context, canMutate } = useSession();
+  const [list, reload] = useRead({ route: "listBackfills" }, [context]);
+  const write = useWrite<Control>("backfills", () => reload());
+  const [starting, setStarting] = useState<string | null>(null);
+  const locked = write.busy || write.frozen !== null;
+  const run = (id: string, action: BackfillAction) =>
+    write.run({
+      route: "controlBackfill",
+      id,
+      action,
+      requestId: crypto.randomUUID(),
+    });
+
+  return (
+    <Loaded
+      read={list}
+      onRetry={reload}
+      unsupportedText="This relay doesn't support backfills yet."
+    >
+      {({ backfills }) => (
+        <div className="flex flex-col gap-4">
+          <div className="flex items-center gap-2">
+            <p className="flex-1 text-body-sm text-secondary">
+              Progress counts only committed work. A backfill has no known total.
+            </p>
+            <Button size="sm" variant="ghost" onClick={reload}>
+              Refresh
+            </Button>
+          </div>
+          <LastControl write={write} />
+          {backfills.length === 0 ? (
+            <p className="text-body-sm text-secondary">
+              No backfills are registered.
+            </p>
+          ) : (
+            <ul className="flex flex-col gap-2">
+              {backfills.map((backfill) => (
+                <Backfill key={backfill.id} backfill={backfill}>
+                  {canMutate &&
+                    ACTIONS[backfill.state].map((action) => {
+                      const missing =
+                        NEEDS_BUILD.has(action) && !backfill.inBuild;
+                      return (
+                        <Button
+                          key={action}
+                          size="sm"
+                          variant="ghost"
+                          aria-label={`${LABELS[action]} ${backfill.id}`}
+                          title={missing ? NOT_IN_BUILD : undefined}
+                          disabled={locked || missing}
+                          loading={
+                            write.busy &&
+                            write.frozen?.id === backfill.id &&
+                            write.frozen.action === action
+                          }
+                          onClick={() =>
+                            action === "start"
+                              ? setStarting(backfill.id)
+                              : run(backfill.id, action)
+                          }
+                        >
+                          {LABELS[action]}
+                        </Button>
+                      );
+                    })}
+                </Backfill>
+              ))}
+            </ul>
+          )}
+          {starting && (
+            <AlertDialog
+              title={`Start ${starting}?`}
+              description="The relay captures the rows to change now and starts writing them. You can pause it later, but not undo it."
+              onClose={() => setStarting(null)}
+              actions={
+                <>
+                  <Button onClick={() => setStarting(null)}>Cancel</Button>
+                  <Button
+                    variant="primary"
+                    onClick={() => {
+                      const id = starting;
+                      setStarting(null);
+                      run(id, "start");
+                    }}
+                  >
+                    Start
+                  </Button>
+                </>
+              }
+            />
+          )}
+        </div>
+      )}
+    </Loaded>
+  );
+}
+
+/**
+ * The last action's result. One the relay did not confirm stays held:
+ * Send again repeats its request ID, Discard gives it up.
+ */
+function LastControl({ write }: { write: ReturnType<typeof useWrite<Control>> }) {
+  const { held, busy, frozen } = write;
+  const outcome = busy ? null : held?.outcome;
+  const sent = held?.sent;
+  if (!outcome || !sent) return null;
+  const what = `${LABELS[sent.action]} ${sent.id}`;
+  if (outcome.ok) {
+    const { outcome: result, detail, replayed } =
+      outcome.value as BackfillControlDto;
+    return (
+      <p className="text-body-sm" role="status">
+        {what}: {OUTCOMES[result]}
+        {detail ? ` (${detail})` : ""}
+        {replayed ? ". This repeats an earlier answer." : "."}
+      </p>
+    );
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <p className="text-body-sm text-danger" role="alert">
+        {what}: {describe(outcome.failure)}
+      </p>
+      {frozen && (
+        <>
+          <Button size="sm" onClick={() => write.run()}>
+            Send again
+          </Button>
+          <Button size="sm" variant="ghost" onClick={write.discard}>
+            Discard
+          </Button>
+        </>
+      )}
+    </div>
+  );
+}
+
+function Backfill({
+  backfill: b,
+  children,
+}: {
+  backfill: BackfillDto;
+  children: ReactNode;
+}) {
+  const check = b.diagnosticValidation;
+  return (
+    <li className="flex flex-col gap-1.5 rounded-md border px-3 py-2.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-mono text-body-sm">{b.id}</span>
+        <Badge tone={TONES[b.state]}>{b.state}</Badge>
+        {!b.inBuild && <Badge tone="warning">not in this build</Badge>}
+        {b.gatesReadiness && <Badge>gates readiness</Badge>}
+        <span className="flex flex-1 justify-end gap-1">{children}</span>
+      </div>
+      {b.description && (
+        <p className="text-body-sm text-secondary">{b.description}</p>
+      )}
+      <Row label="Items">{b.items}</Row>
+      <Row label="Batches">{b.batches}</Row>
+      {b.attempts > 0 && (
+        <Row label="Attempts">
+          {b.retryAt
+            ? `${b.attempts}, next at ${absoluteTime(b.retryAt)}`
+            : b.attempts}
+        </Row>
+      )}
+      {b.lastError && <Row label="Last error">{b.lastError}</Row>}
+      {b.validation && (
+        <Row label="Validation">
+          {`${b.validation.outcome === "success" ? "passed" : "failed"} ${time(b.validation.at)}`}
+          {b.validation.detail ? `: ${b.validation.detail}` : ""}
+        </Row>
+      )}
+      {check && (
+        <Row label="Last check">
+          {`${OUTCOMES[check.outcome]} ${time(check.at)}`}
+          {check.detail ? `: ${check.detail}` : ""}
+        </Row>
+      )}
+      {b.claim && (
+        <Row label="Worker" mono>
+          {b.claim.owner}
+        </Row>
+      )}
+      <Row label="Started">{b.startedAt ? time(b.startedAt) : null}</Row>
+      {b.completedAt && <Row label="Completed">{time(b.completedAt)}</Row>}
+    </li>
+  );
+}

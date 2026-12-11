@@ -168,6 +168,78 @@ export type DirectActionDto =
   | { state: "succeeded"; actionId: string; replayed: boolean }
   | { state: "pending"; actionId: string; replayed: boolean };
 
+export type BackfillState =
+  | "pending"
+  | "running"
+  | "paused"
+  | "blocked"
+  | "failed"
+  | "validating"
+  | "completed";
+
+export type BackfillAction = "start" | "pause" | "resume" | "retry" | "validate";
+
+/** One backfill as the relay reads it from PostgreSQL on every request. */
+export type BackfillDto = {
+  id: string;
+  description: string;
+  state: BackfillState;
+  /** Opaque source position captured by `start`; null before it. */
+  upperBound: unknown;
+  /** Opaque greatest committed source position; null before the first. */
+  checkpoint: unknown;
+  generation: number;
+  claim: { owner: string; until: string | null } | null;
+  attempts: number;
+  retryAt: string | null;
+  retryEligible: boolean;
+  batches: number;
+  items: number;
+  lastError: string | null;
+  /** The worker's completing validation. */
+  validation: {
+    outcome: "success" | "failure";
+    detail: string | null;
+    at: string | null;
+  } | null;
+  /** The latest operator-requested validation. */
+  diagnosticValidation: {
+    outcome: "success" | "failure" | "current_state";
+    detail: string | null;
+    at: string;
+    requestId: string;
+  } | null;
+  registeredAt: string;
+  startedAt: string | null;
+  completedAt: string | null;
+  updatedAt: string;
+  /** The answering relay's build has this definition. Pods may disagree. */
+  inBuild: boolean;
+  /** This backfill gates the answering relay's readiness. */
+  gatesReadiness: boolean;
+};
+
+/**
+ * A settled control. Refusals (`conflict`, `missing`, `reused`) arrive as a
+ * `rejected` failure with codes `backfill_conflict`, `backfill_not_found` and
+ * `request_id_reused`.
+ */
+export type BackfillControlDto = {
+  id: string;
+  action: BackfillAction;
+  requestId: string;
+  outcome:
+    | "applied"
+    | "unchanged"
+    | "failed"
+    | "success"
+    | "failure"
+    | "current_state";
+  replayed: boolean;
+  detail: string | null;
+  backfill: BackfillDto | null;
+};
+
 /**
  * What a request is bound to. Native code refuses to send (`notSent`) unless
  * the signed-in identity is `signer` and a fresh discovery on `relay` still
@@ -251,7 +323,14 @@ export type StaffRequest =
       limit?: number;
     }
   | { route: "getMember"; communityHost: string; pubkey: string }
-  | { route: "getEvent"; communityHost: string; id: string };
+  | { route: "getEvent"; communityHost: string; id: string }
+  | { route: "listBackfills" }
+  | {
+      route: "controlBackfill";
+      id: string;
+      action: BackfillAction;
+      requestId: string;
+    };
 
 export type StaffResults = {
   probe: ProbeDto;
@@ -273,6 +352,8 @@ export type StaffResults = {
   searchMembers: { items: MemberSearchDto[] };
   getMember: MemberDetailDto;
   getEvent: EventPreviewDto;
+  listBackfills: { backfills: BackfillDto[] };
+  controlBackfill: BackfillControlDto;
 };
 
 /**

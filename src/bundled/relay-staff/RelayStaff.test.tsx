@@ -2409,6 +2409,7 @@ it("opening Settings sends one probe and shows each role its entries before any 
     "Feedback",
     "Communities",
     "Staff",
+    "Backfills",
   ]);
   expect(sent("probe")).toHaveLength(1);
   for (const card of cards(operator, (node) => node))
@@ -3657,4 +3658,202 @@ it("a gateway sign-in page on the role check is unreachable, not denied", async 
   await waitFor(() => expect(staff.visible()).toBe("error"));
   const context = staff.context();
   expect(context && staff.access(context)?.state).toBe("unreachable");
+});
+
+const backfillRow = (patch: Record<string, unknown> = {}) => ({
+  id: "notes.v1",
+  description: "Repair note counts",
+  state: "running",
+  upperBound: { seq: 9 },
+  checkpoint: { seq: 3 },
+  generation: 2,
+  claim: null,
+  attempts: 0,
+  retryAt: null,
+  retryEligible: false,
+  batches: 2,
+  items: 40,
+  lastError: null,
+  validation: null,
+  diagnosticValidation: null,
+  registeredAt: "2026-12-01T00:00:00Z",
+  startedAt: "2026-12-01T00:00:00Z",
+  completedAt: null,
+  updatedAt: "2026-12-01T00:00:00Z",
+  inBuild: true,
+  gatesReadiness: false,
+  ...patch,
+});
+const controlAnswer = (
+  request: StaffRequest,
+  outcome: string,
+  detail: string | null = null,
+) => {
+  const { id, action, requestId } = request as Extract<
+    StaffRequest,
+    { route: "controlBackfill" }
+  >;
+  return ok({
+    id,
+    action,
+    requestId,
+    outcome,
+    replayed: false,
+    detail,
+    backfill: backfillRow({ state: "paused" }),
+  });
+};
+
+async function openBackfills() {
+  routes.probe = () => probe({ role: "operator", canStaff: true });
+  mount();
+  fireEvent.click(await screen.findByRole("tab", { name: "Backfills" }));
+}
+
+it("Backfills is for operators and shows each row's state and progress", async () => {
+  mount();
+  await screen.findByRole("tab", { name: "Reports" });
+  expect(
+    screen.queryByRole("tab", { name: "Backfills" }),
+  ).not.toBeInTheDocument();
+  cleanup();
+  routes.listBackfills = () =>
+    ok({
+      backfills: [
+        backfillRow({
+          lastError: "lock timeout",
+          diagnosticValidation: {
+            outcome: "current_state",
+            detail: "validation is already running",
+            at: "2026-12-01T00:00:00Z",
+            requestId: "q",
+          },
+        }),
+      ],
+    });
+  await openBackfills();
+  expect(await screen.findByText("notes.v1")).toBeInTheDocument();
+  expect(screen.getByText("running")).toBeInTheDocument();
+  expect(screen.getByText("40")).toBeInTheDocument();
+  expect(screen.getByText("lock timeout")).toBeInTheDocument();
+  expect(
+    screen.getByText(/no validation result .*validation is already running/),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: "Pause notes.v1" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Start notes.v1" }),
+  ).not.toBeInTheDocument();
+});
+
+it("a backfill action sends a fresh request id and reloads the list", async () => {
+  let state = "running";
+  routes.listBackfills = () => ok({ backfills: [backfillRow({ state })] });
+  routes.controlBackfill = (request) => {
+    state = "paused";
+    return controlAnswer(request, "applied");
+  };
+  await openBackfills();
+  fireEvent.click(await screen.findByRole("button", { name: "Pause notes.v1" }));
+  expect(await screen.findByText("Pause notes.v1: done.")).toBeInTheDocument();
+  expect(
+    await screen.findByRole("button", { name: "Resume notes.v1" }),
+  ).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Validate notes.v1" }));
+  await waitFor(() => expect(sent("controlBackfill")).toHaveLength(2));
+  const [pause, validate] = sent("controlBackfill") as Extract<
+    StaffRequest,
+    { route: "controlBackfill" }
+  >[];
+  expect(pause).toMatchObject({ id: "notes.v1", action: "pause" });
+  expect(validate).toMatchObject({ id: "notes.v1", action: "validate" });
+  expect(pause?.requestId).toMatch(/^[0-9a-f-]{36}$/);
+  expect(validate?.requestId).not.toBe(pause?.requestId);
+  expect(sent("listBackfills").length).toBeGreaterThanOrEqual(3);
+});
+
+it("an unconfirmed backfill action is sent again with the same request id", async () => {
+  routes.listBackfills = () => ok({ backfills: [backfillRow()] });
+  let first = true;
+  routes.controlBackfill = (request) => {
+    if (!first) return controlAnswer(request, "applied");
+    first = false;
+    return fail({
+      category: "ambiguous",
+      status: 502,
+      bodyComplete: true,
+      message: "",
+    });
+  };
+  await openBackfills();
+  fireEvent.click(await screen.findByRole("button", { name: "Pause notes.v1" }));
+  const again = await screen.findByRole("button", { name: "Send again" });
+  expect(screen.getByRole("button", { name: "Validate notes.v1" })).toBeDisabled();
+  fireEvent.click(again);
+  expect(await screen.findByText("Pause notes.v1: done.")).toBeInTheDocument();
+  const [a, b] = sent("controlBackfill");
+  expect(a).toEqual(b);
+  expect(
+    screen.queryByRole("button", { name: "Send again" }),
+  ).not.toBeInTheDocument();
+});
+
+it("a refused backfill action shows the relay's reason and is not held", async () => {
+  routes.listBackfills = () => ok({ backfills: [backfillRow()] });
+  routes.controlBackfill = () =>
+    fail({
+      status: 409,
+      code: "backfill_conflict",
+      message: "backfill pause: conflict: the row is completed",
+    });
+  await openBackfills();
+  fireEvent.click(await screen.findByRole("button", { name: "Pause notes.v1" }));
+  expect(
+    await screen.findByText(/the row is completed/),
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Send again" }),
+  ).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Pause notes.v1" })).toBeEnabled();
+});
+
+it("an operator by owner fallback alone sees why the relay refuses backfills", async () => {
+  routes.listBackfills = () =>
+    fail({
+      category: "forbidden",
+      status: 403,
+      code: "forbidden",
+      message: "this endpoint requires a configured or roster-granted operator",
+    });
+  await openBackfills();
+  expect(
+    await screen.findByText(/requires a configured or roster-granted operator/),
+  ).toBeInTheDocument();
+});
+
+it("Start asks first, and Start and Validate wait for a build with the backfill", async () => {
+  routes.listBackfills = () =>
+    ok({
+      backfills: [
+        backfillRow({ id: "a", state: "pending", startedAt: null }),
+        backfillRow({ id: "b", state: "paused", inBuild: false }),
+      ],
+    });
+  routes.controlBackfill = (request) => controlAnswer(request, "applied");
+  await openBackfills();
+  fireEvent.click(await screen.findByRole("button", { name: "Start a" }));
+  expect(sent("controlBackfill")).toHaveLength(0);
+  const dialog = await screen.findByRole("alertdialog");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
+  await waitFor(() =>
+    expect(sent("controlBackfill")).toEqual([
+      expect.objectContaining({ id: "a", action: "start" }),
+    ]),
+  );
+  expect(screen.getByText("not in this build")).toBeInTheDocument();
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Resume b" })).toBeEnabled(),
+  );
+  expect(screen.getByRole("button", { name: "Validate b" })).toBeDisabled();
 });

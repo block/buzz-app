@@ -8,6 +8,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+pub(crate) mod confirm;
+
 const ARTIFACT_KIND: u16 = 45010;
 const RESERVATION_TYPE: &str = "buzz.message.publication";
 const OPERATION_TAG: &str = "buzz:send-once";
@@ -63,18 +65,84 @@ fn supports_reservations(info: &Value) -> bool {
 }
 
 struct Intent {
+    slot: PublicationSlot,
+    text: String,
+}
+
+struct PublicationSlot {
     reservation_id: String,
     channel: String,
-    text: String,
 }
 
 impl Intent {
     fn parse(input: SendOnceInput) -> Result<Self, String> {
-        let operation = canonical_uuid(&input.operation_id).ok_or("Invalid operation ID")?;
-        canonical_uuid(&input.channel).ok_or("Invalid channel ID")?;
         if input.text.trim().is_empty() {
             return Err("Give the message text".into());
         }
+        Ok(Self {
+            slot: PublicationSlot::parse(&input.operation_id, input.channel)?,
+            text: input.text,
+        })
+    }
+
+    fn sign(&self, agent: &AppAgent, key: &Secret) -> Result<SignedEvent, String> {
+        SignedEvent::new(agent.sign(key, 9, self.text.clone(), self.slot.message_tags())?)
+    }
+
+    fn reservation(
+        &self,
+        agent: &AppAgent,
+        key: &Secret,
+        message: &SignedEvent,
+    ) -> Result<SignedEvent, String> {
+        let proof = serde_json::to_string(&MessageProof::from(&message.event))
+            .map_err(|_| "Invalid publication proof")?;
+        let contents = ReservationContents {
+            signed_message: key.nip44_encrypt(&agent.pubkey, &message.bytes)?,
+            owner_receipt: key.nip44_encrypt(&agent.owner, &proof)?,
+        };
+        let content = serde_json::to_string(&contents).map_err(|_| "Invalid reservation")?;
+        SignedEvent::new(agent.sign(key, ARTIFACT_KIND, content, self.slot.reservation_tags())?)
+    }
+
+    async fn recover(
+        &self,
+        key: &Secret,
+        relay: &impl PublicationReader,
+    ) -> Result<Reservation, String> {
+        let rows = self.slot.read(relay).await?;
+        Ok(match rows.as_slice() {
+            [] => Reservation::Absent,
+            [row] => self
+                .open(key, row)
+                .map(Box::new)
+                .map_or(Reservation::Conflict, Reservation::Saved),
+            _ => Reservation::Conflict,
+        })
+    }
+
+    fn open(&self, key: &Secret, row: &Value) -> Option<SignedEvent> {
+        let author = key.pubkey();
+        let record = self.slot.record(author, row)?;
+        let ciphertext = serde_json::from_str::<ReservationContents>(&record.content)
+            .map(|contents| contents.signed_message)
+            .unwrap_or(record.content);
+        let plaintext = key.nip44_decrypt(author, &ciphertext).ok()?;
+        let event = parse_event(serde_json::from_str(&plaintext).ok()?).ok()?;
+        if event.content != self.text || !self.slot.matches_message(author, &event) {
+            return None;
+        }
+        Some(SignedEvent {
+            event,
+            bytes: plaintext.to_string(),
+        })
+    }
+}
+
+impl PublicationSlot {
+    fn parse(operation_id: &str, channel: String) -> Result<Self, String> {
+        let operation = canonical_uuid(operation_id).ok_or("Invalid operation ID")?;
+        canonical_uuid(&channel).ok_or("Invalid channel ID")?;
         // Destination and author belong to the binding, not the slot key.
         let mut hash = Sha256::new();
         hash.update(b"buzz-message-publication-v1\0");
@@ -84,8 +152,7 @@ impl Intent {
         id[8] = (id[8] & 0x3f) | 0x80;
         Ok(Self {
             reservation_id: Uuid::from_bytes(id).to_string(),
-            channel: input.channel,
-            text: input.text,
+            channel,
         })
     }
 
@@ -108,57 +175,30 @@ impl Intent {
         ]
     }
 
-    fn sign(&self, agent: &AppAgent, key: &Secret) -> Result<SignedEvent, String> {
-        SignedEvent::new(agent.sign(key, 9, self.text.clone(), self.message_tags())?)
+    fn matches_message(&self, author: &str, event: &Event) -> bool {
+        matches_binding(event, 9, author, self.message_tags())
     }
 
-    fn reservation(
-        &self,
-        agent: &AppAgent,
-        key: &Secret,
-        message: &SignedEvent,
-    ) -> Result<SignedEvent, String> {
-        let content = key.nip44_encrypt(&agent.pubkey, &message.bytes)?;
-        SignedEvent::new(agent.sign(key, ARTIFACT_KIND, content, self.reservation_tags())?)
-    }
-
-    async fn recover(
-        &self,
-        key: &Secret,
-        relay: &impl PublicationRelay,
-    ) -> Result<Reservation, String> {
-        let rows = relay
+    async fn read(&self, relay: &impl PublicationReader) -> Result<Vec<Value>, String> {
+        relay
             .query(json!({
                 "artifact": "head", "kinds": [ARTIFACT_KIND], "#d": [&self.reservation_id],
                 "#h": [&self.channel], "limit": 1,
             }))
-            .await?;
-        Ok(match rows.as_slice() {
-            [] => Reservation::Absent,
-            [row] => self
-                .open(key, row)
-                .map(Box::new)
-                .map_or(Reservation::Conflict, Reservation::Saved),
-            _ => Reservation::Conflict,
-        })
+            .await
     }
 
-    fn open(&self, key: &Secret, row: &Value) -> Option<SignedEvent> {
+    fn record(&self, author: &str, row: &Value) -> Option<Event> {
         let record = parse_event(row.clone()).ok()?;
-        let author = key.pubkey();
-        if !matches_binding(&record, ARTIFACT_KIND, author, self.reservation_tags()) {
-            return None;
-        }
-        let plaintext = key.nip44_decrypt(author, &record.content).ok()?;
-        let event = parse_event(serde_json::from_str(&plaintext).ok()?).ok()?;
-        if event.content != self.text || !matches_binding(&event, 9, author, self.message_tags()) {
-            return None;
-        }
-        Some(SignedEvent {
-            event,
-            bytes: plaintext.to_string(),
-        })
+        matches_binding(&record, ARTIFACT_KIND, author, self.reservation_tags()).then_some(record)
     }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReservationContents {
+    signed_message: String,
+    owner_receipt: String,
 }
 
 fn canonical_uuid(value: &str) -> Option<Uuid> {
@@ -204,15 +244,34 @@ impl SignedEvent {
             bytes,
         })
     }
+}
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MessageProof {
+    event_id: nostr::event::EventId,
+    signature: String,
+}
+
+impl From<&Event> for MessageProof {
+    fn from(event: &Event) -> Self {
+        Self {
+            event_id: event.id,
+            signature: event.sig.to_string(),
+        }
+    }
+}
+
+impl MessageProof {
     async fn confirmed(
         &self,
-        relay: &impl PublicationRelay,
-        channel: &str,
+        relay: &impl PublicationReader,
+        slot: &PublicationSlot,
+        author: &str,
     ) -> Result<bool, String> {
         let rows = relay
             .query(json!({
-                "ids": [self.event.id.to_hex()], "kinds": [9], "#h": [channel],
+                "ids": [self.event_id.to_hex()], "kinds": [9], "#h": [&slot.channel],
                 "limit": 1, "consistency": "strong",
             }))
             .await?;
@@ -220,7 +279,9 @@ impl SignedEvent {
             [] => Ok(false),
             [row] => {
                 let found = parse_event(row.clone())?;
-                if found.id != self.event.id || found.sig != self.event.sig {
+                if (found.id, found.sig.to_string()) != (self.event_id, self.signature.clone())
+                    || !slot.matches_message(author, &found)
+                {
                     return Err("Readback did not match the reserved message".into());
                 }
                 Ok(true)
@@ -298,7 +359,9 @@ async fn deliver(
     let unconfirmed = || SendOnceReceipt::Unconfirmed {
         event_id: Some(event_id.clone()),
     };
-    match message.confirmed(relay, &intent.channel).await {
+    let proof = MessageProof::from(&message.event);
+    let author = message.event.pubkey.to_hex();
+    match proof.confirmed(relay, &intent.slot, &author).await {
         Ok(true) => return Ok(confirmed()),
         Ok(false) => {}
         Err(_) => return Ok(unconfirmed()),
@@ -329,7 +392,11 @@ async fn reconcile_delivery(
     let unconfirmed = || SendOnceReceipt::Unconfirmed {
         event_id: Some(event_id.clone()),
     };
-    match message.confirmed(relay, &intent.channel).await {
+    let proof = MessageProof::from(&message.event);
+    match proof
+        .confirmed(relay, &intent.slot, &message.event.pubkey.to_hex())
+        .await
+    {
         Ok(true) => return SendOnceReceipt::Confirmed { event_id },
         Ok(false) => {}
         Err(_) => return unconfirmed(),
@@ -343,8 +410,11 @@ async fn reconcile_delivery(
     }
 }
 
-trait PublicationRelay {
+trait PublicationReader {
     async fn query(&self, filter: Value) -> Result<Vec<Value>, String>;
+}
+
+trait PublicationRelay: PublicationReader {
     async fn post(&self, event: &SignedEvent) -> Result<(), PostFailure>;
 }
 
@@ -354,7 +424,7 @@ struct AgentRelay<'a> {
     admission: Admission,
 }
 
-impl PublicationRelay for AgentRelay<'_> {
+impl PublicationReader for AgentRelay<'_> {
     async fn query(&self, filter: Value) -> Result<Vec<Value>, String> {
         let body = self
             .admission
@@ -365,7 +435,9 @@ impl PublicationRelay for AgentRelay<'_> {
             .await?;
         serde_json::from_value(body).map_err(|_| "Invalid publication read".into())
     }
+}
 
+impl PublicationRelay for AgentRelay<'_> {
     async fn post(&self, event: &SignedEvent) -> Result<(), PostFailure> {
         self.admission
             .run(true, async {

@@ -1647,10 +1647,25 @@ export type ModelSettings = Readonly<{
 /** The calling plugin's note to save in the same revision: `null` removes
  * it, and leaving it out keeps it. */
 export type NoteChange = Readonly<{ note?: PluginNote | null }>;
+export type ConfirmSentOnceInput = Readonly<{
+  operationId: string;
+  channelId: string;
+  author: string;
+}>;
+
+export type ConfirmSentOnceReceipt =
+  | Readonly<{ status: "confirmed"; eventId: string }>
+  | Readonly<{ status: "unconfirmed" }>;
+
 export type Agents = {
   readonly invocationSubthreads?: true;
   readonly invocationIntentVersion?: 1;
   readonly invocationTurnContext?: true;
+  /** Checks an agent publication reserved for the current viewer in a channel
+   * they can read. Returns the ID only after exact relay readback. */
+  confirmSentOnce?(
+    input: ConfirmSentOnceInput,
+  ): Promise<ConfirmSentOnceReceipt>;
   registerSessionRouter(router: AgentSessionRouter): void;
   /** Decides where the owner's top-level mentions of local agents are
    * answered: the top level, or the thread of a message such as an earlier

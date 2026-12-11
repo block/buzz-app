@@ -989,6 +989,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         app_agents::app_agent_forget,
         app_agents::app_agent_publish,
         app_agents::send_once::app_agent_send_once,
+        app_agents::send_once::confirm::app_agent_confirm_sent_once,
         agent_control::app_agent_control_decode,
         agent_control::app_agent_control_answer,
         app_agents::app_agent_publish_profile,

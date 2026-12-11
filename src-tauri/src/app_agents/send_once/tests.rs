@@ -1,4 +1,6 @@
 use super::*;
+use crate::identity::IdentityHost;
+use nostr::key::PublicKey;
 use std::sync::Mutex;
 use tokio::sync::Barrier;
 
@@ -16,10 +18,11 @@ fn intent(channel: &str, text: &str) -> Intent {
 }
 
 fn agent(key: &Secret, proof: &str) -> AppAgent {
+    let owner = nostr::key::Keys::new(nostr::key::SecretKey::from_slice(&[1; 32]).unwrap());
     serde_json::from_value(json!({
         "pubkey": key.pubkey(),
         "relay": "wss://example.org",
-        "owner": "a".repeat(64),
+        "owner": owner.public_key().to_hex(),
         "auth": json!(["auth", proof]).to_string(),
     }))
     .unwrap()
@@ -88,7 +91,7 @@ struct SimulatedRelay {
     race: Option<Barrier>,
 }
 
-impl PublicationRelay for SimulatedRelay {
+impl PublicationReader for SimulatedRelay {
     async fn query(&self, filter: Value) -> Result<Vec<Value>, String> {
         let mut state = self.state.lock().unwrap();
         if std::mem::take(&mut state.hide_next_read) {
@@ -110,7 +113,9 @@ impl PublicationRelay for SimulatedRelay {
         };
         Ok(events.into_iter().collect())
     }
+}
 
+impl PublicationRelay for SimulatedRelay {
     async fn post(&self, event: &SignedEvent) -> Result<(), PostFailure> {
         let artifact = event.event.kind.as_u16() == ARTIFACT_KIND;
         if let Some(race) = self.race.as_ref().filter(|_| artifact) {
@@ -147,6 +152,22 @@ async fn another_device_reads_the_exact_event_after_a_lost_acknowledgement() {
     else {
         panic!("expected the reserved event ID")
     };
+
+    let viewer = IdentityHost::fixture();
+    let author = PublicKey::from_hex(key.pubkey()).unwrap();
+    assert_eq!(
+        confirm::confirm(
+            &viewer,
+            &relay,
+            &intent(CHANNEL, TEXT).slot,
+            confirm::ReceiptAudience {
+                author,
+                viewer: first.owner.clone()
+            },
+        )
+        .await,
+        Some(event_id.clone()),
+    );
 
     assert_eq!(
         send_once(&second, &key, &relay, &intent(CHANNEL, TEXT))
@@ -196,6 +217,22 @@ async fn restart_recovers_a_lost_reservation_ack_and_replays_the_exact_bytes() {
             event_id: Some(original.event.id.to_hex())
         }
     );
+    let viewer = IdentityHost::fixture();
+    let author = PublicKey::from_hex(key.pubkey()).unwrap();
+    assert_eq!(
+        confirm::confirm(
+            &viewer,
+            &relay,
+            &intent(CHANNEL, TEXT).slot,
+            confirm::ReceiptAudience {
+                author,
+                viewer: first.owner.clone()
+            },
+        )
+        .await,
+        None,
+    );
+    assert_eq!(relay.state.lock().unwrap().attempts.len(), 1);
     assert_eq!(
         send_once(&second, &key, &relay, &intent(CHANNEL, TEXT))
             .await
@@ -271,7 +308,7 @@ async fn an_expired_reservation_cannot_sign_a_replacement() {
     let then = Timestamp::now().as_secs() - REPLAY_WINDOW_SECS - 1;
     let old = SignedEvent::new(
         agent
-            .sign_built(&key, 9, TEXT.into(), intent.message_tags(), then)
+            .sign_built(&key, 9, TEXT.into(), intent.slot.message_tags(), then)
             .unwrap(),
     )
     .unwrap();

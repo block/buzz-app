@@ -14,6 +14,7 @@ import type {
 } from "../agent-protection/service";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import type { SessionScope } from "../agent-harness/session-scope";
+import type { ConfirmSentOnceInput } from "./types";
 import { createEventVerifier, type RelayEvent } from "../relay/events";
 import type { ControlAnswer, ControlRequest } from "./remote-stop";
 import { effectiveEditDto, effectiveEditFilter } from "../relay/effective-edit";
@@ -210,6 +211,10 @@ export type AgentsNative = {
     options?: PublishOptions,
   ): Promise<RelayEvent>;
   sendOnce?(member: Membership, input: SendOnceInput): Promise<SendOnceReceipt>;
+  confirmSentOnce?(
+    scope: Readonly<{ community: string; viewer: string }>,
+    input: ConfirmSentOnceInput,
+  ): Promise<string | null>;
   /** Checks and decrypts the owner's control frame to the agent, in the copy
    * of the app that runs it; refused anywhere else, and for anything but a
    * fresh, unseen `cancel_turn` from the agent's owner. */
@@ -354,6 +359,8 @@ export const nativeAgents = (): AgentsNative | undefined =>
           }),
         sendOnce: ({ pubkey, relay }, input) =>
           invoke("app_agent_send_once", { pubkey, relay, input }),
+        confirmSentOnce: (scope, input) =>
+          invoke("app_agent_confirm_sent_once", { scope, input }),
         decodeControl: ({ relay }, event) =>
           invoke("app_agent_control_decode", { relay, event }),
         answerControl: ({ pubkey, relay }, answer) =>

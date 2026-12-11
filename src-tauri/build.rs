@@ -306,6 +306,7 @@ fn main() {
             "app_agent_forget",
             "app_agent_publish",
             "app_agent_send_once",
+            "app_agent_confirm_sent_once",
             "app_agent_control_decode",
             "app_agent_control_answer",
             "app_agent_publish_profile",

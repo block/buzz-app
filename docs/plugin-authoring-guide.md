@@ -147,6 +147,16 @@ signed message encrypted to its agent in an artifact in the destination
 channel. The channel's normal read and write rules apply. A destination reader
 can see the reservation metadata. The agent can recover the signed message.
 
+An active installed plugin can check the operation on another desktop with
+`ctx.agents.confirmSentOnce?.({ operationId, channelId, author })`. Pass the
+original operation UUID, destination channel UUID and publishing agent pubkey.
+The host uses the signed-in account's channel access and the encrypted receipt
+for that account. It returns `{ status: "confirmed", eventId }` after matching
+the exact signed message, or `{ status: "unconfirmed" }`. The read works without
+the publishing agent's local key. A missing method on an older host or a
+reservation without an owner receipt leaves the result unconfirmed. Keep the
+original UUID until there is definitive evidence.
+
 The result is `confirmed` with the exact `event_id` after an acknowledgement or
 matching readback. A different binding or a taken slot that the agent cannot
 recover returns `conflict` without the existing binding. `unconfirmed` can have

@@ -167,26 +167,27 @@ const keyIn = ({ scope, collection }: IndexedCollection, id: string) => [
   id,
 ];
 
-/** Writes only the index rows that differ from the record's projection. */
-function writeIndexChanges(
-  entries: IDBObjectStore,
-  target: IndexedCollection,
-  row: Row,
-  preference: JsonValue | undefined,
-  saved: readonly IDBValidKey[],
+type IndexedRecord = Readonly<{
+  id: string;
+  record: SavedArtifact;
+  preference: JsonValue | undefined;
+}>;
+
+/** The index rows a record should have, keyed by their saved key. */
+function projectedIndexes(
+  { scope, collection, definition }: IndexedCollection,
+  { id, record, preference }: IndexedRecord,
 ) {
-  const { scope, collection, definition } = target;
   const projected = new Map<string, ArtifactIndex>();
   for (const index of definition.project({
-    record: row.record,
+    record,
     ...(preference !== undefined ? { preference } : {}),
   })) {
-    if (
-      !index.index ||
-      typeof index.value !== "string" ||
-      typeof index.order !== "string"
-    )
-      throw new Error("Invalid artifact index entry");
+    const valid =
+      !!index.index &&
+      typeof index.value === "string" &&
+      typeof index.order === "string";
+    if (!valid) throw new Error("Invalid artifact index entry");
     projected.set(
       JSON.stringify([
         scope,
@@ -194,15 +195,27 @@ function writeIndexChanges(
         index.index,
         index.value,
         index.order,
-        row.id,
+        id,
       ]),
       index,
     );
   }
+  return projected;
+}
+
+/** Writes only the index rows that differ from the record's projection. */
+function writeIndexChanges(
+  entries: IDBObjectStore,
+  target: IndexedCollection,
+  indexed: IndexedRecord,
+  saved: readonly IDBValidKey[],
+) {
+  const projected = projectedIndexes(target, indexed);
   for (const old of saved)
     if (!projected.delete(JSON.stringify(old))) entries.delete(old);
+  const { scope, collection } = target;
   for (const index of projected.values())
-    entries.put({ ...index, scope, collection, id: row.id });
+    entries.put({ ...index, scope, collection, id: indexed.id });
 }
 
 // Bounds how long a rebuild holds the database from other collections.
@@ -254,14 +267,55 @@ function reindexBatch(
           writeIndexChanges(
             entries,
             target,
-            row,
-            values.get(row.id),
+            { id: row.id, record: row.record, preference: values.get(row.id) },
             saved.get(row.id) ?? [],
           );
         done(rows.length === REBUILD_BATCH_SIZE ? last.id : undefined);
       });
     },
   );
+}
+
+/** Refuses a saved schema this definition cannot open. */
+function checkSchema(
+  { version = 0, type }: SavedSchema,
+  definition: ArtifactCollectionDefinition,
+) {
+  if (type && type !== definition.type)
+    throw new Error("Artifact collection type changed");
+  if (version > definition.version)
+    throw new Error("Artifact collection requires a newer plugin");
+}
+
+/**
+ * Where a rebuild to the definition's version resumes, or "current" when the
+ * index already matches it.
+ */
+function rebuildStart(
+  schema: SavedSchema = {},
+  definition: ArtifactCollectionDefinition,
+) {
+  checkSchema(schema, definition);
+  const { version, rebuild } = schema;
+  if (version === definition.version && !rebuild) return "current";
+  // A rebuild toward another version leaves a partial index: start over.
+  return rebuild?.version === definition.version
+    ? { after: rebuild.after }
+    : {};
+}
+
+/** Retires refreshes begun under the old version and keeps relay progress. */
+function startRebuild(
+  metadata: IDBObjectStore,
+  then: Then,
+  target: IndexedCollection,
+) {
+  metadata.delete(keyIn(target, "refresh"));
+  // Saved records do not depend on the projection, so relay progress stays
+  // valid for the same query. See sourceBinding.
+  then(metadata.get(keyIn(target, "source")), (source) => {
+    if (source) metadata.put({ ...source, unconfirmed: true });
+  });
 }
 
 /**
@@ -278,40 +332,23 @@ function rebuildStep(
   const { scope, collection, definition } = target;
   const metadata = tx.objectStore("metadata");
   then(metadata.get(keyIn(target, "schema")), (schema?: SavedSchema) => {
-    if (schema?.type && schema.type !== definition.type)
-      throw new Error("Artifact collection type changed");
-    const version = schema?.version ?? 0;
-    if (version > definition.version)
-      throw new Error("Artifact collection requires a newer plugin");
-    if (version === definition.version && !schema?.rebuild) {
+    const start = rebuildStart(schema, definition);
+    if (start === "current") {
       done("current");
       return;
     }
-    const resume =
-      schema?.rebuild?.version === definition.version
-        ? schema.rebuild.after
-        : undefined;
-    if (schema && resume === undefined) {
-      metadata.delete(keyIn(target, "refresh"));
-      // Saved records do not depend on the projection, so relay progress
-      // stays valid for the same query. See sourceBinding.
-      then(metadata.get(keyIn(target, "source")), (source) => {
-        if (source) metadata.put({ ...source, unconfirmed: true });
-      });
-    }
-    reindexBatch(tx, then, target, resume, (last) => {
+    if (schema && start.after === undefined)
+      startRebuild(metadata, then, target);
+    reindexBatch(tx, then, target, start.after, (last) => {
       const key = { scope, collection, key: "schema" };
-      metadata.put(
-        last === undefined
-          ? { ...key, version: definition.version, type: definition.type }
-          : {
-              ...schema,
-              ...key,
-              rebuild: { version: definition.version, after: last },
-            },
-      );
-      if (last !== undefined) done("continue");
-      else done(schema ? "upgraded" : "created");
+      const version = definition.version;
+      if (last !== undefined) {
+        metadata.put({ ...schema, ...key, rebuild: { version, after: last } });
+        done("continue");
+        return;
+      }
+      metadata.put({ ...key, version, type: definition.type });
+      done(schema ? "upgraded" : "created");
     });
   });
 }
@@ -546,7 +583,12 @@ export function createArtifactStore(viewer: string, relay: string) {
       then(
         entries.index("record").getAllKeys(IDBKeyRange.only(key(row.id))),
         (keys) => {
-          writeIndexChanges(entries, target, row, preference, keys);
+          writeIndexChanges(
+            entries,
+            target,
+            { id: row.id, record: row.record, preference },
+            keys,
+          );
           next();
         },
       );

@@ -1924,8 +1924,8 @@ test("resumes an interrupted rebuild and rebuilds back for the saved version", a
       let batches = 0;
       IDBObjectStore.prototype.put = function (value, ...args) {
         const request = put.call(this, value, ...args);
-        if (this.name === "metadata" && value.rebuild && ++batches === 2)
-          handle.close();
+        if (this.name === "metadata" && value.rebuild) batches += 1;
+        if (batches === 2) handle.close();
         return request;
       };
       try {

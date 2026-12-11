@@ -1,4 +1,5 @@
 import type { ArtifactSummaryReader } from "../relay/artifact-summaries";
+import type { VerifiedProfileAuthority } from "../relay/verified-profile";
 import type { PublishOptions } from "../../buzz-mcp/client";
 import type {
   AgentModelSettings,
@@ -534,6 +535,9 @@ export type AgentHandle = Readonly<{
    * any reconnect. With `gateway`, for a gateway turn, it then waits for
    * the gateway access check a reload started. Says whether it waited. */
   settle?(signal: AbortSignal, gateway?: boolean): Promise<boolean>;
+  /** Its community's verified-profile authority now, undefined while the
+   * community advertises none or is not connected. */
+  verifiedProfileAuthority?(): VerifiedProfileAuthority | undefined;
   /** Installed local types and owner-reviewed creation requests. */
   agentTypes?(): readonly Readonly<{ key: string; title: string }>[];
   createAgent?(

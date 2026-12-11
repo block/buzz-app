@@ -68,8 +68,11 @@ export type ActivityPage = Readonly<{
 
 const HEX = /^[0-9a-f]{64}$/;
 const CHANNEL = /^[a-zA-Z0-9_-]{1,128}$/;
-const CURSOR = /^[A-Za-z0-9_-]{1,512}$/;
-const MARKER = /^[0-9.]{1,64}$/;
+/** A list cursor and a `since` marker, as the relay sends them. The broker
+ * checks the query it signs with these same patterns; native `activity_param`
+ * (src-tauri/src/relay.rs) keeps its own copy, which must change with them. */
+export const CURSOR = /^[A-Za-z0-9_-]{1,512}$/;
+export const MARKER = /^[0-9.]{1,64}$/;
 const ROW_KINDS = new Set<string>(["channel", "dm", "solo", "thread"]);
 const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value);
@@ -95,14 +98,26 @@ function parsePreview(raw: unknown): Preview | null | undefined {
 }
 
 type RowIdentity = Pick<ActivityRow, "kind" | "id" | "channelId" | "rootId">;
+/** A conversation row is its own channel, so a `channel_id` that names
+ * another one fails it, as every other malformed identity does. The relay
+ * always sends one (a non-null UUID); a null fails, as it does on a thread
+ * row. */
+function conversationIdentity(
+  kind: Exclude<ActivityRowKind, "thread">,
+  id: unknown,
+  channelId: unknown,
+): RowIdentity | undefined {
+  if (channelId !== undefined && channelId !== id) return;
+  return matches(id, CHANNEL) ? { kind, id, channelId: id } : undefined;
+}
+
 /** A row's kind, id and channel; a thread row also names its root, which
  * must be its own id. Undefined for an unknown kind or a malformed identity. */
 function rowIdentity(raw: Record<string, unknown>): RowIdentity | undefined {
   const kind = rowKind(raw.kind);
   const { id, channel_id: channelId } = raw;
   if (!kind) return;
-  if (kind !== "thread")
-    return matches(id, CHANNEL) ? { kind, id, channelId: id } : undefined;
+  if (kind !== "thread") return conversationIdentity(kind, id, channelId);
   if (!matches(id, HEX) || raw.root_id !== id) return;
   return matches(channelId, CHANNEL)
     ? { kind, id, channelId, rootId: id }

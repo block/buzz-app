@@ -1205,6 +1205,40 @@ test.each(profileSplits)(
   },
 );
 
+test("a profile handle is written as name beside the shown display name", async () => {
+  const h = await harness(success);
+  try {
+    const profile = { name: "Kai Rivers", picture: "" };
+    for (const handle of ["", "  ", 7, "x".repeat(101)])
+      expect((await h.post("profile", { ...profile, handle })).status).toBe(
+        400,
+      );
+    expect(h.calls).toHaveLength(0);
+    const response = await h.post("profile", {
+      ...profile,
+      handle: " krivers ",
+    });
+    expect(response.status).toBe(200);
+    const [published] = h.calls.filter((call) => call.url.endsWith("/events"));
+    expect(JSON.parse(published.body.content)).toMatchObject({
+      name: "krivers",
+      display_name: "Kai Rivers",
+    });
+    expect(
+      (await h.post("profile", { ...profile, after: 4_000_000_000 })).status,
+    ).toBe(200);
+    expect(h.calls.at(-1).body.created_at).toBe(4_000_000_001);
+    expect(h.calls.at(-1).body.tags).toEqual([]);
+    // A protected write carries NIP-70's tag, so it stays in this community.
+    expect(
+      (await h.post("profile", { ...profile, protected: true })).status,
+    ).toBe(200);
+    expect(h.calls.at(-1).body.tags).toEqual([["-"]]);
+  } finally {
+    await h.close();
+  }
+});
+
 test.each([
   ["/api/builderlab/archive", 4096, "chars", "Request too large"],
   ["/api/relay/register", 4096, "chars", "Relay URL too large"],

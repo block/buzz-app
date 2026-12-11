@@ -3,6 +3,16 @@
   min-width: 0;
   flex-shrink: 0;
 }
+/* Work under its agent's own message is that message's next row, so the
+   row's own stacked spacing is the whole gap. */
+.joined {
+  margin-block-start: 0;
+}
+/* Work that moved under its agent's message was already showing: no arrival. */
+.moved,
+.moved > * {
+  animation: none;
+}
 .previews {
   display: flex;
   flex-direction: column;

@@ -11,12 +11,13 @@ import type {
   SidebarComponentSection,
   SidebarSectionSource,
 } from "../../features/channel-navigation/sidebar-section-components";
+import type { SectionMove } from "./SidebarSection";
 
 export const SidebarCardOrder = createContext<
   | {
       position(key: string): number;
       index(key: string): number;
-      move(key: string): { up?: () => void; down?: () => void } | undefined;
+      move(key: string): SectionMove | undefined;
     }
   | undefined
 >(undefined);

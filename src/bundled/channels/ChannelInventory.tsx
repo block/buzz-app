@@ -1546,9 +1546,21 @@ export function ChannelInventory({
     const index = shownOrder.indexOf(key);
     const previous = shownOrder[index - 1];
     const next = shownOrder[index + 1];
+    const first = shownOrder[0] ?? key;
+    const last = shownOrder.at(-1) ?? key;
     return {
-      ...(previous ? { up: () => reorderSection(key, previous) } : {}),
-      ...(next ? { down: () => reorderSection(key, next) } : {}),
+      ...(previous
+        ? {
+            top: () => reorderSection(key, first),
+            up: () => reorderSection(key, previous),
+          }
+        : {}),
+      ...(next
+        ? {
+            down: () => reorderSection(key, next),
+            bottom: () => reorderSection(key, last),
+          }
+        : {}),
     };
   };
   const setSectionFilter = (

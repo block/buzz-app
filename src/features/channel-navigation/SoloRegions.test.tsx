@@ -4057,9 +4057,11 @@ it("moves independent workspaces across their visible neighbors when the region 
   const alphaMenu = await screen.findByRole("menu", {
     name: "Actions for Alpha",
   });
-  expect(
-    within(alphaMenu).getByRole("menuitem", { name: "Move up" }),
-  ).toHaveAttribute("aria-disabled", "true");
+  for (const name of ["Move to top", "Move up"])
+    expect(within(alphaMenu).getByRole("menuitem", { name })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
   expect(
     within(alphaMenu).getByRole("menuitem", { name: "Move down" }),
   ).not.toHaveAttribute("aria-disabled", "true");
@@ -4088,13 +4090,13 @@ it("moves independent workspaces across their visible neighbors when the region 
     "dms",
   ]);
 
-  // Now Gamma is first visually; moving it down crosses Alpha back into [Beta, Alpha, Gamma].
+  // Now Gamma is first visually; moving it to the bottom crosses Alpha back into [Beta, Alpha, Gamma].
   await user.click(screen.getByRole("button", { name: "Actions for Gamma" }));
   const movedGammaMenu = await screen.findByRole("menu", {
     name: "Actions for Gamma",
   });
   await user.click(
-    within(movedGammaMenu).getByRole("menuitem", { name: "Move down" }),
+    within(movedGammaMenu).getByRole("menuitem", { name: "Move to bottom" }),
   );
   expect(reorderSections).toHaveBeenLastCalledWith("group:c", [
     "pages",

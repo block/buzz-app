@@ -34,6 +34,8 @@ import {
   type NavigationSectionTrailing,
 } from "../../shared/design-system/ui/NavigationSection";
 import {
+  ArrowBarToDownIcon,
+  ArrowBarToUpIcon,
   ArrowDownIcon,
   ArrowUpIcon,
   Cube3dSphereIcon,
@@ -540,12 +542,18 @@ function IndependentRegionWorkspace(props: SoloWorkspaceProps) {
   const visibleIndex = visibleIds.indexOf(section.id);
   const canMoveUp = visibleIndex > 0;
   const canMoveDown = visibleIndex >= 0 && visibleIndex < visibleIds.length - 1;
-  const moveWorkspace = (direction: -1 | 1) => {
+  /** One step in `direction`, or with `toEnd` past every visible workspace. */
+  const moveWorkspace = (direction: -1 | 1, toEnd = false) => {
     if (!destination.active() || !orderWritable || deletingRef.current) return;
     const currentVisible = visibleRegionWorkspaceIds(sectionKey, groupIds);
     const at = currentVisible.indexOf(section.id);
-    const neighborId = at >= 0 ? currentVisible[at + direction] : undefined;
-    if (!neighborId) return;
+    const neighborId =
+      at < 0
+        ? undefined
+        : toEnd
+          ? currentVisible.at(direction < 0 ? 0 : -1)
+          : currentVisible[at + direction];
+    if (!neighborId || neighborId === section.id) return;
     const ids = groups
       .map((group) => group.id)
       .filter((key) => key !== section.id);
@@ -651,24 +659,25 @@ function IndependentRegionWorkspace(props: SoloWorkspaceProps) {
         headerMenuActions={props.headerMenuActions}
         runAction={destination.runAction}
       />
-      <MenuItem
-        disabled={!orderWritable || deleting || !canMoveUp}
-        onClick={() => moveWorkspace(-1)}
-      >
-        <MenuIcon>
-          <ArrowUpIcon size={14} />
-        </MenuIcon>
-        Move up
-      </MenuItem>
-      <MenuItem
-        disabled={!orderWritable || deleting || !canMoveDown}
-        onClick={() => moveWorkspace(1)}
-      >
-        <MenuIcon>
-          <ArrowDownIcon size={14} />
-        </MenuIcon>
-        Move down
-      </MenuItem>
+      {(
+        [
+          [-1, true, canMoveUp, ArrowBarToUpIcon, "Move to top"],
+          [-1, false, canMoveUp, ArrowUpIcon, "Move up"],
+          [1, false, canMoveDown, ArrowDownIcon, "Move down"],
+          [1, true, canMoveDown, ArrowBarToDownIcon, "Move to bottom"],
+        ] as const
+      ).map(([direction, toEnd, available, Icon, label]) => (
+        <MenuItem
+          key={label}
+          disabled={!orderWritable || deleting || !available}
+          onClick={() => moveWorkspace(direction, toEnd)}
+        >
+          <MenuIcon>
+            <Icon size={14} />
+          </MenuIcon>
+          {label}
+        </MenuItem>
+      ))}
       <MenuItem
         disabled={deleting}
         onClick={() => {

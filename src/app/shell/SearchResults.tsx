@@ -3,7 +3,6 @@ import {
   useIdentityNames,
   useNamesRevision,
 } from "../../features/identity-names/react";
-import { npubEncode } from "nostr-tools/nip19";
 import { publicKeyLabels } from "../../shared/identity/public-key";
 import {
   type ReactNode,
@@ -111,6 +110,12 @@ import {
   channelIconLabel,
 } from "../../features/channels/channel-icon";
 import { type SearchSort, useSearchMessages } from "./useSearchMessages";
+import {
+  channelChip,
+  dateChip,
+  personChip,
+  useSearchChips,
+} from "./useSearchChips";
 import {
   type DeviceIndex,
   useDeviceMessages,
@@ -248,22 +253,6 @@ function finishedFilters(query: string, from: number) {
   );
 }
 
-/** The chip for a person, by name. Its first word reopens the picker on them. */
-function personChip(
-  kind: string,
-  pubkey: string,
-  name: string,
-  operand: string,
-): SearchChip {
-  return {
-    operand,
-    text: `${kind}:@${name}`,
-    edit: `${kind}:@${name.split(/\s/)[0]}`,
-    label: `Remove ${kind === "in" ? "conversation with" : "author"} ${name}`,
-    title: npubEncode(pubkey),
-  };
-}
-
 /** The operand a named `in:` conversation chips as. A DM chips as its one
  * person, as the `in:@` picker gives it; a group DM has no one person. */
 function inOperand(channel: ChannelSummary | undefined) {
@@ -382,116 +371,30 @@ export function SearchResults({
 } & SearchInputProps) {
   const resolveName = useIdentityNames(session.names);
   const list = useChannelList(session.channels);
-  // Chosen filters render as chips ahead of the typed text: the query holds
-  // their exact operands first, then whatever the input shows.
   const profiles = useSyncExternalStore(
     session.profiles.subscribe,
     session.profiles.snapshot,
   );
-  /**
-   * Reads chips back from a query's leading filter operands, as choosing them
-   * made them. A query remembered between openings, or searched again, keeps
-   * the exact operands but not the chips that show them by name.
-   */
-  const restoreChips = (text: string) => {
-    const restored: SearchChip[] = [];
-    const token = /(\S+)(?: |$)/y;
-    let end = 0;
-    for (let match = token.exec(text); match; match = token.exec(text)) {
-      const operand = match[1] ?? "";
-      const [, operator = "", value = ""] =
-        /^([a-z]+):(.*)$/i.exec(operand) ?? [];
-      const kind = operator.toLowerCase();
-      const me = kind === "from" && isViewerHandle(value);
-      const pubkey = me ? (session.viewer ?? "") : value.replace(/^@/, "");
-      // `me` reads as the viewer's name once it's known.
-      const person =
-        (me && !!profiles.get(pubkey)?.name) ||
-        (kind === "from" && isHexPubkey(value)) ||
-        (kind === "in" && value.startsWith("@") && isHexPubkey(pubkey));
-      const channel =
-        kind === "in" && !person
-          ? list.channels.find(
-              // A conversation chips as its person, not as a channel.
-              ({ id, channelType, huddle }) =>
-                id === value && channelType !== "dm" && !huddle,
-            )
-          : undefined;
-      if (person) {
-        const name = resolveName(
-          pubkey,
-          profiles.get(pubkey)?.name ?? pubkey.slice(0, 10),
-        );
-        restored.push(
-          me
-            ? {
-                ...personChip(kind, pubkey, `${name} (me)`, operand),
-                edit: operand,
-              }
-            : personChip(kind, pubkey, name, operand),
-        );
-      } else if (me)
-        restored.push({
-          operand,
-          text: operand,
-          edit: operand,
-          label: "Remove author me",
-        });
-      else if (
-        kind === "from" &&
-        session.searchFrom &&
-        parseAuthorKindFilter(value)
-      ) {
-        const authorKind = parseAuthorKindFilter(value);
-        const canonical = `from:${authorKind}`;
-        restored.push({
-          operand,
-          text: canonical,
-          edit: canonical,
-          label:
-            authorKind === "agents"
-              ? "Remove agents-only filter"
-              : "Remove people-only filter",
-        });
-      } else if (channel)
-        restored.push({
-          operand,
-          text: `in:#${channel.name}`,
-          edit: `in:#${channel.name}`,
-          label: `Remove channel ${channel.name}`,
-          title: channel.id,
-        });
-      // Only a date the parser reads; anything else is literal text.
-      else if (
-        /^(after|before|on|during)$/.test(kind) &&
-        !parseSearchOperators(operand).text
-      )
-        restored.push({
-          operand,
-          text: operand,
-          edit: operand,
-          label: `Remove date ${operand}`,
-        });
-      else break;
-      end = token.lastIndex;
-    }
-    return { chips: restored, visible: text.slice(end) };
-  };
-  const [chipState, setChipState] = useState<{
-    query: string;
-    chips: readonly SearchChip[];
-  }>();
-  const [openingQuery] = useState(query);
-  const chips =
-    chipState?.query === query
-      ? chipState.chips
-      : query === openingQuery
-        ? restoreChips(query).chips
-        : [];
-  const chipPrefix = chips.map(({ operand }) => `${operand} `).join("");
-  const displayQuery = chips.length
-    ? query.slice(chipPrefix.length)
-    : undefined;
+  const {
+    chips,
+    chipPrefix,
+    displayQuery,
+    restoreChips,
+    setChipQuery,
+    removeChip,
+    editLastChip,
+    selectChip,
+  } = useSearchChips({
+    query,
+    onQueryChange,
+    input,
+    channels: list.channels,
+    searchFrom: !!session.searchFrom,
+    viewer: session.viewer,
+    profileName: (pubkey) => profiles.get(pubkey)?.name,
+    personName: (pubkey) =>
+      resolveName(pubkey, profiles.get(pubkey)?.name ?? pubkey.slice(0, 10)),
+  });
   // `ask:` hands the question to the default agent instead of searching. It
   // follows any chosen filters, which stay in the question as they read.
   const visibleQuery = displayQuery ?? query;
@@ -557,11 +460,6 @@ export function SearchResults({
   const sidebarHidden = (channel: ChannelSummary) =>
     channel.channelType === "dm" &&
     (savedHidden.has(channel.id) || dmVisibility.hidden.includes(channel.id));
-  const setChipQuery = (next: readonly SearchChip[], visible: string) => {
-    const nextQuery = `${next.map(({ operand }) => `${operand} `).join("")}${visible}`;
-    setChipState(next.length ? { query: nextQuery, chips: next } : undefined);
-    onQueryChange(nextQuery);
-  };
   const updateDisplayQuery = (value: string) => {
     // `?` typed alone opens the filter guide rather than searching for it.
     if (value.trim() === "?" && !visibleQuery.trim()) {
@@ -570,53 +468,6 @@ export function SearchResults({
     }
     if (chips.length) setChipQuery(chips, value.trimStart());
     else onQueryChange(value);
-  };
-  const removeChip = (chip: SearchChip) => {
-    setChipQuery(
-      chips.filter((other) => other !== chip),
-      displayQuery ?? "",
-    );
-    input.current?.focus();
-  };
-  /**
-   * Backspace before the text turns the last chip back into its text. It ends
-   * the query, where its picker opens again to choose an exact value.
-   */
-  const editLastChip = () => {
-    const last = chips.at(-1);
-    if (!last) return;
-    const text = displayQuery?.trimEnd();
-    setChipQuery(chips.slice(0, -1), text ? `${text} ${last.edit}` : last.edit);
-  };
-  /**
-   * Replace the operator token at `tokenStart` with a chip. A chip for the
-   * same operator is replaced; other operators are independent filters. The
-   * parser keeps the last `from:` or `in:`, so a typed one ahead of the chip
-   * would win: it goes too, outside quotes. Date bounds intersect instead.
-   */
-  const selectChip = (
-    tokenStart: number,
-    tokenEnd: number,
-    chip: SearchChip,
-    focus = true,
-  ) => {
-    const operator = (operand: string) =>
-      operand.slice(0, operand.indexOf(":")).toLowerCase();
-    const visible = `${query.slice(chipPrefix.length, tokenStart)}${query.slice(tokenEnd).trimStart()}`;
-    const kind = operator(chip.operand);
-    setChipQuery(
-      [...chips.filter((other) => operator(other.operand) !== kind), chip],
-      kind === "from" || kind === "in"
-        ? visible
-            .replace(
-              new RegExp(`"[^"]*"?|(^|\\s)${kind}:\\S+`, "gi"),
-              (token, lead?: string) =>
-                token.startsWith('"') ? token : (lead ?? ""),
-            )
-            .trimStart()
-        : visible,
-    );
-    if (focus) input.current?.focus();
   };
   const [authorSuggestions, setAuthorSuggestions] = useState<{
     query: string;
@@ -639,12 +490,7 @@ export function SearchResults({
       (datePrompt?.index ?? query.length) +
         (datePrompt?.[0].match(/^\s*/)?.[0].length ?? 0),
       query.length,
-      {
-        operand,
-        text: operand,
-        edit: operand,
-        label: `Remove date ${operand}`,
-      },
+      dateChip(operand),
     );
   const localDate = (day: Date) =>
     `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
@@ -858,20 +704,12 @@ export function SearchResults({
             label: channel.name,
             detail: channel.archived ? "Archived channel" : "Channel",
             icon: ChatCircleIcon,
-            // The id keeps the choice exact past any namesake; the chip shows
-            // its name.
             run: () =>
               selectChip(
                 channelPrompt.index +
                   (channelPrompt[0].match(/^\s*/)?.[0].length ?? 0),
                 query.length,
-                {
-                  operand: `in:${channel.id}`,
-                  text: `in:#${channel.name}`,
-                  edit: `in:#${channel.name}`,
-                  label: `Remove channel ${channel.name}`,
-                  title: channel.id,
-                },
+                channelChip(channel),
               ),
           }))
       : [];
@@ -1500,7 +1338,6 @@ export function SearchResults({
               isAgent,
               run: () => {
                 const conversation = /^in:/i.test(authorToken[0].trimStart());
-                const operator = conversation ? "in" : "from";
                 const tokenEnd = authorToken.index + authorToken[0].length;
                 selectChip(
                   tokenEnd - authorToken[0].trimStart().length,
@@ -1509,12 +1346,7 @@ export function SearchResults({
                   (self && !conversation
                     ? restoreChips("from:me").chips[0]
                     : undefined) ??
-                    personChip(
-                      operator,
-                      pubkey,
-                      label,
-                      conversation ? `in:@${pubkey}` : `from:${pubkey}`,
-                    ),
+                    personChip(conversation ? "in" : "from", pubkey, label),
                 );
               },
             };
@@ -2692,15 +2524,7 @@ export function SearchResults({
     const found = channel
       ? channels.find(({ name }) => name === channel)
       : undefined;
-    return found
-      ? {
-          operand: `in:${found.id}`,
-          text: `in:#${found.name}`,
-          edit: `in:#${found.name}`,
-          label: `Remove channel ${found.name}`,
-          title: found.id,
-        }
-      : undefined;
+    return found ? channelChip(found) : undefined;
   };
   const guideGroup: SearchGroup = {
     label: "Filters",

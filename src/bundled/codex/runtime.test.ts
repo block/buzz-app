@@ -9325,9 +9325,14 @@ it.each([
       undefined,
       endpoint,
     );
-    await f.runtime.run(f.delivery("work"));
+    const delivery = f.delivery("work");
+    const community = "wss://relay.example";
+    await f.runtime.run({
+      ...delivery,
+      agent: { ...delivery.agent, relay: community },
+    });
     await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
-    expect(endpoint).toHaveBeenCalledWith(upstream);
+    expect(endpoint).toHaveBeenCalledWith(upstream, community);
     const started = f.sent.find((wire) => wire.method === "thread/start");
     expect(started?.params).toMatchObject({
       config: {

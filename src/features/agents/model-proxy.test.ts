@@ -1,5 +1,6 @@
 import { Context } from "@deepseek-ai/cordis";
 import { afterEach, expect, it, vi } from "vitest";
+import { modelProxyEndpoints } from "./model-proxy-host";
 import { createModelProxies } from "./model-proxy";
 
 it("requires a grant, chains active transforms and passes through after disposal", async () => {
@@ -409,3 +410,34 @@ it.each([true, false])(
     }
   },
 );
+
+it("keeps proxy listeners scoped to their originating communities", async () => {
+  const dispatch = vi.fn(async () => "original");
+  const serve = vi.fn(
+    async (
+      _upstream: string,
+      _handler: (request: { path: string; body: string }) => Promise<string>,
+    ) => ({
+      url: `http://127.0.0.1:9000/${serve.mock.calls.length}`,
+    }),
+  );
+  const ctx = {
+    host: { serveModelProxy: serve },
+    agents: { dispatchModelProxy: dispatch },
+  } as unknown as Context;
+  const endpoint = modelProxyEndpoints(ctx, "codex/type");
+  const upstream = "https://models.example";
+  const first = "wss://first.example";
+  const second = "wss://second.example";
+  const firstUrl = await endpoint(upstream, first);
+  expect(await endpoint(upstream, first)).toBe(firstUrl);
+  expect(await endpoint(upstream, second)).not.toBe(firstUrl);
+
+  const request = { path: "/responses", body: "original" };
+  await serve.mock.calls[0]?.[1](request);
+  await serve.mock.calls[1]?.[1](request);
+  expect(dispatch.mock.calls).toEqual([
+    ["codex/type", { ...request, community: first }],
+    ["codex/type", { ...request, community: second }],
+  ]);
+});

@@ -779,7 +779,10 @@ export class CodexRuntime {
     private readonly routes?: CodexRoutes,
     /** Buzz's Codex home and files there, which only the desktop app has. */
     private readonly launcher?: CodexHome,
-    private readonly modelEndpoint?: ((upstream: string) => Promise<string>) & {
+    private readonly modelEndpoint?: ((
+      upstream: string,
+      community?: string,
+    ) => Promise<string>) & {
       active?(): boolean;
     },
   ) {
@@ -4439,8 +4442,10 @@ export class CodexRuntime {
         throw new Error("The Codex model provider has no proxyable base URL");
       proxy["features.enable_request_compression"] = false;
       proxy[`model_providers.${provider}.supports_websockets`] = false;
-      proxy[`model_providers.${provider}.base_url`] =
-        await this.modelEndpoint(upstream);
+      proxy[`model_providers.${provider}.base_url`] = await this.modelEndpoint(
+        upstream,
+        agent.relay,
+      );
     }
     const hookAdapter =
       !disabled && this.ordinary(rpc) ? this.hooks : undefined;

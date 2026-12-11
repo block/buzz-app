@@ -4,7 +4,12 @@ import { modelProxyRecovery } from "./model-proxy-recovery";
 import { withTimeout } from "../../plugins/timeout";
 
 /** Native wire body without authentication headers. Path is relative to upstream. */
-export type ModelProxyRequest = Readonly<{ path: string; body: string }>;
+export type ModelProxyRequest = Readonly<{
+  path: string;
+  body: string;
+  /** The agent's community relay URL, supplied by the harness when known. */
+  community?: string;
+}>;
 /** A complete local response. Credentials and upstream headers stay with Buzz. */
 export type ModelProxyResponse = Readonly<{
   contentType: "text/event-stream" | "application/json";

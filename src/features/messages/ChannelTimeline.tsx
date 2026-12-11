@@ -1234,8 +1234,11 @@ function Timeline({
   }, []);
   // Rows the list unmounts come back expanded or folded as they were left.
   const [detailsState] = useState(() => new Map<string, DetailsState>());
-  // A gutter tray a follower opened on the latest message, until measured.
-  const openedTray = useRef<string | undefined>(undefined);
+  // A gutter tray a follower opened on the latest message, by its run's first
+  // and last ids, until measured or the reader's next input.
+  const openedTray = useRef<{ first: string; last: string } | undefined>(
+    undefined,
+  );
   /** Where a follower reads the latest message from its start instead of its
    * end: details that opened on their own, or a tray a follower opened, taller
    * than the view. Once found, the reader stops following. */
@@ -1244,21 +1247,30 @@ function Timeline({
     if (!element) return;
     const view = element.clientHeight - size.edgeHeight;
     const stopFollowing = () => {
+      readFromStart.current = true;
       follow.current = false;
       userScrolled.current = true;
       restoredAnchor.current = undefined;
     };
     const tray = openedTray.current;
-    const run = tray
-      ? element.querySelector<HTMLElement>(
-          `[data-gutter-run="${CSS.escape(tray)}"][data-expanded]`,
-        )
-      : null;
+    openedTray.current = undefined;
+    // Only a tray that still ends the history; newer rows take the end.
+    const run =
+      tray && tray.last === rowsRef.current.at(-1)?.id
+        ? element.querySelector<HTMLElement>(
+            `[data-gutter-run="${CSS.escape(tray.first)}"][data-expanded]`,
+          )
+        : null;
     const item = run?.closest("li");
-    if (run && item) {
-      openedTray.current = undefined;
-      const index = rowsRef.current.findIndex((each) => each.id === tray);
+    if (tray && run && item) {
+      const index = rowsRef.current.findIndex((each) => each.id === tray.first);
       const bounds = run.getBoundingClientRect();
+      // End alignment leaves the run the view above the history's tail.
+      const room =
+        element.clientHeight -
+        (activityTail.current?.getBoundingClientRect().height ?? 0) -
+        restSpaceHeight() -
+        roomFollowOffset(element, roomGap.current);
       // Its marks straddle the seam above the tray.
       const top = Math.min(
         bounds.top,
@@ -1266,7 +1278,7 @@ function Timeline({
           (mark) => mark.getBoundingClientRect().top,
         ),
       );
-      if (index >= 0 && bounds.bottom - top > view) {
+      if (index >= 0 && bounds.bottom - top > room) {
         stopFollowing();
         return { index, offset: top - item.getBoundingClientRect().top };
       }
@@ -1287,6 +1299,9 @@ function Timeline({
     stopFollowing();
     return { index };
   };
+  // Set while the timeline reads a tall latest message from its start: its end
+  // can sit within the near-bottom reach, so only the very end follows again.
+  const readFromStart = useRef(false);
   const tallOpenedRef = useRef(tallOpened);
   tallOpenedRef.current = tallOpened;
   // A following reader's distance from the end of a Show more sheet's extra
@@ -1422,6 +1437,14 @@ function Timeline({
       }
       if (!room || !position.bottom || (!inRoom && !layoutOwned))
         roomGap.current = undefined;
+      if (readFromStart.current) {
+        if (
+          !follow.current &&
+          element.scrollHeight - element.clientHeight - element.scrollTop > 1
+        )
+          position.bottom = false;
+        else readFromStart.current = false;
+      }
       if (pendingRestore.current !== intent.current)
         savedPosition.current = position;
       follow.current = position.bottom;
@@ -2716,6 +2739,7 @@ function Timeline({
   const gesture = (upward = false) => {
     const restoring = pendingRestore.current === intent.current;
     restoredAnchor.current = undefined;
+    openedTray.current = undefined;
     layoutCorrection.current = false;
     intent.current++;
     userScrolled.current = true;
@@ -2961,7 +2985,11 @@ function Timeline({
                 follow.current &&
                 disclosure.ids.at(-1) === rows.at(-1)?.id
               ) {
-                openedTray.current = disclosure.expanded ? undefined : row.id;
+                const last = disclosure.ids.at(-1);
+                openedTray.current =
+                  disclosure.expanded || !last
+                    ? undefined
+                    : { first: row.id, last };
                 setEndToggles((count) => count + 1);
               } else {
                 follow.current = false;

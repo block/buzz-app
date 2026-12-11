@@ -1,3 +1,7 @@
+import {
+  askSidePane,
+  registerAskSidePane,
+} from "../../features/solo/ask-side-pane";
 import { viewerMember } from "../../features/relay/membership";
 import { useChannelHistoryFocus } from "./useChannelHistoryFocus";
 import type { Conversation } from "../../features/conversation/service";
@@ -2850,6 +2854,98 @@ function ChannelWorkspace({
     linkNavigation.current = navigation;
     linkChannel.current = cached ? undefined : current;
   });
+  const openSideConversation = useCallback(
+    (channelId: string, index?: number) => {
+      const id = `conversation:${channelId}`;
+      tabState.setTabs((tabs) => {
+        const existing = tabs.find((tab) => tab.id === id);
+        if (existing && index === undefined) return tabs;
+        const moving = existing ?? {
+          id,
+          kind: "conversation" as const,
+          channelId,
+        };
+        const remaining = tabs.filter((tab) => tab.id !== id);
+        const before =
+          index === undefined
+            ? undefined
+            : remaining.filter((tab) => tabPane(tab) === "side")[index];
+        const position = before ? remaining.indexOf(before) : remaining.length;
+        return [
+          ...remaining.slice(0, position),
+          moving,
+          ...remaining.slice(position),
+        ];
+      });
+      tabState.select(id);
+    },
+    [tabState.setTabs, tabState.select],
+  );
+  useLayoutEffect(() => {
+    if (
+      !currentId ||
+      current?.id !== currentId ||
+      draft ||
+      composingMessage ||
+      fullscreenMedia
+    )
+      return;
+    const canOpen = (channelId: string) => {
+      const connection = relay.snapshot();
+      return (
+        connection.status === "ready" &&
+        connection.session === queries &&
+        !navigation?.signal.aborted &&
+        currentId !== channelId &&
+        !!confirmedChannel(
+          "conversation",
+          joined.find((item) => item.id === channelId),
+          queries.viewer,
+        )
+      );
+    };
+    return registerAskSidePane(queries, {
+      canOpen,
+      open(channelId) {
+        if (!canOpen(channelId)) return false;
+        openSideConversation(channelId);
+        return true;
+      },
+      beginDrag(channelId, event, dragging, dropped, dropTarget) {
+        if (!canOpen(channelId) && !dropTarget) return;
+        return secondary.drag.beginExternal(event, {
+          id: `conversation:${channelId}`,
+          label:
+            queries.channels
+              .list()
+              .channels.find((chat) => chat.id === channelId)?.name ?? "Chat",
+          canMove: (pane) =>
+            pane === "side" &&
+            (askSidePane(queries)?.canOpen(channelId) ?? false),
+          move: (pane, index) => {
+            if (pane !== "side" || !askSidePane(queries)?.canOpen(channelId))
+              return;
+            openSideConversation(channelId, index);
+            dropped();
+          },
+          dragging,
+          dropTarget,
+        });
+      },
+    });
+  }, [
+    current?.id,
+    currentId,
+    draft,
+    composingMessage,
+    fullscreenMedia,
+    joined,
+    navigation,
+    openSideConversation,
+    queries,
+    relay,
+    secondary.drag.beginExternal,
+  ]);
   const openLink = useCallback(
     (
       url: string,
@@ -2922,12 +3018,7 @@ function ChannelWorkspace({
           });
           return true;
         }
-        tabState.setTabs((tabs) =>
-          tabs.some((tab) => tab.id === id)
-            ? tabs
-            : [...tabs, { id, kind: "conversation", channelId: linkedChat.id }],
-        );
-        tabState.select(id);
+        openSideConversation(linkedChat.id);
         return true;
       }
       // A plugin may expose the same document as a page and an addressable
@@ -3054,11 +3145,10 @@ function ChannelWorkspace({
       setSettings,
       // The stable actions, not tabState: every tab change would otherwise
       // recreate openLink and re-render each memoized message row.
-      tabState.setTabs,
-      tabState.select,
       tabState.leaveVisit,
       tabState.openThreadTab,
       panelTrigger,
+      openSideConversation,
     ],
   );
   // An agent's request to show something here opens as a link would.
@@ -3874,6 +3964,7 @@ function ChannelWorkspace({
       >
         <div
           className={`${styles.conversation}${solo ? ` ${styles.soloConversation}` : ""}`}
+          ref={solo ? secondary.drag.main.attach : undefined}
           style={
             {
               "--channel-preview-inset": channelNotice

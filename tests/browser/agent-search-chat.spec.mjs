@@ -5,6 +5,7 @@ const earlier = "33333333-3333-4333-8333-333333333333";
 const launch = "44444444-4444-4444-8444-444444444444";
 test.use({
   productionBroker: true,
+  channelCreation: true,
   channelIds: [earlier, launch],
   channelNames: {
     [earlier]: "Earlier with Honey",
@@ -14,6 +15,7 @@ test.use({
   ownSoloChannels: [earlier, launch],
   historyCounts: { [earlier]: 1, [launch]: 1 },
   soloAgentNames: ["Owned Honey"],
+  video: "on",
 });
 
 test("search opens a new Solo chat with one of the viewer's agents", async ({
@@ -81,10 +83,50 @@ test("search opens a new Solo chat with one of the viewer's agents", async ({
     }),
   ).toBeVisible();
   await expect(composer).toHaveText("");
-  // This browser fixture cannot start Solo chats (it says so below the
-  // composer). SoloDraft tests cover the first message.
+  // First-message behavior is covered by the quick-chat conversation journey.
   await page.screenshot({
     path: testInfo.outputPath("chat.png"),
     clip: { x: 0, y: 0, width: 1440, height: 905 },
   });
+});
+
+test("Ask offers an owned agent and closes when the sidebar is clicked", async ({
+  page,
+  app,
+}) => {
+  await page.goto(app.origin);
+  const ask = page.getByRole("button", { name: "Ask an agent" });
+  await ask.click();
+  const dialog = page.getByRole("dialog", { name: "Ask an agent" });
+  await expect(
+    dialog.getByRole("button", {
+      name: "Choose agent. Selected: Owned Honey",
+      exact: true,
+    }),
+  ).toBeEnabled();
+  await expect(
+    dialog.getByRole("textbox", { name: "Message Owned Honey", exact: true }),
+  ).toBeEditable();
+  await page
+    .getByRole("navigation", { name: "Subscribed channels" })
+    .getByRole("button", { name: "Earlier with Honey", exact: true })
+    .click();
+  await expect(
+    page.getByRole("region", { name: "Chat Earlier with Honey" }),
+  ).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  await ask.click();
+  await expect(dialog).toBeVisible();
+  await expect
+    .poll(() =>
+      dialog.evaluate((panel) => panel.contains(document.activeElement)),
+    )
+    .toBe(true);
+  await ask.focus();
+  await expect(ask).toBeFocused();
+  await ask.click();
+  await expect(dialog).toHaveCount(0);
+  await ask.click();
+  await page.keyboard.press("Escape");
+  await expect(ask).toBeFocused();
 });

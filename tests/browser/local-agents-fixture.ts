@@ -37,6 +37,7 @@ const latest = (id: string) => {
   return row;
 };
 const controls = {
+  ready: () => !!services,
   services: () => {
     if (!services) throw new Error("Local agent fixture is not ready");
     return services;
@@ -118,7 +119,8 @@ export const localAgentPlugin: BundledPlugin = {
   module: {
     inject: ["agents", "relay", "navigation"],
     apply(ctx) {
-      services = { agents: ctx.agents, relay: ctx.relay };
+      const activeServices = { agents: ctx.agents, relay: ctx.relay };
+      services = activeServices;
       ctx.agents.register({
         id: "tester",
         title: "Local tester",
@@ -207,7 +209,7 @@ export const localAgentPlugin: BundledPlugin = {
         stopAgents = ctx.agents.subscribe(ensure);
       ensure();
       ctx.effect(() => () => {
-        services = undefined;
+        if (services === activeServices) services = undefined;
         stopRelay();
         stopAgents();
         for (const row of pending) {

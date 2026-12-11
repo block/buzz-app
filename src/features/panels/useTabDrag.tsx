@@ -7,6 +7,20 @@ import {
 import { TabDragFeedback } from "../../shared/design-system/ui/TabDragFeedback";
 
 export type DragPane = "main" | "side";
+export type TabDragDropTarget = {
+  element: HTMLElement;
+  drop(): void;
+};
+export type TabDragSource = {
+  id: string;
+  label: string;
+  canMove(pane: DragPane): boolean;
+  move(pane: DragPane, index: number): void;
+  dragging(active: boolean): void;
+  dropTarget?:
+    | ((hit: Element | null) => TabDragDropTarget | undefined)
+    | undefined;
+};
 export type TabDragHost = {
   attach(element: HTMLDivElement | null): void;
   begin(event: PointerEvent<HTMLDivElement>): void;
@@ -25,7 +39,7 @@ type Gesture = {
   label: string;
   pane: DragPane;
   pointer: number;
-  handle: HTMLDivElement;
+  handle: HTMLElement;
   startX: number;
   startY: number;
   grabX: number;
@@ -34,9 +48,12 @@ type Gesture = {
   height: number;
   moved: boolean;
   target?: Target | undefined;
+  external?: TabDragSource | undefined;
+  dropTarget?: TabDragDropTarget | undefined;
 };
 
 type Feedback = {
+  compact?: boolean | undefined;
   label: string;
   ghost: { x: number; y: number; width: number; height: number };
   insertion?: Target | undefined;
@@ -105,6 +122,11 @@ export function useTabDrag({
         host.getClientRects().length > 0
       );
     }
+    function canMove(active: Gesture, pane: DragPane) {
+      return active.external
+        ? active.external.canMove(pane)
+        : latest.current.canMove(active.id, pane);
+    }
     function target(
       active: Gesture,
       x: number,
@@ -117,7 +139,7 @@ export function useTabDrag({
         if (
           (front && host !== front) ||
           !visible(host) ||
-          !latest.current.canMove(active.id, pane)
+          !canMove(active, pane)
         )
           continue;
         // The direct header is the pane's semantic chrome, not a nested
@@ -168,7 +190,7 @@ export function useTabDrag({
         visible(main) &&
         (!side || !visible(side)) &&
         latest.current.closedSideIndex !== undefined &&
-        latest.current.canMove(active.id, "side")
+        canMove(active, "side")
       ) {
         const box = main.getBoundingClientRect();
         const header = main
@@ -203,7 +225,7 @@ export function useTabDrag({
       if (!active?.moved || !point) return;
       if (
         !active.handle.isConnected ||
-        !latest.current.movable.has(active.id)
+        (!active.external && !latest.current.movable.has(active.id))
       ) {
         finish(true);
         return;
@@ -228,7 +250,7 @@ export function useTabDrag({
         if (
           (front && host !== front) ||
           !visible(host) ||
-          !latest.current.canMove(active.id, pane)
+          !canMove(active, pane)
         )
           continue;
         const list = host.querySelector<HTMLElement>('[role="tablist"]');
@@ -247,12 +269,21 @@ export function useTabDrag({
         if (direction) list.scrollLeft += direction * 8;
         scrolling ||= previous !== list.scrollLeft;
       }
-      active.target = target(active, point.x, point.y, front);
+      const destination = active.external?.dropTarget?.(hit);
+      if (active.dropTarget?.element !== destination?.element) {
+        active.dropTarget?.element.removeAttribute("data-tab-drop-target");
+        destination?.element.setAttribute("data-tab-drop-target", "");
+      }
+      active.dropTarget = destination;
+      active.target = destination
+        ? undefined
+        : target(active, point.x, point.y, front);
       setPaint({
         label: active.label,
+        compact: !!active.external,
         ghost: {
-          x: point.x - active.grabX,
-          y: point.y - active.grabY,
+          x: active.external ? point.x : point.x - active.grabX,
+          y: active.external ? point.y : point.y - active.grabY,
           width: active.width,
           height: active.height,
         },
@@ -272,18 +303,28 @@ export function useTabDrag({
       delete document.documentElement.dataset.tabDragging;
       setPaint(undefined);
       if (!active) return;
-      if (active.handle.hasPointerCapture(active.pointer))
+      active.dropTarget?.element.removeAttribute("data-tab-drop-target");
+      if (active.moved && active.handle.hasPointerCapture(active.pointer))
         active.handle.releasePointerCapture(active.pointer);
-      suppressClick.current = active.moved;
+      suppressClick.current = active.moved && !active.external;
+      if (active.moved) active.external?.dragging(false);
+      if (!cancelled && active.moved && active.dropTarget) {
+        active.dropTarget.drop();
+        return;
+      }
       const destination = active.target;
       if (
         !cancelled &&
         active.moved &&
         destination &&
-        latest.current.movable.has(active.id) &&
-        latest.current.canMove(active.id, destination.pane)
-      )
-        latest.current.move(active.id, destination.pane, destination.index);
+        (active.external || latest.current.movable.has(active.id)) &&
+        canMove(active, destination.pane)
+      ) {
+        if (active.external)
+          active.external.move(destination.pane, destination.index);
+        else
+          latest.current.move(active.id, destination.pane, destination.index);
+      }
     }
     cancel.current = () => finish(true);
     function pointerMove(event: globalThis.PointerEvent) {
@@ -297,6 +338,7 @@ export function useTabDrag({
         ) < 6
       )
         return;
+      if (!active.moved) active.external?.dragging(true);
       active.moved = true;
       if (!active.handle.hasPointerCapture(active.pointer))
         active.handle.setPointerCapture(active.pointer);
@@ -390,6 +432,40 @@ export function useTabDrag({
     };
   }
   return {
+    /** A floating surface uses the same targets, cues and cancellation as tabs. */
+    beginExternal(event: PointerEvent<HTMLElement>, source: TabDragSource) {
+      if (
+        navigationSignal?.aborted ||
+        event.button !== 0 ||
+        !event.isPrimary ||
+        event.pointerType === "touch" ||
+        (!source.canMove("main") &&
+          !source.canMove("side") &&
+          !source.dropTarget)
+      )
+        return;
+      cancel.current();
+      const box = event.currentTarget.getBoundingClientRect();
+      const active: Gesture = {
+        id: source.id,
+        label: source.label,
+        pane: "main",
+        pointer: event.pointerId,
+        handle: event.currentTarget,
+        startX: event.clientX,
+        startY: event.clientY,
+        grabX: event.clientX - box.left,
+        grabY: event.clientY - box.top,
+        width: box.width,
+        height: box.height,
+        moved: false,
+        external: source,
+      };
+      gesture.current = active;
+      return () => {
+        if (gesture.current === active) cancel.current();
+      };
+    },
     main: host("main"),
     side: host("side"),
     feedback: <DragPreview store={feedback.current} />,

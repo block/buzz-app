@@ -15,6 +15,8 @@ import {
   type ComponentProps,
   type ReactNode,
   type ReactElement,
+  type RefObject,
+  type CSSProperties,
 } from "react";
 import { useModalWindowDrag } from "./ModalWindowDrag";
 import { IconButton } from "./IconButton";
@@ -58,9 +60,13 @@ export type DialogProps = {
   /** Return true when an inner editor layer consumed Escape. */
   onEscape?: () => boolean;
   placement?: "center" | "right" | "topbar";
+  /** Center a topbar dialog beneath this control, within the viewport gutter. */
+  horizontalAnchor?: RefObject<HTMLElement | null>;
   /** A non-modal panel leaves the rest of the window interactive. */
   modal?: boolean;
   dismissOnOutsideClick?: boolean;
+  /** A drag preview replaces this surface until its layout gesture ends. */
+  dragging?: boolean;
   /** A rendered trigger that shares this dialog’s activation and focus handling. */
   trigger?: ReactElement;
   closeLabel?: string;
@@ -118,8 +124,10 @@ function MountedDialog({
   headerActions,
   onEscape,
   placement = "center",
+  horizontalAnchor,
   modal = true,
   dismissOnOutsideClick = true,
+  dragging = false,
   trigger,
   closeLabel = "Close",
   size = "default",
@@ -136,6 +144,31 @@ function MountedDialog({
     setEntered(true);
   }, []);
   const triggerId = useId();
+  const [anchorX, setAnchorX] = useState<number>();
+  useLayoutEffect(() => {
+    const anchor = horizontalAnchor?.current;
+    if (!open) return;
+    if (placement !== "topbar" || !anchor) {
+      setAnchorX(undefined);
+      return;
+    }
+    const update = () => {
+      const rect = anchor.getBoundingClientRect();
+      setAnchorX(rect.left + rect.width / 2);
+    };
+    update();
+    const observer =
+      typeof ResizeObserver === "undefined"
+        ? undefined
+        : new ResizeObserver(update);
+    observer?.observe(anchor);
+    if (anchor.parentElement) observer?.observe(anchor.parentElement);
+    window.addEventListener("resize", update);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", update);
+    };
+  }, [open, placement, horizontalAnchor]);
   const [instantClose, setInstantClose] = useState(false);
   const windowDrag = useModalWindowDrag();
   const detail = useRef<HTMLDivElement>(null);
@@ -330,8 +363,15 @@ function MountedDialog({
         <BaseDialog.Popup
           data-buzz-ui=""
           className="buzz-dialog gap-0"
+          data-horizontal-anchor={anchorX !== undefined || undefined}
+          style={
+            anchorX === undefined
+              ? undefined
+              : ({ "--dialog-anchor-x": `${anchorX}px` } as CSSProperties)
+          }
           data-placement={placement}
           data-presentation={presentation}
+          data-dragging={dragging || undefined}
           data-density={density === "compact" ? density : undefined}
           data-height={height}
           data-body-layout={bodyLayout}

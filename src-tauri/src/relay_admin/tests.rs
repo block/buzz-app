@@ -2037,6 +2037,11 @@ async fn a_backfill_control_settles_only_on_an_answer_that_echoes_it() {
             "validate",
             Err((C::Ambiguous, None)),
         ),
+        (
+            reply("200 OK", "application/json", &control("pause", "failed")),
+            "pause",
+            Err((C::Ambiguous, None)),
+        ),
         // Settled answers, and the relay's plain envelopes.
         (
             reply(

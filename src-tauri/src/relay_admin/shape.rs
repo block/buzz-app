@@ -377,11 +377,14 @@ fn control(request: &StaffRequest, v: &Value) -> Option<ControlEcho> {
     .then_some(echo)
 }
 
-/// Settled outcomes the relay answers with `200`.
+/// Settled outcomes the relay answers with `200`. Only `start` can answer
+/// `failed` (relay `Control::StartFailed`).
 fn settled(action: BackfillAction, outcome: &str) -> bool {
+    use BackfillAction as A;
     match action {
-        BackfillAction::Validate => matches!(outcome, "success" | "failure" | "current_state"),
-        _ => matches!(outcome, "applied" | "unchanged" | "failed"),
+        A::Validate => matches!(outcome, "success" | "failure" | "current_state"),
+        A::Start => matches!(outcome, "applied" | "unchanged" | "failed"),
+        A::Pause | A::Resume | A::Retry => matches!(outcome, "applied" | "unchanged"),
     }
 }
 

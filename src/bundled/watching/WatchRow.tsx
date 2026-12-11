@@ -373,7 +373,11 @@ export function createWatchComponents({
                         }
                       />
                     </span>
-                    <span>{state}</span>
+                    <span>
+                      {watch.type === "timer" && timer?.delivery === "uncertain"
+                        ? "Delivery uncertain"
+                        : state}
+                    </span>
                   </Button>
                 }
               />

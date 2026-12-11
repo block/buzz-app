@@ -459,6 +459,7 @@ export type TimerState = Readonly<{
   armedAt: number;
   nextDue: number;
   used: number;
+  delivery?: "handing-off" | "uncertain";
 }>;
 /** The timer's first occurrence after `after`: one interval later, or the
  * schedule's next local time. */

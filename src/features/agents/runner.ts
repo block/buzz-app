@@ -97,7 +97,12 @@ import { readErrorKind } from "../relay/errors";
 import type { EventWatch } from "./attention";
 import type { AgentsNative, Membership } from "./native";
 import type { AgentKey } from "./membership";
-import { setAttention, type AgentRecord, type TimerProgress } from "./store";
+import {
+  sameTimerState,
+  setAttention,
+  type AgentRecord,
+  type TimerProgress,
+} from "./store";
 import type { Start } from "./agent-start";
 import { type Pulses, pulseTyping } from "./typing";
 import {
@@ -325,7 +330,12 @@ export type MentionDelivery =
       reason: "unavailable" | "not-owner" | "tagged" | "delivered" | "busy";
     }>;
 type WakeDropReason = Extract<WakeOutcome, { status: "dropped" }>["reason"];
+// The live handoff identity survives schedule edits and is omitted from JSON.
+const timerHandoffId = Symbol("timerHandoffId");
+type HandoffTimerState = TimerState & { readonly [timerHandoffId]: symbol };
+
 type Job = {
+  timerHandoff?: { due: TimerState; next: HandoffTimerState };
   work?: ReturnType<LocalAgentActivity["begin"]>;
   trigger: Trigger;
   channelId?: string;
@@ -716,6 +726,7 @@ export type RunnerHost = RunnerHandleHost & {
   changing(key: AgentKey): boolean;
   /** Its timers' run state, with progress still being saved. */
   timers(key: AgentKey): Readonly<Record<string, TimerState>>;
+  durableTimerHandoff?: boolean;
   /** Saves a timer pass's progress. Its timers see it at once, and it stays
    * in memory even if the save fails, so a timer does not run again at once. */
   progress(key: AgentKey, progress: TimerProgress): void;
@@ -815,6 +826,10 @@ export class AgentRunners {
   private readonly readAddressable = new WeakMap<RelayEvent, boolean>();
   private readonly sourceJobs = new Map<Job, string>();
   private readonly failedSources = new WeakSet<AttentionObject>();
+  private readonly timerHandoffRetry = new WeakMap<
+    AttentionObject,
+    { after: number; delay: number }
+  >();
   /** Wakes whose failure to start was reported, until one of their turns
    * starts again, so a failing repeat reports once. */
   private readonly reportedWakes = new Set<string>();
@@ -3291,7 +3306,12 @@ export class AgentRunners {
       const state = timerState(timer, saved, now);
       if (state !== saved)
         changed = { ...changed, [object.slug]: { seen: saved, next: state } };
-      if (now < state.nextDue || timerSpent(timer, state, now)) continue;
+      if (
+        now < state.nextDue ||
+        now < (this.timerHandoffRetry.get(object)?.after ?? 0) ||
+        timerSpent(timer, state, now)
+      )
+        continue;
       if (
         timer.channel &&
         this.host.member(agent, { tags: [["h", timer.channel]] }) !== true
@@ -3307,7 +3327,7 @@ export class AgentRunners {
       used: next.state.used + 1,
       nextDue: nextOccurrence(next.timer, now),
     };
-    if (next && ran)
+    if (next && ran && !this.host.durableTimerHandoff)
       changed = {
         ...changed,
         [next.slug]: { seen: timers[next.slug], next: ran },
@@ -3318,6 +3338,16 @@ export class AgentRunners {
     const interest = agent.attention[`interest/${timer.interest_id}`]?.value;
     return {
       wake: timerWakeId(slug, next.state.nextDue),
+      ...(this.host.durableTimerHandoff && {
+        timerHandoff: {
+          due: next.state,
+          next: {
+            ...ran,
+            delivery: "handing-off" as const,
+            [timerHandoffId]: Symbol(),
+          },
+        },
+      }),
       trigger: {
         type: "timer",
         slug,
@@ -3431,12 +3461,17 @@ export class AgentRunners {
     if (!agent.attentionEnabled) return [];
     const now = seconds();
     const timers = this.host.timers(agent.key);
+    // An occurrence whose turn started is counted once its handoff is saved.
+    const running = new Set(
+      [...runner.active.values()].map(({ job }) => job.wake),
+    );
     const due: WakeSummary[] = [];
     for (const object of Object.values(agent.attention)) {
       const timer = object.value;
       if (timer.type !== "timer" || !timer.enabled) continue;
       const state = timerState(timer, timers[object.slug], now);
       if (now < state.nextDue || timerSpent(timer, state, now)) continue;
+      if (running.has(timerWakeId(object.slug, state.nextDue))) continue;
       const member = timer.channel
         ? this.host.member(agent, { tags: [["h", timer.channel]] })
         : true;
@@ -4025,6 +4060,24 @@ export class AgentRunners {
       woke();
       return run(delivery);
     };
+    const timerHandoff = job.timerHandoff;
+    let timerHandoffWrite: Promise<AgentRecord> | undefined;
+    const beforeTimerHandoff = async (stillReady: () => boolean) => {
+      const current = () => !signal.aborted && stillReady();
+      if (trigger.type !== "timer" || !timerHandoff || !current()) return false;
+      const { slug, timer } = trigger;
+      timerHandoffWrite = this.host.change(agent.key, (record) => {
+        const state = timerState(timer, record.timers?.[slug], seconds());
+        if (!current() || !sameTimerState(state, timerHandoff.due))
+          return record;
+        return {
+          ...record,
+          timers: { ...record.timers, [slug]: timerHandoff.next },
+        };
+      });
+      const saved = await timerHandoffWrite;
+      return saved.timers?.[slug] === timerHandoff.next && current();
+    };
     const completion = Promise.resolve().then(async () => {
       this.assertProtected(agent, type, handle);
       if (
@@ -4356,6 +4409,13 @@ export class AgentRunners {
         };
         const text = await wakeText();
         if (!text || !delivery.current()) return;
+        if (
+          timerHandoff &&
+          (!(await beforeTimerHandoff(delivery.current)) ||
+            signal.aborted ||
+            !delivery.current())
+        )
+          return;
         return invoke({
           ...delivery,
           channelId: anchor.channel,
@@ -4363,7 +4423,16 @@ export class AgentRunners {
           wakeText,
         });
       }
-      if (!runOnce) return invoke(delivery);
+      if (!runOnce) {
+        if (
+          timerHandoff &&
+          (!(await beforeTimerHandoff(delivery.current)) ||
+            signal.aborted ||
+            !delivery.current())
+        )
+          return;
+        return invoke(delivery);
+      }
       // A watch or timer is a standalone turn; this lane is held until it ends.
       delivery.workingUntil(
         wake(
@@ -4371,7 +4440,16 @@ export class AgentRunners {
           trigger,
           delivery.current,
           (key, prompt) =>
-            standalone(lifetime, (signal) => {
+            standalone(lifetime, async (signal) => {
+              if (
+                timerHandoff &&
+                (!(await beforeTimerHandoff(
+                  () => !signal.aborted && delivery.current(),
+                )) ||
+                  signal.aborted ||
+                  !delivery.current())
+              )
+                return { ok: false, error: "The reminder was not handed off" };
               woke();
               return runOnce({ delivery, key, signal, prompt });
             }),
@@ -4384,9 +4462,55 @@ export class AgentRunners {
         job.guardedWake?.current();
         job.guardedWake?.drop();
         this.sourceJobs.delete(job);
+        if (timerHandoff && trigger.type === "timer") {
+          const { slug } = trigger;
+          const object = job.matched?.object;
+          if (object && attempted) this.timerHandoffRetry.delete(object);
+          if (object && !attempted && !lifetime.aborted) {
+            const prior = this.timerHandoffRetry.get(object);
+            const delay = Math.min(300, prior ? prior.delay * 2 : 5);
+            this.timerHandoffRetry.set(object, {
+              after: seconds() + delay,
+              delay,
+            });
+          }
+          const saved = await timerHandoffWrite?.catch(() => undefined);
+          if (saved?.timers?.[slug] === timerHandoff.next) {
+            await this.host.change(agent.key, (record) => {
+              const state = record.timers?.[slug];
+              const { due, next } = timerHandoff;
+              if (
+                !state ||
+                !(timerHandoffId in state) ||
+                state[timerHandoffId] !== next[timerHandoffId]
+              )
+                return record;
+              const { delivery: _, [timerHandoffId]: _id, ...finished } = state;
+              let settled: TimerState = finished;
+              if (!attempted) {
+                settled = {
+                  ...finished,
+                  used: due.used,
+                  nextDue: state === next ? due.nextDue : state.nextDue,
+                };
+              } else if (
+                lifetime.aborted ||
+                !working.ok() ||
+                working.undelivered()
+              ) {
+                settled = { ...finished, delivery: "uncertain" };
+              }
+              return {
+                ...record,
+                timers: { ...record.timers, [slug]: settled },
+              };
+            });
+          }
+        }
         if (
           lifetime.aborted ||
           !working.ok() ||
+          (timerHandoff && working.undelivered()) ||
           !attempted ||
           !this.stillCurrent(runner, job)
         ) {
@@ -4606,6 +4730,7 @@ export class AgentRunners {
     };
     let holds = 1;
     let outcome: WorkOutcome = { ok: true };
+    let undelivered = false;
     const lifetime = runner.controller.signal;
     let stopped!: () => void;
     const settled = new Promise<void>((resolve) => {
@@ -4630,6 +4755,8 @@ export class AgentRunners {
     lifetime.addEventListener("abort", abort, { once: true });
     const release = (result?: unknown) => {
       if (holds <= 0) return;
+      if (result && typeof result === "object" && "undelivered" in result)
+        undelivered ||= result.undelivered === true;
       if (
         result &&
         typeof result === "object" &&
@@ -4680,6 +4807,7 @@ export class AgentRunners {
         return savedNative;
       },
       ok: () => outcome.ok && !outcome.stopped,
+      undelivered: () => undelivered,
       /** Settles once the run and all it handed off have, or it is retired. */
       settled,
       hold(pending: PromiseLike<unknown>) {

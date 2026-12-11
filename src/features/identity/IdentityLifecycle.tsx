@@ -15,7 +15,7 @@ import {
 } from "./identity-actions";
 import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
 import { Button } from "../../shared/design-system/ui/Button";
-import { ChoiceRow } from "../../shared/design-system/ui/ChoiceRow";
+import { Checkbox } from "../../shared/design-system/ui/Checkbox";
 import { Header } from "../../shared/design-system/ui/Header";
 import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
 import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
@@ -453,30 +453,25 @@ export function IdentityLifecycle({
               }
             />
             {agents.length > 0 && (
-              <div className="grid">
+              <div className="grid gap-2 py-3">
                 {agents.map((agent) => (
-                  <Button
+                  <Checkbox
                     key={agent.pubkey}
-                    shape="control"
-                    size="row"
-                    variant={
-                      selected.includes(agent.pubkey) ? "subtle" : "plain"
-                    }
-                    aria-pressed={selected.includes(agent.pubkey)}
+                    variant="card"
+                    label={agent.name || "Local agent"}
+                    description={`${labels.get(agent.pubkey)}${agent.stopped ? " · Disconnected" : ""}`}
+                    checked={selected.includes(agent.pubkey)}
                     disabled={busy || checking}
-                    onClick={() =>
+                    onCheckedChange={(checked) =>
                       setSelected((before) =>
-                        before.includes(agent.pubkey)
-                          ? before.filter((key) => key !== agent.pubkey)
-                          : [...before, agent.pubkey],
+                        checked
+                          ? before.includes(agent.pubkey)
+                            ? before
+                            : [...before, agent.pubkey]
+                          : before.filter((key) => key !== agent.pubkey),
                       )
                     }
-                  >
-                    <ChoiceRow
-                      label={agent.name || "Local agent"}
-                      description={`${labels.get(agent.pubkey)}${agent.stopped ? " · Disconnected" : ""}`}
-                    />
-                  </Button>
+                  />
                 ))}
               </div>
             )}

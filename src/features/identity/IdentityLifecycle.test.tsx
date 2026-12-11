@@ -332,13 +332,12 @@ it.each([false, true])(
     expect(relink).toBeDisabled();
     expect(
       screen
-        .getAllByRole("button")
-        .filter((button) => /Atlas|Birch/.test(button.textContent ?? ""))
-        .map((button) => button.getAttribute("aria-pressed")),
+        .getAllByRole("checkbox")
+        .map((checkbox) => checkbox.getAttribute("aria-checked")),
     ).toEqual(["false", "false"]);
-    await userEvent.click(screen.getByRole("button", { name: /^Atlas/ }));
+    await userEvent.click(screen.getByRole("checkbox", { name: /^Atlas/ }));
     if (partial)
-      await userEvent.click(screen.getByRole("button", { name: /^Birch/ }));
+      await userEvent.click(screen.getByRole("checkbox", { name: /^Birch/ }));
     await userEvent.click(relink);
     await waitFor(() =>
       expect(h.writes).toEqual([

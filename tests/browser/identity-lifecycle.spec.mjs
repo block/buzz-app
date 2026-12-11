@@ -39,8 +39,9 @@ test("cooldown is visible before a disabled re-pair action", async ({
 
 test("identity confirmations preserve keyboard focus and remain usable at narrow widths", async ({
   page,
+  browserName,
 }, testInfo) => {
-  await page.goto("/tests/fixtures/identity-lifecycle.html");
+  await page.goto("/tests/fixtures/identity-lifecycle.html?longAgentName=1");
   const unpair = page.getByRole("button", {
     name: "Unpair identity",
     exact: true,
@@ -94,7 +95,7 @@ test("identity confirmations preserve keyboard focus and remain usable at narrow
   await expect(
     page.getByRole("button", { name: "Cancel sign-in", exact: true }),
   ).toBeVisible();
-  await expect(page.getByRole("button", { name: /^Atlas/ })).toHaveCount(0);
+  await expect(page.getByRole("checkbox", { name: /^Atlas/ })).toHaveCount(0);
   await page
     .getByRole("button", { name: "Publish sign-in event", exact: true })
     .click();
@@ -110,12 +111,36 @@ test("identity confirmations preserve keyboard focus and remain usable at narrow
     }),
     contentType: "image/png",
   });
-  await page.getByRole("button", { name: /^Atlas/ }).click();
-  await expect(page.getByRole("button", { name: /^Atlas/ })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
+  const consent = page.getByRole("checkbox", { name: /^Atlas/ });
+  await expect(consent).not.toBeChecked();
+  await consent.focus();
+  await page.keyboard.press("Space");
+  await expect(consent).toBeChecked();
   await page.setViewportSize({ width: 390, height: 844 });
+  if (browserName === "chromium") {
+    await page.emulateMedia({ forcedColors: "active" });
+    await page.keyboard.press("Space");
+    await expect(consent).not.toBeChecked();
+    await testInfo.attach("local-agent-unselected-high-contrast", {
+      body: await page.screenshot({
+        fullPage: true,
+        animations: "disabled",
+        path: testInfo.outputPath("local-agent-unselected-high-contrast.png"),
+      }),
+      contentType: "image/png",
+    });
+    await page.keyboard.press("Space");
+    await expect(consent).toBeChecked();
+    await testInfo.attach("local-agent-selection-high-contrast", {
+      body: await page.screenshot({
+        fullPage: true,
+        animations: "disabled",
+        path: testInfo.outputPath("local-agent-selection-high-contrast.png"),
+      }),
+      contentType: "image/png",
+    });
+    await page.emulateMedia({ forcedColors: "none" });
+  }
   await testInfo.attach("local-agent-selection-narrow", {
     body: await page.screenshot({
       fullPage: true,
@@ -125,10 +150,9 @@ test("identity confirmations preserve keyboard focus and remain usable at narrow
     contentType: "image/png",
   });
   await relink.click();
-  await expect(page.getByRole("button", { name: /^Atlas/ })).toHaveAttribute(
-    "aria-pressed",
-    "false",
-  );
+  await expect(
+    page.getByRole("checkbox", { name: /^Atlas/ }),
+  ).not.toBeChecked();
   await expect(
     page.getByRole("button", { name: "Relink local agents", exact: true }),
   ).toBeDisabled();

@@ -11439,6 +11439,8 @@ it.each([
   "verify-waiting",
   "verify-unknown",
   "verify-409-unknown",
+  "verify-409-becomes-unavailable",
+  "verify-409-flips-unavailable",
   "verify-foreign",
   "link-transient",
   "backup-refusal",
@@ -11446,10 +11448,17 @@ it.each([
   "offers first-run repair only for an eligible provider refusal (%s)",
   async (failure) => {
     keyOnDevice(viewer, false);
+    const retained409 =
+      failure.startsWith("verify-409") || failure === "verify-foreign";
+    let eligibilityReads = 0;
     let eligibility: "eligible" | "waiting" | "unknown" | "unavailable" =
       failure === "verify-waiting"
         ? "waiting"
-        : failure === "verify-unknown" || failure === "verify-409-unknown"
+        : [
+              "verify-unknown",
+              "verify-409-unknown",
+              "verify-409-becomes-unavailable",
+            ].includes(failure)
           ? "unknown"
           : ["verify-disabled", "verify-retired", "verify-foreign"].includes(
                 failure,
@@ -11465,13 +11474,7 @@ it.each([
             failure.startsWith("verify")
               ? {
                   repairPubkey: viewer,
-                  code: [
-                    "verify-409",
-                    "verify-409-unknown",
-                    "verify-foreign",
-                  ].includes(failure)
-                    ? "pubkey_already_bound"
-                    : "unauthorized",
+                  code: retained409 ? "pubkey_already_bound" : "unauthorized",
                 }
               : {},
           );
@@ -11483,6 +11486,11 @@ it.each([
         },
       )(...args),
       repairEligibility: async () => {
+        if (
+          failure === "verify-409-flips-unavailable" &&
+          eligibilityReads++ > 0
+        )
+          return { state: "unavailable" };
         if (eligibility === "unknown") throw new Error("Unavailable");
         return eligibility === "waiting"
           ? { state: "waiting", message: "Try again in 1 minute 30 seconds." }
@@ -11497,38 +11505,37 @@ it.each([
         identity={identity}
         communities={communitiesFor(identity)}
         invites={invites}
-        account={
-          ["verify-409", "verify-409-unknown", "verify-foreign"].includes(
-            failure,
-          )
-            ? afterRefusedLink(account)
-            : account
-        }
+        account={retained409 ? afterRefusedLink(account) : account}
         connect={async () => credential}
       >
         <p>Signed in</p>
       </Welcome>,
     );
-    if (
-      ["verify-409", "verify-409-unknown", "verify-foreign"].includes(failure)
-    ) {
+    if (retained409) {
       await leaveWithKey(user);
       await user.click(screen.getByRole("button", { name: SESSION_SIGN_IN }));
     } else
       await user.click(await screen.findByRole("button", { name: SIGN_IN }));
-    if (failure === "verify-foreign")
+    if (
+      failure === "verify-foreign" ||
+      failure === "verify-409-flips-unavailable"
+    )
       await screen.findByRole("alertdialog", {
         name: "This identity belongs to another account",
       });
     else await screen.findByRole("alert");
-    if (failure === "verify-enabled" || failure === "verify-409")
+    if (failure === "verify-enabled" || failure === "verify-409") {
       expect(
         await screen.findByRole("button", { name: "Re-pair identity" }),
       ).toBeEnabled();
-    else if (
+      expect(screen.getByRole("alert")).not.toHaveTextContent(
+        /check re-pair availability/i,
+      );
+    } else if (
       failure === "verify-waiting" ||
       failure === "verify-unknown" ||
-      failure === "verify-409-unknown"
+      failure === "verify-409-unknown" ||
+      failure === "verify-409-becomes-unavailable"
     ) {
       const check = await screen.findByRole("button", {
         name: "Check re-pair availability",
@@ -11547,13 +11554,21 @@ it.each([
             name: "This identity belongs to another account",
           }),
         ).toBeNull();
-      eligibility = "eligible";
+      eligibility =
+        failure === "verify-409-becomes-unavailable"
+          ? "unavailable"
+          : "eligible";
       await user.click(check);
-      await waitFor(() =>
-        expect(
-          screen.getByRole("button", { name: "Re-pair identity" }),
-        ).toBeEnabled(),
-      );
+      if (failure === "verify-409-becomes-unavailable")
+        await screen.findByRole("alertdialog", {
+          name: "This identity belongs to another account",
+        });
+      else
+        await waitFor(() =>
+          expect(
+            screen.getByRole("button", { name: "Re-pair identity" }),
+          ).toBeEnabled(),
+        );
     } else {
       await act(async () => {
         await Promise.resolve();

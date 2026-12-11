@@ -14,6 +14,9 @@ import "@fontsource/jetbrains-mono/400.css";
 import "../../src/shared/styles/globals.css";
 const owner = "ab".repeat(32);
 const agent = "cd".repeat(32);
+const agentName = new URLSearchParams(location.search).has("longAgentName")
+  ? "Atlas — a locally managed research assistant for the example workspace with a deliberately long display name"
+  : "Atlas";
 const actionId = "00000000-0000-4000-8000-000000000001";
 const cooling =
   new URLSearchParams(location.search).get("eligibility") === "cooldown";
@@ -165,7 +168,7 @@ const federated: FederatedIdentity = {
 mockIPC((command) => {
   if (command === "identity_sign_builderlab_binding") return { pubkey: owner };
   if (command === "federated_identity_relink_candidates")
-    return [{ pubkey: agent, name: "Atlas", stopped: !approved }];
+    return [{ pubkey: agent, name: agentName, stopped: !approved }];
   if (command === "federated_identity_relink_agents") {
     approved = true;
     return [{ pubkey: agent, outcome: "enrolled" }];

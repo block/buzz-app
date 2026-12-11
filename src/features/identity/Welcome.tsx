@@ -407,6 +407,22 @@ export function Welcome({
   // Set for a user with no profile yet once the relay admits the key; the
   // gate lifts when it exits.
   const [profileStep, setProfileStep] = useState<ProfileStepState>();
+  // Offer replacement only while the workflow/key that requested its backup
+  // check still owns the result. No key is removed without later confirmation.
+  const askToReplace = useCallback(
+    async (
+      onDevice: string,
+      current: () => boolean = () => true,
+    ): Promise<Resting | undefined> => {
+      const backedUp = await identity.backedUp(onDevice).catch(() => false);
+      if (!current()) return;
+      setReplacingKeyKept(false);
+      setReplacingHaveKey(false);
+      setReplacingBackedUp(backedUp);
+      return { status: "paused", at: "replace-key" };
+    },
+    [identity],
+  );
   const viewer = state.status === "ready" ? state.viewer : undefined;
   const [repairAvailability, setRepairAvailability] = useState<{
     attempt: SetupSnapshot;
@@ -424,6 +440,7 @@ export function Welcome({
       !viewer ||
       progress.repairPubkey !== viewer ||
       auth.status !== "signed-in" ||
+      login.snapshot().status !== "signed-in" ||
       repairing ||
       session?.deviceBound ||
       !account?.repair ||
@@ -432,6 +449,21 @@ export function Welcome({
       return;
     let active = true;
     const revision = session?.revision;
+    const heldRevision = login.credential().revision;
+    const current = () => {
+      const key = identity.snapshot();
+      return (
+        active &&
+        setup.snapshot() === progress &&
+        reads.current === account &&
+        login.snapshot().status === "signed-in" &&
+        login.credential().revision === heldRevision &&
+        key.status === "ready" &&
+        key.viewer === viewer &&
+        (!federatedIdentity ||
+          federatedIdentity.snapshot().revision === revision)
+      );
+    };
     setRepairAvailability((before) => ({
       attempt: progress,
       account,
@@ -445,8 +477,14 @@ export function Welcome({
         : {}),
     }));
     void account.repairEligibility(viewer).then(
-      (eligibility) => {
-        if (active)
+      async (eligibility) => {
+        if (!current()) return;
+        if (progress.bound && eligibility.state === "unavailable") {
+          const rest = await askToReplace(viewer, current);
+          if (rest && current()) await setup.start([], rest);
+          return;
+        }
+        if (current())
           setRepairAvailability({
             attempt: progress,
             account,
@@ -456,7 +494,7 @@ export function Welcome({
           });
       },
       () => {
-        if (active)
+        if (current())
           setRepairAvailability({
             attempt: progress,
             account,
@@ -477,6 +515,11 @@ export function Welcome({
     session?.deviceBound,
     repairing,
     repairRead,
+    identity,
+    federatedIdentity,
+    login,
+    setup,
+    askToReplace,
   ]);
   const repairState =
     repairAvailability?.attempt === progress &&
@@ -1002,7 +1045,7 @@ export function Welcome({
                     )
                       return askToReplace(here.viewer);
                     error.message =
-                      "This key could not be linked. Check re-pair availability before continuing.";
+                      "This key could not be linked to this account.";
                     try {
                       if (
                         (await current.repairEligibility(here.viewer)).state ===
@@ -1044,18 +1087,6 @@ export function Welcome({
   const settled: SetupStep = {
     label: "Preparing your identity…",
     run: async () => ({ status: "done" }),
-  };
-  /**
-   * Another account's key is here, and replacing it is always the user's
-   * call. With a confirmed backup, that key can be restored by signing in to
-   * its account. Without one, Replace waits until the key is revealed or
-   * copied, as Settings' Remove from device does.
-   */
-  const askToReplace = async (onDevice: string): Promise<Resting> => {
-    setReplacingKeyKept(false);
-    setReplacingHaveKey(false);
-    setReplacingBackedUp(await identity.backedUp(onDevice).catch(() => false));
-    return { status: "paused", at: "replace-key" };
   };
   /**
    * Starts sign-in in a fresh browser tab, replacing one still waiting. A

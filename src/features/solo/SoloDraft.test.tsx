@@ -35,7 +35,6 @@ import {
   regionStartKey,
 } from "../channel-navigation/solo-navigation";
 import { writeDefaultLifetime } from "./default-lifetime";
-import { setDefaultAgent } from "./default-agent";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { ChatNotStarted, createChannelWrites } from "../relay/channel-writes";
 import { createOutbox } from "../relay/outbox";
@@ -968,35 +967,56 @@ it.each([
   await waitFor(() => expect(sendingTo(next)).toBeInTheDocument());
   expect(session.mainAgent?.write).not.toHaveBeenCalled();
 });
-it("a Bestie saved in another window while a chat starts still wins over the agent it started with", async () => {
+/** Another window or build writes the Bestie cache this window shares. */
+function otherWindowWrites(scope: string, value: string | null) {
+  const key = `buzz-view.v1:${JSON.stringify([scope, "solo:default-agent"])}`;
+  const oldValue = localStorage.getItem(key);
+  const newValue = JSON.stringify(value);
+  localStorage.setItem(key, newValue);
+  window.dispatchEvent(
+    new StorageEvent("storage", {
+      key,
+      oldValue,
+      newValue,
+      storageArea: localStorage,
+    }),
+  );
+}
+it("a Bestie saved in another window during this window's first account read wins over the agent this one starts with", async () => {
   const test = setup(),
     onStarted = vi.fn(),
     user = userEvent.setup();
+  let record: string | null = null;
+  let finishFirst!: (value: string | null) => void;
+  const read = vi
+    .fn<() => Promise<string | null>>()
+    // The first read began before the other window's save and answers late.
+    .mockImplementationOnce(
+      () => new Promise((resolve) => (finishFirst = resolve)),
+    )
+    .mockImplementation(async () => record);
   const session = {
     ...test.session,
-    mainAgent: { read: async () => null, write: vi.fn() },
+    mainAgent: { read, write: vi.fn() },
   } as unknown as RelaySession;
-  const start = test.channelWrites.start.getMockImplementation();
-  // Another window saves Member agent as Bestie on this device after this
-  // window read the account as having none, just before the start lands.
-  test.channelWrites.start.mockImplementationOnce((...args) => {
-    setDefaultAgent("test", "a".repeat(64));
-    return start?.(...args) as ReturnType<typeof test.channelWrites.start>;
-  });
-  const view = () => (
+  const view = (agent?: string) => (
     <SoloDraft
       session={session}
       scope="test"
+      agent={agent}
       extensions={withPill}
       onStarted={onStarted}
       onFailed={vi.fn()}
     />
   );
-  const first = render(view());
-  await waitFor(() => expect(sendingTo("Member agent")).toBeInTheDocument());
-  await user.click(
-    screen.getByRole("button", { name: "Send to Outside agent" }),
-  );
+  // Search opens a chat with Outside agent while the account is read.
+  const first = render(view("b".repeat(64)));
+  await waitFor(() => expect(sendingTo("Outside agent")).toBeInTheDocument());
+  await act(async () => {
+    record = "a".repeat(64);
+    otherWindowWrites("test", "a".repeat(64));
+  });
+  await act(async () => finishFirst(null));
   await user.type(screen.getByRole("textbox"), "Hello");
   await user.click(screen.getByRole("button", { name: "Send message" }));
   await waitFor(() => expect(onStarted).toHaveBeenCalledOnce());

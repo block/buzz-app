@@ -11,8 +11,10 @@ import {
 
 // Cached on this device for the account and community (the view scope). A
 // choice made in Agents is also saved to the account, which every install
-// adopts once per session, as is removing it, which saves none. Only the
-// viewer's Bestie is kept here.
+// adopts once per session, as is removing it, which saves none. With an
+// account, its record is the Bestie and this is only a cache: used until the
+// record is read, while a choice here is saving, or when it can't be read. A
+// change here from another window or build rereads the account.
 const KEY = "solo:default-agent";
 // Automatic picks, kept apart from the Bestie so neither can overwrite the
 // other: the agent the viewer last started a new chat with, else the first
@@ -20,6 +22,8 @@ const KEY = "solo:default-agent";
 // account's.
 const LAST = "solo:last-agent";
 type Account = NonNullable<RelaySession["mainAgent"]>;
+/** What reading the Bestie needs: the account record, when there is one. */
+type BestieSession = { mainAgent?: RelaySession["mainAgent"] };
 const adopted = new WeakMap<Account, Promise<void>>();
 const revisions = new WeakMap<Account, number>();
 const revision = (account: Account) => revisions.get(account) ?? 0;
@@ -79,8 +83,17 @@ const explicit = new WeakSet<Account>();
 // Choices this device couldn't cache, by scope, so they still apply here.
 const unsaved = new Map<string, string | null>();
 const unsavedLast = new Map<string, string | null>();
+// Set while this session writes the Bestie cache, so only another window's or
+// build's change rereads the account.
+let writingHere = false;
 function cache(scope: string, agent: string | null) {
-  const saves = writeView(scope, KEY, agent);
+  writingHere = true;
+  let saves: boolean;
+  try {
+    saves = writeView(scope, KEY, agent);
+  } finally {
+    writingHere = false;
+  }
   if (saves) unsaved.delete(scope);
   else unsaved.set(scope, agent);
   notifySaved();
@@ -304,11 +317,61 @@ export async function clearDeletedDefaultAgent(
 /** A deleted agent stops being the main agent everywhere it was chosen on this
  * device. Account cleanup is separate because it needs the owning session. */
 export function forgetDefaultAgent(pubkey: string) {
-  clearViewValue(KEY, pubkey);
+  writingHere = true;
+  try {
+    clearViewValue(KEY, pubkey);
+  } finally {
+    writingHere = false;
+  }
   clearViewValue(LAST, pubkey);
   for (const map of [unsaved, unsavedLast])
     for (const [scope, agent] of map) if (agent === pubkey) map.delete(scope);
   notifySaved();
+}
+
+// Each account read takes a ticket; only the newest one's answer counts, so a
+// read begun before another window's change can't undo the reread it caused.
+const reads = new WeakMap<Account, number>();
+const latestRead = (account: Account) => reads.get(account) ?? 0;
+const nextRead = (account: Account) => {
+  const next = latestRead(account) + 1;
+  reads.set(account, next);
+  return next;
+};
+const queuedRereads = new WeakSet<Account>();
+
+/** Rereads the account after another window or build changed the Bestie
+ * cache. A choice made here since the reread began, or still saving, wins. */
+function reread(account: Account) {
+  if (queuedRereads.has(account)) return;
+  queuedRereads.add(account);
+  queueMicrotask(() => {
+    queuedRereads.delete(account);
+    const started = revision(account);
+    const ticket = nextRead(account);
+    account.read().then(
+      (record) => {
+        if (ticket !== latestRead(account)) return;
+        const agent = record ?? undefined;
+        if (record !== undefined) recorded.add(account);
+        readValues.set(account, agent);
+        readFailures.delete(account);
+        if (started !== revision(account) || saving.get(account)) return;
+        known.add(account);
+        remember(account, agent);
+      },
+      () => {
+        if (ticket !== latestRead(account) || saved.has(account)) return;
+        // The read this one replaced can't settle anymore; settle as offline.
+        readErrors.set(
+          account,
+          "Your Bestie couldn't be read from your account.",
+        );
+        saved.set(account, undefined);
+        notifySaved();
+      },
+    );
+  });
 }
 
 /** Adopts the account's saved choice once per session. Settles even when the
@@ -317,6 +380,7 @@ function adopt(account: Account, scope: string) {
   let pending = adopted.get(account);
   if (!pending) {
     const started = revision(account);
+    const ticket = nextRead(account);
     pending = account.read().then(
       (record) => {
         const agent = record ?? undefined;
@@ -327,16 +391,10 @@ function adopt(account: Account, scope: string) {
           if (failedChoices.delete(account)) remember(account, agent);
           return;
         }
+        // A reread started since answers instead.
+        if (ticket !== latestRead(account)) return;
         const adopts = !explicit.has(account);
         if (adopts && agent !== undefined) cache(scope, agent);
-        // Older builds kept automatic picks in the Bestie's place. Without a
-        // Bestie on the account, one found there is moved to the automatic
-        // pick, so it no longer outranks the chats started from now on.
-        const legacy = chosenAgent(scope);
-        if (adopts && agent === undefined && legacy !== undefined) {
-          cacheLast(scope, legacy);
-          cache(scope, null);
-        }
         // A choice made meanwhile is known only once it is saved.
         if (adopts) known.add(account);
         remember(account, adopts ? agent : (saved.get(account) ?? agent));
@@ -368,10 +426,18 @@ function adopt(account: Account, scope: string) {
 }
 
 /** Whether the account read settled, its saved choice, and recoverable failure. */
-function useAdopted(session: RelaySession, scope: string) {
+function useAdopted(session: BestieSession, scope: string) {
   const account = session.mainAgent;
   useEffect(() => {
-    if (account) void adopt(account, scope);
+    if (!account) return;
+    void adopt(account, scope);
+    return subscribeView(
+      scope,
+      () => {
+        if (!writingHere) reread(account);
+      },
+      KEY,
+    );
   }, [account, scope]);
   const readSnapshot = () => (account ? saved.has(account) : true);
   const agentSnapshot = () => (account ? saved.get(account) : undefined);
@@ -491,12 +557,53 @@ export function useChosenAgent(scope: string) {
   return useStored(scope, chosenAgent, KEY);
 }
 
-/** The agent this device tags without being told: the Bestie, else the
- * automatic pick. Either may not be taggable now. */
-export function useStandingAgent(scope: string) {
+/** The viewer's Bestie as new chats read it: with an account, its record
+ * once read, unless a choice here is still saving or the record couldn't be
+ * read, when this device's cached choice stands in; without one, the device's
+ * choice. Settled once the account read has. */
+function useBestie(session: BestieSession, scope: string) {
+  const account = session.mainAgent;
+  const adoption = useAdopted(session, scope);
   const chosen = useChosenAgent(scope);
+  const knownSnapshot = () =>
+    !!account && known.has(account) && !saving.get(account);
+  const isKnown = useSyncExternalStore(
+    subscribeSaved,
+    knownSnapshot,
+    knownSnapshot,
+  );
+  return {
+    read: adoption.read,
+    chosen,
+    bestie: account && isKnown ? adoption.agent : chosen,
+  };
+}
+
+type Candidates = Pick<
+  ReturnType<RelaySession["agentChoices"]["snapshot"]>,
+  "selectable" | "archives"
+>;
+/** The one precedence rule for who is tagged without being told: the first of
+ * `candidates`, in order, that can be tagged here and isn't deleted. */
+export function firstAvailable(
+  candidates: readonly (string | undefined)[],
+  choices: Candidates,
+) {
+  for (const pubkey of candidates) {
+    if (pubkey === undefined || choices.archives.archived.includes(pubkey))
+      continue;
+    const choice = choices.selectable.find((item) => item.pubkey === pubkey);
+    if (choice) return choice;
+  }
+  return undefined;
+}
+
+/** Who this device tags without being told, in order: the Bestie, then the
+ * automatic pick. Resolve them with `firstAvailable`. */
+export function useStandingAgents(session: BestieSession, scope: string) {
+  const { bestie } = useBestie(session, scope);
   const last = useStored(scope, lastAgent, LAST);
-  return chosen ?? last;
+  return [bestie, last] as const;
 }
 
 /**
@@ -507,7 +614,9 @@ export function useStandingAgent(scope: string) {
  * agent stands in for it. A Bestie stays chosen for as long as it exists, even
  * when its runtime is signed out or broken, so a failure shows on the agent
  * the viewer expects; missing for another reason, it is stood in for without
- * being replaced, and once deleted (archived) it is cleared here. Nothing is
+ * being replaced, and once deleted (archived) it is cleared from this
+ * device's cache. With an account, a cached choice its record doesn't hold,
+ * such as an older build's automatic pick, is ignored once read. Nothing is
  * picked until the account's choice and, with an account, the archives are
  * read. The first-agent pick is saved as the automatic one, so it doesn't
  * shift between loads, until a new chat is started with another agent
@@ -518,8 +627,7 @@ export function useDefaultAgent(
   scope: string,
   requested?: string,
 ): MentionRecipient | undefined {
-  const adoption = useAdopted(session, scope);
-  const chosen = useChosenAgent(scope);
+  const { read: accountRead, chosen, bestie } = useBestie(session, scope);
   const last = useStored(scope, lastAgent, LAST);
   // The same evidence the Berd composer's mention roster reads.
   const choices = useAgentChoices(session, true, true);
@@ -531,32 +639,32 @@ export function useDefaultAgent(
   // Without a request, nothing is picked until the account's choice is read
   // and, with an account, the archives are known, so a new chat is never
   // tagged for a stale pick.
-  const settled = adoption.read && (!session.mainAgent || read);
-  const fallbackReady = !requested && adoption.read && read && choices.complete;
-  const find = (pubkey: string | undefined) =>
-    pubkey === undefined || archived.includes(pubkey)
-      ? undefined
-      : choices.selectable.find((choice) => choice.pubkey === pubkey);
+  const settled = accountRead && (!session.mainAgent || read);
+  const fallbackReady = !requested && accountRead && read && choices.complete;
   const picked = requested
     ? choices.selectable.find((choice) => choice.pubkey === requested)
-    : settled
-      ? find(chosen)
-      : undefined;
-  const remembered = !picked && fallbackReady ? find(last) : undefined;
+    : firstAvailable(
+        fallbackReady ? [bestie, last] : settled ? [bestie] : [],
+        choices,
+      );
   const fallback =
-    !picked && !remembered && fallbackReady
+    !picked && fallbackReady
       ? (choices.selectable.find((choice) => choice.managed) ??
         choices.selectable[0])
       : undefined;
+  // The first agent replaces only a missing or deleted automatic pick; one
+  // that is offline or briefly unlisted is stood in for and kept.
+  const replacesLast =
+    !!fallback && (last === undefined || archived.includes(last));
   const deleted =
     fallbackReady && chosen !== undefined && archived.includes(chosen);
   useEffect(() => {
     if (deleted) cache(scope, null);
   }, [deleted, scope]);
   useEffect(() => {
-    if (fallback) cacheLast(scope, fallback.pubkey);
-  }, [fallback, scope]);
-  const agent = picked ?? remembered ?? fallback;
+    if (replacesLast && fallback) cacheLast(scope, fallback.pubkey);
+  }, [replacesLast, fallback, scope]);
+  const agent = picked ?? fallback;
   return agent
     ? { pubkey: agent.pubkey, name: agent.managedName ?? agent.name }
     : undefined;

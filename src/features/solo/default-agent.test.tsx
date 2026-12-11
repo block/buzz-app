@@ -11,12 +11,14 @@ import {
   clearDeletedDefaultAgent,
   chooseDefaultAgent,
   defaultAgentControl,
+  firstAvailable,
   forgetDefaultAgent,
   rememberStartedAgent,
   restoreDefaultAgent,
   savedAgentStore,
   setDefaultAgent,
   useDefaultAgent,
+  useStandingAgents,
   useSavedAgentState,
 } from "./default-agent";
 
@@ -450,19 +452,99 @@ it("a choice cached on this device waits for the account's, which replaces it", 
   expect(screen.getByRole("status").textContent).toBe("Second");
 });
 
-it("an older build's automatic pick stops outranking started chats once the account shows no Bestie", async () => {
+/** Another window or build writes the Bestie cache this window shares. */
+function otherWindowWrites(scope: string, value: string | null) {
+  const key = `buzz-view.v1:${JSON.stringify([scope, "solo:default-agent"])}`;
+  const oldValue = localStorage.getItem(key);
+  const newValue = JSON.stringify(value);
+  localStorage.setItem(key, newValue);
+  window.dispatchEvent(
+    new StorageEvent("storage", {
+      key,
+      oldValue,
+      newValue,
+      storageArea: localStorage,
+    }),
+  );
+}
+
+it("an older build's automatic pick in the Bestie cache never outranks the agent last started with", async () => {
   const { account, Selection } = accountSession(null);
-  // Older builds saved the first agent where the Bestie is kept.
-  setDefaultAgent("account", "b".repeat(64));
   render(<Selection />);
   await act(async () => account.resolve());
-  expect(screen.getByRole("status").textContent).toBe("Second");
-  expect(readView("account", "solo:default-agent", null)).toBeNull();
-  act(() => {
-    rememberStartedAgent("account", "a".repeat(64));
-  });
   expect(screen.getByRole("status").textContent).toBe("First");
+  act(() => {
+    rememberStartedAgent("account", "b".repeat(64));
+  });
+  expect(screen.getByRole("status").textContent).toBe("Second");
+  // Stable caches its first-agent pick where the Bestie is kept; the account
+  // still has none.
+  await act(async () => {
+    otherWindowWrites("account", "a".repeat(64));
+    await Promise.resolve();
+  });
+  await act(async () => account.resolve());
+  expect(screen.getByRole("status").textContent).toBe("Second");
   expect(account.write).not.toHaveBeenCalled();
+});
+
+it("an unavailable Bestie falls through to the agent last started with, for new chats and chats with no history alike", async () => {
+  const { account, session } = accountSession("b".repeat(64));
+  // The Bestie is offline here, so it isn't offered.
+  const choices = {
+    selectable: [{ pubkey: "a".repeat(64), name: "First", managed: true }],
+    archives: { status: "ready" as const, archived: [] as string[] },
+  };
+  function Standing() {
+    const standing = useStandingAgents(session, "account");
+    return (
+      <output aria-label="standing">
+        {firstAvailable(standing, choices)?.name ?? "none"}
+      </output>
+    );
+  }
+  rememberStartedAgent("account", "a".repeat(64));
+  render(<Standing />);
+  await act(async () => account.resolve());
+  expect(screen.getByLabelText("standing").textContent).toBe("First");
+});
+
+it("an agent last started with that is briefly unavailable is stood in for, not replaced", () => {
+  const first = { pubkey: "a".repeat(64), name: "First", managed: true };
+  const second = { pubkey: "b".repeat(64), name: "Second", managed: true };
+  let choices = {
+    status: "ready",
+    complete: true,
+    selectable: [first],
+    archives: { status: "ready", archived: [] as string[] },
+  };
+  const listeners = new Set<() => void>();
+  const session = {
+    agentChoices: {
+      snapshot: () => choices,
+      subscribe: (notify: () => void) => {
+        listeners.add(notify);
+        return () => listeners.delete(notify);
+      },
+      retain: () => () => {},
+      ensure: () => {},
+    },
+  } as unknown as RelaySession;
+  function Selection() {
+    return (
+      <output aria-label="main">
+        {useDefaultAgent(session, "offline")?.name}
+      </output>
+    );
+  }
+  rememberStartedAgent("offline", second.pubkey);
+  render(<Selection />);
+  expect(screen.getByLabelText("main")).toHaveTextContent("First");
+  act(() => {
+    choices = { ...choices, selectable: [first, second] };
+    for (const notify of listeners) notify();
+  });
+  expect(screen.getByLabelText("main")).toHaveTextContent("Second");
 });
 
 it("keeps automatic picks on the device and saves explicit choices to the account", async () => {

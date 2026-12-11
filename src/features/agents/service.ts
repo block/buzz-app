@@ -4954,6 +4954,8 @@ export class AgentsService extends Service implements Agents {
       ...(solo && canvas
         ? { canvas: () => canvas(place.channelId, agent.owner) }
         : {}),
+      // The copy its turns start from, read once when none is kept.
+      memory: () => this.core(agent.key),
     };
   }
   /** Whether `place` has a root in a DM or Solo chat. Harnesses run each as

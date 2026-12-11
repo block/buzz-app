@@ -1,10 +1,11 @@
 // The instruction blocks a local agent's next turn in one conversation will
 // carry, for the owner to look over before sending. Each block is built by
 // the function its harness builds it with, from what its harness reads, so
-// what this shows cannot drift from what the agent gets. Turn-only context
-// (the conversation, wakes, memory) is not a standing instruction and is
-// left out.
+// what this shows cannot drift from what the agent gets, its `core` memory
+// included. Turn-only context (the conversation, wakes, recent memory notes)
+// is not a standing instruction and is left out.
 import { agentInstructionsSection } from "../../bundled/claude-code/prompt";
+import { coreMemorySection } from "./core-memory";
 import type { TurnInstructions } from "../agents/types";
 import { ownerInstructions, pluginInstructions } from "./plugin-instructions";
 import { type OwnerCanvas, project, readCanvas } from "./project";
@@ -37,6 +38,9 @@ export type InstructionSources = Readonly<{
   /** Reads the Solo chat's Canvas as its turns do; absent when there is no
    * Canvas to read. */
   canvas?: (() => Promise<OwnerCanvas | undefined>) | undefined;
+  /** Reads its `core` memory as its turns do: the text, null for none, or
+   * undefined when it could not be read. */
+  memory: () => Promise<string | null | undefined>;
 }>;
 
 type Block<Kind extends string, Extra = unknown> = Readonly<
@@ -56,6 +60,8 @@ export type InstructionBlock =
   | Block<"canvas", { writer: "owner" | "agent" }>
   | Block<"agent">
   | Block<"team", { teams: InstructionSources["teams"] }>
+  /** Its `core` memory, which it keeps itself. */
+  | Block<"memory">
   | Block<"plugin", { plugin: string }>
   /** The instructions a plugin gave the agent in this conversation. */
   | Block<"conversation", { plugin: string }>;
@@ -71,6 +77,9 @@ export type InstructionBlocks = Readonly<{
   /** Whether its Canvas is known: false while it is read, and when it could
    * not be read in time. */
   canvasKnown: boolean;
+  /** Its `core` memory as last read: null for none (its turns then carry a
+   * prompt to create one, not a block), undefined while it is not known. */
+  memory: string | null | undefined;
   /** The base sections the owner changed or turned off, and those the
    * plugin that manages this conversation replaced. */
   base: Readonly<{
@@ -84,11 +93,13 @@ export type InstructionBlocks = Readonly<{
 const titled = (id: string) =>
   SECTIONS.find((section) => section.id === id)?.title ?? id;
 
-/** The blocks `sources` give, with the chat's Canvas when it was read:
- * `canvas` is undefined while it is not known, and null for none. */
+/** The blocks `sources` give, with the chat's Canvas and the agent's `core`
+ * memory once read: each is undefined while it is not known, and null for
+ * none. */
 export function instructionBlocks(
   sources: InstructionSources,
   canvas?: OwnerCanvas | null,
+  memory?: string | null,
 ): InstructionBlocks {
   const blocks: InstructionBlock[] = [];
   if (sources.solo && canvas?.content.trim())
@@ -111,6 +122,12 @@ export function instructionBlocks(
       text: sources.team.trim(),
       section: sources.team.trim(),
       teams: sources.teams,
+    });
+  if (memory?.trim())
+    blocks.push({
+      kind: "memory",
+      text: memory.trim(),
+      section: coreMemorySection(memory),
     });
   for (const entry of sources.plugins)
     blocks.push({
@@ -148,6 +165,7 @@ export function instructionBlocks(
     blocks,
     solo: sources.solo,
     canvasKnown: !sources.solo || canvas !== undefined,
+    memory,
     base: {
       owner,
       ...(managing && replaced.length
@@ -173,7 +191,22 @@ export async function readInstructionCanvas(
   return read && (read.text ?? null);
 }
 
-/** The blocks `sources` give once the chat's Canvas is read. */
+/** The agent's `core` memory as a turn reads it: null for none, undefined
+ * when it could not be read. */
+export async function readInstructionMemory(sources: InstructionSources) {
+  try {
+    return await sources.memory();
+  } catch {
+    return undefined;
+  }
+}
+
+/** The blocks `sources` give once the chat's Canvas and the agent's `core`
+ * memory are read. */
 export async function readInstructionBlocks(sources: InstructionSources) {
-  return instructionBlocks(sources, await readInstructionCanvas(sources));
+  const [canvas, memory] = await Promise.all([
+    readInstructionCanvas(sources),
+    readInstructionMemory(sources),
+  ]);
+  return instructionBlocks(sources, canvas, memory);
 }

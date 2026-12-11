@@ -18,6 +18,7 @@ import {
   type InstructionSources,
   instructionBlocks,
   readInstructionCanvas,
+  readInstructionMemory,
 } from "../agent-harness/instruction-blocks";
 import type { OwnerCanvas } from "../agent-harness/project";
 
@@ -295,13 +296,48 @@ export const InstructionReaderContext = createContext<
   InstructionReader | undefined
 >(undefined);
 
-/** Each chat's Canvas as an agent's turn last read it, by agent and place:
- * null for none. Kept across mounts, so the badge shows at once. */
+/** Each chat's Canvas as an agent's turn last read it, by agent and place,
+ * and each agent's `core` memory, by agent: null for none. Kept across
+ * mounts, so the badge shows at once. */
 const canvases = new Map<string, OwnerCanvas | null>();
-/** The Canvas reads still going, by the same key. */
+const memories = new Map<string, string | null>();
+/** The reads still going, by cache and key. */
 const reading = new Set<string>();
 /** Those asked for again while still going. */
 const stale = new Set<string>();
+
+/** Reads `key` into `cache` the first time, and again when `again`. A read
+ * asked for again while it runs reads once more after it settles, so the
+ * newer value wins; one that gives undefined (not read in time) keeps what
+ * the last read gave. */
+function readInto<T>(
+  cache: Map<string, T>,
+  key: string,
+  again: boolean,
+  read: () => Promise<T | undefined>,
+  changed: () => void,
+) {
+  if (cache.has(key) && !again) return;
+  const id = `${cache === canvases ? "canvas" : "memory"}\0${key}`;
+  if (reading.has(id)) {
+    if (again) stale.add(id);
+    return;
+  }
+  const start = () => {
+    reading.add(id);
+    void read()
+      .then((value) => {
+        if (value === undefined) return;
+        cache.set(key, value);
+        changed();
+      })
+      .finally(() => {
+        reading.delete(id);
+        if (stale.delete(id)) start();
+      });
+  };
+  start();
+}
 const placeKey = (pubkey: string, { channelId, root }: SessionPlace) =>
   JSON.stringify([pubkey, channelId, root ?? ""]);
 
@@ -316,8 +352,8 @@ type Read = Readonly<{
 }>;
 
 /** The instruction blocks each of `pubkeys`' next turn in `place` carries,
- * read at once from what this device knows, its Canvas as last read.
- * `refresh` reads everything again, the Canvas included. */
+ * read at once from what this device knows, its Canvas and memory as last
+ * read. `refresh` reads everything again, those included. */
 export function useInstructionBlocks(
   pubkeys: readonly string[],
   place: SessionPlace,
@@ -343,38 +379,29 @@ export function useInstructionBlocks(
   );
   const [asked, setAsked] = useState(0);
   const handled = useRef(0);
-  // Reads each Solo chat's Canvas the first time, and all again on `refresh`.
+  // Reads each agent's `core` memory and each Solo chat's Canvas the first
+  // time, and all again on `refresh`.
   useEffect(() => {
     const again = handled.current !== asked;
     handled.current = asked;
     for (const entry of sources) {
-      const read = entry.sources === "remote" ? undefined : entry.sources;
-      const cached = placeKey(entry.pubkey, {
-        channelId,
-        ...(root && { root }),
-      });
-      if (!read?.solo || (canvases.has(cached) && !again)) continue;
-      // A refresh during a read reads again once that read settles, so
-      // the newer Canvas wins.
-      if (reading.has(cached)) {
-        if (again) stale.add(cached);
-        continue;
-      }
-      const start = () => {
-        reading.add(cached);
-        void readInstructionCanvas(read)
-          .then((canvas) => {
-            // Not read in time: keep what the last read gave.
-            if (canvas === undefined) return;
-            canvases.set(cached, canvas);
-            bump();
-          })
-          .finally(() => {
-            reading.delete(cached);
-            if (stale.delete(cached)) start();
-          });
-      };
-      start();
+      if (entry.sources === "remote") continue;
+      const read = entry.sources;
+      readInto(
+        memories,
+        entry.pubkey,
+        again,
+        async () => readInstructionMemory(read),
+        bump,
+      );
+      if (read.solo)
+        readInto(
+          canvases,
+          placeKey(entry.pubkey, { channelId, ...(root && { root }) }),
+          again,
+          () => readInstructionCanvas(read),
+          bump,
+        );
     }
   }, [sources, asked, bump, channelId, root]);
   const agents = useMemo<readonly AgentInstructionBlocks[]>(
@@ -384,10 +411,14 @@ export function useInstructionBlocks(
         const cached = placeKey(pubkey, { channelId, ...(root && { root }) });
         return {
           pubkey,
-          blocks: instructionBlocks(read, canvases.get(cached)),
+          blocks: instructionBlocks(
+            read,
+            canvases.get(cached),
+            memories.get(pubkey),
+          ),
         };
       }),
-    // `sources` is read again after each Canvas read.
+    // `sources` is read again after each Canvas or memory read.
     [sources, channelId, root],
   );
   const refresh = useCallback(() => {

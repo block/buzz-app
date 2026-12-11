@@ -32,6 +32,7 @@ it("lists the sections the agent's next turn carries", async () => {
       });
     },
   });
+  f.memories.set(bot, "I am Honey. The pricing page refresh ships Friday.");
   const list = f.session.channels.list();
   vi.spyOn(f.session.channels, "list").mockReturnValue({
     ...list,
@@ -112,6 +113,7 @@ it("lists the sections the agent's next turn carries", async () => {
     "canvas",
     "agent",
     "team",
+    "memory",
     "plugin",
     "conversation",
   ]);
@@ -121,6 +123,7 @@ it("lists the sections the agent's next turn carries", async () => {
     "workspace-canvas",
     "agent-instructions",
     "team",
+    "core-memory",
     "plugin-instructions",
     "owner-instructions",
   ])
@@ -136,7 +139,7 @@ it("lists the sections the agent's next turn carries", async () => {
   expect(read.blocks).toContainEqual(
     expect.objectContaining({ kind: "plugin", plugin: "example.tasks" }),
   );
-  expect(attachedCount(read)).toBe(5);
+  expect(attachedCount(read)).toBe(6);
   // The base instructions the reveal shows are the turn's own.
   expect(prompt).toContain(`<base>\n${read.composeBase()}\n</base>`);
 

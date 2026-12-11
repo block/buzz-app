@@ -31,25 +31,21 @@ describe("cardChoice", () => {
   });
 
   it("is small only without a usable large, and ignores keys it doesn't know", () => {
-    const smallOnly = { small: true, large: undefined, prefer: "small" };
-    expect(choose(undefined)).toEqual(smallOnly);
-    expect(choose(() => undefined)).toEqual(smallOnly);
-    expect(choose(() => ({ large: { aspect: Number.NaN } }))).toEqual(
-      smallOnly,
-    );
-    expect(
-      choose(() => {
+    const unknown = () => ({ small: true, huge: {}, prefer: "huge" });
+    for (const sizes of [
+      undefined,
+      () => undefined,
+      () => ({ large: { aspect: Number.NaN } }),
+      () => {
         throw new Error("broken");
-      }),
-    ).toEqual(smallOnly);
-    expect(
-      choose(
-        () =>
-          ({ small: true, huge: {}, prefer: "huge" }) as unknown as ReturnType<
-            NonNullable<LinkPreviewRenderer["sizes"]>
-          >,
-      ),
-    ).toEqual(smallOnly);
+      },
+      unknown as unknown as LinkPreviewRenderer["sizes"],
+    ])
+      expect(choose(sizes)).toEqual({
+        small: true,
+        large: undefined,
+        prefer: "small",
+      });
   });
 
   it("asks once per link, and only a rail renderer", () => {
@@ -63,16 +59,14 @@ describe("cardChoice", () => {
   });
 });
 
-describe("a card's size", () => {
+it("sizes a card large only when it can only be large or prefers it", () => {
   const flexible: CardChoice = { small: true, large: 1.5, prefer: "small" };
-
-  it("is large when the card can only be large or prefers it", () => {
-    expect(cardSize({ ...flexible, small: false })).toBe("large");
-    expect(cardSize({ ...flexible, prefer: "large" })).toBe("large");
-  });
-
-  it("is small otherwise, whatever the cards beside it draw", () => {
-    expect(cardSize(flexible)).toBe("small");
-    expect(cardSize({ ...flexible, large: undefined })).toBe("small");
-  });
+  expect(
+    [
+      { ...flexible, small: false },
+      { ...flexible, prefer: "large" as const },
+      flexible,
+      { ...flexible, large: undefined },
+    ].map(cardSize),
+  ).toEqual(["large", "large", "small", "small"]);
 });

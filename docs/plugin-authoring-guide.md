@@ -648,6 +648,10 @@ card instead. A large card draws its own remove control, like `SmallCard`,
 so rule 8 applies to it too. Like the rail, `sizes` needs Buzz 1.0.16, so set
 `"minBuzzVersion": "1.0.16"`.
 
+Prefer small unless the card is the thing itself, such as a video. The card
+below keeps the small slot today, but `prefer` is only a hint, so it draws
+both sizes well.
+
 ```tsx
 const { SmallCard } = ctx.conversation.ui;
 ctx.conversation.registerLinkPreview({
@@ -655,7 +659,7 @@ ctx.conversation.registerLinkPreview({
   title: "Frames",
   matches: (url) => url.startsWith("https://frames.example.com/"),
   rail: true,
-  sizes: () => ({ small: true, large: { aspect: 16 / 9 } }),
+  sizes: () => ({ small: true, large: { aspect: 16 / 9 }, prefer: "small" }),
   component: ({ url, open, dismiss, size }) =>
     size === "large" ? (
       <FramePicture url={url} open={open} dismiss={dismiss} />

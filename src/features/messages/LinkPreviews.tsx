@@ -48,8 +48,12 @@ const noRegistry: ContributionReader<LinkPreviewRenderer> = {
 };
 
 /** Where a host puts the large cards' rail instead of right after the small
- * one: the composer keeps it apart from its attachments' row. */
-export const LargeRailTarget = createContext<HTMLElement | null>(null);
+ * one: the composer keeps it apart from its attachments' row. Null while the
+ * host's target mounts; the rail waits rather than drawing inline and
+ * remounting every large card in the portal a moment later. */
+export const LargeRailTarget = createContext<HTMLElement | null | undefined>(
+  undefined,
+);
 
 /** The rail of a message's or draft's large cards, apart from the small one,
  * so a small card never sits beside a large one. */
@@ -58,12 +62,16 @@ function LargeRail({
   drawn,
   sent,
   align,
+  onMedia,
+  brief,
   children,
 }: {
-  rail(node: HTMLDivElement | null): void;
+  rail(node: HTMLDivElement): () => void;
   drawn: boolean;
   sent: boolean;
   align: "start" | "end";
+  onMedia?: ((event: SyntheticEvent<HTMLDivElement>) => void) | undefined;
+  brief?: string | undefined;
   children: ReactNode;
 }) {
   const target = useContext(LargeRailTarget);
@@ -77,11 +85,18 @@ function LargeRail({
       data-drawn={drawn ? "" : undefined}
       data-sent={sent ? "" : undefined}
       data-align={align}
+      {...(brief ? { [briefOf]: brief } : {})}
+      onPlay={onMedia}
+      onPause={onMedia}
+      onEnded={onMedia}
+      onEmptied={onMedia}
+      onError={onMedia}
     >
       {children}
     </ScrollRow>
   );
-  return target ? createPortal(row, target) : row;
+  if (target === undefined) return row;
+  return target && createPortal(row, target);
 }
 
 /** The small slot of a preview rail, which clips the card it holds. */
@@ -369,12 +384,11 @@ export function LinkPreviews({
       .map(({ id }) => id),
   );
   const container = useRef<HTMLDivElement>(null);
-  const largeContainer = useRef<HTMLDivElement | null>(null);
-  const [largeRail] = useState(() => (node: HTMLDivElement | null) => {
-    largeContainer.current = node;
-  });
+  // State, not a ref: a host's target can mount the rail after this renders,
+  // and blank cards in it must still be measured.
+  const [largeRoot, setLargeRoot] = useState<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
-    const roots = [container.current, largeContainer.current].filter(
+    const roots = [container.current, largeRoot].filter(
       (root) => root !== null,
     );
     const measure = () =>
@@ -402,12 +416,24 @@ export function LinkPreviews({
   });
   const held = !!attachments?.length;
   const listed = held ? list : undefined;
+  const briefed = listed && brief;
   const rail = useCallback(
     (node: HTMLDivElement) => {
       container.current = node;
       const release = listed?.(node);
       return () => {
         container.current = null;
+        release?.();
+      };
+    },
+    [listed],
+  );
+  const largeRail = useCallback(
+    (node: HTMLDivElement) => {
+      setLargeRoot(node);
+      const release = listed?.(node);
+      return () => {
+        setLargeRoot(null);
         release?.();
       };
     },
@@ -426,7 +452,7 @@ export function LinkPreviews({
     if (!root) return;
     const active = root.ownerDocument.activeElement;
     if (active && active !== root.ownerDocument.body) return;
-    const within = [root, largeContainer.current].filter((rail) => !!rail);
+    const within = [root, largeRoot].filter((rail) => !!rail);
     const candidates = within.flatMap((rail) =>
       [
         ...rail.querySelectorAll<HTMLElement>("[data-link-preview-setup]"),
@@ -443,7 +469,7 @@ export function LinkPreviews({
     root.focus({ preventScroll: true });
   });
   const anyDrawn = (some: typeof cards) =>
-    some.some(({ key }) => !blanks.has(key));
+    some.some(({ key }) => !blanks.has(key) && !hidden.has(key));
   const drawn = held || anyDrawn(cards);
   useLayoutEffect(() => {
     if (!onDrawn) return;
@@ -538,7 +564,7 @@ export function LinkPreviews({
         data-sent={messageId === undefined ? undefined : ""}
         data-align={align}
         data-message-attachments={listed ? true : undefined}
-        {...(listed && brief ? { [briefOf]: brief } : {})}
+        {...(briefed ? { [briefOf]: briefed } : {})}
         onPlay={onMedia}
         onPause={onMedia}
         onEnded={onMedia}
@@ -554,6 +580,8 @@ export function LinkPreviews({
           drawn={anyDrawn(largeCards)}
           sent={messageId !== undefined}
           align={align}
+          onMedia={onMedia}
+          brief={briefed}
         >
           {largeCards.map(card)}
         </LargeRail>

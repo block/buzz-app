@@ -102,75 +102,120 @@ it("tells only cards whose renderer opts into the rail which slot they get", () 
   expect(screen.getByText("https://free.example/ own size")).toBeTruthy();
 });
 
-it("draws large cards in a rail of their own, after the small rail in a message and in the composer's large rail target", () => {
-  const sized = ({ url, size }: LinkPreviewProps) => (
-    <span>
-      {url} {size}
-    </span>
-  );
-  const renderer = (
-    id: string,
-    sizes?: LinkPreviewRenderer["sizes"],
-  ): Contribution<LinkPreviewRenderer> =>
-    ({
-      ...entry(id, (url) => url.includes(id), 0, sized),
-      rail: true,
-      drafts: true,
-      sizes,
-    }) as Contribution<LinkPreviewRenderer>;
-  const registry = reader([
-    renderer("frame", () => ({ large: { aspect: 16 / 9 } })),
-    renderer("chart", () => ({ small: true, large: { aspect: 1 } })),
-    renderer("issue"),
+const sizedRenderer = (
+  id: string,
+  component: LinkPreviewRenderer["component"],
+  sizes?: LinkPreviewRenderer["sizes"],
+) =>
+  ({
+    ...entry(id, (url) => url.includes(id), 0, component),
+    rail: true,
+    drafts: true,
+    sizes,
+  }) as Contribution<LinkPreviewRenderer>;
+const largeOnly = () => ({ large: { aspect: 16 / 9 } });
+
+const rails = (within: ParentNode) =>
+  [...within.querySelectorAll("[role=group]")].map((rail) => [
+    rail.getAttribute("aria-label"),
+    [...rail.querySelectorAll("[data-rail-slot]")].map(
+      (slot) => slot.textContent,
+    ),
   ]);
-  const links = ["frame", "chart", "issue"].map((id) => ({
+// A large-only frame, a chart that can be either and prefers small, an issue
+// that is small only, and a file.
+const mixed = (component: LinkPreviewRenderer["component"]) => ({
+  links: ["frame", "chart", "issue"].map((id) => ({
     url: `https://${id}.example/`,
-  }));
-  const rails = (within: ParentNode = document) =>
-    [...within.querySelectorAll("[role=group]")].map((rail) => [
-      rail.getAttribute("aria-label"),
-      [...rail.querySelectorAll("[data-rail-slot]")].map((slot) => [
-        slot.textContent,
-        slot.getAttribute("data-rail-slot"),
-      ]),
-    ]);
-  const small = [
-    ["notes.md", "small"],
-    ["https://chart.example/ small", "small"],
-    ["https://issue.example/ small", "small"],
-  ];
-  const large = [["https://frame.example/ large", "large"]];
-  const file = <RailSlot key="file">notes.md</RailSlot>;
-  const view = render(
-    <LinkPreviews
-      links={links}
-      messageId="m"
-      registry={registry}
-      onOpenLink={() => true}
-      attachments={[file]}
-    />,
+  })),
+  registry: reader([
+    sizedRenderer("frame", component, largeOnly),
+    sizedRenderer("chart", component, () => ({
+      small: true,
+      large: { aspect: 1 },
+    })),
+    sizedRenderer("issue", component),
+  ]),
+  onOpenLink: () => true,
+  attachments: [<RailSlot key="file">notes.md</RailSlot>],
+});
+const sized = ({ url, size }: LinkPreviewProps) => (
+  <span>{`${url} ${size}`}</span>
+);
+const smallRail = [
+  "Link previews and attachments",
+  ["notes.md", "https://chart.example/ small", "https://issue.example/ small"],
+];
+const largeRail = ["Large link previews", ["https://frame.example/ large"]];
+
+it("draws a message's large cards in a rail after the small one", () => {
+  const { container } = render(
+    <LinkPreviews {...mixed(sized)} messageId="m" />,
   );
-  expect(rails()).toEqual([
-    ["Link previews and attachments", small],
-    ["Large link previews", large],
-  ]);
+  expect(rails(container)).toEqual([smallRail, largeRail]);
+});
+
+it("draws a draft's large cards in the host's target once it mounts, mounting each card once", () => {
+  const mounted = vi.fn();
+  const Mounting = (props: LinkPreviewProps) => {
+    useLayoutEffect(() => mounted(props.url), [props.url]);
+    return sized(props);
+  };
+  const props = mixed(Mounting);
+  const draw = (target: HTMLElement | null) => (
+    <LargeRailTarget.Provider value={target}>
+      <LinkPreviews {...props} />
+    </LargeRailTarget.Provider>
+  );
+  const view = render(draw(null));
+  expect(rails(document.body)).toEqual([smallRail]);
   const target = document.createElement("div");
   document.body.append(target);
-  view.rerender(
-    <LargeRailTarget.Provider value={target}>
-      <LinkPreviews
-        links={links}
-        registry={registry}
-        onOpenLink={() => true}
-        attachments={[file]}
-      />
-    </LargeRailTarget.Provider>,
-  );
-  expect(rails(view.container)).toEqual([
-    ["Link previews and attachments", small],
-  ]);
-  expect(rails(target)).toEqual([["Large link previews", large]]);
+  view.rerender(draw(target));
+  expect(rails(view.container)).toEqual([smallRail]);
+  expect(rails(target)).toEqual([largeRail]);
+  expect(mounted).toHaveBeenCalledTimes(3);
   target.remove();
+});
+
+it("tracks and quiets a large card's player with the row's attachments", () => {
+  const Player = (props: LinkPreviewProps) =>
+    props.size === "large" ? (
+      <audio aria-label="Player">
+        <track kind="captions" />
+      </audio>
+    ) : (
+      sized(props)
+    );
+  const list = vi.fn(() => () => {});
+  const onMedia = vi.fn();
+  render(
+    <LinkPreviews
+      {...mixed(Player)}
+      messageId="m"
+      list={list}
+      onMedia={onMedia}
+      brief="m"
+    />,
+  );
+  const rail = screen.getByRole("group", { name: "Large link previews" });
+  expect(list).toHaveBeenCalledWith(rail);
+  expect(rail.getAttribute("data-brief-of")).toBe("m");
+  fireEvent.play(screen.getByLabelText("Player"));
+  expect(onMedia).toHaveBeenCalled();
+});
+
+it("leaves the large rail undrawn when its only card is an empty one beside found cards", () => {
+  const Reporting = ({ url, report }: LinkPreviewProps) => {
+    useLayoutEffect(
+      () => report?.(url.includes("frame") ? "empty" : "found"),
+      [report, url],
+    );
+    return <span>{url}</span>;
+  };
+  render(<LinkPreviews {...mixed(Reporting)} messageId="m" />);
+  const rail = screen.getByRole("group", { name: "Large link previews" });
+  expect(rail.hasAttribute("data-drawn")).toBe(false);
 });
 
 it("draws every link's card and opens links through the host", () => {

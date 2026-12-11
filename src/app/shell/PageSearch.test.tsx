@@ -1815,6 +1815,33 @@ it("opens a pasted buzz://message link for an unjoined channel and a buzz://sett
       },
       pluginId: "buzz.channels",
     });
+
+    // HTTPS /open/ links for the selected community open the same way as buzz:// links.
+    await t.open();
+    await userEvent.clear(t.field());
+    await userEvent.paste(
+      `https://relay.example/open/message?channel=unjoined-room&id=${messageId}`,
+    );
+    await screen.findByRole("group", { name: "Link" });
+    await userEvent.keyboard("{Enter}");
+    await t.closed();
+    expect(t.navigate).toHaveBeenLastCalledWith({
+      version: 1,
+      kind: "conversation",
+      scope: {
+        viewer: expect.any(String),
+        communityOrigin: "https://relay.example",
+      },
+      channelId: "unjoined-room",
+      messageId,
+      messageLink: true,
+    });
+
+    // An /open/ link from another community origin stays a normal search.
+    await t.open();
+    await userEvent.clear(t.field());
+    await userEvent.paste("https://other.example/open/channel/design");
+    expect(screen.queryByRole("group", { name: "Link" })).toBeNull();
   } finally {
     await t.dispose();
   }

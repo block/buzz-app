@@ -14011,6 +14011,7 @@ it("offers direct jump rows for other buzz:// link types, opens existing DMs dir
     onQueryChange: () => {},
     input: createRef<HTMLInputElement>(),
     pages,
+    community: "https://relay.example",
     openNewMessage: () => {},
     openConversation,
     openLink,
@@ -14048,6 +14049,29 @@ it("offers direct jump rows for other buzz:// link types, opens existing DMs dir
     fireEvent.click(existingDmOption);
     expect(openConversation).toHaveBeenLastCalledWith("dm-alex");
     expect(openLink).not.toHaveBeenCalledWith(existingDmHref);
+
+    // Relay HTTPS /open/ links for the active community work for channel, message, and DM forms,
+    // while unsupported /open/ hosts and other origins fall back to search.
+    view.rerender(
+      <SearchResults
+        {...baseProps}
+        query={`https://relay.example/open/dm/new?to=${alex.pubkey}`}
+      />,
+    );
+    const openDmOption = within(
+      await screen.findByRole("group", { name: "Link" }),
+    ).getByRole("option");
+    expect(openDmOption).toHaveTextContent("Alex Chen");
+    fireEvent.click(openDmOption);
+    expect(openConversation).toHaveBeenLastCalledWith("dm-alex");
+
+    for (const ignored of [
+      "https://relay.example/open/settings?section=appearance",
+      "https://other.example/open/channel/design",
+    ]) {
+      view.rerender(<SearchResults {...baseProps} query={ignored} />);
+      expect(screen.queryByRole("group", { name: "Link" }), ignored).toBeNull();
+    }
 
     for (const [href, expected, openedHref] of [
       [

@@ -86,7 +86,11 @@ import type {
   SearchInputProps,
   SearchViews,
 } from "./SearchChoices";
-import { type SearchChip, SearchChoices } from "./SearchChoices";
+import {
+  SEARCH_INPUT_MAX_LENGTH,
+  type SearchChip,
+  SearchChoices,
+} from "./SearchChoices";
 import {
   FilterGuidePreview,
   FilterSyntax,
@@ -461,16 +465,22 @@ export function SearchResults({
   // A pasted Buzz link jumps straight to its destination instead of searching
   // messages for the URL text. Only global search with no active filter chips
   // takes over; quoting the URL or scoping to a conversation falls back to
-  // search. Reject plugin links hitting the 256-char input cap so truncated
-  // route parameters are never opened.
-  const parsedBuzzLink = useMemo(() => parseSearchLink(query), [query]);
+  // search. Reject plugin links hitting the input cap so truncated route
+  // parameters are never opened.
+  const parsedBuzzLink = useMemo(
+    () => parseSearchLink(query, community),
+    [query, community],
+  );
   const buzzLink =
     openLink &&
     !asking &&
     !scopedChannelId &&
     !chips.length &&
     parsedBuzzLink &&
-    !(parsedBuzzLink.link.format === "plugin" && query.length >= 256)
+    !(
+      parsedBuzzLink.link.format === "plugin" &&
+      query.length >= SEARCH_INPUT_MAX_LENGTH
+    )
       ? parsedBuzzLink
       : null;
   const linkChannelId =

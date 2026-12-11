@@ -45,6 +45,10 @@ const watchNarrow = (change: () => void) => {
 };
 const isNarrow = () => !!globalThis.matchMedia?.(NARROW).matches;
 
+/** Character cap for the search input; leaves room for long HTTPS `/open/`
+ * thread links while keeping typed queries bounded. */
+export const SEARCH_INPUT_MAX_LENGTH = 512;
+
 export type SearchDestination = {
   content?: ReactNode;
   rank?: number;
@@ -953,7 +957,7 @@ export function SearchChoices({
           autoCorrect="off"
           autoCapitalize="off"
           autoComplete="off"
-          maxLength={256}
+          maxLength={SEARCH_INPUT_MAX_LENGTH}
           onKeyDown={(event) => {
             const native = event.nativeEvent;
             // The person's result keys come first, so no other key in the

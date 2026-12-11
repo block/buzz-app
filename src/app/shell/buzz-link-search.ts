@@ -29,15 +29,56 @@ import {
 } from "../../shared/design-system/icons/index";
 import type { SearchDestination, SearchGroup } from "./SearchChoices";
 
-/** Parse a pasted `buzz://` navigation link or Builderlab agent-card share
- * link (`https://app.builderlab.xyz/a/<id>`, `https://builderlab.xyz/agents/<id>`)
- * that search can jump straight to. */
+const OPEN_LINK_PREFIX = "/open/";
+
+/** Recognize a relay's public HTTPS `/open/<rest>` front for the active
+ * community, rewriting it to `buzz://<rest>`. Matches `block/buzz`'s `/open/`
+ * SPA, which forwards only navigation links (`message`, `channel`, `dm/new`,
+ * plus git entities already excluded from search). */
+function relayOpenLink(
+  href: string,
+  communityOrigin: string | undefined,
+): Readonly<{ href: string; link: SearchBuzzLink }> | null {
+  if (!communityOrigin) return null;
+  try {
+    const url = new URL(href);
+    const origin = new URL(communityOrigin).origin;
+    if (
+      url.origin !== origin ||
+      url.username ||
+      url.password ||
+      url.hash ||
+      !url.pathname.startsWith(OPEN_LINK_PREFIX)
+    )
+      return null;
+    const rest = url.pathname.slice(OPEN_LINK_PREFIX.length);
+    if (!rest) return null;
+    const parsed = parseSearchBuzzLink(`buzz://${rest}${url.search}`);
+    if (
+      !parsed ||
+      (parsed.link.format !== "legacy" && parsed.link.format !== "new-message")
+    )
+      return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+/** Parse a pasted `buzz://` navigation link, an HTTPS `/open/` link for the
+ * active community, or a Builderlab agent-card share link that search can jump
+ * straight to. */
 export function parseSearchLink(
   input: string,
+  communityOrigin?: string,
 ): Readonly<{ href: string; link: SearchBuzzLink }> | null {
   const direct = parseSearchBuzzLink(input);
   if (direct) return direct;
-  const card = agentCardLinkId(input.trim());
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  const open = relayOpenLink(trimmed, communityOrigin);
+  if (open) return open;
+  const card = agentCardLinkId(trimmed);
   return card
     ? { href: addToBuzzLink(card), link: { format: "agent-card", card } }
     : null;

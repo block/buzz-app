@@ -27,6 +27,8 @@ const newMessages = new URLSearchParams(location.search).get("new-messages");
 const relayedNeighbor = new URLSearchParams(location.search).has(
   "relayed-neighbor",
 );
+// Earlier history above a gutter mark on the newest message.
+const endMark = new URLSearchParams(location.search).has("end-mark");
 // Follows the system scheme, so its screenshots can show both themes.
 const appearance = titles ? createAppearance() : undefined;
 const viewer = keypair();
@@ -126,7 +128,7 @@ function Fixture() {
   const [rows, setRows] = useState<ChannelMessage[]>(
     titles
       ? [
-          ...(tailHistory
+          ...(tailHistory || endMark
             ? Array.from({ length: 80 }, (_, i) => ({
                 ...update(i - 80, false),
                 content: `Earlier message ${i}`,
@@ -176,22 +178,31 @@ function Fixture() {
                   threadTitle: true,
                   content: "Third title",
                 },
-                relayedNeighbor
-                  ? {
-                      ...update(4, false),
-                      id: "4".repeat(64),
-                      authorId: owner.session.viewer,
-                      content:
-                        "WORKER REPORT: candidate ready for review. The checks passed and the branch is up to date.",
-                      relayedFrom: { agent, channelId: source, verified: true },
-                      replyCount: 2,
-                      participants: [agent],
-                    }
-                  : {
-                      ...update(4, false),
-                      id: "4".repeat(64),
-                      content: "The surrounding conversation continues here.",
-                    },
+                ...(endMark
+                  ? []
+                  : [
+                      relayedNeighbor
+                        ? {
+                            ...update(4, false),
+                            id: "4".repeat(64),
+                            authorId: owner.session.viewer,
+                            content:
+                              "WORKER REPORT: candidate ready for review. The checks passed and the branch is up to date.",
+                            relayedFrom: {
+                              agent,
+                              channelId: source,
+                              verified: true,
+                            },
+                            replyCount: 2,
+                            participants: [agent],
+                          }
+                        : {
+                            ...update(4, false),
+                            id: "4".repeat(64),
+                            content:
+                              "The surrounding conversation continues here.",
+                          },
+                    ]),
               ]
             : []),
         ]

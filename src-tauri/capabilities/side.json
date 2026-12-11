@@ -3,6 +3,11 @@
   "identifier": "side-window",
   "description": "The side window: a second Buzz page that reads, sends and navigates. Main alone runs agents, plugin host calls, identity changes, sign-out and updates.",
   "permissions": [
+    "allow-nsec-backup-choice",
+    "allow-nsec-backup-state",
+    "allow-nsec-backup-available",
+    "allow-app-agent-state-load",
+    "allow-identity-restore",
     "allow-popout-window-close",
     "allow-input-mute-start",
     "allow-input-mute-set",

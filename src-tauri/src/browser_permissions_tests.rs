@@ -397,7 +397,12 @@ fn native_command_permissions_isolate_webviews() {
     }
     // The side window reads and sends; identity, agents, plugin host calls,
     // updates and window management stay with main.
-    for command in ["relay_socket_connect", "relay_sign", "media_download"] {
+    for command in [
+        "relay_socket_connect",
+        "relay_sign",
+        "media_download",
+        "identity_restore",
+    ] {
         assert!(
             invoke(side.as_ref(), command, local_origin).is_ok(),
             "side must receive {command}"

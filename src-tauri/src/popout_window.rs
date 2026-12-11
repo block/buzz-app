@@ -97,6 +97,12 @@ pub(crate) async fn side_window_open<R: Runtime>(window: WebviewWindow<R>) -> Re
         .hidden_title(true)
         .traffic_light_position(tauri::LogicalPosition::new(16.0, 24.0));
     let side = builder.build().map_err(|error| error.to_string())?;
+    // Centered and smaller than main, it would sit wholly behind main the
+    // moment main takes focus back.
+    if let Some(position) = beside(&window, &side) {
+        let _ = side.set_position(position);
+    }
+    let _ = side.set_focus();
     // WebKit doesn't reliably run pagehide when the native window closes, so
     // main hears it from here and takes its sections back.
     let handle = app.clone();
@@ -117,6 +123,27 @@ pub(crate) fn side_window_close<R: Runtime>(window: WebviewWindow<R>) {
     if let Some(side) = window.app_handle().get_webview_window(SIDE_LABEL) {
         let _ = side.close();
     }
+}
+
+/// Just right of main when the monitor has room, else offset down and right.
+fn beside<R: Runtime>(
+    main: &WebviewWindow<R>,
+    side: &WebviewWindow<R>,
+) -> Option<tauri::PhysicalPosition<i32>> {
+    let at = main.outer_position().ok()?;
+    let size = main.outer_size().ok()?;
+    let width = i32::try_from(side.outer_size().ok()?.width).ok()?;
+    let monitor = main.current_monitor().ok()??;
+    let area = monitor.work_area();
+    let gap = (12.0 * monitor.scale_factor()) as i32;
+    let right = at.x + i32::try_from(size.width).ok()? + gap;
+    let edge = area.position.x + i32::try_from(area.size.width).ok()?;
+    Some(if right + width <= edge {
+        tauri::PhysicalPosition::new(right, at.y)
+    } else {
+        let offset = (48.0 * monitor.scale_factor()) as i32;
+        tauri::PhysicalPosition::new(at.x + offset, at.y + offset)
+    })
 }
 
 /// Closes the conversation windows with this title. WebKit's `window.close()`

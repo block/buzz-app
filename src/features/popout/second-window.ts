@@ -88,6 +88,11 @@ if (typeof BroadcastChannel !== "undefined") {
     else if (message.type === "closed") setOpen(false);
   };
   if (secondaryWindow) {
+    // Main reacts to the window opening (its sidebar changes) and can take
+    // focus back; come forward once it has.
+    window.addEventListener("load", () => setTimeout(focusSelf, 400), {
+      once: true,
+    });
     post({ type: "open" });
     window.addEventListener("pagehide", () => post({ type: "closed" }));
   } else post({ type: "ping" });

@@ -85,10 +85,12 @@ import { type SearchChip, SearchChoices } from "./SearchChoices";
 import {
   FilterGuidePreview,
   FilterSyntax,
+  type GuideFilter,
   guideFilters,
   operatorOf,
   syntaxOf,
 } from "./SearchFilterGuide";
+import { suggestFilters } from "./suggestFilters";
 import { MatchRank, matchName, matchRank } from "../../features/search/match";
 import {
   type SupplementAnswer,
@@ -2461,36 +2463,40 @@ export function SearchResults({
           },
         })
       : undefined;
-  /** Types `text` after what's typed: a filter for its picker to complete,
-   * or a whole one to try, which ends with a space for typing to carry on.
-   * `ask:` leads instead, keeping the rest as the question. */
-  const addFilter = (text: string, whole = false) => {
-    if (text.startsWith("ask:"))
-      setChipQuery(
-        chips,
-        text === "ask:" ? `ask: ${visibleQuery.trim()}` : text,
-      );
-    else
-      updateDisplayQuery(
-        `${visibleQuery.trimEnd()}${visibleQuery.trim() ? " " : ""}${text}${whole ? " " : ""}`,
-      );
-    input.current?.focus();
-  };
   const sampleChannel = channels.find(
     (channel) =>
       channel.channelType !== "dm" &&
       channel.channelType !== "solo" &&
       !channel.archived,
   )?.name;
-  const filters = guideOpen
-    ? guideFilters({
-        channel: sampleChannel,
-        ask: !!openAsk && !offline,
-        agent: askAgent?.name,
-        scoped: !!scopedChannelId,
-        people: session.searchFrom,
-      })
-    : [];
+  const guide = guideFilters({
+    channel: sampleChannel,
+    ask: !!openAsk && !offline,
+    agent: askAgent?.name,
+    scoped: !!scopedChannelId,
+    people: session.searchFrom,
+  });
+  // A filter name being typed, such as "fr", suggests its filter.
+  const typedFilter = guideOpen
+    ? undefined
+    : suggestFilters(visibleQuery, guide);
+  const filters = guideOpen ? guide : (typedFilter?.filters ?? []);
+  /** Types `text` after what's typed: a filter for its picker to complete,
+   * or a whole one to try, which ends with a space for typing to carry on.
+   * `ask:` leads instead, keeping the rest as the question. A filter name
+   * being typed gives way to the filter. */
+  const addFilter = (text: string, whole = false) => {
+    const typed = typedFilter
+      ? visibleQuery.slice(0, -typedFilter.typed.length)
+      : visibleQuery;
+    if (text.startsWith("ask:"))
+      setChipQuery(chips, text === "ask:" ? `ask: ${typed.trim()}` : text);
+    else
+      updateDisplayQuery(
+        `${typed.trimEnd()}${typed.trim() ? " " : ""}${text}${whole ? " " : ""}`,
+      );
+    input.current?.focus();
+  };
   /** A guide example as the chip choosing it would make, when it is one. */
   const exampleChip = (example: string): SearchChip | undefined => {
     const restored = restoreChips(example).chips[0];
@@ -2509,46 +2515,56 @@ export function SearchResults({
         }
       : undefined;
   };
+  /** Adds a guide filter or example: as its chip, which replaces a typed
+   * filter of its kind as a picker would, or as text. */
+  const tryFilter = (text: string, whole = false) => {
+    setGuideQuery(undefined);
+    const chip = exampleChip(text);
+    if (chip)
+      selectChip(
+        query.length - (typedFilter?.typed.length ?? 0),
+        query.length,
+        chip,
+      );
+    else addFilter(text, whole);
+  };
+  const filterRow = (filter: GuideFilter): SearchDestination => {
+    const examples =
+      filter.key === "people"
+        ? []
+        : filter.examples.filter(([example]) => example !== filter.syntax);
+    return {
+      key: `guide:${filter.key}`,
+      label: filter.label,
+      // A filter with no distinct example here has no second line.
+      ...(examples.length
+        ? { detail: examples.map(([example]) => example).join(" · ") }
+        : {}),
+      icon: filter.icon,
+      trailing: (
+        <FilterSyntax operator={operatorOf(filter)} text={syntaxOf(filter)} />
+      ),
+      run: () => tryFilter(filter.syntax),
+    };
+  };
   const guideGroup: SearchGroup = {
     label: "Filters",
     why: "Type one, or press ↵ to add it",
-    destinations: filters.map((filter) => {
-      const examples =
-        filter.key === "people"
-          ? []
-          : filter.examples.filter(([example]) => example !== filter.syntax);
-      return {
-        key: `guide:${filter.key}`,
-        label: filter.label,
-        // A filter with no distinct example here has no second line.
-        ...(examples.length
-          ? { detail: examples.map(([example]) => example).join(" · ") }
-          : {}),
-        icon: filter.icon,
-        trailing: (
-          <FilterSyntax operator={operatorOf(filter)} text={syntaxOf(filter)} />
-        ),
-        run: () => {
-          setGuideQuery(undefined);
-          const chip = exampleChip(filter.syntax);
-          if (chip) selectChip(query.length, query.length, chip);
-          else addFilter(filter.syntax);
-        },
-      };
-    }),
+    destinations: filters.map(filterRow),
+  };
+  const filterGroup: SearchGroup | undefined = typedFilter && {
+    label: "Filters",
+    why: "Tab to add",
+    icon: SlidersHorizontalIcon,
+    completes: { lead: typedFilter.lead },
+    destinations: filters.map(filterRow),
   };
   const guidePreview = (row: SearchDestination | undefined) => {
     const filter = filters.find(({ key }) => `guide:${key}` === row?.key);
     return filter ? (
       <FilterGuidePreview
         filter={filter}
-        onTry={(example) => {
-          setGuideQuery(undefined);
-          const chip = exampleChip(example);
-          // As a picker would: it replaces a typed filter of its kind.
-          if (chip) selectChip(query.length, query.length, chip);
-          else addFilter(example, true);
-        }}
+        onTry={(example) => tryFilter(example, true)}
       />
     ) : null;
   };
@@ -3142,7 +3158,26 @@ export function SearchResults({
                   // nothing moves when it goes.
                   ...(hits ? [] : [messageGroup]),
                 ];
-  const groups = guideOpen ? [guideGroup] : resultGroups;
+  // Filters that lead take Enter. The rest follow the top result, ranked
+  // with it so inline settings never push the row Tab adds out of view.
+  const topGroup = resultGroups.findIndex(
+    ({ destinations }) => destinations.length,
+  );
+  const filtersAt = typedFilter?.lead ? 0 : topGroup + 1;
+  const groups = guideOpen
+    ? [guideGroup]
+    : filterGroup
+      ? [
+          ...resultGroups.slice(0, filtersAt),
+          {
+            ...filterGroup,
+            rank: typedFilter?.lead
+              ? -Infinity
+              : (resultGroups[topGroup]?.rank ?? Infinity),
+          },
+          ...resultGroups.slice(filtersAt),
+        ]
+      : resultGroups;
   const askReader =
     openAsk && !offline && (asking || guideOpen || !!parsed.text) ? (
       <DefaultAgent
@@ -3324,18 +3359,19 @@ export function SearchResults({
           preview: guideOpen
             ? guidePreview
             : previewed
-              ? (row, tone, follow) => (
-                  <SearchPreview
-                    session={session}
-                    cache={previews}
-                    row={row}
-                    tone={tone}
-                    follow={follow}
-                    terms={terms}
-                    nameOf={nameOf}
-                    whereOf={whereOf}
-                  />
-                )
+              ? (row, tone, follow) =>
+                  guidePreview(row) ?? (
+                    <SearchPreview
+                      session={session}
+                      cache={previews}
+                      row={row}
+                      tone={tone}
+                      follow={follow}
+                      terms={terms}
+                      nameOf={nameOf}
+                      whereOf={whereOf}
+                    />
+                  )
               : undefined,
         }}
       >

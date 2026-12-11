@@ -7056,6 +7056,98 @@ it("opens a filter guide from Filters or ?, adds a filter for its picker, and cl
   }
 });
 
+it("suggests a filter for its typed name: Tab adds it for its picker, and Enter on a word still opens the top result", () => {
+  const relay = keypair(),
+    viewer = keypair();
+  const owner = createRelaySession(
+    scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+  );
+  const change = vi.fn();
+  const openPage = vi.fn();
+  function Harness() {
+    const [query, setQuery] = useState("");
+    return (
+      <SearchResults
+        session={owner.session}
+        query={query}
+        onQueryChange={(next) => {
+          change(next);
+          setQuery(next);
+        }}
+        input={createRef<HTMLInputElement>()}
+        // As PageSearch would, only a page whose name starts with the text.
+        pages={
+          query && "onboarding".startsWith(query)
+            ? [
+                {
+                  key: "onboarding",
+                  label: "Onboarding",
+                  icon: ChatCircleIcon,
+                  run: openPage,
+                },
+              ]
+            : []
+        }
+        inlineSettings={[
+          {
+            label: "Settings",
+            destinations: [
+              {
+                key: "notifications",
+                label: "Notifications",
+                icon: ChatCircleIcon,
+                run() {},
+              },
+            ],
+          },
+        ]}
+        openNewMessage={() => {}}
+        openConversation={() => {}}
+      />
+    );
+  }
+  try {
+    render(<Harness />);
+    const field = screen.getByRole("combobox", { name: "Search Buzz" });
+    fireEvent.change(field, { target: { value: "deploy fr" } });
+    expect(
+      within(screen.getByRole("group", { name: "Filters" }))
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual([expect.stringMatching(/^Who sent itfrom:me/)]);
+    expect(fireEvent.keyDown(field, { key: "Tab" })).toBe(false);
+    expect(change).toHaveBeenLastCalledWith("deploy from:");
+    expect(screen.queryByRole("group", { name: "Filters" })).toBeNull();
+    expect(screen.getByRole("group", { name: "People" })).toBeInTheDocument();
+    // A word that is also a filter's name keeps Enter for the top result.
+    fireEvent.change(field, { target: { value: "on" } });
+    // It follows the top result, ahead of weaker matches such as settings.
+    expect(
+      screen
+        .getByRole("group", { name: "Filters" })
+        .compareDocumentPosition(
+          screen.getByRole("group", { name: "Settings" }),
+        ) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(openPage).toHaveBeenCalledOnce();
+    expect(change).toHaveBeenLastCalledWith("on");
+    // With no result to open, a short name still keeps Enter from it.
+    fireEvent.change(field, { target: { value: "du" } });
+    expect(screen.getByRole("group", { name: "Filters" })).toBeVisible();
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(change).toHaveBeenLastCalledWith("du");
+    // Part of a longer name leads, so Enter adds its filter too.
+    fireEvent.change(field, { target: { value: "bef" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(change).toHaveBeenLastCalledWith("before:");
+    expect(screen.getByRole("group", { name: "Dates" })).toBeInTheDocument();
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
 it("offers People only first in the filter guide when the relay advertises buzz-search-from, applies the chip, and passes people_only to the reranker", async () => {
   vi.useFakeTimers();
   const relay = keypair(),

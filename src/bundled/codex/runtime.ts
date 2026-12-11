@@ -127,6 +127,7 @@ import {
   unsupportedSynced,
   unverifiedSynced,
 } from "../../features/agents/agent-config";
+import type { ResumeBoundary } from "../../features/agents/interrupted";
 import { conversationHistory } from "./history";
 import { buzzHome } from "./setup";
 import {
@@ -240,7 +241,7 @@ type Request = {
   finalDelivery?: Error | true;
   step?: (tool: string, target?: string, origin?: "buzz") => void;
   action?: Delivery["action"];
-  acknowledged?: (input?: Readonly<{ steering?: true }>) => void;
+  acknowledged?: Delivery["acknowledged"];
   accepted?: () => void;
   superseded?: () => void;
   /** Takes a title for a new Solo chat; see `Delivery.named`. */
@@ -248,6 +249,7 @@ type Request = {
   failActivity(reason: string): void;
   /** Given again after a reload stopped its turn partway. */
   resumed?: true;
+  resumeThrough?: ResumeBoundary;
   /** Notes plugins left for this turn, taken when its input is first built:
    * one that fails or is cancelled before then leaves them for the next. */
   notes?: readonly string[];
@@ -2994,7 +2996,7 @@ export class CodexRuntime {
       ...(delivery.acknowledged ? { acknowledged: delivery.acknowledged } : {}),
       ...(delivery.superseded ? { superseded: delivery.superseded } : {}),
       ...(trigger.type === "mention" && trigger.resumed
-        ? { resumed: true }
+        ? { resumed: true, resumeThrough: trigger.resumeThrough }
         : {}),
       ...(solo && delivery.named ? { named: delivery.named } : {}),
       ...(delivery.gateway ? { gateway: delivery.gateway } : {}),
@@ -3018,16 +3020,19 @@ export class CodexRuntime {
     const communityLane =
       settings.scope === "community" ? laneFor(entry, key, true) : undefined;
     const activeCommunityTurn = communityLane?.active;
-    // A follow-up can steer across the shared session unless its conversation
-    // already has a turn waiting. Keep that conversation's inputs in order.
-    const nextCommunityTurn = communityLane?.queued
-      .slice()
-      .reverse()
-      .find(
-        ({ request: queued }) =>
-          queued.conversation.channelId === request.conversation.channelId &&
-          queued.replyRoot === request.replyRoot,
-      );
+    const liveMention = !request.wake && !request.resumed;
+    // Only the first reservation, before it has an Active, can receive a live
+    // mention. Waiting turns must not displace the running turn as its target.
+    const candidates = liveMention
+      ? activeCommunityTurn
+        ? []
+        : communityLane?.queued.slice(0, 1)
+      : communityLane?.queued.slice().reverse();
+    const nextCommunityTurn = candidates?.find(
+      ({ request: queued }) =>
+        queued.conversation.channelId === request.conversation.channelId &&
+        queued.replyRoot === request.replyRoot,
+    );
     const incomingGateway = gatewayMark(request.gateway, !!communityLane);
     const communityTarget =
       nextCommunityTurn?.request ?? activeCommunityTurn?.reply;
@@ -3099,10 +3104,9 @@ export class CodexRuntime {
                 return;
               }
               // Steering cannot carry a model or effort pick, so a
-              // differing pick waits for this turn and runs as the next one.
-              // Messages after it join that turn instead: steering would run
-              // them first. A turn keeps the posting policy it was admitted
-              // with, so a request in a Solo chat shared since, or the
+              // differing pick requires a separate turn. A turn keeps the
+              // posting policy it was admitted with, so a request in a Solo chat
+              // shared since, or the
               // reverse, waits for it too. A turn the owner stopped takes
               // nothing more.
               if (
@@ -3661,7 +3665,22 @@ export class CodexRuntime {
       prior?.superseded?.();
       active.activity.set(scope, request);
     }
-    request.acknowledged?.(steering ? { steering: true } : undefined);
+    const original = active.requests[0];
+    const steeredInto =
+      steering &&
+      original?.event &&
+      !original.wake &&
+      !request.wake &&
+      original.conversation.channelId === request.conversation.channelId &&
+      original.replyRoot === request.replyRoot &&
+      original.conversation.sourceRoot === request.conversation.sourceRoot
+        ? original.event.id
+        : undefined;
+    request.acknowledged?.(
+      steering
+        ? { steering: true, ...(steeredInto ? { steeredInto } : {}) }
+        : undefined,
+    );
   }
 
   private async drainRejectedSpeech(
@@ -3769,6 +3788,12 @@ export class CodexRuntime {
         began(active);
       },
     };
+    const waiting =
+      request.settings.scope === "community" &&
+      !request.wake &&
+      !request.resumed &&
+      (lane.active || lane.queued.length || lane.voiceOpening);
+    if (waiting) request.step?.("Waiting for a separate Codex turn");
     current.queued.push(next);
     const job = lane.tail
       .catch(() => undefined)
@@ -3788,6 +3813,7 @@ export class CodexRuntime {
           request.answered();
           return;
         }
+        if (waiting) request.step?.("Starting Codex");
         // Its model route chooses as the turn begins; messages behind it
         // steer in on that choice.
         if (request.route) {
@@ -3905,6 +3931,7 @@ export class CodexRuntime {
             }
           : undefined,
         request.agent.owner,
+        request.resumeThrough,
       );
     } catch (error) {
       // The relay session already retried; a slow relay costs the turn its

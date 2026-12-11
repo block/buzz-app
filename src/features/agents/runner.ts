@@ -17,6 +17,7 @@ import type {
   WatchReadFailure,
   AgentVoicePipe,
   AgentType,
+  Delivery,
   AgentHandle,
   RegisteredAgentType,
   SessionPlace,
@@ -42,6 +43,7 @@ import type {
   WorkOutcome,
 } from "./local-activity";
 import { mayDirect, type MentionRefusal } from "./owner-attestation";
+import { compareMessages, eventMs } from "../relay/message-order";
 import type { MentionPlacement } from "./mention-placement";
 import { actualTurnNotes } from "./mention-context";
 import { threadReference } from "../relay/thread-reference";
@@ -125,6 +127,7 @@ import {
   type InterruptedTurns,
   interruptedMentionOf,
   interruptedNative,
+  interruptedThrough,
 } from "./interrupted";
 import {
   fallbackNotice,
@@ -2265,8 +2268,14 @@ export class AgentRunners {
           if (!this.hasSeen(runner, event.id, channelOf(event)))
             this.markSeen(runner, event.id, channelOf(event));
           const mention = interruptedMentionOf(left[event.id]);
+          const resumeThrough = interruptedThrough(left[event.id]);
           const queued = this.enqueue(runner, {
-            trigger: { type: "mention", event, resumed: true },
+            trigger: {
+              type: "mention",
+              event,
+              resumed: true,
+              ...(resumeThrough ? { resumeThrough } : {}),
+            },
             ...(channel ? { channelId: channel } : {}),
             ...(interruptedNative(left[event.id])
               ? { nativePlacement: true }
@@ -4298,7 +4307,10 @@ export class AgentRunners {
         ...(job.work
           ? {
               ignored: (refusal?: MentionRefusal) => job.work?.remove(refusal),
-              acknowledged: (input?: Readonly<{ steering?: true }>) => {
+              acknowledged: (
+                input?: Parameters<NonNullable<Delivery["acknowledged"]>>[0],
+              ) => {
+                if (input?.steeredInto) working.steeredInto(input.steeredInto);
                 job.work?.started();
                 job.work?.acknowledged(input);
                 void admission?.then((admitted) => admitted?.acknowledged());
@@ -4555,7 +4567,7 @@ export class AgentRunners {
       event && (channelId ?? event.tags.find((tag) => tag[0] === "h")?.[1]);
     // Saved while it works, so a reload that stops it gives it again. A
     // plugin's wake has no event to read again.
-    const resumable =
+    let resumable =
       trigger.type === "mention" && runner.type?.resumes
         ? trigger.event.id
         : undefined;
@@ -4565,16 +4577,18 @@ export class AgentRunners {
     let place: TurnPlace | undefined;
     // What a plugin gave it, saved with it so it resumes with them.
     let given: InterruptedMention | undefined;
-    const entry = (native: boolean): InterruptedTurns[string] =>
-      given
-        ? {
-            channel: channel ?? "",
-            ...(native ? {} : { placement: "pending" as const }),
-            mention: given,
-          }
-        : native
-          ? (channel ?? "")
-          : { channel: channel ?? "", placement: "pending" };
+    const entry = (native: boolean): InterruptedTurns[string] => {
+      const through = resumable
+        ? interruptedThrough(this.turns[runner.key]?.[resumable])
+        : undefined;
+      if (native && !through && !given) return channel ?? "";
+      return {
+        channel: channel ?? "",
+        ...(native ? {} : { placement: "pending" }),
+        ...(given ? { mention: given } : {}),
+        ...(through ? { through } : {}),
+      };
+    };
     if (resumable) this.mark(runner.key, resumable, entry(!!nativePlacement));
     const beginTyping = () => {
       if (typing || !event || !channel) return;
@@ -4658,6 +4672,40 @@ export class AgentRunners {
       }
     };
     return {
+      steeredInto: (original: string) => {
+        if (
+          !resumable ||
+          original === resumable ||
+          trigger.type !== "mention" ||
+          given?.notes?.length ||
+          holds <= 0
+        )
+          return;
+        const { [resumable]: _, ...remaining } = this.turns[runner.key] ?? {};
+        const base = remaining[original];
+        if (base === undefined) return;
+        const prior = interruptedThrough(base);
+        const through = {
+          id: resumable,
+          createdAt: trigger.event.created_at,
+          createdAtMs: eventMs(trigger.event),
+        };
+        resumable = undefined;
+        // Keep the original request's route and completion identity. Its
+        // recovery prompt reads through the accepted steer, even after a crash
+        // before Codex made the next model request.
+        void this.saveTurns(runner.key, {
+          ...this.turns,
+          [runner.key]: {
+            ...remaining,
+            [original]: {
+              ...(typeof base === "string" ? { channel: base } : base),
+              through:
+                prior && compareMessages(through, prior) < 0 ? prior : through,
+            },
+          },
+        });
+      },
       placed: (
         decided: TurnPlace | undefined,
         mention: InterruptedMention | undefined,

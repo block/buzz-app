@@ -12014,6 +12014,44 @@ describe("a turn closing or reloading the app stopped", () => {
     expect(third.run).not.toHaveBeenCalled();
   });
 
+  it("resumes the original turn with the latest accepted steer in its history", async () => {
+    const first = await setup({ identities: [echo], resumes: true });
+    const asked = mention();
+    const steers = [1, 2].map((index) =>
+      ownerMessage(channel, `Echo, change ${index}`, asked.created_at + index, [
+        ["p", bot],
+      ]),
+    );
+    first.run.mockImplementation(({ trigger, acknowledged, workingUntil }) => {
+      workingUntil(working());
+      if (trigger.type === "mention" && trigger.event.id !== asked.id)
+        acknowledged?.({ steering: true, steeredInto: asked.id });
+    });
+    for (const event of [asked, ...steers]) {
+      first.emit({ events: [event], channelId: channel });
+      await vi.waitFor(() =>
+        expect(first.run.mock.calls.at(-1)?.[0].trigger).toMatchObject({
+          event: { id: event.id },
+        }),
+      );
+    }
+    const second = await setup({
+      storage: reopen(first.storage),
+      identities: [echo],
+      resumes: true,
+      history: [asked, ...steers],
+      answer: ({ workingUntil }) => workingUntil(working()),
+    });
+    await settle();
+    second.service.resumeInterrupted();
+    await vi.waitFor(() => expect(second.run).toHaveBeenCalled());
+    await settle();
+    expect(resumedOf(second.run)).toEqual(["Echo, go on (resumed)"]);
+    expect(second.run.mock.calls[0]?.[0].trigger).toMatchObject({
+      resumeThrough: { id: steers[1]?.id },
+    });
+  });
+
   it("resumes a placed mention in the place, and with the notes, its first turn was given", async () => {
     const first = await setup({ identities: [echo], resumes: true });
     await first.ctx

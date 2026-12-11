@@ -592,8 +592,11 @@ export function PageTabs({
   });
   const closingMessage = useRef(() => {});
   useLayoutEffect(() => {
+    // The page moves focus to what it reveals, so focus stays out of it.
     closingMessage.current = () => {
-      if (mounted.current && sheetState) closeSheet();
+      if (!mounted.current || !sheetState) return;
+      sheetTrigger.current = null;
+      setSheet(undefined);
     };
   });
   useImperativeHandle(

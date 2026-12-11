@@ -33,6 +33,8 @@ import {
 } from "prosemirror-history";
 import {
   toggleMark,
+  joinBackward,
+  joinForward,
   deleteSelection,
   selectAll,
   splitBlockKeepMarks,
@@ -2890,9 +2892,17 @@ export function EditableInput({
               toggleFormat("code_block");
               return true;
             }
+            const join =
+              current.current.markdownMode === "chat"
+                ? backspace
+                  ? composerJoinBackward
+                  : composerJoinForward
+                : backspace
+                  ? joinBackward
+                  : joinForward;
             if (
               editable() &&
-              (backspace ? composerJoinBackward : composerJoinForward)(
+              join(
                 editor.state,
                 (tr) => editor.dispatch(closeHistory(tr)),
                 editor,

@@ -251,7 +251,10 @@ function MainSideWindowMenu({
                   return;
                 }
                 sideWindowSections.remove(scope, section.key);
-                if (!sideWindowSections.snapshot(scope).length)
+                if (
+                  sideWindow.shows(scope) &&
+                  !sideWindowSections.snapshot(scope).length
+                )
                   sideWindow.close();
               }}
             >

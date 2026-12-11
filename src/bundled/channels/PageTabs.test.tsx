@@ -842,6 +842,14 @@ it.each(["inline", "side"] as const)(
           .getAllByRole("tab")
           .map((tab) => tab.textContent),
       ).toEqual([expect.stringContaining("Root text")]);
+      // A message whose thread already has a tab opens in it, not in a new
+      // conversation tab.
+      expect(openMessage({ channelId: "beta", messageId: "root" })).toBe(true);
+      expect(
+        within(beside as HTMLElement)
+          .getAllByRole("tab")
+          .map((tab) => tab.textContent),
+      ).toEqual([expect.stringContaining("Root text")]);
     }
   },
 );

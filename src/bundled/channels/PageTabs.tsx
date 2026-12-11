@@ -604,16 +604,19 @@ export function PageTabs({
         showSheet(channelId, rootId, messageId);
         return true;
       }
-      // Beside the page: a reply in its thread's tab, a message at its place
+      // Beside the page: a reply in its thread's tab, a message whose
+      // thread already has a tab in that tab, any other message at its place
       // in a conversation tab, or in its thread's when the viewer can only
       // read that conversation.
+      const threadId =
+        threadRootId ?? (hasThreadTab(channelId, rootId) ? rootId : undefined);
       return (
         opening.current(
-          threadRootId
-            ? { channelId, threadId: threadRootId, messageId }
+          threadId
+            ? { channelId, threadId, messageId }
             : { channelId, messageId },
         ) ||
-        (!threadRootId &&
+        (!threadId &&
           opening.current({ channelId, threadId: messageId, messageId }))
       );
     };

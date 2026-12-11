@@ -455,11 +455,11 @@ pub(crate) async fn plugin_host_process_spawn<R: tauri::Runtime>(
     let page = processes.page();
     let plugin = id.clone();
     let grants_revision = revision.clone();
-    let (declared, registry, policies) = with_manager(manager, move |manager| {
+    let (declared, registry, policies, manager) = with_manager(manager, move |manager| {
         let registry = manager.storage_root().to_path_buf();
         let policies = manager.managed_policy_paths();
         declared_process(&manager, &id, &grants_revision, &process_id)
-            .map(|declared| (declared, registry, policies))
+            .map(|declared| (declared, registry, policies, manager))
     })
     .await?;
     if args.len() > 256 || args.iter().any(|arg| arg.contains('\0')) {
@@ -507,9 +507,20 @@ pub(crate) async fn plugin_host_process_spawn<R: tauri::Runtime>(
             return protected_program_path(&descriptor, || resources, &store)
                 .map(|program| (program, None));
         }
-        let lease = version_lease(&descriptor, version.as_deref())?;
-        program_path(&descriptor, || resources, &launch_path, version.as_deref())
-            .map(|program| (program, lease))
+        if let Some(managed) = &descriptor.managed {
+            let version = version
+                .as_deref()
+                .ok_or("A managed process needs a version")?;
+            let root = crate::managed::root(&managed.dir)?;
+            return crate::managed_lease::VersionLease::program(
+                &root,
+                &descriptor,
+                version,
+                manager,
+            )
+            .map(|(program, lease)| (program, Some(lease)));
+        }
+        program_path(&descriptor, || resources, &launch_path).map(|program| (program, None))
     })
     .await
     .map_err(|_| "Artifact preparation failed")??;
@@ -1371,15 +1382,9 @@ fn program_path(
     declared: &HostProcess,
     resources: impl FnOnce() -> Option<PathBuf>,
     path: &OsStr,
-    version: Option<&str>,
 ) -> Result<PathBuf, String> {
     if let Some(artifact) = &declared.artifact {
         return verify_artifact(artifact);
-    }
-    if let Some(managed) = &declared.managed {
-        let version = version.ok_or("A managed process needs a version")?;
-        let root = crate::managed::root(&managed.dir)?;
-        return crate::managed::program(&root, managed, &declared.program, version);
     }
     if declared.chosen {
         return resolve_chosen(&declared.program, path).ok_or_else(|| {
@@ -1396,26 +1401,6 @@ fn program_path(
     Ok(resources.join("bin").join(&declared.program))
 }
 
-/// Marks the managed version a process runs from in use, for as long as it runs.
-fn version_lease(
-    declared: &HostProcess,
-    version: Option<&str>,
-) -> Result<Option<crate::managed_lease::VersionLease>, String> {
-    let (Some(managed), Some(version)) = (&declared.managed, version) else {
-        return Ok(None);
-    };
-    if !crate::managed::valid_version(version) {
-        return Err("Invalid version".into());
-    }
-    let root = crate::managed::root(&managed.dir)?;
-    // A version that isn't installed has nothing to keep; the program lookup
-    // reports it as not installed.
-    if !root.join(version).is_dir() {
-        return Ok(None);
-    }
-    crate::managed_lease::VersionLease::take(&root, version).map(Some)
-}
-
 /// Contained launches never resolve an executable on a worker-writable PATH.
 fn protected_program_path(
     declared: &HostProcess,
@@ -1428,7 +1413,7 @@ fn protected_program_path(
     if !declared.bundled {
         return Err("Protected processes require a declared artifact or bundled executable".into());
     }
-    program_path(declared, resources, OsStr::new(""), None)
+    program_path(declared, resources, OsStr::new(""))
 }
 
 /// The rest of a path written `~/…`, or on Windows also `~\…`.

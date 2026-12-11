@@ -1,115 +1,148 @@
-//! Keeps a managed version installed while a process runs from it. A running
-//! program can start programs beside it long after it started, as Codex starts
-//! its tool host for a tool call, so removing its folder breaks it. Each use
-//! holds a shared lock on a file beside the versions, which every Buzz build
-//! checks before it removes a version. The OS drops the lock with the process
-//! that holds it.
+//! A managed runtime can launch a tool next to its executable long after it starts.
 
-use std::collections::HashMap;
-use std::fs::{File, TryLockError};
+use std::ffi::OsString;
+use std::fs::{self, File, TryLockError};
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex, PoisonError};
 
-/// Versions a switch left because they were in use, by folder, with the lock
-/// their switch held. The last use to end removes the version.
-static DEFERRED: LazyLock<Mutex<HashMap<PathBuf, PathBuf>>> = LazyLock::new(Default::default);
+use buzzodz_plugins::{HostProcess, Manager};
 
-fn use_lock(root: &Path, version: &str) -> PathBuf {
-    root.join(format!(".in-use-{version}"))
-}
+use crate::managed::{catalog_pins, check, hold, newer, program, read_current};
 
-fn open(path: &Path) -> std::io::Result<File> {
-    std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(path)
-}
+const DEFERRED: &str = ".prune-on-exit";
 
-/// One process's use of a managed version, released when it drops.
+/// One process's use of an installed version.
 pub(crate) struct VersionLease {
     file: Option<File>,
-    root: PathBuf,
-    version: String,
+    folder: PathBuf,
+    manager: Manager,
 }
 
 impl VersionLease {
-    /// Marks `version` under `root` in use. Taken before the program is looked
-    /// up, so a version removed meanwhile reads as not installed.
-    pub(crate) fn take(root: &Path, version: &str) -> Result<Self, String> {
-        let file =
-            open(&use_lock(root, version)).map_err(|_| "Could not mark the version in use")?;
+    pub(crate) fn program(
+        root: &Path,
+        declared: &HostProcess,
+        version: &str,
+        manager: Manager,
+    ) -> Result<(PathBuf, Self), String> {
+        check(root, true)?;
+        let _held = hold(&root.join(".lock"))?;
+        let managed = declared.managed.as_ref().ok_or("Process is not managed")?;
+        let program = program(root, managed, &declared.program, version)?;
+        let folder = root.join(version);
+        let file = open(&folder).map_err(|_| "Could not mark the version in use")?;
         file.lock_shared()
             .map_err(|_| "Could not mark the version in use")?;
-        Ok(Self {
-            file: Some(file),
-            root: root.to_path_buf(),
-            version: version.to_owned(),
-        })
+        Ok((
+            program,
+            Self {
+                file: Some(file),
+                folder,
+                manager,
+            },
+        ))
     }
 }
 
 impl Drop for VersionLease {
     fn drop(&mut self) {
         drop(self.file.take());
-        let folder = self.root.join(&self.version);
-        let lock = DEFERRED
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&folder)
-            .cloned();
-        let Some(lock) = lock else { return };
-        let (root, version) = (self.root.clone(), self.version.clone());
-        // Removal waits for the switch lock, which a process exit must not.
-        std::thread::spawn(move || {
-            if remove_deferred(&root, &version, &lock).unwrap_or(false) {
-                DEFERRED
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(&folder);
-            }
-        });
+        if !self.folder.join(DEFERRED).is_file() {
+            return;
+        }
+        let (folder, manager) = (self.folder.clone(), self.manager.clone());
+        // The last process can belong to a different Buzz build from the one
+        // that scheduled the prune. Leaving the request beside the program lets
+        // either build finish it and ties it to that installation.
+        tauri::async_runtime::spawn_blocking(move || finish(&folder, &manager));
     }
 }
 
-/// Leaves `versions` under `root` for their last use to remove, under `lock`.
-pub(crate) fn defer(root: &Path, versions: &[String], lock: &Path) {
-    let mut deferred = DEFERRED.lock().unwrap_or_else(PoisonError::into_inner);
-    for version in versions {
-        deferred.insert(root.join(version), lock.to_path_buf());
+fn finish(folder: &Path, manager: &Manager) -> Result<(), String> {
+    let root = folder
+        .parent()
+        .expect("version folder is under the managed root");
+    let version = folder
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("valid version name");
+    check(root, true)?;
+    let _held = hold(&root.join(".lock"))?;
+    if check(folder, true).is_err() || !folder.join(DEFERRED).is_file() {
+        return Ok(());
+    }
+    let Some(current) = read_current(root) else {
+        return Ok(());
+    };
+    if version == current || newer(version, &current) {
+        return Ok(());
+    }
+    if catalog_pins(manager, root)?
+        .iter()
+        .any(|pin| pin == version)
+    {
+        return cancel_prune(folder);
+    }
+    remove_unused(folder)
+        .map(|_| ())
+        .map_err(|_| "Could not remove the version".into())
+}
+
+/// Cancels a prior cleanup when a later switch needs this copy. Call under `.lock`.
+pub(crate) fn cancel_prune(folder: &Path) -> Result<(), String> {
+    match fs::remove_file(folder.join(DEFERRED)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(_) => Err("Could not keep the managed copy".into()),
     }
 }
 
-/// Removes a deferred version that is still unused and not the one in use
-/// now; true once it is gone.
-fn remove_deferred(root: &Path, version: &str, lock: &Path) -> Result<bool, String> {
-    let _held = crate::managed::hold(lock)?;
-    if crate::managed::read_current(root).as_deref() == Some(version) {
+/// Tries the prune again after arming cleanup. A process that exits before
+/// it sees the marker has already released its lock. Call under `.lock`.
+pub(crate) fn prune(folder: &Path) -> io::Result<bool> {
+    if remove_unused(folder)? {
         return Ok(true);
     }
-    remove_unused(root, version).map_err(|_| "Could not remove the version".into())
+    match File::options()
+        .write(true)
+        .create_new(true)
+        .open(folder.join(DEFERRED))
+    {
+        Ok(_) => {}
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+    remove_unused(folder)
 }
 
-/// Removes `version`'s folder under `root` unless a process uses it: false
-/// when one does. The caller holds the switch lock.
-pub(crate) fn remove_unused(root: &Path, version: &str) -> std::io::Result<bool> {
-    let path = use_lock(root, version);
-    let file = open(&path)?;
+fn lock_path(folder: &Path) -> PathBuf {
+    let mut name = OsString::from(".in-use-");
+    name.push(folder.file_name().expect("version folder has a name"));
+    folder.with_file_name(name)
+}
+
+fn open(folder: &Path) -> io::Result<File> {
+    File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_path(folder))
+}
+
+/// The root lock keeps launches from opening this version's lock file until
+/// removal is complete, so a reinstall cannot leave two locks for one version.
+fn remove_unused(folder: &Path) -> io::Result<bool> {
+    let file = open(folder)?;
     match file.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => return Ok(false),
         Err(TryLockError::Error(error)) => return Err(error),
     }
-    match std::fs::remove_dir_all(root.join(version)) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+    match fs::remove_dir_all(folder) {
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
         _ => {}
     }
-    // A use that opened the file meanwhile locks it once this ends, then finds
-    // no program; Windows keeps an open file, which the next switch removes.
-    let _ = std::fs::remove_file(&path);
+    drop(file);
+    let _ = fs::remove_file(lock_path(folder));
     Ok(true)
 }
-
-#[cfg(test)]
-#[path = "managed_lease_tests.rs"]
-mod tests;

@@ -431,9 +431,20 @@ export function ambiguous(failure: StaffFailure) {
 }
 
 /**
+ * The `current_state` details for a backfill validation that may still be
+ * running (relay `buzz-db` `store/backfill/operator.rs`). Any other detail
+ * (never started, not in the build, a step error, the time bound) repeats on
+ * every resend, so it settles the request.
+ */
+const VALIDATION_RUNNING = new Set([
+  "validation started",
+  "another validation of this backfill is running",
+]);
+
+/**
  * Also unresolved, so retried with the same request: a `pending` direct
- * action, and a backfill validation answered `current_state`, which the relay
- * does not settle (the first attempt may still be running).
+ * action, and a backfill validation answered `current_state` while it may
+ * still be running, which the relay does not settle.
  */
 export function unresolved(outcome: StaffOutcome<unknown>) {
   if (!outcome.ok) return ambiguous(outcome.failure);
@@ -441,10 +452,14 @@ export function unresolved(outcome: StaffOutcome<unknown>) {
     state?: unknown;
     action?: unknown;
     outcome?: unknown;
+    detail?: unknown;
   } | null;
   return (
     value?.state === "pending" ||
-    (value?.action === "validate" && value.outcome === "current_state")
+    (value?.action === "validate" &&
+      value.outcome === "current_state" &&
+      typeof value.detail === "string" &&
+      VALIDATION_RUNNING.has(value.detail))
   );
 }
 

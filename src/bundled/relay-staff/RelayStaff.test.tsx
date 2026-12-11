@@ -3862,7 +3862,10 @@ it("Start asks first, and Start and Validate wait for a build with the backfill"
   await waitFor(() =>
     expect(screen.getByRole("button", { name: "Resume b" })).toBeEnabled(),
   );
-  expect(screen.getByRole("button", { name: "Validate b" })).toBeDisabled();
+  // Focusable while disabled, so its "not in this build" hint can open.
+  const validate = screen.getByRole("button", { name: "Validate b" });
+  expect(validate).toHaveAttribute("aria-disabled", "true");
+  expect(validate).not.toHaveAttribute("disabled");
 });
 
 type ControlRequest = Extract<StaffRequest, { route: "controlBackfill" }>;
@@ -3921,7 +3924,11 @@ it("a refresh showing the held validation's verdict releases it", async () => {
       at: "2026-12-01T00:00:00Z",
       requestId,
     };
-    return controlAnswer(request, "current_state", "validation is running");
+    return controlAnswer(
+      request,
+      "current_state",
+      "another validation of this backfill is running",
+    );
   };
   await openBackfills();
   fireEvent.click(
@@ -3959,4 +3966,73 @@ it("an unconfirmed action keeps Send again and Discard when the list refresh fai
   expect(
     screen.queryByRole("button", { name: "Send again" }),
   ).not.toBeInTheDocument();
+});
+
+it("a validation answer that a resend cannot change settles at once", async () => {
+  routes.listBackfills = () => ok({ backfills: [backfillRow()] });
+  routes.controlBackfill = (request) =>
+    controlAnswer(request, "current_state", "validation did not finish: boom");
+  await openBackfills();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Validate notes.v1" }),
+  );
+  expect(
+    await screen.findByText(/no validation result \(validation did not finish/),
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Send again" }),
+  ).not.toBeInTheDocument();
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "Pause notes.v1" }),
+    ).toBeEnabled(),
+  );
+});
+
+it("a backfill that never started offers no Validate, and a deferred retry shows its time", async () => {
+  routes.listBackfills = () =>
+    ok({
+      backfills: [
+        backfillRow({ id: "a", state: "failed", startedAt: null }),
+        backfillRow({
+          id: "b",
+          state: "running",
+          attempts: 0,
+          retryAt: "2026-12-02T00:00:00Z",
+        }),
+      ],
+    });
+  await openBackfills();
+  expect(
+    await screen.findByRole("button", { name: "Retry a" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Validate a" }),
+  ).not.toBeInTheDocument();
+  expect(screen.getByText("Next retry")).toBeInTheDocument();
+});
+
+it("Send again keeps focus and the last result while its resend is in flight", async () => {
+  routes.listBackfills = () => ok({ backfills: [backfillRow()] });
+  routes.controlBackfill = () =>
+    fail({ category: "ambiguous", status: 502, message: "" });
+  await openBackfills();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Pause notes.v1" }),
+  );
+  const again = await screen.findByRole("button", { name: "Send again" });
+  const resend = holdNext("controlBackfill", (request) =>
+    controlAnswer(request, "applied"),
+  );
+  again.focus();
+  fireEvent.click(again);
+  await resend.started();
+  const [first] = sent("controlBackfill");
+  const busy = screen.getByRole("button", { name: "Send again" });
+  expect(busy).toBe(again);
+  expect(busy).toHaveAttribute("aria-busy", "true");
+  expect(document.activeElement).toBe(busy);
+  expect(screen.getByRole("button", { name: "Discard" })).toBeDisabled();
+  await resend.release(controlAnswer(first as StaffRequest, "applied"));
+  expect(await screen.findByText("Pause notes.v1: done.")).toBeInTheDocument();
 });

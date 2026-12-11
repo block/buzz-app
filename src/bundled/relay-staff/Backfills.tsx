@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
 import { Badge } from "../../shared/design-system/ui/Badge";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -7,6 +7,7 @@ import type {
   BackfillControlDto,
   BackfillDto,
   BackfillState,
+  StaffOutcome,
   StaffRequest,
 } from "../../features/relay-staff/contract";
 import { describe, useRead, useSession, useWrite } from "./session";
@@ -14,7 +15,10 @@ import { absoluteTime, Loaded, Row, time } from "./ui";
 
 type Control = Extract<StaffRequest, { route: "controlBackfill" }>;
 
-/** The actions the relay applies from each state (docs/data-backfills.md). */
+/**
+ * The actions the relay applies from each state (docs/data-backfills.md).
+ * Validate also needs a started row: one with no bound has nothing to check.
+ */
 const ACTIONS: Record<BackfillState, BackfillAction[]> = {
   pending: ["start"],
   running: ["pause", "validate"],
@@ -118,9 +122,13 @@ export function Backfills() {
                 {backfills.map((backfill) => (
                   <Backfill key={backfill.id} backfill={backfill}>
                     {canMutate &&
-                      ACTIONS[backfill.state].map((action) => {
+                      actions(backfill).map((action) => {
                         const missing =
                           NEEDS_BUILD.has(action) && !backfill.inBuild;
+                        const loading =
+                          write.busy &&
+                          write.frozen?.id === backfill.id &&
+                          write.frozen.action === action;
                         return (
                           <Button
                             key={action}
@@ -128,12 +136,11 @@ export function Backfills() {
                             variant="ghost"
                             aria-label={`${LABELS[action]} ${backfill.id}`}
                             title={missing ? NOT_IN_BUILD : undefined}
-                            disabled={locked || missing}
-                            loading={
-                              write.busy &&
-                              write.frozen?.id === backfill.id &&
-                              write.frozen.action === action
-                            }
+                            // The loading button keeps focus; a missing one
+                            // stays focusable so its tooltip can open.
+                            disabled={(locked && !loading) || missing}
+                            focusableWhenDisabled={missing || undefined}
+                            loading={loading}
                             onClick={() =>
                               action === "start"
                                 ? setStarting(backfill.id)
@@ -177,10 +184,16 @@ export function Backfills() {
   );
 }
 
+const actions = (backfill: BackfillDto) =>
+  ACTIONS[backfill.state].filter(
+    (action) => action !== "validate" || backfill.startedAt !== null,
+  );
+
 /**
  * The last action's result. One the relay did not confirm, or a validation
- * with no result yet, stays held: Send again repeats its request ID, Discard
- * gives it up.
+ * still running, stays held: Send again repeats its request ID, Discard gives
+ * it up. While Send again is in flight the last result stays shown, so focus
+ * and context stay where they were.
  */
 function LastControl({
   write,
@@ -188,16 +201,21 @@ function LastControl({
   write: ReturnType<typeof useWrite<Control>>;
 }) {
   const { held, busy, frozen } = write;
-  const outcome = busy ? null : held?.outcome;
-  const sent = held?.sent;
+  const last = useRef<{ outcome: StaffOutcome<unknown>; sent: Control }>(null);
+  if (!busy && held?.outcome && held.sent)
+    last.current = { outcome: held.outcome, sent: held.sent };
+  const resending = busy && last.current?.sent.requestId === frozen?.requestId;
+  const shown = busy ? (resending ? last.current : null) : held;
+  const outcome = shown?.outcome;
+  const sent = shown?.sent;
   if (!outcome || !sent) return null;
   const what = `${LABELS[sent.action]} ${sent.id}`;
   const recovery = frozen && (
     <>
-      <Button size="sm" onClick={() => write.run()}>
+      <Button size="sm" loading={busy} onClick={() => write.run()}>
         Send again
       </Button>
-      <Button size="sm" variant="ghost" onClick={write.discard}>
+      <Button size="sm" variant="ghost" disabled={busy} onClick={write.discard}>
         Discard
       </Button>
     </>
@@ -261,13 +279,8 @@ function Backfill({
       <Row label="Checkpoint" mono>
         {position(b.checkpoint)}
       </Row>
-      {b.attempts > 0 && (
-        <Row label="Attempts">
-          {b.retryAt
-            ? `${b.attempts}, next at ${absoluteTime(b.retryAt)}`
-            : b.attempts}
-        </Row>
-      )}
+      {b.attempts > 0 && <Row label="Attempts">{b.attempts}</Row>}
+      {b.retryAt && <Row label="Next retry">{absoluteTime(b.retryAt)}</Row>}
       {b.lastError && <Row label="Last error">{b.lastError}</Row>}
       {b.validation && (
         <Row label="Validation">

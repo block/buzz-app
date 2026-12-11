@@ -48,3 +48,13 @@ it("forgets the form when the page can't be opened, and skips opening a mounted 
   expect(open).toHaveBeenCalledTimes(1);
   expect(openPage).not.toHaveBeenCalled();
 });
+
+it("keeps a second request when the first opening is superseded by it", async () => {
+  const trigger = createTrigger();
+  const open = vi.fn();
+  requestCreate(trigger, async () => ({ status: "superseded" }));
+  requestCreate(trigger, async () => ({ status: "opened" }));
+  await new Promise((resolve) => setTimeout(resolve));
+  trigger.listen(open);
+  expect(open).toHaveBeenCalledTimes(1);
+});

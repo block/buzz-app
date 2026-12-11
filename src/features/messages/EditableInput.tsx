@@ -1971,11 +1971,19 @@ export function EditableInput({
           (block) => block.code && from < block.to && to > block.from,
         ) ||
         doc.rangeHasMark(from, to, composerSchema.marks.code) ||
-        // Markdown links cannot nest; a resource keeps its own destination.
+        // Markdown links cannot nest; a resource keeps its own destination, and
+        // a mention stays a mention rather than a lookalike label for a URL.
         source.tokens.some(
           (token) =>
-            token.node.attrs.resource && token.from <= to && token.to >= from,
+            (token.node.attrs.resource &&
+              token.from <= to &&
+              token.to >= from) ||
+            ((token.node.attrs.recipient || token.node.attrs.pending) &&
+              token.from < to &&
+              token.to > from),
         ) ||
+        (from < to &&
+          doc.rangeHasMark(from, to, composerSchema.marks.recipient)) ||
         (from === to &&
           composerSchema.marks.code.isInSet(
             editor.state.storedMarks ?? doc.resolve(from).marks(),

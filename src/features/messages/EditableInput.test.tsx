@@ -1189,7 +1189,7 @@ describe("pasting a bare URL over a selection", () => {
     );
   });
 
-  it("keeps bold and mention tokens inside the new link", () => {
+  it("keeps bold inside the new link", () => {
     const bold = selectNotes();
     act(() => {
       bold.input.setSelectionRange(10, 17);
@@ -1200,18 +1200,31 @@ describe("pasting a bare URL over a selection", () => {
     expect(bold.markdown()).toBe(
       `Check the [**release** notes](${url}) before Friday`,
     );
-
-    const h = mount("Check the ");
-    const honey = { pubkey: "a".repeat(64), name: "Honey" };
-    act(() => h.input.insertText("", honey));
-    act(() => h.input.insertText("notes before Friday"));
-    const recipients = h.draft().recipients;
-    expect(recipients).toEqual([{ ...honey, start: 10, end: 16 }]);
-    act(() => h.input.setSelectionRange(10, 22));
-    paste(h.input, url);
-    expect(h.markdown()).toBe(`Check the [@Honey notes](${url}) before Friday`);
-    expect(h.draft().recipients).toEqual(recipients);
   });
+
+  // A linked "@Honey" reads as a mention but opens the URL, so a selection
+  // touching a mention takes the paste as text instead.
+  it.each([
+    ["the mention alone", 4, 10, `Ask ${url} today`, false],
+    ["a mention and the text after it", 4, 16, `Ask ${url} `, false],
+    ["the text after a mention", 11, 16, `Ask @Honey [today](${url})`, true],
+  ])(
+    "never links a mention when %s is selected",
+    (_name, from, to, expected, kept) => {
+      const h = mount("Ask ");
+      const honey = { pubkey: "a".repeat(64), name: "Honey" };
+      act(() => h.input.insertText("", honey));
+      act(() => h.input.insertText("today"));
+      expect(h.draft().recipients).toEqual([{ ...honey, start: 4, end: 10 }]);
+      act(() => h.input.setSelectionRange(from, to));
+      expect(h.input.editLink() === null).toBe(!kept);
+      paste(h.input, url);
+      expect(h.markdown()).toBe(expected);
+      expect(h.draft().recipients).toEqual(
+        kept ? [{ ...honey, start: 4, end: 10 }] : [],
+      );
+    },
+  );
 
   it("re-targets a fully selected link and splits a partially selected one", () => {
     const old = "https://old.example/x";

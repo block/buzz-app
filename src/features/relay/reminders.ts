@@ -134,9 +134,13 @@ export function parseReminder(
     });
   }
   if (!target && !data.note) return undefined;
-  const notBefore = parseNotBefore(
-    event.tags.find(([name]) => name === "not_before")?.[1],
-  );
+  // Undated items count as saved, so a due time that can't be read must not
+  // quietly become one: more than one tag, or one that doesn't parse, is
+  // malformed, as the relay judges it.
+  const due = event.tags.filter(([name]) => name === "not_before");
+  if (due.length > 1) return undefined;
+  const notBefore = parseNotBefore(due[0]?.[1]);
+  if (due.length && notBefore === undefined) return undefined;
   return Object.freeze({
     id,
     eventId: event.id,

@@ -57,6 +57,18 @@ describe("NIP-ER reminder parsing", () => {
       ).toBe(label);
   });
 
+  it("rejects a due time it can't read rather than treat the item as undated", () => {
+    const content = { target, status: "pending" };
+    const due = (...values: string[]) =>
+      event([["d", "abc"], ...values.map((value) => ["not_before", value])]);
+    expect(parseReminder(due(), content)).toBeDefined();
+    expect(parseReminder(due(), content)).not.toHaveProperty("notBefore");
+    for (const raw of ["", "soon", "-1", "01", "1.5", "9".repeat(17)])
+      expect(parseReminder(due(raw), content)).toBeUndefined();
+    expect(parseReminder(due("100", "100"), content)).toBeUndefined();
+    expect(parseReminder(due("100", "200"), content)).toBeUndefined();
+  });
+
   it("fails closed on off-shape plaintext", () => {
     for (const content of [
       null,

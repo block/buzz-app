@@ -1,6 +1,6 @@
 import type { Decisions } from "../../features/decisions/service";
 import { plainText } from "../../features/markdown/plain-text";
-import { DEFAULT_LABELS, TIME_PRESETS } from "./model";
+import { DEFAULT_LABELS, PRESETS, type TimePreset } from "./model";
 
 /** Long enough for a provider, short enough that the label lands while the
  * user may still be looking. */
@@ -13,20 +13,20 @@ const REMIND_CONFIDENCE = 0.7;
 const TEXT_LIMIT = 4_000;
 
 const REMIND: Readonly<
-  Record<string, Readonly<{ when: string; at?: string }>>
+  Record<string, Readonly<{ when: string; at?: TimePreset }>>
 > = {
   none: { when: "Nothing in it is time-sensitive." },
   soon: {
     when: "Someone needs an answer within the hour.",
-    at: "In 1 hour",
+    at: PRESETS.in1Hour,
   },
   tomorrow: {
     when: "It should be handled within a day.",
-    at: "Tomorrow at 9am",
+    at: PRESETS.tomorrow,
   },
   "next-week": {
     when: "It matters, but can wait a few days.",
-    at: "Next Monday at 9am",
+    at: PRESETS.nextMonday,
   },
 };
 
@@ -84,11 +84,9 @@ export async function suggestFor(
     return undefined;
   const preset =
     remind?.type === "choice" && remind.confidence >= REMIND_CONFIDENCE
-      ? TIME_PRESETS.find(
-          ({ label }) =>
-            Object.hasOwn(REMIND, remind.choice) &&
-            label === REMIND[remind.choice]?.at,
-        )
+      ? Object.hasOwn(REMIND, remind.choice)
+        ? REMIND[remind.choice]?.at
+        : undefined
       : undefined;
   return {
     label: label.choice,

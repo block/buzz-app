@@ -86,3 +86,26 @@ it("keeps the label but drops an unsure or unneeded reminder", async () => {
   await suggestFor({ decide }, { ...message, dated: true });
   expect(decide.mock.calls[0]?.[0].questions).not.toHaveProperty("remind");
 });
+
+it("sets each suggested reminder to its exact time", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  // A Wednesday, 10:00 local.
+  const now = new Date(2026, 11, 9, 10, 0, 0);
+  vi.setSystemTime(now);
+  const at = (date: Date) => Math.floor(date.getTime() / 1000);
+  try {
+    const timeOf = async (choice: string) =>
+      (
+        await suggestFor(
+          { decide: async () => answered(["to-do", 0.9], [choice, 0.8]) },
+          message,
+        )
+      )?.notBefore;
+    expect(await timeOf("soon")).toBe(at(now) + 60 * 60);
+    expect(await timeOf("tomorrow")).toBe(at(new Date(2026, 11, 10, 9)));
+    expect(await timeOf("next-week")).toBe(at(new Date(2026, 11, 14, 9)));
+    expect(await timeOf("none")).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});

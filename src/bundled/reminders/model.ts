@@ -235,16 +235,18 @@ function nextDayAt9am(dayOffset: number) {
 }
 
 export type TimePreset = Readonly<{ label: string; at(): number }>;
-export const TIME_PRESETS: readonly TimePreset[] = [
-  { label: "In 30 minutes", at: () => nowSeconds() + 30 * 60 },
-  { label: "In 1 hour", at: () => nowSeconds() + 60 * 60 },
-  { label: "In 3 hours", at: () => nowSeconds() + 3 * 60 * 60 },
-  { label: "Tomorrow at 9am", at: () => nextDayAt9am(1) },
-  {
+/** The presets by a stable name, so code never finds one by its text. */
+export const PRESETS = {
+  in30Minutes: { label: "In 30 minutes", at: () => nowSeconds() + 30 * 60 },
+  in1Hour: { label: "In 1 hour", at: () => nowSeconds() + 60 * 60 },
+  in3Hours: { label: "In 3 hours", at: () => nowSeconds() + 3 * 60 * 60 },
+  tomorrow: { label: "Tomorrow at 9am", at: () => nextDayAt9am(1) },
+  nextMonday: {
     label: "Next Monday at 9am",
     at: () => nextDayAt9am((8 - new Date().getDay()) % 7 || 7),
   },
-];
+} as const satisfies Record<string, TimePreset>;
+export const TIME_PRESETS: readonly TimePreset[] = Object.values(PRESETS);
 
 const localDateString = (day: Date) =>
   `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;

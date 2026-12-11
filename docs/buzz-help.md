@@ -250,6 +250,12 @@ if that desktop app is up and running.
   Command- or Control-click a single mark to open it directly.
 - **Message links** open the message in Channels by default. An enabled plugin
   can open a message it recognizes in its own page after Buzz checks access.
+  Paste a message link on its own into a conversation and choose **Include
+  message** to share a saved, forwarded preview, then add a note if you like.
+  Buzz checks that you can read the original. Recipients can read the copy even
+  without access to its source; this does not add them to that conversation.
+  The copy does not follow later edits or deletions. **Link only** keeps just
+  the link; nothing is copied without choosing **Include message**.
 - **Web links.** Right-click a link in a message to open or copy it. When a
   plugin offers a panel action, it appears below **Copy link**.
 - **Pins.** **Pin to channel** (**Pin to DM** in a DM) in a message's More

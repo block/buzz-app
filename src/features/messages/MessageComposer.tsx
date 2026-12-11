@@ -6,6 +6,7 @@ import {
   usePluginComposerDefault,
 } from "./composer-default";
 import { ComposerForward, useComposerForward } from "./ComposerForward";
+import { MessageLinkPreviewOffer } from "./MessageLinkPreviewOffer";
 import { draftEditorId, traceDraft } from "../../shared/draft-diagnostics";
 import {
   soloModelPicksKey,
@@ -5219,6 +5220,18 @@ function Composer({
             )}
           </ComposerContext>
           <div className={styles.composerContent}>
+            {!editing.target && !submission && !value.forward && (
+              <MessageLinkPreviewOffer
+                key={`${scope}:${draftKey}:${draft}`}
+                text={draft}
+                scope={scope}
+                disabled={editingDisabled}
+                onInclude={(reference) => {
+                  saveDraft({ ...valueRef.current, forward: reference });
+                  input.current?.focus();
+                }}
+              />
+            )}
             {!editing.target && value.forward && (
               <ComposerForward
                 session={host}

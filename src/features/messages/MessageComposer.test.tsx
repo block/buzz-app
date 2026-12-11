@@ -20709,6 +20709,76 @@ it.each(["channel", "thread", "task"])(
     );
   },
 );
+it.each([true, false])(
+  "shares a pasted private message link as a saved preview only with consent (include=%s)",
+  async (include) => {
+    const h = await mountUploadComposer({
+      sourceMessages: true,
+      sourcePrivacy: "private",
+      destination: "other",
+    });
+    const id = h.owner.session.messages.send(
+      "channel",
+      "Private **source message**",
+    );
+    await waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+    const url = `buzz://message?channel=channel&id=${id}`;
+    fireEvent.paste(h.input(), {
+      clipboardData: {
+        getData: (type: string) => (type === "text/plain" ? url : ""),
+        items: [],
+      },
+    });
+    const choose = await screen.findByRole("button", {
+      name: "Include message",
+    });
+    // Pasting a link token leaves a space for the next word.
+    expect(h.input()).toHaveValue(`${url} `);
+    expect(screen.getByText(/This shares a saved copy/)).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Remove forwarded message" }),
+    ).not.toBeInTheDocument();
+    await waitFor(() => expect(h.send()).toBeEnabled());
+    fireEvent.click(
+      include ? choose : screen.getByRole("button", { name: "Link only" }),
+    );
+    if (include) {
+      await screen.findByText("source message", {
+        exact: false,
+        selector: "strong",
+      });
+      await waitFor(() => expect(h.send()).toBeEnabled());
+      expect(
+        screen.getByRole("button", { name: "Remove forwarded message" }),
+      ).toBeVisible();
+      expect(h.send()).toHaveAccessibleDescription(
+        /Everyone in #Random will be able to read/,
+      );
+    } else {
+      expect(
+        screen.queryByRole("button", { name: "Include message" }),
+      ).not.toBeInTheDocument();
+    }
+    fireEvent.click(h.send());
+    await waitFor(() => expect(h.publish).toHaveBeenCalledTimes(2));
+    const event = h.publish.mock.calls[1]?.[0];
+    const { readForward } = await import("../relay/forwarded-message");
+    if (include) {
+      expect(event && readForward(event)).toMatchObject({
+        note: url,
+        snapshot: {
+          id,
+          channelId: "channel",
+          content: "Private **source message**",
+        },
+      });
+    } else {
+      expect(event?.content).toBe(url);
+      expect(event && readForward(event)).toBeUndefined();
+    }
+  },
+);
+
 it("holds a reply typed in a task subthread under the thread's root and publishes it there", async () => {
   const root = "b".repeat(64);
   const invocation = "c".repeat(64);

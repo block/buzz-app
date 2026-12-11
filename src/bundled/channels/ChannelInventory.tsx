@@ -126,9 +126,12 @@ import {
   ChatCircleIcon,
   FolderSimpleIcon,
   MinusIcon,
+  PinIcon,
+  PinOffIcon,
   PlusIcon,
   XIcon,
 } from "../../shared/design-system/icons";
+import { usePinnedSidebarChannels } from "../../features/sidebar/sidebar-pins";
 import { ChannelReadMenuItem } from "./ChannelReadMenuItem";
 import { ChannelCopyLinkMenuItem } from "./ChannelCopyLinkMenuItem";
 import { ChannelSidebarItem } from "./ChannelSidebarItem";
@@ -218,6 +221,7 @@ type Inventory = {
   workspaceComposition: WorkspaceSidebarComposition;
   dmPreviews: ReadonlyMap<string, UnreadDmPreview>;
   frame: Pick<ComponentProps<typeof SidebarFrame>, "busy" | "launchPending">;
+  pinned: ReactNode;
   before: ReactNode;
   team(children: ReactNode): ReactNode;
   content: ReactNode;
@@ -730,13 +734,44 @@ export function ChannelInventory({
         return next;
       });
   }, []);
+  const pinnedChannels = usePinnedSidebarChannels(scope);
+  const hiddenDmSet = useMemo(
+    () => new Set([...hiddenDms.hiddenIds, ...dmVisibility.hidden]),
+    [hiddenDms.hiddenIds, dmVisibility.hidden],
+  );
+  const pinnedChannelRows = useMemo(() => {
+    if (!pinnedChannels.pinned.length) return [];
+    const byId = new Map<string, ChannelSummary>();
+    for (const channel of sidebarChannels) {
+      if (
+        channel.archived ||
+        (channel.channelType === "dm"
+          ? hiddenDmSet.has(channel.id)
+          : channel.hidden) ||
+        (chatsOnly && channel.channelType !== "solo")
+      )
+        continue;
+      byId.set(channel.id, channel);
+    }
+    const rows: ChannelSummary[] = [];
+    for (const id of pinnedChannels.pinned) {
+      const channel = byId.get(id);
+      if (channel) rows.push(channel);
+    }
+    return rows;
+  }, [pinnedChannels.pinned, sidebarChannels, hiddenDmSet, chatsOnly]);
+  const unpinnedSidebarChannels = useMemo(() => {
+    if (!pinnedChannelRows.length) return sidebarChannels;
+    const pinnedIds = new Set(pinnedChannelRows.map((channel) => channel.id));
+    return sidebarChannels.filter((channel) => !pinnedIds.has(channel.id));
+  }, [pinnedChannelRows, sidebarChannels]);
   const hasPages = !!pages;
   const cards = useMemo(
     () =>
       sidebarSections(
-        sidebarChannels,
+        unpinnedSidebarChannels,
         preferences.data,
-        new Set([...hiddenDms.hiddenIds, ...dmVisibility.hidden]),
+        hiddenDmSet,
         chatsOnly,
         new Set<string>(JSON.parse(activeDraftSections)),
         regions.managed,
@@ -744,10 +779,9 @@ export function ChannelInventory({
       ),
     [
       hasPages,
-      sidebarChannels,
+      unpinnedSidebarChannels,
       preferences.data,
-      hiddenDms.hiddenIds,
-      dmVisibility.hidden,
+      hiddenDmSet,
       chatsOnly,
       activeDraftSections,
       regions.managed,
@@ -1605,11 +1639,28 @@ export function ChannelInventory({
         </SoloChatMenuItems>,
       );
     }
+    const isPinnedToTop = pinnedChannels.isPinned(channel.id);
+    actions.push(
+      <MenuItem
+        key="pin-sidebar"
+        onClick={() => pinnedChannels.toggle(channel.id)}
+      >
+        <MenuIcon>
+          {isPinnedToTop ? <PinOffIcon size={14} /> : <PinIcon size={14} />}
+        </MenuIcon>
+        {isPinnedToTop ? "Unpin from top" : "Pin to top"}
+      </MenuItem>,
+    );
     if (preferences.starWritable && !regions.managed.has(channel.id)) {
       const currentSectionId = sectionKey.startsWith("group:")
         ? sectionKey.slice("group:".length)
-        : undefined;
-      const starred = sectionKey === "starred";
+        : sectionKey === "pinned"
+          ? preferences.data?.assignments[channel.id]
+          : undefined;
+      const starred =
+        sectionKey === "starred" ||
+        (sectionKey === "pinned" &&
+          (preferences.data?.starred.includes(channel.id) ?? false));
       const home = sidebarHome(channel);
       actions.push(
         <MenuSubmenu key="move-channel">
@@ -1856,11 +1907,18 @@ export function ChannelInventory({
     }
     return actions;
   };
+  const menuSections = useMemo(
+    () =>
+      pinnedChannelRows.length > 0
+        ? [{ key: "pinned", rows: pinnedChannelRows }, ...shownSections]
+        : shownSections,
+    [pinnedChannelRows, shownSections],
+  );
   const {
     rowMenu,
     open: openMenu,
     close: closeMenu,
-  } = useChannelRowMenu(shownSections, rowActions);
+  } = useChannelRowMenu(menuSections, rowActions);
   const [actionsMenuHandle] = useState(() => createMenuHandle());
   const openRowMenu = useCallback(
     (
@@ -1887,12 +1945,12 @@ export function ChannelInventory({
   const actionsRowMenu = rowMenu?.triggerId ? rowMenu : undefined;
   const contextRowMenu = rowMenu && !rowMenu.triggerId ? rowMenu : undefined;
   const actionsChannel = actionsRowMenu
-    ? shownSections
+    ? menuSections
         .find((section) => section.key === actionsRowMenu.sectionKey)
         ?.rows.find((channel) => channel.id === actionsRowMenu.channelId)
     : undefined;
   const contextChannel = contextRowMenu
-    ? shownSections
+    ? menuSections
         .find((section) => section.key === contextRowMenu.sectionKey)
         ?.rows.find((channel) => channel.id === contextRowMenu.channelId)
     : undefined;
@@ -1939,14 +1997,14 @@ export function ChannelInventory({
       const channelId = element.dataset.channelRowContext;
       const sectionKey = element.dataset.channelRowSection;
       if (!channelId || !sectionKey) return false;
-      const channel = shownSections
+      const channel = menuSections
         .find((section) => section.key === sectionKey)
         ?.rows.find((candidate) => candidate.id === channelId);
       if (!channel) return false;
       openRowMenu(channel, sectionKey);
       return true;
     },
-    [shownSections, openRowMenu],
+    [menuSections, openRowMenu],
   );
   const lastActionsMenu = useRef<
     { channelId: string; label: string; content: ReactNode } | undefined
@@ -2043,7 +2101,8 @@ export function ChannelInventory({
   const rowFocusTarget = useCallback(
     (channelId: string) => {
       const list = sidebar.list.current;
-      const row = activeChannelRows(list).find(
+      const frame = list?.closest<HTMLElement>("[data-sidebar-frame]");
+      const row = activeChannelRows(frame ?? list).find(
         (candidate) => candidate.dataset.channelId === channelId,
       );
       if (row) return row;
@@ -2392,6 +2451,87 @@ export function ChannelInventory({
             : undefined,
       busy: preferences.status === "loading" || startup.updating || undefined,
     },
+    pinned:
+      startup.ready && pinnedChannelRows.length > 0 ? (
+        <SectionRowContextMenu
+          sectionKey="pinned"
+          open={contextMenuOpen && contextRowMenu?.sectionKey === "pinned"}
+          activeMenu={
+            contextRowMenu?.sectionKey === "pinned"
+              ? activeContextMenu
+              : undefined
+          }
+          onOpenTarget={openContextForTarget}
+          onClose={closeRowMenu}
+          onClosed={handleContextMenuClosed}
+          onFinalFocus={rowMenuFinalFocus}
+        >
+          <ChannelSidebarRows open>
+            {pinnedChannelRows.map((channel) => {
+              const selected =
+                !preserveSidebar && current?.id === channel.id
+                  ? current.id
+                  : undefined;
+              const rowMenuMatches =
+                rowMenu?.channelId === channel.id &&
+                rowMenu.sectionKey === "pinned";
+              const rowContextOpen =
+                (rowMenuMatches && !rowMenu.triggerId) ||
+                (contextMenuPresent?.channelId === channel.id &&
+                  contextMenuPresent.sectionKey === "pinned");
+              const rowActionsOpen = rowMenuMatches && !!rowMenu.triggerId;
+              const identity =
+                channel.channelType === "dm"
+                  ? dmIdentity(channel.participants ?? [])
+                  : undefined;
+              return (
+                <ChannelSidebarItem
+                  profile={
+                    identity && "face" in identity
+                      ? dmProfiles.get(identity.face)
+                      : undefined
+                  }
+                  key={channel.id}
+                  channel={channel}
+                  chatIcon={
+                    channel.channelType === "solo" ? chatIcon : undefined
+                  }
+                  rowContributions={rowContributions}
+                  onHiddenChange={setRowHidden}
+                  session={queries}
+                  working={workingChannels.has(channel.id)}
+                  selected={composingMessage ? undefined : selected}
+                  held={
+                    movedId === channel.id ||
+                    actingOn === channel.id ||
+                    lifecycleDialog?.channel.id === channel.id
+                  }
+                  onSelect={select}
+                  navigation={navigator}
+                  pendingClick={pendingChatClick}
+                  onRename={
+                    channel.channelType === "solo" &&
+                    !renamingChat &&
+                    canEditLifetime(queries, channel)
+                      ? renameChat
+                      : undefined
+                  }
+                  onOpenThread={openActivityThread}
+                  onOpenMessage={openActivityMessage}
+                  onOpenWorkingAgent={openWorkingAgent}
+                  onOpenAgentActivity={openAgentActivity}
+                  menuEnabled
+                  actionsMenuHandle={actionsMenuHandle}
+                  actionsMenuOpen={rowActionsOpen}
+                  sectionKey="pinned"
+                  onOpenMenu={openRowMenu}
+                  menuOpen={rowContextOpen}
+                />
+              );
+            })}
+          </ChannelSidebarRows>
+        </SectionRowContextMenu>
+      ) : null,
     before: (
       <>
         <p role="status" className="sr-only">

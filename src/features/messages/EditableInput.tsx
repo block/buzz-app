@@ -82,6 +82,8 @@ import {
   composerCodeFence,
   composerFenceDelimiters,
   composerPrefixDelimiters,
+  composerJoinBackward,
+  composerJoinForward,
 } from "./composer-blocks";
 import { composerLinkLabel } from "./composer-link-label";
 import {
@@ -2869,6 +2871,7 @@ export function EditableInput({
           // character by the native path. Move the caret here instead.
           if (named !== event.key) return moveCaret(named, event);
           if (event.key === "Backspace" || event.key === "Delete") {
+            const backspace = event.key === "Backspace";
             if (!editable()) return false;
             if (
               deleteSelection(editor.state, (tr) =>
@@ -2877,39 +2880,32 @@ export function EditableInput({
             )
               return true;
             if (event.altKey || primary) return false;
-            if (selectAdjacentTable(event.key === "Backspace")) return true;
-            adjacent(event.key === "Backspace", false, false);
+            if (selectAdjacentTable(backspace)) return true;
+            adjacent(backspace, false, false);
             const { empty, $from } = editor.state.selection;
             if (
+              backspace &&
               empty &&
               $from.parent.type.spec.code &&
-              !$from.parentOffset &&
-              event.key === "Backspace"
+              !$from.parentOffset
             ) {
               toggleFormat("code_block");
               return true;
             }
-            // In chat, Backspace at an item's start drops its marker one
-            // level, as Shift+Tab does. joinBackward would instead merge the
-            // item into the one above as an indented second paragraph.
-            if (
-              current.current.markdownMode === "chat" &&
-              empty &&
-              !$from.parentOffset &&
-              event.key === "Backspace" &&
-              $from.depth > 1 &&
-              $from.node(-1).type === composerSchema.nodes.list_item &&
-              $from.index(-1) === 0 &&
-              liftListItem(composerSchema.nodes.list_item)(editor.state, (tr) =>
-                editor.dispatch(closeHistory(tr)),
-              )
-            )
-              return true;
+            const join =
+              current.current.markdownMode === "chat"
+                ? backspace
+                  ? composerJoinBackward
+                  : composerJoinForward
+                : backspace
+                  ? joinBackward
+                  : joinForward;
             if (
               editable() &&
-              (event.key === "Backspace" ? joinBackward : joinForward)(
+              join(
                 editor.state,
                 (tr) => editor.dispatch(closeHistory(tr)),
+                editor,
               )
             )
               return true;

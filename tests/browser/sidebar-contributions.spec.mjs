@@ -406,6 +406,28 @@ test.describe("plugin sidebar contributions", () => {
           collapsedCardBox.height -
           (collapsedSummaryBox.y + collapsedSummaryBox.height),
       ).toBeGreaterThan(0);
+
+      // Dragging an unpadded headerless card keeps its preview aligned to the
+      // card width rather than overhanging by the host padding on each side.
+      await headerlessBody.scrollIntoViewIfNeeded();
+      await expect(headerlessBody).toBeInViewport({ ratio: 1 });
+      const dragCardBox = await headerlessCard.boundingBox();
+      if (!dragCardBox)
+        throw new Error("Headerless unpadded card bounds unavailable for drag");
+      const grabX = dragCardBox.x + dragCardBox.width / 2;
+      const grabY = dragCardBox.y + dragCardBox.height / 2;
+      await page.mouse.move(grabX, grabY);
+      await page.mouse.down();
+      await page.mouse.move(grabX, grabY - 12, { steps: 3 });
+      await expect(headerlessCard).toHaveAttribute("data-section-dragging");
+      const previewBox = await page
+        .locator("[data-card-drag-preview]")
+        .boundingBox();
+      await page.mouse.up();
+      await expect(page.locator("[data-section-dragging]")).toHaveCount(0);
+      if (!previewBox) throw new Error("Unpadded drag preview is unavailable");
+      expect(Math.abs(previewBox.x - dragCardBox.x)).toBeLessThan(1);
+      expect(Math.abs(previewBox.width - dragCardBox.width)).toBeLessThan(1);
     },
   );
 

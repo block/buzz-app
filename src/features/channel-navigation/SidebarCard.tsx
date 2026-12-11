@@ -303,6 +303,7 @@ function HeaderlessCard({
     groupIndex,
     accepts: [],
     headerless: true,
+    unpadded,
   });
   return (
     <SidebarCardFrame {...frame} headerless unpadded={unpadded}>

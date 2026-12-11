@@ -416,6 +416,11 @@
 .cardDragOverlay[data-fit] {
   block-size: auto;
 }
+/* An unpadded headerless card's body already spans the card width, so the
+   overlay needs no negative inline margin to reach the card edges. */
+.cardDragOverlay[data-fit][data-unpadded] {
+  margin-inline: 0;
+}
 .cardDragHeader {
   padding: var(--space-1) var(--space-2);
 }

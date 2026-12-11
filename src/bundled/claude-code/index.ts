@@ -7,7 +7,7 @@ import { repositoriesContext } from "../../features/communities/repositories";
 import { isTauri } from "@tauri-apps/api/core";
 import { type ComponentType, createElement } from "react";
 import { pubkeyOf } from "../../features/agents/membership";
-import { ownerReads, readyOwnerReads } from "../../features/agents/reads";
+import { ownerReads, readyAgentReads } from "../../features/agents/reads";
 import { withProviderWords } from "../../features/agents/failure-words";
 import { PROTECTED_NEEDS, refusedByBuzz } from "./auth";
 import type { PluginModule } from "../../plugins/api";
@@ -225,7 +225,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     undefined,
     undefined,
     (agent, signal, channelId) =>
-      readyOwnerReads(
+      readyAgentReads(
         agents.relay(agent.key),
         agent,
         signal,

@@ -128,16 +128,21 @@ vi.mock("./InlineThreadSheet", () => ({
     rootId,
     messageId,
     close,
+    onResolvedRoot,
   }: {
     channelId: string;
     rootId: string;
     messageId?: string;
     close(): void;
+    onResolvedRoot?: (rootId: string) => void;
   }) => (
     <section aria-label="Inline thread">
       {`${rootId} in ${channelId} at ${messageId ?? rootId}`}
       <button type="button" onClick={close}>
         Close thread
+      </button>
+      <button type="button" onClick={() => onResolvedRoot?.("root")}>
+        Resolve root
       </button>
     </section>
   ),
@@ -816,6 +821,14 @@ it.each(["inline", "side"] as const)(
       expect(
         screen.getByText("conversation in alpha", { exact: false }),
       ).toBeVisible();
+      // Without its root, a reply reads as the root until the thread finds
+      // the real one, and stays the message the sheet opens at.
+      expect(openMessage({ channelId: "beta", messageId: "reply" })).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: "Resolve root" }));
+      expect(
+        screen.getByRole("region", { name: "Inline thread" }),
+      ).toHaveTextContent("root in beta at reply");
+      act(() => workspace.current?.closeMessage());
     } else {
       act(() => workspace.current?.closeMessage());
       expect(

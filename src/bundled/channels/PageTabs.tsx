@@ -497,6 +497,7 @@ export function PageTabs({
   const sheetOwner = JSON.stringify([scope, id, primaryTarget]);
   const [sheetState, setSheet] = useState<Sheet>();
   const sheetKey = useRef(0);
+  const [asideCloses, setAsideCloses] = useState(0);
   const sheetTrigger = useRef<HTMLElement | null>(null);
   const hasThreadTab = (channelId: string, rootId: string) =>
     !!threadTab(tabState.tabs, channelId, rootId);
@@ -517,11 +518,14 @@ export function PageTabs({
       { kind: "thread" },
       {
         hasTab: hasThreadTab(channelId, rootId),
+        // As in Channels, another Solo chat's thread opens in a tab.
         canHold:
           holdsSheet &&
           secondary.selectedMain === "conversation" &&
           !covered &&
-          secondary.canOpenThread(channelId),
+          secondary.canOpenThread(channelId) &&
+          channels.find((channel) => channel.id === channelId)?.channelType !==
+            "solo",
       },
     ) === "inline";
   const showSheet = (
@@ -530,10 +534,16 @@ export function PageTabs({
     messageId: string | undefined,
     intent?: "reply",
   ) => {
-    sheetTrigger.current =
+    // A floating aside paints over the sheet, so it closes; focus can't go
+    // back into it after.
+    const active =
       document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null;
+    sheetTrigger.current = active?.closest('[data-workspace-aside="floating"]')
+      ? null
+      : active;
+    setAsideCloses((count) => count + 1);
     // Reply on a row answers its thread, so a reply the thread's draft was
     // aimed at before is dropped, as a tab's reply request drops it.
     if (intent === "reply")
@@ -551,6 +561,23 @@ export function PageTabs({
       rootId,
       ...(messageId && messageId !== rootId && { messageId }),
     });
+  };
+  // A message opened without its thread's root reads as the root until the
+  // thread finds the real one. The message stays the one revealed; a tab
+  // that already shows the real thread takes it over, as in Channels.
+  const resolveSheetRoot = (key: number, rootId: string) => {
+    const open = sheetState;
+    if (!open || open.key !== key || open.rootId === rootId) return;
+    const messageId = open.messageId ?? open.rootId;
+    if (hasThreadTab(open.channelId, rootId)) {
+      setSheet(undefined);
+      opening.current(
+        { channelId: open.channelId, threadId: rootId, messageId },
+        { keep: true },
+      );
+      return;
+    }
+    setSheet({ ...open, rootId, messageId });
   };
   const closeSheet = () => {
     setSheet(undefined);
@@ -778,6 +805,7 @@ export function PageTabs({
                           open={workspace.asideOpen}
                           onOpenChange={workspace.onAsideOpenChange}
                           onFloatingChange={workspace.onAsideFloatingChange}
+                          closeFloating={asideCloses}
                         >
                           {primaryTab &&
                           primaryChannel &&
@@ -865,20 +893,19 @@ export function PageTabs({
                                       }
                                       moveToTab={() => {
                                         setSheet(undefined);
-                                        opening.current({
-                                          channelId: sheet.channelId,
-                                          threadId: sheet.rootId,
-                                          ...(sheet.messageId && {
-                                            messageId: sheet.messageId,
-                                          }),
-                                        });
+                                        opening.current(
+                                          {
+                                            channelId: sheet.channelId,
+                                            threadId: sheet.rootId,
+                                            ...(sheet.messageId && {
+                                              messageId: sheet.messageId,
+                                            }),
+                                          },
+                                          { keep: true },
+                                        );
                                       }}
                                       onResolvedRoot={(rootId) =>
-                                        setSheet((open) =>
-                                          open?.key === sheet.key
-                                            ? { ...open, rootId }
-                                            : open,
-                                        )
+                                        resolveSheetRoot(sheet.key, rootId)
                                       }
                                     />
                                   )

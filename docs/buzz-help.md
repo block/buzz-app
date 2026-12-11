@@ -77,7 +77,8 @@ if that desktop app is up and running.
   that card's list open. Use **Back** or press **Escape** in the list to return
   to the main sidebar.
 - **Threads and tabs**: threads, Canvas, profiles and link panels open by default
-  as a sheet over the conversation's message box; Back or **X** closes it. **Move to
+  as a sheet over the conversation's message box; Back or **X** closes it (on a
+  page such as a task page, only **X** does: Back leaves the page). **Move to
   side panel** on the sheet moves its content into a tab on the right. To open them as tabs
   instead, set **Settings → Appearance → Open threads in** to **Side pane** or
   **Main pane**. A thread opened from the side pane, as from a link in a thread

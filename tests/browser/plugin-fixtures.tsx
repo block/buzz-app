@@ -299,19 +299,21 @@ export const fixturePlugins: readonly BundledPlugin[] = [
         const off = params.getAll("row-button-off");
         ctx.panels.register({
           id: "row-button-panel",
-          title: "New Lead",
+          title: "New sketch",
           matches: () => false,
           channelPlacement: "side",
           channelMenu: {
-            label: "New Lead",
+            label: "New sketch",
             eligible: () => !params.has("row-button-ineligible"),
             rowButton: {
-              text: "Lead",
+              text: "Sketch",
               eligible: (channel) => !off.includes(channel.id),
             },
           },
           component: ({ target }) => (
-            <p data-fixture-row-button-panel={target}>New Lead for {target}</p>
+            <p data-fixture-row-button-panel={target}>
+              New sketch for {target}
+            </p>
           ),
         });
       },

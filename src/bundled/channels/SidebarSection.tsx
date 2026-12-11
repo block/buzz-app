@@ -10,7 +10,6 @@ import { FadingLabel } from "./FadingLabel";
 import {
   useEffect,
   useId,
-  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -50,8 +49,6 @@ import {
 } from "../../features/popout/second-window";
 import {
   sideWindowCapable,
-  sideWindowMount,
-  sideWindowPick,
   sideWindowSections,
 } from "../../features/popout/side-window";
 import { SidebarStarIcon } from "./SidebarStarIcon";
@@ -65,9 +62,6 @@ import {
   useSidebarUnreadsFirst,
 } from "./SidebarUnreadsFirst";
 import { SidebarCardFrame } from "./SidebarCardFrame";
-import { SideWindowRoute } from "./side-window-route";
-import { PortalContainer } from "../../shared/design-system/ui/portal-container";
-import { createPortal } from "react-dom";
 import { SidebarSectionSubnav, useSidebarSubnav } from "./SidebarSectionSubnav";
 import styles from "./Channels.module.css";
 
@@ -237,21 +231,6 @@ export function SidebarSection({
     sideScope ? sideWindow.shows(sideScope) : false,
   );
   const moved = !secondaryWindow && inSide && sideOpen;
-  const sideMount = useSyncExternalStore(
-    sideWindowMount.subscribe,
-    sideWindowMount.snapshot,
-  );
-  const sidePick = useSyncExternalStore(
-    sideWindowPick.subscribe,
-    sideWindowPick.snapshot,
-  );
-  const sideRoute = useMemo(() => {
-    const entry = sidePick.history[sidePick.index];
-    return {
-      selected: typeof entry === "string" ? entry : undefined,
-      open: sideWindowPick.open,
-    };
-  }, [sidePick]);
   const inSubnav = subnav?.card === sectionKey;
   const titleLabel = (
     <span className={styles.sectionLabel}>
@@ -500,9 +479,9 @@ export function SidebarSection({
     </>
   );
   // The side window shows only the sections moved into it.
-  if (secondaryWindow ? !inSide : moved && !sideMount) return null;
-  const sized = moved ? undefined : heightScope;
-  const card = (
+  if (secondaryWindow ? !inSide : moved) return null;
+  const sized = heightScope;
+  return (
     <SidebarCardFrame
       sectionKey={sectionKey}
       dropRef={dropRef}
@@ -607,17 +586,6 @@ export function SidebarSection({
       )}
     </SidebarCardFrame>
   );
-  // Drawn in the side window, with main's menus and saved choices, while it shows this card.
-  return moved && sideMount
-    ? createPortal(
-        <PortalContainer.Provider value={sideMount.ownerDocument.body}>
-          <SideWindowRoute.Provider value={sideRoute}>
-            {card}
-          </SideWindowRoute.Provider>
-        </PortalContainer.Provider>,
-        sideMount,
-      )
-    : card;
 }
 
 function ResizableRows({

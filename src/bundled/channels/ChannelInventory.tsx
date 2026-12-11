@@ -45,10 +45,6 @@ import { prepareSoloMove } from "../../features/channel-navigation/solo-navigati
 import { eligibleSolo } from "../../features/solo/labels";
 import { WorkspaceSettings } from "../../features/solo/WorkspaceSettings";
 import { PortalContainer } from "../../shared/design-system/ui/portal-container";
-import {
-  sideWindowMount,
-  sideWindowPick,
-} from "../../features/popout/side-window";
 import { isElement } from "../../shared/dom-realm";
 import {
   resetNewChatProject,
@@ -256,16 +252,6 @@ const emptySidebarSections: SidebarSections = {
 };
 
 /** Channel data, actions and notices; the primary sidebar owns their framing. */
-/** The side window's page while it shows this row, so the row's menus and dialogs open there. */
-function rowLayerContainer(channelId: string, sectionKey: string) {
-  const mount = sideWindowMount.snapshot();
-  return mount?.querySelector(
-    `[data-channel-row-context="${CSS.escape(channelId)}"][data-channel-row-section="${CSS.escape(sectionKey)}"]`,
-  )
-    ? mount.ownerDocument.body
-    : null;
-}
-
 /** Where focus goes when a conversation's row is gone from its card: the
  * card's last row still showing, which sat above it, or its heading when the
  * card is collapsed or shows none. Undefined once the card itself is gone. */
@@ -904,11 +890,10 @@ export function ChannelInventory({
   }, []);
   const openChatTool = (
     channel: ChannelSummary,
-    sectionKey: string,
     kind: NonNullable<typeof chatTool>["kind"],
   ) => {
     const visit = navigator.snapshot().attempt.signal;
-    const container = rowLayerContainer(channel.id, sectionKey);
+    const container = null;
     requestAnimationFrame(() => {
       if (mounted.current && !visit.aborted)
         setChatTool({ channel, kind, visit, container });
@@ -960,16 +945,8 @@ export function ChannelInventory({
     trigger: RefObject<HTMLButtonElement | null>;
     container: HTMLElement | null;
   }>();
-  const newChat = (
-    placement: Pick<SoloDraft, "project" | "starred"> = {},
-    origin?: Element,
-  ) => {
+  const newChat = (placement: Pick<SoloDraft, "project" | "starred"> = {}) => {
     if (relay.snapshot().session !== queries) return;
-    // A card drawn in the side window starts its chat there.
-    if (origin && origin.ownerDocument !== document) {
-      sideWindowPick.openDraft(placement);
-      return;
-    }
     const current = navigator.snapshot().entry.target;
     const destination = resumeSoloDraftTarget(scope, current, placement);
     if (destination === current) {
@@ -1607,9 +1584,9 @@ export function ChannelInventory({
           session={queries}
           channel={channel}
           includeChannelControls={false}
-          onSettings={() => openChatTool(channel, sectionKey, "settings")}
-          onShare={() => openChatTool(channel, sectionKey, "share")}
-          onConvert={() => openChatTool(channel, sectionKey, "convert")}
+          onSettings={() => openChatTool(channel, "settings")}
+          onShare={() => openChatTool(channel, "share")}
+          onConvert={() => openChatTool(channel, "convert")}
           onRename={
             canEditLifetime(queries, channel)
               ? () => setRenamingChat(channel.id)
@@ -1973,10 +1950,7 @@ export function ChannelInventory({
       }
     | undefined
   >(undefined);
-  const actionsContainer =
-    actionsChannel && actionsRowMenu
-      ? rowLayerContainer(actionsChannel.id, actionsRowMenu.sectionKey)
-      : null;
+  const actionsContainer = null;
   useLayoutEffect(() => {
     if (actionsChannel && actionsMenuContent !== undefined) {
       lastActionsMenu.current = {
@@ -1986,7 +1960,7 @@ export function ChannelInventory({
         container: actionsContainer,
       };
     }
-  }, [actionsChannel, actionsMenuContent, actionsContainer]);
+  }, [actionsChannel, actionsMenuContent]);
   const activeActionsMenu = actionsChannel
     ? {
         channelId: actionsChannel.id,
@@ -2352,7 +2326,7 @@ export function ChannelInventory({
       menuAnchor={menuAnchor}
       choose={(action, trigger) => {
         if (relay.snapshot().session !== queries) return;
-        if (action === "chat") newChat(placement, trigger);
+        if (action === "chat") newChat(placement);
         else if (action === "channel") {
           createChannelTrigger.current = trigger;
           setInitialStarred(!!placement.starred);
@@ -2668,9 +2642,7 @@ export function ChannelInventory({
                               aria-label="New Solo chat"
                               title="New chat"
                               icon={<PlusIcon size={15} strokeWidth={2.5} />}
-                              onClick={(event) =>
-                                newChat({}, event.currentTarget)
-                              }
+                              onClick={() => newChat()}
                             />
                           ) : null
                         }

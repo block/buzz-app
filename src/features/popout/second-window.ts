@@ -36,7 +36,9 @@ type Message =
   | { type: "open"; scope?: string | undefined }
   | { type: "closed" }
   | { type: "close" }
-  | { type: "focus" };
+  | { type: "focus" }
+  /** The person clicked or typed in main, so main keeps focus. */
+  | { type: "busy" };
 
 const channelName = "buzz.side-window";
 type Listener = () => void;
@@ -45,6 +47,7 @@ let open = secondaryWindow;
 /** The community the side window's sidebar shows, as its sidebar scope. */
 let shown: string | undefined;
 let channel: BroadcastChannel | undefined;
+let mainBusy = false;
 
 function setOpen(next: boolean, scope = next ? shown : undefined) {
   if (open === next && shown === scope) return;
@@ -74,7 +77,7 @@ function focusSelf() {
   else window.focus();
 }
 
-if (typeof BroadcastChannel !== "undefined") {
+if (typeof BroadcastChannel !== "undefined" && typeof window !== "undefined") {
   channel = new BroadcastChannel(channelName);
   channel.onmessage = (event: MessageEvent<Message>) => {
     const message = event.data;
@@ -82,6 +85,7 @@ if (typeof BroadcastChannel !== "undefined") {
       if (message.type === "ping") post({ type: "open", scope: shown });
       else if (message.type === "close") closeSelf();
       else if (message.type === "focus") focusSelf();
+      else if (message.type === "busy") mainBusy = true;
       return;
     }
     if (message.type === "open") setOpen(true, message.scope);
@@ -90,12 +94,25 @@ if (typeof BroadcastChannel !== "undefined") {
   if (secondaryWindow) {
     // Main reacts to the window opening (its sidebar changes) and can take
     // focus back; come forward once it has.
-    window.addEventListener("load", () => setTimeout(focusSelf, 400), {
-      once: true,
-    });
+    window.addEventListener(
+      "load",
+      () =>
+        setTimeout(() => {
+          if (!mainBusy) focusSelf();
+        }, 400),
+      { once: true },
+    );
     post({ type: "open" });
     window.addEventListener("pagehide", () => post({ type: "closed" }));
-  } else post({ type: "ping" });
+  } else {
+    post({ type: "ping" });
+    // While the side window loads, a click or key in main means main keeps focus.
+    const busy = () => {
+      if (open) post({ type: "busy" });
+    };
+    window.addEventListener("pointerdown", busy, true);
+    window.addEventListener("keydown", busy, true);
+  }
 }
 
 // The native window can close without its page saying so.

@@ -904,6 +904,11 @@ pub(crate) fn watch_refusals<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
         loop {
             match refused.recv().await {
                 Ok(refusal) => {
+                    let _ = app.emit_to(
+                        crate::popout_window::SIDE_LABEL,
+                        "relay-refusal",
+                        refusal.clone(),
+                    );
                     let _ = app.emit_to("main", "relay-refusal", refusal);
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}

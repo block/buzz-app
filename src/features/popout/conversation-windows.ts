@@ -7,11 +7,7 @@ export type ConversationTarget = Readonly<{
   channelId: string;
   threadId?: string;
 }>;
-/** The side window: the sidebar sections moved out of main, with their own conversation pane. */
-export type ListTarget = Readonly<{ side: true }>;
-export type WindowTarget = ConversationTarget | ListTarget;
-export const isListTarget = (target: WindowTarget): target is ListTarget =>
-  "side" in target;
+export type WindowTarget = ConversationTarget;
 export type ConversationWindow = Readonly<{
   key: string;
   target: WindowTarget;
@@ -28,9 +24,7 @@ const listeners = new Set<Listener>();
 let windows: readonly ConversationWindow[] = [];
 
 const keyOf = (target: WindowTarget) =>
-  isListTarget(target)
-    ? "side"
-    : `${target.channelId}:${target.threadId ?? ""}`;
+  `${target.channelId}:${target.threadId ?? ""}`;
 
 function publish(next: readonly ConversationWindow[]) {
   windows = next;
@@ -138,19 +132,14 @@ export function openConversationWindow(
     open.view.focus();
     return true;
   }
-  const size = isListTarget(target)
-    ? "width=1000,height=800"
-    : "width=560,height=760";
+  const size = "width=560,height=760";
   // WebKit hands Tauri an empty URL for open(""), which Tauri can't parse
   // and so denies; about:blank is the one URL the native side admits.
   const view = from.open("about:blank", "", size);
   if (!view) return false;
   view.document.title = label;
-  // Lets plugin and theme CSS tell the window apart: `[data-buzz-window="side"]`.
-  view.document.documentElement.setAttribute(
-    WINDOW_ATTRIBUTE,
-    isListTarget(target) ? "side" : "conversation",
-  );
+  // Lets plugin and theme CSS tell the window apart: `[data-buzz-window="conversation"]`.
+  view.document.documentElement.setAttribute(WINDOW_ATTRIBUTE, "conversation");
   const root = view.document.createElement("div");
   root.dataset.conversationWindow = "";
   root.style.cssText =

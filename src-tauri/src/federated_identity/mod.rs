@@ -930,6 +930,8 @@ impl FederatedIdentity {
         tauri::async_runtime::spawn(async move {
             while changes.changed().await.is_ok() {
                 let snapshot = changes.borrow_and_update().clone();
+                // The side window signs in through the same identity.
+                let _ = app.emit_to(crate::popout_window::SIDE_LABEL, event, snapshot.clone());
                 let _ = app.emit_to("main", event, snapshot);
             }
         });

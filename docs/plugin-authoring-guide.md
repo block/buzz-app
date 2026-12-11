@@ -636,11 +636,11 @@ this renderer claimed, where `matches` returned true and it won on `order`,
 once per link before the card renders, so it must be synchronous and
 side-effect free; the card is its final size on the first frame.
 
-A rail's row is large when any card in it can only be large or prefers
-large. Then every card that can draw large does, and the rest, including the
-host's file and audio cards, stay small at the top of the row. Otherwise
-every card is small. The composer follows the same rules as a message, and
-photos and videos, which stay out of the rail, don't count. The host passes
+A card draws large when it can only be large or prefers large, and small
+otherwise, whatever the cards beside it draw. Large cards get a rail of their
+own, so a small card never sits beside a large one: in a message it follows
+the photos and the small rail, and in the composer it sits above the draft's
+other attachments. The host passes
 `size` only as one the card declared and ignores keys it doesn't know, so a
 later size or hint won't change what your renderer gets. A card that can only
 be large, on a surface that can't fit large, gets the host's own small link

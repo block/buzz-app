@@ -56,17 +56,9 @@ export function cardChoice(
   return choice;
 }
 
-/** Whether a rail's row is large: some card in it can only be large, or
- * prefers it. Cards the host draws, such as files, are small only and don't
- * count. */
-export const largeRow = (choices: readonly (CardChoice | undefined)[]) =>
-  choices.some(
-    (choice) =>
-      choice?.large !== undefined &&
-      (!choice.small || choice.prefer === "large"),
-  );
-
-/** The size a card gets in its row: large when the row is and the card can
- * be, otherwise small. Only a size the card declared. */
-export const cardSize = (choice: CardChoice, large: boolean) =>
-  large && choice.large !== undefined ? "large" : "small";
+/** The size a card draws: large when it can only be large or prefers it,
+ * otherwise small. Only ever a size the card declared. */
+export const cardSize = (choice: CardChoice) =>
+  choice.large !== undefined && (!choice.small || choice.prefer === "large")
+    ? "large"
+    : "small";

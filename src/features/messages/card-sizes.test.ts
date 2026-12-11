@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { LinkPreviewRenderer } from "../conversation/contracts";
-import { type CardChoice, cardChoice, cardSize, largeRow } from "./card-sizes";
+import { type CardChoice, cardChoice, cardSize } from "./card-sizes";
 
 const renderer = (
   sizes: LinkPreviewRenderer["sizes"],
@@ -63,35 +63,16 @@ describe("cardChoice", () => {
   });
 });
 
-describe("the row rule", () => {
-  const largeOnly: CardChoice = { small: false, large: 1.5, prefer: "small" };
+describe("a card's size", () => {
   const flexible: CardChoice = { small: true, large: 1.5, prefer: "small" };
-  const prefersLarge: CardChoice = { ...flexible, prefer: "large" };
-  const smallOnly: CardChoice = {
-    small: true,
-    large: undefined,
-    prefer: "small",
-  };
-  const sizes = (choices: CardChoice[]) => {
-    const large = largeRow(choices);
-    return choices.map((choice) => cardSize(choice, large));
-  };
 
-  it("is large when a card can only be large or prefers it, and upgrades every card that can be", () => {
-    expect(sizes([largeOnly, flexible, smallOnly])).toEqual([
-      "large",
-      "large",
-      "small",
-    ]);
-    expect(sizes([prefersLarge, flexible, smallOnly])).toEqual([
-      "large",
-      "large",
-      "small",
-    ]);
+  it("is large when the card can only be large or prefers it", () => {
+    expect(cardSize({ ...flexible, small: false })).toBe("large");
+    expect(cardSize({ ...flexible, prefer: "large" })).toBe("large");
   });
 
-  it("is small otherwise", () => {
-    expect(sizes([flexible, smallOnly])).toEqual(["small", "small"]);
-    expect(largeRow([undefined, smallOnly])).toBe(false);
+  it("is small otherwise, whatever the cards beside it draw", () => {
+    expect(cardSize(flexible)).toBe("small");
+    expect(cardSize({ ...flexible, large: undefined })).toBe("small");
   });
 });

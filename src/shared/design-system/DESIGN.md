@@ -136,11 +136,11 @@ gallery, forwards and the details reader keep the attachment list.
 
 A rail renderer's `sizes(url)` can let a link's card draw large: 15rem
 (`--rail-large-height`) tall and as wide as its declared shape held between
-0.6 and 2, narrowed to the column. A row is large when any card in it can
-only be large or prefers large; then every card that can be large is, and
-the rest, file and audio cards included, keep the small slot at the top of
-the row. Otherwise the row is small. The composer follows the same rules, and
-photos and videos don't count. The size comes from what the renderers
+0.6 and 2, narrowed to the column. A card is large when it can only be
+large or prefers large, and small otherwise. Large cards get a rail of their
+own, so small cards, file and audio cards included, never sit beside one: in
+a message the large rail comes after the photos and the small rail, and in
+the composer it sits above the draft's other attachments. The size comes from what the renderers
 declare, so it is right on the first frame and never changes.
 
 ## Introductions

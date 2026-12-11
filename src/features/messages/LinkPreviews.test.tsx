@@ -16,7 +16,7 @@ import type {
   LinkPreviewRenderer,
 } from "../conversation/contracts";
 import { TargetOpenerProvider } from "../conversation/opener";
-import { LinkPreviews, RailSlot } from "./LinkPreviews";
+import { LargeRailTarget, LinkPreviews, RailSlot } from "./LinkPreviews";
 
 afterEach(() => {
   cleanup();
@@ -102,7 +102,7 @@ it("tells only cards whose renderer opts into the rail which slot they get", () 
   expect(screen.getByText("https://free.example/ own size")).toBeTruthy();
 });
 
-it("draws a mixed rail by the row rule, the same in the composer as in a message", () => {
+it("draws large cards in a rail of their own, after the small rail in a message and in the composer's large rail target", () => {
   const sized = ({ url, size }: LinkPreviewProps) => (
     <span>
       {url} {size}
@@ -126,17 +126,20 @@ it("draws a mixed rail by the row rule, the same in the composer as in a message
   const links = ["frame", "chart", "issue"].map((id) => ({
     url: `https://${id}.example/`,
   }));
-  const slots = () =>
-    [...document.querySelectorAll("[data-rail-slot]")].map((slot) => [
-      slot.textContent,
-      slot.getAttribute("data-rail-slot"),
+  const rails = (within: ParentNode = document) =>
+    [...within.querySelectorAll("[role=group]")].map((rail) => [
+      rail.getAttribute("aria-label"),
+      [...rail.querySelectorAll("[data-rail-slot]")].map((slot) => [
+        slot.textContent,
+        slot.getAttribute("data-rail-slot"),
+      ]),
     ]);
-  const expected = [
+  const small = [
     ["notes.md", "small"],
-    ["https://frame.example/ large", "large"],
-    ["https://chart.example/ large", "large"],
+    ["https://chart.example/ small", "small"],
     ["https://issue.example/ small", "small"],
   ];
+  const large = [["https://frame.example/ large", "large"]];
   const file = <RailSlot key="file">notes.md</RailSlot>;
   const view = render(
     <LinkPreviews
@@ -147,16 +150,27 @@ it("draws a mixed rail by the row rule, the same in the composer as in a message
       attachments={[file]}
     />,
   );
-  expect(slots()).toEqual(expected);
+  expect(rails()).toEqual([
+    ["Link previews and attachments", small],
+    ["Large link previews", large],
+  ]);
+  const target = document.createElement("div");
+  document.body.append(target);
   view.rerender(
-    <LinkPreviews
-      links={links}
-      registry={registry}
-      onOpenLink={() => true}
-      attachments={[file]}
-    />,
+    <LargeRailTarget.Provider value={target}>
+      <LinkPreviews
+        links={links}
+        registry={registry}
+        onOpenLink={() => true}
+        attachments={[file]}
+      />
+    </LargeRailTarget.Provider>,
   );
-  expect(slots()).toEqual(expected);
+  expect(rails(view.container)).toEqual([
+    ["Link previews and attachments", small],
+  ]);
+  expect(rails(target)).toEqual([["Large link previews", large]]);
+  target.remove();
 });
 
 it("draws every link's card and opens links through the host", () => {

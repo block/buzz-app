@@ -277,10 +277,10 @@ export type LinkPreviewRenderer = Readonly<{
    * only for links this renderer claimed, where `matches` returned true and
    * it won on `order`, once per link before the card renders, so it must be
    * synchronous and side-effect free. Undefined means small only. Honoured
-   * only with `rail`. A rail's row is large when any card in it can only be
-   * large or prefers large; then every card that can be large is, and the
-   * rest, including the host's file and audio cards, stay small at the top
-   * of the row. Otherwise every card is small. The composer follows the same
+   * only with `rail`. A card draws large when it can only be large or
+   * prefers large, and small otherwise, whatever the cards beside it draw.
+   * Large cards get a rail of their own apart from the small ones, the
+   * host's file and audio cards included. The composer follows the same
    * rules. The host passes only a size the card declared, and ignores keys
    * it doesn't know, so later sizes and hints won't change what an existing
    * renderer gets. A card that can only be large, where a surface can't fit

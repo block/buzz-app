@@ -2,6 +2,7 @@ import {
   type CSSProperties,
   type ReactNode,
   type SyntheticEvent,
+  createContext,
   useCallback,
   useContext,
   useEffect,
@@ -11,6 +12,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { createPortal } from "react-dom";
 import { resolveMatch, type Contribution } from "../../plugins/contributions";
 import {
   ContributionBoundary,
@@ -30,7 +32,7 @@ import { ScrollRow } from "../../shared/design-system/ui/ScrollRow";
 import { combineStatuses, linkPreviewStatus } from "./link-preview-status";
 import type { PreviewLink } from "./preview-links";
 import { briefOf } from "./live-media";
-import { cardChoice, cardSize, largeRow } from "./card-sizes";
+import { cardChoice, cardSize } from "./card-sizes";
 import styles from "./LinkPreviews.module.css";
 
 /** A message previews this many of its links; the rest stay plain links. */
@@ -44,6 +46,43 @@ const noRegistry: ContributionReader<LinkPreviewRenderer> = {
   snapshot: noSnapshot,
   subscribe: noSubscribe,
 };
+
+/** Where a host puts the large cards' rail instead of right after the small
+ * one: the composer keeps it apart from its attachments' row. */
+export const LargeRailTarget = createContext<HTMLElement | null>(null);
+
+/** The rail of a message's or draft's large cards, apart from the small one,
+ * so a small card never sits beside a large one. */
+function LargeRail({
+  rail,
+  drawn,
+  sent,
+  align,
+  children,
+}: {
+  rail(node: HTMLDivElement | null): void;
+  drawn: boolean;
+  sent: boolean;
+  align: "start" | "end";
+  children: ReactNode;
+}) {
+  const target = useContext(LargeRailTarget);
+  const row = (
+    <ScrollRow
+      ref={rail}
+      className={`${styles.rail} ${styles.previews}`}
+      role="group"
+      aria-label="Large link previews"
+      data-large-rail=""
+      data-drawn={drawn ? "" : undefined}
+      data-sent={sent ? "" : undefined}
+      data-align={align}
+    >
+      {children}
+    </ScrollRow>
+  );
+  return target ? createPortal(row, target) : row;
+}
 
 /** The small slot of a preview rail, which clips the card it holds. */
 export function RailSlot({
@@ -287,7 +326,12 @@ export function LinkPreviews({
       status === "ready" ? [[key, cardChoice(renderer, url)] as const] : [],
     ),
   );
-  const large = largeRow([...choices.values()]);
+  const sizeOf = (key: string) => {
+    const choice = choices.get(key);
+    return choice && cardSize(choice);
+  };
+  const largeCards = cards.filter(({ key }) => sizeOf(key) === "large");
+  const smallCards = cards.filter(({ key }) => sizeOf(key) !== "large");
   const [contents, setContents] = useState<
     ReadonlyMap<string, LinkPreviewContent>
   >(() => new Map());
@@ -325,28 +369,35 @@ export function LinkPreviews({
       .map(({ id }) => id),
   );
   const container = useRef<HTMLDivElement>(null);
+  const largeContainer = useRef<HTMLDivElement | null>(null);
+  const [largeRail] = useState(() => (node: HTMLDivElement | null) => {
+    largeContainer.current = node;
+  });
   useLayoutEffect(() => {
-    const root = container.current;
-    if (!root) return;
+    const roots = [container.current, largeContainer.current].filter(
+      (root) => root !== null,
+    );
     const measure = () =>
       setBlank(
-        [
-          ...root.querySelectorAll<HTMLElement>(
-            ":scope > [data-link-preview-card]",
-          ),
-        ]
+        roots
+          .flatMap((root) => [
+            ...root.querySelectorAll<HTMLElement>(
+              ":scope > [data-link-preview-card]",
+            ),
+          ])
           .filter((card) => !draws(card))
           .map((card) => card.dataset.linkPreviewCard)
           .join("\n"),
       );
     measure();
     const observer = new MutationObserver(measure);
-    observer.observe(root, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["hidden"],
-    });
+    for (const root of roots)
+      observer.observe(root, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["hidden"],
+      });
     return () => observer.disconnect();
   });
   const held = !!attachments?.length;
@@ -375,20 +426,25 @@ export function LinkPreviews({
     if (!root) return;
     const active = root.ownerDocument.activeElement;
     if (active && active !== root.ownerDocument.body) return;
-    const candidates = [
-      ...root.querySelectorAll<HTMLElement>("[data-link-preview-setup]"),
-      ...root.querySelectorAll<HTMLElement>(
-        "a[href], button:not([disabled]), [tabindex]:not([tabindex='-1'])",
-      ),
-    ];
-    for (const candidate of candidates) {
-      if (!shownWithin(candidate, root)) continue;
+    const within = [root, largeContainer.current].filter((rail) => !!rail);
+    const candidates = within.flatMap((rail) =>
+      [
+        ...rail.querySelectorAll<HTMLElement>("[data-link-preview-setup]"),
+        ...rail.querySelectorAll<HTMLElement>(
+          "a[href], button:not([disabled]), [tabindex]:not([tabindex='-1'])",
+        ),
+      ].map((candidate) => ({ candidate, rail })),
+    );
+    for (const { candidate, rail } of candidates) {
+      if (!shownWithin(candidate, rail)) continue;
       candidate.focus({ preventScroll: true });
       if (root.ownerDocument.activeElement === candidate) return;
     }
     root.focus({ preventScroll: true });
   });
-  const drawn = held || cards.some(({ key }) => !blanks.has(key));
+  const anyDrawn = (some: typeof cards) =>
+    some.some(({ key }) => !blanks.has(key));
+  const drawn = held || anyDrawn(cards);
   useLayoutEffect(() => {
     if (!onDrawn) return;
     onDrawn(drawn);
@@ -396,96 +452,112 @@ export function LinkPreviews({
   }, [onDrawn, drawn]);
   if (!held && (!registry || !matched.length)) return null;
   const reader = registry ?? noRegistry;
-  return (
-    <ScrollRow
-      ref={rail}
-      className={`${styles.rail} ${styles.previews}`}
-      role="group"
-      aria-label={
-        !held
-          ? "Link previews"
-          : cards.length
-            ? "Link previews and attachments"
-            : "Attachments"
-      }
-      tabIndex={-1}
-      data-link-previews={cards.length ? "" : undefined}
-      data-drawn={drawn ? "" : undefined}
-      data-sent={messageId === undefined ? undefined : ""}
-      data-align={align}
-      data-message-attachments={listed ? true : undefined}
-      {...(listed && brief ? { [briefOf]: brief } : {})}
-      onPlay={onMedia}
-      onPause={onMedia}
-      onEnded={onMedia}
-      onEmptied={onMedia}
-      onError={onMedia}
-    >
-      {attachments}
-      {cards.map(({ url, at, renderer, status, key: cardKey }) => {
-        const key = contributionKey(renderer);
-        const section = sectionOf.get(renderer);
-        if (status === "needs-setup" && settings && section) {
-          return (
-            <LinkPreviewSetup
-              key={`setup:${key}:${url}`}
-              url={url}
-              title={renderer.title}
-              onFocusedRemoval={() => {
-                focusLost.current = true;
-              }}
-              onOpenSettings={() => {
-                if (
-                  reader.snapshot().includes(renderer) &&
-                  settings.has(section)
-                )
-                  settings.open(section);
-              }}
-            />
-          );
+  const card = ({
+    url,
+    at,
+    renderer,
+    status,
+    key: cardKey,
+  }: (typeof cards)[number]) => {
+    const key = contributionKey(renderer);
+    const section = sectionOf.get(renderer);
+    if (status === "needs-setup" && settings && section) {
+      return (
+        <LinkPreviewSetup
+          key={`setup:${key}:${url}`}
+          url={url}
+          title={renderer.title}
+          onFocusedRemoval={() => {
+            focusLost.current = true;
+          }}
+          onOpenSettings={() => {
+            if (reader.snapshot().includes(renderer) && settings.has(section))
+              settings.open(section);
+          }}
+        />
+      );
+    }
+    const choice = choices.get(cardKey);
+    const size = sizeOf(cardKey);
+    return (
+      // Kept mounted while hidden, so the card goes on reporting.
+      <div
+        key={cardKey}
+        ref={guardFocus}
+        className={
+          renderer.rail ? `${styles.card} ${styles.slot}` : styles.card
         }
-        const choice = choices.get(cardKey);
-        const size = choice && cardSize(choice, large);
-        return (
-          // Kept mounted while hidden, so the card goes on reporting.
-          <div
-            key={cardKey}
-            ref={guardFocus}
-            className={
-              renderer.rail ? `${styles.card} ${styles.slot}` : styles.card
+        hidden={blanks.has(cardKey) || hidden.has(cardKey)}
+        data-link-preview-card={cardKey}
+        data-rail-slot={size}
+        style={
+          size === "large"
+            ? ({ "--rail-ratio": choice?.large } as CSSProperties)
+            : undefined
+        }
+      >
+        <ContributionBoundary fallback={null} resetIdentity={key}>
+          <LinkPreviewCard
+            url={url}
+            messageId={messageId}
+            registry={reader}
+            renderer={renderer}
+            size={size}
+            open={() =>
+              live.current && reader.snapshot().includes(renderer)
+                ? onOpenLink(url)
+                : false
             }
-            hidden={blanks.has(cardKey) || hidden.has(cardKey)}
-            data-link-preview-card={cardKey}
-            data-rail-slot={size}
-            style={
-              size === "large"
-                ? ({ "--rail-ratio": choice?.large } as CSSProperties)
+            dismiss={
+              dismissLink && at !== undefined
+                ? () => dismissLink({ url, at })
                 : undefined
             }
-          >
-            <ContributionBoundary fallback={null} resetIdentity={key}>
-              <LinkPreviewCard
-                url={url}
-                messageId={messageId}
-                registry={reader}
-                renderer={renderer}
-                size={size}
-                open={() =>
-                  live.current && reader.snapshot().includes(renderer)
-                    ? onOpenLink(url)
-                    : false
-                }
-                dismiss={
-                  dismissLink && at !== undefined
-                    ? () => dismissLink({ url, at })
-                    : undefined
-                }
-                report={reporter(cardKey)}
-              />
-            </ContributionBoundary>
-          </div>
-        );
-      })}
-    </ScrollRow>
+            report={reporter(cardKey)}
+          />
+        </ContributionBoundary>
+      </div>
+    );
+  };
+  return (
+    <>
+      <ScrollRow
+        ref={rail}
+        className={`${styles.rail} ${styles.previews}`}
+        role="group"
+        aria-label={
+          !held
+            ? "Link previews"
+            : cards.length
+              ? "Link previews and attachments"
+              : "Attachments"
+        }
+        tabIndex={-1}
+        data-link-previews={cards.length ? "" : undefined}
+        data-drawn={held || anyDrawn(smallCards) ? "" : undefined}
+        data-sent={messageId === undefined ? undefined : ""}
+        data-align={align}
+        data-message-attachments={listed ? true : undefined}
+        {...(listed && brief ? { [briefOf]: brief } : {})}
+        onPlay={onMedia}
+        onPause={onMedia}
+        onEnded={onMedia}
+        onEmptied={onMedia}
+        onError={onMedia}
+      >
+        {attachments}
+        {smallCards.map(card)}
+      </ScrollRow>
+      {largeCards.length > 0 && (
+        <LargeRail
+          rail={largeRail}
+          drawn={anyDrawn(largeCards)}
+          sent={messageId !== undefined}
+          align={align}
+        >
+          {largeCards.map(card)}
+        </LargeRail>
+      )}
+    </>
   );
 }

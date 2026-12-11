@@ -93,7 +93,7 @@ import {
 import { createActivityUnread } from "./activity-unread";
 import { bindRelayActivity } from "./activity-binding";
 import { watchRelayPeers } from "./activity-carryover";
-import { localMessageMarked } from "./activity-heal";
+import { localMarked } from "./activity-heal";
 import { viewerMember } from "./membership";
 import type { SnapshotRead } from "../agents/agent-config-artifacts";
 
@@ -4390,7 +4390,7 @@ export function createRelaySession(
       },
       heal: {
         own: () => reads.own(),
-        messageMarked: (target) => localMessageMarked(reads, target),
+        marked: (target) => localMarked(reads, target),
       },
       subscribeRoster: channels.queries.subscribeList,
       subscribeMuted: sidebarPreferences.queries.subscribe,

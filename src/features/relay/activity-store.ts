@@ -483,6 +483,10 @@ export class ActivityStore {
   /** A read has answered since this store was made (and since a `clear`). */
   readThisStart = () => this.answered;
 
+  /** A mark is held, in flight or owed a retry: the relay has not answered
+   * it yet. */
+  marksPending = () => this.pending.shown.length > 0 || this.owed.length > 0;
+
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     return () => void this.listeners.delete(listener);

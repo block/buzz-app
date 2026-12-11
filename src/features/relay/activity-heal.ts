@@ -20,7 +20,12 @@
 import type { ActivityRow, ActivityTarget, ReadIntent } from "./activity-api";
 import { carryBackoff, nipRsSettled } from "./activity-carryover";
 import type { ActivityStore } from "./activity-store";
-import { ownValue, type ReadTarget } from "./read-state-model";
+import {
+  effectiveFrontier,
+  overrideActive,
+  ownValue,
+  type ReadState,
+} from "./read-state-model";
 import { UNRESOLVED_ROOT, type LocalCover } from "./read-state-storage";
 import type { UnreadCapability } from "./unread";
 
@@ -34,32 +39,22 @@ export type HealSource = Readonly<{
   /** Read positions this installation advanced itself, keyed as NIP-RS
    * keys them (`<channel>`, `thread:<root>`); never a peer's. */
   own(): Readonly<Record<string, number>>;
-  /** A message in this scope is marked unread on this installation. */
-  messageMarked(target: ActivityTarget): boolean;
+  /** A manual unread is in force on this scope: see `localMarked`. */
+  marked(target: ActivityTarget): boolean;
 }>;
-
-const readTarget = (row: ActivityRow): ReadTarget =>
-  row.rootId
-    ? { kind: "thread", channelId: row.channelId, rootId: row.rootId }
-    : { kind: "channel", channelId: row.channelId };
 
 const activityTarget = (row: ActivityRow): ActivityTarget =>
   row.rootId
     ? { channelId: row.channelId, rootId: row.rootId }
     : { channelId: row.channelId };
 
+/** NIP-RS's key for a scope: `<channel>` or `thread:<root>`. */
+const scopeKey = (target: ActivityTarget) =>
+  target.rootId ? `thread:${target.rootId}` : target.channelId;
+
 /** This installation's own read of the row's scope, if it stored one. */
 const ownRead = (own: Readonly<Record<string, number>>, row: ActivityRow) =>
-  ownValue(own, row.rootId ? `thread:${row.rootId}` : row.channelId);
-
-/** A manual unread is still in force on the row's scope: its own (local, or
- * a synced channel unread no later read has passed), or a message in it. */
-function marked(source: HealSource, row: ActivityRow) {
-  return (
-    source.base.snapshot(readTarget(row)).manual !== "none" ||
-    source.messageMarked(activityTarget(row))
-  );
-}
+  ownValue(own, scopeKey(activityTarget(row)));
 
 /** The relay lists the row unread or muted, with a newest message. */
 const healable = (
@@ -81,7 +76,7 @@ export function healIntents(
     if (!healable(row)) return [];
     const read = ownRead(own, row);
     if (read === undefined || read < row.preview.createdAt) return [];
-    if (marked(source, row)) return [];
+    if (source.marked(activityTarget(row))) return [];
     return [
       {
         type: "mark_through",
@@ -110,9 +105,12 @@ async function healPass(
 ): Promise<"skip" | "done" | "retry"> {
   await source.base.ensure().catch(() => {});
   if (!open() || !due(source, store)) return "skip";
+  // A mark still in flight or owed a retry shows its row read: wait until
+  // the relay has answered it rather than count it done.
+  if (store.marksPending()) return "retry";
   const intents = healIntents(store.snapshot().rows.values(), source);
   const outcomes = await store.send(intents);
-  if (!open()) return "skip";
+  if (!open() || !due(source, store)) return "skip";
   if (outcomes.includes("unknown")) return "retry";
   store.settleHeal();
   return "done";
@@ -161,19 +159,39 @@ export function createHeal(
   return heal;
 }
 
-/** What `localMessageMarked` reads of this installation's local marks. */
+/** What `localMarked` reads of this installation's NIP-RS state. */
 export type LocalMarks = Readonly<{
+  state(): ReadState;
+  localUnread(key: string): number | undefined;
   localUnreadKeys(): readonly string[];
   localCover(key: string): LocalCover | undefined;
   home(id: string): string | undefined;
 }>;
+
+/** A manual unread is in force on `target`, read from the saved marks
+ * themselves rather than an unread snapshot (which reports none for a
+ * channel before the roster is confirmed, or a thread whose root is not
+ * loaded): this installation's own mark on the scope, a synced unread no
+ * later read has passed, or a message in the scope marked unread here. */
+export function localMarked(marks: LocalMarks, target: ActivityTarget) {
+  const key = scopeKey(target);
+  const state = marks.state();
+  return (
+    !!marks.localUnread(key) ||
+    overrideActive(
+      ownValue(state.overrides, key),
+      effectiveFrontier(state, key, target.channelId),
+    ) ||
+    messageMarked(marks, target)
+  );
+}
 
 /** A message in `target` is marked unread on this installation ("mark
  * unread from here"). A message mark ends only when read here, so one that
  * is saved is in force. A mark whose channel is unknown is left out; one
  * whose thread is still being looked up counts for every thread of its
  * channel. */
-export function localMessageMarked(marks: LocalMarks, target: ActivityTarget) {
+function messageMarked(marks: LocalMarks, target: ActivityTarget) {
   return marks.localUnreadKeys().some((key) => {
     if (!key.startsWith("msg:")) return false;
     const cover = marks.localCover(key);

@@ -6,11 +6,13 @@ import {
   HEAL_JITTER_MS,
   healIntents,
   type HealSource,
-  localMessageMarked,
+  type LocalMarks,
+  localMarked,
 } from "./activity-heal";
 import { createActivityStore } from "./activity-store";
 import {
   applied,
+  holdRequests,
   CHANNEL,
   conversationRow,
   DM,
@@ -19,10 +21,11 @@ import {
   scriptedRelay,
   totals,
 } from "./activity-relay-fixture";
-import { overrideActive, type ReadState } from "./read-state-model";
+import { EMPTY_READ_STATE, type ReadState } from "./read-state-model";
 import { UNRESOLVED_ROOT } from "./read-state-storage";
 import vectors from "./relay-unread-vectors.json";
 import type { UnreadCapability, UnreadSnapshot } from "./unread";
+import type { LocalCover } from "./read-state-storage";
 
 afterEach(() => vi.useRealTimers());
 
@@ -35,23 +38,53 @@ type HealVector = (typeof vectors.heal)[number] & {
   };
 };
 
-/** NIP-RS as a vector describes it: the row's manual unread is this
- * device's own mark (`scope`) or a synced channel unread judged by the real
- * rule, and `message` is a message in the scope marked unread here. */
-function vectorSource(vector: HealVector): HealSource {
-  const override = vector.channel_override;
-  const manual =
-    vector.local_unread === "scope"
-      ? "local-only"
-      : override && overrideActive(override, override.frontier)
-        ? "remote"
-        : "none";
+/** This installation's saved marks, with nothing marked. */
+function savedMarks(
+  fields: Partial<{
+    state: ReadState;
+    unread: Record<string, number>;
+    covers: Record<string, LocalCover>;
+    homes: Record<string, string>;
+  }> = {},
+): LocalMarks {
+  const unread = fields.unread ?? {};
   return {
-    base: {
-      snapshot: () => ({ manual }) as UnreadSnapshot,
-    } as unknown as UnreadCapability,
+    state: () => fields.state ?? EMPTY_READ_STATE,
+    localUnread: (key) => unread[key],
+    localUnreadKeys: () => Object.keys(unread),
+    localCover: (key) => fields.covers?.[key],
+    home: (id) => fields.homes?.[id],
+  };
+}
+
+/** NIP-RS as a vector describes it, read through the real marks rule: the
+ * scope marked unread on this device (`scope`), a message in it marked
+ * unread here (`message`), or a synced channel unread judged against the
+ * merged read position. */
+function vectorSource(vector: HealVector): HealSource {
+  const target = parseActivityRow(vector.row) as ActivityRow;
+  const key = target.rootId ? `thread:${target.rootId}` : target.channelId;
+  const override = vector.channel_override;
+  const message = `msg:${"9".repeat(64)}`;
+  const marks = savedMarks({
+    state: override
+      ? {
+          frontiers: { [key]: override.frontier },
+          overrides: { [key]: override },
+        }
+      : EMPTY_READ_STATE,
+    unread: {
+      ...(vector.local_unread === "scope" ? { [key]: 1 } : {}),
+      ...(vector.local_unread === "message" ? { [message]: 1 } : {}),
+    },
+    covers: {
+      [message]: [1, 0, target.channelId, target.rootId ?? ""] as LocalCover,
+    },
+  });
+  return {
+    base: {} as UnreadCapability,
     own: () => vector.own as Record<string, number>,
-    messageMarked: () => vector.local_unread === "message",
+    marked: (scope) => localMarked(marks, scope),
   };
 }
 
@@ -155,10 +188,9 @@ function healSource(
         completeness: status === "error" ? "unknown" : "snapshot",
       }),
       ensure: async () => {},
-      snapshot: () => ({ manual: "none" }),
     } as unknown as UnreadCapability,
     own: () => own,
-    messageMarked: () => false,
+    marked: () => false,
   };
 }
 
@@ -254,41 +286,76 @@ test("an unknown outcome is resent with the same operands, and the heal settles 
   expect(store.snapshot().healed).toBe(true);
 });
 
-test("a message mark counts in its channel and thread, a pending thread lookup in every thread, an unknown channel nowhere", () => {
+test("the heal waits for a mark still in flight rather than count its row read", async () => {
+  vi.useFakeTimers();
+  const relay = scriptedRelay();
+  const store = createActivityStore({
+    host: relay.host,
+    storage: savedList({ carried: true }),
+  });
+  relay.read(since);
+  await store.sync();
+  const held = holdRequests(relay, "write");
+  const mark = {
+    type: "mark_through",
+    target: { channelId: CHANNEL },
+    messageId: "a".repeat(64),
+  } as const;
+  const sent = store.send([mark]);
+  const heal = createHeal(healSource(), store, () => 0);
+  await heal.run();
+  await vi.advanceTimersByTimeAsync(0);
+  await heal.run();
+  expect(held.waiting()).toBe(true);
+  expect(store.snapshot().healed).toBe(false);
+  relay.write(applied(1, [conversationRow(CHANNEL, { unread: false })]));
+  relay.read(since);
+  held.release();
+  await sent;
+  await vi.advanceTimersByTimeAsync(2000);
+  await heal.run();
+  // Only the hand mark went out; the heal found nothing left to send.
+  expect(sentIntents(relay)).toHaveLength(1);
+  expect(store.snapshot().healed).toBe(true);
+});
+
+test("manual unread is read from the saved marks: scope, synced and message marks, each in its own scope", () => {
   const other = "f".repeat(64);
-  const marks = (
-    covers: Record<string, readonly [number, number, string, string]>,
-    homes: Record<string, string> = {},
-  ) => ({
-    localUnreadKeys: () => [
-      ...Object.keys(covers),
-      ...Object.keys(homes).map((id) => `msg:${id}`),
-      "thread:x",
-    ],
-    localCover: (key: string) => covers[key],
-    home: (id: string) => homes[id],
+  const thread = { channelId: CHANNEL, rootId: ROOT };
+  const scoped = savedMarks({ unread: { [`thread:${ROOT}`]: 3 } });
+  expect(localMarked(scoped, thread)).toBe(true);
+  expect(localMarked(scoped, { channelId: CHANNEL })).toBe(false);
+  const synced = savedMarks({
+    state: {
+      frontiers: { [CHANNEL]: 5 },
+      overrides: { [CHANNEL]: { set: 9, clear: 0, baseline: 5 } },
+    },
   });
-  const inThread = marks({ [`msg:${"1".repeat(64)}`]: [1, 0, CHANNEL, ROOT] });
-  expect(
-    localMessageMarked(inThread, { channelId: CHANNEL, rootId: ROOT }),
-  ).toBe(true);
-  expect(
-    localMessageMarked(inThread, { channelId: CHANNEL, rootId: other }),
-  ).toBe(false);
-  expect(localMessageMarked(inThread, { channelId: CHANNEL })).toBe(true);
-  expect(localMessageMarked(inThread, { channelId: DM })).toBe(false);
-  const pending = marks({
-    [`msg:${"2".repeat(64)}`]: [1, 0, CHANNEL, UNRESOLVED_ROOT],
+  expect(localMarked(synced, { channelId: CHANNEL })).toBe(true);
+  expect(localMarked(synced, { channelId: DM })).toBe(false);
+  const message = (cover: LocalCover) =>
+    savedMarks({
+      unread: { [`msg:${"1".repeat(64)}`]: 1 },
+      covers: { [`msg:${"1".repeat(64)}`]: cover },
+    });
+  const inThread = message([1, 0, CHANNEL, ROOT]);
+  expect(localMarked(inThread, thread)).toBe(true);
+  expect(localMarked(inThread, { channelId: CHANNEL, rootId: other })).toBe(
+    false,
+  );
+  expect(localMarked(inThread, { channelId: CHANNEL })).toBe(true);
+  expect(localMarked(inThread, { channelId: DM })).toBe(false);
+  const pending = message([1, 0, CHANNEL, UNRESOLVED_ROOT]);
+  expect(localMarked(pending, { channelId: CHANNEL, rootId: other })).toBe(
+    true,
+  );
+  expect(localMarked(message([1, 0, CHANNEL, ""]), thread)).toBe(false);
+  const homed = savedMarks({
+    unread: { [`msg:${"4".repeat(64)}`]: 1 },
+    homes: { ["4".repeat(64)]: DM },
   });
-  expect(
-    localMessageMarked(pending, { channelId: CHANNEL, rootId: other }),
-  ).toBe(true);
-  const timeline = marks({ [`msg:${"3".repeat(64)}`]: [1, 0, CHANNEL, ""] });
-  expect(
-    localMessageMarked(timeline, { channelId: CHANNEL, rootId: ROOT }),
-  ).toBe(false);
-  expect(
-    localMessageMarked(marks({}, { ["4".repeat(64)]: DM }), { channelId: DM }),
-  ).toBe(true);
-  expect(localMessageMarked(marks({}), { channelId: CHANNEL })).toBe(false);
+  expect(localMarked(homed, { channelId: DM })).toBe(true);
+  // A message mark whose channel is unknown counts nowhere.
+  const unknown = savedMarks({ unread: { [`msg:${"5".repeat(64)}`]: 1 } });
+  expect(localMarked(unknown, { channelId: CHANNEL })).toBe(false);
 });

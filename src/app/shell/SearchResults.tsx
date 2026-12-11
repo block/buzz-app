@@ -247,6 +247,22 @@ function finishedFilters(query: string, from: number) {
   );
 }
 
+/** The chip for a person, by name. Its first word reopens the picker on them. */
+function personChip(
+  kind: string,
+  pubkey: string,
+  name: string,
+  operand: string,
+): SearchChip {
+  return {
+    operand,
+    text: `${kind}:@${name}`,
+    edit: `${kind}:@${name.split(/\s/)[0]}`,
+    label: `Remove ${kind === "in" ? "conversation with" : "author"} ${name}`,
+    title: npubEncode(pubkey),
+  };
+}
+
 /** The operand a named `in:` conversation chips as. A DM chips as its one
  * person, as the `in:@` picker gives it; a group DM has no one person. */
 function inOperand(channel: ChannelSummary | undefined) {
@@ -385,8 +401,11 @@ export function SearchResults({
       const [, operator = "", value = ""] =
         /^([a-z]+):(.*)$/i.exec(operand) ?? [];
       const kind = operator.toLowerCase();
-      const pubkey = value.replace(/^@/, "");
+      const me = kind === "from" && isViewerHandle(value);
+      const pubkey = me ? (session.viewer ?? "") : value.replace(/^@/, "");
+      // `me` reads as the viewer's name once it's known.
       const person =
+        (me && !!profiles.get(pubkey)?.name) ||
         (kind === "from" && isHexPubkey(value)) ||
         (kind === "in" && value.startsWith("@") && isHexPubkey(pubkey));
       const channel =
@@ -397,7 +416,20 @@ export function SearchResults({
                 id === value && channelType !== "dm" && !huddle,
             )
           : undefined;
-      if (kind === "from" && isViewerHandle(value))
+      if (person) {
+        const name = resolveName(
+          pubkey,
+          profiles.get(pubkey)?.name ?? pubkey.slice(0, 10),
+        );
+        restored.push(
+          me
+            ? {
+                ...personChip(kind, pubkey, `${name} (me)`, operand),
+                edit: operand,
+              }
+            : personChip(kind, pubkey, name, operand),
+        );
+      } else if (me)
         restored.push({
           operand,
           text: operand,
@@ -419,18 +451,6 @@ export function SearchResults({
             authorKind === "agents"
               ? "Remove agents-only filter"
               : "Remove people-only filter",
-        });
-      } else if (person) {
-        const name = resolveName(
-          pubkey,
-          profiles.get(pubkey)?.name ?? pubkey.slice(0, 10),
-        );
-        restored.push({
-          operand,
-          text: `${kind}:@${name}`,
-          edit: `${kind}:@${name.split(/\s/)[0]}`,
-          label: `Remove ${kind === "in" ? "conversation with" : "author"} ${name}`,
-          title: npubEncode(pubkey),
         });
       } else if (channel)
         restored.push({
@@ -1299,14 +1319,12 @@ export function SearchResults({
                 selectChip(
                   tokenEnd - authorToken[0].trimStart().length,
                   tokenEnd,
-                  {
-                    operand: conversation ? `in:@${pubkey}` : `from:${pubkey}`,
-                    text: `${operator}:@${label}`,
-                    // Its first word reopens the picker on this person.
-                    edit: `${operator}:@${label.split(/\s/)[0]}`,
-                    label: `Remove ${conversation ? "conversation with" : "author"} ${label}`,
-                    title: npubEncode(pubkey),
-                  },
+                  personChip(
+                    operator,
+                    pubkey,
+                    label,
+                    conversation ? `in:@${pubkey}` : `from:${pubkey}`,
+                  ),
                 );
               },
             };
@@ -1334,7 +1352,12 @@ export function SearchResults({
         person.ownerPubkey ? [person.ownerPubkey] : [],
       ),
       ...(search.namedAuthor ? [search.namedAuthor] : []),
-      ...[parsed.from ?? "", operatorPersonKey ?? ""].filter(isHexPubkey),
+      ...[
+        isViewerHandle(parsed.from ?? "")
+          ? (session.viewer ?? "")
+          : (parsed.from ?? ""),
+        operatorPersonKey ?? "",
+      ].filter(isHexPubkey),
     ],
     messageHits.map((message) => message.mentioned),
   )

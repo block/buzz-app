@@ -7595,6 +7595,55 @@ it("leaves a filter as typed when it names no one target or date, repeats, is un
   }
 });
 
+it("shows a from:me chip as the viewer by name, keeping from:me", async () => {
+  const relay = keypair(),
+    viewer = keypair();
+  const { owner } = operatorSession(viewer, relay, [
+    profile(viewer, { display_name: "Charlie Croom" }),
+  ]);
+  const changes: string[] = [];
+  function Search({ initial }: { initial: string }) {
+    const [query, setQuery] = useState(initial);
+    return (
+      <SearchResults
+        {...operatorProps}
+        session={owner.session}
+        query={query}
+        onQueryChange={(next) => {
+          changes.push(next);
+          setQuery(next);
+        }}
+      />
+    );
+  }
+  try {
+    // A remembered `from:me` names the viewer once their profile loads.
+    render(<Search initial="from:me deploy" />);
+    const chip = await screen.findByRole("button", {
+      name: "Remove author Charlie Croom (me)",
+    });
+    expect(chip).toHaveTextContent("from:@Charlie Croom (me)");
+    // Backspace before the text gives back `from:me` as typed.
+    const field = screen.getByRole("combobox", { name: "Search Buzz" });
+    (field as HTMLInputElement).setSelectionRange(0, 0);
+    fireEvent.keyDown(field, { key: "Backspace" });
+    expect(changes.at(-1)).toBe("deploy from:me");
+    cleanup();
+    // Typed, it chips the same way and the query keeps `from:me`.
+    render(<Search initial="" />);
+    fireEvent.change(screen.getByRole("combobox", { name: "Search Buzz" }), {
+      target: { value: "from:me deploy" },
+    });
+    await screen.findByRole("button", {
+      name: "Remove author Charlie Croom (me)",
+    });
+    expect(changes.at(-1)).toBe("from:me deploy");
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
 it("waits for a space typed after a filter ahead of other text", async () => {
   const relay = keypair(),
     viewer = keypair();

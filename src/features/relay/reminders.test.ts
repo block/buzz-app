@@ -295,6 +295,43 @@ describe("reminder writes and reconciliation", () => {
     });
   });
 
+  it("never applies a suggestion to a closed or labeled item, even at the revision it names", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 100_000 });
+    const h = harness();
+    await h.model.capability.refresh();
+    const revisionOf = (id: string) =>
+      h.model.capability.snapshot().reminders.find((r) => r.id === id)
+        ?.eventId ?? "";
+    // Done or dismissed elsewhere while the save was in flight: the caller
+    // reads the newer head, so the revision matches.
+    const done = await h.model.capability.create(target);
+    await h.model.capability.complete(done);
+    const dismissed = await h.model.capability.create(target);
+    await h.model.capability.cancel(dismissed);
+    // Filed by hand before the answer arrived.
+    const labeled = await h.model.capability.create(target);
+    await h.model.capability.relabel(labeled, "keep");
+    const written = h.signed.length;
+    for (const id of [done, dismissed, labeled])
+      await h.model.capability.suggest(id, revisionOf(id), {
+        label: "to-do",
+        notBefore: 700,
+      });
+    expect(h.signed).toHaveLength(written);
+    expect(
+      [done, dismissed, labeled].map((id) => {
+        const item = h.model.capability
+          .snapshot()
+          .reminders.find((r) => r.id === id);
+        return [item?.status, item?.label];
+      }),
+    ).toEqual([
+      ["done", undefined],
+      ["cancelled", undefined],
+      ["pending", "keep"],
+    ]);
+  });
+
   it("restores a dismissed item as undated and pending", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: 100_000 });
     const h = harness([wire("e0", 90, "cancelled", "r1", "reply")]);

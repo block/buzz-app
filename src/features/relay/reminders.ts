@@ -75,8 +75,8 @@ export type Reminders = Readonly<{
   /** Files an item under a suggested label, and gives it a suggested due
    * time while it has none, in one write. `revision` is the item's `eventId`
    * when the suggestion was asked for: once anything has changed the item
-   * since, it writes nothing, so a suggestion that arrives late never undoes
-   * the user's edits. */
+   * since, or when that revision is closed or already labeled, it writes
+   * nothing, so a suggestion never undoes the user's edits. */
   suggest(
     id: string,
     revision: string,
@@ -436,7 +436,14 @@ export function createReminders(options: {
       );
       if (await accept(latest)) publishChange();
       return replace(id, (current) => {
-        if (current.eventId !== revision) return undefined;
+        // Only onto the unlabeled pending item it was asked for: a newer head
+        // that is closed or labeled, from another device, stays as it is.
+        if (
+          current.eventId !== revision ||
+          current.status !== "pending" ||
+          current.label !== undefined
+        )
+          return undefined;
         const due = current.notBefore ?? notBefore;
         return {
           ...(due !== undefined ? { notBefore: due } : {}),

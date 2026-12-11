@@ -113,3 +113,24 @@ test("the keyboard reaches avatar tabs that don't fit", async ({ page }) => {
     })
     .toBe(true);
 });
+
+test("previews a source's animation as a still and saves it animated", async ({
+  page,
+}) => {
+  await page.goto("/tests/fixtures/agent-avatar-picker.html?animated");
+  await page.getByRole("tab", { name: "Animated", exact: true }).click();
+  await page.getByRole("button", { name: "Use animation" }).click();
+  // The pick shows its still, a PNG, wherever the draft shows.
+  await expect(
+    page.getByRole("img", { name: "Selected avatar" }).locator("img"),
+  ).toHaveAttribute("src", /^data:image\/png;base64,/);
+  await page.screenshot({
+    path: test.info().outputPath("animated-source-pick.png"),
+  });
+  await page.getByRole("button", { name: "Save" }).click();
+  // Save uploads the still and the animation and keeps both.
+  await expect(page.getByRole("img", { name: "Saved avatar" })).toHaveAttribute(
+    "src",
+    /\/media\/[0-9a-f]{64}#buzz-anim=https%3A%2F%2F.+%2Fmedia%2F[0-9a-f]{64}$/,
+  );
+});

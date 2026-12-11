@@ -19,7 +19,11 @@ import type {
   Agents,
   RegisteredAgentAvatarSource,
 } from "../../features/agents/service";
-import { uploadAvatar } from "../../features/profiles/avatar-upload";
+import {
+  readAnimatedAvatarImage,
+  uploadAnimatedAvatar,
+  uploadAvatar,
+} from "../../features/profiles/avatar-upload";
 import { AgentIdentityDialog } from "./AgentIdentityDialog";
 import {
   AgentAvatarPicker,
@@ -29,13 +33,17 @@ import {
 
 vi.mock("../../features/profiles/avatar-upload", async (actual) => ({
   ...(await actual<typeof import("../../features/profiles/avatar-upload")>()),
+  readAnimatedAvatarImage: vi.fn(),
   uploadAvatar: vi.fn(),
+  uploadAnimatedAvatar: vi.fn(),
 }));
 
 HTMLImageElement.prototype.decode = () => Promise.resolve();
 afterEach(() => {
   cleanup();
   vi.mocked(uploadAvatar).mockReset();
+  vi.mocked(uploadAnimatedAvatar).mockReset();
+  vi.mocked(readAnimatedAvatarImage).mockReset();
 });
 
 const picture = "https://images.example/current.png";
@@ -182,6 +190,52 @@ it("shows a source as a tab and saves its pick as an ordinary uploaded image", a
   // One render, shared by the preview and Save.
   expect(image).toHaveBeenCalledExactlyOnceWith("red");
   expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("saves a source's animation with its still, as the Upload tab does", async () => {
+  const { agents, user, save, setDraw } = setup();
+  const chunk = (kind: string, length: number) => [
+    ...[0, 0, 0, length],
+    ...new TextEncoder().encode(kind),
+    ...new Array<number>(length + 4).fill(0),
+  ];
+  const still = Uint8Array.from([
+    ...[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+    ...chunk("IHDR", 13),
+    ...chunk("IDAT", 8),
+    ...chunk("IEND", 0),
+  ]);
+  // Too large for a still pick: only the still shown has to fit.
+  const moving = new Uint8Array(400 * 1024);
+  moving.set([0x52, 0x49, 0x46, 0x46]);
+  vi.mocked(readAnimatedAvatarImage).mockResolvedValue({
+    poster: new File([still], "avatar", { type: "image/png" }),
+    animation: new File([moving], "avatar", { type: "image/webp" }),
+  });
+  setDraw(async () => new Blob([moving], { type: "image/webp" }));
+  const saved =
+    "https://images.example/still.png#buzz-anim=https%3A%2F%2Fimages.example%2Fmoving.webp";
+  vi.mocked(uploadAnimatedAvatar).mockResolvedValueOnce(saved);
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  await user.click(screen.getByRole("button", { name: /Red face/ }));
+  const shown = `data:image/png;base64,${btoa(String.fromCharCode(...still))}`;
+  await waitFor(() =>
+    expect(document.querySelector(`img[src="${shown}"]`)).not.toBeNull(),
+  );
+  await user.click(save());
+  await waitFor(() =>
+    expect(agents.save).toHaveBeenCalledExactlyOnceWith("a".repeat(64), {
+      picture: saved,
+    }),
+  );
+  const [parts, community] =
+    vi.mocked(uploadAnimatedAvatar).mock.calls[0] ?? [];
+  const bytes = async (file?: File) =>
+    new Uint8Array((await file?.arrayBuffer()) ?? new ArrayBuffer(0));
+  expect(await bytes(parts?.poster)).toEqual(still);
+  expect(await bytes(parts?.animation)).toEqual(moving);
+  expect(community).toBe("https://a.example");
+  expect(uploadAvatar).not.toHaveBeenCalled();
 });
 
 it("leaves the avatar unchanged on a source's tab until it picks", async () => {

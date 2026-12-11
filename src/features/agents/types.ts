@@ -313,7 +313,9 @@ export type AgentAvatarSource = Readonly<{
   /** The tab's icon. */
   icon: ReactNode;
   /** The picture for a seed `choose` gave: a PNG, JPEG, GIF or WebP as a
-   * Blob or `data:` URL, under 380 KiB. One seed always gives one picture.
+   * Blob or `data:` URL, under 380 KiB. A Blob may instead be an animation
+   * the Upload tab takes (an animated GIF or WebP): its still shows and must
+   * fit that cap, and Save uploads both as an animated avatar. One seed always gives one picture.
    * If it rejects or takes too long, Save refuses with its error until the
    * user picks again. */
   image(seed: string): Promise<Blob | string>;

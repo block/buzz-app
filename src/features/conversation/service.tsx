@@ -61,6 +61,7 @@ import type {
   WorkspaceSlots,
 } from "./contracts";
 import { PluginMarkdown, type MarkdownProps } from "../messages/PluginMarkdown";
+import { SmallCard, type SmallCardProps } from "../messages/SmallCard";
 import {
   publishOutgoing,
   type OutgoingMessage,
@@ -140,6 +141,9 @@ export type Conversation = {
   /** `registerMessageAction` accepts `placement: "open"`. Absent on older
    * hosts, which list such an action in the message menu instead. */
   readonly messageOpenActions?: true;
+  /** `registerAccessory` accepts `placement: "summary"`. Absent on older
+   * hosts, which refuse that placement. */
+  readonly summaryAccessories?: true;
   identityMarks: ContributionReader<IdentityMark>;
   registerIdentityMark(mark: IdentityMark): void;
   /** Lets a plugin keep messages a composer is about to publish; see `SendGate`. */
@@ -176,6 +180,11 @@ export type Conversation = {
     /** A message's body without its row: the plugin renderer that claims it,
      * or host Markdown with inline, link and code block renderers. */
     MessageBody: (props: MessageBodyProps) => ReactNode;
+    /** The host's card for a preview rail's small slot: a tile, a title, a
+     * caption, an optional status and one action. A link preview renderer
+     * that sets `rail` can draw it to look like the host's own cards.
+     * Buzz 1.0.16 and later; set `minBuzzVersion` rather than checking. */
+    SmallCard: (props: SmallCardProps) => ReactNode;
     /** Controlled native reply grouping for caller-owned retained readers. */
     ReplyBranch: typeof ReplyBranch;
     /** Native reply summary from the caller's count and participant facts. */
@@ -257,6 +266,7 @@ const settingsCardId = /^[a-z0-9][a-z0-9._-]{0,127}$/;
 
 export class ConversationService extends Service implements Conversation {
   readonly messageOpenActions = true as const;
+  readonly summaryAccessories = true as const;
   readonly attachments;
   private readonly attachmentEntries;
   // An accessor defined in the constructor: it reads its caller's context, and
@@ -471,6 +481,7 @@ export class ConversationService extends Service implements Conversation {
       MessageBody: (props: MessageBodyProps) => (
         <PluginMessageBody {...props} extensions={this} />
       ),
+      SmallCard,
       ReplyBranch,
       ReplySummary,
       NewChat: (props: NewChatProps) => (
@@ -624,7 +635,7 @@ export class ConversationService extends Service implements Conversation {
     validate(value);
     if (
       value.placement !== undefined &&
-      !["composer", "message", "response"].includes(value.placement)
+      !["composer", "message", "response", "summary"].includes(value.placement)
     )
       throw new Error("Invalid accessory placement");
     this.accessoryEntries.register(this.ctx, value);

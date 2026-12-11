@@ -61,7 +61,6 @@ it("offers appearance, clock, names, links and the message and agent preferences
     { key: "search.unread_first", value: true, saved: true },
     { key: "links.open_in_browser", value: false, saved: true },
     { key: "search.message_sort", value: "relevance", saved: true },
-    { key: "sidebar.working_agents_in_previews", value: true, saved: true },
   ] as const;
   type ExpectedKey = (typeof expected)[number]["key"];
   // Keep DeviceSettingKey narrowed to the exact literal union, never `string`.

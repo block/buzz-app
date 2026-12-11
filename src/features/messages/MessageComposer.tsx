@@ -1,7 +1,10 @@
 import { createPortal } from "react-dom";
 import { ForwardDisclosure } from "./ForwardDisclosure";
 import { pastedForward } from "./forward-clipboard";
-import { usePluginComposerDefault } from "./composer-default";
+import {
+  pageComposerDefault,
+  usePluginComposerDefault,
+} from "./composer-default";
 import { ComposerForward, useComposerForward } from "./ComposerForward";
 import { draftEditorId, traceDraft } from "../../shared/draft-diagnostics";
 import {
@@ -116,7 +119,7 @@ import { channelIcon } from "../channels/channel-icon";
 import { channelIconClass } from "../../shared/inline-reference";
 import { useVoiceCapture } from "./useVoiceCapture";
 import { ComposerAttachments } from "./ComposerAttachments";
-import { ComposerLinkPreviews } from "./ComposerLinkPreviews";
+import { ComposerLinkPreviews, useSettledLinks } from "./ComposerLinkPreviews";
 import {
   attachmentDraft,
   MAX_ATTACHMENT_FILES,
@@ -247,10 +250,11 @@ import {
 import {
   ComposerScheduledBar,
   requestScheduledEdit,
+  SchedulePopover,
   ScheduleSend,
+  sendTimePhrase,
   useScheduledEditRequest,
 } from "./ScheduleSend";
-import { formatDue } from "../../bundled/reminders/model";
 import { foldMessages } from "../relay/fold";
 import {
   ScheduleUnconfirmed,
@@ -479,6 +483,10 @@ export type MessageComposerProps = {
     unsaved?: ((held: boolean) => void) | undefined;
     /** Hears each edit, whether or not saving it succeeded. */
     onDraftChange?: ((draft: MentionDraft) => void) | undefined;
+    /** False when the host's own button submits: Enter still does. */
+    sendButton?: false;
+    /** Below the composer's own limit when the host's payload is smaller. */
+    maxLength?: number;
     /** `addressed`: the toolbar's agents, when they are held apart from the text. */
     submit: (
       draft: MentionDraft,
@@ -580,12 +588,14 @@ function TargetComposer({
               {...props}
               ownerProvenance={ownerProvenance}
               heldSlot={hold.draftKey}
+              workspaceDefault={hold.composerDefault}
             />
           ) : (
             <Composer
               {...props}
               ownerProvenance={ownerProvenance}
               heldSlot={hold.draftKey}
+              workspaceDefault={hold.composerDefault}
             />
           )}
         </TargetOpenerProvider>
@@ -598,6 +608,8 @@ type OwnedComposerProps = MessageComposerProps & {
   ownerProvenance: boolean;
   /** The workspace's held slot, which only this editor may read. */
   heldSlot?: string | undefined;
+  /** The workspace's `composerDefault`, when this is its main composer. */
+  workspaceDefault?: string | undefined;
 };
 function PersonalComposer(props: OwnedComposerProps) {
   const { session, channelId, submission, agentFilter } = props;
@@ -705,6 +717,7 @@ function sameAttachmentSelection(
 
 function Composer({
   heldSlot,
+  workspaceDefault,
   session,
   extensions,
   scope,
@@ -722,7 +735,7 @@ function Composer({
   canOpenLink,
   threadRootId,
   sourceRootId,
-  threadSeed,
+  threadSeed: historySeed,
   replyParentId,
   mediaTargetUrl,
   replyContext,
@@ -825,14 +838,21 @@ function Composer({
   const host = fullSession(session);
   const agentChoices = inviteAgents || solo;
   // A top-level composer whose page supplies no default takes the first
-  // plugin's (see ComposerDefault), ahead of the viewer's latest message.
+  // plugin's (see ComposerDefault), ahead of the viewer's latest message. A
+  // workspace's main composer, thread or not, takes the workspace's instead.
+  const workspaceDefaults = useMemo(
+    () =>
+      workspaceDefault ? pageComposerDefault(workspaceDefault) : undefined,
+    [workspaceDefault],
+  );
+  const composerDefaults = workspaceDefaults ?? extensions?.composerDefaults;
   const pluginSeeds =
-    !!extensions?.composerDefaults &&
+    !!composerDefaults &&
     !pageDefaultMention &&
-    !threadRootId &&
+    (!!workspaceDefaults || !threadRootId) &&
     !submission;
   const pluginDefault = usePluginComposerDefault(
-    extensions?.composerDefaults,
+    composerDefaults,
     session,
     channelId,
     pluginSeeds,
@@ -840,6 +860,9 @@ function Composer({
     mentionRoster,
   );
   const defaultMention = pageDefaultMention ?? pluginDefault;
+  // Once that default can be tagged, it stands in for the thread's history
+  // seed, as it does for the channel window's.
+  const threadSeed = pluginSeeds && defaultMention ? undefined : historySeed;
   const recoveryKey = `${scope}:${draftKey}`;
   const sendPending = useBackgroundSendPending(session, recoveryKey);
   const [accepted, setAccepted] = useState(() => {
@@ -1736,6 +1759,9 @@ function Composer({
   }>();
   const replacingRef = useRef(replacing);
   replacingRef.current = replacing;
+  /** The banner's send time, which opens the picker to change it. */
+  const [replacingTime, setReplacingTime] = useState<HTMLElement | null>(null);
+  const [retiming, setRetiming] = useState(false);
   const closeScheduledEdit = () => {
     replacingRef.current = undefined;
     setReplacing(undefined);
@@ -2188,9 +2214,11 @@ function Composer({
     }
     if (!canAttach) {
       refuseAttachment(
-        submission
+        submission?.attachments
           ? "Create this conversation before attaching files."
-          : "Uploads are unavailable on this connection.",
+          : submission
+            ? "Files can’t be attached here."
+            : "Uploads are unavailable on this connection.",
       );
       return;
     }
@@ -3313,6 +3341,9 @@ function Composer({
   // draft as a plugin's default last prefilled it (see ComposerDefault).
   const viewerEdited = useRef<string | undefined>(undefined);
   const pluginTag = useRef<string | undefined>(undefined);
+  // Whether that prefill came from the workspace's composerDefault, which
+  // still owns it after the workspace clears the value.
+  const workspaceTag = useRef(false);
   const seeding = useRef(false);
   const prefill = (apply: () => boolean) => {
     seeding.current = true;
@@ -3384,6 +3415,22 @@ function Composer({
     const tagged = valueRef.current.recipients;
     // An attachment is the viewer's content, as for the history seed.
     const attached = pluginSeeds && attachments.items.length > 0;
+    // A workspace's untouched prefill is withdrawn once the workspace clears
+    // its default, even where no plugin seeds the composer any longer.
+    if (
+      !pluginSeeds &&
+      workspaceTag.current &&
+      automatic &&
+      pluginTag.current === automaticTag.current &&
+      !attachments.items.length
+    ) {
+      workspaceTag.current = false;
+      if (tagged.length && !prefill(() => replaceRecipients([]))) return;
+      automaticTag.current = undefined;
+      pluginTag.current = undefined;
+      autoTagged.current = undefined;
+      return;
+    }
     // A plugin's untouched prefill follows its later answers while shown, and
     // is withdrawn when it no longer answers, so a later answer tags again.
     if (
@@ -3403,6 +3450,7 @@ function Composer({
         tagged.length === 1 && tagged[0]?.pubkey === seedMention.pubkey;
       if (!kept && !prefill(() => replaceRecipients([seedMention]))) return;
       pluginTag.current = automaticTag.current;
+      workspaceTag.current = !!workspaceDefaults;
       autoTagged.current = draftKey;
       return;
     }
@@ -3423,7 +3471,10 @@ function Composer({
           prefill(() => replaceRecipients([seedMention])))
       ) {
         autoTagged.current = draftKey;
-        if (pluginSeeds) pluginTag.current = automaticTag.current;
+        if (pluginSeeds) {
+          pluginTag.current = automaticTag.current;
+          workspaceTag.current = !!workspaceDefaults;
+        }
       }
       return;
     }
@@ -3459,7 +3510,10 @@ function Composer({
           ),
         )
       ) {
-        if (pluginSeeds) pluginTag.current = automaticTag.current;
+        if (pluginSeeds) {
+          pluginTag.current = automaticTag.current;
+          workspaceTag.current = !!workspaceDefaults;
+        }
         input.current?.setSelectionRange(
           valueRef.current.text.length,
           valueRef.current.text.length,
@@ -4252,7 +4306,7 @@ function Composer({
           // No row appears until it is sent, so there is no id to report.
           return main.scheduledSends.schedule(template, at).then(
             (id) => {
-              notify(`Message scheduled for ${formatDue(at)}`, "success", {
+              notify(`Message scheduled for ${sendTimePhrase(at)}`, "success", {
                 label: "Edit",
                 onClick: () => {
                   const scheduled = main.scheduledSends;
@@ -4710,6 +4764,8 @@ function Composer({
     !valueRef.current.forward &&
     !valueRef.current.gifs?.length &&
     !attachments.items.length;
+  // A scheduled message being edited changes its time from the banner.
+  const retimeable = replacing && fullSession(session)?.scheduledSends;
   // Forum posts, forwards, edits and a Solo chat not yet started are not
   // scheduled.
   const schedulingSession =
@@ -4721,17 +4777,26 @@ function Composer({
       "forum"
       ? fullSession(session)
       : undefined;
+  const [settledLinks, settleLinks] = useSettledLinks(
+    editing.target ? undefined : draft,
+  );
+  const linked = !!extensions?.linkPreviews && !!settledLinks;
+  const [linksDrawn, setLinksDrawn] = useState(false);
   // The attachments section animates out over 150 ms; the form's gap and
   // padding (data-attachments) collapse when it has, not when the list empties.
-  // An edit unmounts the section at once, so no exit completes during one.
+  // Blank link cards alone keep the section mounted but hidden, which needs no
+  // exit. An edit unmounts the section at once, so no exit completes during one.
   const hasAttachments = sentFiles.length > 0 || (!replacing && !!gifs?.length);
+  const railMounted = hasAttachments || linked;
+  const railDrawn = hasAttachments || (linked && linksDrawn);
   const [attachmentsExiting, setAttachmentsExiting] = useState(false);
-  const [hadAttachments, setHadAttachments] = useState(hasAttachments);
-  if (hadAttachments !== hasAttachments) {
-    setHadAttachments(hasAttachments);
-    setAttachmentsExiting(!hasAttachments);
+  const [railWasDrawn, setRailWasDrawn] = useState(railDrawn);
+  if (railWasDrawn !== railDrawn) {
+    setRailWasDrawn(railDrawn);
+    setAttachmentsExiting(!railMounted);
   }
-  if (attachmentsExiting && editing.target) setAttachmentsExiting(false);
+  if (attachmentsExiting && (editing.target || railMounted))
+    setAttachmentsExiting(false);
   // Keystrokes re-render the composer; stable commands let contributed tools
   // and accessories skip those renders while still calling the latest code.
   const toolCommands = useLatestCallbacks({
@@ -4946,13 +5011,11 @@ function Composer({
             <ComposerScheduledBar
               scheduled={schedulingSession.scheduledSends}
               session={schedulingSession}
-              scope={scope}
-              onOpenLink={(url) => onOpenLink?.(url) ?? false}
               channelId={channelId}
               {...(threadRootId
                 ? { rootId: sourceRootId ?? threadRootId }
                 : {})}
-              notify={(title) => notify(title, "success")}
+              notify={notify}
             />
           )}
         <form
@@ -4968,8 +5031,7 @@ function Composer({
             (active && !editing.target && !!trailingTool) || undefined
           }
           data-attachments={
-            (!editing.target && (hasAttachments || attachmentsExiting)) ||
-            undefined
+            (!editing.target && (railDrawn || attachmentsExiting)) || undefined
           }
           onKeyDown={(event) => {
             if (
@@ -5108,8 +5170,41 @@ function Composer({
               <div className={styles.replyContext}>
                 <PencilSimpleIcon size={18} aria-hidden="true" />
                 <div>
-                  Editing message scheduled for {formatDue(replacing.at)}
+                  Editing message scheduled for{" "}
+                  <Button
+                    ref={setReplacingTime}
+                    variant="link"
+                    size="inline"
+                    aria-label={`Change time, ${sendTimePhrase(replacing.at)}`}
+                    disabled={sending || !retimeable?.limits.accepting}
+                    onClick={() => setRetiming(true)}
+                  >
+                    {sendTimePhrase(replacing.at)}
+                  </Button>
                 </div>
+                {retimeable && (
+                  <SchedulePopover
+                    anchor={replacingTime}
+                    open={retiming}
+                    onOpenChange={setRetiming}
+                    title="Change time"
+                    confirmLabel="Save"
+                    initial={
+                      replacing.at > Date.now() / 1000
+                        ? replacing.at
+                        : undefined
+                    }
+                    maxAhead={retimeable.limits.maxAhead}
+                    confirm={async (at) => {
+                      // The new time saves now; the text saves with Save changes.
+                      await retimeable.reschedule(replacing.id, at);
+                      if (replacingRef.current?.id === replacing.id)
+                        setReplacing({ ...replacingRef.current, at });
+                      setRetiming(false);
+                      notify(`Scheduled for ${sendTimePhrase(at)}`, "success");
+                    }}
+                  />
+                )}
                 <IconButton
                   type="button"
                   size="sm"
@@ -5169,6 +5264,32 @@ function Composer({
                   input.current?.focus();
                 }}
                 disabled={editingDisabled}
+                links={
+                  linked && extensions?.linkPreviews ? (
+                    <ComposerLinkPreviews
+                      settled={settledLinks}
+                      settle={settleLinks}
+                      current={() => valueRef.current.text}
+                      registry={extensions.linkPreviews}
+                      settings={extensions.settings}
+                      onOpenLink={(url) => onOpenLink?.(url) ?? false}
+                      onDrawn={setLinksDrawn}
+                      replace={({ start, end, text }) => {
+                        const replaced = !!input.current?.insertText(
+                          text,
+                          undefined,
+                          { start, end },
+                          undefined,
+                          false,
+                        );
+                        // The removed card took focus with it.
+                        if (replaced) input.current?.focus();
+                        return replaced;
+                      }}
+                    />
+                  ) : undefined
+                }
+                linksDrawn={linksDrawn}
                 onExitComplete={() => setAttachmentsExiting(false)}
                 remove={(id) => {
                   const item = composerFiles.items.find(
@@ -5193,27 +5314,6 @@ function Composer({
                           setError(undefined);
                       }
                 }
-              />
-            )}
-            {!editing.target && (
-              <ComposerLinkPreviews
-                text={draft}
-                current={() => valueRef.current.text}
-                registry={extensions?.linkPreviews}
-                settings={extensions?.settings}
-                onOpenLink={(url) => onOpenLink?.(url) ?? false}
-                replace={({ start, end, text }) => {
-                  const replaced = !!input.current?.insertText(
-                    text,
-                    undefined,
-                    { start, end },
-                    undefined,
-                    false,
-                  );
-                  // The removed card took focus with it.
-                  if (replaced) input.current?.focus();
-                  return replaced;
-                }}
               />
             )}
             <ComposerLinkMenu
@@ -5361,7 +5461,7 @@ function Composer({
                 data-tab-focus=""
                 maxLength={Math.max(
                   0,
-                  16000 -
+                  (submission?.maxLength ?? 16000) -
                     [...(chatCards ?? []), ...(gifs ?? [])].reduce(
                       (size, card) => size + card.length + 2,
                       0,
@@ -5609,78 +5709,82 @@ function Composer({
                     place={sessionPlace}
                   />
                 )}
-              <IconButton
-                variant={
-                  draft.trim() ||
-                  value.forward ||
-                  chatCards?.length ||
-                  gifs?.length ||
-                  sentFiles.length
-                    ? "primary"
-                    : "ghost"
-                }
-                size="toolbar"
-                type="submit"
-                onClick={(event) => {
-                  if (!event.nativeEvent.isTrusted) return;
-                  event.preventDefault();
-                  void send(true);
-                }}
-                style={editing.target ? undefined : accentButtonStyle}
-                aria-label={
-                  editing.target || replacing ? "Save changes" : "Send message"
-                }
-                aria-describedby={
-                  !editing.target && forwarded.disclosure
-                    ? forwardDisclosureId
-                    : undefined
-                }
-                title={
-                  replyHeld
-                    ? "Checking where replies go…"
-                    : editing.target || replacing
+              {submission?.sendButton !== false && (
+                <IconButton
+                  variant={
+                    draft.trim() ||
+                    value.forward ||
+                    chatCards?.length ||
+                    gifs?.length ||
+                    sentFiles.length
+                      ? "primary"
+                      : "ghost"
+                  }
+                  size="toolbar"
+                  type="submit"
+                  onClick={(event) => {
+                    if (!event.nativeEvent.isTrusted) return;
+                    event.preventDefault();
+                    void send(true);
+                  }}
+                  style={editing.target ? undefined : accentButtonStyle}
+                  aria-label={
+                    editing.target || replacing
                       ? "Save changes"
-                      : compacting
-                        ? "Wait for compaction to finish, or interrupt it."
-                        : untagged
-                          ? recipientHint
-                          : "Send message"
-                }
-                focusableWhenDisabled={
-                  replyHeld ||
-                  untagged ||
-                  (!editing.target && compacting) ||
-                  undefined
-                }
-                disabled={
-                  disabled ||
-                  replyHeld ||
-                  (!editing.target &&
-                    stickyPicks &&
-                    (pickReadPending || pickReadFailed)) ||
-                  untagged ||
-                  (!editing.target && compacting) ||
-                  (!editing.target &&
-                    (!!accepted || conflict || sendPending)) ||
-                  (!!editing.target && (editing.locked || editDisabled)) ||
-                  admitting ||
-                  sending ||
-                  submission?.disabled ||
-                  (!editing.target && forwarded.blocked) ||
-                  (!editing.target && composerFiles.blocked) ||
-                  (!draft.trim() &&
-                    !value.forward &&
-                    !chatCards?.length &&
-                    ((!!submission && !submission.allowAttachmentOnly) ||
-                      (!sentFiles.length && !gifs?.length)) &&
-                    !(
-                      editing.target &&
-                      requestDeletion &&
-                      session.outbox?.supports(5)
-                    ))
-                }
-                icon={<ArrowUpIcon size={16} />}
-              />
+                      : "Send message"
+                  }
+                  aria-describedby={
+                    !editing.target && forwarded.disclosure
+                      ? forwardDisclosureId
+                      : undefined
+                  }
+                  title={
+                    replyHeld
+                      ? "Checking where replies go…"
+                      : editing.target || replacing
+                        ? "Save changes"
+                        : compacting
+                          ? "Wait for compaction to finish, or interrupt it."
+                          : untagged
+                            ? recipientHint
+                            : "Send message"
+                  }
+                  focusableWhenDisabled={
+                    replyHeld ||
+                    untagged ||
+                    (!editing.target && compacting) ||
+                    undefined
+                  }
+                  disabled={
+                    disabled ||
+                    replyHeld ||
+                    (!editing.target &&
+                      stickyPicks &&
+                      (pickReadPending || pickReadFailed)) ||
+                    untagged ||
+                    (!editing.target && compacting) ||
+                    (!editing.target &&
+                      (!!accepted || conflict || sendPending)) ||
+                    (!!editing.target && (editing.locked || editDisabled)) ||
+                    admitting ||
+                    sending ||
+                    submission?.disabled ||
+                    (!editing.target && forwarded.blocked) ||
+                    (!editing.target && composerFiles.blocked) ||
+                    (!draft.trim() &&
+                      !value.forward &&
+                      !chatCards?.length &&
+                      ((!!submission && !submission.allowAttachmentOnly) ||
+                        (!sentFiles.length && !gifs?.length)) &&
+                      !(
+                        editing.target &&
+                        requestDeletion &&
+                        session.outbox?.supports(5)
+                      ))
+                  }
+                  icon={<ArrowUpIcon size={16} />}
+                />
+              )}
             </div>
           </div>
           {!editing.target && compacting && (

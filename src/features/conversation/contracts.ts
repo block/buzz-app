@@ -108,6 +108,10 @@ export type AttachmentRendererProps = Readonly<{
   message?: ChannelMessage | undefined;
   FileCard?: ComponentType<FileCardProps> | undefined;
   onRemove?: (() => void) | undefined;
+  /** The slot the host draws the card in, present only when its renderer
+   * sets `rail` and the card sits in a message's preview rail, as
+   * `LinkPreviewProps.size` is. Buzz 1.0.16 and later. */
+  size?: "small" | undefined;
 }> &
   TargetOpener;
 export type AttachmentRenderer = Readonly<{
@@ -116,6 +120,12 @@ export type AttachmentRenderer = Readonly<{
   matches(attachment: Attachment): boolean;
   /** Claim strength when several renderers match an attachment; see `MatchOrder`. */
   order?: MatchOrder<Attachment> | undefined;
+  /** Opts a file or audio card into the message's preview rail, as
+   * `LinkPreviewRenderer.rail` does: the host gives it the small slot, clips
+   * whatever draws past it and passes `size`. Images and videos stay out of
+   * the rail. Buzz 1.0.16 and later; set `minBuzzVersion` rather than
+   * checking. */
+  rail?: true | undefined;
   component: ComponentType<AttachmentRendererProps>;
 }>;
 export type ReactionToolProps = Readonly<{
@@ -201,6 +211,24 @@ export type LinkPreviewProps = Readonly<{
    * preview, and rejects with an `Error` if the message has changed so that the
    * link is no longer there as drawn. */
   dismiss?: (() => Promise<void>) | undefined;
+  /** The slot the host draws the card in, present only when its renderer
+   * sets `rail`, and only a size the renderer's `sizes` declared for the
+   * link. `small` is 58px tall at the default text size, scaling with it,
+   * and at most 24rem wide, narrowing with the column: a 40px tile, a
+   * one-line title and one caption line, as `ui.SmallCard` draws them.
+   * `large` is 15rem tall and as wide as the declared aspect, narrowed to
+   * the column. Absent on hosts that predate it. */
+  size?: "small" | "large" | undefined;
+}>;
+/** What a link's card can draw, from `LinkPreviewRenderer.sizes`. */
+export type CardSizes = Readonly<{
+  /** Can draw the host's small card. */
+  small?: true | undefined;
+  /** Can draw large, at this shape: `aspect` is width over height, held
+   * between 0.6 and 2. */
+  large?: Readonly<{ aspect: number }> | undefined;
+  /** A hint; the host decides. Default `small`. */
+  prefer?: "small" | "large" | undefined;
 }>;
 /** What a link preview has to show: `empty` when it adds nothing the link
  * doesn't already say, `loading` until it knows. */
@@ -214,8 +242,9 @@ export type LinkPreviewStatus = "checking" | "ready" | "needs-setup";
 /** A card below a message for one of its links. The lowest `order` among
  * matches draws it, so a plugin can claim its own URLs ahead of the default
  * web card; a component that renders nothing, or only hidden elements, leaves
- * the link without a card and takes no place among the three shown before the
- * rest fold. Draw a placeholder while loading, so a card keeps its place.
+ * the link without a card: the card is hidden and takes no space in the rail,
+ * though its link still counts toward the five a message previews. Draw a
+ * placeholder while loading, so a card keeps its place.
  * Links written `<url>`, in code, or naming an attachment get no card.
  *
  * With `drafts`, the card also previews the link while it is still in the
@@ -236,6 +265,28 @@ export type LinkPreviewRenderer = Readonly<{
   subscribe?: ((listener: () => void) => () => void) | undefined;
   /** The id of a Settings card this plugin registers, where setup happens. */
   settings?: string | undefined;
+  /** Opts the cards into the message's preview rail, like strict mode: the
+   * host gives every card the same fixed slot, clips whatever draws past it
+   * and passes `size`. The card fills the slot (`width: 100%; height: 100%`),
+   * is its final size on the first frame, keeps one line of title and one of
+   * caption, and leaves the top-right 28px square to the remove control when
+   * `dismiss` is present. `ui.SmallCard` follows all of this. Without `rail`,
+   * the card keeps the size it draws itself. Hosts that predate it ignore it. */
+  rail?: true | undefined;
+  /** The sizes this renderer can draw `url`'s card at. The host calls it
+   * only for links this renderer claimed, where `matches` returned true and
+   * it won on `order`, once per link before the card renders, so it must be
+   * synchronous and side-effect free. Undefined means small only. Honoured
+   * only with `rail`. A card draws large when it can only be large or
+   * prefers large, and small otherwise, whatever the cards beside it draw.
+   * Large cards get a rail of their own apart from the small ones, the
+   * host's file and audio cards included. The composer follows the same
+   * rules. The host passes only a size the card declared, and ignores keys
+   * it doesn't know, so later sizes and hints won't change what an existing
+   * renderer gets. A card that can only be large, where a surface can't fit
+   * large, gets the host's own small link card instead. Buzz 1.0.16 and
+   * later; set `minBuzzVersion` rather than checking. */
+  sizes?: ((url: string) => CardSizes | undefined) | undefined;
 }> &
   (
     | Readonly<{
@@ -284,10 +335,25 @@ export type ComposerAccessoryProps = Readonly<{
   /** Agents with a later public reply to this request; their outcome captions
    * follow that reply instead of this message. */
   repliedAgents?: readonly string[] | undefined;
+  /** Agents with a later public message in this message's conversation,
+   * whatever it answers. A host passes one of these two lists, by where it
+   * shows their work still running.
+   *
+   * `followingAgents`: in the conversation's own activity cue, at its end.
+   * The work stays under this message until that cue shows it. */
+  followingAgents?: readonly string[] | undefined;
+  /** `anchoredAgents`: under a later message of the agent's, which the host
+   * names with `useWorkPlaces` and marks with `anchorsWork`. The work stays
+   * under this message while the host names none or its row is not mounted,
+   * and never goes to the conversation's cue. */
+  anchoredAgents?: readonly string[] | undefined;
+  /** This row is where its host places its author's work still running on an
+   * earlier message. */
+  anchorsWork?: boolean | undefined;
   /** The request this row is its author's latest public reply to; that
    * author's outcome caption follows this row. */
   stoppedRequest?: ChannelMessage | undefined;
-  /** Host geometry for response-side accessories. */
+  /** Host geometry for response- and summary-placed accessories. */
   messageLayout?: "timeline" | "thread" | "continuation" | undefined;
   /** A single selected decorator may wrap the host summary with its preview.
    * Render without activity when idle; the host owns reply counts/navigation. */
@@ -308,8 +374,12 @@ export type ComposerAccessoryProps = Readonly<{
 }>;
 export type ComposerAccessory = Readonly<{
   /** Defaults to the composer. Message accessories sit beside reactions;
-   * response accessories occupy an incoming row after the triggering message. */
-  placement?: "composer" | "message" | "response";
+   * response accessories occupy an incoming row after the triggering message.
+   * Summary accessories sit inline after a message's reply summary, on the
+   * host's summary line, only while that summary shows; every matching one
+   * renders. Hosts that support it set `conversation.summaryAccessories`;
+   * older hosts refuse the placement. */
+  placement?: "composer" | "message" | "response" | "summary";
   /** Opt into decorating the message summary; only the first ordered owner wins. */
   decoratesMessageSummary?: boolean;
   id: string;
@@ -415,7 +485,11 @@ export type GutterMark = Readonly<{
   matches(message: ChannelMessage): boolean;
   /** The host draws the kind badge on single marks and in hover rows. */
   badge: ComponentType<{ className?: string }>;
-  /** Command/Control-click on a single mark. Return true after opening the destination. */
+  /** Opens a matching thread from a click on a single mark, a hover-card row,
+   * or a title line in the expanded tray. Return true after opening the
+   * destination. Other results expand a single mark (Command/Control-click
+   * opens the host thread) and open the host thread elsewhere. Reply and the
+   * reply count still open the host thread. */
   open?(message: ChannelMessage): boolean;
 }>;
 
@@ -716,6 +790,7 @@ export type WorkspaceSlots = Readonly<{
   trailing?: true;
   aside?: true;
   replyHold?: true;
+  composerDefault?: true;
 }>;
 /** The ordinary Solo New chat editor in a plugin-owned page. */
 export type NewChatProps = Readonly<{
@@ -789,6 +864,15 @@ export type ConversationWorkspaceProps = {
    * after any saved text. Until then, no other `id` or conversation shows it.
    * Keep `id` the same through a hold and its release. */
   replyHold?: boolean;
+  /** Who the workspace's main composer, in the thread or channel that
+   * `target` names, starts addressed to: a pubkey, such as the agent working
+   * on the page's task. It is treated like a `ComposerDefault`, ahead of any
+   * plugin's: the composer tags it while it holds nothing the viewer typed,
+   * edited or attached, follows a changed value, and tags it again after a
+   * send that addressed no one. A saved draft keeps its own recipients.
+   * Conversations the workspace opens beside it, and the same thread shown
+   * elsewhere, keep their usual seed. */
+  composerDefault?: string | undefined;
 };
 /** `keep` opens a tab beside the others instead of in place of the last.
  * `markRead: false` keeps a conversation tab from marking what it shows read,

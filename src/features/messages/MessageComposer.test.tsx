@@ -88,6 +88,7 @@ import { ConversationPresentation } from "../conversation/ConversationPresentati
 import { AgentsContext } from "../agents/react";
 import type { Agents, Models } from "../agents/service";
 import { ONLY_AGENTS_JOIN } from "../relay/direct-message-policy";
+import { SETTLE_MS } from "./ComposerLinkPreviews";
 import { MessageComposer, type MessageComposerProps } from "./MessageComposer";
 import { FixedDirectMessage } from "./mention-admission";
 import { ThreadPanel } from "./ThreadPanel";
@@ -561,16 +562,19 @@ function mount(
   let held: boolean | undefined;
   // Whether the reader has shown this composer is the target's.
   let known = true;
+  // A page workspace's composerDefault, once a test sets it.
+  let workspaceDefault: string | undefined;
   const holding = (node: ReactNode) =>
-    held === undefined ? (
+    held === undefined && workspaceDefault === undefined ? (
       node
     ) : (
       <ReplyHold
         id="page-task"
-        held={held}
+        held={!!held}
         target={`${props.channelId}:${props.threadRootId ?? ""}`}
         session={props.session}
         channelId={props.channelId}
+        composerDefault={workspaceDefault}
       >
         <HeldReplies>
           <ClaimMainDraft>
@@ -656,6 +660,12 @@ function mount(
     ) {
       held = next;
       props = { ...props, ...target };
+      view.rerender(tree());
+    },
+    /** Shows the composer as a page workspace's main composer whose
+     * `composerDefault` is `pubkey`. */
+    setWorkspaceDefault(pubkey: string | undefined) {
+      workspaceDefault = pubkey;
       view.rerender(tree());
     },
     /** A fresh composer for the same chat, as after navigating away and back.
@@ -10402,6 +10412,85 @@ it("follows a plugin's later answers in its own untouched prefill", () => {
   expect(h.input()).toHaveValue("@Bea thanks");
 });
 
+it("starts a workspace's thread composer addressed to its composerDefault, whoever the viewer's latest reply tagged", () => {
+  const h = mount({
+    threadRootId: "channel-id",
+    threadSeed: startedSeed([first.pubkey]),
+  });
+  h.setProfiles(
+    new Map([
+      [first.pubkey, { name: "Honey", isAgent: true }],
+      [second.pubkey, { name: "Bea", isAgent: true }],
+    ]),
+  );
+  // Outside a workspace, a thread seeds from the viewer's latest reply.
+  expect(h.input()).toHaveValue("@Honey ");
+  h.setWorkspaceDefault(second.pubkey);
+  expect(h.input()).toHaveValue("@Bea ");
+  expect(viewRevision("scope", "draft:channel:thread:channel-id")).toBeNull();
+  // The viewer's latest reply tagged no one: the default stays.
+  h.retarget({ threadSeed: startedSeed([]) });
+  expect(h.input()).toHaveValue("@Bea ");
+  // The page's task gets another agent while the page stays open.
+  h.setWorkspaceDefault(first.pubkey);
+  expect(h.input()).toHaveValue("@Honey ");
+  // The page clears its default while the workspace stays: the untouched
+  // prefill is withdrawn, and a later default tags again.
+  h.holdReplies(false);
+  h.setWorkspaceDefault(undefined);
+  expect(h.input()).toHaveValue("");
+  h.setWorkspaceDefault(first.pubkey);
+  expect(h.input()).toHaveValue("@Honey ");
+  // A reply that tagged no one leaves the next one addressed to it again.
+  act(() => h.input().removeRecipient(first.pubkey));
+  h.fill("FYI for people");
+  h.submit();
+  expect(h.messages.reply.mock.calls.at(-1)?.[3]).toEqual([]);
+  expect(h.input()).toHaveValue("@Honey ");
+  // Once the viewer edits the draft, it is theirs.
+  h.fill("@Honey thanks");
+  h.setWorkspaceDefault(second.pubkey);
+  expect(h.input()).toHaveValue("@Honey thanks");
+});
+
+it("tags a workspace's composerDefault only once it is a member with a known name", () => {
+  const outsider = "f".repeat(64);
+  const h = mount({ threadRootId: "channel-id" });
+  h.setProfiles(
+    new Map([
+      [outsider, { name: "Outsider", isAgent: true }],
+      [second.pubkey, { name: "Bea", isAgent: true }],
+    ]),
+  );
+  h.setWorkspaceDefault(outsider);
+  expect(h.input()).toHaveValue("");
+  h.setWorkspaceDefault(second.pubkey);
+  expect(h.input()).toHaveValue("@Bea ");
+});
+
+it("puts a workspace's composerDefault in its own Solo chat's pill", () => {
+  const { h } = mountSoloChat([first.pubkey, second.pubkey]);
+  // Outside a workspace, the pill takes the chat's usable agents.
+  expect(pillNamed("Ada, Bea")).toBeInTheDocument();
+  h.setWorkspaceDefault(second.pubkey);
+  expect(pillNamed("Bea")).toBeInTheDocument();
+  expect(h.input()).toHaveValue("");
+});
+
+it("prefers a workspace's composerDefault to a plugin's in its channel composer", () => {
+  const lead = pluginDefault(first.pubkey);
+  const h = mount({ extensions: lead.extensions });
+  h.setProfiles(
+    new Map([
+      [first.pubkey, { name: "Honey", isAgent: true }],
+      [second.pubkey, { name: "Bea", isAgent: true }],
+    ]),
+  );
+  expect(h.input()).toHaveValue("@Honey ");
+  h.setWorkspaceDefault(second.pubkey);
+  expect(h.input()).toHaveValue("@Bea ");
+});
+
 it("keeps a plugin's later answers out of a scheduled message being edited", () => {
   const lead = pluginDefault(second.pubkey);
   const h = mount({ extensions: lead.extensions });
@@ -15792,7 +15881,55 @@ it.each([false, true])(
   },
 );
 
-it("drops the attachments mark while a row-requested edit holds pending items", async () => {
+it("leads the attachments row with a draft's link cards, and a blank card alone takes no place", async () => {
+  const web = {
+    id: "web",
+    key: "test/web",
+    pluginId: "test",
+    revision: "1",
+    title: "Web",
+    order: 100,
+    drafts: true,
+    matches: (url: string) => url.startsWith("https://"),
+    component: ({ url }) =>
+      url.includes("blank") ? <span hidden /> : <a href={url}>Card {url}</a>,
+  } as Contribution<LinkPreviewRenderer>;
+  const previews = [web];
+  const none: readonly never[] = [];
+  const h = await mountUploadComposer({
+    extensions: {
+      tools: { snapshot: () => none, subscribe: () => () => {} },
+      inline: { snapshot: () => none, subscribe: () => () => {} },
+      linkPreviews: { snapshot: () => previews, subscribe: () => () => {} },
+    },
+  });
+  h.fill("see https://blank.example/1");
+  const section = () =>
+    within(h.container).getByRole("region", { hidden: true });
+  await waitFor(() =>
+    expect(
+      h.container.querySelector("[data-link-preview-card]"),
+    ).not.toBeNull(),
+  );
+  expect(section()).not.toBeVisible();
+  expect(h.form()).not.toHaveAttribute("data-attachments");
+
+  h.fill("see https://pages.example/1");
+  await screen.findByRole("link", { name: "Card https://pages.example/1" });
+  expect(section()).toBeVisible();
+  expect(h.form()).toHaveAttribute("data-attachments");
+
+  attachByPaste(h.input(), attachmentFile("pending.txt"));
+  const rows = await within(
+    within(h.container).getByRole("region", { name: "Attachments" }),
+  ).findAllByRole("listitem");
+  expect(rows.map((row) => row.textContent)).toEqual([
+    "Card https://pages.example/1",
+    expect.stringContaining("pending.txt"),
+  ]);
+});
+
+it("drops the attachments mark while a row-requested edit holds pending items, and a cancel restores the draft's own link card at once", async () => {
   // Arrow-up refuses to edit over pending items; the row's Edit action does not.
   const h = await mountUploadComposer({ editable: true });
   const viewer = h.owner.session.viewer;
@@ -15803,7 +15940,23 @@ it("drops the attachments mark while a row-requested edit holds pending items", 
     scope = useMessageEditScope();
     return null;
   }
-  const row = editableMessage({ authorId: viewer });
+  const web = {
+    id: "web",
+    key: "test/web",
+    pluginId: "test",
+    revision: "1",
+    title: "Web",
+    order: 100,
+    drafts: true,
+    matches: (url: string) => url.startsWith("https://"),
+    component: ({ url }) => <a href={url}>Card {url}</a>,
+  } as Contribution<LinkPreviewRenderer>;
+  const previews = [web];
+  const none: readonly never[] = [];
+  const row = editableMessage({
+    authorId: viewer,
+    content: "see https://edited.example/b",
+  });
   const view = render(
     <MessageEditScope>
       <Probe />
@@ -15813,24 +15966,39 @@ it("drops the attachments mark while a row-requested edit holds pending items", 
         channelId="channel"
         channelName="General"
         editMessages={[row]}
+        extensions={{
+          tools: { snapshot: () => none, subscribe: () => () => {} },
+          inline: { snapshot: () => none, subscribe: () => () => {} },
+          linkPreviews: { snapshot: () => previews, subscribe: () => () => {} },
+        }}
       />
     </MessageEditScope>,
     { wrapper: ToastProvider },
   );
   const form = within(view.container).getByRole("form");
-  attachByPaste(
-    within(view.container).getByRole("textbox"),
-    attachmentFile("pending.txt"),
+  const input = within(view.container).getByRole<ComposerInputElement>(
+    "textbox",
   );
+  fillComposer(input, "see https://draft.example/a");
+  await screen.findByRole("link", { name: "Card https://draft.example/a" });
+  attachByPaste(input, attachmentFile("pending.txt"));
   await waitFor(() => expect(form).toHaveAttribute("data-attachments"));
   act(() => scope?.current?.(row));
   expect(form).toHaveAttribute("data-editing");
   expect(form).not.toHaveAttribute("data-attachments");
+  // Long enough for the edit's own text to settle, were it read.
+  await act(() => new Promise((done) => setTimeout(done, SETTLE_MS + 100)));
   fireEvent.click(
     within(view.container).getByRole("button", { name: "Cancel edit" }),
   );
   expect(form).not.toHaveAttribute("data-editing");
   expect(form).toHaveAttribute("data-attachments");
+  expect(
+    screen.getByRole("link", { name: "Card https://draft.example/a" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByRole("link", { name: "Card https://edited.example/b" }),
+  ).toBeNull();
   await waitFor(() =>
     expect(within(view.container).getByText("pending.txt")).toBeVisible(),
   );

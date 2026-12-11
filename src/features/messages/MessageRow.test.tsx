@@ -10,7 +10,7 @@ import { bytesToHex } from "nostr-tools/utils";
 import "@testing-library/jest-dom/vitest";
 import { stubAvatarBrowserApis } from "../agents/avatar-testing";
 stubAvatarBrowserApis();
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import {
   act,
   cleanup,
@@ -79,6 +79,24 @@ vi.mock("../agents/owner-attestation", async (original) => {
   const actual = await original<typeof import("../agents/owner-attestation")>();
   return { ...actual, attestedOwner: vi.fn(actual.attestedOwner) };
 });
+
+/** Gives a masonry's box a real size: one jsdom measures as 0×0 lays nothing
+ * out. Everything else measures 0×0, ranges too, which jsdom can't measure and
+ * the media disclosure does once the box has a size. */
+const measureMasonry = () => {
+  const measure = vi
+    .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockImplementation(function (this: HTMLElement) {
+      return this.matches("[data-photo-masonry]")
+        ? new DOMRect(0, 0, 600, 240)
+        : new DOMRect();
+    });
+  Range.prototype.getBoundingClientRect = () => new DOMRect();
+  onTestFinished(() => {
+    measure.mockRestore();
+    delete (Range.prototype as Partial<Range>).getBoundingClientRect;
+  });
+};
 
 const row: ChannelMessage = {
   id: "root",
@@ -1955,6 +1973,7 @@ it.each([
 ])(
   "passes known comment state from the chat photo to its viewer: $expected",
   ({ replyCount, threadRootId, expected, count }) => {
+    measureMasonry();
     const attachment = {
       kind: "image" as const,
       url: "https://fixture.test/photo.png",
@@ -3120,6 +3139,7 @@ it.each([1, 3, 4, 5])(
 it.each([true, false])(
   "keeps every image reachable in a masonry, gallery support: %s",
   (gallery) => {
+    measureMasonry();
     const attachments = Array.from({ length: 6 }, (_, i) => ({
       kind: "image" as const,
       url: `https://image.test/${i}.png`,
@@ -6993,6 +7013,7 @@ it("a timecode opens only its video group and saves that choice", () => {
 });
 
 it("hides and shows a masonry as one group, and a timecode opens it to seek its video", () => {
+  measureMasonry();
   const props = {
     row: {
       ...row,

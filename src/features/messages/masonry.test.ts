@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { masonry } from "./masonry";
+import { masonry, masonryLimit } from "./masonry";
 
 const box = { height: 240, gap: 4 };
 const shown = (rows: ReturnType<typeof masonry>["rows"]) =>
@@ -45,5 +45,26 @@ describe("masonry", () => {
     expect(narrow.hidden).toBeGreaterThan(0);
     expect(wide.hidden).toBeLessThan(narrow.hidden);
     expect(shown(narrow.rows).flat().length + narrow.hidden).toBe(12);
+    // However wide, only the first `masonryLimit` can show.
+    const forty = masonry(
+      Array.from({ length: 40 }, () => 4 / 3),
+      1e5,
+      box,
+    );
+    expect(shown(forty.rows).flat()).toEqual(
+      Array.from({ length: masonryLimit }, (_, i) => i),
+    );
+    expect(forty.hidden).toBe(40 - masonryLimit);
+  });
+
+  it("shows the rows that stray least when none stay within +N's tolerance, more on a tie", () => {
+    // Panoramas: two rows of one each stray less than any with three.
+    expect(masonry([8, 8, 8], 400, box)).toMatchObject({
+      rows: [{ indexes: [0] }, { indexes: [1] }],
+      hidden: 1,
+    });
+    // The wide first photo strays as far whether one or both of the others
+    // show beside it, so both do.
+    expect(shown(masonry([20, 1, 1], 400, box).rows)).toEqual([[0], [1, 2]]);
   });
 });

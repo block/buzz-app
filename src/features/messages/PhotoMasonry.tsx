@@ -3,15 +3,16 @@ import {
   type ReactNode,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
-import { masonry } from "./masonry";
+import { type Masonry, masonry, masonryLimit } from "./masonry";
 import railStyles from "./LinkPreviews.module.css";
 import styles from "./Messages.module.css";
 
 type Box = Readonly<{ width: number; height: number; gap: number }>;
-const unmeasured = { height: 0, gap: 0 };
+const empty: Masonry = { rows: [], hidden: 0 };
 
 /** The masonry box's size, measured before the first paint. Its height and
  * gap come from CSS, so a new layout is needed only when its width changes,
@@ -47,8 +48,19 @@ type Placement = Readonly<{
   height: number;
 }>;
 
+/** `values` as first rendered while they stay the same: callers map their
+ * photos afresh on every render. */
+function useSameValues(values: readonly number[]) {
+  const [kept, setKept] = useState(values);
+  const same =
+    kept.length === values.length &&
+    kept.every((value, index) => Object.is(value, values[index]));
+  if (!same) setKept(values);
+  return same ? kept : values;
+}
+
 /** Each laid-out tile's offset in the box, by its photo's index. */
-function placements(layout: ReturnType<typeof masonry>, gap: number) {
+function placements(layout: Masonry, gap: number) {
   const placed = new Map<number, Placement>();
   let top = 0;
   for (const { indexes, widths, height } of layout.rows) {
@@ -75,18 +87,24 @@ export function PhotoMasonry({
   tile(index: number, covered: boolean): ReactNode;
 }) {
   const [ref, box] = useBox();
-  // In a box not laid out, such as in a hidden panel, there is no width to
-  // fit: one row.
-  const layout = masonry(ratios, box?.width || Infinity, box ?? unmeasured);
+  // A box with no size, before its first measure or in a hidden panel, lays
+  // nothing out, so no photo mounts and none is fetched.
+  const measured = box && box.width > 0 && box.height > 0 ? box : undefined;
+  const same = useSameValues(ratios);
+  // As wide as the photos a layout can show, in one row.
+  const tried = same.slice(0, masonryLimit);
+  const layout = useMemo(
+    () => (measured ? masonry(same, measured.width, measured) : empty),
+    [same, measured],
+  );
   const last = layout.rows.at(-1)?.indexes.at(-1);
   const placed = placements(layout, box?.gap ?? 0);
   // Tiles are the box's own children, placed by offset, and a photo once
   // shown stays mounted, hidden while it folds into "+N". A new layout then
   // never remounts a tile: focus, a playing video and the downloaded picture
-  // survive a resize. Nothing mounts before the first measure, so a photo
-  // that never shows is never fetched.
+  // survive a resize. A photo that never shows is never fetched.
   const [kept, setKept] = useState<ReadonlySet<number>>(() => new Set());
-  const shown = box ? new Set([...kept, ...placed.keys()]) : kept;
+  const shown = new Set([...kept, ...placed.keys()]);
   if (shown.size > kept.size) setKept(shown);
   const mounted = [...shown]
     .filter((index) => index < ratios.length)
@@ -104,8 +122,8 @@ export function PhotoMasonry({
       className={`${railStyles.rail} ${styles.masonry}`}
       style={
         {
-          "--masonry-ratios": ratios.reduce((sum, ratio) => sum + ratio, 0),
-          "--masonry-gaps": ratios.length - 1,
+          "--masonry-ratios": tried.reduce((sum, ratio) => sum + ratio, 0),
+          "--masonry-gaps": tried.length - 1,
         } as CSSProperties
       }
       data-photo-masonry=""

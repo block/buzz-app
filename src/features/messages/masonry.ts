@@ -83,22 +83,27 @@ const tolerance = Math.log(1.3);
  * than `tolerance`, because a squeezed row crops each photo to a sliver. */
 const squeeze = Math.log(1.15);
 
+/** The most photos a layout tries to show; the rest fold into "+N". Trying
+ * every count and cut costs the cube of how many it tries. */
+export const masonryLimit = 16;
+
 /** One full-height row when the photos fit, or nearly: they may squeeze by
  * `squeeze`. Otherwise two rows, showing as many photos as stay within
  * `tolerance`, or when none do, the rows that stray least, showing more on a
  * tie. A single photo too wide for the box squeezes, having no second row to
- * go to. */
+ * go to. Only the first `masonryLimit` photos can show. */
 export function masonry(
   ratios: readonly number[],
   width: number,
   { height, gap }: Readonly<{ height: number; gap: number }>,
 ): Masonry {
   const box = { width, height, gap };
-  const single = oneRow(ratios, box);
+  const tried = ratios.slice(0, masonryLimit);
+  const single = oneRow(tried, box);
   // Most shown first.
-  const double = range(2, ratios.length + 1)
+  const double = range(2, tried.length + 1)
     .reverse()
-    .map((shown) => twoRows(ratios, shown, box));
+    .map((shown) => twoRows(tried, shown, box));
   const best =
     strain(single) <= squeeze || !double.length
       ? single

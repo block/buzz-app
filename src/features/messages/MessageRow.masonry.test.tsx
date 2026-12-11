@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { cleanup, render } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Attachment, ChannelMessage } from "../relay/contracts";
 import { MessageRow } from "./MessageRow";
 
@@ -11,7 +11,22 @@ vi.mock("@tauri-apps/api/core", async (original) => ({
   invoke: vi.fn(async () => null),
 }));
 
-afterEach(cleanup);
+// The masonry's box gets a real size: in one jsdom measures as 0×0, no photo
+// mounts.
+beforeEach(() => {
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: HTMLElement) {
+      return this.matches("[data-photo-masonry]")
+        ? new DOMRect(0, 0, 600, 240)
+        : new DOMRect();
+    },
+  );
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 const row: ChannelMessage = {
   id: "root",

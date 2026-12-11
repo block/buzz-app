@@ -92,8 +92,11 @@ it("keeps each tile's picture when a resize moves it to another row or behind +N
   expect(mounts.size).toBe(6);
 });
 
-it("mounts no photo before it first shows", () => {
-  renderAt(200);
+it("mounts no photo before it first shows, nor in a box with no size", () => {
+  renderAt(0);
+  expect(mounts.size).toBe(0);
+
+  resizeTo(200);
 
   expect([...mounts].map((picture) => picture.dataset.tile)).toEqual([
     "1",

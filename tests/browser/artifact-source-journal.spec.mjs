@@ -42,17 +42,15 @@ test("a new page can reopen the signed artifact revision saved before publishing
 
   await page.reload();
   const reopened = await page.evaluate(async (coordinate) => {
-    const { artifactSourceJournal } = await import(
+    const { artifactSourceJournal, purgeArtifactSourceJournal } = await import(
       "/src/features/relay/artifact-source-journal.ts"
     );
     const scope = "provider/consumer/scope";
     const journal = artifactSourceJournal("owner@relay");
     const saved = await journal.read(scope, coordinate.revision);
     const wrongScope = await journal.read("other-scope", coordinate.revision);
-    const otherOwner = await artifactSourceJournal("other-owner@relay").read(
-      scope,
-      coordinate.revision,
-    );
+    const otherOwner = artifactSourceJournal("other-owner@relay");
+    const otherBefore = await otherOwner.read(scope, coordinate.revision);
     const duplicate = await journal.save(scope, {
       ...saved,
       coordinate: { ...coordinate, revision: "new-signature" },
@@ -60,11 +58,15 @@ test("a new page can reopen the signed artifact revision saved before publishing
     });
     await journal.confirm(scope, coordinate.revision);
     const receipt = await journal.read(scope, coordinate.revision);
+    await otherOwner.save(scope, saved);
+    await purgeArtifactSourceJournal("owner@relay");
     return {
       saved: saved.wire,
       duplicate,
-      refused: !wrongScope && !otherOwner,
+      refused: !wrongScope && !otherBefore,
       receipt: receipt.wire,
+      removed: !(await journal.read(scope, coordinate.revision)),
+      preserved: (await otherOwner.read(scope, coordinate.revision))?.wire,
     };
   }, coordinate);
   expect(reopened).toEqual({
@@ -72,5 +74,7 @@ test("a new page can reopen the signed artifact revision saved before publishing
     duplicate: coordinate,
     refused: true,
     receipt: null,
+    removed: true,
+    preserved: wire,
   });
 });

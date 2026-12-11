@@ -1234,36 +1234,61 @@ function Timeline({
   }, []);
   // Rows the list unmounts come back expanded or folded as they were left.
   const [detailsState] = useState(() => new Map<string, DetailsState>());
-  /** The row of the latest message when it is details that opened on their
-   * own taller than the view, which a follower reads from its start instead
-   * of its end; -1 otherwise. Once found, the reader stops following. */
-  const tallOpenedIndex = () => {
-    const id = autoOpened.current;
+  // A gutter tray a follower opened on the latest message, until measured.
+  const openedTray = useRef<string | undefined>(undefined);
+  /** Where a follower reads the latest message from its start instead of its
+   * end: details that opened on their own, or a tray a follower opened, taller
+   * than the view. Once found, the reader stops following. */
+  const tallOpened = (): { index: number; offset?: number } | undefined => {
     const element = scroller.current;
-    if (!id || !element) return -1;
+    if (!element) return;
+    const view = element.clientHeight - size.edgeHeight;
+    const stopFollowing = () => {
+      follow.current = false;
+      userScrolled.current = true;
+      restoredAnchor.current = undefined;
+    };
+    const tray = openedTray.current;
+    const run = tray
+      ? element.querySelector<HTMLElement>(
+          `[data-gutter-run="${CSS.escape(tray)}"][data-expanded]`,
+        )
+      : null;
+    const item = run?.closest("li");
+    if (run && item) {
+      openedTray.current = undefined;
+      const index = rowsRef.current.findIndex((each) => each.id === tray);
+      const bounds = run.getBoundingClientRect();
+      // Its marks straddle the seam above the tray.
+      const top = Math.min(
+        bounds.top,
+        ...[...run.querySelectorAll("[data-gutter-side]")].map(
+          (mark) => mark.getBoundingClientRect().top,
+        ),
+      );
+      if (index >= 0 && bounds.bottom - top > view) {
+        stopFollowing();
+        return { index, offset: top - item.getBoundingClientRect().top };
+      }
+    }
+    const id = autoOpened.current;
+    if (!id) return;
     if (id !== latestPublicId.current) {
       autoOpened.current = undefined;
-      return -1;
+      return;
     }
     const row = element.querySelector<HTMLElement>(
       `[data-message-id="${CSS.escape(id)}"]`,
     );
-    if (
-      !row ||
-      row.getBoundingClientRect().height <=
-        element.clientHeight - size.edgeHeight
-    )
-      return -1;
+    if (!row || row.getBoundingClientRect().height <= view) return;
     const index = rowsRef.current.findIndex((each) => each.id === id);
-    if (index < 0) return -1;
+    if (index < 0) return;
     autoOpened.current = undefined;
-    follow.current = false;
-    userScrolled.current = true;
-    restoredAnchor.current = undefined;
-    return index;
+    stopFollowing();
+    return { index };
   };
-  const tallOpenedRef = useRef(tallOpenedIndex);
-  tallOpenedRef.current = tallOpenedIndex;
+  const tallOpenedRef = useRef(tallOpened);
+  tallOpenedRef.current = tallOpened;
   // A following reader's distance from the end of a Show more sheet's extra
   // room, while they keep the latest messages above the sheet.
   const roomGap = useRef<number | undefined>(undefined);
@@ -1303,6 +1328,8 @@ function Timeline({
   const inputEnded = useRef<number | undefined>(undefined);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const [newMessageCount, setNewMessageCount] = useState(0);
+  // Counts toggles of a tray on the latest message, which change no row.
+  const [endToggles, setEndToggles] = useState(0);
   // A detached window ends before the latest message: its end is not the
   // bottom a reader follows, until the head read that replaces it.
   const detached = useRef(false);
@@ -1809,8 +1836,11 @@ function Timeline({
       if (!follow.current || !settled.current || !handle.current) return;
       layoutCorrection.current = true;
       const tall = tallOpenedRef.current();
-      if (tall >= 0) {
-        handle.current.scrollToIndex(tall, { align: "start" });
+      if (tall) {
+        handle.current.scrollToIndex(tall.index, {
+          align: "start",
+          offset: tall.offset ?? 0,
+        });
         return;
       }
       const tailHeight =
@@ -2183,6 +2213,7 @@ function Timeline({
     loadingOlder.current = window.loadingOlder;
     if (window.loadingOlder) edges.current.paging = true;
   }, [window.loadingOlder]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a tray toggled on the latest message moves its end.
   useLayoutEffect(() => {
     if (
       pendingReveal.current &&
@@ -2351,9 +2382,12 @@ function Timeline({
         follow.current = false;
       } else if (follow.current) {
         layoutCorrection.current = true;
-        const tall = revealIndex >= 0 ? -1 : tallOpenedRef.current();
-        if (tall >= 0) {
-          handle.current.scrollToIndex(tall, { align: "start" });
+        const tall = revealIndex >= 0 ? undefined : tallOpenedRef.current();
+        if (tall) {
+          handle.current.scrollToIndex(tall.index, {
+            align: "start",
+            offset: tall.offset ?? 0,
+          });
           return;
         }
         const tailHeight =
@@ -2486,6 +2520,7 @@ function Timeline({
     newMessageBoundaryId,
     restSheet,
     restSpaceHeight,
+    endToggles,
   ]);
   // After positioning reads it: a load that ends without rows lands no page.
   useLayoutEffect(() => {
@@ -2919,9 +2954,20 @@ function Timeline({
             const toggleDisclosure = () => {
               if (!disclosure) return;
               intent.current++;
-              follow.current = false;
-              userScrolled.current = true;
-              restoredAnchor.current = undefined;
+              // A tray on the latest message opens or closes at the end a
+              // following reader keeps: positioning aligns it again.
+              if (
+                "gutter" in disclosure &&
+                follow.current &&
+                disclosure.ids.at(-1) === rows.at(-1)?.id
+              ) {
+                openedTray.current = disclosure.expanded ? undefined : row.id;
+                setEndToggles((count) => count + 1);
+              } else {
+                follow.current = false;
+                userScrolled.current = true;
+                restoredAnchor.current = undefined;
+              }
               const next = new Set(expandedActivity);
               for (const id of disclosure.ids) {
                 if (disclosure.expanded) next.delete(id);

@@ -302,3 +302,65 @@ test("closing the tray with Escape leaves incoming messages free to follow the b
     await server.close();
   }
 });
+
+for (const density of ["default", "compact"]) {
+  test(`a tray opened at the end of the chat stays in view only when the reader followed the end, in ${density} density`, async ({
+    page,
+  }) => {
+    const server = await createServer({
+      configFile: false,
+      envFile: false,
+      logLevel: "error",
+      server: { host: "127.0.0.1", port: 0, strictPort: false },
+    });
+    await server.listen();
+    try {
+      await page.setViewportSize({ width: 860, height: 700 });
+      await page.goto(
+        `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/activity-groups.html?thread-title&gutter&end-mark`,
+      );
+      await page
+        .getByRole("button", {
+          name: density === "compact" ? "Compact" : "Bubbles",
+          exact: true,
+        })
+        .click();
+      await page.getByRole("button", { name: "Channel actions" }).click();
+      await page.getByRole("menuitemradio", { name: "Gutter marks" }).click();
+      await page.keyboard.press("Escape");
+      const history = page.getByRole("region", {
+        name: "Channel message history",
+      });
+      const mark = history.locator("[data-gutter-side]").last();
+      const tray = history.getByRole("region", { name: /updates?$/ });
+      // Following the end: the tray opens fully in view, and closing it
+      // leaves the reader at the end with the mark in view.
+      await clickRow(page, mark, history);
+      await expect(mark).toHaveAttribute("aria-expanded", "true");
+      await virtuaIdle(page, history);
+      await expect(tray).toBeInViewport({ ratio: 1 });
+      await expect(
+        history.getByRole("button", { name: /^Thread by .*: Third title/ }),
+      ).toBeInViewport({ ratio: 1 });
+      await mark.click();
+      await expect(tray).toHaveCount(0);
+      await virtuaIdle(page, history);
+      await expect(mark).toBeInViewport({ ratio: 1 });
+      // Scrolled up: opening the tray leaves the reading position alone.
+      // The mark is then below the fold, so press it without scrolling.
+      await page.mouse.move(400, 300);
+      await page.mouse.wheel(0, -300);
+      await virtuaIdle(page, history);
+      await expect(mark).not.toBeInViewport();
+      const top = () => history.evaluate((element) => element.scrollTop);
+      const before = await top();
+      await mark.evaluate((button) => button.click());
+      await expect(tray).toHaveCount(1);
+      await virtuaIdle(page, history);
+      expect(await top()).toBe(before);
+      await expect(tray).not.toBeInViewport();
+    } finally {
+      await server.close();
+    }
+  });
+}

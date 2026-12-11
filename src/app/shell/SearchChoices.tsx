@@ -533,11 +533,15 @@ export function SearchChoices({
         : {}),
   });
   const selected = highlight.active;
-  const completion = suggested.includes(selected)
-    ? selected
-    : highlight.moved
-      ? undefined
-      : suggested[0];
+  // Tab completes from Top results only. In a group's own view it steps on
+  // to the next group, and Enter adds a suggestion there.
+  const completion = scoped
+    ? undefined
+    : suggested.includes(selected)
+      ? selected
+      : highlight.moved
+        ? undefined
+        : suggested[0];
   const onMove = peek?.onMove;
   // biome-ignore lint/correctness/useExhaustiveDependencies: Reports each text's first move once.
   useEffect(() => {
@@ -1072,6 +1076,7 @@ export function SearchChoices({
               !event.metaKey &&
               !event.altKey &&
               !event.nativeEvent.isComposing &&
+              event.nativeEvent.keyCode !== 229 &&
               event.currentTarget.selectionStart ===
                 event.currentTarget.value.length &&
               event.currentTarget.selectionEnd ===

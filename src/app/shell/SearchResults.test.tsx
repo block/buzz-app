@@ -7134,6 +7134,19 @@ it("suggests a filter for its typed name: Tab adds it for its picker, and Enter 
     fireEvent.keyDown(field, { key: "Enter" });
     expect(openPage).toHaveBeenCalledOnce();
     expect(change).toHaveBeenLastCalledWith("on");
+    // Moved past the suggestion, Tab steps through every group, Filters too.
+    fireEvent.keyDown(field, { key: "ArrowDown" });
+    fireEvent.keyDown(field, { key: "ArrowDown" });
+    const rail = within(screen.getByRole("group", { name: "Result groups" }));
+    for (const name of [/^Pages/, /^Filters/, /^Settings/]) {
+      fireEvent.keyDown(field, { key: "Tab" });
+      expect(rail.getByRole("button", { name })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+    }
+    expect(change).toHaveBeenLastCalledWith("on");
+    fireEvent.keyDown(field, { key: "Escape" });
     // With no result to open, a short name still keeps Enter from it.
     fireEvent.change(field, { target: { value: "du" } });
     expect(screen.getByRole("group", { name: "Filters" })).toBeVisible();
@@ -7144,6 +7157,10 @@ it("suggests a filter for its typed name: Tab adds it for its picker, and Enter 
     fireEvent.keyDown(field, { key: "Enter" });
     expect(change).toHaveBeenLastCalledWith("before:");
     expect(screen.getByRole("group", { name: "Dates" })).toBeInTheDocument();
+    // A key that is part of an IME composition, as WebKit can report it.
+    fireEvent.change(field, { target: { value: "deploy fr" } });
+    fireEvent.keyDown(field, { key: "Tab", keyCode: 229 });
+    expect(change).toHaveBeenLastCalledWith("deploy fr");
   } finally {
     cleanup();
     owner.dispose();

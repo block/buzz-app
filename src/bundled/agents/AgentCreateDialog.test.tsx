@@ -3680,6 +3680,38 @@ describe("Recommended setup", () => {
   });
 });
 
+it("creates what an edited form asks for instead of retrying the agent adopted for the earlier request", async () => {
+  const localType = carrying("test/local", "Local", false);
+  const onAdopted = vi
+    .fn<(adopted: { pubkey: string }) => Promise<void>>()
+    .mockRejectedValueOnce(new Error("Not available here yet."));
+  const { agents, dialog, user } = setup(
+    [localType],
+    async (input) => {
+      if (input.name === "Nova") throw new AdoptExistingAgent("9".repeat(64));
+      return made;
+    },
+    undefined,
+    undefined,
+    undefined,
+    { onAdopted },
+  );
+  const name = within(dialog).getByLabelText("Name");
+  await user.type(name, "Nova");
+  await user.click(createButton());
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+    "Not available here yet.",
+  );
+  await user.clear(name);
+  await user.type(name, "Vega");
+  await user.click(createButton());
+  await waitFor(() => expect(agents.create).toHaveBeenCalledTimes(2));
+  expect(agents.create).toHaveBeenLastCalledWith(
+    expect.objectContaining({ name: "Vega" }),
+  );
+  expect(onAdopted).toHaveBeenCalledOnce();
+});
+
 it("stays open with the error and tries again when the adopted agent is not available yet", async () => {
   const localType = carrying("test/local", "Local", false);
   const onAdopted = vi

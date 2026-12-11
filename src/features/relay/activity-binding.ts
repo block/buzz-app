@@ -3,7 +3,8 @@
  * `docs/buzz-v1-activity.md` "What a client does": on start, on reconnect
  * after a random 0–10 s, when the window gains focus, and after joining a
  * channel. Live messages change rows in between, and the NIP-RS carryover
- * and mute move run as soon as they can.
+ * and mute move run as soon as they can, then the one-time self-heal on a
+ * later start.
  */
 
 import type { ActivityStore } from "./activity-store";
@@ -12,6 +13,7 @@ import {
   followMutes,
   type CarryoverSource,
 } from "./activity-carryover";
+import { createHeal, type HealSource } from "./activity-heal";
 import { liveMessage } from "./activity-unread";
 import type { RelayEvent } from "./events";
 
@@ -25,6 +27,8 @@ const SEEN_LIMIT = 4096;
 export type RelayActivityBinding = Readonly<{
   store: ActivityStore;
   source: CarryoverSource;
+  /** This installation's own NIP-RS reads and message marks, for the heal. */
+  heal: Omit<HealSource, "base">;
   viewer: string;
   subscribeRoster(listener: () => void): () => void;
   subscribeMuted(listener: () => void): () => void;
@@ -60,11 +64,12 @@ function joinWatcher(source: CarryoverSource, joined: () => void) {
   };
 }
 
-/** Starts the list's reads and the move from NIP-RS. `dispose` also
- * disposes the store. */
+/** Starts the list's reads, the move from NIP-RS and the self-heal.
+ * `dispose` also disposes the store. */
 export function bindRelayActivity({
   store,
   source,
+  heal: healSource,
   viewer,
   subscribeRoster,
   subscribeMuted,
@@ -73,10 +78,15 @@ export function bindRelayActivity({
 }: RelayActivityBinding) {
   const carryover = createCarryover(source, store);
   const mutes = followMutes(store, source.muted);
+  const heal = createHeal({ ...healSource, base: source.base }, store, random);
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   const sync = () => void store.sync();
   // Mute changes made while the move ran go out once it is done.
-  const carry = () => void carryover.run().then(mutes);
+  const carry = () =>
+    void carryover
+      .run()
+      .then(mutes)
+      .then(() => heal.run());
   const joined = joinWatcher(source, sync);
   const stops = [
     store.subscribe(carry),
@@ -104,6 +114,7 @@ export function bindRelayActivity({
       target?.removeEventListener("focus", sync);
       for (const stop of stops) stop();
       carryover.dispose();
+      heal.dispose();
       mutes.dispose();
       store.dispose();
     },

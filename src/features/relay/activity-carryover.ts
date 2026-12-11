@@ -218,7 +218,7 @@ async function move(
 
 /** The wait before retry `failures` (from 0): doubling from 2 s up to
  * 5 minutes, with jitter so many clients don't retry together. */
-function carryBackoff(failures: number, random: () => number) {
+export function carryBackoff(failures: number, random: () => number) {
   return (
     Math.min(CARRY_BACKOFF_MAX_MS, CARRY_BACKOFF_MS * 2 ** failures) *
     (0.5 + random() / 2)

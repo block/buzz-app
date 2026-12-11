@@ -93,6 +93,7 @@ import {
 import { createActivityUnread } from "./activity-unread";
 import { bindRelayActivity } from "./activity-binding";
 import { watchRelayPeers } from "./activity-carryover";
+import { localMarked } from "./activity-heal";
 import { viewerMember } from "./membership";
 import type { SnapshotRead } from "../agents/agent-config-artifacts";
 
@@ -4462,6 +4463,10 @@ export function createRelaySession(
         // Until a complete roster read commits, membership may be the saved
         // copy, which the unread repair cannot read.
         confirmed: () => channels.queries.list().rosterAsOf !== undefined,
+      },
+      heal: {
+        own: () => reads.own(),
+        marked: (target) => localMarked(reads, target),
       },
       subscribeRoster: channels.queries.subscribeList,
       subscribeMuted: sidebarPreferences.queries.subscribe,

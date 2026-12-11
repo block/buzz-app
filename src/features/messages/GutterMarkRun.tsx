@@ -59,6 +59,20 @@ function textEdge(row: HTMLElement, last: boolean) {
 
 type Gap = { before: number; after: number; left: number; right: number };
 
+const clips = (style: CSSStyleDeclaration) =>
+  style.overflowX !== "visible" ||
+  style.overflowY !== "visible" ||
+  style.clipPath !== "none" ||
+  style.clip !== "auto";
+const painted = (element: Element, style: CSSStyleDeclaration) =>
+  style.visibility === "visible" &&
+  (/^(img|svg|video|canvas)$/i.test(element.tagName) ||
+    !/(?:transparent|[,/]\s*0\))$/.test(style.backgroundColor) ||
+    style.backgroundImage !== "none" ||
+    style.boxShadow !== "none" ||
+    Number.parseFloat(style.borderTopWidth) > 0 ||
+    Number.parseFloat(style.borderBottomWidth) > 0);
+
 /** The edge of a neighboring row's painted content within a horizontal band:
  * text, media and boxes with a fill, border or shadow, such as a bubble, a
  * relayed line's pill or a thread summary. Popovers float above the timeline,
@@ -86,14 +100,7 @@ function paintedEdge(
       parent && parent !== row.parentElement;
       parent = parent.parentElement
     ) {
-      const computed = style(parent);
-      if (
-        computed.overflowX === "visible" &&
-        computed.overflowY === "visible" &&
-        computed.clipPath === "none" &&
-        computed.clip === "auto"
-      )
-        continue;
+      if (!clips(style(parent))) continue;
       const clip = parent.getBoundingClientRect();
       left = Math.max(left, clip.left);
       right = Math.min(right, clip.right);
@@ -119,7 +126,21 @@ function paintedEdge(
         const element = node as Element;
         if (element.hasAttribute("popover")) return NodeFilter.FILTER_REJECT;
         const computed = style(element);
-        return computed.display === "none" || computed.opacity === "0"
+        if (computed.display === "none" || computed.opacity === "0")
+          return NodeFilter.FILTER_REJECT;
+        if (!clips(computed)) return NodeFilter.FILTER_ACCEPT;
+        // A clipping box bounds everything inside it: skip a subtree outside
+        // the band, or one that can't move the edge. A painted one counts
+        // whole, so a long code block isn't walked line by line.
+        const box = element.getBoundingClientRect();
+        if (box.right <= band.left || box.left >= band.right)
+          return NodeFilter.FILTER_REJECT;
+        if (painted(element, computed)) {
+          add(element, box);
+          return NodeFilter.FILTER_REJECT;
+        }
+        return edge !== undefined &&
+          (last ? box.bottom <= edge : box.top >= edge)
           ? NodeFilter.FILTER_REJECT
           : NodeFilter.FILTER_ACCEPT;
       },
@@ -138,17 +159,7 @@ function paintedEdge(
     const element = node as Element;
     const box = element.getBoundingClientRect();
     if (box.right <= band.left || box.left >= band.right) continue;
-    const computed = style(element);
-    if (
-      computed.visibility === "visible" &&
-      (/^(img|svg|video|canvas)$/i.test(element.tagName) ||
-        !/(?:transparent|[,/]\s*0\))$/.test(computed.backgroundColor) ||
-        computed.backgroundImage !== "none" ||
-        computed.boxShadow !== "none" ||
-        Number.parseFloat(computed.borderTopWidth) > 0 ||
-        Number.parseFloat(computed.borderBottomWidth) > 0)
-    )
-      add(element, box);
+    if (painted(element, style(element))) add(element, box);
   }
   return edge;
 }
@@ -180,9 +191,11 @@ function clearObstacles(
   )) {
     const side = mark.dataset.gutterSide as "left" | "right";
     const pill = mark.getBoundingClientRect();
-    const boxes = [mark, ...mark.querySelectorAll("*")].map((part) =>
-      part.getBoundingClientRect(),
-    );
+    // Unrendered parts (an SVG title or defs in a plugin badge, hidden
+    // elements) report an empty box at the viewport origin.
+    const boxes = [mark, ...mark.querySelectorAll("*")]
+      .map((part) => part.getBoundingClientRect())
+      .filter((box) => box.width > 0 && box.height > 0);
     const band = {
       left: Math.min(...boxes.map((box) => box.left)) - clear,
       right: Math.max(...boxes.map((box) => box.right)) + clear,

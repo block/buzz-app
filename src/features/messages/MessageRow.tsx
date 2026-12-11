@@ -225,6 +225,9 @@ export type MessageRowProps = {
   onOpenThread?:
     | ((messageId: string, threadRootId: string, intent?: "reply") => void)
     | undefined;
+  /** A one-line thread title's own tap, in place of opening its thread.
+   * Reply, the reply count and accessories still use `onOpenThread`. */
+  onOpenTitle?: (() => void) | undefined;
   onReply?: ((messageId: string) => void) | undefined;
   /** False: existing threads open, but the row offers none to start or reply in. */
   startsThreads?: boolean;
@@ -2744,7 +2747,9 @@ function ThreadTitleRow(props: MessageRowProps) {
                 aria-label={`${open ? `${open.title}: ` : ""}Thread by ${name}: ${title}${row.edited ? " (edited)" : ""}, ${formatFullTimestamp(row.createdAt)}`}
                 onClick={(event) => {
                   event.currentTarget.focus({ preventScroll: true });
-                  if (!open?.activate()) onOpenThread?.(row.id, row.id);
+                  if (open?.activate()) return;
+                  if (props.onOpenTitle) props.onOpenTitle();
+                  else onOpenThread?.(row.id, row.id);
                 }}
               />
               <span className={styles.relayedAvatar} aria-hidden="true">

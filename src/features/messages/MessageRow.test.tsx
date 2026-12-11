@@ -711,6 +711,22 @@ it("draws a thread-title root as one line that opens its thread, and in full in 
     expect(
       screen.getByRole("button", { name: "View thread: 23 replies" }),
     ).toBeInTheDocument();
+    // A title tap the owner routes elsewhere leaves the summary on the thread.
+    open.mockClear();
+    const openTitle = vi.fn();
+    rerender(<MessageRow row={title} {...props} onOpenTitle={openTitle} />);
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: /^Thread by Alex: Fix the login test, /,
+      }),
+    );
+    expect(openTitle).toHaveBeenCalledOnce();
+    expect(open).not.toHaveBeenCalled();
+    await userEvent.click(
+      screen.getByRole("button", { name: "View thread: 23 replies" }),
+    );
+    expect(open).toHaveBeenCalledWith("root", "root");
+    expect(openTitle).toHaveBeenCalledOnce();
     rerender(<MessageRow row={title} {...props} layout="thread" />);
     expect(screen.queryByRole("button", { name: /^Thread by/ })).toBeNull();
     expect(screen.getByText("Fix the login test")).toBeInTheDocument();

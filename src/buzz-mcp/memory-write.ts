@@ -46,7 +46,11 @@ const why = (reason: unknown) =>
 
 /** The read before a write. When it fails nothing has been sent, and the
  * error says so. */
-async function readBefore(store: MemoryStore, key: string, done: string) {
+export async function readBefore(
+  store: MemoryStore,
+  key: string,
+  done: "saved" | "deleted",
+) {
   try {
     return await store.memories(key, true);
   } catch (reason) {

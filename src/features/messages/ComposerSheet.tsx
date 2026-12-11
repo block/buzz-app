@@ -739,18 +739,12 @@ export function ComposerSheet({
   useStackedHeight(surface, dock, open && !containsComposer, readerOnly);
   const popup = useRef<HTMLDivElement | null>(null);
   const grown = useRef<HTMLDivElement | null>(null);
-  const focus = useFinalFocusUnlessMoved(finalFocus, undefined);
-  // Base UI returns focus to the sheet's opener even after the owner moved
-  // it, so a close that leaves focus where it is opts out.
-  const popupFinalFocus: typeof focus.finalFocus = leavesFocus
-    ? (closeType) => {
-        if (leavesFocus()) return false;
-        const base = focus.finalFocus;
-        if (typeof base === "function") return base(closeType);
-        if (typeof base === "object") return base.current;
-        return base ?? true;
-      }
-    : focus.finalFocus;
+  // Base UI returns focus to the sheet's opener; a close whose owner moves
+  // focus itself opts out, and other closes still leave focus that moved on.
+  const focus = useFinalFocusUnlessMoved(
+    leavesFocus ? () => !leavesFocus() : finalFocus,
+    undefined,
+  );
   const previousReaderKey = useRef(readerKey);
   useLayoutEffect(() => {
     if (previousReaderKey.current === readerKey) return;
@@ -817,7 +811,7 @@ export function ComposerSheet({
           style={style.sheet}
           // A thread places focus in its reply box; a reader takes it itself.
           initialFocus={containsComposer ? false : popup}
-          finalFocus={popupFinalFocus}
+          finalFocus={focus.finalFocus}
           onScrollCapture={readerOnly ? updateReaderHeader : undefined}
         >
           <div className={styles.content}>

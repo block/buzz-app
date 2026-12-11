@@ -4928,6 +4928,7 @@ export class AgentsService extends Service implements Agents {
         : this.conversationFolder(agent.key, conversation);
     const canvas = reads?.canvas?.bind(reads);
     return {
+      member: agent.key,
       plugins: this.turnInstructions(agent),
       conversation: noted
         ? this.turnConversationInstructions(agent, place.channelId, noteRoot)
@@ -4954,7 +4955,7 @@ export class AgentsService extends Service implements Agents {
       ...(solo && canvas
         ? { canvas: () => canvas(place.channelId, agent.owner) }
         : {}),
-      // The copy its turns start from, read once when none is kept.
+      // The copy its turns start from: the host's, read once when none is kept.
       memory: () => this.core(agent.key),
     };
   }

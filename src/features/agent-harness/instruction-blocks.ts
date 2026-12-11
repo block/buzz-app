@@ -16,6 +16,9 @@ import { composeBase, replacedBy } from "./sections/compose";
 /** What the owner's local agent reads to build its next turn in one
  * conversation, as `AgentsService.instructionSources` gives it. */
 export type InstructionSources = Readonly<{
+  /** The agent's membership in this community: its pubkey, with the host
+   * outside its home community. Its memory belongs to it. */
+  member: string;
   /** The instructions active plugins give its turns, with each plugin. */
   plugins: readonly TurnInstructions[];
   /** The instructions a plugin gave it in this conversation; empty text

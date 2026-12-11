@@ -297,14 +297,16 @@ export const InstructionReaderContext = createContext<
 >(undefined);
 
 /** Each chat's Canvas as an agent's turn last read it, by agent and place,
- * and each agent's `core` memory, by agent: null for none. Kept across
- * mounts, so the badge shows at once. */
+ * and each agent's `core` memory, by membership (it differs by community):
+ * null for none. Kept across mounts, so the badge shows at once. */
 const canvases = new Map<string, OwnerCanvas | null>();
 const memories = new Map<string, string | null>();
 /** The reads still going, by cache and key. */
 const reading = new Set<string>();
 /** Those asked for again while still going. */
 const stale = new Set<string>();
+/** Every mounted reader, told when a read changes a cache. */
+const listeners = new Set<() => void>();
 
 /** Reads `key` into `cache` the first time, and again when `again`. A read
  * asked for again while it runs reads once more after it settles, so the
@@ -315,7 +317,6 @@ function readInto<T>(
   key: string,
   again: boolean,
   read: () => Promise<T | undefined>,
-  changed: () => void,
 ) {
   if (cache.has(key) && !again) return;
   const id = `${cache === canvases ? "canvas" : "memory"}\0${key}`;
@@ -327,9 +328,9 @@ function readInto<T>(
     reading.add(id);
     void read()
       .then((value) => {
-        if (value === undefined) return;
+        if (value === undefined || cache.get(key) === value) return;
         cache.set(key, value);
-        changed();
+        for (const listener of listeners) listener();
       })
       .finally(() => {
         reading.delete(id);
@@ -362,6 +363,10 @@ export function useInstructionBlocks(
   const [version, setVersion] = useState(0);
   const bump = useCallback(() => setVersion((value) => value + 1), []);
   useEffect(() => reader?.subscribe(bump), [reader, bump]);
+  useEffect(() => {
+    listeners.add(bump);
+    return () => void listeners.delete(bump);
+  }, [bump]);
   const key = [...new Set(pubkeys)].join(":");
   const { channelId, root } = place;
   // biome-ignore lint/correctness/useExhaustiveDependencies: `version` reads the sources again.
@@ -379,31 +384,26 @@ export function useInstructionBlocks(
   );
   const [asked, setAsked] = useState(0);
   const handled = useRef(0);
-  // Reads each agent's `core` memory and each Solo chat's Canvas the first
-  // time, and all again on `refresh`.
+  // Reads each Solo chat's Canvas the first time and again on `refresh`.
+  // Memory is read again each time the sources are: the host answers from
+  // its own copy, which turns keep current, and a read that finds it changed
+  // re-renders every reader.
   useEffect(() => {
     const again = handled.current !== asked;
     handled.current = asked;
     for (const entry of sources) {
       if (entry.sources === "remote") continue;
       const read = entry.sources;
-      readInto(
-        memories,
-        entry.pubkey,
-        again,
-        async () => readInstructionMemory(read),
-        bump,
-      );
+      readInto(memories, read.member, true, () => readInstructionMemory(read));
       if (read.solo)
         readInto(
           canvases,
           placeKey(entry.pubkey, { channelId, ...(root && { root }) }),
           again,
           () => readInstructionCanvas(read),
-          bump,
         );
     }
-  }, [sources, asked, bump, channelId, root]);
+  }, [sources, asked, channelId, root]);
   const agents = useMemo<readonly AgentInstructionBlocks[]>(
     () =>
       sources.map(({ pubkey, sources: read }) => {
@@ -414,7 +414,7 @@ export function useInstructionBlocks(
           blocks: instructionBlocks(
             read,
             canvases.get(cached),
-            memories.get(pubkey),
+            memories.get(read.member),
           ),
         };
       }),

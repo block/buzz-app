@@ -50,6 +50,9 @@ export type PluginManifest = Readonly<{
     /** Separate authority access; ordinary HTTPS grants never authorize a session. */
     federatedIdentity?: Readonly<{
       authority: string;
+      /** Other sign-in servers the grant covers, for calls naming a
+       * community one of them serves. */
+      authorities?: readonly string[];
       operations: readonly Readonly<{
         method: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
         path: string;

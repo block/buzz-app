@@ -146,7 +146,17 @@ pub struct HostGrants {
 #[serde(deny_unknown_fields)]
 pub struct FederatedIdentityGrant {
     pub authority: String,
+    /// Other sign-in servers the grant also covers. A call that names a
+    /// community goes to its server only when that server is listed here or
+    /// is `authority`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub authorities: Vec<String>,
     pub operations: Vec<AuthenticatedOperation>,
+}
+impl FederatedIdentityGrant {
+    pub fn covers(&self, server: &str) -> bool {
+        self.authority == server || self.authorities.iter().any(|id| id == server)
+    }
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -468,12 +478,16 @@ impl Manifest {
                 }
             }
             if let Some(grant) = &host.federated_identity {
-                if grant.authority.is_empty()
-                    || grant.authority.len() > 64
-                    || !grant
-                        .authority
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                let valid = |id: &String| {
+                    !id.is_empty()
+                        && id.len() <= 64
+                        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                };
+                let mut servers = std::collections::HashSet::new();
+                if grant.authorities.len() > 16
+                    || !std::iter::once(&grant.authority)
+                        .chain(&grant.authorities)
+                        .all(|id| valid(id) && servers.insert(id))
                 {
                     return Err("Invalid authenticated authority".into());
                 }
@@ -755,6 +769,7 @@ fn bundled_manifests_for(gateway: Option<&gateway::Native>) -> Vec<Manifest> {
         HostGrants {
             federated_identity: Some(FederatedIdentityGrant {
                 authority: config["id"].as_str().expect("authority").into(),
+                authorities: Vec::new(),
                 operations: BUILDERLAB_FI_ROUTES
                     .iter()
                     .map(|route| {
@@ -4716,6 +4731,39 @@ mod tests {
         assert!(!serde_json::to_string(&manifest)
             .unwrap()
             .contains("agentPromptSections"));
+    }
+    #[test]
+    fn validates_federated_identity_authorities() {
+        let operations = serde_json::json!([{ "method": "POST", "path": "/api/list" }]);
+        for (authorities, valid) in [
+            (None, true),
+            (Some(serde_json::json!(["peer"])), true),
+            (Some(serde_json::json!(["peer", "other-peer"])), true),
+            (Some(serde_json::json!(["example"])), false),
+            (Some(serde_json::json!(["peer", "peer"])), false),
+            (Some(serde_json::json!(["peer.example"])), false),
+            (Some(serde_json::json!([""])), false),
+        ] {
+            let mut grant = serde_json::json!({ "authority": "example", "operations": operations });
+            if let Some(authorities) = &authorities {
+                grant["authorities"] = authorities.clone();
+            }
+            let manifest: super::Manifest = serde_json::from_value(serde_json::json!({
+                "id": "policy", "name": "Policy", "apiVersion": 1,
+                "host": { "federatedIdentity": grant },
+            }))
+            .unwrap();
+            assert_eq!(manifest.validate().is_ok(), valid, "{authorities:?}");
+        }
+        // A single-authority grant is saved as it was.
+        let manifest: super::Manifest = serde_json::from_value(serde_json::json!({
+            "id": "policy", "name": "Policy", "apiVersion": 1,
+            "host": { "federatedIdentity": { "authority": "example", "operations": operations } },
+        }))
+        .unwrap();
+        assert!(!serde_json::to_string(&manifest)
+            .unwrap()
+            .contains("authorities"));
     }
     #[test]
     fn validates_agent_type_grants() {

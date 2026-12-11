@@ -483,3 +483,27 @@ it("counts choosing the program as changed access", () => {
     ).getByRole("button", { name: /Start any program the plugin names/ }),
   ).toBeVisible();
 });
+
+it("names every sign-in server a grant lists, and counts adding one as more access", async () => {
+  const federated = (...authorities: string[]): PluginManifest => ({
+    ...manifest(false),
+    host: {
+      federatedIdentity: {
+        authority: "example",
+        ...(authorities.length ? { authorities } : {}),
+        operations: [{ method: "POST", path: "/api/list" }],
+      },
+    },
+  });
+  render(<PluginAccessReview manifest={federated("example-peer")} />);
+  fireEvent.click(screen.getByRole("button", { name: /POST \/api\/list/ }));
+  await waitFor(() =>
+    expect(
+      screen.getByText("Sign-in servers: example, example-peer"),
+    ).toBeVisible(),
+  );
+  expect(pluginAccessIncreases(federated("example-peer"), federated())).toBe(
+    true,
+  );
+  expect(pluginAccessIncreases(federated(), federated())).toBe(false);
+});

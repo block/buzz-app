@@ -293,6 +293,16 @@ describe("communityListing", () => {
         },
         "Call https://sso.example with your community session",
       ],
+      [
+        {
+          federatedIdentity: {
+            authority: "example",
+            authorities: ["example-peer"],
+            operations: [],
+          },
+        },
+        "Call example, example-peer with your community session",
+      ],
       [{ futureGrant: { any: true } }, "Unrecognized access: futureGrant"],
     ] as const) {
       const shown = listing(host);

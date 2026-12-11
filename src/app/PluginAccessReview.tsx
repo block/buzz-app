@@ -52,6 +52,16 @@ function ProgramDetails({
   );
 }
 
+function federatedServers(manifest: PluginManifest) {
+  const grant = manifest.host?.federatedIdentity;
+  return [grant?.authority, ...(grant?.authorities ?? [])];
+}
+function federatedAuthority(manifest: PluginManifest) {
+  const servers = federatedServers(manifest);
+  return servers.length > 1
+    ? `Federated authorities ${servers.join(", ")}`
+    : `Federated authority ${servers[0]}`;
+}
 function hostDeclarations(
   manifest: PluginManifest,
   types: readonly RegisteredAgentType[],
@@ -225,12 +235,22 @@ function hostDeclarations(
     ...(manifest.host?.federatedIdentity?.operations ?? []).map(
       (operation) => ({
         key: `federated:${operation.method} ${operation.path}`,
-        signature: `Federated authority ${manifest.host?.federatedIdentity?.authority}: ${operation.method} ${operation.path}`,
-        title: `Federated authority ${manifest.host?.federatedIdentity?.authority}:`,
+        signature: `${federatedAuthority(manifest)}: ${operation.method} ${operation.path}`,
+        title: `${federatedAuthority(manifest)}:`,
         label: `${operation.method} ${operation.path}`,
         hint: "Buzz can call this route with your community session for the plugin.",
         icon: GlobeIcon,
-        details: <code className={styles.sourcePath}>{operation.path}</code>,
+        details: (
+          <>
+            <code className={styles.sourcePath}>{operation.path}</code>
+            <p className="mb-0 mt-2">
+              {federatedServers(manifest).length > 1
+                ? "Sign-in servers"
+                : "Sign-in server"}
+              : {federatedServers(manifest).join(", ")}
+            </p>
+          </>
+        ),
       }),
     ),
     ...(manifest.host?.processes ?? []).map((process) => ({

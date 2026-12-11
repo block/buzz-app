@@ -346,7 +346,10 @@ Changing either keeps saved sessions. The welcome screen's **Sign in with
 email** is this sign-in.
 
 Hosted agents and hosted communities follow the selected community: in a
-community another server covers, their calls use that server's session.
+community another server covers, their calls use that server's session. A
+plugin's `federatedIdentity` grant names its server in `authority` and may list
+others in `authorities`. Its calls that name a community use that community's
+server only when the grant lists it, and the access review shows each one.
 
 The development broker (`tauri dev` with `BUZZ_DEV_VIEWER` pinned) compiles no
 sign-in servers unless you add some. Packaged builds always keep them.

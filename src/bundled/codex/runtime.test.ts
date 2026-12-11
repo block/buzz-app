@@ -10459,7 +10459,10 @@ it("uses the default local flow without opening or claiming execution", async ()
   ).toMatchObject({ cwd: "/tmp/codex-test" });
   expect(inspect).toHaveBeenCalledWith(pubkey);
   expect(execution).not.toHaveBeenCalled();
-  expect(endpoint).toHaveBeenCalledWith("chatgpt");
+  expect(endpoint).toHaveBeenCalledWith("chatgpt", {
+    agentKey: pubkey,
+    community: undefined,
+  });
   expect(
     [...f.storage.keys()].some(
       (key) =>

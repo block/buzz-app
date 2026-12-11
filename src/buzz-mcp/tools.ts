@@ -1292,9 +1292,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
       const channel = tag(event, "h");
       const thread = threadReference(event)?.rootId;
       const owner = tag(event, "auth");
-      const link = channel
-        ? `buzz://message?${new URLSearchParams({ channel, id: event.id, ...(thread ? { thread } : {}) })}`
-        : event.id;
+      const link = channel ? messageLink(channel, event.id, thread) : event.id;
       const meta = [
         link,
         channel && (places.get(channel) ?? channel),
@@ -2308,7 +2306,18 @@ async function post(
         managedAttachments: files.managedAttachments,
       })
     : tools.client.publish(template));
-  return `sent ${event.id}${warning}`;
+  const link = messageLink(
+    channel,
+    event.id,
+    threadReference(template)?.rootId,
+  );
+  return `sent ${event.id} · ${link}${warning}`;
+}
+
+/** The Buzz link that opens message `id` in `channel`, in the thread `thread`
+ * when it has one. */
+function messageLink(channel: string, id: string, thread: string | undefined) {
+  return `buzz://message?${new URLSearchParams({ channel, id, ...(thread ? { thread } : {}) })}`;
 }
 
 /** One call's helpers, so lookups it repeats are made once. */

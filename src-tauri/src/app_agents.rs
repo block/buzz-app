@@ -20,6 +20,8 @@ use crate::federated_identity::{
     assertion,
 };
 
+pub(crate) mod send_once;
+
 /// A NIP-98 `Authorization` header for one signed HTTP auth event.
 fn authorization(event: Value) -> Result<String, String> {
     use base64::Engine;
@@ -1635,41 +1637,82 @@ async fn post(
     let event_id = signed
         .get("id")
         .and_then(Value::as_str)
-        .ok_or("Invalid agent event")?
-        .to_owned();
+        .ok_or("Invalid agent event")?;
     let bytes = serde_json::to_vec(&signed).map_err(|_| "Could not encode agent event")?;
-    let response = attach(client()?.post(agent.events_url()), evidence)
+    post_bytes(
+        agent,
+        key,
+        evidence,
+        EventBody {
+            id: event_id,
+            bytes,
+        },
+    )
+    .await
+    .map_err(|error| match error {
+        PostFailure::Local(error) => error,
+        PostFailure::Refused { reason, .. } => {
+            format!("The community refused the agent event: {reason}")
+        }
+        PostFailure::Unconfirmed => {
+            format!("Agent event {event_id} unconfirmed; it may or may not have been accepted")
+        }
+    })?;
+    Ok(signed)
+}
+
+enum PostFailure {
+    Local(String),
+    Refused {
+        status: reqwest::StatusCode,
+        reason: String,
+    },
+    Unconfirmed,
+}
+
+struct EventBody<'a> {
+    id: &'a str,
+    bytes: Vec<u8>,
+}
+
+async fn post_bytes(
+    agent: &AppAgent,
+    key: &Secret,
+    evidence: Option<&str>,
+    body: EventBody<'_>,
+) -> Result<(), PostFailure> {
+    let request = client()
+        .and_then(|client| {
+            let url = agent.events_url();
+            let auth = authorization(agent.http_auth(key, &url, &body.bytes)?)?;
+            Ok(client.post(url).header("Authorization", auth))
+        })
+        .map_err(PostFailure::Local)?;
+    let response = attach(request, evidence)
         .timeout(Duration::from_secs(20))
         .header("Content-Type", "application/json")
-        .header(
-            "Authorization",
-            authorization(agent.http_auth(key, &agent.events_url(), &bytes)?)?,
-        )
         .header("x-auth-tag", &agent.auth)
-        .body(bytes)
+        .body(body.bytes)
         .send()
         .await
-        .map_err(|_| {
-            format!("Agent event {event_id} unconfirmed; it may or may not have been accepted")
-        })?;
+        .map_err(|_| PostFailure::Unconfirmed)?;
     let status = response.status();
-    let body = response.bytes().await.unwrap_or_default();
+    let response_body = response.bytes().await.unwrap_or_default();
     if !status.is_success() {
-        return Err(format!(
-            "The community refused the agent event: {}",
-            reason(status, &body)
-        ));
+        return Err(PostFailure::Refused {
+            status,
+            reason: reason(status, &response_body),
+        });
     }
     let receipt: Value =
-        serde_json::from_slice(&body[..body.len().min(16 * 1024)]).unwrap_or(Value::Null);
+        serde_json::from_slice(&response_body[..response_body.len().min(16 * 1024)])
+            .unwrap_or(Value::Null);
     if receipt.get("accepted").and_then(Value::as_bool) != Some(true)
-        || receipt.get("event_id").and_then(Value::as_str) != Some(event_id.as_str())
+        || receipt.get("event_id").and_then(Value::as_str) != Some(body.id)
     {
-        return Err(format!(
-            "Agent event {event_id} unconfirmed; it may or may not have been accepted"
-        ));
+        return Err(PostFailure::Unconfirmed);
     }
-    Ok(signed)
+    Ok(())
 }
 
 #[cfg(test)]

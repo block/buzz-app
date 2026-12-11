@@ -1558,6 +1558,24 @@ it("posts at the channel's top level when given a channel", async () => {
   expect(published[0]?.tags).toEqual([["h", "other"]]);
 });
 
+it("keeps a reserved send separate from ordinary publication", async () => {
+  const { client, published } = fake(community);
+  const input = {
+    operation_id: "fd60ab7f-07f8-4cdd-a415-6d8acbb66013",
+    channel: "79365a97-0c59-462e-a0ef-2b3ceb5c12b4",
+    text: "The inspection is complete.\n",
+  };
+  const receipt = { status: "unconfirmed", event_id: nested } as const;
+  const run = () =>
+    callSessionTool(client, { channel: "chan", root }, "send_once", input);
+  await expect(run()).rejects.toThrow("unavailable on this host");
+
+  client.sendOnce = vi.fn(async () => receipt);
+  expect(JSON.parse((await run()) as string)).toEqual(receipt);
+  expect(client.sendOnce).toHaveBeenCalledWith(input);
+  expect(published).toEqual([]);
+});
+
 it("refuses to edit when the host cannot obtain effective attachment state", async () => {
   const { client, published } = fake(community);
   delete client.effectiveEdit;

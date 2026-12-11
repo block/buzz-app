@@ -214,6 +214,8 @@
     "allow-app-agent-join",
     "allow-app-agent-forget",
     "allow-app-agent-publish",
+    "allow-app-agent-send-once",
+    "allow-app-agent-confirm-sent-once",
     "allow-app-agent-control-decode",
     "allow-app-agent-control-answer",
     "allow-app-agent-publish-profile",

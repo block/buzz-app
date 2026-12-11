@@ -129,6 +129,7 @@ import {
 } from "./composer-annotations";
 import {
   buzzCopyDocument,
+  externalCopyDocument,
   externalLinkMarkdown,
   composerClipboard,
   hasProtectedClipboardMentions,
@@ -3125,7 +3126,8 @@ export function EditableInput({
               current.current.onSemanticPaste?.(event.clipboardData)
             )
               return true;
-            // Code takes visible text verbatim; prose preserves copied web links.
+            // Code takes visible text verbatim; prose preserves copied web links
+            // and, from other apps, their emphasis, code, quotes and lists.
             const html = event.clipboardData?.getData("text/html") ?? "";
             if (
               current.current.preservePlainTextLineBreaks &&
@@ -3137,13 +3139,23 @@ export function EditableInput({
             }
             const hasPlain =
               !!plain || event.clipboardData?.types?.includes("text/plain");
-            const copy = code
+            const own = code
               ? undefined
               : buzzCopyDocument(
                   html,
                   current.current.markdownMode,
                   !!current.current.images,
                 );
+            const external =
+              code || own
+                ? undefined
+                : externalCopyDocument(
+                    html,
+                    hasPlain ? plain : undefined,
+                    current.current.markdownMode,
+                    !!current.current.images,
+                  );
+            const copy = own ?? external;
             // Unformatted prose takes the text path: it inherits the caret's
             // marks and the link spacing below. Structure pastes as nodes.
             const paragraph = copy?.childCount === 1 ? copy.firstChild : null;
@@ -3175,15 +3187,21 @@ export function EditableInput({
             if (copy && prose === undefined) {
               // Only the pasted content is offered: an item-start paste lands
               // after the item's text, whose display-only links stay so.
-              const inserted = insertDocument(copy);
+              // Another app's formatting is optional: when its Markdown alone
+              // is too long, the paste continues as text.
+              const inserted = insertDocument(
+                copy,
+                external ? () => {} : undefined,
+              );
               if (inserted) {
                 const after = projection();
                 promoteRecipients(
                   after.source(inserted.from),
                   after.source(inserted.to),
+                  external ? { html, plain } : undefined,
                 );
               }
-              return true;
+              if (inserted || !external) return true;
             }
             const source = projection(),
               start = source.source(editor.state.selection.from),
@@ -3284,7 +3302,7 @@ export function EditableInput({
               promoteRecipients(
                 start,
                 inserted,
-                !copy && html
+                !own && html
                   ? { html, plain: hasPlain ? plain : value }
                   : undefined,
               );

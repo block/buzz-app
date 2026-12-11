@@ -13,10 +13,12 @@ import { ActivityExpansion } from "./ActivityExpansion";
 import { ActivityGroupPreview } from "./ActivityGroupPreview";
 import {
   activityPresentation,
+  workAnchors,
   useActivityHistorySnapshot,
   useStableRowActivity,
 } from "./activity-presentation";
 import { activityRuns, relayedRuns } from "./activity-groups";
+import { useWorkPlaces } from "../conversation/typing-presentation";
 import { RelayedRunPreview } from "./RelayedRunPreview";
 import { DayDivider } from "./MessageTimestamp";
 import { MessageLoading } from "./MessageLoading";
@@ -67,6 +69,7 @@ import {
 import { useProfileGeneration, useRowProfiles } from "../relay/react";
 import { diffPreview, rowProfileIds } from "../relay/membership";
 import { plainText } from "../markdown/plain-text";
+import { createMediaSeek, type MediaSeek } from "./collapsed-media";
 import type { DetailsState } from "./DetailsMessage";
 import { MessageRow, type MessageLinkOrigin } from "./MessageRow";
 import { MessageContextMenus } from "./MessageActionBar";
@@ -83,9 +86,10 @@ import styles from "./Messages.module.css";
 import { Reading, readingPositioned } from "./use-reading";
 import { useTrailingSheet } from "./use-trailing-sheet";
 import { useMessageReveal } from "./use-message-reveal";
+import { useArrivalAnnouncement } from "./ArrivalAnnouncement";
 import { useMessageLinkOffer } from "./use-message-link-offer";
 import { glideTarget, useWheelSmoothing } from "./wheel-smoothing";
-import { usePendingRequest } from "./use-pending-request";
+import { useOpeningFocus, usePendingRequest } from "./use-pending-request";
 import {
   replyTarget,
   retireReplyTarget,
@@ -160,6 +164,9 @@ export type ThreadPanelProps = {
   navigation?: PageNavigation | undefined;
   /** A projected inline visit shares proof without owning this reader's position. */
   linkNavigation?: PageNavigation | undefined;
+  /** The composer-focused opening an inline thread presents, which it does
+   * not route: its reply box takes focus in place of the revealed message. */
+  composerOpening?: PageNavigation | undefined;
   /** Omit to embed the thread: no header or Escape dismissal; the owner supplies both. */
   close?: (() => void) | undefined;
   /** The conversation this thread lives in, named as Inbox rows name it, when
@@ -599,6 +606,7 @@ function OwnedThreadPanel({
   threadRootId,
   navigation,
   linkNavigation,
+  composerOpening,
   onOpenLink,
   onOpenMediaReview,
   canOpenLink,
@@ -701,6 +709,7 @@ function OwnedThreadPanel({
       view={view}
       navigation={navigation}
       linkNavigation={linkNavigation}
+      composerOpening={composerOpening}
       messageId={messageId}
       replyRequest={replyRequest}
       focusRequest={focusRequest}
@@ -737,6 +746,7 @@ function ThreadMessages({
   view,
   navigation,
   linkNavigation,
+  composerOpening,
   onOpenLink,
   onOpenMediaReview,
   canOpenLink,
@@ -798,6 +808,7 @@ function ThreadMessages({
   onSend?: ThreadPanelProps["onSend"];
   navigation?: PageNavigation | undefined;
   linkNavigation?: ThreadPanelProps["linkNavigation"];
+  composerOpening?: ThreadPanelProps["composerOpening"];
   onOpenLink(url: string, origin?: MessageLinkOrigin): boolean;
   onOpenMediaReview?: ThreadPanelProps["onOpenMediaReview"];
   canOpenLink?: ((target: string) => boolean) | undefined;
@@ -948,15 +959,46 @@ function ThreadMessages({
       snapshot.root ? [snapshot.root, ...snapshot.replies] : snapshot.replies,
     [snapshot.root, snapshot.replies],
   );
-  // Remembered agents follow the viewer's latest message here, not the root.
-  // Undefined until the first page lands: the seeded root is not yet the thread.
-  const threadSeed = useMemo(
-    () =>
-      snapshot.status === "ready"
-        ? rows.filter((row) => row.authorId === session.viewer).at(-1)
-        : undefined,
-    [snapshot.status, rows, session.viewer],
+  const agentChoices = useSyncExternalStore(
+    session.agentChoices.subscribe,
+    session.agentChoices.snapshot,
+    session.agentChoices.snapshot,
   );
+  // Remembered agents follow the viewer's latest message here, not the root.
+  // Before the viewer writes, a thread that only one of their own agents has
+  // written in is addressed to that agent; any other author ends that. Rows
+  // resumed from a closed view, or missing older pages, may not be the whole
+  // thread, so they never seed it. Keyed by the root, so the agent's next
+  // reply doesn't bring back a tag the viewer removed. Undefined until the
+  // first page lands: the seeded root is not yet the thread.
+  const threadSeed = useMemo(() => {
+    if (snapshot.status !== "ready") return undefined;
+    const own = rows.filter((row) => row.authorId === session.viewer).at(-1);
+    const root = snapshot.root;
+    if (
+      own ||
+      !root ||
+      snapshot.canLoadMore ||
+      snapshot.limited ||
+      snapshot.resumed
+    )
+      return own;
+    return rows.every((row) => row.authorId === root.authorId) &&
+      agentChoices.identities.some(
+        (choice) => choice.pubkey === root.authorId && !choice.deleting,
+      )
+      ? { id: root.id, mentions: [root.authorId] }
+      : undefined;
+  }, [
+    snapshot.status,
+    snapshot.root,
+    snapshot.canLoadMore,
+    snapshot.limited,
+    snapshot.resumed,
+    rows,
+    session.viewer,
+    agentChoices,
+  ]);
   const authors = [...new Set(rows.flatMap(rowProfileIds))].sort().join(":");
   const profileGeneration = useProfileGeneration(session.profiles);
   useEffect(() => {
@@ -1543,10 +1585,55 @@ function ThreadMessages({
   }, [revealSelected, revealRequest]);
   const revealSignal =
     inlineReveal ?? (positionedVisit ? undefined : navigation?.signal);
+  // The reply composer, and the activity lane its TypingIndicator needs.
+  const composerRoot =
+    !preview &&
+    !soloConversation &&
+    (!requireReadyRoot ||
+      (snapshot.root?.id === messageId && snapshot.targetStatus === "ready"))
+      ? snapshot.root
+      : undefined;
+  // A connection that can only read has a footer for a composer, no box.
+  const { readingOnly } = useComposerWrites(
+    session,
+    channelId,
+    soloConversation,
+  );
+  // A composer-focused opening focuses the reply box; a thread without one
+  // (preview access, Solo, an unavailable root, reading only) keeps the
+  // reveal's focus. When the reply box takes focus, the message is read out
+  // instead, unless the person already moved focus. An inline thread presents
+  // the opening without routing it, so its own reveal is the opening's.
+  const focusOpening = navigation ?? composerOpening;
+  const replyFocused =
+    focusOpening?.focus === "composer" && !!composerRoot && !readingOnly;
+  const replyTakesFocus =
+    replyFocused &&
+    (navigation
+      ? revealSignal === navigation.signal
+      : !!inlineReveal && revealSignal === inlineReveal);
+  const [announce, arrivalAnnouncement] = useArrivalAnnouncement(
+    useCallback(
+      (id: string) =>
+        (snapshot.root?.id === id
+          ? snapshot.root
+          : snapshot.replies.find((reply) => reply.id === id)
+        )?.content,
+      [snapshot.root, snapshot.replies],
+    ),
+  );
+  const announceArrival = useCallback(
+    (row: HTMLElement) => {
+      if (!focusOpening?.interrupted) announce(row);
+    },
+    [focusOpening, announce],
+  );
   const revealed = useMessageReveal({
     scroller,
+    arrived: replyTakesFocus ? announceArrival : undefined,
     focus:
       revealFocus !== false &&
+      !replyTakesFocus &&
       !(
         navigation?.target.kind === "conversation" &&
         navigation.target.panel === "members"
@@ -1676,11 +1763,12 @@ function ThreadMessages({
     )
       history.focus({ preventScroll: true });
   }, [focusRequest]);
+  useOpeningFocus(focusOpening, replyFocused && !!active, () =>
+    setReplyFocus((value) => value + 1),
+  );
   const pendingReplyFocus = usePendingRequest(replyFocus);
-  const [mediaSeek, setMediaSeek] = useState<{
-    seconds: number;
-    request: number;
-  }>();
+  const [mediaSeek, setMediaSeek] = useState<MediaSeek>();
+  useLayoutEffect(() => mediaSeek?.observeHides(), [mediaSeek]);
   const rootId = snapshot.root?.id;
   const rootPresentation = useMemo(
     () =>
@@ -1716,6 +1804,41 @@ function ThreadMessages({
       ),
     [tree, activitySnapshot, agentPubkeys, rootId, loadedRows],
   );
+  // The rows this thread mounts, from top to bottom, as `renderReplies` draws
+  // them: a branch under its parent while it is open, and none of a folded
+  // run of relayed messages.
+  const displayedRows = useMemo(() => {
+    const ids = snapshot.root ? [snapshot.root.id] : [];
+    const level = (parent: string | undefined) => {
+      const siblings = tree.children.get(parent) ?? [];
+      const folded = new Set(
+        relayedRuns(siblings, lineRow ?? undefined)
+          .map((run) => run.ids)
+          .filter(
+            (run) =>
+              run.every((id) => !tree.children.get(id)?.length) &&
+              !run.some((id) => expandedActivity.has(id)),
+          )
+          .flat(),
+      );
+      for (const row of siblings) {
+        if (folded.has(row.id)) continue;
+        ids.push(row.id);
+        if (expanded.has(row.id)) level(row.id);
+      }
+    };
+    level(undefined);
+    return ids;
+  }, [snapshot.root, tree, lineRow, expanded, expandedActivity]);
+  // One answer for the whole thread, as an agent's running work shows under
+  // its latest message displayed below the request, at whichever level: a
+  // request in a branch is followed by a reply at the top level, and a
+  // request there by a reply in its branch.
+  const workPlaces = useMemo(
+    () => workAnchors(loadedRows, agentPubkeys, displayedRows),
+    [loadedRows, agentPubkeys, displayedRows],
+  );
+  useWorkPlaces(session, channelId, rootId, workPlaces.places);
   const liveAgents = useLiveConversationAgents(session, channelId, rootId);
   const lastMessage = publicMessageNeighbor(rows, rows.length, -1);
   // With no reply yet, the root is the thread's latest message.
@@ -1792,12 +1915,16 @@ function ThreadMessages({
         openRootMedia(videoOwner.id, videoAttachment, Math.max(0, seconds - 3));
         return;
       }
-      setMediaSeek((current) => ({
-        seconds,
-        request: (current?.request ?? 0) + 1,
-      }));
+      setMediaSeek((current) =>
+        createMediaSeek(
+          scope,
+          videoOwner,
+          seconds,
+          (current?.request ?? 0) + 1,
+        ),
+      );
     },
-    [videoOwner, videoAttachment, onOpenMediaReview, openRootMedia],
+    [scope, videoOwner, videoAttachment, onOpenMediaReview, openRootMedia],
   );
   useLayoutEffect(() => {
     const previous = previousReplies.current;
@@ -2376,6 +2503,11 @@ function ThreadMessages({
               `replied:${row.id}`,
               presentation.repliedAgents.get(row.id),
             )}
+            anchoredAgents={stableActivity.agents(
+              `anchored:${row.id}`,
+              workPlaces.after.get(row.id),
+            )}
+            anchorsWork={workPlaces.rows.has(row.id)}
             stoppedRequest={requestId ? requestRows.get(requestId) : undefined}
             recordedActivity={stableActivity.activity(
               row.id,
@@ -2664,23 +2796,10 @@ function ThreadMessages({
     )
       history.focus({ preventScroll: true });
   }, [session.channels, channelId]);
-  // The reply composer, and the activity lane its TypingIndicator needs.
-  const composerRoot =
-    !preview &&
-    !soloConversation &&
-    (!requireReadyRoot ||
-      (snapshot.root?.id === messageId && snapshot.targetStatus === "ready"))
-      ? snapshot.root
-      : undefined;
   // Layers over this thread wait for its reply box only while one is coming:
   // it shows, or may once the thread's read settles. A preview, a Solo
   // thread, a settled read without a root, or a connection that can only
   // read (whose composer is a footer without a box) has none.
-  const { readingOnly } = useComposerWrites(
-    session,
-    channelId,
-    soloConversation,
-  );
   const composerExpected =
     !readingOnly &&
     (!!composerRoot ||
@@ -2967,6 +3086,10 @@ function ThreadMessages({
                       `replied:${snapshot.root.id}`,
                       rootReplies.repliedAgents.get(snapshot.root.id),
                     )}
+                    anchoredAgents={stableActivity.agents(
+                      `anchored:${snapshot.root.id}`,
+                      workPlaces.after.get(snapshot.root.id),
+                    )}
                     recordedActivity={stableActivity.activity(
                       snapshot.root.id,
                       rootActivity,
@@ -2982,12 +3105,7 @@ function ThreadMessages({
                     layout="thread"
                     retry={session.messages.retry}
                     mediaMode="thread"
-                    {...(mediaSeek
-                      ? {
-                          mediaSeekTo: mediaSeek.seconds,
-                          mediaSeekRequest: mediaSeek.request,
-                        }
-                      : {})}
+                    mediaSeek={mediaSeek}
                     {...(onOpenMediaReview
                       ? { onOpenMediaReview: openRootMedia }
                       : {})}
@@ -3254,6 +3372,7 @@ function ThreadMessages({
           />
         </MainComposer>
       )}
+      {arrivalAnnouncement}
     </MessageEditScope>
   );
 }

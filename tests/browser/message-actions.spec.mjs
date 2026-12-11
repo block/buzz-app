@@ -19,6 +19,7 @@ test("coordination keeps its first line visible throughout expansion and collaps
   page,
   app,
 }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
   await open(page, app);
   const root = app.append("primary", "alpha", "Coordination motion check");
   const original = page.locator(
@@ -235,6 +236,7 @@ test("message actions reveal, copy, restore focus and reply across responsive la
   page,
   app,
 }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.addInitScript(() => {
     window.copiedMessages = [];
     Object.defineProperty(navigator, "clipboard", {
@@ -649,6 +651,7 @@ test("a pointer press on More after keyboard input leaves the open toolbar in pl
   page,
   app,
 }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
   await open(page, app);
   const event = app.append("primary", "alpha", "Steady toolbar check");
   const row = page.locator(

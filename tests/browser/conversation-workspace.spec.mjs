@@ -364,6 +364,7 @@ test.describe("trailing card", () => {
     page,
     app,
   }) => {
+    await page.emulateMedia({ reducedMotion: "no-preference" });
     await open(page, app);
     const region = history(page);
     await select(page, { channelId: "alpha", trailing: "long" });
@@ -388,6 +389,7 @@ test.describe("trailing card", () => {
     page,
     app,
   }) => {
+    await page.emulateMedia({ reducedMotion: "no-preference" });
     await open(page, app);
     const region = history(page);
     await select(page, { channelId: "alpha", trailing: "short" });
@@ -512,7 +514,6 @@ test.describe("trailing card", () => {
     page,
     app,
   }) => {
-    await page.emulateMedia({ reducedMotion: "reduce" });
     await open(page, app);
     const region = history(page);
     await select(page, { channelId: "alpha", trailing: "long" });

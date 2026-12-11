@@ -1,3 +1,5 @@
+import { MarketplaceMediaCarousel } from "./MarketplaceDemo";
+import { bundledPluginScreenshots } from "../bundled/screenshots";
 import { PluginDetailHeader } from "./PluginDetailHeader";
 import type { MarketplaceSnapshot } from "../bundled/community-marketplace/view";
 import { Dialog } from "../shared/design-system/ui/Dialog";
@@ -375,6 +377,10 @@ function PluginDetails({
   // READMEs ship with Buzz; never attach one to an external plugin.
   const readme =
     plugin.source === "bundled" && bundledReadmes.get(plugin.manifest.id);
+  const screenshots =
+    inDialog && plugin.source === "bundled"
+      ? bundledPluginScreenshots(plugin.manifest.id)
+      : [];
   const otherTags = (plugin.manifest.discovery?.tags ?? []).filter(
     (tag) => tag.trim().toLowerCase() !== "essentials",
   );
@@ -582,6 +588,18 @@ function PluginDetails({
             ? "Could not check access. Try again."
             : accessReason}
         </p>
+      )}
+      {screenshots.length > 0 && (
+        <MarketplaceMediaCarousel
+          key={plugin.manifest.id}
+          listing={{
+            name: plugin.manifest.name,
+            demo: undefined,
+            artwork: undefined,
+            screenshots,
+          }}
+          bundled
+        />
       )}
       {readme && (
         <section

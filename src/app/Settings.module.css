@@ -230,6 +230,37 @@
   pointer-events: none;
 }
 
+.publisherMediaCarousel {
+  max-inline-size: 24rem;
+}
+
+.publisherMediaCarousel .pluginMediaImage {
+  --media-preview-radius: var(--radius-row);
+  --media-controls-inset: var(--space-2);
+  isolation: isolate;
+  border-radius: var(--media-preview-radius);
+  background: var(--bg-media-canvas);
+  container: media-preview / inline-size;
+}
+
+:where(.publisherMediaCarousel) .pluginMediaImage > img {
+  aspect-ratio: 16 / 10;
+  object-fit: contain;
+}
+
+.publisherMediaCaption {
+  @apply text-caption;
+  display: flex;
+  align-items: center;
+  text-align: start;
+  color: var(--text-on-media);
+}
+
+.publisherMediaCaption > span {
+  align-content: center;
+  min-height: var(--size-control-sm);
+}
+
 .pluginInlineDemo {
   --media-preview-radius: var(--radius-row);
   --media-controls-inset: var(--space-2);

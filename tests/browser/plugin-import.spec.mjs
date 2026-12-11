@@ -375,6 +375,55 @@ async function nativeImports(
   }, input);
 }
 
+test("bundled plugin details show captioned screenshots", async ({
+  page,
+  app,
+}) => {
+  await page.addInitScript(() => {
+    window.installedPlugins = ["charts", "changesets"].map((id) => ({
+      manifest: {
+        id: `buzz.${id}`,
+        name: id === "charts" ? "Charts" : "Changesets",
+        apiVersion: 1,
+      },
+      source: "bundled",
+      enabled: true,
+      revision: "bundled",
+      previous: null,
+      reloadable: false,
+      error: null,
+    }));
+  });
+  await nativeImports(page);
+  await openNativePlugins(page, app.origin);
+
+  const gallery = JSON.parse(
+    await readFile(
+      new URL("../../src/bundled/screenshots/gallery.json", import.meta.url),
+      "utf8",
+    ),
+  );
+  for (const name of ["Charts", "Changesets"]) {
+    await button(page, `View ${name} details`).click();
+    const details = page.getByRole("dialog", { name: "Plugin details" });
+    const media = details.getByRole("region", { name: `${name} media` });
+    const slides = gallery[`buzz.${name.toLowerCase()}`];
+    for (const [index, { caption }] of slides.entries()) {
+      const image = button(media, `Open ${caption} image`);
+      await expect(image.getByText(caption, { exact: true })).toBeVisible();
+      await expect
+        .poll(() => image.locator("img").evaluate((img) => img.naturalWidth))
+        .toBe(960);
+      if (index < slides.length - 1) await button(media, "Next media").click();
+    }
+    await button(media, `Open ${slides.at(-1).caption} image`).click();
+    const viewer = page.getByRole("dialog", { name: "Image viewer" });
+    await expect(viewer.locator("img")).toBeVisible();
+    await button(viewer, "Close fullscreen viewer").click();
+    await button(details, "Close").click();
+  }
+});
+
 test("Marketplace opens the native install review from the Plugins tab", async ({
   page,
   app,

@@ -23,17 +23,32 @@ export function ImageViewer({
   onClose,
   media,
 }: ImageViewerProps & { media(url: string): string | undefined }) {
-  const frame = useRef<HTMLElement>(null);
-  const video = useRef<HTMLVideoElement>(null);
   const url = safeMessageUrl(src);
   const source = url && media(url);
-  // A source that fails to load or decode shows the stage's unavailable
-  // status, keeping the viewer and its Close; a new source tries again.
-  const [failed, setFailed] = useState<string>();
   useEffect(() => {
     if (!source) onClose();
   }, [source, onClose]);
   if (!url || !source) return null;
+  return (
+    <ImageViewerFrame url={url} source={source} name={name} onClose={onClose} />
+  );
+}
+
+/** Shared viewer for an already resolved image source, including bundled assets. */
+export function ImageViewerFrame({
+  url,
+  source,
+  name,
+  onClose,
+}: {
+  url: string;
+  source: string;
+  name?: string | undefined;
+  onClose(): void;
+}) {
+  const frame = useRef<HTMLElement>(null);
+  const video = useRef<HTMLVideoElement>(null);
+  const [failed, setFailed] = useState<string>();
   const title = name?.trim() || "Image";
   const attachment: Attachment = { url, name: title, kind: "image" };
   return (

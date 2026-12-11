@@ -1,0 +1,30 @@
+{
+  "buzz.charts": [
+    {
+      "file": "buzz.charts.webp",
+      "caption": "Reveal the exact values behind a chart."
+    },
+    {
+      "file": "buzz.charts--02.webp",
+      "caption": "Open a chart in a larger view."
+    },
+    {
+      "file": "buzz.charts--03.webp",
+      "caption": "Read a chart directly in a message."
+    }
+  ],
+  "buzz.changesets": [
+    {
+      "file": "buzz.changesets.webp",
+      "caption": "See which files an agent changed and how many lines it added or removed."
+    },
+    {
+      "file": "buzz.changesets--02.webp",
+      "caption": "Open a changed file to inspect its added and removed lines."
+    },
+    {
+      "file": "buzz.changesets--03.webp",
+      "caption": "Step through changed files while keeping the agent’s reply in view."
+    }
+  ]
+}

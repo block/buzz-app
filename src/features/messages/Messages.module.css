@@ -3951,7 +3951,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   width: min(100%, var(--timeline-measure));
   display: flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-1);
   margin: var(--space-2) auto;
   color: var(--text-unread-divider);
   @apply text-caption;

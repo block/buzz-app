@@ -1,4 +1,5 @@
 import type { LocalAgents, LocalAgentsSnapshot } from "../agents/local";
+import type { AgentStore } from "../agents/store";
 import type {
   LocalAgentSource,
   LocalDecline,
@@ -8,6 +9,7 @@ import type {
 /** Main runs this device's agents. The side window shows their list and live
  * work, and asks main to stop, retry or dismiss, over this channel. */
 const channelName = "buzz.side-window.agents";
+const STOP_TIMEOUT_MS = 15_000;
 
 type WorkKey = Pick<LocalWork, "scope" | "agent" | "messageId">;
 type State = Readonly<{
@@ -60,7 +62,12 @@ export function serveAgentBridge(
     const request = event.data;
     if (request.type === "hello") send();
     else if (request.type === "refresh") void agents.refresh();
-    else if (request.type === "retry") activity.retry?.(request.work);
+    else if (request.type === "retry")
+      try {
+        activity.retry?.(request.work);
+      } catch (error) {
+        console.error("Couldn't retry the request from the side window", error);
+      }
     else if (request.type === "dismiss") activity.dismissError?.(request.work);
     else if (request.type === "interrupt")
       void Promise.resolve(activity.interrupt?.(request.work)).then(
@@ -144,9 +151,71 @@ export function agentBridgeClient() {
         if (!channel)
           return reject(new Error("The main window isn't reachable"));
         const id = crypto.randomUUID();
-        pending.set(id, { resolve, reject });
+        // Main may be reloading or gone: Stop says so instead of waiting forever.
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          reject(new Error("The main window didn't answer. Try Stop there."));
+        }, STOP_TIMEOUT_MS);
+        pending.set(id, {
+          resolve: () => {
+            clearTimeout(timer);
+            resolve();
+          },
+          reject: (error) => {
+            clearTimeout(timer);
+            reject(error);
+          },
+        });
         ask({ type: "interrupt", id, work: keyOf(work) });
       }),
   };
-  return { agents, activity };
+  return {
+    agents,
+    activity,
+    dispose() {
+      channel?.close();
+      for (const waiting of pending.values())
+        waiting.reject(new Error("The side window closed"));
+      pending.clear();
+    },
+  };
+}
+
+/** The side window's view of agent storage: it reads what main saved, and its
+ * own writes stay in memory, so two copies never migrate or save the same
+ * keys. */
+export function readOnlyAgentStore(base: AgentStore): AgentStore {
+  const own = new Map<string, string | null>();
+  let changes = 0;
+  const get = (key: string) =>
+    own.has(key) ? (own.get(key) ?? null) : base.get(key);
+  return {
+    keys: () =>
+      [...new Set([...base.keys(), ...own.keys()])].filter(
+        (key) => get(key) !== null,
+      ),
+    get,
+    read: async (key) =>
+      own.has(key) ? (own.get(key) ?? null) : base.read(key),
+    async scan(prefix) {
+      const saved = { ...(await base.scan(prefix)) };
+      for (const [key, value] of own)
+        if (!key.startsWith(prefix)) continue;
+        else if (value === null) delete saved[key];
+        else saved[key] = value;
+      return saved;
+    },
+    async set(key, value) {
+      own.set(key, value);
+      changes++;
+    },
+    async add(key, value) {
+      const kept = own.has(key) ? own.get(key) : await base.read(key);
+      if (kept != null) return kept;
+      own.set(key, value);
+      changes++;
+      return value;
+    },
+    revision: () => (base.revision?.() ?? 0) + changes,
+  };
 }

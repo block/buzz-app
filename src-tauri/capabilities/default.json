@@ -6,6 +6,7 @@
     "allow-huddle-window-reset-incoming",
     "allow-popout-window-close",
     "allow-side-window-open",
+    "allow-side-window-close",
     "allow-huddle-window-open",
     "allow-huddle-window-update",
     "allow-huddle-open",
@@ -319,5 +320,5 @@
       ]
     }
   ],
-  "webviews": ["main", "side"]
+  "webviews": ["main"]
 }

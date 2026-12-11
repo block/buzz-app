@@ -13,7 +13,7 @@ pub(crate) async fn share_image<R: tauri::Runtime>(
     width: f64,
     height: f64,
 ) -> Result<(), String> {
-    if window.label() != "main" {
+    if !matches!(window.label(), "main" | crate::popout_window::SIDE_LABEL) {
         return Err("Main window required".into());
     }
     #[cfg(target_os = "macos")]

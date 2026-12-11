@@ -2108,7 +2108,7 @@ pub(crate) fn download_request<R: tauri::Runtime>(
 ) -> Result<(Url, String)> {
     use tauri::Manager as _;
     let allowed = match webview.label() {
-        "main" => true,
+        "main" | crate::popout_window::SIDE_LABEL => true,
         "huddle" => app
             .try_state::<crate::huddle_window::HuddleWindow>()
             .is_some_and(|host| host.permits_download(source, name)),

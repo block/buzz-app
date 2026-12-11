@@ -1,3 +1,4 @@
+import { secondaryWindow } from "../popout/second-window";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { check, Update } from "@tauri-apps/plugin-updater";
 
@@ -370,11 +371,11 @@ export function createUpdates(
     }
   };
 
-  void runCheck(true);
-  const interval = setInterval(
-    () => void runCheck(true),
-    BACKGROUND_UPDATE_CHECK_INTERVAL_MS,
-  );
+  // Main checks in the background; the side window only checks when asked.
+  if (!secondaryWindow) void runCheck(true);
+  const interval = setInterval(() => {
+    if (!secondaryWindow) void runCheck(true);
+  }, BACKGROUND_UPDATE_CHECK_INTERVAL_MS);
 
   return {
     subscribe(listener: () => void) {

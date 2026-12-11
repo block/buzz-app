@@ -70,6 +70,9 @@ fn native_command_permissions_isolate_webviews() {
     let huddle = WebviewWindowBuilder::new(&app, "huddle", WebviewUrl::default())
         .build()
         .unwrap();
+    let side = WebviewWindowBuilder::new(&app, "side", WebviewUrl::default())
+        .build()
+        .unwrap();
 
     let application_commands = [
         "federated_identity_snapshot",
@@ -390,6 +393,29 @@ fn native_command_permissions_isolate_webviews() {
         assert!(
             invoke(main.as_ref(), command, "https://example.org").is_err(),
             "remote content must not use main grants: {command}"
+        );
+    }
+    // The side window reads and sends; identity, agents, plugin host calls,
+    // updates and window management stay with main.
+    for command in ["relay_socket_connect", "relay_sign", "media_download"] {
+        assert!(
+            invoke(side.as_ref(), command, local_origin).is_ok(),
+            "side must receive {command}"
+        );
+    }
+    for command in [
+        "sign_out",
+        "identity_export",
+        "identity_import",
+        "app_agent_create",
+        "plugin_host_run_command",
+        "plugin_import_install",
+        "side_window_open",
+        "update_restart",
+    ] {
+        assert!(
+            invoke(side.as_ref(), command, local_origin).is_err(),
+            "side must not receive {command}"
         );
     }
     for command in ["plugin:window|close", "plugin:window|is_focused"] {

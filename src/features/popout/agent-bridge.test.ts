@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { agentBridgeClient, serveAgentBridge } from "./agent-bridge";
+import {
+  agentBridgeClient,
+  readOnlyAgentStore,
+  serveAgentBridge,
+} from "./agent-bridge";
+import type { AgentStore } from "../agents/store";
 import type { LocalAgents, LocalAgentsSnapshot } from "../agents/local";
 import type { LocalAgentSource, LocalWork } from "../agents/local-activity";
 
@@ -87,5 +92,25 @@ describe("agent bridge", () => {
     await settled();
     expect(main.activity.retry).toHaveBeenCalled();
     stop();
+  });
+
+  it("keeps the side window's agent storage writes out of main's store", async () => {
+    const saved = new Map([["agent:a", "main"]]);
+    const base: AgentStore = {
+      keys: () => [...saved.keys()],
+      get: (key) => saved.get(key) ?? null,
+      read: async (key) => saved.get(key) ?? null,
+      scan: async () => Object.fromEntries(saved),
+      set: vi.fn(async () => {}),
+      add: vi.fn(async (_key, value) => value),
+    };
+    const store = readOnlyAgentStore(base);
+    await store.set("agent:a", "side");
+    expect(await store.add("agent:b", "side")).toBe("side");
+    expect(await store.add("agent:a", "other")).toBe("side");
+    expect(store.get("agent:a")).toBe("side");
+    expect(base.set).not.toHaveBeenCalled();
+    expect(base.add).not.toHaveBeenCalled();
+    expect(saved.get("agent:a")).toBe("main");
   });
 });

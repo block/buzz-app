@@ -5,7 +5,9 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::utils::config::WindowConfig;
 use tauri::webview::{NewWindowFeatures, NewWindowResponse};
-use tauri::{AppHandle, Manager, Runtime, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, Emitter, Manager, Runtime, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+};
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 pub(crate) const SIDE_LABEL: &str = "side";
@@ -88,10 +90,27 @@ pub(crate) fn side_window_open<R: Runtime>(window: WebviewWindow<R>) -> Result<(
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true)
         .traffic_light_position(tauri::LogicalPosition::new(16.0, 24.0));
-    builder
-        .build()
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+    let side = builder.build().map_err(|error| error.to_string())?;
+    // WebKit doesn't reliably run pagehide when the native window closes, so
+    // main hears it from here and takes its sections back.
+    let handle = app.clone();
+    side.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Destroyed) {
+            let _ = handle.emit_to("main", "side-window-closed", ());
+        }
+    });
+    Ok(())
+}
+
+/// Closes the side window, even one still loading or not answering.
+#[tauri::command]
+pub(crate) fn side_window_close<R: Runtime>(window: WebviewWindow<R>) {
+    if window.label() != "main" {
+        return;
+    }
+    if let Some(side) = window.app_handle().get_webview_window(SIDE_LABEL) {
+        let _ = side.close();
+    }
 }
 
 /// Closes the conversation windows with this title. WebKit's `window.close()`

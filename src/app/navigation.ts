@@ -31,6 +31,8 @@ import {
   offerMessageLink,
 } from "../features/pages/message-link";
 
+import { secondaryWindow } from "../features/popout/second-window";
+
 const channelsKey = "buzz.channels/channels";
 const isMessageLink = (target: OpenTarget) =>
   target.kind === "conversation" && target.messageLink === true;
@@ -275,6 +277,10 @@ export function useAppNavigation(
         kind: "page",
         pluginId: "buzz.channels",
         pageId: "channels",
+        // The side window opens on nothing, so opening it marks nothing read.
+        ...(secondaryWindow
+          ? { route: { version: 1, params: "empty" } as const }
+          : {}),
       });
     else if (legacyPage)
       services.navigationHost.resolve(state.attempt, legacyPage);

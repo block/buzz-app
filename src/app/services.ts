@@ -25,8 +25,10 @@ import {
 } from "../features/notifications/community-unread";
 import { provideNavigation } from "../features/navigation/service";
 import { secondaryWindow } from "../features/popout/second-window";
+import { agentStorage } from "../features/agents/state";
 import {
   agentBridgeClient,
+  readOnlyAgentStore,
   serveAgentBridge,
 } from "../features/popout/agent-bridge";
 import { openPluginsForRequest } from "./plugin-request-settings";
@@ -212,7 +214,7 @@ export function createServices() {
     ctx,
     communities,
     undefined,
-    undefined,
+    secondaryWindow ? readOnlyAgentStore(agentStorage()) : undefined,
     undefined,
     localActivity,
     decisions,
@@ -234,7 +236,8 @@ export function createServices() {
       },
     ),
   );
-  if (!secondaryWindow)
+  if (agentBridge) ctx.effect(() => agentBridge.dispose);
+  else
     ctx.effect(() =>
       serveAgentBridge(localAgents.agents, localActivity.reader),
     );

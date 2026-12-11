@@ -90,6 +90,13 @@ if (typeof BroadcastChannel !== "undefined") {
   } else post({ type: "ping" });
 }
 
+// The native window can close without its page saying so.
+if (!secondaryWindow)
+  void Promise.resolve()
+    .then(() => (isTauri() ? import("@tauri-apps/api/event") : undefined))
+    .then((event) => event?.listen("side-window-closed", () => setOpen(false)))
+    .catch(() => {});
+
 /** The side window as either page sees it. In the side window it is always
  * open, and closing it closes that page. */
 export const sideWindow = {
@@ -119,6 +126,7 @@ export const sideWindow = {
     if (secondaryWindow) closeSelf();
     else {
       post({ type: "close" });
+      if (isTauri()) void invoke("side_window_close").catch(() => {});
       setOpen(false);
     }
   },

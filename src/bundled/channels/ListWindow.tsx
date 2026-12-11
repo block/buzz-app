@@ -102,6 +102,7 @@ export function ListWindow({
             label={selected.name}
             host={host}
             extensions={extensions}
+            readableOnly
           />
         )}
       </div>

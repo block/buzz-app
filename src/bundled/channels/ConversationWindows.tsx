@@ -44,6 +44,7 @@ export function ConversationWindows({
             label={entry.label}
             host={host}
             extensions={extensions}
+            readableOnly
           />
         )}
       </PortalContainer.Provider>,

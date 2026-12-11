@@ -963,6 +963,45 @@ export function SearchResults({
     parsed.in !== null ||
     parsed.since !== null ||
     parsed.until !== null;
+  const sampleChannel = channels.find(
+    (channel) =>
+      channel.channelType !== "dm" &&
+      channel.channelType !== "solo" &&
+      !channel.archived,
+  )?.name;
+  const guide = guideFilters({
+    channel: sampleChannel,
+    ask: !!openAsk && !offline,
+    agent: askAgent?.name,
+    scoped: !!scopedChannelId,
+    people: session.searchFrom,
+  });
+  // A filter name being typed, such as "fr", suggests its filter. A picker
+  // that replaces the results, as for an ambiguous `from:` before the word,
+  // keeps them and Tab to itself.
+  const typedFilter =
+    guideOpen || showAuthorPicker || showDateChoices || showChannelPicker
+      ? undefined
+      : suggestFilters(visibleQuery, guide);
+  // Plugin groups and inline settings answer plain text only, never a filter
+  // applied, being picked or being typed: a bare `from:`, or most of a
+  // filter's name.
+  const plainText =
+    !hasOperator &&
+    !asking &&
+    !guideOpen &&
+    !showAuthorPicker &&
+    !showDateChoices &&
+    !showChannelPicker &&
+    !typedFilter?.lead &&
+    !guide.some(
+      ({ syntax }) =>
+        syntax.endsWith(":") &&
+        peopleText
+          .toLowerCase()
+          .split(/\s+/)
+          .some((word) => word.startsWith(syntax)),
+    );
   const peopleActive =
     !offline &&
     !scopedChannelId &&
@@ -977,11 +1016,7 @@ export function SearchResults({
     open !== false &&
     !offline &&
     !scopedChannelId &&
-    !hasOperator &&
-    !asking &&
-    !showAuthorPicker &&
-    !showDateChoices &&
-    !showChannelPicker &&
+    plainText &&
     !peopleText.startsWith("#")
       ? peopleText
       : "";
@@ -2463,26 +2498,6 @@ export function SearchResults({
           },
         })
       : undefined;
-  const sampleChannel = channels.find(
-    (channel) =>
-      channel.channelType !== "dm" &&
-      channel.channelType !== "solo" &&
-      !channel.archived,
-  )?.name;
-  const guide = guideFilters({
-    channel: sampleChannel,
-    ask: !!openAsk && !offline,
-    agent: askAgent?.name,
-    scoped: !!scopedChannelId,
-    people: session.searchFrom,
-  });
-  // A filter name being typed, such as "fr", suggests its filter. A picker
-  // that replaces the results, as for an ambiguous `from:` before the word,
-  // keeps them and Tab to itself.
-  const typedFilter =
-    guideOpen || showAuthorPicker || showDateChoices || showChannelPicker
-      ? undefined
-      : suggestFilters(visibleQuery, guide);
   const filters = guideOpen ? guide : (typedFilter?.filters ?? []);
   /** Types `text` after what's typed: a filter for its picker to complete,
    * or a whole one to try, which ends with a space for typing to carry on.
@@ -3206,8 +3221,7 @@ export function SearchResults({
             ),
           );
         }}
-        // The guide is the only list while it shows.
-        inlineSettings={guideOpen ? undefined : inlineSettings}
+        inlineSettings={plainText ? inlineSettings : undefined}
         query={query}
         onQueryChange={onQueryChange}
         views={views}

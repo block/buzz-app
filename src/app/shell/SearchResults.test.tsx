@@ -12877,6 +12877,86 @@ it("ranks a plugin's search group by its best name, exact names first, and opens
   }
 });
 
+it("leaves plugin groups and inline settings to plain text, not a filter being typed", async () => {
+  const relay = keypair(),
+    viewer = keypair();
+  const owner = createRelaySession({
+    ...scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+    async query() {
+      return [];
+    },
+  });
+  const scope = { viewer: viewer.pubkey, communityOrigin: "wss://relay.test" };
+  const search = vi.fn(({ query }: { query: string }) => ({
+    items: [
+      {
+        id: query,
+        label: query,
+        target: {
+          version: 1 as const,
+          kind: "page" as const,
+          pluginId: "example.tasks",
+          pageId: "task",
+          scope,
+          route: { version: 1, params: {} },
+        },
+      },
+    ],
+  }));
+  const results = (query: string) => (
+    <SearchResults
+      session={owner.session}
+      query={query}
+      onQueryChange={() => {}}
+      input={createRef()}
+      pages={[]}
+      // As PageSearch matches them, a plugin toggle for its name.
+      inlineSettings={[
+        {
+          label: "Plugins",
+          destinations: [
+            { key: "usage", label: "Usage", icon: ChatCircleIcon, run() {} },
+          ],
+        },
+      ]}
+      supplements={{
+        entries: [
+          {
+            key: "example.tasks/tasks",
+            pluginId: "example.tasks",
+            revision: "one",
+            id: "tasks",
+            title: "Tasks",
+            search,
+          },
+        ],
+        scope,
+        pagePresentation: () => ({ icon: ChatCircleIcon }),
+        open() {},
+      }}
+      openNewMessage={() => {}}
+      openConversation={() => {}}
+    />
+  );
+  try {
+    const { rerender } = render(results("usage"));
+    await screen.findByRole("group", { name: "Tasks" });
+    expect(screen.getByRole("group", { name: "Plugins" })).toBeVisible();
+    // A bare filter, before or after its picker closes, and most of a
+    // filter's name.
+    for (const query of ["from:", "from: ", "fro"]) {
+      rerender(results(query));
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      expect(screen.queryByRole("group", { name: "Plugins" })).toBeNull();
+      expect(screen.queryByRole("group", { name: "Tasks" })).toBeNull();
+    }
+    expect(search.mock.calls.map(([{ query }]) => query)).toEqual(["usage"]);
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
 it.each([
   {
     when: "Chats is the only exact built-in group",

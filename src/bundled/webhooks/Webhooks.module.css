@@ -213,6 +213,10 @@ html[data-keyboard-navigation] .card :is(a, button):focus-visible {
   gap: var(--space-2);
   min-inline-size: 0;
 }
+.newRow {
+  padding-block-end: var(--space-2);
+  border-block-end: 1px solid var(--border-standard);
+}
 .listTitle {
   margin: 0;
   padding-inline: var(--space-3);

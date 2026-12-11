@@ -1269,24 +1269,25 @@ function Webhooks({
   return (
     <div className={styles.split}>
       <nav aria-label="Integrations" className={styles.list}>
+        {opened && (
+          <div className={styles.newRow}>
+            <button
+              type="button"
+              className={styles.row}
+              data-add=""
+              aria-current={creating || undefined}
+              onClick={() => setSelected(CREATE)}
+            >
+              + New webhook
+            </button>
+          </div>
+        )}
         <h3 className={styles.listTitle}>
           {loaded
             ? `${sorted.length} ${sorted.length === 1 ? "integration" : "integrations"}`
             : "Integrations"}
         </h3>
         <ul>
-          {opened && (
-            <li>
-              <button
-                type="button"
-                className={styles.row}
-                aria-current={creating || undefined}
-                onClick={() => setSelected(CREATE)}
-              >
-                <span className={styles.rowName}>New webhook</span>
-              </button>
-            </li>
-          )}
           {sorted.map((integration) => (
             <li key={integration.id}>
               <button

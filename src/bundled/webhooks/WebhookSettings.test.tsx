@@ -332,7 +332,7 @@ const listedRows = () =>
   within(integrations())
     .getAllByRole("button")
     .map((row) => row.textContent)
-    .filter((name) => name !== "New webhook");
+    .filter((name) => name !== "+ New webhook");
 const delivery = () =>
   screen.queryByText(/^Webhook (created|registered)$/)?.textContent ?? "";
 const ready = () => screen.findByRole("combobox", { name: "Provider" });
@@ -1157,7 +1157,7 @@ it("offers no way to create a webhook until its shortcut is pressed", async () =
   await within(integrations()).findByRole("heading", { name: "1 integration" });
   expect(screen.queryByRole("region", { name: "Create webhook" })).toBeNull();
   expect(screen.queryByRole("button", { name: /Create webhook/ })).toBeNull();
-  expect(screen.queryByRole("button", { name: "New webhook" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "+ New webhook" })).toBeNull();
   expect(hotkey.available()).toBe(true);
   pressHotkey();
   expect(screen.getByRole("region", { name: "Create webhook" })).toBeTruthy();
@@ -1175,7 +1175,7 @@ it("keeps a way back to the form after its shortcut opened it and a webhook is s
   );
   expect(screen.queryByRole("region", { name: "Create webhook" })).toBeNull();
   const back = within(integrations()).getByRole("button", {
-    name: "New webhook",
+    name: "+ New webhook",
   });
   expect(back.getAttribute("aria-current")).toBeNull();
   fireEvent.click(back);

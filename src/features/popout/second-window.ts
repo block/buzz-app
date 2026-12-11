@@ -92,7 +92,8 @@ if (typeof BroadcastChannel !== "undefined" && typeof window !== "undefined") {
       return;
     }
     if (message.type === "ready") {
-      post({ type: "settle", busy: !!opening?.busy });
+      // Only a Pop out may bring it forward, not a reload of the side window.
+      post({ type: "settle", busy: opening ? opening.busy : true });
       opening = undefined;
     } else if (message.type === "open") setOpen(true, message.scope);
     else if (message.type === "closed") setOpen(false);

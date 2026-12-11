@@ -131,6 +131,10 @@ export type {
   PluginReleaseComparison,
 } from "./installer";
 export type {
+  UrlPluginUpdateOffer,
+  PluginUpdateBatchOutcome,
+} from "./url-update-batch";
+export type {
   SidebarRestriction,
   SidebarScope,
 } from "../features/channel-navigation/sidebar-scope-service";

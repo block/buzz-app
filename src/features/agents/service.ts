@@ -1619,6 +1619,14 @@ export class AgentsService extends Service implements Agents {
       handoff: (agent, { from, ...wake }) =>
         this.wakeIn(agent.key, wake, { from }),
       threadsApart: (agent, channelId) => this.threadsApart(agent, channelId),
+      verifiedProfileAuthority: (agent) => {
+        const snapshot = this.relay(agent.key)?.snapshot();
+        // Not knowing the authority is not having none: a session still
+        // connecting must not let a send skip the verified-name check.
+        if (snapshot?.status !== "ready")
+          throw new Error("The community session is not ready");
+        return snapshot.session.profiles.verifiedAuthority?.();
+      },
       isTaskThread: (agent, channelId, root) =>
         this.sessionAdmissions.routed(agent.key, agent.type, {
           channelId,

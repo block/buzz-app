@@ -52,6 +52,64 @@ fn routes_cannot_retarget_credentials_or_expand_http_access() {
 }
 
 #[test]
+fn activity_api_routes_are_bounded_and_signed() {
+    let allowed = |method, path: &str| request_url("https://relay.test", path, method).is_ok();
+    let cursor = format!("/buzz/v1/me/activity?limit=500&before={}", "A".repeat(512));
+    for path in [
+        "/buzz/v1/me/activity?limit=500",
+        "/buzz/v1/me/activity?limit=1",
+        "/buzz/v1/me/activity?before=MTc5Njc0MS4x-_&limit=20",
+        "/buzz/v1/me/activity?since=0.1796741518774179",
+        cursor.as_str(),
+    ] {
+        let route = (
+            allowed("GET", path),
+            signed_http("GET", path),
+            allowed("POST", path),
+        );
+        assert_eq!(route, (true, true, false), "{path}");
+    }
+    let long_cursor = format!("/buzz/v1/me/activity?before={}", "A".repeat(513));
+    for path in [
+        "/buzz/v1/me/activity",
+        "/buzz/v1/me/activity?",
+        "/buzz/v1/me/activity?limit=0",
+        "/buzz/v1/me/activity?limit=501",
+        "/buzz/v1/me/activity?limit=0500",
+        "/buzz/v1/me/activity?limit=5&limit=5",
+        "/buzz/v1/me/activity?since=1.2&limit=5",
+        "/buzz/v1/me/activity?since=1.2%26x",
+        "/buzz/v1/me/activity?before=a/b",
+        "/buzz/v1/me/activity?kinds=channel",
+        "/buzz/v1/me/activity?limit",
+        "/buzz/v1/me/activity/../query?limit=5",
+        "/buzz/v1/me/mentions?limit=5",
+        long_cursor.as_str(),
+    ] {
+        assert_eq!(
+            (allowed("GET", path), signed_http("GET", path)),
+            (false, false),
+            "{path}"
+        );
+    }
+    let write = "/buzz/v1/me/read-state";
+    let route = (
+        allowed("POST", write),
+        signed_http("POST", write),
+        allowed("GET", write),
+    );
+    assert_eq!(route, (true, true, false));
+    // A reconnecting fleet abandons list reads; each must free its slot at once.
+    let cancel = |method, path| cancellable_read(method, path);
+    let cancels = (
+        cancel("GET", "/buzz/v1/me/activity?limit=500"),
+        cancel("POST", write),
+        allowed("POST", "/buzz/v1/me/read-state?x=1"),
+    );
+    assert_eq!(cancels, (true, false, false));
+}
+
+#[test]
 fn websocket_auth_is_bound_to_the_captured_community() {
     let mut event = EventTemplate {
         kind: 22242,

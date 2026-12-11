@@ -11,9 +11,12 @@ import { Textarea } from "../../shared/design-system/ui/Textarea";
 import {
   CUSTOM_DEFAULT_TIME,
   TIME_PRESETS,
+  type TimePreset,
   customDefaultDate,
   formatDue,
+  lastPreset,
   parseCustomDateTime,
+  rememberPreset,
   shiftedFrom,
   todayDateString,
 } from "./model";
@@ -30,7 +33,10 @@ export function RemindDialog({
   close(): void;
 }) {
   const fields = useRef<HTMLDivElement>(null);
-  const [when, setWhen] = useState(TIME_PRESETS[0]?.label ?? "custom");
+  // Start where the last saved reminder did, so a habit takes one click.
+  const [when, setWhen] = useState(
+    () => (lastPreset() ?? TIME_PRESETS[0])?.label ?? "custom",
+  );
   const [note, setNote] = useState("");
   const [date, setDate] = useState(customDefaultDate);
   const [time, setTime] = useState(CUSTOM_DEFAULT_TIME);
@@ -39,7 +45,7 @@ export function RemindDialog({
   const custom = parseCustomDateTime(date, time);
   const problem = custom === null ? customTimeProblem(date, time) : undefined;
   const preset = TIME_PRESETS.find((item) => item.label === when);
-  const submit = async (notBefore: number) => {
+  const submit = async (notBefore: number, chosen?: TimePreset) => {
     const reminders = session.reminders;
     if (!reminders || pending) return;
     setPending(true);
@@ -55,6 +61,7 @@ export function RemindDialog({
         notBefore,
         note,
       );
+      if (chosen) rememberPreset(chosen);
       close();
     } catch {
       setError("The reminder could not be saved. Try again.");
@@ -87,7 +94,7 @@ export function RemindDialog({
             disabled={pending || (!preset && custom === null)}
             onClick={() => {
               const at = preset ? preset.at() : parseCustomDateTime(date, time);
-              if (at !== null) void submit(at);
+              if (at !== null) void submit(at, preset);
             }}
           >
             Set reminder

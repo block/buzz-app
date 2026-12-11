@@ -119,6 +119,28 @@ export const TIME_PRESETS: readonly TimePreset[] = [
 const localDateString = (day: Date) =>
   `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
 
+// The preset label of the last reminder saved on this device. A custom time
+// is a one-off date, so only presets are kept.
+const LAST_TIME_KEY = "buzz-reminders-last-time.v1";
+
+/** The preset the last saved reminder used, if it is still offered. */
+export function lastPreset(): TimePreset | undefined {
+  try {
+    const label = globalThis.localStorage?.getItem(LAST_TIME_KEY);
+    return TIME_PRESETS.find((preset) => preset.label === label);
+  } catch {
+    return undefined;
+  }
+}
+
+export function rememberPreset(preset: TimePreset) {
+  try {
+    globalThis.localStorage?.setItem(LAST_TIME_KEY, preset.label);
+  } catch {
+    // Without storage the dialog keeps starting on the first preset.
+  }
+}
+
 /** Today as local `YYYY-MM-DD`, for the custom date input. */
 export const todayDateString = () => localDateString(new Date());
 

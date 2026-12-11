@@ -227,7 +227,8 @@ export type BackfillDto = {
 /**
  * A settled control. Refusals (`conflict`, `missing`, `reused`) arrive as a
  * `rejected` failure with codes `backfill_conflict`, `backfill_not_found` and
- * `request_id_reused`.
+ * `request_id_reused`, whose message names the row's state at the refusal.
+ * A `validate` answered `current_state` is not settled; see `unresolved`.
  */
 export type BackfillControlDto = {
   id: string;
@@ -429,11 +430,22 @@ export function ambiguous(failure: StaffFailure) {
   return failure.category === "ambiguous";
 }
 
-/** A `pending` direct action is also unresolved: retry with the same request. */
+/**
+ * Also unresolved, so retried with the same request: a `pending` direct
+ * action, and a backfill validation answered `current_state`, which the relay
+ * does not settle (the first attempt may still be running).
+ */
 export function unresolved(outcome: StaffOutcome<unknown>) {
   if (!outcome.ok) return ambiguous(outcome.failure);
-  const value = outcome.value as { state?: unknown } | null;
-  return value?.state === "pending";
+  const value = outcome.value as {
+    state?: unknown;
+    action?: unknown;
+    outcome?: unknown;
+  } | null;
+  return (
+    value?.state === "pending" ||
+    (value?.action === "validate" && value.outcome === "current_state")
+  );
 }
 
 /** The feedback attachment named by an `imeta` tag. */

@@ -457,9 +457,15 @@ struct Refusal {
 /// The envelope of a backfill control refusal. The relay's status, code and
 /// outcome must agree, and the answer must echo the request that was sent,
 /// so a gateway's look-alike body never settles the write. The message
-/// carries the relay's detail, such as why the action does not apply.
+/// carries the relay's detail, such as why the action does not apply, and the
+/// row's state when the relay refused.
 fn refusal(request: &StaffRequest, status: u16, body: &[u8]) -> Option<ErrorBody> {
     let Refusal { error, answer } = serde_json::from_slice(body).ok()?;
+    let state = answer
+        .get("backfill")
+        .and_then(|row| row.get("state"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     let echo = control(request, &Value::Object(answer))?;
     let agrees = matches!(
         (status, error.code.as_str(), echo.outcome.as_str()),
@@ -467,10 +473,13 @@ fn refusal(request: &StaffRequest, status: u16, body: &[u8]) -> Option<ErrorBody
             | (409, "request_id_reused", "reused")
             | (404, "backfill_not_found", "missing")
     );
-    let message = match echo.detail {
+    let mut message = match echo.detail {
         Some(detail) if !detail.is_empty() => format!("{}: {detail}", error.message),
-        _ => error.message,
+        _ => error.message.clone(),
     };
+    if let Some(state) = state {
+        message.push_str(&format!(". State at refusal: {state}"));
+    }
     agrees.then_some(ErrorBody { message, ..error })
 }
 
@@ -482,7 +491,11 @@ pub(super) fn rejection(
     challenge: bool,
     body: &[u8],
 ) -> Option<(String, String)> {
+    let control = matches!(request, Some(StaffRequest::ControlBackfill { .. }));
     let ErrorBody { code, message, .. } = match serde_json::from_slice::<Envelope>(body) {
+        // A control's 404 and 409 are refusals, which always echo the
+        // request; a bare envelope there is not the relay's answer.
+        Ok(_) if control && matches!(status, 404 | 409) => return None,
         Ok(envelope) => envelope.error,
         Err(_) => refusal(request?, status, body)?,
     };

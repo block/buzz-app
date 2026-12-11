@@ -3736,6 +3736,7 @@ it("Backfills is for operators and shows each row's state and progress", async (
   expect(screen.getByText("running")).toBeInTheDocument();
   expect(screen.getByText("40")).toBeInTheDocument();
   expect(screen.getByText("lock timeout")).toBeInTheDocument();
+  expect(screen.getByText('{"seq":3}')).toBeInTheDocument();
   expect(
     screen.getByText(/no validation result .*validation is already running/),
   ).toBeInTheDocument();
@@ -3862,4 +3863,100 @@ it("Start asks first, and Start and Validate wait for a build with the backfill"
     expect(screen.getByRole("button", { name: "Resume b" })).toBeEnabled(),
   );
   expect(screen.getByRole("button", { name: "Validate b" })).toBeDisabled();
+});
+
+type ControlRequest = Extract<StaffRequest, { route: "controlBackfill" }>;
+
+it("a validation with no result yet is sent again with the same request id until it has a verdict", async () => {
+  routes.listBackfills = () =>
+    ok({ backfills: [backfillRow({ state: "completed" })] });
+  const answers = ["lost", "current_state", "failure"];
+  routes.controlBackfill = (request) => {
+    const next = answers.shift();
+    if (next === "lost")
+      return fail({ category: "ambiguous", status: null, message: "" });
+    const { id, action, requestId } = request as ControlRequest;
+    return ok({
+      id,
+      action,
+      requestId,
+      outcome: next,
+      replayed: next === "failure",
+      detail: next === "failure" ? "3 rows differ" : "validation started",
+      backfill: backfillRow({ state: "completed" }),
+    });
+  };
+  await openBackfills();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Validate notes.v1" }),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Send again" }));
+  expect(
+    await screen.findByText(/no validation result \(validation started\)/),
+  ).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+  expect(
+    await screen.findByText(/validation failed \(3 rows differ\)/),
+  ).toBeInTheDocument();
+  const ids = (sent("controlBackfill") as ControlRequest[]).map(
+    (r) => r.requestId,
+  );
+  expect(ids).toHaveLength(3);
+  expect(new Set(ids).size).toBe(1);
+  expect(screen.getByText("completed")).toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Send again" }),
+  ).not.toBeInTheDocument();
+});
+
+it("a refresh showing the held validation's verdict releases it", async () => {
+  let check: unknown = null;
+  routes.listBackfills = () =>
+    ok({ backfills: [backfillRow({ diagnosticValidation: check })] });
+  routes.controlBackfill = (request) => {
+    const { requestId } = request as ControlRequest;
+    check = {
+      outcome: "success",
+      detail: null,
+      at: "2026-12-01T00:00:00Z",
+      requestId,
+    };
+    return controlAnswer(request, "current_state", "validation is running");
+  };
+  await openBackfills();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Validate notes.v1" }),
+  );
+  expect(await screen.findByText(/validation passed/)).toBeInTheDocument();
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Send again" }),
+    ).not.toBeInTheDocument(),
+  );
+  expect(
+    screen.getByRole("button", { name: "Validate notes.v1" }),
+  ).toBeEnabled();
+});
+
+it("an unconfirmed action keeps Send again and Discard when the list refresh fails", async () => {
+  let reads = 0;
+  routes.listBackfills = () =>
+    reads++ === 0
+      ? ok({ backfills: [backfillRow()] })
+      : fail({ category: "rejected", status: 400, message: "list down" });
+  routes.controlBackfill = () =>
+    fail({ category: "ambiguous", status: 502, message: "" });
+  await openBackfills();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Pause notes.v1" }),
+  );
+  expect(await screen.findByText("list down")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+  await waitFor(() => expect(sent("controlBackfill")).toHaveLength(2));
+  const [a, b] = sent("controlBackfill");
+  expect(a).toEqual(b);
+  fireEvent.click(await screen.findByRole("button", { name: "Discard" }));
+  expect(
+    screen.queryByRole("button", { name: "Send again" }),
+  ).not.toBeInTheDocument();
 });

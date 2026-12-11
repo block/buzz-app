@@ -1968,8 +1968,24 @@ async fn a_backfill_control_settles_only_on_an_answer_that_echoes_it() {
             "pause",
             Err((C::Rejected, Some("backfill_not_found"))),
         ),
-        // Look-alikes: another request, a code that disagrees with the
-        // outcome or status, or a refusal outcome answered as a success.
+        // Look-alikes: a bare envelope with a refusal code, another request,
+        // a code that disagrees with the outcome or status, or a refusal
+        // outcome answered as a success.
+        (
+            beta_error("409 Conflict", "backfill_conflict", false),
+            "pause",
+            Err((C::Ambiguous, None)),
+        ),
+        (
+            beta_error("409 Conflict", "request_id_reused", false),
+            "pause",
+            Err((C::Ambiguous, None)),
+        ),
+        (
+            beta_error("404 Not Found", "backfill_not_found", false),
+            "pause",
+            Err((C::Ambiguous, None)),
+        ),
         (
             refused("409 Conflict", "backfill_conflict", &other),
             "pause",
@@ -2084,5 +2100,8 @@ async fn a_backfill_refusal_names_the_relays_reason() {
         json!({ "route": "controlBackfill", "id": "notes", "action": "pause", "requestId": ID }),
     );
     let failure = run(&net, &host, &fixture, &req).await.unwrap_err();
-    assert_eq!(failure.message, "backfill pause: conflict: why");
+    assert_eq!(
+        failure.message,
+        "backfill pause: conflict: why. State at refusal: running"
+    );
 }

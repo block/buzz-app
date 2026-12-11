@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
 import { Badge } from "../../shared/design-system/ui/Badge";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -67,6 +67,20 @@ export function Backfills() {
   const write = useWrite<Control>("backfills", () => reload());
   const [starting, setStarting] = useState<string | null>(null);
   const locked = write.busy || write.frozen !== null;
+  // A refresh that shows the held validation's verdict ends it.
+  const { frozen, busy, release } = write;
+  const held = frozen?.action === "validate" && !busy ? frozen : null;
+  const verdict =
+    held !== null &&
+    list.state === "ok" &&
+    list.value.backfills.some(
+      ({ diagnosticValidation: check }) =>
+        check?.requestId === held.requestId &&
+        check.outcome !== "current_state",
+    );
+  useEffect(() => {
+    if (verdict && held) release(held.requestId);
+  }, [verdict, held, release]);
   const run = (id: string, action: BackfillAction) =>
     write.run({
       route: "controlBackfill",
@@ -75,14 +89,17 @@ export function Backfills() {
       requestId: crypto.randomUUID(),
     });
 
+  // The last action and its recovery stay visible when the list fails.
   return (
-    <Loaded
-      read={list}
-      onRetry={reload}
-      unsupportedText="This relay doesn't support backfills yet."
-    >
-      {({ backfills }) => (
-        <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-4">
+      <LastControl write={write} />
+      <Loaded
+        read={list}
+        onRetry={reload}
+        unsupportedText="This relay doesn't support backfills yet."
+      >
+        {({ backfills }) => (
+          <div className="flex flex-col gap-4">
           <div className="flex items-center gap-2">
             <p className="flex-1 text-body-sm text-secondary">
               Progress counts only committed work. A backfill has no known
@@ -92,7 +109,6 @@ export function Backfills() {
               Refresh
             </Button>
           </div>
-          <LastControl write={write} />
           {backfills.length === 0 ? (
             <p className="text-body-sm text-secondary">
               No backfills are registered.
@@ -154,15 +170,17 @@ export function Backfills() {
               }
             />
           )}
-        </div>
-      )}
-    </Loaded>
+          </div>
+        )}
+      </Loaded>
+    </div>
   );
 }
 
 /**
- * The last action's result. One the relay did not confirm stays held:
- * Send again repeats its request ID, Discard gives it up.
+ * The last action's result. One the relay did not confirm, or a validation
+ * with no result yet, stays held: Send again repeats its request ID, Discard
+ * gives it up.
  */
 function LastControl({
   write,
@@ -174,6 +192,16 @@ function LastControl({
   const sent = held?.sent;
   if (!outcome || !sent) return null;
   const what = `${LABELS[sent.action]} ${sent.id}`;
+  const recovery = frozen && (
+    <>
+      <Button size="sm" onClick={() => write.run()}>
+        Send again
+      </Button>
+      <Button size="sm" variant="ghost" onClick={write.discard}>
+        Discard
+      </Button>
+    </>
+  );
   if (outcome.ok) {
     const {
       outcome: result,
@@ -181,11 +209,14 @@ function LastControl({
       replayed,
     } = outcome.value as BackfillControlDto;
     return (
-      <p className="text-body-sm" role="status">
-        {what}: {OUTCOMES[result]}
-        {detail ? ` (${detail})` : ""}
-        {replayed ? ". This repeats an earlier answer." : "."}
-      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="text-body-sm" role="status">
+          {what}: {OUTCOMES[result]}
+          {detail ? ` (${detail})` : ""}
+          {replayed ? ". This repeats an earlier answer." : "."}
+        </p>
+        {recovery}
+      </div>
     );
   }
   return (
@@ -193,19 +224,14 @@ function LastControl({
       <p className="text-body-sm text-danger" role="alert">
         {what}: {describe(outcome.failure)}
       </p>
-      {frozen && (
-        <>
-          <Button size="sm" onClick={() => write.run()}>
-            Send again
-          </Button>
-          <Button size="sm" variant="ghost" onClick={write.discard}>
-            Discard
-          </Button>
-        </>
-      )}
+      {recovery}
     </div>
   );
 }
+
+/** A source position as the definition records it; none shows as a dash. */
+const position = (value: unknown) =>
+  value === null || value === undefined ? null : JSON.stringify(value);
 
 function Backfill({
   backfill: b,
@@ -229,6 +255,12 @@ function Backfill({
       )}
       <Row label="Items">{b.items}</Row>
       <Row label="Batches">{b.batches}</Row>
+      <Row label="Bound" mono>
+        {position(b.upperBound)}
+      </Row>
+      <Row label="Checkpoint" mono>
+        {position(b.checkpoint)}
+      </Row>
       {b.attempts > 0 && (
         <Row label="Attempts">
           {b.retryAt

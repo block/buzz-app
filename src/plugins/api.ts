@@ -47,9 +47,12 @@ export type PluginManifest = Readonly<{
       }>;
     }>[];
     networkOrigins?: readonly string[];
-    /** Separate authority access; ordinary HTTPS grants never authorize a session. */
+    /** Separate authority access; ordinary HTTPS grants never authorize a
+     * session. `authority` names one sign-in server by id, or several: a
+     * call that names a community (`relay`) goes to the listed server for
+     * that community, and any other to the build's first server. */
     federatedIdentity?: Readonly<{
-      authority: string;
+      authority: string | readonly string[];
       operations: readonly Readonly<{
         method: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
         path: string;

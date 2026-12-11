@@ -404,20 +404,20 @@ it("signs in to a community's own server and follows only that server", async ()
 });
 
 it("sends a plugin's community call with that community's server session", async () => {
-  const { root, service } = setup();
+  const { root } = setup();
   const a = await plugin(root);
   publish({ payload: signedIn });
-  vi.mocked(invoke).mockResolvedValue({
-    ...signedIn,
-    authority: peer,
-    revision: "peer-in",
-  });
-  const relay = "wss://team.communities.example";
-  service.forCommunity?.(relay).subscribe(() => {});
-  await vi.waitFor(() =>
-    expect(service.forCommunity?.(relay).snapshot().revision).toBe("peer-in"),
+  // Nothing watches this community's session, so each call reads it: the
+  // second follows a sign-in made elsewhere, such as in Settings.
+  let revision = "peer-out";
+  vi.mocked(invoke).mockImplementation(async (command) =>
+    command === "federated_identity_snapshot"
+      ? { ...signedIn, authority: peer, revision }
+      : { status: 200, headers: {}, body: "{}" },
   );
-  vi.mocked(invoke).mockResolvedValue({ status: 200, headers: {}, body: "{}" });
+  const relay = "wss://team.communities.example";
+  await a.service.request({ path: "/api/list", relay });
+  revision = "peer-in";
   await a.service.request({ path: "/api/list", relay });
   await a.service.request({ path: "/api/list" });
   const requests = vi
@@ -425,6 +425,7 @@ it("sends a plugin's community call with that community's server session", async
     .mock.calls.filter(([command]) => command === "federated_identity_request")
     .map(([, args]) => args as { session: string; request: object });
   expect(requests.map(({ session, request }) => [session, request])).toEqual([
+    ["peer-out", { path: "/api/list", relay }],
     ["peer-in", { path: "/api/list", relay }],
     ["in", { path: "/api/list" }],
   ]);

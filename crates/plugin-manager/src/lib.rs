@@ -142,11 +142,52 @@ pub struct HostGrants {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub device_setting_writes: bool,
 }
+/// The most sign-in servers one grant names: as many as a build trusts.
+const MAX_GRANT_AUTHORITIES: usize = 16;
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct FederatedIdentityGrant {
-    pub authority: String,
+    /// The sign-in servers the plugin may call, by id: `authority` in the
+    /// manifest, one id or a list. A call that names a community goes to the
+    /// listed server for that community; any other goes to the build's first
+    /// server, which must be listed.
+    #[serde(rename = "authority", with = "one_or_many")]
+    pub authorities: Vec<String>,
     pub operations: Vec<AuthenticatedOperation>,
+}
+fn grant_authorities(manifest: &Manifest) -> Option<&[String]> {
+    Some(
+        manifest
+            .host
+            .as_ref()?
+            .federated_identity
+            .as_ref()?
+            .authorities
+            .as_slice(),
+    )
+}
+/// A string or a list of them. One is written back as a string, so a manifest
+/// that names one server reads the same as before lists were accepted.
+mod one_or_many {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Input {
+        One(String),
+        Many(Vec<String>),
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<String>, D::Error> {
+        Ok(match Input::deserialize(input)? {
+            Input::One(value) => vec![value],
+            Input::Many(values) => values,
+        })
+    }
+    pub fn serialize<S: Serializer>(values: &[String], output: S) -> Result<S::Ok, S::Error> {
+        match values {
+            [value] => output.serialize_str(value),
+            values => values.serialize(output),
+        }
+    }
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -468,12 +509,17 @@ impl Manifest {
                 }
             }
             if let Some(grant) = &host.federated_identity {
-                if grant.authority.is_empty()
-                    || grant.authority.len() > 64
-                    || !grant
-                        .authority
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                let mut authorities = std::collections::HashSet::new();
+                if grant.authorities.is_empty()
+                    || grant.authorities.len() > MAX_GRANT_AUTHORITIES
+                    || grant.authorities.iter().any(|authority| {
+                        authority.is_empty()
+                            || authority.len() > 64
+                            || !authority
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                            || !authorities.insert(authority)
+                    })
                 {
                     return Err("Invalid authenticated authority".into());
                 }
@@ -754,7 +800,7 @@ fn bundled_manifests_for(gateway: Option<&gateway::Native>) -> Vec<Manifest> {
         let base = config["apiBasePath"].as_str().expect("API base");
         HostGrants {
             federated_identity: Some(FederatedIdentityGrant {
-                authority: config["id"].as_str().expect("authority").into(),
+                authorities: vec![config["id"].as_str().expect("authority").into()],
                 operations: BUILDERLAB_FI_ROUTES
                     .iter()
                     .map(|route| {
@@ -950,22 +996,32 @@ fn is_reserved(id: &str) -> bool {
         || is_org_bundled(id)
 }
 
-fn manifest_without_min_buzz_version<S: serde::Serializer>(
+/// The manifest as `registry.json` holds it, in the shape every released Buzz
+/// reads: without `minBuzzVersion`, and with only the first of several sign-in
+/// servers. One unreadable entry fails the whole registry there, bundled
+/// plugins included. This build reads both back from beside the artifact.
+fn registry_manifest<S: serde::Serializer>(
     manifest: &Manifest,
     serializer: S,
 ) -> std::result::Result<S::Ok, S::Error> {
-    Manifest {
+    let mut saved = Manifest {
         min_buzz_version: None,
         ..manifest.clone()
+    };
+    if let Some(grant) = saved
+        .host
+        .as_mut()
+        .and_then(|host| host.federated_identity.as_mut())
+    {
+        grant.authorities.truncate(1);
     }
-    .serialize(serializer)
+    saved.serialize(serializer)
 }
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Installed {
-    /// Saved without `minBuzzVersion`: a Buzz from before the field rejects the
-    /// whole registry over an unknown key, and the gate reads it from the artifact.
-    #[serde(serialize_with = "manifest_without_min_buzz_version")]
+    /// Saved as `registry_manifest` writes it; `Manager::restored` completes it.
+    #[serde(serialize_with = "registry_manifest")]
     manifest: Manifest,
     current: String,
     #[serde(default)]
@@ -1625,28 +1681,50 @@ impl Manager {
         }
         atomic_write(&self.root.join("registry.json"), &bytes)
     }
-    /// The artifact's `minBuzzVersion`, kept beside it because `registry.json`
-    /// cannot hold it (see `Installed`), so the catalog can report it cheaply.
-    fn min_buzz_version_path(&self, id: &str, revision: &str) -> PathBuf {
+    /// What `registry.json` leaves out of a manifest (see `registry_manifest`),
+    /// kept beside the artifact so the catalog can report it cheaply.
+    fn beside_artifact(&self, id: &str, revision: &str, field: &str) -> PathBuf {
         self.root
             .join("artifacts")
             .join(id)
-            .join(format!("{revision}.min-buzz-version"))
+            .join(format!("{revision}.{field}"))
     }
-    fn save_min_buzz_version(&self, manifest: &Manifest, revision: &str) -> Result<()> {
+    fn save_beside_artifact(&self, manifest: &Manifest, revision: &str) -> Result<()> {
         // An artifact's revision is its hash, so an existing file is already right.
-        match &manifest.min_buzz_version {
-            Some(version) => atomic_write(
-                &self.min_buzz_version_path(&manifest.id, revision),
+        if let Some(version) = &manifest.min_buzz_version {
+            atomic_write(
+                &self.beside_artifact(&manifest.id, revision, "min-buzz-version"),
                 version.as_bytes(),
+            )?;
+        }
+        match grant_authorities(manifest) {
+            Some(authorities) if authorities.len() > 1 => atomic_write(
+                &self.beside_artifact(&manifest.id, revision, "authorities"),
+                authorities.join("\n").as_bytes(),
             ),
-            None => Ok(()),
+            _ => Ok(()),
         }
     }
-    fn saved_min_buzz_version(&self, id: &str, revision: &str) -> Option<String> {
-        fs::read_to_string(self.min_buzz_version_path(id, revision))
-            .ok()
-            .filter(|version| BuzzVersion::release(version).is_some())
+    /// A manifest read from `registry.json`, with what was saved beside its
+    /// artifact put back.
+    fn restored(&self, mut manifest: Manifest, revision: &str) -> Manifest {
+        manifest.min_buzz_version =
+            fs::read_to_string(self.beside_artifact(&manifest.id, revision, "min-buzz-version"))
+                .ok()
+                .filter(|version| BuzzVersion::release(version).is_some());
+        let saved = fs::read_to_string(self.beside_artifact(&manifest.id, revision, "authorities"))
+            .map(|text| text.lines().map(String::from).collect::<Vec<_>>())
+            .unwrap_or_default();
+        if let Some(grant) = manifest
+            .host
+            .as_mut()
+            .and_then(|host| host.federated_identity.as_mut())
+        {
+            if saved.len() > 1 && saved.first() == grant.authorities.first() {
+                grant.authorities = saved;
+            }
+        }
+        manifest
     }
     fn artifact_path(&self, id: &str, revision: &str) -> PathBuf {
         self.root
@@ -1734,10 +1812,7 @@ impl Manager {
             } else {
                 None
             };
-            let manifest = Manifest {
-                min_buzz_version: self.saved_min_buzz_version(&id, &p.current),
-                ..p.manifest
-            };
+            let manifest = self.restored(p.manifest, &p.current);
             // The frontend does not load a plugin the catalog reports an error for.
             if error.is_none() {
                 error = needs_newer_buzz(
@@ -1838,7 +1913,7 @@ impl Manager {
             }
         });
         atomic_write(&self.artifact_path(&manifest.id, &revision), bytes)?;
-        self.save_min_buzz_version(&manifest, &revision)?;
+        self.save_beside_artifact(&manifest, &revision)?;
         registry.installed.insert(
             manifest.id.clone(),
             Installed {
@@ -1984,7 +2059,9 @@ impl Manager {
                 plugin.current.clone(),
                 source,
                 plugin.manifest.id.clone(),
-                plugin.manifest.host.clone().unwrap_or_default(),
+                self.restored(plugin.manifest.clone(), &plugin.current)
+                    .host
+                    .unwrap_or_default(),
             )
         };
         let release = prepare_reload_artifact(&snapshot.1)?;
@@ -2038,7 +2115,7 @@ impl Manager {
                 plugin.current_signature.clone()
             };
             atomic_write(&self.artifact_path(&manifest.id, &revision), &release.bytes)?;
-            self.save_min_buzz_version(&manifest, &revision)?;
+            self.save_beside_artifact(&manifest, &revision)?;
             plugin.manifest = manifest;
             plugin.current = revision;
             plugin.current_signature = release.signature;
@@ -2112,7 +2189,7 @@ impl Manager {
         {
             // A copy installed before Buzz saved the minimum beside it: save it now,
             // so the catalog reports why and the frontend stops trying to load it.
-            let _ = self.save_min_buzz_version(&artifact.manifest, revision);
+            let _ = self.save_beside_artifact(&artifact.manifest, revision);
             return Err(reason);
         }
         Ok(artifact)
@@ -3903,6 +3980,53 @@ mod tests {
     }
 
     #[test]
+    fn a_grant_for_several_servers_is_saved_in_the_shape_released_buzz_reads() {
+        let temp = tempfile::tempdir().unwrap();
+        let manager = Manager::open(Some(temp.path().into()), "test", false).unwrap();
+        let source = temp.path().join("build");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("plugin.js"), "export function apply() {}").unwrap();
+        fs::write(
+            source.join("manifest.json"),
+            r#"{"id":"example.page","name":"Example","apiVersion":1,"host":{"federatedIdentity":{"authority":["one","two"],"operations":[{"method":"GET","path":"/v1/me"}]}}}"#,
+        )
+        .unwrap();
+        sign_source(&source);
+        manager.install(&source).unwrap();
+
+        // Buzz 1.0.14 reads `authority` as a string, and one entry it cannot
+        // read fails its whole registry.
+        let registry: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(manager.storage_root().join("registry.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            registry["installed"]["example.page"]["manifest"]["host"]["federatedIdentity"]
+                ["authority"],
+            "one"
+        );
+
+        // This build still reviews and grants both, and a reload sees no change.
+        let authorities =
+            |host: Option<super::HostGrants>| host.unwrap().federated_identity.unwrap().authorities;
+        let listed = manager
+            .catalog()
+            .unwrap()
+            .plugins
+            .into_iter()
+            .find(|plugin| plugin.manifest.id == "example.page")
+            .unwrap();
+        assert_eq!(authorities(listed.manifest.host), ["one", "two"]);
+        manager.change("enable", "example.page").unwrap();
+        let granted = manager
+            .host_grants("example.page", &listed.revision)
+            .unwrap();
+        assert_eq!(authorities(Some(granted)), ["one", "two"]);
+        manager.change("disable", "example.page").unwrap();
+        manager.reload("example.page").unwrap();
+    }
+
+    #[test]
     fn a_plugin_that_needs_a_newer_buzz_is_not_installed_updated_or_reloaded() {
         let temp = tempfile::tempdir().unwrap();
         let manager = Manager::open(Some(temp.path().into()), "test", false)
@@ -4017,7 +4141,8 @@ mod tests {
 
         // A copy installed before the minimum was saved beside it is refused when it
         // loads, and from then on the catalog reports why.
-        fs::remove_file(older.min_buzz_version_path("example.page", &revision)).unwrap();
+        fs::remove_file(older.beside_artifact("example.page", &revision, "min-buzz-version"))
+            .unwrap();
         assert_eq!(plugin_info(&older).error, None);
         assert_eq!(
             older.module("example.page", &revision).err().as_deref(),

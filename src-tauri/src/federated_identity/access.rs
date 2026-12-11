@@ -42,8 +42,9 @@ pub(crate) struct Request {
     /// An Apps deploy: this archive, POSTed as a multipart form.
     upload: Option<Upload>,
     /// With the session of the sign-in server for this community
-    /// (`server_for`) instead of the build's Builderlab: the bundled
-    /// Builderlab plugin's API calls only, never Apps.
+    /// (`server_for`) instead of the build's Builderlab, never Apps: the
+    /// bundled Builderlab plugin's API calls, and any plugin's whose grant
+    /// names that server.
     relay: Option<String>,
 }
 #[derive(Deserialize)]
@@ -58,8 +59,8 @@ pub(crate) struct Upload {
     content_type: String,
 }
 /// The plugin whose Apps tools may reach the Apps Platform, and whose API
-/// calls may name a community's sign-in server. Its id is reserved, so no
-/// installed plugin can claim it.
+/// calls may name any community's sign-in server without listing it. Its id
+/// is reserved, so no installed plugin can claim it.
 const APPS_PLUGIN: (&str, &str) = ("block.builderlab", "bundled");
 fn method() -> String {
     "GET".into()
@@ -94,8 +95,11 @@ pub(crate) async fn federated_identity_register(
         let grant = grants
             .federated_identity
             .ok_or("Plugin has no authenticated authority grant")?;
-        if host.0.config.as_ref().map(|config| config.id.as_str()) != Some(grant.authority.as_str())
-        {
+        if !host.servers().iter().any(|server| {
+            server
+                .config()
+                .is_some_and(|config| grant.authorities.contains(&config.id))
+        }) {
             return Err("Plugin authority is not configured".into());
         }
         if registrations
@@ -167,10 +171,10 @@ pub(crate) async fn federated_identity_request(
         .config
         .as_ref()
         .ok_or("Federated identity is not configured")?;
-    if grant.authority != config.id {
-        return Err("Plugin authority mismatch".into());
-    }
     let (server, destination) = match &request.relay {
+        None if !grant.authorities.contains(&config.id) => {
+            return Err("Plugin authority mismatch".into())
+        }
         None if request.apps => (
             host.inner().clone(),
             apps_destination(config, (&id, &revision), &request)?,
@@ -345,8 +349,11 @@ fn apps_destination(
     check_headers(request)?;
     Ok(destination)
 }
-/// A Builderlab API call with the session of the sign-in server for `relay`:
-/// the same granted routes, under that server's API base path.
+/// A call with the session of the sign-in server for `relay`. From the
+/// bundled Builderlab plugin: the same granted routes, under that server's
+/// API base path. From any other plugin: only a server its grant names and
+/// whose communities include `relay`, with the granted routes as written; a
+/// community no such server covers is refused, never sent to the build's.
 fn community_destination(
     host: &FederatedIdentity,
     plugin: (&str, &str),
@@ -357,15 +364,37 @@ fn community_destination(
     let first = host
         .config()
         .ok_or("Federated identity is not configured")?;
-    if plugin != APPS_PLUGIN || request.apps {
+    if request.apps {
         return Err("Authenticated operation is not granted".into());
     }
-    let server = host.server_for(&super::config::canonical_relay(relay)?)?;
+    let relay = super::config::canonical_relay(relay)?;
+    if plugin != APPS_PLUGIN {
+        // Among the servers already configured: naming a community adds none.
+        let server = host
+            .servers()
+            .into_iter()
+            .find(|server| {
+                server.config().is_some_and(|config| {
+                    grant.authorities.contains(&config.id)
+                        && config.matches_relay(&relay).unwrap_or(false)
+                })
+            })
+            .ok_or("Authenticated operation is not granted")?;
+        let config = server
+            .config()
+            .ok_or("Federated identity is not configured")?;
+        let destination = validate(config, grant, request)?;
+        return Ok((server, destination));
+    }
+    if !grant.authorities.contains(&first.id) {
+        return Err("Plugin authority mismatch".into());
+    }
+    let server = host.server_for(&relay)?;
     let config = server
         .config()
         .ok_or("Federated identity is not configured")?;
     let grant = buzzodz_plugins::FederatedIdentityGrant {
-        authority: config.id.clone(),
+        authorities: vec![config.id.clone()],
         operations: grant
             .operations
             .iter()
@@ -582,7 +611,7 @@ mod tests {
         let source = temp.path().join("source");
         std::fs::create_dir(&source).unwrap();
         std::fs::write(source.join("plugin.js"), "export function apply() {}").unwrap();
-        std::fs::write(source.join("manifest.json"), r#"{"id":"example.fi","name":"Example","apiVersion":1,"host":{"federatedIdentity":{"authority":"test","operations":[{"method":"GET","path":"/api/list"}]}}}"#).unwrap();
+        std::fs::write(source.join("manifest.json"), r#"{"id":"example.fi","name":"Example","apiVersion":1,"host":{"federatedIdentity":{"authority":["test","peer"],"operations":[{"method":"GET","path":"/api/list"}]}}}"#).unwrap();
         buzzodz_plugins::sign_release(&source, &nostr::key::SecretKey::generate().to_secret_hex())
             .unwrap();
         let revision = manager
@@ -702,7 +731,7 @@ mod tests {
     }
 
     #[test]
-    fn community_calls_use_that_communitys_server_from_builderlab_only() {
+    fn community_calls_use_that_communitys_server() {
         use super::super::config::Config;
         let first = Config::parse(r#"{"version":1,"id":"test","identityOrigin":"https://identity.example","adapterBase":"https://identity.example","apiBasePath":"/api/","communityHosts":["relay.example"]}"#).unwrap();
         let peer = Config::parse(r#"{"version":1,"id":"peer","identityOrigin":"https://peer.example","adapterBase":"https://peer.example/goose","apiBasePath":"/goose/","communityHosts":["*.peer.example"]}"#).unwrap();
@@ -714,13 +743,17 @@ mod tests {
         );
         let host = super::super::tests::with_customers(first, vec![peer], false);
         let grant = buzzodz_plugins::FederatedIdentityGrant {
-            authority: "test".into(),
+            authorities: vec!["test".into()],
             operations: vec![buzzodz_plugins::AuthenticatedOperation {
                 method: "GET".into(),
                 path: "/api/list".into(),
             }],
         };
-        let call = |plugin, relay: &str, path: &str, apps: bool| {
+        let call_with = |grant: &buzzodz_plugins::FederatedIdentityGrant,
+                         plugin,
+                         relay: &str,
+                         path: &str,
+                         apps: bool| {
             let request = Request {
                 path: path.into(),
                 method: "GET".into(),
@@ -728,11 +761,14 @@ mod tests {
                 relay: Some(relay.into()),
                 ..Request::default()
             };
-            community_destination(&host, plugin, relay, &grant, &request).map(
+            community_destination(&host, plugin, relay, grant, &request).map(
                 |(server, destination)| {
                     (server.config().unwrap().id.clone(), destination.to_string())
                 },
             )
+        };
+        let call = |plugin, relay: &str, path: &str, apps: bool| {
+            call_with(&grant, plugin, relay, path, apps)
         };
         // The granted route, under the peer's API base path, with its session.
         assert_eq!(
@@ -753,7 +789,7 @@ mod tests {
                 "/goose/other",
                 false,
             ),
-            // Never another plugin, nor Apps.
+            // Never another plugin whose grant leaves that server out, nor Apps.
             (
                 ("example.fi", "bundled"),
                 "wss://team.peer.example",
@@ -771,6 +807,35 @@ mod tests {
         ] {
             assert!(call(plugin, relay, path, apps).is_err(), "{relay}{path}");
         }
+        // Another plugin reaches the servers its grant names, each for its
+        // own communities, with the granted route as written.
+        let both = buzzodz_plugins::FederatedIdentityGrant {
+            authorities: vec!["test".into(), "peer".into()],
+            operations: ["/api/list", "/goose/list"]
+                .map(|path| buzzodz_plugins::AuthenticatedOperation {
+                    method: "GET".into(),
+                    path: path.into(),
+                })
+                .into(),
+        };
+        let other = ("example.fi", "rev");
+        assert_eq!(
+            call_with(
+                &both,
+                other,
+                "wss://team.peer.example",
+                "/goose/list",
+                false
+            )
+            .unwrap(),
+            ("peer".into(), "https://peer.example/goose/list".into())
+        );
+        assert_eq!(
+            call_with(&both, other, "wss://relay.example", "/api/list", false).unwrap(),
+            ("test".into(), "https://identity.example/api/list".into())
+        );
+        // A community none of them covers is refused, not sent to the build's.
+        assert!(call_with(&both, other, "wss://other.example", "/api/list", false).is_err());
     }
     fn apps_request(path: &str) -> Request {
         Request {
@@ -830,7 +895,7 @@ mod tests {
         let mut api = apps_request("/api/goose/v1/auth/me");
         (api.apps, api.method, api.upload) = (false, "POST".into(), Some(upload()));
         let grant = buzzodz_plugins::FederatedIdentityGrant {
-            authority: "bb-public".into(),
+            authorities: vec!["bb-public".into()],
             operations: vec![buzzodz_plugins::AuthenticatedOperation {
                 method: "POST".into(),
                 path: "/api/goose/v1/auth/me".into(),

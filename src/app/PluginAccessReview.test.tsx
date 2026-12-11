@@ -483,3 +483,31 @@ it("counts choosing the program as changed access", () => {
     ).getByRole("button", { name: /Start any program the plugin names/ }),
   ).toBeVisible();
 });
+
+const signsIn = (authority: string | string[]): PluginManifest => ({
+  id: "example.session",
+  name: "Session",
+  apiVersion: 1,
+  host: {
+    federatedIdentity: {
+      authority,
+      operations: [{ method: "GET", path: "/v1/me" }],
+    },
+  },
+});
+it("shows the sign-in servers before and after an update that adds one", async () => {
+  render(
+    <PluginAccessReview
+      manifest={signsIn(["one", "two"])}
+      previousManifest={signsIn("one")}
+    />,
+  );
+  const changed = screen.getByRole("region", { name: "Changed declarations" });
+  fireEvent.click(
+    within(changed).getByRole("button", { name: /GET \/v1\/me/ }),
+  );
+  await waitFor(() =>
+    expect(within(changed).getByText("Sign-in server: one")).toBeVisible(),
+  );
+  expect(within(changed).getByText("Sign-in servers: one, two")).toBeVisible();
+});

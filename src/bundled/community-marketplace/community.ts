@@ -303,7 +303,10 @@ function hostOf(raw: unknown): Listing["host"] | null {
     ),
     ...(declared(host.federatedIdentity)
       ? [
-          `Call ${plain(typeof federated?.authority === "string" ? federated.authority : "?")} with your community session`,
+          `Call ${[federated?.authority ?? "?"]
+            .flat()
+            .map((id) => (typeof id === "string" ? plain(id) : "?"))
+            .join(", ")} with your community session`,
         ]
       : []),
     ...(host.managedFiles ? ["Save temporary files"] : []),

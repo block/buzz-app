@@ -1449,6 +1449,21 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
     opacity: 0;
   }
 }
+.threadRootHeld {
+  position: relative;
+}
+.threadRootPlaceholder {
+  visibility: hidden;
+}
+.threadRootLoading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+}
+.threadRootLoading > * {
+  flex: 1;
+}
 .threadHistoryPageStatus {
   display: flex;
   align-items: center;

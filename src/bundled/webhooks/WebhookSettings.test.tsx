@@ -1384,3 +1384,40 @@ it("asks for a fresh save after a concurrent secret update", async () => {
     secret: "new-secret",
   });
 });
+
+it("keeps typed expressions when the secret is reset while they are being edited", async () => {
+  const { webhookGateway } = await setup({
+    creating: false,
+    registrations: [
+      {
+        ...registration(CREATED, AGENT, "github"),
+        settings: { revision: 4, config: savedConfig },
+      },
+    ],
+  });
+  webhookGateway.putIntegrationSecret.mockImplementationOnce(
+    async (_relay: string, id: string, body: Record<string, unknown>) => ({
+      id,
+      delivery_url: `https://relay.example.org/webhooks/${id}`,
+      ...savedConfig,
+      revision: body.revision,
+    }),
+  );
+  const detail = await detailPane();
+  fireEvent.click(detail.getByRole("button", { name: "Edit expressions" }));
+  fireEvent.change(detail.getByLabelText("Message expression"), {
+    target: { value: "payload.typed" },
+  });
+  fireEvent.click(detail.getByRole("button", { name: "Reset secret" }));
+  fireEvent.change(detail.getByLabelText(/New signing secret/), {
+    target: { value: "new-secret" },
+  });
+  fireEvent.click(detail.getByRole("button", { name: "Save secret" }));
+  await detail.findByText("Secret saved. It can't be read back.");
+  fireEvent.click(detail.getByRole("button", { name: "Save expressions" }));
+  await detail.findByText("Expressions saved.");
+  expect(webhookGateway.putIntegration.mock.calls[0]?.[2]).toMatchObject({
+    revision: 6,
+    message_expr: "payload.typed",
+  });
+});

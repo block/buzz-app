@@ -393,7 +393,7 @@ it("ignores message data over 16 KiB", () => {
 
 it("registers a create shortcut that opens the Webhooks page where a gateway is advertised", async () => {
   const register = vi.fn();
-  const open = vi.fn(async () => {});
+  const open = vi.fn(async () => ({ status: "opened" }));
   apply({
     conversation: { registerMessage: vi.fn() },
     panels: { register: vi.fn() },
@@ -418,6 +418,7 @@ it("registers a create shortcut that opens the Webhooks page where a gateway is 
   expect(shortcut.when()).toBe(false);
   await vi.waitFor(() => expect(shortcut.when()).toBe(true));
   shortcut.run();
+  await vi.waitFor(() => expect(open).toHaveBeenCalled());
   expect(open).toHaveBeenCalledWith({
     version: 1,
     kind: "page",

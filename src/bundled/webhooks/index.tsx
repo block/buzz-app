@@ -3,7 +3,7 @@ import { parseCardLayout } from "./card-layout";
 import { agentKeys } from "./agent-keys";
 import { channelSubscriptions } from "./ChannelSubscriptions";
 import { registerWhereGatewayAdvertised } from "./gated-page";
-import { createTrigger } from "./create-trigger";
+import { createTrigger, requestCreate } from "./create-trigger";
 import { DatadogMessage, LayoutMessage, PagerDutyMessage } from "./Cards";
 import { parseMonitorMessage } from "./datadog";
 import { fromIntegrationSource } from "./message-data";
@@ -72,19 +72,15 @@ export function apply(ctx: Context) {
       binding: { key: "i", mod: true, shift: true },
       allowInEditable: true,
       when: listed,
-      run: () => {
-        const open = create.available();
-        create.fire();
-        if (!open)
-          void Promise.resolve(
-            ctx.navigation.open({
-              version: 1,
-              kind: "page",
-              pluginId: "buzz.webhooks",
-              pageId: "webhooks",
-            }),
-          ).catch(create.cancel);
-      },
+      run: () =>
+        requestCreate(create, () =>
+          ctx.navigation.open({
+            version: 1,
+            kind: "page",
+            pluginId: "buzz.webhooks",
+            pageId: "webhooks",
+          }),
+        ),
     });
   }
 }

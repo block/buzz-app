@@ -27,3 +27,20 @@ export function createTrigger() {
     },
   };
 }
+
+/** Opens the form on a mounted page, or opens the page and shows it there. */
+export function requestCreate(
+  create: CreateTrigger,
+  openPage: () => PromiseLike<Readonly<{ status: string }>>,
+) {
+  const mounted = create.available();
+  create.fire();
+  if (mounted) return;
+  // An opening that doesn't finish must not leave the form waiting for the
+  // next visit to the page.
+  void Promise.resolve()
+    .then(openPage)
+    .then((result) => {
+      if (result.status !== "opened") create.cancel();
+    }, create.cancel);
+}

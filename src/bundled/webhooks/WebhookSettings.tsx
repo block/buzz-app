@@ -272,6 +272,15 @@ function Secret({
   );
 }
 
+function sameExpressions(left: Expressions, right: Expressions) {
+  return (
+    left.channel === right.channel &&
+    left.message === right.message &&
+    left.messageData === right.messageData &&
+    left.groupId === right.groupId
+  );
+}
+
 function EditExpressions({
   gateway,
   relay,
@@ -288,6 +297,7 @@ function EditExpressions({
   reload: () => Promise<IntegrationSettings>;
 }) {
   const [draft, setDraft] = useState<IntegrationSettings>();
+  const [base, setBase] = useState<IntegrationSettings>();
   const [busy, setBusy] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [error, setError] = useState("");
@@ -296,10 +306,13 @@ function EditExpressions({
 
   async function save(current: IntegrationSettings) {
     if (busy || conflict) return;
-    pending.current ??= expressionsBody(
-      current.revision + 1,
-      current.expressions,
-    );
+    // Saving the secret moves the revision without touching the expressions,
+    // so an edit begun before it still applies to the newer revision.
+    const revision =
+      base && sameExpressions(base.expressions, settings.expressions)
+        ? Math.max(current.revision, settings.revision)
+        : current.revision;
+    pending.current ??= expressionsBody(revision + 1, current.expressions);
     const body = pending.current;
     setBusy(true);
     setError("");
@@ -336,7 +349,9 @@ function EditExpressions({
     setBusy(true);
     setError("");
     try {
-      setDraft(await reload());
+      const reloaded = await reload();
+      setDraft(reloaded);
+      setBase(reloaded);
       setConflict(false);
     } catch (reason) {
       setError(gatewayMessage(reason));
@@ -354,6 +369,7 @@ function EditExpressions({
             onClick={() => {
               setSaved(false);
               setDraft(settings);
+              setBase(settings);
             }}
           >
             Edit expressions

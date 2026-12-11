@@ -19,11 +19,8 @@ import {
   type ChannelMessage,
 } from "./contracts";
 import { messageAuthor } from "./fold";
-import {
-  isThreadContent,
-  threadExcerpt,
-  threadReference,
-} from "./thread-reference";
+import { isThreadContent, threadReference } from "./thread-reference";
+import { threadExcerpt } from "../markdown/plain-text";
 import { reactionTarget as reactionTargetId } from "./reaction-target";
 import { safeMessageUrl } from "./message-content";
 import type { EventData } from "./events";

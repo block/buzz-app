@@ -155,7 +155,7 @@ it("shares a compact excerpt from the reconciled root, omitting spoilers and mar
   messages.sendToChannel(row, {
     ...currentRoot,
     content:
-      "**Updated** <!-- private draft --> [layout](https://example.org) [map][route] ||secret |<!-- -->| hidden|| https://example.org/bare\n\n" +
+      "**Updated** <!-- private draft --> [layout](https://example.org) [map][route] ![Image](https://example.org/map.png) ||secret |<!-- -->| hidden|| https://example.org/bare\n\n" +
       '[route]: https://example.org/map "map title"\n[unused]: https://example.org/path "route\nnote"\n\n' +
       "😀".repeat(80),
   });
@@ -170,18 +170,33 @@ it("shares a compact excerpt from the reconciled root, omitting spoilers and mar
   expect(tag?.[2]?.endsWith("…")).toBe(true);
 });
 
-it("keeps definition-like text that the root renders as code", () => {
+it.each([
+  ["Use `||` for OR. ||route note|| .", "Use || for OR. ."],
+  ["\\|\\| escaped ||private||", "|| escaped"],
+  [
+    "**Bold** ~~edited~~ ||left\n\nright|| and\n\n||private||",
+    "Bold edited ||left right|| and",
+  ],
+  ["Visible ||open", "Visible ||open"],
+  ["Trail map\n\n[^unused]: route note for later", "Trail map"],
+  ["[^unused]: route note for later", undefined],
+  [
+    "Trail[^used] map\n\n[^used]: visible in the footer ||private||\n[^unused]: hidden",
+    "Trail map visible in the footer",
+  ],
+  [
+    '```\n[example]: https://example.org "visible title"\n[^note]: visible code\n```',
+    '[example]: "visible title" [^note]: visible code',
+  ],
+])("shares only the visible root prose in %s", (content, excerpt) => {
   const { messages, row, outbox } = setup();
   const currentRoot = foldMessages("channel", other.pubkey, [root])[0];
   assert.exists(currentRoot);
-  messages.sendToChannel(row, {
-    ...currentRoot,
-    content: '```\n[example]: https://example.org "visible title"\n```',
-  });
+  messages.sendToChannel(row, { ...currentRoot, content });
   expect(outbox.snapshot()[0]?.event.tags).toContainEqual([
     "buzz:sent-from-thread",
     root.id,
-    '[example]: "visible title"',
+    ...(excerpt ? [excerpt] : []),
   ]);
 });
 it("omits the excerpt when the supplied root belongs to another conversation", () => {

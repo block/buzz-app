@@ -39,7 +39,12 @@ test.describe("Share thread replies in the channel", () => {
   }) => {
     await openChannel(page, app);
     const definition = '[unused]: https://example.org/path "route note"';
+    const footnote = "[^unused]: route note for later";
+    const spoiler = "Use `||` for OR. ||route note|| .";
     const cases = [
+      [spoiler, "Use || for OR. ."],
+      [`Trail map\n\n${footnote}`, "Trail map"],
+      [footnote, undefined],
       [`Trail map\n\n${definition}`, "Trail map"],
       ["Trail <!-- staff note --> map", "Trail map"],
       [definition, undefined],
@@ -168,6 +173,23 @@ test.describe("Share thread replies in the channel", () => {
       if (index > 0) {
         await openThread(root);
         await reply.fill("The trail is open");
+      }
+      const source = threadRow(root);
+      if (content === spoiler) {
+        await expect(source.locator("code")).toHaveText("||");
+        await expect(source.getByText(/for OR\./)).toBeVisible();
+        await expect(
+          source.getByRole("button", { name: "Reveal spoiler" }),
+        ).toBeVisible();
+        await expect(
+          source.getByText("route note", { exact: true }),
+        ).toBeHidden();
+      } else if (content.includes(footnote)) {
+        if (excerpt)
+          await expect(
+            source.getByText("Trail map", { exact: true }),
+          ).toBeVisible();
+        await expect(source.getByText(/route note for later/)).toHaveCount(0);
       }
       const broadcast = await sendBroadcast(root);
       const copy = await shareFromMenu(root, "Bring a map", excerpt);

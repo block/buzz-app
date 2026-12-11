@@ -59,7 +59,7 @@ import {
 } from "./message-grouping";
 import { calendarDay } from "../../shared/datetime";
 import { renderedOncePerRender } from "./rendered-once-per-render";
-import { threadExcerpt } from "../relay/thread-reference";
+import { threadExcerpt } from "../markdown/plain-text";
 import type {
   Attachment,
   ChannelMessage,

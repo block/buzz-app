@@ -3,6 +3,7 @@
 // controls underneath without plugins noticing. Each matches the `plugin` prop
 // list in its component's file; `service.tsx` fails to compile when they differ.
 import type { ReactElement, ReactNode } from "react";
+import type { BadgeTone } from "../../shared/design-system/ui/Badge";
 
 // `children` is optional so `createElement(type, props, ...children)` type-checks.
 export type PluginButtonProps = Readonly<{
@@ -235,8 +236,8 @@ export type PluginAvatarProps = Readonly<{
 /** Quiet, non-interactive metadata. Use `CountBadge` for counts. */
 export type PluginBadgeProps = Readonly<{
   children?: ReactNode;
-  /** Default `neutral`. */
-  tone?: "neutral" | "success" | undefined;
+  /** Default `neutral`. Older hosts draw `warning` and `danger` neutral. */
+  tone?: BadgeTone | undefined;
 }>;
 
 /** A count bubble that caps at 99+. Renders nothing for 0 or less. */

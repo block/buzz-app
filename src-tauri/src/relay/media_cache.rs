@@ -12,9 +12,9 @@
 //!
 //! Full-size photos are saved beside the thumbnails they belong to, in the
 //! same folders, so purges drop them too. Only the eviction scan tells them
-//! apart, by size, and gives them their own budget, so a few photos cannot
-//! evict the avatars and thumbnails every view needs. Older builds read the
-//! same layout and count photos against their single budget.
+//! apart, by size, and gives them their own smaller, shorter-lived budget, so
+//! photos cannot evict the avatars and thumbnails every view needs. Older
+//! builds read the same layout and count photos against their single budget.
 
 use sha2::{Digest, Sha256};
 use std::{
@@ -31,11 +31,14 @@ use url::Url;
 pub(crate) const DIR: &str = "media";
 /// Bytes kept on disk for small images, then for full-size ones, before the
 /// least recently used entries of each are deleted.
-const BUDGETS: [u64; 2] = [256 * 1024 * 1024, 512 * 1024 * 1024];
+const BUDGETS: [u64; 2] = [256 * 1024 * 1024, 256 * 1024 * 1024];
 /// Larger entries, such as full-size photos, count against the second budget.
 const SMALL_MAX: u64 = 2 * 1024 * 1024;
-/// Larger images are fetched each time, so one cannot fill a budget.
-pub(super) const ENTRY_MAX: usize = 64 * 1024 * 1024;
+/// Larger images are fetched each time, so one cannot take much of a budget.
+pub(super) const ENTRY_MAX: usize = 16 * 1024 * 1024;
+/// Full-size photos not read for this long are deleted by the next scan,
+/// which runs at least once a launch.
+const PHOTO_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const CLEARED: &str = ".cleared";
 /// A hit refreshes its age at most this often, so reads rarely write.
 const TOUCH_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
@@ -233,7 +236,7 @@ impl MediaCache {
             .partition(|(_, len, _)| bucket(*len) == 1);
         [
             shed(small, self.0.budgets[0]),
-            shed(large, self.0.budgets[1]),
+            shed(expire(large), self.0.budgets[1]),
         ]
     }
 
@@ -348,6 +351,18 @@ impl MediaCache {
         self.lock().purging -= 1;
         moved.and(closed)
     }
+}
+
+/// Deletes the full-size photos not read for `PHOTO_MAX_AGE` and returns the
+/// rest.
+fn expire(photos: Vec<Entry>) -> Vec<Entry> {
+    let Some(cutoff) = SystemTime::now().checked_sub(PHOTO_MAX_AGE) else {
+        return photos;
+    };
+    photos
+        .into_iter()
+        .filter(|(at, _, path)| *at >= cutoff || fs::remove_file(path).is_err())
+        .collect()
 }
 
 /// The bytes `entries` leave on disk after deleting the least recently used
@@ -533,6 +548,37 @@ mod tests {
         );
         let photos = ["b", "c", "d"].map(|name| cache.get(&url(name), Some("channel")).is_some());
         assert_eq!(photos.iter().filter(|kept| **kept).count(), 2);
+    }
+
+    #[test]
+    fn photos_unread_for_a_week_are_dropped_on_the_next_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = MediaCache::new(Some(dir.path().into()));
+        let photo = vec![0; SMALL_MAX as usize + 1];
+        for name in ["a", "b"] {
+            cache
+                .put(
+                    &url(name),
+                    Some("channel"),
+                    cache.ticket(),
+                    "image/jpeg",
+                    &photo,
+                )
+                .unwrap();
+        }
+        let old = SystemTime::now() - PHOTO_MAX_AGE - Duration::from_secs(60);
+        fs::File::options()
+            .write(true)
+            .open(cache.path(&url("a"), Some("channel")).unwrap())
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let relaunched = MediaCache::new(Some(dir.path().into()));
+        relaunched
+            .put(&url("c"), None, relaunched.ticket(), "image/webp", &[0; 30])
+            .unwrap();
+        assert!(relaunched.get(&url("a"), Some("channel")).is_none());
+        assert!(relaunched.get(&url("b"), Some("channel")).is_some());
     }
 
     #[test]

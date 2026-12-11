@@ -13,7 +13,7 @@ pub(crate) fn builder() -> Builder {
                 | StateFlags::MAXIMIZED
                 | StateFlags::FULLSCREEN,
         )
-        .with_filter(|label| label == "main" || label == crate::popout_window::SIDE_LABEL)
+        .with_filter(|label| label == "main")
         // Restore geometry and validate reachability before entering a saved mode.
         .skip_initial_state("main")
 }

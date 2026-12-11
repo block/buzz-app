@@ -412,6 +412,9 @@ fn native_command_permissions_isolate_webviews() {
         "plugin_import_install",
         "side_window_open",
         "update_restart",
+        "agent_mcp_env_values",
+        "notification_show",
+        "unread_indicator_set",
     ] {
         assert!(
             invoke(side.as_ref(), command, local_origin).is_err(),

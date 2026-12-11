@@ -1236,7 +1236,7 @@ function ChannelWorkspace({
       current?.cached ||
       !navigation ||
       !requestedMessage ||
-      requestedThread ||
+      requestedThread === requestedMessage ||
       requestedInChannel ||
       !currentId ||
       navigation.signal.aborted
@@ -1246,7 +1246,15 @@ function ChannelWorkspace({
     const choose = () => {
       if (selected || navigation.signal.aborted) return;
       const window = queries.channels.window(currentId);
-      if (window.status === "idle" || window.status === "loading") return;
+      // A reply that names its root opens its thread at once rather than wait
+      // for the channel head; the thread reads its own root and reports the
+      // real one. A loaded head still places a top-level message in the
+      // timeline.
+      if (
+        (window.status === "idle" || window.status === "loading") &&
+        !requestedThread
+      )
+        return;
       selected = true;
       // Freeze the presentation for this attempt. An isolated lookup or later
       // live event must not move an already-opened thread into the timeline.
@@ -1270,15 +1278,15 @@ function ChannelWorkspace({
   ]);
   // A live connection can still be confirming its restored membership. Keep
   // the pending intent; an exact reader cannot use display-only authority.
-  // A thread hint opens the thread at once instead of waiting for the channel
-  // head: the thread reads its own root and reports the real one.
   const exact = useMemo(
     () =>
       cached || current?.cached
         ? undefined
         : navigation && requestedInChannel
           ? { request: navigation, inTimeline: true }
-          : navigation && requestedMessage && requestedThread
+          : navigation &&
+              requestedMessage &&
+              requestedThread === requestedMessage
             ? { request: navigation, inTimeline: false }
             : exactOpening?.request === navigation
               ? exactOpening

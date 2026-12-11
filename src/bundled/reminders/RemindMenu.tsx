@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import type { ChannelMessage } from "../../features/relay/contracts";
 import type { Reminders } from "../../features/relay/reminders";
 import type { RelaySession } from "../../features/relay/session";
@@ -15,13 +16,25 @@ import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { TIME_PRESETS, nowSeconds, presetHint } from "./model";
 
 /** Messages with a save still in flight, per reminder store. The menu closes on
- * choice, so without this a reopened menu could save the same message twice. */
-const saving = new WeakMap<Reminders, Set<string>>();
-const savingFor = (reminders: Reminders) => {
-  const ids = saving.get(reminders) ?? new Set<string>();
-  saving.set(reminders, ids);
-  return ids;
-};
+ * choice, so without this a reopened menu could save the same message twice.
+ * Open menus subscribe, so the trigger comes back when a save settles. */
+type Saving = { ids: Set<string>; listeners: Set<() => void> };
+const saving = new WeakMap<Reminders, Saving>();
+const noSaving: Saving = { ids: new Set(), listeners: new Set() };
+function savingFor(reminders: Reminders | undefined) {
+  if (!reminders) return noSaving;
+  const entry = saving.get(reminders) ?? {
+    ids: new Set(),
+    listeners: new Set(),
+  };
+  saving.set(reminders, entry);
+  return entry;
+}
+function setSaving(entry: Saving, id: string, active: boolean) {
+  if (active) entry.ids.add(id);
+  else entry.ids.delete(id);
+  for (const listener of entry.listeners) listener();
+}
 
 /** "Remind me" for one message: a submenu of preset times, saved on choice. */
 export function RemindMenu({
@@ -33,12 +46,19 @@ export function RemindMenu({
 }) {
   const notify = useToastNotification();
   const reminders = session.reminders;
+  const entry = savingFor(reminders);
+  const pending = useSyncExternalStore(
+    (listener) => {
+      entry.listeners.add(listener);
+      return () => entry.listeners.delete(listener);
+    },
+    () => entry.ids.has(message.id),
+  );
   if (!reminders) return null;
   const now = nowSeconds();
-  const inFlight = savingFor(reminders);
   const remind = (at: number) => {
-    if (inFlight.has(message.id)) return;
-    inFlight.add(message.id);
+    if (entry.ids.has(message.id)) return;
+    setSaving(entry, message.id, true);
     // The menu closes on choice, so a toast reports the outcome.
     void reminders
       .create(
@@ -55,11 +75,11 @@ export function RemindMenu({
           notify(`Reminder set for ${presetHint(at, nowSeconds())}`, "success"),
         () => notify("The reminder could not be saved. Try again.", "error"),
       )
-      .finally(() => inFlight.delete(message.id));
+      .finally(() => setSaving(entry, message.id, false));
   };
   return (
     <MenuSubmenu>
-      <MenuSubmenuTrigger disabled={inFlight.has(message.id)}>
+      <MenuSubmenuTrigger disabled={pending}>
         <MenuIcon>
           <AlarmIcon size={16} aria-hidden="true" />
         </MenuIcon>

@@ -122,10 +122,12 @@ it("ignores a second pick for the same message while the first save is in flight
     "aria-disabled",
     "true",
   );
+  // Settling while that menu is open brings the item back in place.
   await act(async () => settle());
   expect(create).toHaveBeenCalledOnce();
-  cleanup();
-  open();
+  expect(
+    screen.getByRole("menuitem", { name: "Remind me" }),
+  ).not.toHaveAttribute("aria-disabled", "true");
   await pick();
   expect(create).toHaveBeenCalledTimes(2);
 });

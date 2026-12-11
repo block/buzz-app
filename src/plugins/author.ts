@@ -3,6 +3,7 @@ export type {
   AgentModelProxy,
   ModelProxyRequest,
   ModelProxyResponse,
+  ModelProxyScope,
 } from "../features/agents/model-proxy";
 export type { AgentHook, AgentHookContext } from "../features/agents/hooks";
 export type { PluginManifest, PluginModule } from "./api";

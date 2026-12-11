@@ -6,6 +6,7 @@ import {
   createModelProxies,
   type AgentModelProxy,
   type ModelProxyRequest,
+  type ModelProxyScope,
 } from "./model-proxy";
 import { followUpQueue } from "../messages/follow-up-queue";
 import type {
@@ -720,10 +721,10 @@ export class AgentsService extends Service implements Agents {
     this.mentionContexts.register(this.ctx, source);
   }
   private readonly modelProxies;
-  hasModelProxy(harness: string) {
+  hasModelProxy(harness: string, scope?: ModelProxyScope) {
     return this.ctx.pluginOwner &&
       harness.startsWith(this.ctx.pluginOwner.id + "/")
-      ? this.modelProxies.active(harness)
+      ? this.modelProxies.active(harness, scope)
       : false;
   }
   registerModelProxy(proxy: AgentModelProxy) {

@@ -9309,7 +9309,10 @@ it.each([
 ] as const)(
   "preserves provider identity while proxying %j",
   async (configured, upstream, provider) => {
-    const endpoint = vi.fn(async () => "http://127.0.0.1:7777/private");
+    const endpoint = Object.assign(
+      vi.fn(async () => "http://127.0.0.1:7777/private"),
+      { active: vi.fn(() => true) },
+    );
     const f = fixture(
       [],
       undefined,
@@ -9332,7 +9335,14 @@ it.each([
       agent: { ...delivery.agent, relay: community },
     });
     await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
-    expect(endpoint).toHaveBeenCalledWith(upstream, community);
+    expect(endpoint.active).toHaveBeenCalledWith({
+      agentKey: delivery.agent.key,
+      community,
+    });
+    expect(endpoint).toHaveBeenCalledWith(upstream, {
+      agentKey: delivery.agent.key,
+      community,
+    });
     const started = f.sent.find((wire) => wire.method === "thread/start");
     expect(started?.params).toMatchObject({
       config: {
@@ -9345,6 +9355,36 @@ it.each([
     await f.complete();
   },
 );
+
+it("does not open a model proxy for a Codex agent outside its scope", async () => {
+  const endpoint = Object.assign(
+    vi.fn(async () => "http://127.0.0.1:7777/private"),
+    { active: vi.fn(() => false) },
+  );
+  const f = fixture(
+    [],
+    undefined,
+    false,
+    {},
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    endpoint,
+  );
+  await f.runtime.run(f.delivery("work"));
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  expect(endpoint).not.toHaveBeenCalled();
+  const started = f.sent.find((wire) => wire.method === "thread/start");
+  expect(started?.params).not.toMatchObject({
+    config: { "model_providers.openai.base_url": expect.any(String) },
+  });
+  await f.complete();
+});
 
 it.each(["endpoint", "provider", "account"] as const)(
   "does not open a hook bridge when %s preparation fails",

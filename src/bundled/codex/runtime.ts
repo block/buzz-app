@@ -1,3 +1,4 @@
+import type { ModelProxyScope } from "../../features/agents/model-proxy";
 import { withTimeout } from "../../plugins/timeout";
 import { ownerInstructions } from "../../features/agent-harness/plugin-instructions";
 import {
@@ -781,9 +782,9 @@ export class CodexRuntime {
     private readonly launcher?: CodexHome,
     private readonly modelEndpoint?: ((
       upstream: string,
-      community?: string,
+      scope?: ModelProxyScope,
     ) => Promise<string>) & {
-      active?(): boolean;
+      active?(scope: ModelProxyScope): boolean;
     },
   ) {
     // Saved bindings and execution pointers are what `sessions` lists. An
@@ -4414,12 +4415,13 @@ export class CodexRuntime {
         ? await nativeHookState(rpc, workspace)
         : undefined;
     const proxy: Record<string, unknown> = {};
+    const proxyScope = { agentKey: agent.key, community: agent.relay };
     if (
       this.modelEndpoint &&
-      this.modelEndpoint.active?.() !== false &&
       this.ordinary(rpc) &&
       !agent.protection &&
-      !this.target
+      !this.target &&
+      this.modelEndpoint.active?.(proxyScope) !== false
     ) {
       const provider = normalized.config.model_provider ?? "openai";
       let upstream = normalized.config.model_providers?.[provider]?.base_url;
@@ -4444,7 +4446,7 @@ export class CodexRuntime {
       proxy[`model_providers.${provider}.supports_websockets`] = false;
       proxy[`model_providers.${provider}.base_url`] = await this.modelEndpoint(
         upstream,
-        agent.relay,
+        proxyScope,
       );
     }
     const hookAdapter =

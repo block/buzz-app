@@ -3,13 +3,17 @@ import { createContributions } from "../../plugins/contributions";
 import { modelProxyRecovery } from "./model-proxy-recovery";
 import { withTimeout } from "../../plugins/timeout";
 
-/** Native wire body without authentication headers. Path is relative to upstream. */
-export type ModelProxyRequest = Readonly<{
-  path: string;
-  body: string;
-  /** The agent's community relay URL, supplied by the harness when known. */
-  community?: string;
+/** Agent metadata supplied by the harness, independent of the model request body. */
+export type ModelProxyScope = Readonly<{
+  community?: string | undefined;
+  agentKey?: string | undefined;
 }>;
+/** Native wire body without authentication headers. Path is relative to upstream. */
+export type ModelProxyRequest = ModelProxyScope &
+  Readonly<{
+    path: string;
+    body: string;
+  }>;
 /** A complete local response. Credentials and upstream headers stay with Buzz. */
 export type ModelProxyResponse = Readonly<{
   contentType: "text/event-stream" | "application/json";
@@ -21,6 +25,8 @@ export type ModelProxyResult = string | ModelProxyResponse;
 export type AgentModelProxy = Readonly<{
   id: string;
   harness: string;
+  /** When supplied, the callback runs only for scopes it accepts. */
+  appliesTo?(scope: ModelProxyScope): boolean;
   run(
     request: ModelProxyRequest,
   ): Promise<ModelProxyResult | undefined> | ModelProxyResult | undefined;
@@ -39,6 +45,14 @@ export class ModelProxyFailure extends Error {
   }
 }
 
+function applies(proxy: AgentModelProxy, scope: ModelProxyScope) {
+  try {
+    return !proxy.appliesTo || proxy.appliesTo(scope) === true;
+  } catch {
+    return false;
+  }
+}
+
 export function createModelProxies(root: Context) {
   const contributions = createContributions<AgentModelProxy>(root);
   return {
@@ -51,16 +65,20 @@ export function createModelProxies(root: Context) {
         throw new Error("A proxy needs a callback");
       contributions.register(ctx, proxy);
     },
-    active(harness: string) {
+    active(harness: string, scope: ModelProxyScope = {}) {
       return contributions
         .snapshot()
-        .some((entry) => entry.harness === harness);
+        .some((entry) => entry.harness === harness && applies(entry, scope));
     },
     async dispatch(harness: string, request: ModelProxyRequest) {
+      const scope = {
+        agentKey: request.agentKey,
+        community: request.community,
+      };
       // Snapshot before awaiting. An admitted callback finishes even after unload.
       const handlers = contributions
         .snapshot()
-        .filter((p) => p.harness === harness)
+        .filter((p) => p.harness === harness && applies(p, scope))
         .sort((a, b) => a.key.localeCompare(b.key));
       const groups = new Map<string, typeof handlers>();
       for (const handler of handlers) {

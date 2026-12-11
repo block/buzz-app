@@ -1,20 +1,21 @@
 import type { Context } from "@deepseek-ai/cordis";
+import type { ModelProxyScope } from "./model-proxy";
 
-/** One listener per upstream and community for the harness's entire activation, independent of
+/** One listener per upstream and agent scope for the harness's entire activation, independent of
  * transform plugins. A later turn can retry a failed listener opening. */
 export function modelProxyEndpoints(ctx: Context, harness: string) {
   const listeners = new Map<string, Promise<string>>();
-  const endpoint = (upstream: string, community?: string): Promise<string> => {
-    const key = JSON.stringify([upstream, community]);
+  const endpoint = (
+    upstream: string,
+    scope: ModelProxyScope = {},
+  ): Promise<string> => {
+    const key = JSON.stringify([upstream, scope.community, scope.agentKey]);
     let opening = listeners.get(key);
     if (!opening) {
       const serve = ctx.host.serveModelProxy?.bind(ctx.host);
       if (!serve) throw new Error("This Buzz host cannot serve model proxies");
       const pending = serve(upstream, (request) =>
-        ctx.agents.dispatchModelProxy(
-          harness,
-          community ? { ...request, community } : request,
-        ),
+        ctx.agents.dispatchModelProxy(harness, { ...request, ...scope }),
       ).then((server) => {
         void server.closed?.then(forget);
         return server.url;
@@ -29,6 +30,7 @@ export function modelProxyEndpoints(ctx: Context, harness: string) {
     return opening;
   };
   return Object.assign(endpoint, {
-    active: () => ctx.agents.hasModelProxy?.(harness) === true,
+    active: (scope?: ModelProxyScope) =>
+      ctx.agents.hasModelProxy?.(harness, scope) === true,
   });
 }

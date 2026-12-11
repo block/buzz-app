@@ -429,9 +429,9 @@ it("keeps proxy listeners scoped to their originating communities", async () => 
   const upstream = "https://models.example";
   const first = "wss://first.example";
   const second = "wss://second.example";
-  const firstUrl = await endpoint(upstream, first);
-  expect(await endpoint(upstream, first)).toBe(firstUrl);
-  expect(await endpoint(upstream, second)).not.toBe(firstUrl);
+  const firstUrl = await endpoint(upstream, { community: first });
+  expect(await endpoint(upstream, { community: first })).toBe(firstUrl);
+  expect(await endpoint(upstream, { community: second })).not.toBe(firstUrl);
 
   const request = { path: "/responses", body: "original" };
   await serve.mock.calls[0]?.[1](request);
@@ -440,4 +440,43 @@ it("keeps proxy listeners scoped to their originating communities", async () => 
     ["codex/type", { ...request, community: first }],
     ["codex/type", { ...request, community: second }],
   ]);
+});
+
+it("limits proxy callbacks to matching agents, including after a preference changes", async () => {
+  const root = new Context();
+  root.provide("pluginStatus", {
+    isActive: () => true,
+    subscribe: () => () => {},
+  });
+  const registry = createModelProxies(root);
+  const run = vi.fn(() => "changed");
+  let enabled = true;
+  const fiber = root
+    .extend({
+      pluginOwner: {
+        id: "scoped",
+        revision: "1",
+        modelProxies: ["codex/type"],
+      },
+    })
+    .plugin((ctx) =>
+      registry.register(ctx, {
+        id: "decide",
+        harness: "codex/type",
+        appliesTo: ({ agentKey }) => enabled && agentKey === "one",
+        run,
+      }),
+    );
+  await fiber.await();
+  const request = { path: "/responses", body: "original" };
+  const one = { ...request, agentKey: "one" };
+  const two = { ...request, agentKey: "two" };
+  expect(registry.active("codex/type", one)).toBe(true);
+  expect(registry.active("codex/type", two)).toBe(false);
+  expect(await registry.dispatch("codex/type", two)).toBe("original");
+  expect(await registry.dispatch("codex/type", one)).toBe("changed");
+  enabled = false;
+  expect(await registry.dispatch("codex/type", one)).toBe("original");
+  expect(run).toHaveBeenCalledTimes(1);
+  await root.fiber.dispose();
 });

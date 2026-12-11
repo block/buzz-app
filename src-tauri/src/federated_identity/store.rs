@@ -497,10 +497,9 @@ impl Store for SecureStore {
 /// before bundles: same profile and deployment scoping, its own key.
 pub(crate) fn agent_grant_key(account: &str, owner: &str, agent: &str) -> String {
     use sha2::{Digest, Sha256};
-    format!(
-        "{:x}",
-        Sha256::digest(format!("agent-grant\0{account}\0{owner}\0{agent}"))
-    )
+    hex::encode(Sha256::digest(format!(
+        "agent-grant\0{account}\0{owner}\0{agent}"
+    )))
 }
 
 pub(crate) fn root() -> Result<PathBuf, &'static str> {

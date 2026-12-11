@@ -1686,7 +1686,14 @@ export class GooseRuntime {
           forwarding.open(
             agent,
             route,
-            { binding, context: gateway.turn },
+            {
+              binding,
+              context: gateway.turn,
+              ...(entry.handle?.settle && {
+                settle: (signal: AbortSignal) =>
+                  entry.handle?.settle?.(signal, true) ?? Promise.resolve(),
+              }),
+            },
             turn.signal && held
               ? AbortSignal.any([signal, turn.signal])
               : signal,

@@ -1489,10 +1489,31 @@ export class AgentsService extends Service implements Agents {
         );
         // Hosted ones and ones on the owner's other devices, as listed here,
         // with their synced instructions where the owner can read them.
+        // Still here, but a Delete or Remove left it half done.
+        const stuck = this.identities.flatMap((entry) => {
+          const unfinished =
+            !entry.deleted &&
+            entry.owner === agent.owner &&
+            originOf(entry.relay) === origin &&
+            this.unfinishedRemoval(entry);
+          if (!unfinished) return [];
+          const readout = {
+            pubkey: entry.pubkey,
+            name: entry.name,
+            type: entry.type,
+            unavailable: unfinished,
+            modelSettings: { unavailable: unfinished },
+          };
+          return [{ entry, read: async () => readout }];
+        });
         const config = origin ? this.communityConfigs.get(origin) : undefined;
         const listed = this.listedAgents(
           origin,
-          new Set(held.map((identity) => identity.pubkey)),
+          new Set(
+            [...held, ...stuck.map(({ entry }) => entry)].map(
+              (identity) => identity.pubkey,
+            ),
+          ),
         ).filter((item) => item.owner === agent.owner && !item.unfinished);
         const remote = async (item: (typeof listed)[number]) => {
           const read = await config
@@ -1524,6 +1545,7 @@ export class AgentsService extends Service implements Agents {
             ...(await Promise.all(
               held.map((identity) => this.agentReadout(identity)),
             )),
+            ...(await Promise.all(stuck.map(({ read }) => read()))),
             ...(await Promise.all(listed.map(remote))),
           ];
         // Only the one asked for is read from the relay.
@@ -1532,6 +1554,7 @@ export class AgentsService extends Service implements Agents {
             entry,
             read: () => this.agentReadout(entry),
           })),
+          ...stuck,
           ...listed.map((entry) => ({ entry, read: () => remote(entry) })),
         ];
         return pick(
@@ -3507,8 +3530,9 @@ export class AgentsService extends Service implements Agents {
   }
   async readModelSettings(key: AgentKey): Promise<AgentModelSettingsReadout> {
     const identity = this.liveMember(key);
-    if (!identity || identity.deleting)
-      return { unavailable: "No such agent on this device" };
+    if (!identity) return { unavailable: "No such agent on this device" };
+    const unfinished = this.unfinishedRemoval(identity);
+    if (unfinished) return { unavailable: unfinished };
     return (await this.agentReadout(identity)).modelSettings;
   }
   private async agentReadout(identity: Member): Promise<AgentReadout> {
@@ -4236,6 +4260,7 @@ export class AgentsService extends Service implements Agents {
   async setMcp(key: AgentKey, list: McpList) {
     const agent = this.liveAgent(key);
     if (!agent) throw new Error("This agent isn't here");
+    this.refuseUnfinishedRemoval(key);
     // A type without synced settings, like Pi, keeps its list on this device.
     const synced = this.types().find(
       (type) => type.key === agent.type,
@@ -4254,6 +4279,24 @@ export class AgentsService extends Service implements Agents {
     const agent = this.liveAgent(key);
     return agent ? mcpStatus(agent.config) : undefined;
   }
+  /** Why a membership being removed, or one a Delete or Remove left half
+   * done, can't be used: it stays stopped, with its config unbound, until the
+   * removal finishes or is retried. */
+  private unfinishedRemoval(member: Member) {
+    if (!member.deleting) return undefined;
+    if (this.deleting.has(member.pubkey))
+      return `${member.name} is being deleted.`;
+    if (this.leaving.has(member.key))
+      return `${member.name} is being removed from this community.`;
+    return this.liveRows(member.pubkey).some((row) => !row.deleting)
+      ? `${member.name}'s Remove from this community didn't finish. Remove it again to finish.`
+      : `${member.name}'s Delete didn't finish. Delete it again to finish.`;
+  }
+  private refuseUnfinishedRemoval(key: AgentKey) {
+    const member = this.liveMember(key);
+    const unfinished = member && this.unfinishedRemoval(member);
+    if (unfinished) throw new Error(unfinished);
+  }
   private liveAgent(key: AgentKey) {
     const { agents, running } = this.snapshot();
     return [...agents, ...running].find((item) => item.key === key);
@@ -4268,6 +4311,7 @@ export class AgentsService extends Service implements Agents {
     if (!identity)
       return this.exclusive(key, () => this.saveHosted(key, change));
     if (!this.native) throw new Error("No such agent on this device");
+    this.refuseUnfinishedRemoval(key);
     const { pubkey } = identity;
     if (change.config !== undefined && runnersOf(this).transitioning(key))
       throw new Error(`${identity.name}'s provider is already changing`);
@@ -5077,6 +5121,7 @@ export class AgentsService extends Service implements Agents {
     const identity = this.liveMember(key);
     if (!this.native || !identity)
       throw new Error("No such agent on this device");
+    this.refuseUnfinishedRemoval(key);
     const kinds = new Map(this.types().map((kind) => [kind.key, kind]));
     const kind = kinds.get(type);
     if (!kind) throw new Error("That agent type is not available");
@@ -5454,7 +5499,8 @@ export class AgentsService extends Service implements Agents {
   }
   /** Keeps its key until each community it is in confirms it left every
    * channel and was archived, so nothing can import it back meanwhile, here
-   * or in another copy of the app. The owner signs each step. */
+   * or in another copy of the app. The owner signs each step, except that
+   * the agent leaves by itself a channel its owner isn't in. */
   private async removeLocal(pubkey: string) {
     const native = this.native;
     if (!native) throw new Error("Agents run only in the desktop app");
@@ -5507,6 +5553,7 @@ export class AgentsService extends Service implements Agents {
       throw new Error(unfinished("Its home community isn't connected."));
     const here = rows.filter((member) => originOf(member.relay) === shown);
     const left: Member[] = [];
+    const reasons: string[] = [];
     let offline = false;
     for (const member of [
       ...rows.filter((row) => !here.includes(row)),
@@ -5516,17 +5563,23 @@ export class AgentsService extends Service implements Agents {
       const departed = await this.depart(member, true);
       if (departed === "done") continue;
       left.push(member);
-      offline ||= departed === "offline";
+      if (departed === "offline") offline = true;
+      else if (departed.failed) reasons.push(sentence(departed.failed));
     }
-    if (left.length && rows.length === 1)
-      throw new Error(
-        offline ? unfinished("Its community isn't connected.") : unfinished(),
-      );
+    const why = [
+      ...(offline ? ["Its community isn't connected."] : []),
+      ...reasons,
+    ].join(" ");
+    if (left.length && rows.length === 1) throw new Error(unfinished(why));
     if (left.length) {
       // Shows it gone from the communities it did leave.
       await refresh();
       throw new Error(
-        unfinished(`It is still in ${left.map(hostOf).join(", ")}.`),
+        unfinished(
+          [`It is still in ${left.map(hostOf).join(", ")}.`, why]
+            .filter(Boolean)
+            .join(" "),
+        ),
       );
     }
     for (const origin of this.listings.keys()) this.unlist(origin, pubkey);
@@ -5569,7 +5622,10 @@ export class AgentsService extends Service implements Agents {
    * again afterwards. Its catalog share there goes too, as nothing there
    * lists it to unshare from after; Delete also archives its config channel
    * in its home, which keeps it. */
-  private async depart(member: Member, deleting = false) {
+  private async depart(
+    member: Member,
+    deleting = false,
+  ): Promise<"done" | "offline" | { failed: string }> {
     const native = this.native;
     const binding = this.bindingOf(member);
     if (!native || !binding) return "offline";
@@ -5588,6 +5644,16 @@ export class AgentsService extends Service implements Agents {
           binding.session,
           pubkey,
           signal,
+          // Its own leave, where its owner can't remove it.
+          (id) =>
+            native.publish(member, {
+              kind: 9001,
+              content: "",
+              tags: [
+                ["h", id],
+                ["p", pubkey],
+              ],
+            }),
           member.owner === binding.viewer
             ? {
                 issue: this.authorize,
@@ -5616,7 +5682,9 @@ export class AgentsService extends Service implements Agents {
           `Agent ${member.name} did not leave ${member.relay}`,
           error,
         );
-        return "failed";
+        return {
+          failed: error instanceof Error ? error.message : String(error),
+        };
       }
       await native.remove(member);
       this.setArchiveUnchecked(member.key, false);
@@ -5824,7 +5892,7 @@ export class AgentsService extends Service implements Agents {
     const departed = await this.depart(member);
     if (departed !== "done")
       throw new Error(
-        `Couldn't finish removing ${name} from ${hostOf(member)}; it's stopped there, but may still appear in some channels.${departed === "offline" ? " That community isn't connected." : ""} Try again.`,
+        `Couldn't finish removing ${name} from ${hostOf(member)}; it's stopped there, but may still appear in some channels.${departed === "offline" ? " That community isn't connected." : departed.failed ? ` ${sentence(departed.failed)}` : ""} Try again.`,
       );
     // Its home record keeps the agent's settings, but not what it paid
     // attention to there.
@@ -8393,10 +8461,15 @@ async function leaveCommunity(
   session: RelaySession,
   pubkey: string,
   signal: AbortSignal,
+  leave: (channelId: string) => Promise<unknown>,
   owner?: OwnerConsent,
 ) {
-  await removeAgentFromChannels(session, pubkey, signal);
+  await removeAgentFromChannels(session, pubkey, signal, leave);
   await archiveAgent(session, pubkey, signal, owner);
+}
+/** `text` ending as a sentence, to go inside a longer message. */
+function sentence(text: string) {
+  return /[.!?]$/.test(text) ? text : `${text}.`;
 }
 /** After a finished Delete, rereads the shared agent choices, superseding any
  * read begun before it, so their inventory no longer offers it; then forgets

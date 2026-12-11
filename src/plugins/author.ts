@@ -100,6 +100,7 @@ export type {
   PluginSwitchProps,
   PluginTab,
   PluginTabsProps,
+  PluginToastOptions,
   PluginTooltipProps,
   PluginUi,
   PluginUserStatusProps,
@@ -144,6 +145,7 @@ export type {
 export type { PanelSplit } from "../features/panels/usePanelSplit";
 export type { MarkdownProps } from "../features/messages/PluginMarkdown";
 export type { MessageBodyProps } from "../features/messages/PluginMessageBody";
+export type { SmallCardProps } from "../features/messages/SmallCard";
 export type { ImageViewerProps } from "../features/messages/ImageViewer";
 export type { Conversation } from "../features/conversation/service";
 export type { ChannelMembersDialogProps } from "../bundled/channels/ChannelMembersDialog";
@@ -190,10 +192,12 @@ export type {
   InlineRange,
   InlineRenderer,
   LinkRenderer,
+  GutterMark,
   MessageRenderer,
   MessageAction,
   IdentityMark,
   ConversationKind,
+  ComposerDefault,
   DetailsPolicy,
   DetailsPolicyContext,
   OutgoingMessage,
@@ -351,6 +355,8 @@ export type {
   SoloCardProps,
   SoloDisclosureProps,
   SoloDraftStart,
+  SoloWorkspaceCreateAction,
+  SoloWorkspaceCreatePlace,
 } from "../features/channel-navigation/solo-navigation-contract";
 
 export type {

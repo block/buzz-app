@@ -928,6 +928,23 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
   line-height: var(--text-caption--line-height);
   letter-spacing: var(--text-caption--letter-spacing);
 }
+/* Threads only agents replied to fold into one quiet row below the rest. */
+.activityFoldLabel {
+  color: var(--text-metadata);
+  font-size: var(--text-body-sm);
+  line-height: var(--text-body-sm--line-height);
+  letter-spacing: var(--text-body-sm--letter-spacing);
+}
+.activityFoldCaret {
+  display: inline-grid;
+  place-items: center;
+  color: var(--text-subtle);
+  transform: rotate(-90deg);
+  transition: transform 160ms ease-out;
+}
+.activityFoldCaret[data-expanded] {
+  transform: none;
+}
 .activityItemPreview {
   display: -webkit-box;
   overflow: hidden;
@@ -939,7 +956,8 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
   letter-spacing: var(--text-body-sm--letter-spacing);
 }
 @media (prefers-reduced-motion: reduce) {
-  .sectionChevron {
+  .sectionChevron,
+  .activityFoldCaret {
     transition: none;
   }
   .activityPopover {

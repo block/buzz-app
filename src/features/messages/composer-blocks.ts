@@ -518,6 +518,30 @@ export function composerBlockPrefix(
   return marks.length ? tr.setStoredMarks(marks) : tr;
 }
 
+/** A paste right after a lone `>` line marker quotes the pasted text, as the
+ * space after the marker would; the paste then lands in the new quote. A
+ * marker followed by typed text still waits for its space. */
+export function composerPastePrefix(
+  state: EditorState,
+  mode: ComposerMarkdownMode = "chat",
+): Transaction | undefined {
+  const { $from, empty } = state.selection;
+  if (
+    !empty ||
+    $from.parent.type !== schema.nodes.paragraph ||
+    $from.parent.textBetween(
+      Math.max(0, $from.parentOffset - 1),
+      $from.parentOffset,
+    ) !== ">"
+  )
+    return;
+  const tr = state.tr.insertText(" ");
+  const block = composerBlockPrefix(state.apply(tr), " ", mode);
+  if (!block) return;
+  for (const step of block.steps) tr.step(step);
+  return tr.setSelection(block.selection.getBookmark().resolve(tr.doc));
+}
+
 /** A caret leaving a code block by an arrow key, past the edge of the block in
  * that direction, lands in an empty paragraph opened there when no textblock
  * lies beyond, as Enter on the block's empty last line opens one below it.

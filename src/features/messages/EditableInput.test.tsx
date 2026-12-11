@@ -2085,6 +2085,38 @@ it("takes an item out of its list with Backspace at its start instead of merging
   expect(nested.input.querySelectorAll(":scope > ul > li")).toHaveLength(2);
 });
 
+it("unquotes a line with Backspace at its start instead of joining it to the line above", async () => {
+  // A quoted line below prose keeps its text on its own line.
+  const below = mount("intro");
+  await below.user.keyboard("{Shift>}{Enter}{/Shift}> quoted");
+  act(() => below.input.setSelectionRange(6, 6));
+  await below.user.keyboard("{Backspace}");
+  expect(below.input.querySelector("blockquote")).toBeNull();
+  expect(below.markdown()).toBe("intro\nquoted");
+  // An empty quoted line becomes an empty plain line; the caret stays on it.
+  const empty = mount();
+  await empty.user.keyboard("> one{Shift>}{Enter}{/Shift}{Backspace}two");
+  expect(empty.input.querySelector("blockquote")).toHaveTextContent(/^one$/);
+  expect(empty.markdown()).toBe("> one\n\ntwo");
+});
+
+it("quotes a paste made right after a lone quote marker, but not typed text", async () => {
+  const h = mount();
+  await h.user.keyboard(">");
+  paste(h.input, "pasted text");
+  expect(h.input.querySelector("blockquote")).toHaveTextContent("pasted text");
+  expect(h.markdown()).toBe("> pasted text");
+  const typed = mount();
+  await typed.user.keyboard(">typed");
+  expect(typed.input.querySelector("blockquote")).toBeNull();
+  const inline = mount("a");
+  act(() => inline.input.setSelectionRange(1, 1));
+  await inline.user.keyboard(">");
+  paste(inline.input, "b");
+  expect(inline.input.querySelector("blockquote")).toBeNull();
+  expect(inline.input).toHaveValue("a>b");
+});
+
 it("opens a list from a marker typed on the second line, after the first line's paragraph", async () => {
   const h = mount("intro");
   await h.user.keyboard("{Shift>}{Enter}{/Shift}- item");

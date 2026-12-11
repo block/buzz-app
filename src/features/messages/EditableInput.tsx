@@ -41,6 +41,7 @@ import {
   createParagraphNear,
   selectNodeBackward,
   selectNodeForward,
+  lift,
 } from "prosemirror-commands";
 import { sinkListItem, liftListItem } from "prosemirror-schema-list";
 import {
@@ -78,6 +79,7 @@ import {
   toggleComposerBlock,
   composerBlockLineBreak,
   composerBlockPrefix,
+  composerPastePrefix,
   composerCodeBlockExit,
   composerCodeFence,
   composerFenceDelimiters,
@@ -2905,6 +2907,20 @@ export function EditableInput({
               )
             )
               return true;
+            // Backspace at a quoted line's start unquotes that line, as in
+            // other chat apps. joinBackward would instead pull the quoted text
+            // onto the end of the line above, or drop an empty quoted line and
+            // move the caret up.
+            if (
+              current.current.markdownMode === "chat" &&
+              empty &&
+              !$from.parentOffset &&
+              event.key === "Backspace" &&
+              $from.depth > 1 &&
+              $from.node(-1).type === composerSchema.nodes.blockquote &&
+              lift(editor.state, (tr) => editor.dispatch(closeHistory(tr)))
+            )
+              return true;
             if (
               editable() &&
               (event.key === "Backspace" ? joinBackward : joinForward)(
@@ -3127,6 +3143,12 @@ export function EditableInput({
               return true;
             // Code takes visible text verbatim; prose preserves copied web links.
             const html = event.clipboardData?.getData("text/html") ?? "";
+            const quote =
+              !code &&
+              !markdownAsTyped() &&
+              (plain || html) &&
+              composerPastePrefix(editor.state, current.current.markdownMode);
+            if (quote) editor.dispatch(closeHistory(quote));
             if (
               current.current.preservePlainTextLineBreaks &&
               !html &&

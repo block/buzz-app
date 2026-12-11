@@ -3,6 +3,7 @@ import {
   verifiedSubthreadReplyAnchors,
 } from "../features/relay/subthread";
 import { messageAuthor } from "../features/relay/fold";
+import { relayedFromClaim } from "../features/relay/relayed-from";
 import { contextTags } from "../features/relay/context-size";
 // The Buzz tools: what an agent does in Buzz, in the wire formats the `buzz`
 // CLI writes. Names, arguments and descriptions are kept short because every
@@ -53,7 +54,9 @@ import { LIVE_CANVAS_BYTES } from "../features/channel-templates/model";
 import { threadReference } from "../features/relay/thread-reference";
 import {
   editedTags,
+  quoted,
   readableTags,
+  relayedSource,
 } from "../features/agent-harness/turn-records";
 import { parseBuzzLink } from "../features/navigation/buzz-links";
 import { soloChannelMetadata } from "../features/relay/discovery";
@@ -91,6 +94,10 @@ import type {
 const ROLES = ["owner", "admin", "member", "guest", "bot"];
 const str = { type: "string" } as const;
 const strs = { type: "array", items: str } as const;
+const workspaceId = {
+  ...str,
+  description: "Exact ID from workspace_list.",
+} as const;
 // Shared by send and reply_in_subthread.
 const audience = {
   type: "string",
@@ -439,6 +446,36 @@ export const TOOLS: readonly Tool[] = [
       },
     },
     ["workspace"],
+  ),
+  tool(
+    "workspace_create",
+    "Create an empty sidebar workspace for your owner, as New workspace does. Local host only.",
+    { name: str },
+    ["name"],
+  ),
+  tool(
+    "workspace_rename",
+    "Rename one of your owner's sidebar workspaces. Local host only.",
+    { workspace: workspaceId, name: str },
+    ["workspace", "name"],
+  ),
+  tool(
+    "workspace_remove",
+    "Remove one of your owner's sidebar workspaces. Its conversations go back to their own sections; none is left or deleted. Local host only.",
+    { workspace: workspaceId },
+    ["workspace"],
+    { readOnlyHint: false, destructiveHint: true },
+  ),
+  tool(
+    "workspace_order",
+    "Your owner's sidebar sections, top to bottom: each one's key and name. A workspace's key is group: and its ID; built-in sections have their own, such as dms. Local host only.",
+    {
+      order: {
+        ...strs,
+        description:
+          "Keys to put first, in this order; the rest keep theirs. The answer is the new order.",
+      },
+    },
   ),
   tool("channel_update", "Change a channel's details.", {
     channel: str,
@@ -1409,6 +1446,33 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
         ? `moved ${channel} to workspace ${workspace}`
         : `unfiled ${channel}`;
     return `${channel} may not have moved: ${placement.error ?? "unconfirmed"}. Check your owner's sidebar before trying again.`;
+  },
+  workspace_create: async ({ client }, args) => {
+    const id = await localWorkspaces(client).create(required(args, "name"));
+    return `created workspace ${id}`;
+  },
+  workspace_rename: async ({ client }, args) => {
+    const workspace = required(args, "workspace");
+    await localWorkspaces(client).rename(workspace, required(args, "name"));
+    return `renamed workspace ${workspace}`;
+  },
+  workspace_remove: async ({ client }, args) => {
+    const workspace = required(args, "workspace");
+    await localWorkspaces(client).remove(workspace);
+    return `removed workspace ${workspace}`;
+  },
+  workspace_order: async ({ client }, args) => {
+    const { order } = args;
+    if (
+      order !== undefined &&
+      (!Array.isArray(order) ||
+        !order.length ||
+        !order.every((key) => typeof key === "string"))
+    )
+      throw new Error("order must list section keys from workspace_order.");
+    return JSON.stringify(
+      await localWorkspaces(client).order(order as string[] | undefined),
+    );
   },
   channel_update: (tools, args) => tools.update(target(tools, args), args),
   channel_join: (tools, args) => lifecycle(tools, args, "join"),
@@ -3257,10 +3321,27 @@ class Tools {
       ? await this.client.query([{ kinds: [40003], "#e": ids, limit: 500 }])
       : [];
     const messages = edited([...events, ...edits]);
-    const names = await this.names(messages.map((event) => event.pubkey));
-    return messages.map((event) =>
-      messageLine(event, names.get(event.pubkey), scope),
+    const owner = this.client.owner && pubkey(this.client.owner);
+    const sources = new Map(
+      messages.map((event) => [event.id, relayedSource(owner, event)]),
     );
+    const names = await this.names(
+      [...messages.map((event) => event.pubkey), ...sources.values()].filter(
+        (key): key is string => !!key,
+      ),
+    );
+    return messages.map((event) => {
+      const source = sources.get(event.id);
+      const name = source && names.get(source);
+      return messageLine(
+        event,
+        names.get(event.pubkey),
+        scope,
+        source
+          ? { pubkey: source, ...(name ? { display_name: name } : {}) }
+          : undefined,
+      );
+    });
   }
 
   /** NIP-30 tags for the community emoji `content` uses, as the composer
@@ -3403,6 +3484,8 @@ function messageLine(
   event: BuzzEvent,
   name: string | undefined,
   scope: Readonly<{ channel?: string; root?: string }>,
+  /** The agent whose text the owner's account relayed. */
+  relayed?: Readonly<{ pubkey: string; display_name?: string }>,
 ) {
   const channel = tag(event, "h");
   const owner = tag(event, "auth");
@@ -3420,6 +3503,7 @@ function messageLine(
     event.id,
     `from ${event.pubkey}`,
     name && JSON.stringify(name),
+    relayed && `relayed_from: ${quoted(relayed)}`,
     owner && `claimed owner ${owner}`,
     channel && channel !== scope.channel && `in ${channel}`,
     thread && thread !== scope.root && `re ${thread}`,
@@ -3466,16 +3550,23 @@ function edited(events: readonly BuzzEvent[]) {
   return messages
     .map((event) => {
       const edit = edits.get(event.id);
+      // The shown text's `relayed-from` claim: the edit's, else the original's.
+      const relayed = (
+        edit && relayedFromClaim({ kind: 9, tags: edit.tags }) ? edit : event
+      ).tags.filter(([name]) => name === "relayed-from");
       return edit
         ? {
             ...event,
             content: edit.content,
-            tags: editedTags(
-              event.tags,
-              edit.tags,
-              (edit.tags.some(([name]) => name === "emoji") ? edit : event)
-                .tags,
-            ),
+            tags: [
+              ...editedTags(
+                event.tags,
+                edit.tags,
+                (edit.tags.some(([name]) => name === "emoji") ? edit : event)
+                  .tags,
+              ).filter(([name]) => name !== "relayed-from"),
+              ...relayed,
+            ],
           }
         : event;
     })
@@ -4108,6 +4199,11 @@ const list = (value: unknown) =>
   Array.isArray(value)
     ? value.filter((item): item is string => typeof item === "string")
     : [];
+function localWorkspaces(client: BuzzClient) {
+  if (!client.workspaces)
+    throw new Error("Workspaces are unavailable on this host");
+  return client.workspaces;
+}
 function required(args: Args, name: string) {
   const value = args[name];
   if (typeof value !== "string" || !value)

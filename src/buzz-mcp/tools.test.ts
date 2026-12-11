@@ -1296,6 +1296,57 @@ it("reads the current thread with each message's latest edit", async () => {
   ]);
 });
 
+it("reads who wrote text the owner relayed, from the shown revision", async () => {
+  const worker = "d".repeat(64);
+  const relayed = (tags: string[][]) => [...tags, ["relayed-from", worker]];
+  const { client } = fake([
+    members,
+    profile(alice, "Alice Smith"),
+    profile(worker, "Worker"),
+    event({ id: root, content: "relayed", tags: relayed([["h", "chan"]]) }),
+    event({
+      id: nested,
+      tags: [
+        ["h", "chan"],
+        ["e", root, "", "reply"],
+      ],
+    }),
+    // The owner's edit relays its text; another signer's claim counts for nothing.
+    event({
+      id: "e".repeat(64),
+      kind: 40003,
+      created_at: 120,
+      content: "replaced",
+      tags: relayed([
+        ["h", "chan"],
+        ["e", nested],
+      ]),
+    }),
+    event({
+      id: "3".repeat(64),
+      pubkey: bob,
+      created_at: 110,
+      content: "bob's",
+      tags: relayed([
+        ["h", "chan"],
+        ["e", root, "", "reply"],
+      ]),
+    }),
+  ]);
+  const text = (await callTool(
+    { ...client, owner: alice },
+    { channel: "chan", root },
+    "read",
+    {},
+  )) as string;
+  const from = `relayed_from: {"pubkey":"${worker}","display_name":"Worker"}`;
+  expect(text.split("\n").slice(1, 4)).toEqual([
+    `${root} from ${alice} "Alice Smith" ${from} at 1970-01-01T00:01Z: relayed`,
+    `${nested} from ${alice} "Alice Smith" ${from} at 1970-01-01T00:01Z: replaced`,
+    `${"3".repeat(64)} from ${bob} at 1970-01-01T00:01Z: bob's`,
+  ]);
+});
+
 // As a model that fills in every optional field sends it.
 it("reads the current thread when optional fields are blank or 0", async () => {
   const { client } = fake(community);
@@ -2739,6 +2790,10 @@ const workspaces = (
   prepare: async () => async () => ({ status: "filed" }),
   defaults: async () => ({ canvas: "", agents: [], skipped: [] }),
   move: async () => ({ status: "filed" }),
+  create: async () => "new",
+  rename: async () => {},
+  remove: async () => {},
+  order: async () => [],
   ...overrides,
 });
 
@@ -3003,6 +3058,53 @@ it("moves a conversation to a workspace, or unfiles it", async () => {
     [room, "work"],
     [room, undefined],
   ]);
+});
+
+it("creates, renames and removes the owner's workspaces", async () => {
+  const { client } = relay();
+  const create = vi.fn(async () => "w1");
+  const rename = vi.fn(async () => {});
+  const remove = vi.fn(async () => {});
+  client.workspaces = workspaces({ create, rename, remove });
+  await expect(
+    callTool(client, {}, "workspace_create", { name: "Credit work" }),
+  ).resolves.toBe("created workspace w1");
+  await expect(
+    callTool(client, {}, "workspace_rename", { workspace: "w1", name: "Work" }),
+  ).resolves.toBe("renamed workspace w1");
+  await expect(
+    callTool(client, {}, "workspace_remove", { workspace: "w1" }),
+  ).resolves.toBe("removed workspace w1");
+  await expect(callTool(client, {}, "workspace_create", {})).rejects.toThrow(
+    "name is required",
+  );
+  expect(create).toHaveBeenCalledExactlyOnceWith("Credit work");
+  expect(rename).toHaveBeenCalledExactlyOnceWith("w1", "Work");
+  expect(remove).toHaveBeenCalledExactlyOnceWith("w1");
+});
+
+it("reads the sidebar order, and puts the sections it lists first", async () => {
+  const { client } = relay();
+  const entries = [
+    { key: "dms", name: "Direct messages" },
+    { key: "group:w1", name: "Work" },
+  ];
+  const order = vi.fn(async () => entries);
+  await expect(callTool(client, {}, "workspace_order", {})).rejects.toThrow(
+    "unavailable on this host",
+  );
+  client.workspaces = workspaces({ order });
+  await expect(callTool(client, {}, "workspace_order", {})).resolves.toBe(
+    JSON.stringify(entries),
+  );
+  await expect(
+    callTool(client, {}, "workspace_order", { order: ["dms", "group:w1"] }),
+  ).resolves.toBe(JSON.stringify(entries));
+  for (const bad of [[], "dms", [1]])
+    await expect(
+      callTool(client, {}, "workspace_order", { order: bad }),
+    ).rejects.toThrow("order must list section keys");
+  expect(order.mock.calls).toEqual([[undefined], [["dms", "group:w1"]]]);
 });
 
 it("refuses Solo arguments that do not fit, before publishing", async () => {

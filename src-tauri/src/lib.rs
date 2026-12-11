@@ -70,6 +70,7 @@ mod claude_key;
 #[cfg(unix)]
 mod cli_link;
 mod clipboard;
+mod input_mute;
 mod jev;
 mod keep_awake;
 #[cfg(target_os = "macos")]
@@ -88,6 +89,8 @@ mod mouse_nav;
 mod reshow;
 #[cfg(any(target_os = "macos", test))]
 mod webkit_reaper;
+#[cfg(target_os = "macos")]
+mod writing_tools_affordance;
 
 mod notifications;
 mod os_idle;
@@ -137,8 +140,8 @@ mod terminal;
 mod test_executable;
 use buzzodz_plugins::{
     imports::{
-        check_saved_folder, prepare_folder, prepare_saved_folder, prepare_upload, FolderUpload,
-        PreparedImport, Preview, UpdateCheck,
+        check_saved_folder, prepare_folder, prepare_saved_folder, prepare_upload, Candidate,
+        FolderUpload, PreparedImport, Preview,
     },
     Catalog, InstallationResult, Manager,
 };
@@ -422,7 +425,7 @@ async fn plugin_import_folder<R: tauri::Runtime>(
 async fn plugin_update_check(
     manager: tauri::State<'_, PluginManager>,
     id: String,
-) -> Result<UpdateCheck, String> {
+) -> Result<Candidate, String> {
     with_manager(manager, move |manager| check_saved_folder(&manager, &id)).await
 }
 #[tauri::command]
@@ -779,6 +782,10 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         huddle_close,
         huddle_pcm,
         huddle_touch,
+        input_mute::input_mute_start,
+        input_mute::input_mute_set,
+        input_mute::input_mute_stop,
+        input_mute::input_mute_device,
         pairing::pairing_account,
         pairing::pairing_start,
         pairing::pairing_status,
@@ -1112,7 +1119,10 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .plugin(app_navigation::init())
+        .plugin(app_navigation::init());
+    #[cfg(target_os = "macos")]
+    let builder = builder.plugin(writing_tools_affordance::init());
+    let builder = builder
         .manage(federated_identity.clone())
         .manage(federated_identity::access::Registrations::default())
         .manage(federated_identity::socket::Sockets::default())
@@ -1444,6 +1454,7 @@ pub fn run() {
                 webview.state::<relay::Spools>().cancel_all(&webview.state::<relay::Uploads>());
                 // Processes belong to the page that started them.
                 webview.state::<Huddles>().stop_all();
+                input_mute::release();
                 webview.state::<federated_identity::access::Registrations>().clear();
                 webview.state::<federated_identity::socket::Sockets>().clear();
                 webview.state::<federated_identity::FederatedIdentity>().clear_discoveries();

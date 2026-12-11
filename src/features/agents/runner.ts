@@ -96,7 +96,7 @@ import type { Decisions } from "../decisions/service";
 import { readErrorKind } from "../relay/errors";
 import type { EventWatch } from "./attention";
 import type { AgentsNative, Membership } from "./native";
-import type { AgentKey } from "./membership";
+import { type AgentKey, pubkeyOf } from "./membership";
 import { setAttention, type AgentRecord, type TimerProgress } from "./store";
 import type { Start } from "./agent-start";
 import { type Pulses, pulseTyping } from "./typing";
@@ -964,7 +964,9 @@ export class AgentRunners {
   private readonly autoAsked = new Set<string>();
   /** Agents whose follow-ups wait for their stopped turns, as given then. */
   private readonly followUpHolds = new Map<string, Agent>();
-  private readonly custodyLosses = new Map<AgentKey, number>();
+  /** Per pubkey: native custody is one lock for an agent in every
+   * community. */
+  private readonly custodyLosses = new Map<string, number>();
   private workingNow = false;
   private readonly workingListeners = new Set<() => void>();
   constructor(private readonly host: RunnerHost) {
@@ -1058,18 +1060,27 @@ export class AgentRunners {
     )
       this.followUpHolds.delete(key);
   }
-  /** How many times another copy was confirmed to hold `key`: work started
-   * before a change may be stale even if this copy holds it again. */
+  /** How many times another copy was confirmed to hold `key`'s agent:
+   * work started before a change may be stale even if this copy holds it
+   * again. */
   custodyGeneration(key: AgentKey) {
-    return this.custodyLosses.get(key) ?? 0;
+    return this.custodyLosses.get(pubkeyOf(key)) ?? 0;
   }
-  /** Another copy holds `key` now and may run its turns. */
-  private lostTo(key: AgentKey) {
-    this.countLoss(key);
-    this.forgetResume(key);
-  }
-  private countLoss(key: AgentKey) {
-    this.custodyLosses.set(key, this.custodyGeneration(key) + 1);
+  /** Another copy holds the agent now, in every community, and may run its
+   * turns: none resumes without asking, read in flight or waiting. */
+  private lostTo(pubkey: string) {
+    this.custodyLosses.set(pubkey, (this.custodyLosses.get(pubkey) ?? 0) + 1);
+    const keys = new Set([
+      ...Object.keys(this.left),
+      ...this.resuming,
+      ...this.automatic,
+      ...this.autoTries.keys(),
+      ...this.resumeRetries.keys(),
+      ...this.autoKept,
+      ...this.autoAsked,
+    ]);
+    for (const key of keys)
+      if (pubkeyOf(key as AgentKey) === pubkey) this.forgetResume(key);
   }
   /** Drops the choice to resume `key`'s turns, as another copy holds it
    * now and may run them: if this copy holds it again, the notice asks. */
@@ -4915,7 +4926,7 @@ export class AgentRunners {
         const held =
           (await this.host.custody?.claim(runner.member.pubkey)) ?? false;
         // Another copy holds it: that copy may run its turns meanwhile.
-        if (!held) this.lostTo(runner.key);
+        if (!held) this.lostTo(runner.member.pubkey);
         return this.claimed(runner, held);
       } catch (error) {
         this.claimed(runner, false, false);
@@ -4956,7 +4967,7 @@ export class AgentRunners {
     return this.custodied(runner.member.pubkey, async () => {
       const held =
         (await this.host.custody?.claim(runner.member.pubkey)) ?? false;
-      if (!held) this.countLoss(runner.key);
+      if (!held) this.lostTo(runner.member.pubkey);
       return this.claimed(runner, held);
     });
   }

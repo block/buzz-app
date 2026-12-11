@@ -204,7 +204,7 @@ The host rechecks the row’s channel membership before calling `onSelect`.
 
 Check `teamRowChannelGroups === true` on the region handle that
 `registerSource` returns before passing `placement: "team-row"` to
-`ui.ChannelGroup`. The group's disclosure, `onNewTask` button and content
+`ui.ChannelGroup`. The group's disclosure, create action and content
 then show with the channel's Team sidebar row, which stays the heading,
 instead of in your region. The group uses the native Team menu and ignores
 `headerMenuActions`. Older hosts omit the marker and ignore `placement`, so
@@ -220,7 +220,7 @@ an icon. Other placements ignore `rowControls`, and so do older hosts, which
 omit the marker and draw no controls.
 
 When a Team card shows its channels as icons, a Team-row group stays out of
-the channel's tile: the tile has no disclosure, `onNewTask` button, row
+the channel's tile: the tile has no disclosure, create action, row
 controls or content. Check `teamRowTiles === true` on the handle before
 passing `tileAttention`, short text such as "3 items to review". While it is
 set, the tile shows a dot and gives that text in its hint and accessible
@@ -891,6 +891,24 @@ conversation controls, reveal, and recovery inside the movable card frame
 instead of a separate Solo region section. The handle must belong to the same
 plugin, its card `title` must match the source's title so reveal and recovery
 name the same section, and `component`, `actions`, and `header` are omitted.
+
+## Solo heading create actions
+
+In a Solo region, check `ui.headerCreateAction === true` before passing
+`headerCreateAction: { label, onActivate }` to `ui.Workspace` or
+`ui.ChannelGroup`. The host draws a compact **+** button among the heading's
+actions, with your `label` as its tooltip and "<label> in <name>" as its
+accessible name, and adds the same item to the heading's **Actions** menu,
+which keeps it reachable when the button has no room. Your plugin supplies
+the wording, such as "New doc" or "Log call", and decides what the action
+does. In a channel group the host offers the action only while the viewer can
+write to the live, unarchived channel, and checks again before it calls
+`onActivate`.
+
+Older hosts lack the flag and take only `onNewTask()`, which they show as
+"New task". Pass `onNewTask` there if you need the action on those hosts. It
+is deprecated: newer hosts still accept it, but ignore it when
+`headerCreateAction` is set.
 
 ## Solo drafts
 

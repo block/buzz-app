@@ -4443,11 +4443,27 @@ export class CodexRuntime {
       if (!upstream)
         throw new Error("The Codex model provider has no proxyable base URL");
       proxy["features.enable_request_compression"] = false;
-      proxy[`model_providers.${provider}.supports_websockets`] = false;
-      proxy[`model_providers.${provider}.base_url`] = await this.modelEndpoint(
-        upstream,
-        proxyScope,
-      );
+      const endpoint = await this.modelEndpoint(upstream, proxyScope);
+      if (provider === "openai") {
+        // Codex reserves the built-in provider entry. A custom provider can
+        // use the same account while making model requests over HTTP.
+        let proxyProvider = "buzz_model_proxy";
+        while (
+          Object.hasOwn(normalized.config.model_providers ?? {}, proxyProvider)
+        )
+          proxyProvider += "_";
+        proxy.model_provider = proxyProvider;
+        proxy[`model_providers.${proxyProvider}`] = {
+          name: "Buzz model proxy",
+          base_url: endpoint,
+          wire_api: "responses",
+          requires_openai_auth: true,
+          supports_websockets: false,
+        };
+      } else {
+        proxy[`model_providers.${provider}.supports_websockets`] = false;
+        proxy[`model_providers.${provider}.base_url`] = endpoint;
+      }
     }
     const hookAdapter =
       !disabled && this.ordinary(rpc) ? this.hooks : undefined;

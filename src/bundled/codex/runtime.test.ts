@@ -9307,7 +9307,7 @@ it.each([
     "custom",
   ],
 ] as const)(
-  "preserves provider identity while proxying %j",
+  "preserves provider credentials while proxying %j",
   async (configured, upstream, provider) => {
     const endpoint = Object.assign(
       vi.fn(async () => "http://127.0.0.1:7777/private"),
@@ -9344,12 +9344,25 @@ it.each([
       community,
     });
     const started = f.sent.find((wire) => wire.method === "thread/start");
+    const endpointUrl = "http://127.0.0.1:7777/private";
     expect(started?.params).toMatchObject({
       config: {
-        [`model_providers.${provider}.base_url`]:
-          "http://127.0.0.1:7777/private",
-        [`model_providers.${provider}.supports_websockets`]: false,
         "features.enable_request_compression": false,
+        ...(provider === "openai"
+          ? {
+              model_provider: "buzz_model_proxy",
+              "model_providers.buzz_model_proxy": {
+                name: "Buzz model proxy",
+                base_url: endpointUrl,
+                wire_api: "responses",
+                requires_openai_auth: true,
+                supports_websockets: false,
+              },
+            }
+          : {
+              [`model_providers.${provider}.base_url`]: endpointUrl,
+              [`model_providers.${provider}.supports_websockets`]: false,
+            }),
       },
     });
     await f.complete();

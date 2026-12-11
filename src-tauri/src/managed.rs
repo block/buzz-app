@@ -582,7 +582,7 @@ pub(crate) async fn plugin_host_managed_current(
     Ok(read_current(&root))
 }
 
-fn read_current(root: &Path) -> Option<String> {
+pub(crate) fn read_current(root: &Path) -> Option<String> {
     let text = std::fs::read_to_string(root.join("current")).ok()?;
     let version = text.trim();
     valid_version(version).then(|| version.to_owned())
@@ -628,7 +628,7 @@ fn lock_path(root: &Path, dir: &str, name: &str) -> Result<PathBuf, String> {
 /// Holds an exclusive lock on `path`, shared by every Buzz build: `flock` on
 /// macOS and Linux, as the install scripts' `flock(1)` and Perl used, and
 /// `LockFileEx` on Windows. The OS drops it if Buzz ends.
-fn hold(path: &Path) -> Result<std::fs::File, String> {
+pub(crate) fn hold(path: &Path) -> Result<std::fs::File, String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|_| "Could not make the lock")?;
     }
@@ -660,8 +660,9 @@ pub(crate) struct Switched {
 /// Makes an installed version the one `current` names, under the caller's
 /// lock, then removes versions nobody needs: the new one, the one before it,
 /// any newer one another build may be testing, `keep` and pinned versions
-/// stay. A version still running on Windows can't be removed; it is skipped
-/// and tried again next time.
+/// stay. A version a process still runs from is skipped; its last process
+/// removes it when it ends. One Windows refuses to remove is tried again next
+/// time.
 #[tauri::command]
 pub(crate) async fn plugin_host_managed_use(
     manager: tauri::State<'_, PluginManager>,
@@ -683,7 +684,9 @@ pub(crate) async fn plugin_host_managed_use(
     keep.extend(pins);
     tauri::async_runtime::spawn_blocking(move || {
         let _held = hold(&lock)?;
-        switch(&root, &managed, &process.program, &version, &keep)
+        let switched = switch(&root, &managed, &process.program, &version, &keep)?;
+        crate::managed_lease::defer(&root, &switched.skipped, &lock);
+        Ok(switched)
     })
     .await
     .map_err(|_| "Switch failed")?
@@ -723,9 +726,9 @@ fn switch(
         {
             continue;
         }
-        match std::fs::remove_dir_all(entry.path()) {
-            Ok(()) => pruned.push(name),
-            Err(_) => skipped.push(name),
+        match crate::managed_lease::remove_unused(root, &name) {
+            Ok(true) => pruned.push(name),
+            Ok(false) | Err(_) => skipped.push(name),
         }
     }
     pruned.sort();
@@ -1110,6 +1113,42 @@ mod tests {
             switch(root.path(), &managed(None), "agent", "9.9.9", &[]),
             Err(NOT_INSTALLED.into())
         );
+    }
+
+    #[test]
+    fn switching_keeps_a_version_in_use_until_its_last_use_ends() {
+        let root = tempfile::tempdir().unwrap();
+        for version in ["1.0.0", "1.5.0", "2.0.0"] {
+            file(&root.path().join(version).join(name("agent")));
+        }
+        std::fs::write(root.path().join("current"), "1.5.0").unwrap();
+        let first = crate::managed_lease::VersionLease::take(root.path(), "1.0.0").unwrap();
+        let second = crate::managed_lease::VersionLease::take(root.path(), "1.0.0").unwrap();
+        let switched = switch(root.path(), &managed(None), "agent", "2.0.0", &[]).unwrap();
+        assert_eq!(
+            switched,
+            Switched {
+                previous: Some("1.5.0".into()),
+                pruned: vec![],
+                skipped: vec!["1.0.0".into()],
+            }
+        );
+        let lock = root.path().join(".lock");
+        crate::managed_lease::defer(root.path(), &switched.skipped, &lock);
+        drop(first);
+        // Removal runs on a thread of its own; give it time to wrongly run.
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(root.path().join("1.0.0").join(name("agent")).exists());
+        drop(second);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while root.path().join("1.0.0").exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "1.0.0 was not removed"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(root.path().join("1.5.0").exists() && root.path().join("2.0.0").exists());
     }
 
     #[cfg(windows)]

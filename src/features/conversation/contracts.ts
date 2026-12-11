@@ -412,8 +412,13 @@ export type MessageActionGroup = "primary" | "share" | "more";
 export type MessageAction = Readonly<{
   id: string;
   title: string;
-  icon?: ComponentType;
+  /** Gets `pressed` when the action is a toggle, to draw its on state. */
+  icon?: ComponentType<{ pressed?: boolean | undefined }>;
   matches(message: ChannelMessage, session: RelaySession): boolean;
+  /** Makes the action a toggle, such as Save: the host shows its toolbar
+   * button pressed and its menu entry checked while this answers true, keeps
+   * `title` as the name, and reads it again on `subscribe`. */
+  pressed?: (message: ChannelMessage, session: RelaySession) => boolean;
   /** Notifies rendered rows when `matches` may give a different answer for an
    * already visible message, such as after an asynchronous check settles. */
   subscribe?: (listener: () => void) => () => void;
@@ -485,7 +490,11 @@ export type GutterMark = Readonly<{
   matches(message: ChannelMessage): boolean;
   /** The host draws the kind badge on single marks and in hover rows. */
   badge: ComponentType<{ className?: string }>;
-  /** Command/Control-click on a single mark. Return true after opening the destination. */
+  /** Opens a matching thread from a click on a single mark, a hover-card row,
+   * or a title line in the expanded tray. Return true after opening the
+   * destination. Other results expand a single mark (Command/Control-click
+   * opens the host thread) and open the host thread elsewhere. Reply and the
+   * reply count still open the host thread. */
   open?(message: ChannelMessage): boolean;
 }>;
 

@@ -59,7 +59,7 @@ import type {
 import type { ChannelMessage } from "../relay/contracts";
 import { compareMessages } from "../relay/message-order";
 import type { RelaySession } from "../relay/session";
-import { ClaimMainDraft, MainComposer } from "./reply-hold";
+import { ClaimMainDraft, MainComposer, useReplyHold } from "./reply-hold";
 import {
   threadFailure,
   type ThreadRetarget,
@@ -88,6 +88,7 @@ import { useTrailingSheet } from "./use-trailing-sheet";
 import { useMessageReveal } from "./use-message-reveal";
 import { useArrivalAnnouncement } from "./ArrivalAnnouncement";
 import { useMessageLinkOffer } from "./use-message-link-offer";
+import { checkingThreadRoot, verifiedThreadRoot } from "./thread-link-offer";
 import { glideTarget, useWheelSmoothing } from "./wheel-smoothing";
 import { useOpeningFocus, usePendingRequest } from "./use-pending-request";
 import {
@@ -1333,25 +1334,14 @@ function ThreadMessages({
   const rootTarget =
     navigation?.target.kind === "conversation" &&
     navigation.target.threadRootId === messageId;
-  const verifiedRoot = useCallback(() => {
-    const { rootVerified, root, target, targetStatus } = view.snapshot();
-    if (!rootVerified || !root || root.delivery || root.threadRootId)
-      return undefined;
-    if (root.id === messageId) return root.id;
-    if (
-      targetStatus === "ready" &&
-      target?.id === messageId &&
-      target.threadRootId === root.id &&
-      !target.delivery
-    )
-      return root.id;
-  }, [view, messageId]);
+  const verifiedRoot = useCallback(
+    () => verifiedThreadRoot(view.snapshot(), messageId),
+    [view, messageId],
+  );
   const offeringLink = useMessageLinkOffer(
     active ? (linkNavigation ?? navigation) : undefined,
     verifiedRoot,
-    (snapshot.status === "loading" && snapshot.targetStatus === "ready") ||
-      ((snapshot.status === "loading" || snapshot.resumed) &&
-        snapshot.root?.id === messageId),
+    checkingThreadRoot(snapshot, messageId),
   );
   useLayoutEffect(() => {
     if (
@@ -1634,6 +1624,10 @@ function ThreadMessages({
     focus:
       revealFocus !== false &&
       !replyTakesFocus &&
+      // A visit that leaves focus with its opener still reveals and marks.
+      !(
+        navigation?.focus === "preserve" && revealSignal === navigation.signal
+      ) &&
       !(
         navigation?.target.kind === "conversation" &&
         navigation.target.panel === "members"
@@ -2284,6 +2278,34 @@ function ThreadMessages({
     observer.observe(end);
     return () => observer.disconnect();
   }, [followEnd]);
+  // A reply-hold release remounts the composer below the history, and the
+  // browser can clamp a history at its end while it lays out the new one, with
+  // no size change for the observer above to see. The scroll that clamp reports
+  // reads as the reader leaving the end, so a reader who followed it and has
+  // not since scrolled, pressed or typed is put back there.
+  const replyHeld = useReplyHold().held;
+  const wasHeld = useRef(replyHeld);
+  useLayoutEffect(() => {
+    const released = wasHeld.current && !replyHeld;
+    wasHeld.current = replyHeld;
+    const element = scroller.current;
+    if (!released || !element || !positioned.current || !follow.current) return;
+    const since = intent.current;
+    // Latest details that no longer fit show from their start and stop
+    // following there; a later pass must not take that back.
+    let left = false;
+    const restore = () => {
+      if (left || intent.current !== since || jumpingToLatest.current) return;
+      follow.current = true;
+      followEnd(element);
+      left = !follow.current;
+    };
+    // The composer remounts in the commit after this one, before paint; the
+    // next frame catches a remount that lands later.
+    queueMicrotask(restore);
+    const frame = requestAnimationFrame(restore);
+    return () => cancelAnimationFrame(frame);
+  }, [replyHeld, followEnd]);
   // Main's retained presentation can be usable before the initial history walk
   // finishes. That is not yet automatic reading intent. Exact revealed targets
   // remain individually readable; later background refreshes keep earned readiness.

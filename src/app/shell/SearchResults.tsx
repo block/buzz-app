@@ -8,6 +8,7 @@ import { publicKeyLabels } from "../../shared/identity/public-key";
 import {
   type ReactNode,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useReducer,
@@ -223,6 +224,22 @@ const isSearchAction = (key: string) =>
  * one counts; a public channel read after leaving does not. */
 const joined = (channel: ChannelSummary) =>
   !channel.readOnly || !!channel.cached || channel.viewerRole === "guest";
+
+/** Where the last token of `operand`'s kind sits in `query`, past the chip
+ * operands that end at `from`, once a space has finished it. */
+function finishedFilter(query: string, operand: string, from: number) {
+  const kind = operand.slice(0, operand.indexOf(":"));
+  const match = operatorMatches(
+    query,
+    new RegExp(`(?:^|\\s)${kind}:\\S*`, "gi"),
+  ).at(-1);
+  if (!match) return undefined;
+  const end = match.index + match[0].length;
+  const start = end - match[0].trimStart().length;
+  return start >= from && end < query.length
+    ? { start, end, operand }
+    : undefined;
+}
 
 function useDelayedSearch(pending: boolean) {
   const [slow, setSlow] = useState(false);
@@ -1297,6 +1314,7 @@ export function SearchResults({
       ...personDirectory.people.flatMap((person) =>
         person.ownerPubkey ? [person.ownerPubkey] : [],
       ),
+      ...(search.namedAuthor ? [search.namedAuthor] : []),
     ],
     messageHits.map((message) => message.mentioned),
   )
@@ -1311,6 +1329,43 @@ export function SearchResults({
         .ensure(profileKey.split(":"), "background")
         .catch(() => {});
   }, [session, profileKey, profileGeneration]);
+  // A finished name that search resolved to one person or conversation shows
+  // as its chip, as if picked. Keys, ids and `me` stay as typed. A person's
+  // chip waits for their profile, which names it.
+  const dmPerson = !operatorPersonKey && inMatches[0]?.participants?.[0];
+  const namedIn =
+    !operatorChannelId || isChannelUuid(operatorChannel)
+      ? undefined
+      : operatorPerson === undefined
+        ? `in:${operatorChannelId}`
+        : dmPerson
+          ? `in:@${dmPerson}`
+          : undefined;
+  const namedAuthor =
+    search.namedAuthor && profiles.get(search.namedAuthor)
+      ? `from:${search.namedAuthor}`
+      : undefined;
+  const resolvedFilter = asking
+    ? undefined
+    : [namedAuthor, namedIn]
+        .map((operand) =>
+          operand
+            ? finishedFilter(query, operand, chipPrefix.length)
+            : undefined,
+        )
+        .find((filter) => filter !== undefined);
+  const resolvedKey =
+    resolvedFilter &&
+    `${resolvedFilter.start}:${resolvedFilter.end}:${resolvedFilter.operand}`;
+  // Choosing rewrites the query, so it waits for the render that resolved it.
+  const chipResolvedFilter = useEffectEvent(() => {
+    const chip =
+      resolvedFilter && restoreChips(resolvedFilter.operand).chips[0];
+    if (chip) selectChip(resolvedFilter.start, resolvedFilter.end, chip);
+  });
+  useEffect(() => {
+    if (resolvedKey) chipResolvedFilter();
+  }, [resolvedKey]);
   const needle = parsed.text.toLowerCase().replace(/^#/, "");
   // Read once per opening, so usage recorded while it is open cannot reorder it.
   const usage = useMemo(

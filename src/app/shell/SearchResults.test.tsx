@@ -6331,15 +6331,16 @@ it("adds a late shared agent without another keystroke or prefix read", async ()
 });
 
 it.each([
-  ["from:alice", "from:bob", ""],
+  ["from:alice", "from:bob", "", ""],
   [
     "deploy in:crew after:2026-10-01 from:alice",
-    "deploy in:crew after:2026-10-01 from:bob",
-    "deploy in:crew after:2026-10-01 ",
+    "deploy after:2026-10-01 from:bob",
+    "deploy after:2026-10-01 ",
+    "in:crew deploy after:2026-10-01 ",
   ],
 ])(
   "replaces author chip in %s without leaking or restoring its filter",
-  async (initial, typed, remaining) => {
+  async (initial, typed, remaining, query) => {
     const relay = keypair(),
       viewer = keypair(),
       alice = keypair(),
@@ -6385,6 +6386,9 @@ it.each([
     }
     try {
       render(<Search />);
+      // The finished `in:crew` becomes its channel's chip.
+      if (query)
+        await screen.findByRole("button", { name: "Remove channel crew" });
       fireEvent.click(
         await within(screen.getByRole("group", { name: "People" })).findByRole(
           "option",
@@ -6418,7 +6422,7 @@ it.each([
       expect(input).toHaveValue(remaining);
       expect((input as HTMLInputElement).value).not.toContain(alice.pubkey);
       expect((input as HTMLInputElement).value).not.toContain(bob.pubkey);
-      expect(changes.at(-1)).toBe(remaining);
+      expect(changes.at(-1)).toBe(query);
       if (remaining) {
         await waitFor(() =>
           expect(reads.at(-1)?.[0]).not.toHaveProperty("authors"),
@@ -7388,6 +7392,169 @@ it("picks an in: channel from the joined channels and an in:@ person like from:@
     const people = within(await screen.findByRole("group", { name: "People" }));
     fireEvent.click(await people.findByRole("option", { name: /Baxen/ }));
     expect(change).toHaveBeenLastCalledWith(`in:@${baxen.pubkey} deploy `);
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("chips a finished from: or in: that search resolved, with or without @ or #", async () => {
+  const relay = keypair(),
+    viewer = keypair(),
+    baxen = keypair();
+  const { owner } = operatorSession(viewer, relay, [
+    metadata(relay, "bugs", "buzz-bugs"),
+    roster(relay, "bugs", [viewer.pubkey]),
+    metadata(relay, "builds", "builds"),
+    roster(relay, "builds", [viewer.pubkey]),
+    profile(baxen, { display_name: "Baxen" }),
+  ]);
+  const dm = {
+    id: "dm-baxen",
+    name: "",
+    channelType: "dm" as const,
+    participants: [baxen.pubkey],
+    lastActivityAt: Math.floor(Date.now() / 1000),
+  };
+  // The joined channels load after mount, so the DM joins each snapshot.
+  const withDm = new WeakMap<object, ChannelList>();
+  const list = () => {
+    const base = owner.session.channels.list();
+    const joined = withDm.get(base) ?? {
+      ...base,
+      channels: [...base.channels, dm],
+    };
+    withDm.set(base, joined);
+    return joined;
+  };
+  const session = {
+    ...owner.session,
+    channels: { ...owner.session.channels, list },
+    searchProfiles: async () => [
+      eventDto(profile(baxen, { display_name: "Baxen" })),
+    ],
+  } as typeof owner.session;
+  const change = vi.fn();
+  const props = { ...operatorProps, session, onQueryChange: change };
+  const view = render(<SearchResults {...props} query="" />);
+  const finish = async (query: string, chipped: string) => {
+    view.rerender(<SearchResults {...props} query={query} />);
+    await waitFor(() => expect(change).toHaveBeenLastCalledWith(chipped));
+  };
+  try {
+    await finish("deploy from:baxen ", `from:${baxen.pubkey} deploy `);
+    await finish("from:@Baxen ", `from:${baxen.pubkey} `);
+    await finish("deploy in:@baxen ", `in:@${baxen.pubkey} deploy `);
+    await finish("deploy in:builds ", "in:builds deploy ");
+    await finish("in:#Buzz-Bugs ", "in:bugs ");
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("leaves a from: or in: as typed when it names no one target, is unfinished, quoted or after ask:", async () => {
+  const relay = keypair(),
+    viewer = keypair(),
+    cleo = keypair();
+  const { owner } = operatorSession(viewer, relay, [
+    metadata(relay, "a", "buzz"),
+    roster(relay, "a", [viewer.pubkey]),
+    metadata(relay, "b", "buzz"),
+    roster(relay, "b", [viewer.pubkey]),
+    profile(cleo, { display_name: "Cleo" }),
+  ]);
+  const found = [
+    ...["Baxen", "Baxen"].map((name) =>
+      eventDto(profile(keypair(), { display_name: name })),
+    ),
+    eventDto(profile(cleo, { display_name: "Cleo" })),
+  ];
+  const searchProfiles = vi.fn(async () => found);
+  const session = { ...owner.session, searchProfiles };
+  const change = vi.fn();
+  const props = { ...operatorProps, session, onQueryChange: change };
+  const view = render(<SearchResults {...props} query="" />);
+  try {
+    for (const query of [
+      "from:baxen ",
+      "in:buzz ",
+      "from:cleo",
+      '"notes from:cleo ',
+      "ask: from:cleo ",
+    ]) {
+      view.rerender(<SearchResults {...props} query={query} />);
+      await act(
+        () => new Promise((done) => setTimeout(done, SEARCH_DEBOUNCE_MS + 100)),
+      );
+    }
+    expect(searchProfiles).toHaveBeenCalled();
+    expect(change).not.toHaveBeenCalled();
+    view.rerender(<SearchResults {...props} query="from:cleo " />);
+    await waitFor(() =>
+      expect(change).toHaveBeenCalledWith(`from:${cleo.pubkey} `),
+    );
+    expect(change).toHaveBeenCalledTimes(1);
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("chips a finished from: once its lookup lands, unless the name was edited first", async () => {
+  const relay = keypair(),
+    viewer = keypair(),
+    baxen = keypair();
+  const { owner } = operatorSession(viewer, relay, [
+    profile(baxen, { display_name: "Baxen" }),
+  ]);
+  const lookups: (() => void)[] = [];
+  const settle = () => {
+    for (const lookup of lookups.splice(0)) lookup();
+  };
+  const session = {
+    ...owner.session,
+    searchProfiles: () =>
+      new Promise<ReturnType<typeof eventDto>[]>((resolve) =>
+        lookups.push(() =>
+          resolve([eventDto(profile(baxen, { display_name: "Baxen" }))]),
+        ),
+      ),
+  };
+  const changes: string[] = [];
+  function Search() {
+    const [query, setQuery] = useState("");
+    return (
+      <SearchResults
+        {...operatorProps}
+        session={session}
+        query={query}
+        onQueryChange={(next) => {
+          changes.push(next);
+          setQuery(next);
+        }}
+      />
+    );
+  }
+  try {
+    render(<Search />);
+    const field = screen.getByRole("combobox", { name: "Search Buzz" });
+    fireEvent.change(field, { target: { value: "from:Baxen " } });
+    await waitFor(() => expect(lookups).not.toHaveLength(0));
+    fireEvent.change(field, { target: { value: "from:Baxenn deploy" } });
+    await act(async () => settle());
+    await waitFor(() => expect(lookups).not.toHaveLength(0));
+    await act(async () => settle());
+    expect(changes.at(-1)).toBe("from:Baxenn deploy");
+
+    fireEvent.change(field, { target: { value: "from:Baxen deploy" } });
+    await waitFor(() => expect(lookups).not.toHaveLength(0));
+    expect(changes.at(-1)).toBe("from:Baxen deploy");
+    await act(async () => settle());
+    await waitFor(() =>
+      expect(changes.at(-1)).toBe(`from:${baxen.pubkey} deploy`),
+    );
+    expect(field).toHaveValue("deploy");
   } finally {
     cleanup();
     owner.dispose();

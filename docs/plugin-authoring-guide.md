@@ -651,8 +651,9 @@ and passes `size: "small"`. Hosts that predate it ignore `rail` and pass no
    own width or maximum width.
 2. **Be the final size on the first frame.** The loading state has the same
    size and lines as the loaded card; reserve the image's box.
-3. **Use the small template:** a 40px leading tile, a one-line title, one
-   caption line, at most one status pill and at most one trailing action.
+3. **Use the small template:** an optional 40px leading tile, a one-line
+   title, one caption line, at most one status pill and at most one trailing
+   action.
    Long text ends in an ellipsis.
 4. **Never change size on interaction.** Forms, comments, confirm steps,
    pickers, charts, diffs and **Show more** go in your panel.
@@ -673,10 +674,11 @@ this needs Buzz 1.0.16, so set `"minBuzzVersion": "1.0.16"`.
 `ctx.conversation.ui.SmallCard` follows all of these, so drawing it is the
 simplest way to opt in. Pass it `url`, `open` and `dismiss` from your props,
 then `title`, and optionally `caption`, `image` or `icon` for the tile,
-`status` and `action`. Its look may change; its props won't. Buzz 1.0.16 is
-the first release with it, so set `"minBuzzVersion": "1.0.16"` in your
-manifest and draw only the rail card. An older Buzz keeps the version of your
-plugin it already has, so it never draws a half-migrated card:
+`status` with `statusTone`, and `action`. Its look may change; its props
+won't. Buzz 1.0.16 is the first release with it, so set
+`"minBuzzVersion": "1.0.16"` in your manifest and draw only the rail card. An
+older Buzz keeps the version of your plugin it already has, so it never draws
+a half-migrated card:
 
 ```tsx
 const { SmallCard } = ctx.conversation.ui;
@@ -697,6 +699,17 @@ ctx.conversation.registerLinkPreview({
   ),
 });
 ```
+
+Leave out both `image` and `icon` when the card has no picture or mark worth
+showing, and the text takes the full width. Decide that by the kind of card,
+not by what has loaded: when an `image` may come, pass `icon` from the first
+frame, or the text shifts over when the image arrives.
+
+`statusTone` colours the pill: `danger` for a failure the viewer should
+notice, `success` for a finished good state, `warning` for one that needs
+attention, and `neutral`, the default, for everything else, including a state
+in progress such as "Running". `ui.Badge` takes the same tones. An older Buzz
+draws them neutral.
 
 ### Card sizes
 

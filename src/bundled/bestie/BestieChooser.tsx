@@ -116,6 +116,11 @@ export function BestieChooser({
       await chooseDefaultAgent(session, scope, pubkey);
       if (adopting.current?.pubkey === pubkey)
         completeAdoption(adopting.current);
+      // Opened as Bestie, it ends any adoption of it saved before a restart.
+      if (community)
+        types
+          .find((type) => type.key === agents.find(pubkey)?.type)
+          ?.remote?.opened?.({ pubkey, community: wssOrigin(community) });
       if (reservation.current.agent === pubkey) retireLostRequest();
       setCreated("");
       setRemote(undefined);

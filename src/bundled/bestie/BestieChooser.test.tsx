@@ -133,7 +133,7 @@ function fixture(
     subscribe: () => () => {},
     snapshot: () => undefined,
     types: () => types,
-    find: (pubkey: string) => ({ pubkey, place }),
+    find: (pubkey: string) => ({ pubkey, place, type: "test/hosted" }),
   } as unknown as Agents;
   return {
     session,
@@ -503,6 +503,28 @@ it("saves the claimed agent's greeted DM before a manual choice of it is kept", 
     expect(f.session.mainAgent?.write).toHaveBeenCalledWith(pollen),
   );
   expect(welcomedChat(scope, pollen)).toBe(claim.channel);
+});
+
+it("asks the provider to end a saved adoption once a fresh chooser opens its winner", async () => {
+  const opened = vi.fn();
+  const type = { key: "test/hosted", remote: { opened } };
+  const f = fixture(async () => {}, undefined, "hosted", [type]);
+  f.mount();
+  const user = await selectPollen();
+  const confirm = screen.queryByRole("alertdialog", {
+    name: "Use Pollen as your bestie?",
+  });
+  if (confirm)
+    await user.click(
+      within(confirm).getByRole("button", { name: "Use as bestie" }),
+    );
+  await waitFor(() =>
+    expect(f.session.mainAgent?.write).toHaveBeenCalledWith(pollen),
+  );
+  expect(opened).toHaveBeenCalledWith({
+    pubkey: pollen,
+    community: "wss://community.example",
+  });
 });
 
 it("retires the lost first-agent request once the claim of another device is chosen", async () => {

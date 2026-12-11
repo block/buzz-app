@@ -1,10 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import type {
-  ContributionReader,
-  ConversationExtensions,
-} from "../../features/conversation/contracts";
-import type { ChatIcon } from "../../features/conversation/service";
+import type { ConversationExtensions } from "../../features/conversation/contracts";
 import type { ConversationHostServices } from "../../features/conversation/ConversationHost";
 import {
   conversationWindows,
@@ -19,11 +15,9 @@ import { ConversationWorkspace } from "./PageTabs";
 export function ConversationWindows({
   host,
   extensions,
-  chatIcons,
 }: {
   host: ConversationHostServices;
   extensions: ConversationExtensions;
-  chatIcons?: ContributionReader<ChatIcon> | undefined;
 }) {
   const open = useSyncExternalStore(
     conversationWindows.subscribe,
@@ -40,7 +34,6 @@ export function ConversationWindows({
             scope={relay.scope ?? ""}
             host={host}
             extensions={extensions}
-            chatIcons={chatIcons}
           />
         ) : (
           <ConversationWorkspace

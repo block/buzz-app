@@ -10,6 +10,7 @@ import { FadingLabel } from "./FadingLabel";
 import {
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -46,6 +47,8 @@ import { SideWindowItem } from "./OpenInWindow";
 import { conversationWindows } from "../../features/popout/conversation-windows";
 import {
   sideWindowCapable,
+  sideWindowMount,
+  sideWindowPick,
   sideWindowSections,
 } from "../../features/popout/side-window";
 import { SidebarStarIcon } from "./SidebarStarIcon";
@@ -59,6 +62,9 @@ import {
   useSidebarUnreadsFirst,
 } from "./SidebarUnreadsFirst";
 import { SidebarCardFrame } from "./SidebarCardFrame";
+import { SideWindowRoute } from "./side-window-route";
+import { PortalContainer } from "../../shared/design-system/ui/portal-container";
+import { createPortal } from "react-dom";
 import { SidebarSectionSubnav, useSidebarSubnav } from "./SidebarSectionSubnav";
 import styles from "./Channels.module.css";
 
@@ -229,6 +235,21 @@ export function SidebarSection({
     () => !!conversationWindows.find("side"),
   );
   const moved = inSide && sideOpen;
+  const sideMount = useSyncExternalStore(
+    sideWindowMount.subscribe,
+    sideWindowMount.snapshot,
+  );
+  const sidePick = useSyncExternalStore(
+    sideWindowPick.subscribe,
+    sideWindowPick.snapshot,
+  );
+  const sideRoute = useMemo(
+    () => ({
+      selected: sidePick.history[sidePick.index],
+      open: sideWindowPick.open,
+    }),
+    [sidePick],
+  );
   const inSubnav = subnav?.card === sectionKey;
   const titleLabel = (
     <span className={styles.sectionLabel}>
@@ -476,9 +497,9 @@ export function SidebarSection({
       )}
     </>
   );
-  // Listed in main's one In side window card while the side window shows it.
-  if (moved) return null;
-  return (
+  if (moved && !sideMount) return null;
+  const sized = moved ? undefined : heightScope;
+  const card = (
     <SidebarCardFrame
       sectionKey={sectionKey}
       dropRef={dropRef}
@@ -545,12 +566,8 @@ export function SidebarSection({
           // Tiles keep the list's size, rounded up to fill their last row.
           <div className={styles.cardTiles} data-card-display="icons">
             <SidebarCardDisplayContext.Provider value="icons">
-              {heightScope ? (
-                <ResizableRows
-                  scope={heightScope}
-                  card={sectionKey}
-                  label={title}
-                >
+              {sized ? (
+                <ResizableRows scope={sized} card={sectionKey} label={title}>
                   {children}
                 </ResizableRows>
               ) : (
@@ -558,15 +575,15 @@ export function SidebarSection({
               )}
             </SidebarCardDisplayContext.Provider>
           </div>
-        ) : heightScope ? (
-          <ResizableRows scope={heightScope} card={sectionKey} label={title}>
+        ) : sized ? (
+          <ResizableRows scope={sized} card={sectionKey} label={title}>
             {children}
           </ResizableRows>
         ) : (
           <div>{children}</div>
         )}
       </div>
-      {heightScope && open && (
+      {sized && open && (
         <SidebarSectionSubnav
           card={sectionKey}
           title={title}
@@ -587,6 +604,17 @@ export function SidebarSection({
       )}
     </SidebarCardFrame>
   );
+  // Drawn in the side window, with main's menus and saved choices, while it shows this card.
+  return moved && sideMount
+    ? createPortal(
+        <PortalContainer.Provider value={sideMount.ownerDocument.body}>
+          <SideWindowRoute.Provider value={sideRoute}>
+            {card}
+          </SideWindowRoute.Provider>
+        </PortalContainer.Provider>,
+        sideMount,
+      )
+    : card;
 }
 
 function ResizableRows({

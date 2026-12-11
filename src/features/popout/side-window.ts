@@ -61,3 +61,46 @@ export const sideWindowSections = {
       );
   },
 };
+
+type Pick = Readonly<{ history: readonly string[]; index: number }>;
+const noPick: Pick = { history: [], index: -1 };
+let pick: Pick = noPick;
+let mount: HTMLElement | undefined;
+const changed = () => {
+  for (const listener of listeners) listener();
+};
+
+/** The side window's open conversation and the ones before and after it. */
+export const sideWindowPick = {
+  snapshot: () => pick,
+  subscribe: sideWindowSections.subscribe,
+  current: () => pick.history[pick.index],
+  open(id: string) {
+    if (pick.history[pick.index] === id) return;
+    const history = [...pick.history.slice(0, pick.index + 1), id];
+    pick = { history, index: history.length - 1 };
+    changed();
+  },
+  go(step: -1 | 1) {
+    const index = pick.index + step;
+    if (index < 0 || index >= pick.history.length) return;
+    pick = { ...pick, index };
+    changed();
+  },
+  clear() {
+    if (pick === noPick) return;
+    pick = noPick;
+    changed();
+  },
+};
+
+/** Where the main sidebar renders the cards shown in the side window. */
+export const sideWindowMount = {
+  snapshot: () => mount,
+  subscribe: sideWindowSections.subscribe,
+  set(node: HTMLElement | null) {
+    if ((node ?? undefined) === mount) return;
+    mount = node ?? undefined;
+    changed();
+  },
+};

@@ -44,6 +44,7 @@ import { useSoloNavigation } from "../../features/channel-navigation/solo-naviga
 import { prepareSoloMove } from "../../features/channel-navigation/solo-navigation";
 import { eligibleSolo } from "../../features/solo/labels";
 import { WorkspaceSettings } from "../../features/solo/WorkspaceSettings";
+import { PortalContainer } from "../../shared/design-system/ui/portal-container";
 import {
   resetNewChatProject,
   soloDraftInput,
@@ -939,6 +940,7 @@ export function ChannelInventory({
     name: string;
     icon?: string | undefined;
     trigger: RefObject<HTMLButtonElement | null>;
+    container: HTMLElement | null;
   }>();
   const newChat = (placement: Pick<SoloDraft, "project" | "starred"> = {}) => {
     if (relay.snapshot().session !== queries) return;
@@ -2602,6 +2604,10 @@ export function ChannelInventory({
                                           name: section.title,
                                           icon: section.icon,
                                           trigger,
+                                          // Opens in the side window when its menu was there.
+                                          container:
+                                            trigger.current?.ownerDocument
+                                              .body ?? null,
                                         });
                                     });
                                   }}
@@ -3276,14 +3282,21 @@ export function ChannelInventory({
           />
         )}
         {workspaceSettings && (
-          <WorkspaceSettings
-            key={workspaceSettings.id}
-            session={queries}
-            scope={scope}
-            target={{ kind: "project", ...workspaceSettings }}
-            close={() => setWorkspaceSettings(undefined)}
-            finalFocus={workspaceSettings.trigger}
-          />
+          <PortalContainer.Provider value={workspaceSettings.container}>
+            <WorkspaceSettings
+              key={workspaceSettings.id}
+              session={queries}
+              scope={scope}
+              target={{
+                kind: "project",
+                id: workspaceSettings.id,
+                name: workspaceSettings.name,
+                icon: workspaceSettings.icon,
+              }}
+              close={() => setWorkspaceSettings(undefined)}
+              finalFocus={workspaceSettings.trigger}
+            />
+          </PortalContainer.Provider>
         )}
         {creatingSection && (
           <NewWorkspace

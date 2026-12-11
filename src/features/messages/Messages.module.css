@@ -2517,7 +2517,7 @@ html[data-keyboard-navigation] .replyBranchCollapse:focus-visible {
     .audienceRow *,
     .relayedRow *
   )
-  > :is([data-link-previews], [data-message-attachments])
+  > :is([data-link-previews], [data-large-rail], [data-message-attachments])
   > :last-child,
 :where(.replyItem)
   .messageContent

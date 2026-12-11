@@ -13,10 +13,12 @@ import { ActivityExpansion } from "./ActivityExpansion";
 import { ActivityGroupPreview } from "./ActivityGroupPreview";
 import {
   activityPresentation,
+  workAnchors,
   useActivityHistorySnapshot,
   useStableRowActivity,
 } from "./activity-presentation";
 import { activityRuns, relayedRuns } from "./activity-groups";
+import { useWorkPlaces } from "../conversation/typing-presentation";
 import { RelayedRunPreview } from "./RelayedRunPreview";
 import { DayDivider } from "./MessageTimestamp";
 import { MessageLoading } from "./MessageLoading";
@@ -1802,6 +1804,41 @@ function ThreadMessages({
       ),
     [tree, activitySnapshot, agentPubkeys, rootId, loadedRows],
   );
+  // The rows this thread mounts, from top to bottom, as `renderReplies` draws
+  // them: a branch under its parent while it is open, and none of a folded
+  // run of relayed messages.
+  const displayedRows = useMemo(() => {
+    const ids = snapshot.root ? [snapshot.root.id] : [];
+    const level = (parent: string | undefined) => {
+      const siblings = tree.children.get(parent) ?? [];
+      const folded = new Set(
+        relayedRuns(siblings, lineRow ?? undefined)
+          .map((run) => run.ids)
+          .filter(
+            (run) =>
+              run.every((id) => !tree.children.get(id)?.length) &&
+              !run.some((id) => expandedActivity.has(id)),
+          )
+          .flat(),
+      );
+      for (const row of siblings) {
+        if (folded.has(row.id)) continue;
+        ids.push(row.id);
+        if (expanded.has(row.id)) level(row.id);
+      }
+    };
+    level(undefined);
+    return ids;
+  }, [snapshot.root, tree, lineRow, expanded, expandedActivity]);
+  // One answer for the whole thread, as an agent's running work shows under
+  // its latest message displayed below the request, at whichever level: a
+  // request in a branch is followed by a reply at the top level, and a
+  // request there by a reply in its branch.
+  const workPlaces = useMemo(
+    () => workAnchors(loadedRows, agentPubkeys, displayedRows),
+    [loadedRows, agentPubkeys, displayedRows],
+  );
+  useWorkPlaces(session, channelId, rootId, workPlaces.places);
   const liveAgents = useLiveConversationAgents(session, channelId, rootId);
   const lastMessage = publicMessageNeighbor(rows, rows.length, -1);
   // With no reply yet, the root is the thread's latest message.
@@ -2466,6 +2503,11 @@ function ThreadMessages({
               `replied:${row.id}`,
               presentation.repliedAgents.get(row.id),
             )}
+            anchoredAgents={stableActivity.agents(
+              `anchored:${row.id}`,
+              workPlaces.after.get(row.id),
+            )}
+            anchorsWork={workPlaces.rows.has(row.id)}
             stoppedRequest={requestId ? requestRows.get(requestId) : undefined}
             recordedActivity={stableActivity.activity(
               row.id,
@@ -3043,6 +3085,10 @@ function ThreadMessages({
                     repliedAgents={stableActivity.agents(
                       `replied:${snapshot.root.id}`,
                       rootReplies.repliedAgents.get(snapshot.root.id),
+                    )}
+                    anchoredAgents={stableActivity.agents(
+                      `anchored:${snapshot.root.id}`,
+                      workPlaces.after.get(snapshot.root.id),
                     )}
                     recordedActivity={stableActivity.activity(
                       snapshot.root.id,

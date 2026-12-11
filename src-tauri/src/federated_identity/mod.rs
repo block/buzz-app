@@ -332,6 +332,8 @@ fn is_bound_record(raw: &[u8]) -> bool {
 /// Deletes the device key a stored session record names, for a wipe that
 /// removes the record without restoring it: nothing else names the key then.
 /// A record that does not parse, or names no key, has none to delete.
+/// Only macOS stores device keys.
+#[cfg(target_os = "macos")]
 fn retire_stored_key(raw: &[u8]) -> Result<(), &'static str> {
     #[derive(Deserialize)]
     struct Stored {

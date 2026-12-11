@@ -3441,6 +3441,10 @@ export function relayBrokerPlugin({
               typeof filters?.name !== "string" ||
               !filters.name.trim() ||
               filters.name.length > 100 ||
+              (filters.handle !== undefined &&
+                (typeof filters.handle !== "string" ||
+                  !filters.handle.trim() ||
+                  filters.handle.length > 100)) ||
               typeof filters?.picture !== "string" ||
               !validProfilePicture(filters.picture) ||
               (filters.about !== undefined &&
@@ -3454,7 +3458,7 @@ export function relayBrokerPlugin({
             // Preserve fields this small editor does not expose.
             const content = {
               ...(filters.existing ?? {}),
-              name: filters.name.trim(),
+              name: (filters.handle ?? filters.name).trim(),
               display_name: filters.name.trim(),
               picture: filters.picture,
               about:
@@ -3470,8 +3474,11 @@ export function relayBrokerPlugin({
               {
                 kind: 0,
                 content: JSON.stringify(content),
-                tags: [],
-                created_at: Math.floor(Date.now() / 1000),
+                tags: filters.protected === true ? [["-"]] : [],
+                // Just after the kind:0 it replaces, so it never ties and loses.
+                created_at: Number.isSafeInteger(filters.after)
+                  ? Math.max(Math.floor(Date.now() / 1000), filters.after + 1)
+                  : Math.floor(Date.now() / 1000),
               },
               key,
             );

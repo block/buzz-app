@@ -3,7 +3,7 @@ import {
   createLocalAgentActivity,
   REPLY_CORRELATION_MS,
 } from "../agents/local-activity";
-import { Profiler, StrictMode } from "react";
+import { Profiler, StrictMode, useEffect, useState } from "react";
 import { ExpandedActivityGroupContext } from "./ActivityDisclosure";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { bytesToHex } from "nostr-tools/utils";
@@ -55,6 +55,7 @@ import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { ConversationPresentation } from "../conversation/ConversationPresentation";
 import { createMediaSeek } from "./collapsed-media";
 import { MessageRow } from "./MessageRow";
+import { AgentResponsePreview } from "./AgentResponsePreview";
 import { OpenPinnedMessagesContext } from "./use-pins";
 import { ReportMessageProvider } from "./ReportMessageDialog";
 import { MessageContextMenus } from "./MessageActionBar";
@@ -2259,10 +2260,10 @@ it.each(["sending", "failed"] as const)(
 );
 
 // These contracts belong to the rendered row, rather than a shallow ThreadPanel fixture.
-function renderMessage(
+function messageRow(
   patch: Partial<import("./MessageRow").MessageRowProps> = {},
 ) {
-  return renderDom(
+  return (
     <MessageRow
       row={row}
       profile={undefined}
@@ -2271,8 +2272,13 @@ function renderMessage(
       day={false}
       retry={undefined}
       {...patch}
-    />,
+    />
   );
+}
+function renderMessage(
+  patch: Partial<import("./MessageRow").MessageRowProps> = {},
+) {
+  return renderDom(messageRow(patch));
 }
 
 it("keeps a pin informational outside the channel that can open its Pinned tab", async () => {
@@ -2719,6 +2725,242 @@ it("forwards replied agents and the stopped request to response accessories", ()
     expect(seen).toHaveBeenLastCalledWith(repliedAgents, request);
   } finally {
     view.unmount();
+  }
+});
+
+it("stacks onto its author's work shown under it, and is whole again when that work leaves or moves", () => {
+  const subscribe = () => () => {};
+  const channels = { channels: [], status: "ready" };
+  const noTyping: never[] = [];
+  const catalog = { entries: [] };
+  const profiles = new Map();
+  const library = { identities: [] };
+  const session = {
+    channels: { list: () => channels, subscribeList: subscribe },
+    messages: {},
+    emoji: { snapshot: () => catalog, subscribe },
+    profiles: { snapshot: () => profiles, subscribe },
+    agentChoices: { snapshot: () => library, subscribe },
+    typing: { snapshot: () => noTyping, subscribe },
+    // A focused avatar opens its profile preview, which reads this.
+    directMessages: { available: false },
+    // An agent's avatar names its presence, by an id the row has once.
+    presence: { subscribe, status: () => "online", limited: () => false },
+  } as unknown as RelaySession;
+  // What an accessory draws under the row for work the row's author still
+  // runs: `live` while it shows, `leaving` while it animates out, and
+  // nothing once the work has moved to another row. `earlier` is the same
+  // for an earlier request's work, drawn above it.
+  type Shown = "live" | "leaving" | undefined;
+  let show = (_work: Shown, _earlier?: Shown) => {};
+  function Work() {
+    const [[work, earlier], setWork] = useState<[Shown, Shown?]>([undefined]);
+    useEffect(() => {
+      show = (...shown) => setWork(shown);
+    }, []);
+    return (
+      <>
+        {earlier && (
+          <AgentResponsePreview
+            name="Mic"
+            pubkey={authorId}
+            continues={earlier}
+            // The group ends with the last work that still shows.
+            stackNext={work === "live"}
+          >
+            Working
+          </AgentResponsePreview>
+        )}
+        {work && (
+          <AgentResponsePreview name="Mic" pubkey={authorId} continues={work}>
+            Working
+          </AgentResponsePreview>
+        )}
+      </>
+    );
+  }
+  const noEntries: never[] = [];
+  const empty = { snapshot: () => noEntries, subscribe };
+  const entries = [
+    {
+      id: "activity",
+      key: "test:activity",
+      pluginId: "test",
+      revision: "1",
+      title: "Agent activity",
+      placement: "response" as const,
+      component: Work,
+    },
+  ];
+  const authorId = "ab".repeat(32);
+  const open = vi.fn(() => true);
+  const props = {
+    row: { ...row, authorId },
+    profile: { name: "Mic" },
+    onOpenLink: open,
+    canOpenLink: () => true,
+    session,
+    scope: "test",
+    layout: "thread" as const,
+    anchorsWork: true,
+    agentPubkeys: new Set([authorId]),
+    extensions: {
+      inline: empty,
+      links: empty,
+      messages: empty,
+      tools: empty,
+      accessories: { snapshot: () => entries, subscribe },
+    },
+  };
+  // jsdom has no top layer: show an open preview, so focus can enter it.
+  const showPopover = HTMLElement.prototype.showPopover;
+  HTMLElement.prototype.showPopover = function () {
+    this.style.display = "block";
+  };
+  const view = renderMessage(props);
+  try {
+    const part = (selector: string) => {
+      const node = view.container.querySelector<HTMLElement>(selector);
+      if (!node) throw new Error(`Missing ${selector}`);
+      return node;
+    };
+    const message = () => part("[data-highlight-surface]");
+    const work = () => part("[data-agent-response-preview]");
+    const avatar = (inside: HTMLElement) =>
+      within(inside).queryByRole("button", { name: "View Mic profile" });
+    // Every avatar the group draws, on the message and on its work.
+    const avatars = () =>
+      within(view.container).queryAllByRole("button", {
+        name: "View Mic profile",
+      });
+    // The first control of the one profile preview that is open.
+    const inPreview = () =>
+      screen.getByRole("button", { name: "View profile" });
+    // Alone, the message ends its own group, with its avatar.
+    expect(avatar(message())).toBeInTheDocument();
+    expect(message()).not.toHaveAttribute("data-stack-next");
+    // The work is the group's next row, as a second message from the same
+    // sender would be: the two stack, the work has no name line, and the
+    // group's one avatar, which opens the profile, is on its last row.
+    act(() => show("live"));
+    expect(message()).toHaveAttribute("data-stack-next");
+    expect(work()).toHaveAttribute("data-stack-previous");
+    expect(within(work()).queryByText("Mic")).toBeNull();
+    expect(avatar(message())).toBeNull();
+    expect(avatar(work())).toBeInTheDocument();
+    // Work that moves to another row is gone at once, and the message is
+    // whole in the same commit.
+    act(() => show(undefined));
+    expect(
+      view.container.querySelector("[data-agent-response-preview]"),
+    ).toBeNull();
+    expect(message()).not.toHaveAttribute("data-stack-next");
+    expect(avatar(message())).toBeInTheDocument();
+    // The avatar on the work opens the sender's profile, as the message's
+    // own does.
+    act(() => show("live"));
+    expect(avatar(message())).toBeNull();
+    const ends = avatar(work());
+    if (!ends) throw new Error("Missing the group's avatar");
+    act(() => ends.focus());
+    fireEvent.click(ends);
+    expect(open).toHaveBeenCalledExactlyOnceWith(
+      profileTarget(authorId, { agent: true }),
+      expect.anything(),
+    );
+    // Work that ends keeps its spacing while it leaves, with no name line.
+    // The message is whole from the start of that: the group's one avatar is
+    // its own again, and takes the focus it had on the work.
+    act(() => show("leaving"));
+    expect(message()).not.toHaveAttribute("data-stack-next");
+    expect(avatar(message())).toHaveFocus();
+    expect(avatar(work())).toBeNull();
+    expect(work()).toHaveAttribute("data-stack-previous");
+    expect(within(work()).queryByText("Mic")).toBeNull();
+    // Work that joins while the message's own avatar has the focus leaves the
+    // avatar there. The group still has one, with one presence description,
+    // and the work draws none until the focus leaves.
+    act(() => show("live"));
+    expect(avatars()).toEqual([avatar(message())]);
+    expect(avatar(message())).toHaveFocus();
+    const presence = avatar(message())?.getAttribute("aria-describedby");
+    expect(presence).toBeTruthy();
+    expect(document.querySelectorAll(`[id="${presence}"]`)).toHaveLength(1);
+    act(() => avatar(message())?.blur());
+    expect(avatars()).toEqual([avatar(work())]);
+    // The sender's very next message stacks this one onto it, and the work
+    // moves there. A stacked message draws no avatar, but the focus that was
+    // on the avatar its work drew stays in its group: the message holds its
+    // own avatar for as long as that has the focus.
+    act(() => avatar(work())?.focus());
+    expect(avatar(work())).toHaveFocus();
+    view.rerender(messageRow({ ...props, stackNext: true }));
+    act(() => show(undefined));
+    expect(message()).toHaveAttribute("data-stack-next");
+    expect(avatar(message())).toHaveFocus();
+    // Focus in the avatar's preview holds it as focus on the avatar does.
+    const held = inPreview();
+    act(() => held.focus());
+    expect(held).toHaveFocus();
+    expect(avatar(message())).toBeInTheDocument();
+    act(() => held.blur());
+    expect(avatar(message())).toBeNull();
+    // Two requests' work under the message end its group with one avatar, on
+    // the later one. When that one leaves and the other stays, the avatar,
+    // and the focus on it, go to the one that stays.
+    view.rerender(messageRow(props));
+    act(() => show("live", "live"));
+    const [stays, leaves] = view.container.querySelectorAll<HTMLElement>(
+      "[data-agent-response-preview]",
+    );
+    if (!stays || !leaves) throw new Error("Missing the work of two requests");
+    expect(avatar(stays)).toBeNull();
+    act(() => avatar(leaves)?.focus());
+    act(() => show("leaving", "live"));
+    expect(avatar(stays)).toHaveFocus();
+    expect(avatar(leaves)).toBeNull();
+    expect(avatar(message())).toBeNull();
+    // Work that leaves takes no focus that was not on its avatar.
+    act(() => avatar(stays)?.blur());
+    act(() => show(undefined));
+    expect(avatar(message())).toBeInTheDocument();
+    expect(avatar(message())).not.toHaveFocus();
+    // Focus in the preview of the avatar on the work is focus on that avatar:
+    // it returns to the message's own when the work moves.
+    act(() => show("live"));
+    act(() => avatar(work())?.focus());
+    act(() => inPreview().focus());
+    act(() => show(undefined));
+    expect(avatar(message())).toHaveFocus();
+    // A second request's work that joins below work that draws the avatar
+    // ends the group in its place. The avatar goes to it, with the focus that
+    // was on the avatar or in its preview.
+    act(() => avatar(message())?.blur());
+    act(() => show(undefined, "live"));
+    act(() => avatar(work())?.focus());
+    expect(avatar(work())).toHaveFocus();
+    act(() => show("live", "live"));
+    const below = () => {
+      const last = [
+        ...view.container.querySelectorAll<HTMLElement>(
+          "[data-agent-response-preview]",
+        ),
+      ].at(-1);
+      return last && avatar(last);
+    };
+    expect(avatars()).toEqual([below()]);
+    expect(below()).toHaveFocus();
+    // The later work moves away, and the avatar is back on the earlier one.
+    act(() => show(undefined, "live"));
+    expect(avatar(work())).toHaveFocus();
+    act(() => inPreview().focus());
+    act(() => show("live", "live"));
+    expect(avatars()).toEqual([below()]);
+    expect(below()).toHaveFocus();
+  } finally {
+    view.unmount();
+    if (showPopover) HTMLElement.prototype.showPopover = showPopover;
+    else Reflect.deleteProperty(HTMLElement.prototype, "showPopover");
   }
 });
 

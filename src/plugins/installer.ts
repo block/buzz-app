@@ -328,7 +328,13 @@ export function createPluginInstallRequests({
   };
   const emitReview = () => {
     reviewRevision++;
-    for (const listener of reviewListeners) listener();
+    for (const listener of reviewListeners) {
+      try {
+        listener();
+      } catch (error) {
+        console.error("Plugin review subscriber failed", error);
+      }
+    }
   };
   const holdReview = () => {
     reviews++;
@@ -451,7 +457,11 @@ type InstallCaller = Readonly<{
 type InstallHost = Readonly<{
   plugins: Pick<
     PluginManager,
-    "snapshot" | "subscribe" | "imports" | "installImport"
+    | "snapshot"
+    | "subscribe"
+    | "imports"
+    | "installImport"
+    | "readCurrentConfiguration"
   >;
   requests: PluginInstallRequests;
   /** `leave` returns from the Settings visit this opened, if still shown. */
@@ -716,18 +726,14 @@ export function createPluginInstallCore({
       )
         return "unavailable";
       const offers: UrlPluginUpdateOffer[] = [];
-      const seen = new Set([caller.id]);
+      const seen = new Set<string>();
       for (const offer of input) {
         if (!offer || typeof offer !== "object") return "unavailable";
-        const { installedSha256, ...source } = offer;
+        const { installedSha256: digest, ...source } = offer;
+        const installedSha256 =
+          typeof digest === "string" ? digest.toLowerCase() : "";
         const pinned = urlInstallSource(source);
-        if (
-          !pinned ||
-          seen.has(pinned.id) ||
-          typeof installedSha256 !== "string" ||
-          !sha256.test(installedSha256) ||
-          installedSha256 === pinned.sha256
-        )
+        if (!pinned || seen.has(pinned.id) || !sha256.test(installedSha256))
           return "unavailable";
         seen.add(pinned.id);
         offers.push({ ...pinned, installedSha256 });

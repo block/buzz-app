@@ -113,7 +113,11 @@ export function PluginUpdateBatchReview({
       description={
         view.stage === "done"
           ? "Unchecked updates were not applied."
-          : `Requested by ${view.origin.name}. Choose which updates to apply together. On/off settings are kept.`
+          : `Requested by ${view.origin.name}. Choose which updates to apply together. On/off settings are kept.${
+              view.stage === "review"
+                ? " Save unfinished forms and stop active plugin workers before you update. Updating an enabled plugin reloads it immediately."
+                : ""
+            }`
       }
       preventClose={updating}
       size="wide"
@@ -142,7 +146,7 @@ export function PluginUpdateBatchReview({
     >
       {view.stage === "checking" && (
         <p className="m-0 text-body" role="status">
-          Checking {view.count} {view.count === 1 ? "package" : "packages"}…
+          Checking package {view.position} of {view.count}…
         </p>
       )}
       {view.stage === "updating" && (

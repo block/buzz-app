@@ -22,6 +22,7 @@ import type {
   ImportPreview,
   PluginInfo,
   ReviewedUrlUpdate,
+  StorageResult,
 } from "../plugins/types";
 import { PluginUpdateBatchReview } from "./PluginUpdateBatchReview";
 
@@ -41,6 +42,7 @@ const plugin = (slug: string, name: string): PluginInfo => ({
 const marketplace = plugin("market", "Example Market");
 const notes = plugin("notes", "Notes");
 const boards = plugin("boards", "Boards");
+const clock = plugin("clock", "Clock");
 const command = { id: "sample", program: "sample-tool", args: [] };
 const shared = plugin("shared", "Shared lists");
 shared.manifest = {
@@ -61,7 +63,7 @@ const offer = ({ manifest }: PluginInfo) => ({
   sha256: target,
   installedSha256: old,
 });
-const initial = [marketplace, notes, boards, shared, weather];
+const initial = [marketplace, notes, boards, clock, shared, weather];
 
 function required<T>(value: T | undefined): T {
   if (value === undefined) throw new Error("Missing test fixture value");
@@ -143,8 +145,15 @@ function setup() {
       };
     return true;
   });
+  const readCurrentConfiguration = vi.fn(
+    async (): Promise<StorageResult | undefined> =>
+      state.configuration.status === "loading"
+        ? undefined
+        : state.configuration,
+  );
   const manager = {
     snapshot: () => state,
+    readCurrentConfiguration,
     imports: { url, discard },
     installImport,
     subscribe: () => () => {},
@@ -171,6 +180,8 @@ function setup() {
   return {
     requests,
     root,
+    state,
+    readCurrentConfiguration,
     openCaller,
     url,
     discard,
@@ -188,7 +199,7 @@ function setup() {
 
 afterEach(cleanup);
 
-it("declines oversized, duplicate, or self-update batches before opening a review", async () => {
+it("declines oversized, duplicate, or malformed batches before opening a review", async () => {
   const f = setup();
   f.render();
   const { installer } = await f.openCaller();
@@ -200,7 +211,7 @@ it("declines oversized, duplicate, or self-update batches before opening a revie
   for (const offers of [
     oversized,
     [offer(notes), offer(notes)],
-    [offer(marketplace)],
+    [offer(notes), { ...offer(weather), sha256: "invalid-digest" }],
   ]) {
     await expect(request(offers)).resolves.toBe("unavailable");
   }
@@ -223,7 +234,13 @@ it("reviews one exact set, leaves new access unchecked with Select all, and cont
     result = request([
       offer(notes),
       offer(boards),
-      offer(shared),
+      offer(marketplace),
+      { ...offer(clock), sha256: old.toUpperCase() },
+      {
+        ...offer(shared),
+        sha256: target.toUpperCase(),
+        installedSha256: old.toUpperCase(),
+      },
       offer(weather),
     ]);
   });
@@ -233,11 +250,21 @@ it("reviews one exact set, leaves new access unchecked with Select all, and cont
   expect(
     dialog.getByRole("button", { name: "Update 0 plugins" }),
   ).toBeDisabled();
-  expect(dialog.getByRole("checkbox", { name: "Weather" })).toHaveAttribute(
-    "aria-disabled",
-    "true",
-  );
+  for (const name of ["Weather", "Example Market", "Clock"]) {
+    expect(dialog.getByRole("checkbox", { name })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+  }
   expect(dialog.getByText("Needs a newer Buzz")).toBeVisible();
+  expect(dialog.getByText(/can't request its own update/)).toBeVisible();
+  expect(dialog.getByText(/package is already installed/)).toBeVisible();
+  const previewed = f.url.mock.calls.map(([, , review]) => review.id);
+  expect(previewed).not.toContain(marketplace.manifest.id);
+  expect(previewed).not.toContain(clock.manifest.id);
+  expect(
+    dialog.getByText(/Save unfinished forms and stop active plugin workers/),
+  ).toBeVisible();
   await user.click(
     dialog.getByRole("button", { name: /Run sample-tool \(changed\)/ }),
   );
@@ -277,6 +304,112 @@ it("reviews one exact set, leaves new access unchecked with Select all, and cont
   await f.root.fiber.dispose();
 });
 
+it.each(["unchanged", "different source", "unavailable"] as const)(
+  "reports a failed install using the native readback when it is %s",
+  async (readback) => {
+    const f = setup();
+    const { installer } = await f.openCaller();
+    f.render();
+    const request = required(installer.requestUpdateBatch);
+    let outcome!: ReturnType<typeof request>;
+    await act(async () => {
+      outcome = request([offer(notes)]);
+    });
+    const configuration = f.state.configuration;
+    if (configuration.status !== "ready")
+      throw new Error("Missing fixture catalog");
+    if (readback === "unavailable") {
+      f.readCurrentConfiguration.mockResolvedValueOnce(undefined);
+    } else if (readback === "different source") {
+      f.readCurrentConfiguration.mockResolvedValueOnce({
+        ...configuration,
+        catalog: {
+          ...configuration.catalog,
+          plugins: configuration.catalog.plugins.map((p) =>
+            p === notes
+              ? {
+                  ...p,
+                  updateSource: {
+                    url: `${source}/replacement.json`,
+                    sha256: old,
+                  },
+                }
+              : p,
+          ),
+        },
+      });
+    }
+    f.installImport.mockImplementationOnce(async () => {
+      f.state.error = "The managed policy pins a different version.";
+      return false;
+    });
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "Select plugin updates" }),
+    );
+    const user = userEvent.setup();
+    await user.click(dialog.getByRole("checkbox", { name: "Notes" }));
+    await user.click(dialog.getByRole("button", { name: "Update 1 plugin" }));
+    const results = within(
+      await screen.findByRole("dialog", { name: "Plugin update results" }),
+    );
+    const status =
+      readback === "unchanged" ? "Not updated" : "Update not confirmed";
+    expect(
+      results.getByText(
+        `${status}. The managed policy pins a different version.`,
+      ),
+    ).toBeVisible();
+    await user.click(results.getByRole("button", { name: "Done" }));
+    await expect(outcome).resolves.toBe("completed");
+    await f.root.fiber.dispose();
+  },
+);
+
+it.each(["review", "updating"] as const)(
+  "settles and releases the review after a host listener throws during %s and cleanup",
+  async (stage) => {
+    const f = setup();
+    const logError = vi.spyOn(console, "error").mockImplementation(() => {});
+    let reviewing!: () => void;
+    const review = new Promise<void>((resolve) => {
+      reviewing = resolve;
+    });
+    const unsubscribe = f.requests.urlUpdates.subscribe(() => {
+      const view = f.requests.urlUpdates.snapshot();
+      if (
+        !view ||
+        (view.stage === stage &&
+          (view.stage !== "updating" || view.position === 2))
+      )
+        throw new Error("Fixture listener failed");
+      if (view.stage === "review") reviewing();
+    });
+    try {
+      const { installer } = await f.openCaller();
+      const outcome = required(installer.requestUpdateBatch)([
+        offer(notes),
+        offer(boards),
+      ]);
+      if (stage === "updating") {
+        await review;
+        f.requests.urlUpdates.confirm([notes.manifest.id, boards.manifest.id]);
+      }
+      await expect(outcome).resolves.toBe(
+        stage === "review" ? "unavailable" : "completed",
+      );
+      expect(f.requests.urlUpdates.snapshot()).toBeUndefined();
+      expect(f.installImport).toHaveBeenCalledTimes(stage === "review" ? 0 : 1);
+      const release = f.requests.tryHoldReview();
+      expect(release).toBeTypeOf("function");
+      release?.();
+    } finally {
+      unsubscribe();
+      logError.mockRestore();
+      await f.root.fiber.dispose();
+    }
+  },
+);
+
 it("releases a cancelled request only after its native preview settles, without writing or starting a sibling", async () => {
   const f = setup();
   const firstPreview = required(f.url.getMockImplementation());
@@ -299,7 +432,7 @@ it("releases a cancelled request only after its native preview settles, without 
     await screen.findByRole("dialog", { name: "Select plugin updates" }),
   );
   try {
-    expect(dialog.getByText("Checking 2 packages…")).toBeVisible();
+    expect(dialog.getByRole("status")).toHaveTextContent("1 of 2");
     await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
     await expect(request([offer(notes)])).resolves.toBe("unavailable");
     expect(f.requests.tryHoldReview()).toBeUndefined();

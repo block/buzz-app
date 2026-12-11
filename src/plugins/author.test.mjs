@@ -572,6 +572,8 @@ import type {
   Context,
   PluginInstallationArtifactHash,
   PluginInstaller,
+  PluginUpdateBatchOutcome,
+  UrlPluginUpdateOffer,
 } from "@buzz/author";
 type OptionalArtifactHash = {} extends Pick<
   PluginInstaller,
@@ -580,6 +582,16 @@ type OptionalArtifactHash = {} extends Pick<
   ? true
   : false;
 const artifactHashRemainsOptional: OptionalArtifactHash = true;
+type OptionalUpdateBatch = {} extends Pick<PluginInstaller, "requestUpdateBatch">
+  ? true
+  : false;
+const updateBatchRemainsOptional: OptionalUpdateBatch = true;
+const updateOffer: UrlPluginUpdateOffer = {
+  id: "example.plugin",
+  url: "https://example.test/next.json",
+  sha256: "b".repeat(64),
+  installedSha256: "a".repeat(64),
+};
 const availableHash: PluginInstallationArtifactHash = {
   status: "available",
   sha256: "a".repeat(64),
@@ -587,8 +599,15 @@ const availableHash: PluginInstallationArtifactHash = {
 const absentHash: PluginInstallationArtifactHash = { status: "absent" };
 const unavailableHash: PluginInstallationArtifactHash = { status: "unavailable" };
 export function observePlugin(ctx: Context) {
-  const installer = ctx.reflect.get("pluginInstaller");
+  const installer: Context["pluginInstaller"] = ctx.reflect.get("pluginInstaller");
   const hash = installer?.getInstallationArtifactHash?.("example.plugin");
+  const review: Promise<PluginUpdateBatchOutcome> | undefined =
+    installer?.requestUpdateBatch?.([updateOffer]);
+  installer?.requestUpdateBatch?.([
+    // @ts-expect-error The current installation's digest is required too.
+    { id: updateOffer.id, url: updateOffer.url, sha256: updateOffer.sha256 },
+  ]);
+  void [review, updateBatchRemainsOptional];
   if (hash?.status === "available") {
     const sha256: string = hash.sha256;
     void sha256;

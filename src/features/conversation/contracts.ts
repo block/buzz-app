@@ -430,10 +430,11 @@ export type GutterMark = Readonly<{
   matches(message: ChannelMessage): boolean;
   /** The host draws the kind badge on single marks and in hover rows. */
   badge: ComponentType<{ className?: string }>;
-  /** Opens a matching thread from a Command/Control-click on a single mark, a
-   * hover-card row, or a title line in the expanded tray. Return true after
-   * opening the destination; other results fall back to the host thread.
-   * Reply and the reply count still open the host thread. */
+  /** Opens a matching thread from a click on a single mark, a hover-card row,
+   * or a title line in the expanded tray. Return true after opening the
+   * destination. Other results expand a single mark (Command/Control-click
+   * opens the host thread) and open the host thread elsewhere. Reply and the
+   * reply count still open the host thread. */
   open?(message: ChannelMessage): boolean;
 }>;
 

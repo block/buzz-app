@@ -297,3 +297,78 @@ it("shows one face per author, counts the threads without one, and opens rows an
     HTMLElement.prototype.showPopover = showPopover;
   }
 });
+
+it("opens a single thread's destination on a plain click or Enter, and expands otherwise", async () => {
+  const owner = createRelaySession(null);
+  const open = vi.fn((_message: ChannelMessage) => true);
+  const fallback = vi.fn();
+  const toggle = vi.fn();
+  const task: Contribution<GutterMark> = {
+    id: "task",
+    key: "example/task",
+    pluginId: "example",
+    revision: "one",
+    title: "Task",
+    matches: () => true,
+    badge: SubtaskIcon,
+    open,
+  };
+  const view = (
+    rows: readonly ChannelMessage[],
+    entries: readonly Contribution<GutterMark>[] = [task],
+  ) => (
+    <ol>
+      <li>
+        <GutterMarkRun
+          rows={rows}
+          session={owner.session}
+          profiles={new Map([["author", { name: "Avery" }]])}
+          agentPubkeys={new Set()}
+          viewer="viewer"
+          expanded={false}
+          onToggle={toggle}
+          onOpenThread={fallback}
+          renderHistory={() => null}
+          gutterMarks={{ snapshot: () => entries, subscribe: () => () => {} }}
+        />
+      </li>
+    </ol>
+  );
+  try {
+    const user = userEvent.setup();
+    const result = render(view([row]));
+    const mark = screen.getByRole("button", {
+      name: "Avery Task: Plan the launch",
+    });
+    // It navigates, so it announces no tray.
+    expect(mark).not.toHaveAttribute("aria-expanded");
+    await user.click(mark);
+    expect(open).toHaveBeenLastCalledWith(row);
+    mark.focus();
+    await user.keyboard("{Enter}");
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(toggle).not.toHaveBeenCalled();
+    expect(fallback).not.toHaveBeenCalled();
+
+    open.mockReturnValueOnce(false);
+    await user.click(mark);
+    expect(toggle).toHaveBeenCalledOnce();
+    expect(fallback).not.toHaveBeenCalled();
+
+    toggle.mockClear();
+    open.mockClear();
+    const { open: _open, ...plain } = task;
+    result.rerender(view([row], [plain]));
+    expect(mark).toHaveAttribute("aria-expanded", "false");
+    await user.click(mark);
+    expect(toggle).toHaveBeenCalledOnce();
+
+    toggle.mockClear();
+    result.rerender(view([row, { ...row, id: "another" }]));
+    await user.click(screen.getByRole("button", { name: "2 updates" }));
+    expect(toggle).toHaveBeenCalledOnce();
+    expect(open).not.toHaveBeenCalled();
+  } finally {
+    owner.dispose();
+  }
+});

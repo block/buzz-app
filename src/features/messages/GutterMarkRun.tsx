@@ -132,18 +132,22 @@ export function GutterMarkRun({
     );
   const title = (row: ChannelMessage) => threadTitleText(row.content);
   /** The matching mark's destination first, then the host thread. */
-  const openRow = (row: ChannelMessage) => {
-    let opened = false;
+  /** Whether the matching mark opened its own destination. */
+  const openMark = (row: ChannelMessage) => {
     try {
-      opened =
+      return (
         matchingGutterMark(
           gutterMarks?.snapshot() ?? contributions,
           row,
-        )?.open?.(row) === true;
+        )?.open?.(row) === true
+      );
     } catch {
-      /* A failed optional destination leaves the host thread. */
+      /* A failed optional destination falls back to the host. */
+      return false;
     }
-    if (!opened) onOpenThread?.(row.id, row.id);
+  };
+  const openRow = (row: ChannelMessage) => {
+    if (!openMark(row)) onOpenThread?.(row.id, row.id);
   };
   const latest = useRef({ rows, openRow });
   useLayoutEffect(() => {
@@ -465,6 +469,8 @@ export function GutterMarkRun({
         if (!item) return null;
         const contribution = matchingGutterMark(contributions, item);
         const faces = gutterFaces(items);
+        // A single thread with a destination opens it instead of the tray.
+        const opensMark = items.length === 1 && !!contribution?.open;
         const overflow = gutterOverflow(items, faces);
         return (
           <PreviewCard
@@ -497,7 +503,7 @@ export function GutterMarkRun({
                 }
                 className={styles.mark}
                 style={{ "--gutter-slide": `${gap[side]}px` } as CSSProperties}
-                aria-expanded={expanded}
+                aria-expanded={opensMark && !expanded ? undefined : expanded}
                 aria-controls={expanded ? trayId : undefined}
                 aria-label={
                   items.length === 1
@@ -516,6 +522,8 @@ export function GutterMarkRun({
                     return;
                   }
                   setPreview(undefined);
+                  // A refused destination expands, like a plain thread.
+                  if (opensMark && openMark(item)) return;
                   onToggle();
                 }}
               >

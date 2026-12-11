@@ -3885,7 +3885,10 @@ it("a validation with no result yet is sent again with the same request id until
       requestId,
       outcome: next,
       replayed: next === "failure",
-      detail: next === "failure" ? "3 rows differ" : "validation started",
+      detail:
+        next === "failure"
+          ? "3 rows differ"
+          : "another validation of this backfill is running",
       backfill: backfillRow({ state: "completed" }),
     });
   };
@@ -3895,7 +3898,7 @@ it("a validation with no result yet is sent again with the same request id until
   );
   fireEvent.click(await screen.findByRole("button", { name: "Send again" }));
   expect(
-    await screen.findByText(/no validation result \(validation started\)/),
+    await screen.findByText(/no validation result \(another validation of this backfill is running\)/),
   ).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Send again" }));
   expect(

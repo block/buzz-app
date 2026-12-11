@@ -431,15 +431,13 @@ export function ambiguous(failure: StaffFailure) {
 }
 
 /**
- * The `current_state` details for a backfill validation that may still be
- * running (relay `buzz-db` `store/backfill/operator.rs`). Any other detail
- * (never started, not in the build, a step error, the time bound) repeats on
- * every resend, so it settles the request.
+ * The `current_state` detail for a backfill validation that may still be
+ * running (relay `buzz-db` `store/backfill/operator.rs` `VALIDATION_BUSY`).
+ * A resend of a running validation gets this answer. Any other detail (never
+ * started, not in the build, a step error, the time bound) repeats on every
+ * resend, so it settles the request.
  */
-const VALIDATION_RUNNING = new Set([
-  "validation started",
-  "another validation of this backfill is running",
-]);
+const VALIDATION_RUNNING = "another validation of this backfill is running";
 
 /**
  * Also unresolved, so retried with the same request: a `pending` direct
@@ -458,8 +456,7 @@ export function unresolved(outcome: StaffOutcome<unknown>) {
     value?.state === "pending" ||
     (value?.action === "validate" &&
       value.outcome === "current_state" &&
-      typeof value.detail === "string" &&
-      VALIDATION_RUNNING.has(value.detail))
+      value.detail === VALIDATION_RUNNING)
   );
 }
 

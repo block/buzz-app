@@ -1150,6 +1150,7 @@ function Webhooks({
     sources?.map((source) => [source.agent, source.name]),
   );
   const [selected, setSelected] = useState<string>();
+  const [opened, setOpened] = useState(false);
   const [draft, setDraft] = useState(0);
   const created = useRef(false);
   const mine = (entries ?? []).map(
@@ -1259,6 +1260,7 @@ function Webhooks({
           created.current = false;
           setDraft((count) => count + 1);
         }
+        setOpened(true);
         setSelected(CREATE);
       }),
     [create],
@@ -1273,6 +1275,18 @@ function Webhooks({
             : "Integrations"}
         </h3>
         <ul>
+          {opened && (
+            <li>
+              <button
+                type="button"
+                className={styles.row}
+                aria-current={creating || undefined}
+                onClick={() => setSelected(CREATE)}
+              >
+                <span className={styles.rowName}>New webhook</span>
+              </button>
+            </li>
+          )}
           {sorted.map((integration) => (
             <li key={integration.id}>
               <button

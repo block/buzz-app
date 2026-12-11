@@ -328,6 +328,11 @@ async function setup({
 }
 
 const pressHotkey = () => act(() => hotkey.fire());
+const listedRows = () =>
+  within(integrations())
+    .getAllByRole("button")
+    .map((row) => row.textContent)
+    .filter((name) => name !== "New webhook");
 const delivery = () =>
   screen.queryByText(/^Webhook (created|registered)$/)?.textContent ?? "";
 const ready = () => screen.findByRole("combobox", { name: "Provider" });
@@ -1050,9 +1055,7 @@ function expectIncomplete() {
       "There are no webhooks in this community yet.",
     ),
   ).toBeNull();
-  const rows = within(integrations())
-    .getAllByRole("button")
-    .map((row) => row.textContent);
+  const rows = listedRows();
   expect(
     rows.filter((row) => /Deploys|Removed|Retired/.test(row ?? "")),
   ).toEqual([]);
@@ -1068,11 +1071,7 @@ async function retryAndComplete() {
     name: "2 integrations",
   });
   expect(within(integrations()).queryByRole("alert")).toBeNull();
-  expect(
-    within(integrations())
-      .getAllByRole("button")
-      .map((row) => row.textContent),
-  ).toEqual(COMPLETE);
+  expect(listedRows()).toEqual(COMPLETE);
 }
 
 const otherRead = (read: Read): Read =>
@@ -1083,11 +1082,7 @@ it("lists the community once every read succeeds", async () => {
   await within(integrations()).findByRole("heading", {
     name: "2 integrations",
   });
-  expect(
-    within(integrations())
-      .getAllByRole("button")
-      .map((row) => row.textContent),
-  ).toEqual(COMPLETE);
+  expect(listedRows()).toEqual(COMPLETE);
 });
 
 it.each(READS)(
@@ -1150,11 +1145,7 @@ it.each(READS)(
     await within(integrations()).findByRole("heading", {
       name: "2 integrations",
     });
-    expect(
-      within(integrations())
-        .getAllByRole("button")
-        .map((row) => row.textContent),
-    ).toEqual(COMPLETE);
+    expect(listedRows()).toEqual(COMPLETE);
   },
 );
 
@@ -1166,9 +1157,34 @@ it("offers no way to create a webhook until its shortcut is pressed", async () =
   await within(integrations()).findByRole("heading", { name: "1 integration" });
   expect(screen.queryByRole("region", { name: "Create webhook" })).toBeNull();
   expect(screen.queryByRole("button", { name: /Create webhook/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: "New webhook" })).toBeNull();
   expect(hotkey.available()).toBe(true);
   pressHotkey();
   expect(screen.getByRole("region", { name: "Create webhook" })).toBeTruthy();
+});
+
+it("keeps a way back to the form after its shortcut opened it and a webhook is selected", async () => {
+  await setup({
+    creating: false,
+    profiles: [profile(OTHER, "Deploys", OTHER_OWNER)],
+  });
+  await within(integrations()).findByRole("heading", { name: "1 integration" });
+  pressHotkey();
+  fireEvent.click(
+    within(integrations()).getByRole("button", { name: /^Deploys/ }),
+  );
+  expect(screen.queryByRole("region", { name: "Create webhook" })).toBeNull();
+  const back = within(integrations()).getByRole("button", {
+    name: "New webhook",
+  });
+  expect(back.getAttribute("aria-current")).toBeNull();
+  fireEvent.click(back);
+  expect(screen.getByRole("region", { name: "Create webhook" })).toBeTruthy();
+  expect(back.getAttribute("aria-current")).toBe("true");
+  fireEvent.click(
+    within(integrations()).getByRole("button", { name: /^Deploys/ }),
+  );
+  pressHotkey();
   expect(screen.getByRole("region", { name: "Create webhook" })).toBeTruthy();
 });
 

@@ -934,6 +934,39 @@ it("keeps the chosen agent through draft remount, first send, refused-start reco
   // The pick was for that prompt: the next New chat starts from the default.
   expect(readView("test", "solo:new-draft:agents", null)).toBeNull();
 });
+it.each([
+  ["without a Bestie, the agent it started with", null, "Outside agent"],
+  ["a Bestie stays the default over", "a".repeat(64), "Member agent"],
+])("the next New chat tags %s a sent chat", async (_title, bestie, next) => {
+  const test = setup(),
+    onStarted = vi.fn(),
+    user = userEvent.setup();
+  const session = {
+    ...test.session,
+    mainAgent: { read: async () => bestie, write: vi.fn() },
+  } as unknown as RelaySession;
+  const view = () => (
+    <SoloDraft
+      session={session}
+      scope="test"
+      extensions={withPill}
+      onStarted={onStarted}
+      onFailed={vi.fn()}
+    />
+  );
+  const first = render(view());
+  await waitFor(() => expect(sendingTo("Member agent")).toBeInTheDocument());
+  await user.click(
+    screen.getByRole("button", { name: "Send to Outside agent" }),
+  );
+  await user.type(screen.getByRole("textbox"), "Hello");
+  await user.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() => expect(onStarted).toHaveBeenCalledOnce());
+  first.unmount();
+  render(view());
+  await waitFor(() => expect(sendingTo(next)).toBeInTheDocument());
+  expect(session.mainAgent?.write).not.toHaveBeenCalled();
+});
 it("a refused start whose text names only a reference gives the pill's chosen agent back", async () => {
   const test = setup(),
     onStarted = vi.fn(),

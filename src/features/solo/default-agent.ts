@@ -85,6 +85,21 @@ export function setDefaultAgent(scope: string, pubkey: string) {
   return cache(scope, /^[0-9a-f]{64}$/.test(pubkey) ? pubkey : null);
 }
 
+/** Starting a new chat makes its agent the one later new chats tag, on this
+ * device, when the account is known to have no Bestie. Nothing is recorded
+ * while the account's choice is unread or saving, or without an account
+ * record, where the device's choice may be the Bestie itself. */
+export function rememberStartedAgent(
+  session: RelaySession,
+  scope: string,
+  pubkey: string,
+) {
+  const account = savedAgentStore(session, scope);
+  if (!account.known() || account.snapshot() !== undefined) return false;
+  if (agentChangingBestie(session)) return false;
+  return setDefaultAgent(scope, pubkey);
+}
+
 /** Abandon a failed account replacement without overwriting a newer device
  * choice made while its confirmation remained open. */
 export function restoreDefaultAgent(
@@ -454,9 +469,10 @@ export function useChosenAgent(scope: string) {
  * the chosen agent is deleted (archived), and once the account's saved choice
  * has been read, the first agent the viewer runs here, else the first they
  * can tag, becomes the main agent and is saved on this device so it doesn't
- * shift between loads. A chosen agent missing for another reason
- * is stood in for without replacing the choice. Bestie may own this choice
- * later. A requested agent, as when search opens a new chat with it, replaces
+ * shift between loads. Without a Bestie, starting a new chat with another
+ * agent makes it the choice (`rememberStartedAgent`); tagging agents in an
+ * existing chat doesn't. A chosen agent missing for another reason
+ * is stood in for without replacing the choice. A requested agent, as when search opens a new chat with it, replaces
  * that choice: it is tagged once it can be, and no other agent stands in for
  * it.
  */

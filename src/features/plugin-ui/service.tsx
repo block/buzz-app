@@ -7,6 +7,7 @@ import {
   createElement,
   isValidElement,
   type ReactElement,
+  type ReactNode,
   type RefObject,
   useRef,
   useSyncExternalStore,
@@ -51,6 +52,7 @@ import {
 import { Field, plugin as field } from "../../shared/design-system/ui/Field";
 import {
   IconButton,
+  type IconButtonProps,
   plugin as iconButton,
 } from "../../shared/design-system/ui/IconButton";
 import { Input, plugin as input } from "../../shared/design-system/ui/Input";
@@ -261,9 +263,27 @@ function checked<Contract, Extra extends PropertyKey = never>() {
 }
 
 /**
+ * An icon trigger with its hint on the button itself, as `Button`'s `title`
+ * puts it, so the hint describes the button and hides under its open popup.
+ */
+function HintedIconButton({
+  tooltip,
+  ...props
+}: IconButtonProps & { tooltip: ReactNode }) {
+  const button = <IconButton {...props} />;
+  return tooltip ? (
+    <Tooltip content={tooltip} disableHoverablePopup>
+      {button}
+    </Tooltip>
+  ) : (
+    button
+  );
+}
+
+/**
  * A popup's own trigger: a quiet button with `label`, else an icon button
- * named by `aria-label` and showing it as a tooltip unless `tooltip` is
- * `false`, else a quiet button showing that name.
+ * named by `aria-label` with a tooltip (`tooltip`, else that name, or none for
+ * `false`), else a quiet button showing that name.
  */
 function triggerButton(
   props: Readonly<{
@@ -279,10 +299,15 @@ function triggerButton(
   const name = str(props["aria-label"]);
   const disabled = props.disabled === true;
   const icon = isValidElement(props.icon) ? props.icon : fallbackIcon;
+  const { tooltip } = props;
+  const own =
+    (typeof tooltip === "string" && tooltip.trim() !== "") ||
+    isValidElement(tooltip);
+  const hint = tooltip === false ? undefined : own ? tooltip : name;
   return label === undefined && icon !== undefined ? (
-    <IconButton
+    <HintedIconButton
       aria-label={name ?? ""}
-      title={props.tooltip === false ? undefined : name}
+      tooltip={hint}
       icon={icon}
       disabled={disabled}
     />

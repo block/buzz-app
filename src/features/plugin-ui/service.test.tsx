@@ -259,7 +259,7 @@ it("lets a plugin offer actions in a host menu that leads to a dialog", async ()
   expect(trigger).toHaveFocus();
 });
 
-it("lets a plugin leave out an icon trigger's tooltip to show its own", async () => {
+it("lets a plugin set or leave out an icon trigger's tooltip, which describes it", async () => {
   const loose = pluginUi as unknown as Record<
     "Menu" | "Popover",
     (props: Record<string, unknown>) => ReturnType<typeof h>
@@ -272,9 +272,11 @@ it("lets a plugin leave out an icon trigger's tooltip to show its own", async ()
     const { unmount } = render(
       h(loose[control], { "aria-label": "Snooze", items: [], ...props }),
     );
-    act(() => screen.getByRole("button", { name: "Snooze" }).focus());
+    const trigger = screen.getByRole("button", { name: "Snooze" });
+    act(() => trigger.focus());
     await act(() => vi.advanceTimersByTimeAsync(0));
     const text = screen.queryByRole("tooltip")?.textContent ?? null;
+    if (text !== null) expect(trigger).toHaveAccessibleDescription(text);
     unmount();
     return text;
   };
@@ -283,10 +285,19 @@ it("lets a plugin leave out an icon trigger's tooltip to show its own", async ()
     const icon = h("svg");
     expect(await hint("Menu", {})).toBe("Snooze");
     expect(await hint("Popover", { icon })).toBe("Snooze");
+    expect(await hint("Menu", { tooltip: "Snooze until later" })).toBe(
+      "Snooze until later",
+    );
+    expect(
+      await hint("Popover", {
+        icon,
+        tooltip: h("span", null, h("strong", null, "Snooze"), " until later"),
+      }),
+    ).toBe("Snooze until later");
     expect(await hint("Menu", { tooltip: false })).toBeNull();
     expect(await hint("Popover", { icon, tooltip: false })).toBeNull();
     // A malformed value keeps the default.
-    expect(await hint("Menu", { tooltip: "no" })).toBe("Snooze");
+    expect(await hint("Menu", { tooltip: 5 })).toBe("Snooze");
   } finally {
     vi.useRealTimers();
   }

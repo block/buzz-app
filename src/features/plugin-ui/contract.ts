@@ -190,12 +190,16 @@ export type PluginMenuProps = Readonly<
     disabled?: boolean | undefined;
     /** Default `start`. `end` lines the menu up with the trigger's end edge. */
     align?: "start" | "end" | undefined;
-    /** Default `true`: an icon-only trigger shows its name as a tooltip. `false`
-     * leaves it out, for a plugin that shows its own tooltip around the control. */
-    tooltip?: boolean | undefined;
+    /**
+     * An icon-only trigger's tooltip, such as its name and what it does, in
+     * place of its name. The host hides it while the popup is open and gives
+     * it to assistive technology as the trigger's description. `false` shows
+     * none; a tooltip you draw around the control gets neither of those.
+     */
+    tooltip?: ReactNode;
   } & (
     | { label: string; "aria-label"?: string | undefined }
-    /** Without a visible `label`, the trigger is an icon button with this name and hint. */
+    /** Without a visible `label`, the trigger is an icon button with this name. */
     | { label?: undefined; "aria-label": string }
   )
 >;
@@ -538,9 +542,13 @@ export type PluginPopoverProps = Readonly<
     /** Shown before `label`, or alone. */
     icon?: ReactElement | undefined;
     disabled?: boolean | undefined;
-    /** Default `true`: an icon-only trigger shows its name as a tooltip. `false`
-     * leaves it out, for a plugin that shows its own tooltip around the control. */
-    tooltip?: boolean | undefined;
+    /**
+     * An icon-only trigger's tooltip, such as its name and what it does, in
+     * place of its name. The host hides it while the popup is open and gives
+     * it to assistive technology as the trigger's description. `false` shows
+     * none; a tooltip you draw around the control gets neither of those.
+     */
+    tooltip?: ReactNode;
     /** Default `bottom`. */
     side?: "top" | "right" | "bottom" | "left" | undefined;
     /** Default `start`. */

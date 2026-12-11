@@ -1470,7 +1470,7 @@ pub fn run() {
                 webview.state::<Huddles>().stop_all();
                 input_mute::release();
                 webview.state::<federated_identity::access::Registrations>().clear();
-                webview.state::<federated_identity::socket::Sockets>().clear();
+                webview.state::<federated_identity::socket::Sockets>().clear_for("main");
                 webview.state::<federated_identity::FederatedIdentity>().clear_discoveries();
                 webview.state::<HostProcesses>().stop_all();
                 webview.state::<managed::ManagedLocks>().page_load();
@@ -1482,11 +1482,22 @@ pub fn run() {
                     credentials.page_load();
                 }
             }
+            // The side window's sockets end with its page; main's stay up.
+            if webview.label() == popout_window::SIDE_LABEL && matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                webview.state::<federated_identity::socket::Sockets>().clear_for(popout_window::SIDE_LABEL);
+            }
             browser::page_load(webview, payload);
         })
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed | tauri::WindowEvent::CloseRequested { .. }) { window.state::<pairing::Pairing>().cancel_all(); }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) { window.state::<relay::Spools>().cancel_all(&window.state::<relay::Uploads>()); }
+            // The side window leans on main for agents, notifications and Stop, so it closes with it.
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                if let Some(side) = window.app_handle().get_webview_window(popout_window::SIDE_LABEL) { let _ = side.close(); }
+            }
+            if window.label() == popout_window::SIDE_LABEL && matches!(event, tauri::WindowEvent::Destroyed) {
+                window.state::<federated_identity::socket::Sockets>().clear_for(popout_window::SIDE_LABEL);
+            }
             // The plugin updates its cached geometry here, for its next file save.
             window_state::window_event(window, event);
             #[cfg(target_os = "macos")]

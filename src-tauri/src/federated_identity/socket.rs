@@ -16,6 +16,8 @@ use tokio_tungstenite::tungstenite::{
 use tokio_util::sync::CancellationToken;
 
 struct Connection {
+    /// The window whose page opened it; its reload ends only that page's sockets.
+    owner: String,
     relay: String,
     stop: CancellationToken,
     sender: mpsc::Sender<String>,
@@ -33,6 +35,19 @@ impl Sockets {
         {
             connection.stop.cancel();
         }
+    }
+    /// Ends the sockets one window's page opened.
+    pub(crate) fn clear_for(&self, owner: &str) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|_, connection| {
+                let keep = connection.owner != owner;
+                if !keep {
+                    connection.stop.cancel();
+                }
+                keep
+            });
     }
 }
 #[derive(Clone, Serialize)]
@@ -63,7 +78,8 @@ pub(crate) enum SocketMode {
 }
 
 #[tauri::command]
-pub(crate) async fn relay_socket_connect(
+pub(crate) async fn relay_socket_connect<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
     sockets: tauri::State<'_, Sockets>,
     fi: tauri::State<'_, FederatedIdentity>,
     identity: tauri::State<'_, IdentityHost>,
@@ -88,6 +104,7 @@ pub(crate) async fn relay_socket_connect(
         live.insert(
             id.clone(),
             Connection {
+                owner: webview.label().to_string(),
                 relay: relay.clone(),
                 stop: stop.clone(),
                 sender,

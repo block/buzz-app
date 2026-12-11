@@ -22,7 +22,8 @@ import { Button } from "../../shared/design-system/ui/Button";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import type { ChannelMessage } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { EmptyState } from "../../shared/design-system/ui/EmptyState";
 import {
   openConversationWindow,
   type WindowTarget,
@@ -97,7 +98,9 @@ export function SideWindowItem({
   const inSide = useSyncExternalStore(sideWindowSections.subscribe, () =>
     sideWindowSections.has(scope, sectionKey),
   );
-  const open = useSyncExternalStore(sideWindow.subscribe, sideWindow.isOpen);
+  const open = useSyncExternalStore(sideWindow.subscribe, () =>
+    sideWindow.shows(scope),
+  );
   // Set aside while the window is closed: the item reopens it.
   const shown = inSide && open;
   return (
@@ -136,9 +139,19 @@ export function SideWindowMenu({
   session: RelaySession;
   scope: string;
 }) {
-  // The side window only offers its way back; main picks what it shows.
-  if (secondaryWindow)
-    return (
+  if (secondaryWindow) return <SideWindowBar scope={scope} />;
+  return <MainSideWindowMenu session={session} scope={scope} />;
+}
+
+/** The side window only offers its way back; main picks what it shows. It
+ * tells main which community it shows, so main sets aside only those sections. */
+function SideWindowBar({ scope }: { scope: string }) {
+  useEffect(() => sideWindow.showing(scope), [scope]);
+  const chosen = useSyncExternalStore(sideWindowSections.subscribe, () =>
+    sideWindowSections.snapshot(scope),
+  );
+  return (
+    <>
       <Button
         variant="ghost"
         size="sm"
@@ -148,8 +161,17 @@ export function SideWindowMenu({
         <ArrowsInIcon size={14} aria-hidden="true" />
         Pop back in
       </Button>
-    );
-  return <MainSideWindowMenu session={session} scope={scope} />;
+      {!chosen.length && (
+        <EmptyState
+          frame="none"
+          level={4}
+          icon={<ArrowSquareOutIcon size={20} aria-hidden="true" />}
+          title="Nothing popped out here"
+          description="Pick this community's sections from Side window in the main window."
+        />
+      )}
+    </>
+  );
 }
 
 function MainSideWindowMenu({
@@ -258,9 +280,8 @@ export function SideWindowCard({
   const chosen = useSyncExternalStore(sideWindowSections.subscribe, () =>
     sideWindowSections.snapshot(scope),
   );
-  const windowOpen = useSyncExternalStore(
-    sideWindow.subscribe,
-    sideWindow.isOpen,
+  const windowOpen = useSyncExternalStore(sideWindow.subscribe, () =>
+    sideWindow.shows(scope),
   );
   const sections = useMemo(
     () =>

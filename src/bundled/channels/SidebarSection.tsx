@@ -233,9 +233,8 @@ export function SidebarSection({
   const inSide = useSyncExternalStore(sideWindowSections.subscribe, () =>
     sideScope ? sideWindowSections.has(sideScope, sectionKey) : false,
   );
-  const sideOpen = useSyncExternalStore(
-    sideWindow.subscribe,
-    sideWindow.isOpen,
+  const sideOpen = useSyncExternalStore(sideWindow.subscribe, () =>
+    sideScope ? sideWindow.shows(sideScope) : false,
   );
   const moved = !secondaryWindow && inSide && sideOpen;
   const sideMount = useSyncExternalStore(

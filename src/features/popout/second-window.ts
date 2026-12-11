@@ -33,7 +33,7 @@ if (secondaryWindow && typeof document !== "undefined")
 
 type Message =
   | { type: "ping" }
-  | { type: "open" }
+  | { type: "open"; scope?: string | undefined }
   | { type: "closed" }
   | { type: "close" }
   | { type: "focus" };
@@ -42,11 +42,14 @@ const channelName = "buzz.side-window";
 type Listener = () => void;
 const listeners = new Set<Listener>();
 let open = secondaryWindow;
+/** The community the side window's sidebar shows, as its sidebar scope. */
+let shown: string | undefined;
 let channel: BroadcastChannel | undefined;
 
-function setOpen(next: boolean) {
-  if (open === next) return;
+function setOpen(next: boolean, scope = next ? shown : undefined) {
+  if (open === next && shown === scope) return;
   open = next;
+  shown = scope;
   for (const listener of listeners) listener();
 }
 
@@ -76,12 +79,12 @@ if (typeof BroadcastChannel !== "undefined") {
   channel.onmessage = (event: MessageEvent<Message>) => {
     const message = event.data;
     if (secondaryWindow) {
-      if (message.type === "ping") post({ type: "open" });
+      if (message.type === "ping") post({ type: "open", scope: shown });
       else if (message.type === "close") closeSelf();
       else if (message.type === "focus") focusSelf();
       return;
     }
-    if (message.type === "open") setOpen(true);
+    if (message.type === "open") setOpen(true, message.scope);
     else if (message.type === "closed") setOpen(false);
   };
   if (secondaryWindow) {
@@ -101,6 +104,15 @@ if (!secondaryWindow)
  * open, and closing it closes that page. */
 export const sideWindow = {
   isOpen: () => open,
+  /** The side window is open on this community, so it shows its moved sections. */
+  shows: (scope: string) => open && shown === scope,
+  /** The side window reports the community its sidebar shows. */
+  showing(scope: string) {
+    if (!secondaryWindow || shown === scope) return;
+    shown = scope;
+    post({ type: "open", scope });
+    for (const listener of listeners) listener();
+  },
   subscribe(listener: Listener) {
     listeners.add(listener);
     return () => listeners.delete(listener);

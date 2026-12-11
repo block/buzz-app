@@ -82,6 +82,11 @@ pub(crate) async fn side_window_open<R: Runtime>(window: WebviewWindow<R>) -> Re
     )
     // The URL's query can be lost to navigation; the role must not be.
     .initialization_script("window.__BUZZ_WINDOW_ROLE__ = \"secondary\";")
+    // Thread and conversation pop-outs open from the side window too.
+    .on_new_window({
+        let handle = app.clone();
+        move |url, features| open(&handle, &url, features)
+    })
     .title("Buzz — Side window")
     .inner_size(1000.0, 800.0)
     .min_inner_size(480.0, 400.0)
@@ -118,7 +123,7 @@ pub(crate) fn side_window_close<R: Runtime>(window: WebviewWindow<R>) {
 /// from the opener doesn't reach wry, so the native window would stay open.
 #[tauri::command]
 pub(crate) fn popout_window_close<R: Runtime>(window: WebviewWindow<R>, title: String) {
-    if window.label() != "main" {
+    if !matches!(window.label(), "main" | SIDE_LABEL) {
         return;
     }
     for (label, popout) in window.app_handle().webview_windows() {

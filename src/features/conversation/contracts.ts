@@ -214,8 +214,9 @@ export type LinkPreviewProps = Readonly<{
   /** The slot the host draws the card in, present only when its renderer
    * sets `rail`, and only a size the renderer's `sizes` declared for the
    * link. `small` is 58px tall at the default text size, scaling with it,
-   * and at most 24rem wide, narrowing with the column: a 40px tile, a
-   * one-line title and one caption line, as `ui.SmallCard` draws them.
+   * and at most 24rem wide, narrowing with the column: an optional 40px
+   * tile, a one-line title and one caption line, as `ui.SmallCard` draws
+   * them.
    * `large` is 15rem tall and as wide as the declared aspect, narrowed to
    * the column. Absent on hosts that predate it. */
   size?: "small" | "large" | undefined;

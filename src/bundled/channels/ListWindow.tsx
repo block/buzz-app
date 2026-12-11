@@ -15,6 +15,8 @@ import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { useChannelList } from "../../features/relay/react";
 import type { RelaySession } from "../../features/relay/session";
 import { SidebarList } from "../../features/channel-navigation/SidebarList";
+import { SoloDraft } from "../../features/solo/SoloDraft";
+import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { ConversationWorkspace } from "./PageTabs";
 import { useChannelLabels } from "./useChannelLabels";
 import styles from "./ListWindow.module.css";
@@ -50,8 +52,13 @@ export function ListWindow({
     },
     [],
   );
-  const pickedId = pick.history[pick.index];
-  const selected = channels.find((channel) => channel.id === pickedId);
+  const notify = useToastNotification();
+  const entry = pick.history[pick.index];
+  const draft = typeof entry === "object" ? entry.draft : undefined;
+  const selected =
+    typeof entry === "string"
+      ? channels.find((channel) => channel.id === entry)
+      : undefined;
   return (
     <div className={styles.layout}>
       <nav aria-label="Side window" className={styles.nav}>
@@ -91,7 +98,37 @@ export function ListWindow({
         </SidebarList>
       </nav>
       <div className={styles.pane}>
-        {!selected && <p className={styles.empty}>Pick a conversation</p>}
+        {!selected && !draft && (
+          <p className={styles.empty}>Pick a conversation</p>
+        )}
+        {draft && (
+          <SoloDraft
+            key={`${pick.index}:${draft.project ?? ""}:${!!draft.starred}`}
+            projectId={draft.project}
+            starred={draft.starred}
+            session={session}
+            scope={scope}
+            extensions={extensions}
+            focusRequest={pick.index + 1}
+            onStarted={(id) => sideWindowPick.replace(id)}
+            onFailed={(id, message, retry) => {
+              // The chat was never made: its draft takes its place.
+              if (sideWindowPick.current() === id)
+                sideWindowPick.replace({ draft });
+              notify(
+                message,
+                "error",
+                retry
+                  ? {
+                      label: "Retry restoring message",
+                      onClick: () => void retry(),
+                      timeout: Infinity,
+                    }
+                  : undefined,
+              );
+            }}
+          />
+        )}
         {selected && (
           <ConversationWorkspace
             key={selected.id}

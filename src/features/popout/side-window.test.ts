@@ -32,4 +32,11 @@ describe("sideWindowPick", () => {
     sideWindowPick.open("a");
     expect(sideWindowPick.snapshot().history).toEqual(["a"]);
   });
+
+  it("turns a started draft into its chat so Back skips the sent draft", () => {
+    sideWindowPick.open("a");
+    sideWindowPick.openDraft({ project: "work" });
+    sideWindowPick.replace("b");
+    expect(sideWindowPick.snapshot().history).toEqual(["a", "b"]);
+  });
 });

@@ -62,12 +62,27 @@ export const sideWindowSections = {
   },
 };
 
-type Pick = Readonly<{ history: readonly string[]; index: number }>;
+/** A new Solo chat started from a card in the side window, filed where its New was. */
+export type SideWindowDraft = Readonly<{ project?: string; starred?: boolean }>;
+export type SideWindowEntry = string | Readonly<{ draft: SideWindowDraft }>;
+type Pick = Readonly<{ history: readonly SideWindowEntry[]; index: number }>;
 const noPick: Pick = { history: [], index: -1 };
 let pick: Pick = noPick;
 let mount: HTMLElement | undefined;
 const changed = () => {
   for (const listener of listeners) listener();
+};
+const sameEntry = (a: SideWindowEntry | undefined, b: SideWindowEntry) =>
+  typeof a === "string" || typeof b === "string"
+    ? a === b
+    : !!a &&
+      a.draft.project === b.draft.project &&
+      a.draft.starred === b.draft.starred;
+const push = (entry: SideWindowEntry) => {
+  if (sameEntry(pick.history[pick.index], entry)) return;
+  const history = [...pick.history.slice(0, pick.index + 1), entry];
+  pick = { history, index: history.length - 1 };
+  changed();
 };
 
 /** The side window's open conversation and the ones before and after it. */
@@ -75,10 +90,15 @@ export const sideWindowPick = {
   snapshot: () => pick,
   subscribe: sideWindowSections.subscribe,
   current: () => pick.history[pick.index],
-  open(id: string) {
-    if (pick.history[pick.index] === id) return;
-    const history = [...pick.history.slice(0, pick.index + 1), id];
-    pick = { history, index: history.length - 1 };
+  open: (id: string) => push(id),
+  openDraft: (draft: SideWindowDraft) => push({ draft }),
+  /** A started draft becomes its chat, so Back can't return to a sent draft. */
+  replace(next: SideWindowEntry) {
+    if (pick.index < 0) return push(next);
+    const history = pick.history.map((entry, index) =>
+      index === pick.index ? next : entry,
+    );
+    pick = { ...pick, history };
     changed();
   },
   go(step: -1 | 1) {
@@ -104,3 +124,9 @@ export const sideWindowMount = {
     changed();
   },
 };
+
+/** Nodes drawn in the side window belong to its realm, where `instanceof Element` is false. */
+export const isElement = (value: unknown): value is HTMLElement =>
+  typeof value === "object" &&
+  value !== null &&
+  (value as Partial<Node>).nodeType === 1;

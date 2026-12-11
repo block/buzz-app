@@ -243,13 +243,13 @@ export function SidebarSection({
     sideWindowPick.subscribe,
     sideWindowPick.snapshot,
   );
-  const sideRoute = useMemo(
-    () => ({
-      selected: sidePick.history[sidePick.index],
+  const sideRoute = useMemo(() => {
+    const entry = sidePick.history[sidePick.index];
+    return {
+      selected: typeof entry === "string" ? entry : undefined,
       open: sideWindowPick.open,
-    }),
-    [sidePick],
-  );
+    };
+  }, [sidePick]);
   const inSubnav = subnav?.card === sectionKey;
   const titleLabel = (
     <span className={styles.sectionLabel}>

@@ -2501,6 +2501,26 @@ async fn saved_images_are_served_without_a_relay_read_until_cleared() {
     assert_eq!(paths.lock().unwrap().len(), 4);
 }
 
+#[tokio::test]
+async fn a_read_waiting_through_a_purge_does_not_save_its_image() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = MediaCache::new(Some(dir.path().into()));
+    let host = IdentityHost::fixture();
+    let (base, _) = thumbnail_server("200 OK");
+    let photo = base
+        .join(&format!("/media/{}.jpg", "a".repeat(64)))
+        .unwrap();
+    let held = cache.turn(&photo, None).await;
+    let mut waiting = std::pin::pin!(cached_media(&cache, &host, None, photo.clone(), None));
+    assert!(futures_util::poll!(waiting.as_mut()).is_pending());
+    cache.clear(&base).unwrap();
+    drop(held);
+    assert_eq!(waiting.await.unwrap().body(), b"jpeg");
+    // The turn comes back once the read's save has finished.
+    drop(cache.turn(&photo, None).await);
+    assert!(cache.get(&photo, None).is_none());
+}
+
 #[test]
 fn media_requests_name_the_channel_that_shows_them() {
     let url = format!("https://relay.test/media/{}.thumb.webp", "a".repeat(64));

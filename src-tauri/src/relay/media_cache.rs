@@ -38,12 +38,16 @@ const BUDGETS: [u64; 2] = [256 * 1024 * 1024, 256 * 1024 * 1024];
 const ORIGINAL: &str = ".original";
 /// Larger images are fetched each time, so one cannot take much of a budget.
 pub(super) const ENTRY_MAX: usize = 16 * 1024 * 1024;
-/// Originals not read for this long are deleted by the next scan, which runs
-/// at least once a launch.
+/// Originals not read for this long are deleted by the next scan. The first
+/// save after launch starts one, so a launch served wholly from disk keeps
+/// them.
 const ORIGINAL_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const CLEARED: &str = ".cleared";
 /// A hit refreshes its age at most this often, so reads rarely write.
 const TOUCH_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long a read waits for another read of the same entry before fetching
+/// it too, so a stalled fetch cannot hold up later views of its image.
+const TURN_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub(crate) struct MediaCache(Arc<Inner>);
@@ -64,6 +68,15 @@ fn digest(value: &str) -> String {
 /// uploader sent, such as a full-size photo, emoji or GIF.
 fn is_original(url: &Url) -> bool {
     !url.path().contains(".thumb.")
+}
+
+/// Ends the name of every file saved for `url`, which picks its budget.
+fn suffix(url: &Url) -> &'static str {
+    if is_original(url) {
+        ORIGINAL
+    } else {
+        ""
+    }
 }
 
 /// A file in the cache: when it was last read, its size and where it is.
@@ -121,14 +134,17 @@ impl MediaCache {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Waits for any other read of the same entry to finish, so concurrent
-    /// views of an image that is not saved yet download it once. Taken before
-    /// `get` and held until the fetched response is stored or refused.
+    /// Waits up to `TURN_WAIT` for any other read of the same entry to
+    /// finish, so concurrent views of an image that is not saved yet download
+    /// it once. Taken before `get` and held until the fetched response is
+    /// stored or refused.
     pub(super) async fn turn(&self, url: &Url, channel: Option<&str>) -> Option<Turn> {
         let path = self.path(url, channel)?;
         let lock = self.fetching().entry(path.clone()).or_default().clone();
         Some(Turn {
-            _held: lock.lock_owned().await,
+            held: tokio::time::timeout(TURN_WAIT, lock.lock_owned())
+                .await
+                .ok(),
             cache: self.clone(),
             path,
         })
@@ -149,8 +165,7 @@ impl MediaCache {
         if let Some(channel) = channel {
             path.push(digest(channel));
         }
-        let suffix = if is_original(url) { ORIGINAL } else { "" };
-        Some(path.join(digest(url.as_str()) + suffix))
+        Some(path.join(digest(url.as_str()) + suffix(url)))
     }
 
     /// Taken before a fetch and passed to `put`.
@@ -178,6 +193,7 @@ impl MediaCache {
     }
 
     /// Stores a complete image response unless a purge ran since `ticket`.
+    /// Returns whether the cache is due a [`scan`](Self::scan).
     pub(super) fn put(
         &self,
         url: &Url,
@@ -185,46 +201,52 @@ impl MediaCache {
         ticket: u64,
         kind: &str,
         body: &[u8],
-    ) -> io::Result<()> {
-        let (Some(root), Some(path)) = (self.0.root.as_ref(), self.path(url, channel)) else {
-            return Ok(());
+    ) -> io::Result<bool> {
+        let Some(path) = self.path(url, channel) else {
+            return Ok(false);
         };
         let Some(dir) = path.parent().filter(|_| body.len() <= ENTRY_MAX) else {
-            return Ok(());
+            return Ok(false);
         };
         fs::create_dir_all(dir)?;
         // Written whole and synced, then renamed: entries are never refetched,
         // so a torn one would be served until evicted. A temporary file
-        // orphaned by a crash ages out with the entries beside it.
-        let mut file = tempfile::Builder::new().prefix(".tmp").tempfile_in(dir)?;
+        // orphaned by a crash ages out with the entries beside it, and counts
+        // against their budget meanwhile.
+        let mut file = tempfile::Builder::new()
+            .prefix(".tmp")
+            .suffix(suffix(url))
+            .tempfile_in(dir)?;
         file.write_all(kind.as_bytes())?;
         file.write_all(b"\n")?;
         file.write_all(body)?;
         file.as_file().sync_data()?;
         let size = (kind.len() + 1 + body.len()) as u64;
-        let evict = {
-            let mut state = self.lock();
-            if state.generation != ticket {
-                return Ok(());
-            }
-            file.persist(&path).map_err(|error| error.error)?;
-            let bucket = usize::from(is_original(url));
-            state.bytes[bucket] += size;
-            state.written[bucket] += size;
-            let over = state.bytes[bucket] > self.0.budgets[bucket];
-            let evict = (!state.measured || over) && !state.evicting;
-            state.evicting |= evict;
-            evict
-        };
-        if evict {
-            self.evict(root);
+        let mut state = self.lock();
+        if state.generation != ticket {
+            return Ok(false);
         }
-        Ok(())
+        file.persist(&path).map_err(|error| error.error)?;
+        let bucket = usize::from(is_original(url));
+        state.bytes[bucket] += size;
+        state.written[bucket] += size;
+        let over = state
+            .bytes
+            .iter()
+            .zip(self.0.budgets)
+            .any(|(bytes, budget)| *bytes > budget);
+        let scan = (!state.measured || over) && !state.evicting;
+        state.evicting |= scan;
+        Ok(scan)
     }
 
     /// Measures the cache and, over budget, deletes the least recently used
-    /// entries.
-    fn evict(&self, root: &Path) {
+    /// entries. Run after a `put` that asks for it, once waiting reads have
+    /// been released.
+    pub(super) fn scan(&self) {
+        let Some(root) = self.0.root.as_ref() else {
+            return;
+        };
         let start = self.lock().written;
         let total = self.trim(root);
         self.settle(start, total);
@@ -405,7 +427,8 @@ fn collect(dir: &Path, depth: u8, entries: &mut Vec<Entry>) {
 
 /// One read of an entry at a time; see [`MediaCache::turn`].
 pub(super) struct Turn {
-    _held: tokio::sync::OwnedMutexGuard<()>,
+    /// `None` when the wait for another read timed out.
+    held: Option<tokio::sync::OwnedMutexGuard<()>>,
     cache: MediaCache,
     path: PathBuf,
 }
@@ -413,10 +436,11 @@ pub(super) struct Turn {
 impl Drop for Turn {
     fn drop(&mut self) {
         let mut fetching = self.cache.fetching();
-        // Held only by the map and this turn, so no read is waiting for it.
+        drop(self.held.take());
+        // Held only by the map, so no read has the entry or waits for it.
         let idle = fetching
             .get(&self.path)
-            .is_some_and(|lock| Arc::strong_count(lock) == 2);
+            .is_some_and(|lock| Arc::strong_count(lock) == 1);
         if idle {
             fetching.remove(&self.path);
         }
@@ -435,6 +459,15 @@ mod tests {
         .unwrap()
     }
 
+    impl MediaCache {
+        /// Saves as `cached_media` does, scanning when `put` asks for it.
+        fn save(&self, url: &Url, channel: Option<&str>, kind: &str, body: &[u8]) {
+            if self.put(url, channel, self.ticket(), kind, body).unwrap() {
+                self.scan();
+            }
+        }
+    }
+
     fn photo(name: &str) -> Url {
         Url::parse(&format!(
             "https://relay.example.org/media/{}.jpg",
@@ -448,19 +481,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cache = MediaCache::new(Some(dir.path().into()));
         assert!(cache.get(&url("a"), None).is_none());
-        cache
-            .put(
-                &url("a"),
-                None,
-                cache.ticket(),
-                "image/webp",
-                b"bytes\nmore",
-            )
-            .unwrap();
+        cache.save(&url("a"), None, "image/webp", b"bytes\nmore");
         assert_eq!(
             cache.get(&url("a"), None),
             Some(("image/webp".into(), b"bytes\nmore".to_vec()))
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_read_holds_up_others_only_briefly() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = MediaCache::new(Some(dir.path().into()));
+        let stalled = cache.turn(&url("a"), None).await;
+        let start = tokio::time::Instant::now();
+        let next = cache.turn(&url("a"), None).await.unwrap();
+        assert_eq!(start.elapsed(), TURN_WAIT);
+        assert!(next.held.is_none());
+        drop(next);
+        assert_eq!(cache.fetching().len(), 1);
+        drop(stalled);
+        assert!(cache.fetching().is_empty());
     }
 
     #[test]
@@ -472,12 +512,8 @@ mod tests {
             "b".repeat(64)
         ))
         .unwrap();
-        cache
-            .put(&url("a"), None, cache.ticket(), "image/webp", b"a")
-            .unwrap();
-        cache
-            .put(&other, None, cache.ticket(), "image/png", b"b")
-            .unwrap();
+        cache.save(&url("a"), None, "image/webp", b"a");
+        cache.save(&other, None, "image/png", b"b");
         let in_flight = cache.ticket();
         cache
             .clear(&Url::parse("https://relay.example.org").unwrap())
@@ -488,9 +524,7 @@ mod tests {
             .put(&url("c"), None, in_flight, "image/webp", b"c")
             .unwrap();
         assert!(cache.get(&url("c"), None).is_none());
-        cache
-            .put(&url("c"), None, cache.ticket(), "image/webp", b"c")
-            .unwrap();
+        cache.save(&url("c"), None, "image/webp", b"c");
         assert!(cache.get(&url("c"), None).is_some());
     }
 
@@ -502,15 +536,7 @@ mod tests {
         // `b` is a message's image, so it counts from its channel's folder.
         let channel = |name| (name == "b").then_some("channel");
         for name in ["a", "b", "c"] {
-            cache
-                .put(
-                    &url(name),
-                    channel(name),
-                    cache.ticket(),
-                    "image/webp",
-                    &[0; 30],
-                )
-                .unwrap();
+            cache.save(&url(name), channel(name), "image/webp", &[0; 30]);
         }
         // Each entry is 41 bytes. `a` is older but was read again; `b` was not.
         for name in ["a", "b"] {
@@ -523,9 +549,7 @@ mod tests {
                 .unwrap();
         }
         assert!(cache.get(&url("a"), None).is_some());
-        cache
-            .put(&url("d"), None, cache.ticket(), "image/webp", &[0; 30])
-            .unwrap();
+        cache.save(&url("d"), None, "image/webp", &[0; 30]);
         assert!(cache.get(&url("b"), Some("channel")).is_none());
         for name in ["a", "c", "d"] {
             assert!(cache.get(&url(name), None).is_some(), "{name}");
@@ -537,9 +561,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cache = MediaCache::with_budgets(Some(dir.path().into()), [100, 8 << 20]);
         let large = vec![0; 3 << 20];
-        cache
-            .put(&url("a"), None, cache.ticket(), "image/webp", &[0; 30])
-            .unwrap();
+        cache.save(&url("a"), None, "image/webp", &[0; 30]);
         // Emoji are small originals; photos are large ones.
         for (name, body) in [
             ("e", &[0; 30][..]),
@@ -548,15 +570,7 @@ mod tests {
             ("c", &large),
             ("d", &large),
         ] {
-            cache
-                .put(
-                    &photo(name),
-                    Some("channel"),
-                    cache.ticket(),
-                    "image/jpeg",
-                    body,
-                )
-                .unwrap();
+            cache.save(&photo(name), Some("channel"), "image/jpeg", body);
         }
         assert!(cache.get(&url("a"), None).is_some());
         let saved = cache.get(&photo("d"), Some("channel"));
@@ -569,19 +583,11 @@ mod tests {
     }
 
     #[test]
-    fn originals_unread_for_a_week_are_dropped_on_the_next_launch() {
+    fn originals_unread_for_a_week_are_dropped_by_the_first_save_after_launch() {
         let dir = tempfile::tempdir().unwrap();
         let cache = MediaCache::new(Some(dir.path().into()));
         for name in ["a", "b"] {
-            cache
-                .put(
-                    &photo(name),
-                    Some("channel"),
-                    cache.ticket(),
-                    "image/jpeg",
-                    &[0; 30],
-                )
-                .unwrap();
+            cache.save(&photo(name), Some("channel"), "image/jpeg", &[0; 30]);
         }
         let old = SystemTime::now() - ORIGINAL_MAX_AGE - Duration::from_secs(60);
         fs::File::options()
@@ -591,9 +597,7 @@ mod tests {
             .set_modified(old)
             .unwrap();
         let relaunched = MediaCache::new(Some(dir.path().into()));
-        relaunched
-            .put(&url("c"), None, relaunched.ticket(), "image/webp", &[0; 30])
-            .unwrap();
+        relaunched.save(&url("c"), None, "image/webp", &[0; 30]);
         assert!(relaunched.get(&photo("a"), Some("channel")).is_none());
         assert!(relaunched.get(&photo("b"), Some("channel")).is_some());
     }
@@ -602,16 +606,12 @@ mod tests {
     fn a_write_during_an_eviction_scan_still_counts() {
         let dir = tempfile::tempdir().unwrap();
         let cache = MediaCache::with_budgets(Some(dir.path().into()), [1000, BUDGETS[1]]);
-        cache
-            .put(&url("a"), None, cache.ticket(), "image/webp", &[0; 30])
-            .unwrap();
+        cache.save(&url("a"), None, "image/webp", &[0; 30]);
         // A scan that sees only `a`, while `b` is written before it settles.
         cache.lock().evicting = true;
         let start = cache.lock().written;
         let total = cache.trim(dir.path());
-        cache
-            .put(&url("b"), None, cache.ticket(), "image/webp", &[0; 30])
-            .unwrap();
+        cache.save(&url("b"), None, "image/webp", &[0; 30]);
         cache.settle(start, total);
         assert_eq!(cache.lock().bytes, [82, 0]);
     }
@@ -623,10 +623,10 @@ mod tests {
         let trash = dir.path().join(format!("{CLEARED}-a"));
         fs::create_dir(&trash).unwrap();
         cache.lock().purging = 1;
-        cache.evict(dir.path());
+        cache.scan();
         assert!(trash.exists());
         cache.lock().purging = 0;
-        cache.evict(dir.path());
+        cache.scan();
         assert!(!trash.exists());
     }
 
@@ -636,9 +636,7 @@ mod tests {
         let cache = MediaCache::new(Some(dir.path().into()));
         let community = Url::parse("https://relay.example.org").unwrap();
         for channel in [None, Some("kept"), Some("lost"), Some("left")] {
-            cache
-                .put(&url("a"), channel, cache.ticket(), "image/webp", b"a")
-                .unwrap();
+            cache.save(&url("a"), channel, "image/webp", b"a");
         }
         let in_flight = cache.ticket();
         cache
@@ -670,18 +668,8 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(cache.usage(&relay), 0);
-        cache
-            .put(
-                &url("a"),
-                Some("channel"),
-                cache.ticket(),
-                "image/webp",
-                &[0; 30],
-            )
-            .unwrap();
-        cache
-            .put(&other, None, cache.ticket(), "image/png", &[0; 9])
-            .unwrap();
+        cache.save(&url("a"), Some("channel"), "image/webp", &[0; 30]);
+        cache.save(&other, None, "image/png", &[0; 9]);
         assert_eq!(cache.usage(&relay), 41);
         cache.clear(&relay).unwrap();
         assert_eq!(cache.usage(&relay), 0);
@@ -691,19 +679,10 @@ mod tests {
     fn skips_oversized_entries_and_missing_directories() {
         let dir = tempfile::tempdir().unwrap();
         let cache = MediaCache::new(Some(dir.path().into()));
-        cache
-            .put(
-                &url("a"),
-                None,
-                cache.ticket(),
-                "image/png",
-                &vec![0; ENTRY_MAX + 1],
-            )
-            .unwrap();
+        cache.save(&url("a"), None, "image/png", &vec![0; ENTRY_MAX + 1]);
         assert!(cache.get(&url("a"), None).is_none());
         let none = MediaCache::new(None);
-        none.put(&url("a"), None, none.ticket(), "image/png", b"a")
-            .unwrap();
+        none.save(&url("a"), None, "image/png", b"a");
         assert!(none.get(&url("a"), None).is_none());
     }
 }

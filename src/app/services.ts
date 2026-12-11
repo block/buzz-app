@@ -100,7 +100,6 @@ import { createExternalApps } from "../features/agents/external-connection";
 export function createServices() {
   const appearance = createAppearance();
   const shortcutBindings = createShortcutBindings();
-  const updates = createUpdates();
   const ctx = new Context();
   const externalApps = createExternalApps();
   ctx.provide("externalApps", externalApps);
@@ -217,6 +216,7 @@ export function createServices() {
       release: (id) => agents.releaseProtection(id),
     }),
   );
+  const updates = createUpdates(undefined, undefined, agents.work);
   ctx.effect(() =>
     localAgents.bind({
       snapshot: agents.local,

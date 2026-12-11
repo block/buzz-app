@@ -230,7 +230,6 @@ export function RemindersPage({
   );
 }
 
-/** A label's colored dot. Decorative: the label's name always sits beside it. */
 /** A note cut to `NOTE_LIMIT` on screen, read in full by screen readers. */
 function NoteText({ note }: { note: string }) {
   const short = shortNote(note);
@@ -243,6 +242,7 @@ function NoteText({ note }: { note: string }) {
   );
 }
 
+/** A label's colored dot. Decorative: the label's name always sits beside it. */
 function LabelDot({ label }: { label: SavedLabel }) {
   return (
     <span className={styles.dot} data-color={label.color} aria-hidden="true" />

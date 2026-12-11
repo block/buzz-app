@@ -47,7 +47,11 @@ import {
   writeClipboardText,
 } from "../../shared/clipboard";
 import { useCopyFeedback } from "../../shared/CopyFeedback";
-import { captureSelectedQuote, quoteSelection } from "./selection-quote";
+import {
+  captureSelectedQuote,
+  quoteSelection,
+  useQuotableSelection,
+} from "./selection-quote";
 
 const AfterMenuClose = createContext<
   ((action: () => void) => void) | undefined
@@ -237,6 +241,7 @@ function MessageActionBarControls({
     // write releases it: the toast reports that. A menu copy never holds it.
     open || toolbarLink.pending || toolbarLink.copied,
   );
+  const quotable = useQuotableSelection(children ? undefined : rowRef);
   const [copying, setCopying] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error: boolean }>();
   const busy = useRef(false);
@@ -646,6 +651,24 @@ function MessageActionBarControls({
             role="group"
             aria-label="Message actions"
           >
+            {quotable && (
+              <IconButton
+                hint="familiar"
+                aria-label="Quote highlight"
+                title="Quote highlight"
+                size="sm"
+                icon={<QuotesIcon />}
+                // A press would otherwise collapse the highlight it quotes.
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  if (!quoteSelection())
+                    setNotice({
+                      text: "Couldn’t quote. Select the text and try again.",
+                      error: true,
+                    });
+                }}
+              />
+            )}
             {quickControls}
             {toolbarItems}
             {onReply && (

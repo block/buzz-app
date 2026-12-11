@@ -1,3 +1,4 @@
+import { useSyncExternalStore, type RefObject } from "react";
 import { messageListOf } from "./message-selection";
 import { messageCopyLink } from "./message-copy";
 import {
@@ -82,4 +83,39 @@ export function quoteSelection(quote = captureSelectedQuote()) {
     if (quote.element.contains(range.commonAncestorContainer))
       selection.addRange(range);
   return false;
+}
+
+// One document listener serves every row that renders a Quote control.
+const selectionListeners = new Set<() => void>();
+const notifySelection = () => {
+  for (const notify of selectionListeners) notify();
+};
+const subscribeSelection = (notify: () => void) => {
+  if (!selectionListeners.size)
+    document.addEventListener("selectionchange", notifySelection);
+  selectionListeners.add(notify);
+  return () => {
+    selectionListeners.delete(notify);
+    if (!selectionListeners.size)
+      document.removeEventListener("selectionchange", notifySelection);
+  };
+};
+
+/** Whether the document holds a quotable selection touching `row`. */
+export function useQuotableSelection(
+  row: RefObject<HTMLElement | null> | undefined,
+) {
+  return useSyncExternalStore(
+    subscribeSelection,
+    () => {
+      const element = row?.current;
+      const selection = document.getSelection();
+      if (!element || !selection || selection.isCollapsed) return false;
+      for (let index = 0; index < selection.rangeCount; index++)
+        if (selection.getRangeAt(index).intersectsNode(element))
+          return !!quotableSelection(selection);
+      return false;
+    },
+    () => false,
+  );
 }

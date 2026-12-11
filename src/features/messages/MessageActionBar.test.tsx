@@ -33,6 +33,8 @@ import { hoverOpenTiming } from "../../shared/design-system/ui/hoverIntent";
 import { createPortal } from "react-dom";
 import { MessageLink } from "../conversation/MessageLink";
 import { LinkThreadTabContext } from "../conversation/LinkLabelContext";
+import type { ChannelMessage } from "../relay/contracts";
+import { registerMessageList } from "./message-selection";
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
@@ -641,6 +643,59 @@ it("renders coarse-pointer controls immediately and activates when pointer capab
     screen.getByRole("button", { name: "More message actions", hidden: true }),
   ).toBeTruthy();
 });
+it("offers Quote in the toolbar only while the row holds a quotable highlight", async () => {
+  pointerMedia(false);
+  const quote = vi.fn(() => true);
+  const { container } = render(
+    <section>
+      <div data-message-id="one" data-layout="timeline">
+        <Row copyText={() => "Message"} />
+      </div>
+    </section>,
+  );
+  const list = container.querySelector("section") as HTMLElement;
+  const unregister = registerMessageList(list, {
+    scope: "wss://relay.example.org",
+    row: (id) => ({ id, channelId: "general" }) as ChannelMessage,
+    newest: () => "one",
+    canEdit: () => false,
+    edit: vi.fn(),
+    canDelete: () => false,
+    remove: vi.fn(),
+    canMarkUnread: () => false,
+    markUnread: vi.fn(),
+    composer: () => null,
+    canQuote: () => true,
+    quote,
+  });
+  try {
+    const name = { name: "Quote highlight" };
+    expect(screen.queryByRole("button", name)).toBeNull();
+    const selection = document.getSelection() as Selection;
+    act(() => {
+      selection.selectAllChildren(screen.getByText("Message bubble"));
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    const button = screen.getByRole("button", name);
+    // The press keeps the highlight it is about to quote.
+    expect(fireEvent.mouseDown(button)).toBe(false);
+    fireEvent.click(button);
+    expect(quote).toHaveBeenCalledOnce();
+    expect(quote.mock.calls[0]).toEqual([
+      expect.stringContaining("Message bubble"),
+      expect.any(Array),
+    ]);
+    act(() => {
+      selection.removeAllRanges();
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    expect(screen.queryByRole("button", name)).toBeNull();
+  } finally {
+    unregister();
+    document.getSelection()?.removeAllRanges();
+  }
+});
+
 it("replies and exposes real sibling controls without placeholders", () => {
   const reply = vi.fn();
   render(<MessageActionBar onReply={reply} copyText={() => "Hello"} />);

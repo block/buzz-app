@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Reminder } from "../../features/relay/reminders";
 import {
   MAX_DELAY_MS,
@@ -15,6 +15,7 @@ import {
   pendingMessageIds,
   presetHint,
   shiftedFrom,
+  todayDateString,
 } from "./model";
 
 const reminder = ({
@@ -170,6 +171,15 @@ describe("time presets", () => {
       expect([date.getHours(), date.getMinutes()]).toEqual([9, 0]);
     }
     expect(new Date((at["Next Monday at 9am"] ?? 0) * 1000).getDay()).toBe(1);
+  });
+
+  it("names today as a zero-padded local date", () => {
+    try {
+      vi.useFakeTimers({ toFake: ["Date"], now: new Date(2030, 0, 5, 23, 30) });
+      expect(todayDateString()).toBe("2030-01-05");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("reports a custom time moved by the spring-forward gap", () => {

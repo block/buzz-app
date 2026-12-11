@@ -19,7 +19,10 @@ import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { RemindMenu } from "./RemindMenu";
 import { nowSeconds } from "./model";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 const message = (content: string) =>
   ({ id: "m", channelId: "c", authorId: "a", content }) as ChannelMessage;
@@ -29,15 +32,14 @@ async function remind(
   target: ChannelMessage,
   create: (...args: unknown[]) => Promise<void>,
   preset = "In 1 hour",
+  beforeChoosing?: () => void,
 ) {
+  const session = { reminders: { create } } as unknown as RelaySession;
   render(
     <ToastProvider>
       <MenuRoot open>
         <MenuPopup>
-          <RemindMenu
-            message={target}
-            session={{ reminders: { create } } as unknown as RelaySession}
-          />
+          <RemindMenu message={target} session={session} />
         </MenuPopup>
       </MenuRoot>
     </ToastProvider>,
@@ -46,6 +48,7 @@ async function remind(
   act(() => trigger.focus());
   fireEvent.keyDown(trigger, { key: "ArrowRight" });
   const times = await screen.findByRole("menu", { name: "Remind me" });
+  beforeChoosing?.();
   fireEvent.click(
     within(times).getByRole("menuitem", { name: new RegExp(`^${preset}`) }),
   );
@@ -80,6 +83,64 @@ it("saves the chosen preset for the message, with no note, and confirms", async 
   expect(at - before).toBeGreaterThanOrEqual(3600);
   expect(at - before).toBeLessThanOrEqual(3602);
   expect(await screen.findByText(/^Reminder set for /)).toBeVisible();
+});
+
+it("ignores a second pick for the same message while the first save is in flight", async () => {
+  let settle!: () => void;
+  const create = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        settle = resolve;
+      }),
+  );
+  const session = { reminders: { create } } as unknown as RelaySession;
+  const open = () =>
+    render(
+      <ToastProvider>
+        <MenuRoot open>
+          <MenuPopup>
+            <RemindMenu message={message("Review release")} session={session} />
+          </MenuPopup>
+        </MenuRoot>
+      </ToastProvider>,
+    );
+  const pick = async () => {
+    const trigger = screen.getByRole("menuitem", { name: "Remind me" });
+    act(() => trigger.focus());
+    fireEvent.keyDown(trigger, { key: "ArrowRight" });
+    const times = await screen.findByRole("menu", { name: "Remind me" });
+    fireEvent.click(
+      within(times).getByRole("menuitem", { name: /^In 1 hour/ }),
+    );
+  };
+  open();
+  await pick();
+  cleanup();
+  // Reopened while the save is slow: the item is unavailable.
+  open();
+  expect(screen.getByRole("menuitem", { name: "Remind me" })).toHaveAttribute(
+    "aria-disabled",
+    "true",
+  );
+  await act(async () => settle());
+  expect(create).toHaveBeenCalledOnce();
+  cleanup();
+  open();
+  await pick();
+  expect(create).toHaveBeenCalledTimes(2);
+});
+
+it("saves the time the menu showed, even after the clock passes midnight", async () => {
+  vi.useFakeTimers({
+    toFake: ["Date"],
+    now: new Date(2030, 5, 19, 23, 59, 30),
+  });
+  const create = vi.fn(async () => {});
+  await remind(message("Review release"), create, "Tomorrow at 9am", () =>
+    vi.setSystemTime(new Date(2030, 5, 20, 0, 0, 30)),
+  );
+  const [, at] = create.mock.calls[0] as unknown as [unknown, number];
+  expect(new Date(at * 1000)).toEqual(new Date(2030, 5, 20, 9, 0));
 });
 
 it("says so when the reminder can't be saved", async () => {

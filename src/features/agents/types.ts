@@ -1,6 +1,7 @@
 import type { ArtifactSummaryReader } from "../relay/artifact-summaries";
 import type { VerifiedProfileAuthority } from "../relay/verified-profile";
 import type { PublishOptions } from "../../buzz-mcp/client";
+import type { MemoryDelete, MemoryWrite } from "../../buzz-mcp/memory-write";
 import type {
   AgentModelSettings,
   AgentModelSettingsContext,
@@ -1546,6 +1547,9 @@ export type AgentsSnapshot = Readonly<{
   /** Running agents that were working when the app last closed or reloaded,
    * until the owner resumes or forgets those turns. */
   interrupted: readonly Agent[];
+  /** Interrupted agents this page resumed without asking, as the owner chose
+   * in Settings, until the owner dismisses the notice that says so. */
+  resumedAutomatically?: readonly Agent[];
   /** Local event-watch history failures for the viewer's running agents.
    * Absent on older hosts. Runtime only, cleared on app restart. */
   watchReadFailures?: readonly WatchReadFailure[];
@@ -1720,6 +1724,25 @@ export type Agents = {
    * device only while such a plugin is on; with none, it is off for every
    * agent. */
   controlAttention(): void;
+  /** Whether the owner can edit this agent's memory here: its key is on
+   * this device. A hosted agent's memory is read-only. */
+  memoryEditable(agent: Agent): boolean;
+  /** Bundled plugins only: writes memory entry `slug` as the agent, for the
+   * Memory tab. Creates it without `expected`, otherwise replaces it only
+   * while it is at version `expected`. */
+  writeMemory(
+    agent: Agent,
+    slug: string,
+    body: string,
+    expected: string | undefined,
+  ): Promise<MemoryWrite>;
+  /** Bundled plugins only: deletes `mem/` entry `slug` as the agent, for the
+   * Memory tab, only while it is at version `expected`. */
+  deleteMemory(
+    agent: Agent,
+    slug: string,
+    expected: string,
+  ): Promise<MemoryDelete>;
   /** Adds a tool to every agent session in the app, beside the Buzz tools.
    * The tool acts as the agent, like the rest of a trusted plugin's code
    * acts as its owner. A session lists
@@ -1896,6 +1919,8 @@ export type Agents = {
   resumeInterrupted(): void;
   /** Forgets the turns `interrupted` agents were working on. */
   dismissInterrupted(): void;
+  /** Clears `resumedAutomatically`. */
+  dismissResumedAutomatically?(): void;
   /** Each mention an `interrupted` agent was working on, with its channel
    * when this device knows it. */
   interruptedTurns(agent: Agent): readonly InterruptedTurn[];

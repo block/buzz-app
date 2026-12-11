@@ -212,11 +212,23 @@ export type LinkPreviewProps = Readonly<{
    * link is no longer there as drawn. */
   dismiss?: (() => Promise<void>) | undefined;
   /** The slot the host draws the card in, present only when its renderer
-   * sets `rail`. `small` is 58px tall at the default text size, scaling
-   * with it, and at most 24rem wide, narrowing with the column: a 40px tile,
-   * a one-line title and one caption line, as `ui.SmallCard` draws them.
-   * Absent on hosts that predate it. */
-  size?: "small" | undefined;
+   * sets `rail`, and only a size the renderer's `sizes` declared for the
+   * link. `small` is 58px tall at the default text size, scaling with it,
+   * and at most 24rem wide, narrowing with the column: a 40px tile, a
+   * one-line title and one caption line, as `ui.SmallCard` draws them.
+   * `large` is 15rem tall and as wide as the declared aspect, narrowed to
+   * the column. Absent on hosts that predate it. */
+  size?: "small" | "large" | undefined;
+}>;
+/** What a link's card can draw, from `LinkPreviewRenderer.sizes`. */
+export type CardSizes = Readonly<{
+  /** Can draw the host's small card. */
+  small?: true | undefined;
+  /** Can draw large, at this shape: `aspect` is width over height, held
+   * between 0.6 and 2. */
+  large?: Readonly<{ aspect: number }> | undefined;
+  /** A hint; the host decides. Default `small`. */
+  prefer?: "small" | "large" | undefined;
 }>;
 /** What a link preview has to show: `empty` when it adds nothing the link
  * doesn't already say, `loading` until it knows. */
@@ -261,6 +273,20 @@ export type LinkPreviewRenderer = Readonly<{
    * `dismiss` is present. `ui.SmallCard` follows all of this. Without `rail`,
    * the card keeps the size it draws itself. Hosts that predate it ignore it. */
   rail?: true | undefined;
+  /** The sizes this renderer can draw `url`'s card at. The host calls it
+   * only for links this renderer claimed, where `matches` returned true and
+   * it won on `order`, once per link before the card renders, so it must be
+   * synchronous and side-effect free. Undefined means small only. Honoured
+   * only with `rail`. A card draws large when it can only be large or
+   * prefers large, and small otherwise, whatever the cards beside it draw.
+   * Large cards get a rail of their own apart from the small ones, the
+   * host's file and audio cards included. The composer follows the same
+   * rules. The host passes only a size the card declared, and ignores keys
+   * it doesn't know, so later sizes and hints won't change what an existing
+   * renderer gets. A card that can only be large, where a surface can't fit
+   * large, gets the host's own small link card instead. Buzz 1.0.16 and
+   * later; set `minBuzzVersion` rather than checking. */
+  sizes?: ((url: string) => CardSizes | undefined) | undefined;
 }> &
   (
     | Readonly<{
@@ -386,8 +412,13 @@ export type MessageActionGroup = "primary" | "share" | "more";
 export type MessageAction = Readonly<{
   id: string;
   title: string;
-  icon?: ComponentType;
+  /** Gets `pressed` when the action is a toggle, to draw its on state. */
+  icon?: ComponentType<{ pressed?: boolean | undefined }>;
   matches(message: ChannelMessage, session: RelaySession): boolean;
+  /** Makes the action a toggle, such as Save: the host shows its toolbar
+   * button pressed and its menu entry checked while this answers true, keeps
+   * `title` as the name, and reads it again on `subscribe`. */
+  pressed?: (message: ChannelMessage, session: RelaySession) => boolean;
   /** Notifies rendered rows when `matches` may give a different answer for an
    * already visible message, such as after an asynchronous check settles. */
   subscribe?: (listener: () => void) => () => void;
@@ -459,7 +490,11 @@ export type GutterMark = Readonly<{
   matches(message: ChannelMessage): boolean;
   /** The host draws the kind badge on single marks and in hover rows. */
   badge: ComponentType<{ className?: string }>;
-  /** Command/Control-click on a single mark. Return true after opening the destination. */
+  /** Opens a matching thread from a click on a single mark, a hover-card row,
+   * or a title line in the expanded tray. Return true after opening the
+   * destination. Other results expand a single mark (Command/Control-click
+   * opens the host thread) and open the host thread elsewhere. Reply and the
+   * reply count still open the host thread. */
   open?(message: ChannelMessage): boolean;
 }>;
 

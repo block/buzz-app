@@ -20670,7 +20670,7 @@ it.each(heldReplies)("holds $name until release", async (testCase) => {
   fireEvent.change(h.input(), { target: { value: "Held reply" } });
   if (broadcast)
     fireEvent.click(
-      screen.getByRole("checkbox", { name: "Also send to #General" }),
+      screen.getByRole("checkbox", { name: "Also send to channel" }),
     );
   await waitFor(() => expect(h.send()).toBeEnabled());
   fireEvent.click(h.send());

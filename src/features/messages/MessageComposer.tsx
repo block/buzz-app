@@ -5578,17 +5578,6 @@ function Composer({
             </div>
           )}
           {voice.element}
-          {canBroadcast && !voice.capturing && (
-            <div className="flex">
-              <Checkbox
-                size="sm"
-                label={`Also send to #${channelName}`}
-                checked={alsoSendToChannel}
-                disabled={editingDisabled || sendPending}
-                onCheckedChange={setAlsoSendToChannel}
-              />
-            </div>
-          )}
           <div className={styles.composerActions} hidden={voice.capturing}>
             <div className={styles.composerToolRow}>
               {active && (
@@ -5692,78 +5681,95 @@ function Composer({
                     place={sessionPlace}
                   />
                 )}
-              <IconButton
-                variant={
-                  draft.trim() ||
-                  value.forward ||
-                  chatCards?.length ||
-                  gifs?.length ||
-                  sentFiles.length
-                    ? "primary"
-                    : "ghost"
-                }
-                size="toolbar"
-                type="submit"
-                onClick={(event) => {
-                  if (!event.nativeEvent.isTrusted) return;
-                  event.preventDefault();
-                  void send(true);
-                }}
-                style={editing.target ? undefined : accentButtonStyle}
-                aria-label={
-                  editing.target || replacing ? "Save changes" : "Send message"
-                }
-                aria-describedby={
-                  !editing.target && forwarded.disclosure
-                    ? forwardDisclosureId
-                    : undefined
-                }
-                title={
-                  replyHeld
-                    ? "Checking where replies go…"
-                    : editing.target || replacing
+              <div
+                className={styles.composerSendGroup}
+                data-thread-broadcast={canBroadcast || undefined}
+              >
+                {canBroadcast && (
+                  <Checkbox
+                    variant="toolbar"
+                    size="sm"
+                    label="Also send to channel"
+                    checked={alsoSendToChannel}
+                    disabled={editingDisabled || sendPending}
+                    onCheckedChange={setAlsoSendToChannel}
+                  />
+                )}
+                <IconButton
+                  variant={
+                    draft.trim() ||
+                    value.forward ||
+                    chatCards?.length ||
+                    gifs?.length ||
+                    sentFiles.length
+                      ? "primary"
+                      : "ghost"
+                  }
+                  size="toolbar"
+                  type="submit"
+                  onClick={(event) => {
+                    if (!event.nativeEvent.isTrusted) return;
+                    event.preventDefault();
+                    void send(true);
+                  }}
+                  style={editing.target ? undefined : accentButtonStyle}
+                  aria-label={
+                    editing.target || replacing
                       ? "Save changes"
-                      : compacting
-                        ? "Wait for compaction to finish, or interrupt it."
-                        : untagged
-                          ? recipientHint
-                          : "Send message"
-                }
-                focusableWhenDisabled={
-                  replyHeld ||
-                  untagged ||
-                  (!editing.target && compacting) ||
-                  undefined
-                }
-                disabled={
-                  disabled ||
-                  replyHeld ||
-                  (!editing.target &&
-                    stickyPicks &&
-                    (pickReadPending || pickReadFailed)) ||
-                  untagged ||
-                  (!editing.target && compacting) ||
-                  (!editing.target &&
-                    (!!accepted || conflict || sendPending)) ||
-                  (!!editing.target && (editing.locked || editDisabled)) ||
-                  admitting ||
-                  sending ||
-                  submission?.disabled ||
-                  (!editing.target && forwarded.blocked) ||
-                  (!editing.target && composerFiles.blocked) ||
-                  (!draft.trim() &&
-                    !value.forward &&
-                    !chatCards?.length &&
-                    ((!!submission && !submission.allowAttachmentOnly) ||
-                      (!sentFiles.length && !gifs?.length)) &&
-                    !(
-                      editing.target &&
-                      requestDeletion &&
-                      session.outbox?.supports(5)
-                    ))
-                }
-                icon={<ArrowUpIcon size={16} />}
-              />
+                      : "Send message"
+                  }
+                  aria-describedby={
+                    !editing.target && forwarded.disclosure
+                      ? forwardDisclosureId
+                      : undefined
+                  }
+                  title={
+                    replyHeld
+                      ? "Checking where replies go…"
+                      : editing.target || replacing
+                        ? "Save changes"
+                        : compacting
+                          ? "Wait for compaction to finish, or interrupt it."
+                          : untagged
+                            ? recipientHint
+                            : "Send message"
+                  }
+                  focusableWhenDisabled={
+                    replyHeld ||
+                    untagged ||
+                    (!editing.target && compacting) ||
+                    undefined
+                  }
+                  disabled={
+                    disabled ||
+                    replyHeld ||
+                    (!editing.target &&
+                      stickyPicks &&
+                      (pickReadPending || pickReadFailed)) ||
+                    untagged ||
+                    (!editing.target && compacting) ||
+                    (!editing.target &&
+                      (!!accepted || conflict || sendPending)) ||
+                    (!!editing.target && (editing.locked || editDisabled)) ||
+                    admitting ||
+                    sending ||
+                    submission?.disabled ||
+                    (!editing.target && forwarded.blocked) ||
+                    (!editing.target && composerFiles.blocked) ||
+                    (!draft.trim() &&
+                      !value.forward &&
+                      !chatCards?.length &&
+                      ((!!submission && !submission.allowAttachmentOnly) ||
+                        (!sentFiles.length && !gifs?.length)) &&
+                      !(
+                        editing.target &&
+                        requestDeletion &&
+                        session.outbox?.supports(5)
+                      ))
+                  }
+                  icon={<ArrowUpIcon size={16} />}
+                />
+              </div>
             </div>
           </div>
           {!editing.target && compacting && (

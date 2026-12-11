@@ -165,6 +165,9 @@ export type MessageLinkOrigin = Readonly<{
 }>;
 export type MessageRowProps = {
   row: ChannelMessage;
+  /** The source shown by the channel timeline for a direct broadcast reply. */
+  broadcastRoot?: string | undefined;
+  broadcastExcerpt?: string | undefined;
   /** Read-only presentations can retain their own prose highlighting. */
   bodyContent?: ReactNode;
   /** Narrow previews use the available width without opposite-avatar clearance. */
@@ -327,6 +330,8 @@ const FullMessageRow = memo(function MessageRow(props: MessageContentProps) {
 });
 function MessageRowContent({
   row,
+  broadcastRoot,
+  broadcastExcerpt,
   bodyContent,
   fullWidth = false,
   shownRow,
@@ -379,6 +384,9 @@ function MessageRowContent({
   agentPubkeys,
 }: MessageContentProps) {
   const [avatarFocused, setAvatarFocused] = useState(false);
+  const sentFromThread = broadcastRoot
+    ? { rootId: broadcastRoot, excerpt: broadcastExcerpt }
+    : row.sentFromThread;
   // Compact is a flat list: everyone's rows start at the left, with no own surface.
   const flat = useMessageDensity() === "compact";
   const pictureSize = useMessageAvatarSize();
@@ -1741,18 +1749,18 @@ function MessageRowContent({
                   <PinnedLineMark session={session} row={row} continuation />
                 )}
             </div>
-            {row.sentFromThread && (
+            {sentFromThread && (
               <div className={styles.sentFromThread}>
                 Sent from{" "}
                 <MessageLink
-                  url={`buzz://message?${new URLSearchParams({ channel: row.channelId, id: row.sentFromThread.rootId, thread: row.sentFromThread.rootId })}`}
+                  url={`buzz://message?${new URLSearchParams({ channel: row.channelId, id: sentFromThread.rootId, thread: sentFromThread.rootId })}`}
                   registry={extensions?.links}
                   session={session}
                   scope={scope}
                   onOpenLink={openLink}
                   label={
-                    row.sentFromThread.excerpt
-                      ? `Thread — ${row.sentFromThread.excerpt}`
+                    sentFromThread.excerpt
+                      ? `Thread — ${sentFromThread.excerpt}`
                       : "Thread"
                   }
                 />

@@ -19,7 +19,11 @@ import {
   type ChannelMessage,
 } from "./contracts";
 import { messageAuthor } from "./fold";
-import { isThreadContent, threadReference } from "./thread-reference";
+import {
+  isThreadContent,
+  threadExcerpt,
+  threadReference,
+} from "./thread-reference";
 import { reactionTarget as reactionTargetId } from "./reaction-target";
 import { safeMessageUrl } from "./message-content";
 import type { EventData } from "./events";
@@ -700,23 +704,10 @@ export function createMessages(
         throw new Error("Reload the message attachments before sending");
       // The mounted thread supplies its reconciled root, including edits/deletions.
       // Never fall back to the raw retained event, which may contain superseded text.
-      const excerpt =
-        root?.id === thread.rootId && root.channelId === channelId
-          ? Array.from(
-              root.content
-                .replace(/\|\|[\s\S]*?(?:\|\||$)/g, " ")
-                .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
-                .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-                .replace(/(?:https?:\/\/|buzz:\/\/)\S+/g, " ")
-                .replace(/[`*_~>#|]/g, " ")
-                .replace(/\s+/g, " ")
-                .trim(),
-            )
-          : [];
       const label =
-        excerpt.length > 64
-          ? `${excerpt.slice(0, 63).join("")}…`
-          : excerpt.join("");
+        root?.id === thread.rootId && root.channelId === channelId
+          ? threadExcerpt(root.content)
+          : undefined;
       const content = row.sourceContent ?? row.content;
       return writer(9, channelId).send({
         kind: 9,

@@ -4,6 +4,8 @@ import { pauseClock } from "./clock.mjs";
 import { frames, open, settle } from "./timeline.mjs";
 import { chooseDefaultSkinTone } from "./skin-tone.mjs";
 import { readJournal } from "./reading.mjs";
+import { openPage } from "./navigation.mjs";
+import { seedThreadPlacement } from "./thread-placement.mjs";
 
 test.use({
   productionBroker: true,
@@ -13,63 +15,173 @@ test.use({
   historyCounts: { alpha: 3, beta: 1 },
 });
 
-test("keyboard sends a channel thread reply to both views once and starts unchecked", async ({
-  page,
-  app,
-}) => {
-  await open(page, app);
-  const root = app.append("primary", "alpha", "Field notes");
-  const timeline = page.locator("[data-channel-timeline]");
-  const rootRow = timeline.locator(`[data-message-id="${root.id}"]`);
-  await hoverMessage(rootRow);
-  await rootRow.getByRole("button", { name: "Reply", exact: true }).click();
-  const thread = page.getByRole("complementary", {
-    name: "Thread",
-    exact: true,
+test.describe("Share thread replies in the channel", () => {
+  const channel = "Weekend Trail Planning and Volunteer Coordination";
+  test.use({
+    channelNames: { alpha: channel },
+    viewport: { width: 1140, height: 850 },
+    agentMessageDeletion: true,
   });
-  const reply = thread.getByRole("textbox", { name: "Reply to thread" });
-  const choice = thread.getByRole("checkbox", { name: "Also send to #Alpha" });
-  await expect(choice).not.toBeChecked();
-  await reply.fill("The trail is open");
-  await page.keyboard.press("Tab");
-  await expect(choice).toBeFocused();
-  await page.keyboard.press("Space");
-  await expect(choice).toBeChecked();
-  await page.keyboard.press("Space");
-  await expect(choice).not.toBeChecked();
-  await page.keyboard.press("Space");
-  await page.keyboard.press("Shift+Tab");
-  await reply.press("ControlOrMeta+Enter");
-  await expect(
-    thread.getByText("The trail is open", { exact: true }),
-  ).toBeVisible();
-  await expect(choice).not.toBeChecked();
 
-  await reply.fill("Bring a map");
-  await reply.press("ControlOrMeta+Enter");
-  await expect(thread.getByText("Bring a map", { exact: true })).toBeVisible();
-  const posts = () =>
-    app.report.publications
-      .filter(({ event }) => event.kind === 9)
-      .map(({ event }) => event);
-  await expect
-    .poll(() => posts().map(({ content }) => content))
-    .toEqual(["The trail is open", "Bring a map"]);
-  const [shared, threadOnly] = posts();
-  expect(shared.tags).toContainEqual(["broadcast", "1"]);
-  for (const event of [shared, threadOnly]) {
-    expect(event.tags).toContainEqual(["e", root.id, "", "reply"]);
+  async function openChannel(page, app) {
+    await seedThreadPlacement(page);
+    await page.goto(app.origin);
+    await openPage(page, "Messages");
+    await page.getByRole("button", { name: new RegExp(`^${channel}`) }).click();
     await expect(
-      thread.locator(`[data-message-id="${event.id}"]`),
+      page.getByRole("textbox", { name: `Message #${channel}` }),
     ).toBeVisible();
   }
-  expect(threadOnly.tags).not.toContainEqual(["broadcast", "1"]);
-  await expect(
-    timeline.locator(`[data-message-id="${shared.id}"]`),
-  ).toBeVisible();
-  await expect(
-    timeline.locator(`[data-message-id="${threadOnly.id}"]`),
-  ).toHaveCount(0);
+
+  test("shares from the narrow composer and the menu with links to their respective roots", async ({
+    page,
+    app,
+  }) => {
+    await openChannel(page, app);
+    const directRoot = app.append(
+      "primary",
+      "alpha",
+      "**North trail conditions**",
+    );
+    const manualRoot = app.append("primary", "alpha", "**Packing list**");
+    const timeline = page.locator("[data-channel-timeline]");
+    const channelRow = ({ id }) =>
+      timeline.locator(`[data-message-id="${id}"]`);
+    const thread = page.getByRole("complementary", {
+      name: "Thread",
+      exact: true,
+    });
+    const threadRow = ({ id }) => thread.locator(`[data-message-id="${id}"]`);
+    const reply = thread.getByRole("textbox", { name: "Reply to thread" });
+    const choice = thread.getByRole("checkbox", {
+      name: "Also send to channel",
+      exact: true,
+    });
+    const send = thread.getByRole("button", {
+      name: "Send message",
+      exact: true,
+    });
+    const openThread = async (root) => {
+      const row = channelRow(root);
+      await hoverMessage(row);
+      await row.getByRole("button", { name: "Reply", exact: true }).click();
+      await expect(threadRow(root)).toBeVisible();
+    };
+    const posts = () =>
+      app.report.publications
+        .filter(({ event }) => event.kind === 9)
+        .map(({ event }) => event);
+
+    await openThread(directRoot);
+    const resize = page.getByRole("separator", {
+      name: "Resize main and secondary panels",
+    });
+    await resize.press("Home");
+    await expect(resize).toHaveAttribute(
+      "aria-valuenow",
+      await resize.getAttribute("aria-valuemin"),
+    );
+    await reply.fill("The trail is open");
+    for (const mode of ["light", "dark"]) {
+      await page.emulateMedia({ colorScheme: mode });
+      await expect(page.locator("html")).toHaveAttribute(
+        "data-color-mode",
+        mode,
+      );
+      await expect(choice).not.toBeChecked();
+      await send.focus();
+      await page.keyboard.press("Shift+Tab");
+      await expect(choice).toBeFocused();
+      await page.keyboard.press("Space");
+      await expect(choice).toBeChecked();
+      await page.keyboard.press("Space");
+      await expect(choice).not.toBeChecked();
+      await choice.click({ trial: true });
+      await thread
+        .getByRole("button", { name: "Attach files", exact: true })
+        .click({ trial: true });
+    }
+    await choice.focus();
+    await page.keyboard.press("Space");
+    await page.keyboard.press("Tab");
+    await expect(send).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => posts().length).toBe(1);
+    const [shared] = posts();
+    expect(shared.tags).toContainEqual(["broadcast", "1"]);
+    expect(shared.tags).toContainEqual(["e", directRoot.id, "", "reply"]);
+    await expect(threadRow(shared)).toBeVisible();
+    await expect(
+      threadRow(shared).getByRole("link", { name: /^Thread/ }),
+    ).toHaveCount(0);
+    await expect(choice).not.toBeChecked();
+
+    await openThread(manualRoot);
+    await reply.fill("Bring a map");
+    await reply.press("ControlOrMeta+Enter");
+    await expect.poll(() => posts().length).toBe(2);
+    const [, threadOnly] = posts();
+    expect(threadOnly.tags).not.toContainEqual(["broadcast", "1"]);
+    expect(threadOnly.tags).toContainEqual(["e", manualRoot.id, "", "reply"]);
+    await expect(channelRow(threadOnly)).toHaveCount(0);
+    await hoverMessage(threadRow(threadOnly));
+    await threadRow(threadOnly)
+      .getByRole("button", { name: "More message actions", exact: true })
+      .click();
+    await page
+      .getByRole("menuitem", { name: "Send to channel", exact: true })
+      .click();
+    await expect.poll(() => posts().length).toBe(3);
+    const [, , copy] = posts();
+    expect(copy.tags).toContainEqual(["buzz:copy-of", threadOnly.id]);
+
+    for (const [event, root, excerpt] of [
+      [shared, directRoot, "North trail conditions"],
+      [copy, manualRoot, "Packing list"],
+    ]) {
+      const link = channelRow(event).getByRole("link", {
+        name: `Thread — ${excerpt}`,
+      });
+      await expect(channelRow(event).getByText("Sent from")).toBeVisible();
+      await link.click();
+      await expect(threadRow(root)).toBeVisible();
+    }
+  });
+
+  test("shows an agent's channel reply source when its root arrives later", async ({
+    page,
+    app,
+  }) => {
+    await openChannel(page, app);
+    const created_at = Math.floor(Date.now() / 1000);
+    const root = app.signPeer({
+      kind: 9,
+      content: "**River crossing** ||route code||",
+      created_at,
+      tags: [["h", "alpha"]],
+    });
+    const reply = app.signOwnerAgent({
+      kind: 9,
+      content: "The bridge is open.",
+      created_at: created_at + 1,
+      tags: [
+        ["h", "alpha"],
+        ["e", root.id, "", "reply"],
+        ["broadcast", "1"],
+      ],
+    });
+    app.relay.publish("primary", reply);
+    const row = page.locator(
+      `[data-channel-timeline] [data-message-id="${reply.id}"]`,
+    );
+    await expect(
+      row.getByRole("link", { name: "Thread", exact: true }),
+    ).toBeVisible();
+    app.relay.publish("primary", root);
+    await expect(
+      row.getByRole("link", { name: "Thread — River crossing", exact: true }),
+    ).toBeVisible();
+  });
 });
 
 // Browser-only: layout clipping can blank both the preview and expanded prose

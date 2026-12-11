@@ -283,7 +283,10 @@ export function useChannelChoices(
  * composer's instructions control; absent where the app does not run agents
  * (the composer then shows no control). Not part of the plugin API. */
 export type InstructionReader = Readonly<{
-  sources(pubkey: string, place: SessionPlace): InstructionSources | undefined;
+  sources(
+    pubkey: string,
+    place: SessionPlace,
+  ): InstructionSources | "remote" | undefined;
   subscribe(listener: () => void): () => void;
   /** A plugin's name, as Settings shows it. */
   pluginName(id: string): string;
@@ -305,6 +308,10 @@ export type AgentInstructionBlocks = Readonly<{
   /** Undefined when the agent runs elsewhere, so its blocks are unknown. */
   blocks?: InstructionBlocks;
 }>;
+type Read = Readonly<{
+  pubkey: string;
+  sources: InstructionSources | "remote";
+}>;
 
 /** The instruction blocks each of `pubkeys`' next turn in `place` carries,
  * read at once from what this device knows, its Canvas as last read.
@@ -322,10 +329,14 @@ export function useInstructionBlocks(
   // biome-ignore lint/correctness/useExhaustiveDependencies: `version` reads the sources again.
   const sources = useMemo(
     () =>
-      (key ? key.split(":") : []).map((pubkey) => ({
-        pubkey,
-        sources: reader?.sources(pubkey, { channelId, ...(root && { root }) }),
-      })),
+      // Only the owner's agents: anyone else tagged carries nothing to show.
+      (key ? key.split(":") : []).flatMap((pubkey): Read[] => {
+        const read = reader?.sources(pubkey, {
+          channelId,
+          ...(root && { root }),
+        });
+        return read ? [{ pubkey, sources: read }] : [];
+      }),
     [reader, key, channelId, root, version],
   );
   const [asked, setAsked] = useState(0);
@@ -335,7 +346,7 @@ export function useInstructionBlocks(
     const again = handled.current !== asked;
     handled.current = asked;
     for (const entry of sources) {
-      const read = entry.sources;
+      const read = entry.sources === "remote" ? undefined : entry.sources;
       const cached = placeKey(entry.pubkey, {
         channelId,
         ...(root && { root }),
@@ -360,7 +371,7 @@ export function useInstructionBlocks(
   const agents = useMemo<readonly AgentInstructionBlocks[]>(
     () =>
       sources.map(({ pubkey, sources: read }) => {
-        if (!read) return { pubkey };
+        if (read === "remote") return { pubkey };
         const cached = placeKey(pubkey, { channelId, ...(root && { root }) });
         return {
           pubkey,

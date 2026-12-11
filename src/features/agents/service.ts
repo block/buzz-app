@@ -4873,16 +4873,21 @@ export class AgentsService extends Service implements Agents {
   }
   /** Internal, for the composer's instructions control, and not part of the
    * plugin API: what the owner's agent `pubkey` reads to build its next turn
-   * in `place`, read from the sources its harness reads. Undefined when it
-   * does not run on this device, as its prompt is put together elsewhere. */
+   * in `place`, read from the sources its harness reads. "remote" when it
+   * runs elsewhere, where its prompt is put together; undefined when it is
+   * not the owner's agent or is not ready here. */
   instructionSources(
     pubkey: string,
     place: SessionPlace,
-  ): InstructionSources | undefined {
+  ): InstructionSources | "remote" | undefined {
     const listed = this.find(pubkey);
-    const agent = listed && this.ready(listed.key);
+    if (!listed) return undefined;
+    // Hosted and elsewhere agents build their turns where they run.
+    if (listed.place !== "here") return "remote";
+    const agent = this.ready(listed.key);
     const type = agent && this.types().find((kind) => kind.key === agent.type);
-    if (!agent || !type || type.remote) return undefined;
+    if (!agent || !type) return undefined;
+    if (type.remote) return "remote";
     const reads = this.conversationReads(agent.key);
     const channelType = reads?.channelLabel(place.channelId)?.channelType;
     const solo = channelType === "solo";

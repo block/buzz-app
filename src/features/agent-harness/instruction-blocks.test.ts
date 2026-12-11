@@ -99,7 +99,8 @@ it("lists the sections the agent's next turn carries, exactly", async () => {
   await vi.waitFor(() => expect(prompt).not.toBe(""));
 
   const sources = f.service.instructionSources(bot, { channelId: channel });
-  if (!sources) throw new Error("no sources for a local agent");
+  if (!sources || sources === "remote")
+    throw new Error("no sources for a local agent");
   const read = await readInstructionBlocks(sources);
   expect(read.blocks.map((block) => block.kind)).toEqual([
     "canvas",

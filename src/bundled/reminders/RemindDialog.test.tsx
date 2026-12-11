@@ -15,6 +15,7 @@ import type { RelaySession } from "../../features/relay/session";
 import { keypair, signed } from "../../features/relay/testing";
 import userEvent from "@testing-library/user-event";
 import { RemindDialog } from "./RemindDialog";
+import { SaveToggle } from "./SaveToggle";
 import { todayDateString } from "./model";
 
 const unsaved = () => ({ status: "ready", hydrated: true, reminders: [] });
@@ -421,4 +422,50 @@ it("sets the due time on a message saved or closed already instead of saving it 
     expect(snooze).toHaveBeenCalledExactlyOnceWith("r1", expect.any(Number));
   }
   expect(create).not.toHaveBeenCalled();
+});
+
+it("gives a save still landing the due time instead of writing a second item", async () => {
+  let land: (id: string) => void = () => {};
+  const landing = new Promise<string>((resolve) => {
+    land = resolve;
+  });
+  const create = vi.fn(() => landing);
+  const snooze = vi.fn(async () => {});
+  const session = {
+    reminders: { create, snooze, snapshot: unsaved },
+  } as unknown as RelaySession;
+  const message = {
+    id: "m",
+    channelId: "c",
+    authorId: "a",
+    content: "hi",
+  } as ChannelMessage;
+  const savedFromToggle = vi.fn();
+  const savedFromDialog = vi.fn();
+  // The bookmark's save is still in flight when Remind me is submitted.
+  render(
+    <SaveToggle
+      message={message}
+      session={session}
+      close={() => {}}
+      onSaved={savedFromToggle}
+    />,
+  );
+  render(
+    <RemindDialog
+      message={message}
+      session={session}
+      close={() => {}}
+      onSaved={savedFromDialog}
+    />,
+  );
+  await userEvent
+    .setup()
+    .click(screen.getByRole("button", { name: "Set reminder" }));
+  await act(async () => land("r1"));
+  expect(create).toHaveBeenCalledOnce();
+  expect(snooze).toHaveBeenCalledExactlyOnceWith("r1", expect.any(Number));
+  // Only the save that wrote the item asks for its label.
+  expect(savedFromToggle).toHaveBeenCalledExactlyOnceWith("r1");
+  expect(savedFromDialog).not.toHaveBeenCalled();
 });

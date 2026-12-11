@@ -19,6 +19,7 @@ import {
   shiftedFrom,
   todayDateString,
 } from "./model";
+import { createFor, savingMessage } from "./saving";
 import styles from "./Reminders.module.css";
 
 /** "Remind me" for one message: a preset or custom time, plus an optional note. */
@@ -64,6 +65,7 @@ export function RemindDialog({
     const state = reminders.snapshot();
     const saved = savedForMessages(state).get(message.id);
     const closed = closedForMessage(state, message.id);
+    const landing = savingMessage(reminders, message.id);
     try {
       // A message saved already gets the due time, not a second entry.
       if (saved?.length)
@@ -74,11 +76,13 @@ export function RemindDialog({
       else if (closed) {
         await reminders.snooze(closed.id, notBefore);
         if (closed.label === undefined) onSaved?.(closed.id);
-      } else {
-        const id = await reminders.create(
-          messageTarget(message),
-          notBefore,
-          note,
+      }
+      // A save of it still landing gets the due time once it lands, rather
+      // than a second item; that save already asked for its label.
+      else if (landing) await reminders.snooze(await landing, notBefore);
+      else {
+        const id = await createFor(reminders, message.id, () =>
+          reminders.create(messageTarget(message), notBefore, note),
         );
         onSaved?.(id);
       }

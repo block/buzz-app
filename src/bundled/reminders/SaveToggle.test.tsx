@@ -183,3 +183,42 @@ it("saves and marks unread, keeping a message saved already", async () => {
   await waitFor(() => expect(markUnreadLocal).toHaveBeenCalledTimes(2));
   expect(cancel).not.toHaveBeenCalled();
 });
+
+it("writes one item when the same message is saved again before the first save lands", async () => {
+  let land: (id: string) => void = () => {};
+  const landing = new Promise<string>((resolve) => {
+    land = resolve;
+  });
+  const create = vi.fn(() => landing);
+  const markUnreadLocal = vi.fn(async () => {});
+  const session = {
+    reminders: { create, snapshot: () => state(false) },
+    unread: { markUnreadLocal },
+  } as unknown as RelaySession;
+  const close = vi.fn();
+  const onSaved = vi.fn();
+  // Save, then Save and mark unread from another view, while the first write
+  // is still in flight.
+  render(
+    <SaveToggle
+      message={message}
+      session={session}
+      close={close}
+      onSaved={onSaved}
+    />,
+  );
+  render(
+    <SaveToggle
+      message={message}
+      session={session}
+      close={close}
+      onSaved={onSaved}
+      markUnread
+    />,
+  );
+  land("r1");
+  await waitFor(() => expect(close).toHaveBeenCalledTimes(2));
+  expect(create).toHaveBeenCalledOnce();
+  expect(onSaved).toHaveBeenCalledExactlyOnceWith("r1");
+  expect(markUnreadLocal).toHaveBeenCalledOnce();
+});

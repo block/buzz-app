@@ -367,7 +367,7 @@ it("keeps focus through download, install and refused restart", async () => {
     await act(async () => download.resolve());
     expect(screen.getByRole("button", { name: "Update now" })).toBe(action);
     await user.keyboard("{Enter}");
-    expect(screen.getByText("Installing update…")).toBeVisible();
+    expect(await screen.findByText("Installing update…")).toBeVisible();
     expect(action).toHaveFocus();
     expect(action).toHaveAttribute("aria-busy", "true");
     await act(async () => install.resolve());
@@ -380,4 +380,26 @@ it("keeps focus through download, install and refused restart", async () => {
       install.resolve();
     });
   }
+});
+
+it("keeps a manual check next to a waiting update", async () => {
+  const user = userEvent.setup();
+  const update = {
+    version: "1.2.4",
+    download: async () => {},
+    install: async () => {},
+    close: async () => {},
+  };
+  const check = vi
+    .fn<UpdatePlatform["check"]>()
+    .mockResolvedValueOnce(update)
+    .mockResolvedValue(null);
+  renderSettings({ check });
+  const install = await screen.findByRole("button", { name: "Update now" });
+  await user.click(screen.getByRole("button", { name: "Check for updates" }));
+  expect(await screen.findByRole("status")).toHaveTextContent(
+    "Version 1.2.4 is ready to install. Buzz will restart. It's the newest release.",
+  );
+  expect(screen.getByRole("button", { name: "Update now" })).toBe(install);
+  expect(install).toBeEnabled();
 });

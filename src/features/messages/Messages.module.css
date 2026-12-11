@@ -3956,8 +3956,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   color: var(--text-unread-divider);
   @apply text-caption;
 }
-.newMessages::before,
-.newMessages::after {
+.newMessages::before {
   content: "";
   height: 1px;
   min-width: 0;

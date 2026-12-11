@@ -3,14 +3,23 @@
 // controls underneath without plugins noticing. Each matches the `plugin` prop
 // list in its component's file; `service.tsx` fails to compile when they differ.
 import type { ReactElement, ReactNode } from "react";
+import type { BadgeTone } from "../../shared/design-system/ui/Badge";
 
 // `children` is optional so `createElement(type, props, ...children)` type-checks.
 export type PluginButtonProps = Readonly<{
   children?: ReactNode;
   /** Default `subtle`. */
-  variant?: "prominent" | "subtle" | "ghost" | "destructive" | undefined;
-  /** Default `md`. */
-  size?: "sm" | "md" | undefined;
+  variant?:
+    | "prominent"
+    | "subtle"
+    | "ghost"
+    | "destructive"
+    | "outline-subtle"
+    | undefined;
+  /** Default `md`. `xs` is a small chip, such as one beside a reply count. */
+  size?: "xs" | "sm" | "md" | undefined;
+  /** Default `capsule`, fully rounded; `control` has the host's control radius. */
+  shape?: "capsule" | "control" | undefined;
   /** Shows a spinner and ignores activation while keeping the button's size. */
   loading?: boolean | undefined;
   disabled?: boolean | undefined;
@@ -227,8 +236,8 @@ export type PluginAvatarProps = Readonly<{
 /** Quiet, non-interactive metadata. Use `CountBadge` for counts. */
 export type PluginBadgeProps = Readonly<{
   children?: ReactNode;
-  /** Default `neutral`. */
-  tone?: "neutral" | "success" | undefined;
+  /** Default `neutral`. Older hosts draw `warning` and `danger` neutral. */
+  tone?: BadgeTone | undefined;
 }>;
 
 /** A count bubble that caps at 99+. Renders nothing for 0 or less. */
@@ -585,7 +594,7 @@ export type PluginIconButtonProps = Readonly<{
   /** Default `ghost`. */
   variant?: "ghost" | "subtle" | "prominent" | "destructive" | undefined;
   /** Default `sm`. */
-  size?: "sm" | "md" | undefined;
+  size?: "xs" | "sm" | "md" | undefined;
   loading?: boolean | undefined;
   disabled?: boolean | undefined;
   /** For a toggle. */
@@ -766,6 +775,16 @@ export type PluginRelativeTimeProps = Readonly<{
 
 type Control<Props> = ((props: Props) => ReactElement | null) | undefined;
 
+export type PluginToastOptions = Readonly<{
+  message: string;
+  /** Default `info`. */
+  tone?: "info" | "success" | "error" | undefined;
+  /** One button on the toast, such as Undo; activating it closes the toast. */
+  action?: Readonly<{ label: string; onClick: () => void }> | undefined;
+  /** Milliseconds shown. Default 4 s, or 8 s with an action. */
+  duration?: number | undefined;
+}>;
+
 export type PluginUi = Readonly<{
   Button: (props: PluginButtonProps) => ReactElement;
   Input: (props: PluginInputProps) => ReactElement;
@@ -814,6 +833,13 @@ export type PluginUi = Readonly<{
   IdentityRow?: Control<PluginIdentityRowProps>;
   UserStatus?: Control<PluginUserStatusProps>;
   RelativeTime?: Control<PluginRelativeTimeProps>;
+  /**
+   * Shows a host toast and returns a function that closes it early, or
+   * `undefined` when the host shows no toasts. Absent on older hosts.
+   */
+  toast?:
+    | ((options: PluginToastOptions) => (() => void) | undefined)
+    | undefined;
 }>;
 
 declare module "@deepseek-ai/cordis" {

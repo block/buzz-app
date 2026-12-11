@@ -14813,11 +14813,24 @@ it.each([false, true])(
 );
 
 it.each([
-  { label: "every message matches", rate: 5, matching: 5, only: false },
-  { label: "one in ten matches", rate: 10, matching: 1, only: true },
+  // Each sends 300 messages, past the 256 a checkpoint keeps heard.
+  {
+    label: "every message matches",
+    rate: 5,
+    matching: 5,
+    seconds: 60,
+    only: false,
+  },
+  {
+    label: "one in ten matches",
+    rate: 10,
+    matching: 1,
+    seconds: 30,
+    only: true,
+  },
 ])(
   "does not give a busy watch's messages again after a restart: $label",
-  async ({ rate, matching, only }) => {
+  async ({ rate, matching, seconds, only }) => {
     vi.useFakeTimers({ now: 1_000_000_000 });
     try {
       const storage = memoryStorage();
@@ -14834,9 +14847,9 @@ it.each([
         },
       });
       await vi.advanceTimersByTimeAsync(0);
-      // A minute of traffic: more than the last read's lag holds at once.
+      // Busy traffic: more than the last read's lag holds at once.
       const sent: ReturnType<typeof posted>[] = [];
-      for (let index = 0; index < 60 * rate; index++) {
+      for (let index = 0; index < seconds * rate; index++) {
         const busy = eventDto(
           message(
             index % rate < matching ? author : stranger,
@@ -14851,7 +14864,7 @@ it.each([
         await vi.advanceTimersByTimeAsync(1_000 / rate);
       }
       // Past its lane's rate, the rest are dropped, but heard all the same.
-      expect(heard(first.run)).toHaveLength(60);
+      expect(heard(first.run)).toHaveLength(seconds);
       first.connect(false);
       const second = await setup({
         storage,

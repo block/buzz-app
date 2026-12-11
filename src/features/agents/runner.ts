@@ -4868,9 +4868,13 @@ export class AgentRunners {
           return;
         const { [resumable]: _, ...remaining } = this.turns[runner.key] ?? {};
         const base = remaining[original];
-        if (base === undefined) return;
+        if (
+          base === undefined ||
+          (typeof base === "string" ? base : base.channel) !== channel
+        )
+          return;
         const prior = interruptedThrough(base);
-        const through = {
+        const through = trigger.resumeThrough ?? {
           id: resumable,
           createdAt: trigger.event.created_at,
           createdAtMs: eventMs(trigger.event),

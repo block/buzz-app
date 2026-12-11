@@ -11809,9 +11809,11 @@ it("steers owner follow-ups and plugin wakes in the same community conversation"
     config,
     trigger: { ...second.trigger, id: "9".repeat(64), text: "New preview" },
   });
+  const acknowledged = vi.fn();
   await f.runtime.run({
     ...f.delivery("Next question", "f".repeat(64)),
     config,
+    acknowledged,
   });
 
   const steers = f.sent.filter((wire) => wire.method === "turn/steer");
@@ -11822,6 +11824,10 @@ it("steers owner follow-ups and plugin wakes in the same community conversation"
   ]);
   expect(f.starts()).toHaveLength(1);
   if (followUp.trigger.type !== "mention") throw new Error("Expected mention");
+  expect(acknowledged).toHaveBeenCalledWith({
+    steering: true,
+    steeredInto: followUp.trigger.event.id,
+  });
   await f.tool("send", {
     audience: "everyone",
     channel: "channel",

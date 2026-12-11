@@ -15,6 +15,8 @@ import "../../src/shared/styles/globals.css";
 
 const community = "https://relay.example.test";
 const media = avatarMediaFixture();
+const pageFetch = window.fetch.bind(window);
+const animation = "/tests/fixtures/attachment-media/animated.webp";
 window.fetch = async (input, init) => {
   const url = String(input);
   const upload = await media.request(url, init);
@@ -34,18 +36,39 @@ window.fetch = async (input, init) => {
 };
 
 // `?bitties` adds the bundled Bitties source, as the app does once it is on.
-const sources: readonly RegisteredAgentAvatarSource[] = new URLSearchParams(
-  location.search,
-).has("bitties")
-  ? [
-      Object.freeze({
-        ...bitties,
-        key: "buzz.bitties/bitties",
-        pluginId: "buzz.bitties",
-        revision: "bundled",
-      }),
-    ]
-  : [];
+// `?animated` adds a source whose one pick is an animated WebP.
+const search = new URLSearchParams(location.search);
+const sources: readonly RegisteredAgentAvatarSource[] = [
+  ...(search.has("bitties")
+    ? [
+        Object.freeze({
+          ...bitties,
+          key: "buzz.bitties/bitties",
+          pluginId: "buzz.bitties",
+          revision: "bundled",
+        }),
+      ]
+    : []),
+  ...(search.has("animated")
+    ? [
+        Object.freeze({
+          id: "animated",
+          key: "example.animated/animated",
+          pluginId: "example.animated",
+          revision: "1",
+          title: "Animated",
+          icon: <svg aria-hidden="true" />,
+          image: async () =>
+            new Blob([await (await pageFetch(animation)).arrayBuffer()], {
+              type: "image/webp",
+            }),
+          component: ({ choose }: { choose(seed: string): void }) => (
+            <Button onClick={() => choose("loop")}>Use animation</Button>
+          ),
+        }),
+      ]
+    : []),
+];
 
 function Fixture() {
   useKeyboardFocusVisibility();

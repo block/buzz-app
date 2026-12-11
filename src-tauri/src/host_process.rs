@@ -112,6 +112,15 @@ impl ToolCredentials {
     }
 }
 
+/// What a running process holds until it has exited.
+#[derive(Default)]
+struct Leases {
+    /// Holds managed deletion back while an attachment read runs.
+    read: Option<crate::host_files::FileReadLease>,
+    /// Keeps the managed version it runs from installed.
+    version: Option<crate::managed_lease::VersionLease>,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct HostProcesses {
     inner: Arc<Mutex<Registry>>,
@@ -159,7 +168,15 @@ impl HostProcesses {
         on_event: Channel<ProcessEvent>,
     ) -> Result<u64, String> {
         self.start_guarded(
-            page, plugin, program, command, credential, on_event, None, false, None,
+            page,
+            plugin,
+            program,
+            command,
+            credential,
+            on_event,
+            Leases::default(),
+            false,
+            None,
         )
     }
     #[allow(clippy::too_many_arguments)]
@@ -171,7 +188,7 @@ impl HostProcesses {
         mut command: Command,
         credential: Option<Issued>,
         on_event: Channel<ProcessEvent>,
-        read_lease: Option<crate::host_files::FileReadLease>,
+        leases: Leases,
         claude_hooks: bool,
         launch: Option<ProtectedLaunch>,
     ) -> Result<u64, String> {
@@ -310,7 +327,7 @@ impl HostProcesses {
             drop(registry);
             // The child and all output readers have actually settled. Release before
             // Exit so a caller awaiting its complete byte snapshot can then delete.
-            drop(read_lease);
+            drop(leases);
             if !reloaded {
                 let _ = on_event.send(ProcessEvent::Exit {
                     code: status.and_then(|status| status.code()),
@@ -485,12 +502,14 @@ pub(crate) async fn plugin_host_process_spawn<R: tauri::Runtime>(
     };
     let store = controls.as_ref().map(|root| root.join("artifacts"));
     // Native engines can be hundreds of MB; read/hash/copy off the async runtime.
-    let program = tauri::async_runtime::spawn_blocking(move || {
+    let (program, version_lease) = tauri::async_runtime::spawn_blocking(move || {
         if let Some(store) = store {
-            protected_program_path(&descriptor, || resources, &store)
-        } else {
-            program_path(&descriptor, || resources, &launch_path, version.as_deref())
+            return protected_program_path(&descriptor, || resources, &store)
+                .map(|program| (program, None));
         }
+        let lease = version_lease(&descriptor, version.as_deref())?;
+        program_path(&descriptor, || resources, &launch_path, version.as_deref())
+            .map(|program| (program, lease))
     })
     .await
     .map_err(|_| "Artifact preparation failed")??;
@@ -644,7 +663,10 @@ pub(crate) async fn plugin_host_process_spawn<R: tauri::Runtime>(
         command,
         credential,
         on_event,
-        read_lease,
+        Leases {
+            read: read_lease,
+            version: version_lease,
+        },
         claude_hooks,
         launch,
     )
@@ -1372,6 +1394,26 @@ fn program_path(
     }
     let resources = resources().ok_or_else(|| format!("Could not start {}", declared.program))?;
     Ok(resources.join("bin").join(&declared.program))
+}
+
+/// Marks the managed version a process runs from in use, for as long as it runs.
+fn version_lease(
+    declared: &HostProcess,
+    version: Option<&str>,
+) -> Result<Option<crate::managed_lease::VersionLease>, String> {
+    let (Some(managed), Some(version)) = (&declared.managed, version) else {
+        return Ok(None);
+    };
+    if !crate::managed::valid_version(version) {
+        return Err("Invalid version".into());
+    }
+    let root = crate::managed::root(&managed.dir)?;
+    // A version that isn't installed has nothing to keep; the program lookup
+    // reports it as not installed.
+    if !root.join(version).is_dir() {
+        return Ok(None);
+    }
+    crate::managed_lease::VersionLease::take(&root, version).map(Some)
 }
 
 /// Contained launches never resolve an executable on a worker-writable PATH.

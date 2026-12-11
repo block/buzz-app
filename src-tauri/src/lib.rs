@@ -51,6 +51,7 @@ mod host_mcp;
 mod host_process;
 mod host_request;
 mod managed;
+mod managed_lease;
 mod mesh_compute;
 mod private_folder;
 use mesh_compute::MeshHost;

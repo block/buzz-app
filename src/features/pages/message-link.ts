@@ -114,11 +114,14 @@ export type ChosenThread = Readonly<{
 export type ThreadClaims = Readonly<{
   /** Whether a page may claim a thread; without one, open it at once. */
   available(): boolean;
-  /** Resolves true when a page claimed the thread and its page opened. */
+  /** Resolves true when a page claimed the thread and its page opened.
+   * `claimed` runs when a page claims it, before its page opens and
+   * replaces the view that offered it. */
   offer(
     thread: ChosenThread,
     live: () => boolean,
     signal: AbortSignal,
+    claimed?: () => void,
   ): Promise<boolean>;
 }>;
 
@@ -128,7 +131,7 @@ export function threadClaims(
 ): ThreadClaims {
   return {
     available: () => claimsThreadOpens(pages),
-    async offer({ threadRootId, ...link }, live, signal) {
+    async offer({ threadRootId, ...link }, live, signal, onClaim) {
       let claimed = false;
       await offerMessageLink(
         pages,
@@ -139,6 +142,7 @@ export function threadClaims(
         1000,
         (target) => {
           claimed = true;
+          onClaim?.();
           void navigation.open(target);
           return true;
         },

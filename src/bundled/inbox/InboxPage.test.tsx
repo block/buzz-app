@@ -4525,19 +4525,27 @@ const threadRow = async () => {
 it("reads an unread row whose thread a page claims", async () => {
   const seen: unknown[] = [];
   const h = fixture({ pages: claimingPages(() => true, seen) });
-  render(h.view);
+  const view = render(h.view);
+  // The claiming page replaces Activity as it opens.
+  h.open.mockImplementation(async (target) => {
+    if (target.kind === "page") view.unmount();
+    return { status: "opened" };
+  });
   const thread = await threadRow();
-  const item = thread.closest("li");
-  expect(item).toHaveAttribute("data-unread");
+  expect(thread.closest("li")).toHaveAttribute("data-unread");
   fireEvent.click(within(thread).getByRole("button", { name: /^Open / }));
   await waitFor(() =>
     expect(h.open).toHaveBeenCalledWith(
       expect.objectContaining({ kind: "page", pageId: "board" }),
     ),
   );
-  expect(queryReader()).not.toBeInTheDocument();
-  await waitFor(() => expect(item).not.toHaveAttribute("data-unread"));
   expect(seen).toHaveLength(1);
+  // Back in Activity, the row reads as read.
+  render(h.view);
+  const again = await threadRow();
+  await waitFor(() =>
+    expect(again.closest("li")).not.toHaveAttribute("data-unread"),
+  );
 });
 
 it("opens a declined row with no tab workspace without offering its thread again", async () => {

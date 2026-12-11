@@ -411,7 +411,7 @@ export const CircleCheckBigIcon = defineIcon("custom", CircleCheckBigArtwork, {
   meaning: "Mark done",
   category: "Action",
   provenance:
-    "Buzz-owned artwork after Lucide's circle-check-big, on Tabler's grid and circle radius.",
+    "Buzz-owned artwork after Lucide's circle-check-big, on Tabler's grid and circle radius; chosen by explicit design request to pair with Restore's circular arrow",
   intendedSizes: [{ width: 24, height: 24 }],
 });
 export const GitHubIssueIcon = defineIcon("custom", GitHubIssueArtwork, {

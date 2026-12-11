@@ -302,3 +302,67 @@ test("closing the tray with Escape leaves incoming messages free to follow the b
     await server.close();
   }
 });
+
+for (const density of ["default", "compact"]) {
+  // The line splits the titles in two runs: one ends at it, one starts below.
+  test(`gutter marks stay clear of the New messages line in ${density} density`, async ({
+    page,
+  }) => {
+    const server = await createServer({
+      configFile: false,
+      envFile: false,
+      logLevel: "error",
+      server: { host: "127.0.0.1", port: 0, strictPort: false },
+    });
+    await server.listen();
+    try {
+      await page.setViewportSize({ width: 860, height: 700 });
+      await page.goto(
+        `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/activity-groups.html?thread-title&gutter&new-messages=activity-3`,
+      );
+      await page
+        .getByRole("button", {
+          name: density === "compact" ? "Compact" : "Bubbles",
+          exact: true,
+        })
+        .click();
+      await page.getByRole("button", { name: "Channel actions" }).click();
+      await page.getByRole("menuitemradio", { name: "Gutter marks" }).click();
+      await page.keyboard.press("Escape");
+      const history = page.getByRole("region", {
+        name: "Channel message history",
+      });
+      await expect(
+        history.locator("[data-new-messages-boundary]"),
+      ).toBeVisible();
+      await expect(history.locator("[data-gutter-side]")).toHaveCount(2);
+      for (const width of [860, 420]) {
+        await page.setViewportSize({ width, height: 700 });
+        await virtuaIdle(page, history);
+        // A mark's box includes the count chip and badge past its pill.
+        await expect
+          .poll(() =>
+            history.evaluate((element) => {
+              const line = element
+                .querySelector("[data-new-messages-boundary]")
+                .getBoundingClientRect();
+              return [...element.querySelectorAll("[data-gutter-side]")].filter(
+                (mark) => {
+                  const boxes = [mark, ...mark.querySelectorAll("*")].map(
+                    (part) => part.getBoundingClientRect(),
+                  );
+                  return (
+                    Math.min(...boxes.map((box) => box.top)) < line.bottom &&
+                    Math.max(...boxes.map((box) => box.bottom)) > line.top
+                  );
+                },
+              ).length;
+            }),
+          )
+          .toBe(0);
+      }
+    } finally {
+      await server.close();
+    }
+  });
+}

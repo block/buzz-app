@@ -58,6 +58,65 @@ function textEdge(row: HTMLElement, last: boolean) {
 }
 
 type Gap = { before: number; after: number; left: number; right: number };
+
+/** Keeps each mark, count chip and badge included, off the New messages line
+ * beside its seam. Offsets are relative to the run's top before padding, as
+ * the seam measurement reads them: `p` is the bottom of the face above and
+ * `n` the top of the face below. */
+function clearNewMessagesLine(
+  list: HTMLElement,
+  node: HTMLElement,
+  y: number,
+  total: number,
+  gap: Gap,
+  faces: ReadonlyMap<
+    "left" | "right",
+    { p: number | undefined; n: number | undefined }
+  >,
+) {
+  const line = list
+    .querySelector("[data-new-messages-boundary]")
+    ?.getBoundingClientRect();
+  if (!line) return;
+  const clear = 2;
+  for (const [side, { p, n }] of faces) {
+    const mark = node.querySelector<HTMLElement>(
+      `[data-gutter-side="${side}"]`,
+    );
+    if (!mark) continue;
+    const pill = mark.getBoundingClientRect();
+    const boxes = [mark, ...mark.querySelectorAll("*")].map((part) =>
+      part.getBoundingClientRect(),
+    );
+    const center = (pill.top + pill.bottom) / 2;
+    const up = center - Math.min(...boxes.map((box) => box.top));
+    const down = Math.max(...boxes.map((box) => box.bottom)) - center;
+    // The mark's center sits at before + slide; rows below the run move with
+    // its padding.
+    if (line.top < y) {
+      // Above the seam: the line opens a new run, so lower the mark.
+      const slide = Math.ceil(line.bottom - y + clear + up - gap.before);
+      if (slide <= gap[side]) continue;
+      gap[side] = slide;
+      if (n !== undefined)
+        gap.after = Math.max(gap.after, Math.ceil(slide + down + clear - n));
+    } else {
+      // Below the seam: the line follows the run, so raise the mark, and
+      // open the seam when a face above leaves no room.
+      const below = line.top - y - total;
+      let slide = Math.floor(gap.after + below - down - clear);
+      if (slide >= gap[side]) continue;
+      if (p !== undefined && gap.before + slide - up < p + clear) {
+        slide = Math.ceil(p + clear + up - gap.before);
+        gap.after = Math.max(
+          gap.after,
+          Math.ceil(slide + down + clear - below),
+        );
+      }
+      gap[side] = slide;
+    }
+  }
+}
 const emptyGap: Gap = { before: 0, after: 0, left: 0, right: 0 };
 type PointerPosition = { clientX: number; clientY: number };
 type OpenThread = (id: string, rootId: string) => void;
@@ -247,6 +306,10 @@ export function GutterMarkRun({
       // commit of the result from the first one.
       const { top: y, height: total } = node.getBoundingClientRect();
       const result = { ...emptyGap };
+      const faces = new Map<
+        "left" | "right",
+        { p: number | undefined; n: number | undefined }
+      >();
       for (const side of sides.split(",") as ("left" | "right")[]) {
         const faceEdge = (row: HTMLElement | undefined, last: boolean) => {
           if (!row) return;
@@ -271,6 +334,7 @@ export function GutterMarkRun({
         };
         const p = faceEdge(before, true),
           n = faceEdge(after, false);
+        faces.set(side, { p, n });
         const nearP = p !== undefined && -p < 14;
         const nearN = n !== undefined && n < 14;
         result.before = Math.max(result.before, nearP ? 6 : 0);
@@ -283,6 +347,7 @@ export function GutterMarkRun({
               ? Math.min(0, (n ?? 0) - 16 + result.after)
               : 0;
       }
+      clearNewMessagesLine(list, node, y, total, result, faces);
       const unchanged = Object.keys(result).every(
         (key) =>
           appliedGap.current[key as keyof Gap] === result[key as keyof Gap],

@@ -38,7 +38,15 @@ it.each([false, true])(
         dismiss: async () => {},
       },
     } as unknown as Session;
-    await ensureSubscription(session, "channel", "agent", "false");
+    if (deleted) {
+      await expect(
+        ensureSubscription(session, "channel", "agent", "false"),
+      ).rejects.toThrow("This subscription was removed.");
+      expect(send).not.toHaveBeenCalled();
+    }
+    await ensureSubscription(session, "channel", "agent", "false", {
+      adding: deleted,
+    });
     const event = send.mock.calls[0]?.[0] as {
       content: string;
       tags: string[][];

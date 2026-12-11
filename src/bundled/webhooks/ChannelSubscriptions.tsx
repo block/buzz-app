@@ -29,6 +29,7 @@ import {
   removeSubscription,
   SUBSCRIPTION_TYPE,
   SubscriptionUnconfirmed,
+  subscribed as stillSubscribed,
   writer,
 } from "./subscriptions";
 import styles from "./Webhooks.module.css";
@@ -40,6 +41,8 @@ type Services = { relay: RelayData; host: GatewayHost };
 const subscribable = new Set(["stream", "forum"]);
 const DEFAULT_FILTER = "true";
 const ADD = "+";
+const NO_MEMBER_CHANGES =
+  "This connection can't change channel members, so subscriptions can't be changed here.";
 const unsubscribed = () => () => {};
 const noList = () => undefined;
 const LOADING: ReturnType<SyncView["snapshot"]> = {
@@ -124,6 +127,21 @@ function ChannelSubscriptions({
       ? agent
       : (available[0]?.agent ?? ""));
   const dirty = current ? filter.trim() !== current.filter : true;
+  const members = session.memberAdministration;
+  const roles = useSyncExternalStore(members.subscribe, () =>
+    members.snapshot(channelId),
+  );
+  useEffect(() => {
+    if (members.available) void members.refresh(channelId).catch(() => {});
+  }, [members, channelId]);
+  const canManage = roles.status === "ready" && roles.authority.canManage;
+  const readOnly = !members.available
+    ? NO_MEMBER_CHANGES
+    : roles.status === "ready"
+      ? "Only a channel manager can change this channel's subscriptions."
+      : roles.status === "error"
+        ? "Couldn't check your role in this channel."
+        : "Checking your role in this channel…";
 
   useEffect(() => {
     if (adding) void archives?.refresh();
@@ -156,7 +174,7 @@ function ChannelSubscriptions({
       let added = false;
       if (adding) {
         if (!session.memberAdministration.available)
-          throw new Error("Only a channel admin can add an integration here.");
+          throw new Error(NO_MEMBER_CHANGES);
         writer(session);
         added = await addMember(
           session.memberAdministration,
@@ -175,7 +193,14 @@ function ChannelSubscriptions({
           throw new Error(
             `${message} The integration stays in the channel's members in case the subscription went through; check this channel's subscriptions before removing it.`,
           );
-        if (added)
+        // Another manager may have subscribed the same agent meanwhile; its
+        // membership then belongs to their subscription.
+        if (
+          added &&
+          !(await stillSubscribed(session, channelId, target).catch(
+            () => false,
+          ))
+        )
           await removeMember(
             session.memberAdministration,
             channelId,
@@ -197,7 +222,7 @@ function ChannelSubscriptions({
   async function remove(target: string) {
     const removed = await run(target, async () => {
       if (!session.memberAdministration.available)
-        throw new Error("Only a channel admin can remove an integration here.");
+        throw new Error(NO_MEMBER_CHANGES);
       // Revoke access first: a failed delete keeps the row, and its Unsubscribe, to retry.
       await removeMember(session.memberAdministration, channelId, target);
       await removeSubscription(session, channelId, target);
@@ -270,18 +295,20 @@ function ChannelSubscriptions({
                 </li>
               );
             })}
-            <li>
-              <button
-                type="button"
-                className={styles.row}
-                data-add=""
-                aria-current={adding || undefined}
-                disabled={!!busy}
-                onClick={startAdding}
-              >
-                + Add subscription
-              </button>
-            </li>
+            {canManage && (
+              <li>
+                <button
+                  type="button"
+                  className={styles.row}
+                  data-add=""
+                  aria-current={adding || undefined}
+                  disabled={!!busy}
+                  onClick={startAdding}
+                >
+                  + Add subscription
+                </button>
+              </li>
+            )}
           </ul>
         )}
         {syncError && (
@@ -296,7 +323,11 @@ function ChannelSubscriptions({
         aria-label={adding ? "Add subscription" : "Subscription detail"}
         className={styles.form}
       >
-        {adding ? (
+        {adding && !canManage ? (
+          <p role="status" className={styles.help}>
+            {readOnly}
+          </p>
+        ) : adding ? (
           <>
             <header className={styles.paneHeader}>
               <h3 className={styles.paneTitle}>Add subscription</h3>
@@ -349,43 +380,50 @@ function ChannelSubscriptions({
             </p>
           </header>
         )}
-        {(current || available.length > 0) && (
+        {(current || (canManage && available.length > 0)) && (
           <>
             <FilterEditor
               key={`${current?.agent ?? ADD}:${form}`}
               value={filter}
-              disabled={!!busy}
+              disabled={!!busy || !canManage}
               onChange={setFilter}
             />
-            <div className={styles.buttons}>
-              <Button
-                variant="prominent"
-                loading={busy === "save"}
-                disabled={!!busy || !chosen || !dirty || !filter.trim()}
-                onClick={() => void save()}
-              >
-                {adding ? "Subscribe" : "Save filter"}
-              </Button>
-              {current && (
-                <>
-                  <Button
-                    variant="subtle"
-                    disabled={!!busy || !dirty}
-                    onClick={revert}
-                  >
-                    Revert
-                  </Button>
-                  <Button
-                    variant="destructive"
-                    loading={busy === current.agent}
-                    disabled={!!busy}
-                    onClick={() => void remove(current.agent)}
-                  >
-                    Unsubscribe
-                  </Button>
-                </>
-              )}
-            </div>
+            {!canManage && (
+              <p role="status" className={styles.help}>
+                {readOnly}
+              </p>
+            )}
+            {canManage && (
+              <div className={styles.buttons}>
+                <Button
+                  variant="prominent"
+                  loading={busy === "save"}
+                  disabled={!!busy || !chosen || !dirty || !filter.trim()}
+                  onClick={() => void save()}
+                >
+                  {adding ? "Subscribe" : "Save filter"}
+                </Button>
+                {current && (
+                  <>
+                    <Button
+                      variant="subtle"
+                      disabled={!!busy || !dirty}
+                      onClick={revert}
+                    >
+                      Revert
+                    </Button>
+                    <Button
+                      variant="destructive"
+                      loading={busy === current.agent}
+                      disabled={!!busy}
+                      onClick={() => void remove(current.agent)}
+                    >
+                      Unsubscribe
+                    </Button>
+                  </>
+                )}
+              </div>
+            )}
           </>
         )}
         {error && (

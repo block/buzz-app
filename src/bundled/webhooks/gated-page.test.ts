@@ -41,7 +41,7 @@ function setup(advertised: Record<string, boolean>) {
     origin = next;
     for (const listener of listeners) listener();
   };
-  return { pages, switchTo, dispose: () => dispose() };
+  return { pages, switchTo, host, dispose: () => dispose() };
 }
 
 it("lists the page only while the community advertises a webhook gateway", async () => {
@@ -59,4 +59,16 @@ it("lists the page only while the community advertises a webhook gateway", async
   await vi.waitFor(() => expect(pages).toEqual(["webhooks"]));
   dispose();
   expect(pages).toEqual([]);
+});
+
+it("checks the community again on its next relay event after discovery fails", async () => {
+  const { pages, switchTo, host } = setup({ "https://one.example.org": true });
+  await vi.waitFor(() => expect(pages).toEqual(["webhooks"]));
+  host.webhookGateway.discover.mockRejectedValueOnce(new Error("offline"));
+  switchTo("wss://two.example.org");
+  await vi.waitFor(() => expect(pages).toEqual([]));
+  switchTo("wss://two.example.org");
+  await vi.waitFor(() =>
+    expect(host.webhookGateway.discover).toHaveBeenCalledTimes(3),
+  );
 });

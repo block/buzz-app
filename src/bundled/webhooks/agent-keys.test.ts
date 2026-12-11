@@ -18,8 +18,10 @@ function server(
     if (reply instanceof Error) throw reply;
     return { ...reply, headers: {} };
   });
+  const snapshot = { authority: apiBasePath ? { apiBasePath } : null };
   const forCommunity = vi.fn(() => ({
-    snapshot: () => ({ authority: apiBasePath ? { apiBasePath } : null }),
+    snapshot: () => ({ authority: null }),
+    recheck: async () => snapshot,
   }));
   return {
     request,
@@ -36,14 +38,12 @@ it("registers and attests on the community's sign-in server", async () => {
   await expect(
     registering.keys.register("PagerDuty", RELAY, "key"),
   ).resolves.toBe(AGENT);
-  expect(registering.forCommunity).toHaveBeenCalledWith(
-    "wss://relay.example.org",
-  );
+  expect(registering.forCommunity).toHaveBeenCalledWith(RELAY);
   expect(registering.request).toHaveBeenCalledWith(
     expect.objectContaining({
       path: `/api/${REGISTER_AGENT}`,
       method: "POST",
-      relay: "wss://relay.example.org",
+      relay: RELAY,
     }),
   );
   expect(JSON.parse(registering.request.mock.calls[0]?.[0].body ?? "")).toEqual(

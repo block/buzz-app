@@ -19,10 +19,10 @@ Cards read the message's signed `message-data` tag. Text is shown as text, and l
 
 Where the community runs a webhook gateway, a channel's header has a Webhooks button. It lists the integrations that post into the channel and lets a channel manager subscribe one, filter what it posts, or remove it.
 
-A PagerDuty integration can be filtered by event, service, urgency and priority. Any integration can be filtered with a custom expression.
+A PagerDuty integration can be filtered by event, service, team and urgency. Any integration can be filtered with a custom expression.
 
 ## Creating a webhook
 
 In the same communities, the Webhooks page creates a webhook for a provider such as PagerDuty or GitHub. Buzz registers a source agent that you own, then registers it with the gateway and shows the URL to paste into the provider. The page also lists the community's integrations and lets you delete your own.
 
-The page needs a build with a sign-in server, because the source agent is created there, on the server of the community it posts in.
+Creating a webhook is opened with its keyboard shortcut (Create a webhook in Settings → Shortcuts) while the Webhooks page is open. It needs Buzz desktop and a community with a sign-in server, because the source agent is created there, on the server of the community it posts in.

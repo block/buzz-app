@@ -29,7 +29,10 @@ export function registerWhereGatewayAdvertised(
     if (!relay) return settle(relay, false);
     gatewayAdvertised(host, relay).then(
       (found) => settle(relay, found),
-      () => settle(relay, false),
+      () => {
+        settle(relay, false);
+        if (checked === relay) checked = undefined;
+      },
     );
   }
   ctx.effect(() => {

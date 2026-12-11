@@ -83,20 +83,30 @@ export function gatewayAdvertised(host: GatewayHost, relay: string) {
   return found;
 }
 
+const DISCOVERY_RETRIES = 3;
+const DISCOVERY_RETRY_MS = 5000;
+
 export function useGateway(host: GatewayHost, community: string | undefined) {
   const relay = community && httpsOrigin(community);
   const [known, setKnown] =
     useState<Readonly<{ relay: string; available: boolean }>>();
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!relay) return;
     let live = true;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     const settle = (available: boolean) =>
       live && setKnown({ relay, available });
-    gatewayAdvertised(host, relay).then(settle, () => settle(false));
+    gatewayAdvertised(host, relay).then(settle, () => {
+      settle(false);
+      if (live && attempt < DISCOVERY_RETRIES)
+        retry = setTimeout(() => setAttempt(attempt + 1), DISCOVERY_RETRY_MS);
+    });
     return () => {
       live = false;
+      clearTimeout(retry);
     };
-  }, [host, relay]);
+  }, [host, relay, attempt]);
   return relay && known?.relay === relay ? known.available : undefined;
 }
 

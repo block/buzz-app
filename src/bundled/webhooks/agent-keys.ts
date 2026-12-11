@@ -1,5 +1,6 @@
 import type { FederatedIdentity } from "../../features/federated-identity/service";
 import type { NipOaAuthorization } from "../../features/host/service";
+import { httpsOrigin } from "./gateway";
 
 export type AgentKeys = Readonly<{
   register(
@@ -52,9 +53,11 @@ export function agentKeys(identity: SignInServer): AgentKeys {
     body: object,
     community: string,
   ): Promise<Record<string, unknown>> {
-    const relay = relayOrigin(community);
-    const base = identity.forCommunity?.(relay).snapshot()
-      .authority?.apiBasePath;
+    // Sessions are keyed by the https origin the rest of the app uses, and
+    // only a recheck loads one nothing has subscribed to yet.
+    const relay = httpsOrigin(community);
+    const session = identity.forCommunity?.(relay);
+    const base = (await session?.recheck?.())?.authority?.apiBasePath;
     if (!base)
       throw new Error(
         "Webhooks can't be created in this community: it has no sign-in server.",

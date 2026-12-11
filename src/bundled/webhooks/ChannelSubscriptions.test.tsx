@@ -29,6 +29,7 @@ async function setup({
   advertised = true,
   checking = false,
   syncing = false,
+  manager = true,
   owners = {
     [PAGERDUTY]: VIEWER,
     [GITHUB]: OTHER_OWNER,
@@ -119,14 +120,25 @@ async function setup({
   };
   let operation: object | undefined;
   const roles: Record<string, string> = {};
+  let key = "";
+  let cached: object | undefined;
+  const state = () => {
+    const next = JSON.stringify([roles, operation]);
+    if (next !== key || !cached) {
+      key = next;
+      cached = {
+        status: "ready",
+        authority: { roles: { ...roles }, canManage: manager },
+        operation,
+      };
+    }
+    return cached;
+  };
   const memberAdministration = {
     available: true,
+    subscribe: () => () => {},
     refresh: vi.fn(async () => {}),
-    snapshot: () => ({
-      status: "ready",
-      authority: { roles: { ...roles } },
-      operation,
-    }),
+    snapshot: () => state(),
     run: vi.fn(
       async (_channel: string, change: { pubkey: string; role: string }) => {
         if (change.role === "remove") delete roles[change.pubkey];
@@ -540,7 +552,7 @@ it("refuses to add an integration whose subscription already exists", async () =
   expect(send).not.toHaveBeenCalled();
   expect(
     memberAdministration.run.mock.calls.map(([, change]) => change.role),
-  ).toEqual(["member", "remove"]);
+  ).toEqual(["member"]);
 });
 
 it("keeps a detail pane with its own buttons when every integration is already subscribed", async () => {
@@ -645,4 +657,18 @@ it("says it is checking while the gateway lookup is pending", async () => {
   expect(screen.getByRole("status").textContent).toBe(
     "Checking for a webhook gateway…",
   );
+});
+
+it("shows subscriptions read-only to someone who can't manage the channel", async () => {
+  const { memberAdministration, send } = await setup({ manager: false });
+  await screen.findByText(
+    "Only a channel manager can change this channel's subscriptions.",
+  );
+  expect(
+    screen.queryByRole("button", { name: "+ Add subscription" }),
+  ).toBeNull();
+  expect(screen.queryByRole("button", { name: "Subscribe" })).toBeNull();
+  expect(screen.queryByRole("combobox", { name: "Integration" })).toBeNull();
+  expect(memberAdministration.run).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
 });

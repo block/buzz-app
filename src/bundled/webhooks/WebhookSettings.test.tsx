@@ -17,6 +17,7 @@ import {
   REGISTER_AGENT,
   type SignInServer,
 } from "./agent-keys";
+import { createTrigger } from "./create-trigger";
 import { type GatewayIntegration, PAGERDUTY_CARD_LAYOUT } from "./gateway";
 import { INTEGRATION_SOURCE_TAG } from "./message-data";
 import { webhookSettings } from "./WebhookSettings";
@@ -83,6 +84,7 @@ const registration = (
   delivery_url: `https://relay.example.org/webhooks/${id}`,
 });
 
+let hotkey = createTrigger();
 async function setup({
   status = "confirmed",
   gateway = true,
@@ -94,6 +96,7 @@ async function setup({
   archivedAgents = [] as string[],
   reads = {},
   origin = "wss://relay.example.org",
+  creating = true,
 }: {
   status?: string;
   gateway?: boolean;
@@ -105,6 +108,7 @@ async function setup({
   archivedAgents?: string[];
   reads?: Partial<Record<Read, Step[]>>;
   origin?: string;
+  creating?: boolean;
 } = {}) {
   const requests: AuthenticatedRequest[] = [];
   const replies: Record<string, object> = {
@@ -121,6 +125,7 @@ async function setup({
       };
     }),
     forCommunity: () => ({
+      recheck: async () => ({ authority: { apiBasePath: "/api/" } }),
       snapshot: () => ({ authority: { apiBasePath: "/api/" } }),
     }),
   };
@@ -282,13 +287,16 @@ async function setup({
       writeClipboardText: vi.fn(async (_text: string) => {}),
     }),
   };
+  hotkey = createTrigger();
   const Settings = webhookSettings({
     relay: { snapshot: () => snapshot, subscribe: () => () => {} },
     host,
     keys: agentKeys(identity as unknown as SignInServer),
+    create: hotkey,
   } as unknown as Parameters<typeof webhookSettings>[0]);
   render(<Settings />);
   await act(async () => {});
+  if (creating) pressHotkey();
   const release = (read: Read) => act(async () => held[read].shift()?.());
   return {
     requests,
@@ -304,6 +312,9 @@ async function setup({
   };
 }
 
+const pressHotkey = () => act(() => hotkey.fire());
+const delivery = () =>
+  screen.queryByText(/^Webhook (created|registered)$/)?.textContent ?? "";
 const ready = () => screen.findByRole("combobox", { name: "Provider" });
 function must<T>(value: T | null | undefined): T {
   if (value == null) throw new Error("missing");
@@ -418,9 +429,7 @@ it("needs a group id for grouped updates and sends the edited expression", async
   expect(button.disabled).toBe(false);
   create();
 
-  await waitFor(() =>
-    expect(screen.getByRole("status").textContent).toContain("Webhook created"),
-  );
+  await waitFor(() => expect(delivery()).toContain("Webhook created"));
   expect(webhookGateway.createIntegration.mock.calls[0]?.[1]).toMatchObject({
     group_key_expr: "payload.event.data.incident_key",
     group_key_action: "update_message",
@@ -441,9 +450,7 @@ it("pre-fills PagerDuty's card layout, clears it for a provider without a preset
   expect(messageData()).toBe(PAGERDUTY_CARD_LAYOUT);
   create();
 
-  await waitFor(() =>
-    expect(screen.getByRole("status").textContent).toContain("Webhook created"),
-  );
+  await waitFor(() => expect(delivery()).toContain("Webhook created"));
   expect(webhookGateway.createIntegration.mock.calls[0]?.[1]).toMatchObject({
     message_data_expr: PAGERDUTY_CARD_LAYOUT.trim(),
   });
@@ -483,9 +490,7 @@ it("sends a required secret with the first registration", async () => {
   expect(button.disabled).toBe(false);
   create();
 
-  await waitFor(() =>
-    expect(screen.getByRole("status").textContent).toContain("Webhook created"),
-  );
+  await waitFor(() => expect(delivery()).toContain("Webhook created"));
   expect(webhookGateway.createIntegration.mock.calls[0]?.[1]).toMatchObject({
     revision: 1,
     provider: "github",
@@ -516,9 +521,7 @@ it("retries a sent registration with the same agent and operation, its formattin
   ).toBe(true);
 
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-  await waitFor(() =>
-    expect(screen.getByRole("status").textContent).toContain("Webhook created"),
-  );
+  await waitFor(() => expect(delivery()).toContain("Webhook created"));
   expect(requests).toHaveLength(2);
   const [first, second] = webhookGateway.createIntegration.mock.calls.map(
     (call) => call[1],
@@ -545,9 +548,7 @@ it("unlocks the formatting for a new operation after the gateway definitively re
   expect(message.disabled).toBe(false);
   fireEvent.change(message, { target: { value: "payload.event.data.title" } });
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-  await waitFor(() =>
-    expect(screen.getByRole("status").textContent).toContain("Webhook created"),
-  );
+  await waitFor(() => expect(delivery()).toContain("Webhook created"));
   const [first, second] = webhookGateway.createIntegration.mock.calls.map(
     (call) => must(call[1]),
   );
@@ -597,16 +598,9 @@ it("starts a fresh form for another webhook after one is created", async () => {
   const name = nameField;
   fireEvent.change(name(), { target: { value: "PagerDuty prod" } });
   create();
-  await waitFor(() =>
-    expect(screen.getByRole("status").textContent).toContain("Webhook created"),
-  );
+  await waitFor(() => expect(delivery()).toContain("Webhook created"));
   expect(name().disabled).toBe(true);
-  fireEvent.click(
-    within(screen.getByRole("navigation", { name: "Integrations" })).getByRole(
-      "button",
-      { name: "+ Create webhook" },
-    ),
-  );
+  pressHotkey();
   expect(screen.queryByText("Webhook created")).toBeNull();
   expect(name().value).toBe("PagerDuty");
   expect(name().disabled).toBe(false);
@@ -633,9 +627,7 @@ it("retries a failed source-agent registration with the same idempotency key", a
   create();
   await screen.findByRole("alert");
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-  await waitFor(() =>
-    expect(screen.getByRole("status").textContent).toContain("Webhook created"),
-  );
+  await waitFor(() => expect(delivery()).toContain("Webhook created"));
   const [failed, retried] = requests.filter((entry) => entry.path === REGISTER);
   expect(JSON.parse(failed?.body ?? "").idempotency_key).toMatch(
     /^[0-9a-f-]{36}$/,
@@ -649,12 +641,10 @@ it("registers, attests, creates the webhook, then saves the secret", async () =>
   await ready();
   create();
 
-  await waitFor(() =>
-    expect(screen.getByRole("status").textContent).toContain("Webhook created"),
-  );
+  await waitFor(() => expect(delivery()).toContain("Webhook created"));
   expect(requests.map((request) => [request.path, request.relay])).toEqual([
-    [REGISTER, "wss://relay.example.org"],
-    [ATTEST, "wss://relay.example.org"],
+    [REGISTER, "https://relay.example.org"],
+    [ATTEST, "https://relay.example.org"],
   ]);
   expect(JSON.parse(requests[0]?.body ?? "")).toEqual({
     agent_name: "PagerDuty",
@@ -791,6 +781,7 @@ const advanced = () =>
 
 it("lists gateway integrations and shows their webhook URLs and channels", async () => {
   const { host, session } = await setup({
+    creating: false,
     clipboard: true,
     profiles: [
       profile(OTHER, "Deploys", VIEWER),
@@ -811,11 +802,10 @@ it("lists gateway integrations and shows their webhook URLs and channels", async
   });
   const rows = within(integrations()).getAllByRole("button");
   expect(rows.map((row) => row.textContent)).toEqual([
-    "+ Create webhook",
     "DeploysYours",
     "PagerDuty prodYours",
   ]);
-  expect(must(rows[1]).getAttribute("aria-current")).toBe("true");
+  expect(must(rows[0]).getAttribute("aria-current")).toBe("true");
   expect(
     within(
       screen.getByRole("region", { name: "Integration detail" }),
@@ -823,12 +813,12 @@ it("lists gateway integrations and shows their webhook URLs and channels", async
   ).toBe("Deploys");
   expect(screen.queryByRole("region", { name: "Create webhook" })).toBeNull();
 
-  fireEvent.click(must(rows[0]));
-  expect(must(rows[0]).getAttribute("aria-current")).toBe("true");
+  pressHotkey();
+  expect(must(rows[0]).getAttribute("aria-current")).toBeNull();
   expect(screen.getByRole("region", { name: "Create webhook" })).toBeTruthy();
   fireEvent.change(nameField(), { target: { value: "Typed" } });
-  fireEvent.click(must(rows[1]));
-  expect(must(rows[1]).getAttribute("aria-current")).toBe("true");
+  fireEvent.click(must(rows[0]));
+  expect(must(rows[0]).getAttribute("aria-current")).toBe("true");
   expect(screen.queryByRole("region", { name: "Create webhook" })).toBeNull();
   const detail = screen.getByRole("region", { name: "Integration detail" });
   expect(within(detail).getByRole("heading", { level: 3 }).textContent).toBe(
@@ -842,8 +832,10 @@ it("lists gateway integrations and shows their webhook URLs and channels", async
   });
   expect(url.readOnly).toBe(true);
   expect(url.value).toBe("https://relay.example.org/webhooks/deploys");
-  fireEvent.click(within(detail).getByRole("button", { name: "Copy" }));
-  await within(detail).findByRole("button", { name: "Copied" });
+  fireEvent.click(
+    within(detail).getByRole("button", { name: "Copy webhook URL" }),
+  );
+  await within(detail).findAllByText("Copied");
   expect(host.writeClipboardText).toHaveBeenCalledWith(url.value);
   const channels = await within(detail).findByRole("list");
   expect(
@@ -861,15 +853,13 @@ it("lists gateway integrations and shows their webhook URLs and channels", async
     },
   ]);
 
-  fireEvent.click(must(rows[2]));
+  fireEvent.click(must(rows[1]));
   expect(
     screen.getByRole<HTMLInputElement>("textbox", { name: "Webhook URL" })
       .value,
   ).toBe("https://relay.example.org/webhooks/pagerduty");
 
-  fireEvent.click(
-    within(integrations()).getByRole("button", { name: "+ Create webhook" }),
-  );
+  pressHotkey();
   expect(
     screen.queryByRole("region", { name: "Integration detail" }),
   ).toBeNull();
@@ -903,16 +893,13 @@ it("adds a newly created webhook to the list", async () => {
   expect(
     within(integrations()).getByRole("button", { name: /^PagerDuty/ }),
   ).toBeTruthy();
-  expect(
-    within(integrations())
-      .getByRole("button", { name: "+ Create webhook" })
-      .getAttribute("aria-current"),
-  ).toBe("true");
-  expect(screen.getByRole("status").textContent).toContain("Webhook created");
+  expect(screen.getByRole("region", { name: "Create webhook" })).toBeTruthy();
+  expect(delivery()).toContain("Webhook created");
 });
 
 it("archives the source agent, removes the gateway row and retains the relay profile", async () => {
   const { webhookGateway, profiles, session } = await setup({
+    creating: false,
     profiles: [profile(AGENT, "PagerDuty prod", VIEWER)],
     registrations: [registration("pagerduty", AGENT)],
   });
@@ -959,6 +946,7 @@ it("archives the source agent, removes the gateway row and retains the relay pro
 
 it("lists other people's integrations read-only after yours and hides deleted and archived ones", async () => {
   await setup({
+    creating: false,
     profiles: [
       profile(AGENT, "PagerDuty prod", VIEWER),
       profile(OTHER, "Deploys", OTHER_OWNER),
@@ -977,14 +965,13 @@ it("lists other people's integrations read-only after yours and hides deleted an
   });
   const rows = within(integrations()).getAllByRole("button");
   expect(rows.map((row) => row.textContent)).toEqual([
-    "+ Create webhook",
     "PagerDuty prodYours",
     `AlertsOwner ${OTHER_OWNER.slice(0, 8)}`,
     `DeploysOwner ${OTHER_OWNER.slice(0, 8)}`,
   ]);
-  expect(must(rows[1]).getAttribute("aria-current")).toBe("true");
+  expect(must(rows[0]).getAttribute("aria-current")).toBe("true");
 
-  fireEvent.click(must(rows[3]));
+  fireEvent.click(must(rows[2]));
   const detail = screen.getByRole("region", { name: "Integration detail" });
   expect(
     within(detail).getByText(
@@ -1015,7 +1002,6 @@ const READ_ERRORS: Record<Read, string> = {
   owners: "Couldn't check who owns these integrations.",
 };
 const COMPLETE = [
-  "+ Create webhook",
   "PagerDuty prodYours",
   `DeploysOwner ${OTHER_OWNER.slice(0, 8)}`,
 ];
@@ -1151,14 +1137,17 @@ it.each(READS)(
   },
 );
 
-it("opens the create form when only other people have integrations", async () => {
-  await setup({ profiles: [profile(OTHER, "Deploys", OTHER_OWNER)] });
+it("offers no way to create a webhook until its shortcut is pressed", async () => {
+  await setup({
+    creating: false,
+    profiles: [profile(OTHER, "Deploys", OTHER_OWNER)],
+  });
   await within(integrations()).findByRole("heading", { name: "1 integration" });
-  expect(
-    within(integrations())
-      .getByRole("button", { name: "+ Create webhook" })
-      .getAttribute("aria-current"),
-  ).toBe("true");
+  expect(screen.queryByRole("region", { name: "Create webhook" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Create webhook/ })).toBeNull();
+  expect(hotkey.available()).toBe(true);
+  pressHotkey();
+  expect(screen.getByRole("region", { name: "Create webhook" })).toBeTruthy();
   expect(screen.getByRole("region", { name: "Create webhook" })).toBeTruthy();
 });
 
@@ -1166,8 +1155,10 @@ it("copies the webhook URL where the host can write the clipboard", async () => 
   const { host } = await setup({ clipboard: true });
   await ready();
   create();
-  fireEvent.click(await screen.findByRole("button", { name: "Copy" }));
-  await screen.findByRole("button", { name: "Copied" });
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Copy webhook URL" }),
+  );
+  await screen.findAllByText("Copied");
   expect(
     (host as unknown as { writeClipboardText: ReturnType<typeof vi.fn> })
       .writeClipboardText,
@@ -1182,7 +1173,7 @@ it("offers no copy button without a host clipboard and selects the URL on focus"
     name: "Webhook URL",
   })) as HTMLInputElement;
   expect(url.readOnly).toBe(true);
-  expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Copy webhook URL" })).toBeNull();
   fireEvent.focus(url);
   expect([url.selectionStart, url.selectionEnd]).toEqual([0, URL_.length]);
 });

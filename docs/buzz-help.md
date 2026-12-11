@@ -658,9 +658,11 @@ the decision; agents can read recent decisions with `smart_routing_log`.
   revoke them.
 - **Webhooks** post another service's events, such as PagerDuty incidents,
   into channels as cards. Where a community runs a webhook gateway, the
-  **Webhooks** page creates a webhook and shows its URL, and the **Webhooks**
+  **Webhooks** page lists them, and its **Create a webhook** keyboard
+  shortcut creates one and shows its URL. The **Webhooks**
   button in a channel's header chooses which integrations post there and
-  filters them. The page appears only when your build has a sign-in server.
+  filters them. Both need Buzz desktop, and creating a webhook needs the
+  community to have a sign-in server.
 
 ## Troubleshooting
 

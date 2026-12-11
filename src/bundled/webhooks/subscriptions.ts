@@ -86,10 +86,9 @@ async function head(
 }
 
 function previousContent(current: { content?: string | undefined }) {
-  if (current.content === undefined)
-    throw new Error(
-      "This channel's subscription history is incomplete. Try again.",
-    );
+  // Retention can drop a tombstone's predecessor; a restore is a complete
+  // snapshot, so it starts over from the fields written here.
+  if (current.content === undefined) return {};
   let content: unknown;
   try {
     content = JSON.parse(current.content);
@@ -153,6 +152,10 @@ export async function ensureSubscription(
   const current = await head(session, channel, d);
   if (adding && current && !current.deleted)
     throw new Error("This integration is already subscribed here.");
+  if (!adding && (!current || current.deleted))
+    throw new Error(
+      "This subscription was removed. Subscribe the integration again.",
+    );
   const op = !current ? "create" : current.deleted ? "restore" : "update";
   await outbox.ready();
   const id = outbox.send({
@@ -188,6 +191,19 @@ export async function ensureSubscription(
     outbox.retry(id);
     await confirm(outbox, id);
   }
+}
+
+export async function subscribed(
+  session: Pick<Session, "readRemote">,
+  channel: string,
+  agent: string,
+) {
+  const current = await head(
+    session,
+    channel,
+    await subscriptionId(channel, agent),
+  );
+  return !!current && !current.deleted;
 }
 
 export async function removeSubscription(

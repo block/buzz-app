@@ -153,8 +153,7 @@
 .action:hover {
   background: var(--affordance-subtle-hover);
 }
-html[data-keyboard-navigation] .action:focus-visible,
-.toggle:focus-visible {
+html[data-keyboard-navigation] .card :is(a, button):focus-visible {
   outline: 2px solid var(--border-focus);
   outline-offset: 2px;
 }

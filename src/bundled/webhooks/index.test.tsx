@@ -390,3 +390,24 @@ it("ignores message data over 16 KiB", () => {
   expect(matches(message(padded(16 * 1024)))).toBe(true);
   expect(matches(message(padded(16 * 1024 + 1)))).toBe(false);
 });
+
+it("registers a create shortcut that stays idle until the Webhooks page is open", () => {
+  const register = vi.fn();
+  apply({
+    conversation: { registerMessage: vi.fn() },
+    panels: { register: vi.fn() },
+    host: {},
+    pages: { register: vi.fn() },
+    shortcuts: { register },
+    effect: vi.fn(),
+    federatedIdentity: { apiAvailable: true },
+    relay: { snapshot: () => ({ status: "connecting" }) },
+  } as unknown as Context);
+  expect(register).toHaveBeenCalledWith(
+    expect.objectContaining({
+      id: "create-webhook",
+      title: "Create a webhook",
+    }),
+  );
+  expect(register.mock.calls[0]?.[0].when()).toBe(false);
+});

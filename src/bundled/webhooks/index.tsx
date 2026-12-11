@@ -3,6 +3,7 @@ import { parseCardLayout } from "./card-layout";
 import { agentKeys } from "./agent-keys";
 import { channelSubscriptions } from "./ChannelSubscriptions";
 import { registerWhereGatewayAdvertised } from "./gated-page";
+import { createTrigger } from "./create-trigger";
 import { DatadogMessage, LayoutMessage, PagerDutyMessage } from "./Cards";
 import { parseMonitorMessage } from "./datadog";
 import { fromIntegrationSource } from "./message-data";
@@ -16,6 +17,7 @@ export const inject = [
   "host",
   "pages",
   "federatedIdentity",
+  "shortcuts",
 ];
 export function apply(ctx: Context) {
   const trusted = fromIntegrationSource(ctx.relay);
@@ -49,7 +51,16 @@ export function apply(ctx: Context) {
     channelPlacement: "side",
     component: subscriptions.Panel,
   });
-  if (ctx.federatedIdentity.apiAvailable)
+  if (ctx.federatedIdentity.apiAvailable) {
+    const create = createTrigger();
+    ctx.shortcuts.register({
+      id: "create-webhook",
+      title: "Create a webhook",
+      binding: { key: "i", mod: true, shift: true },
+      allowInEditable: true,
+      when: create.available,
+      run: create.fire,
+    });
     registerWhereGatewayAdvertised(ctx, ctx.host, {
       id: "webhooks",
       title: "Webhooks",
@@ -59,6 +70,8 @@ export function apply(ctx: Context) {
         relay: ctx.relay,
         host: ctx.host,
         keys: agentKeys(ctx.federatedIdentity),
+        create,
       }),
     });
+  }
 }

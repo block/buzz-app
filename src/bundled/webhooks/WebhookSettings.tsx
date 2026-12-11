@@ -10,7 +10,9 @@ import { Header } from "../../shared/design-system/ui/Header";
 import { Input } from "../../shared/design-system/ui/Input";
 import { Select } from "../../shared/design-system/ui/Select";
 import { Textarea } from "../../shared/design-system/ui/Textarea";
+import { CopyLabel, useCopyFeedback } from "../../shared/CopyFeedback";
 import type { AgentKeys } from "./agent-keys";
+import type { CreateTrigger } from "./create-trigger";
 import { choices } from "./FilterEditor";
 import {
   configureBody,
@@ -50,6 +52,7 @@ type Services = Readonly<{
     "prepareRemoteAgentAuthorization" | "writeClipboardText" | "webhookGateway"
   >;
   keys: AgentKeys;
+  create: CreateTrigger;
 }>;
 type Shared = Readonly<{
   gateway: Gateway;
@@ -208,24 +211,9 @@ function WebhookUrl({
   url: string;
   copyText: Services["host"]["writeClipboardText"];
 }) {
-  const [copied, setCopied] = useState(false);
-  const [error, setError] = useState("");
-
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 1500);
-    return () => clearTimeout(timer);
-  }, [copied]);
-
-  async function copy(write: (text: string) => Promise<void>) {
-    setError("");
-    try {
-      await write(url);
-      setCopied(true);
-    } catch {
-      setError("Couldn't copy. Select the URL and copy it.");
-    }
-  }
+  const { copied, failed, copy, status } = useCopyFeedback({
+    reportsRefusal: true,
+  });
 
   return (
     <>
@@ -237,14 +225,19 @@ function WebhookUrl({
           onFocus={(event) => event.currentTarget.select()}
         />
         {copyText && (
-          <Button variant="subtle" onClick={() => void copy(copyText)}>
-            {copied ? "Copied" : "Copy"}
+          <Button
+            variant="subtle"
+            aria-label="Copy webhook URL"
+            onClick={() => void copy(() => copyText(url))}
+          >
+            <CopyLabel label="Copy" copied={copied} failed={failed} />
           </Button>
         )}
+        {copyText && status}
       </div>
-      {error && (
+      {failed && (
         <p role="alert" className={styles.error}>
-          {error}
+          Couldn't copy. Select the URL and copy it.
         </p>
       )}
     </>
@@ -537,13 +530,14 @@ function Form({
       )}
       {registered && provider && (
         <div
-          role="status"
           className={styles.delivery}
           data-tone={finished ? "success" : undefined}
         >
           <h4 className={styles.deliveryTitle}>
             {finished && <CheckIcon size={16} aria-hidden="true" />}
-            {finished ? "Webhook created" : "Webhook registered"}
+            <span role="status">
+              {finished ? "Webhook created" : "Webhook registered"}
+            </span>
           </h4>
           <p className={styles.help}>
             In {provider.name}, add a webhook subscription with this URL:
@@ -746,9 +740,10 @@ function Webhooks({
   gateway,
   host,
   keys,
+  create,
   session,
   community,
-}: Shared & { session: Session; community: string }) {
+}: Shared & { session: Session; community: string; create: CreateTrigger }) {
   const list = useSyncExternalStore(
     session.channels.subscribeList,
     session.channels.list,
@@ -875,6 +870,7 @@ function Webhooks({
   const sorted = [...mine, ...others].sort(
     (a, b) => yoursFirst(a) - yoursFirst(b) || a.name.localeCompare(b.name),
   );
+  const creating = selected === CREATE;
   const chosen =
     selected ?? sorted.find((entry) => listed.has(entry.agent))?.id;
   const current = sorted.find((entry) => entry.id === chosen);
@@ -906,19 +902,22 @@ function Webhooks({
         throw reason;
     }
     setEntries((previous) => previous?.filter((entry) => entry.id !== id));
-    setSelected((previous) =>
-      previous === id || previous === undefined ? CREATE : previous,
-    );
+    setSelected((previous) => (previous === id ? undefined : previous));
     setRevision((count) => count + 1);
   }
 
-  function startCreating() {
-    if (created.current) {
-      created.current = false;
-      setDraft((count) => count + 1);
-    }
-    setSelected(CREATE);
-  }
+  // Creating a webhook is opened only by its keyboard shortcut.
+  useEffect(
+    () =>
+      create.listen(() => {
+        if (created.current) {
+          created.current = false;
+          setDraft((count) => count + 1);
+        }
+        setSelected(CREATE);
+      }),
+    [create],
+  );
 
   return (
     <div className={styles.split}>
@@ -929,17 +928,6 @@ function Webhooks({
             : "Integrations"}
         </h3>
         <ul>
-          <li>
-            <button
-              type="button"
-              className={styles.row}
-              data-add=""
-              aria-current={!current || undefined}
-              onClick={startCreating}
-            >
-              + Create webhook
-            </button>
-          </li>
           {sorted.map((integration) => (
             <li key={integration.id}>
               <button
@@ -984,7 +972,7 @@ function Webhooks({
       <section
         aria-label="Create webhook"
         className={styles.form}
-        hidden={!!current}
+        hidden={!creating}
       >
         <header className={styles.paneHeader}>
           <h3 className={styles.paneTitle}>Create webhook</h3>
@@ -1023,7 +1011,7 @@ function Webhooks({
   );
 }
 
-function WebhookSettings({ relay, host, keys }: Services) {
+function WebhookSettings({ relay, host, keys, create }: Services) {
   const connection = useRelayConnection(relay);
   const connected =
     connection.status === "ready" &&
@@ -1051,6 +1039,7 @@ function WebhookSettings({ relay, host, keys }: Services) {
           gateway={gateway}
           host={host}
           keys={keys}
+          create={create}
           session={connected.session}
           community={connected.origin}
         />

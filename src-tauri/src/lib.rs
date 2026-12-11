@@ -89,6 +89,8 @@ mod mouse_nav;
 mod reshow;
 #[cfg(any(target_os = "macos", test))]
 mod webkit_reaper;
+#[cfg(target_os = "macos")]
+mod writing_tools_affordance;
 
 mod notifications;
 mod os_idle;
@@ -138,8 +140,8 @@ mod terminal;
 mod test_executable;
 use buzzodz_plugins::{
     imports::{
-        check_saved_folder, prepare_folder, prepare_saved_folder, prepare_upload, FolderUpload,
-        PreparedImport, Preview, UpdateCheck,
+        check_saved_folder, prepare_folder, prepare_saved_folder, prepare_upload, Candidate,
+        FolderUpload, PreparedImport, Preview,
     },
     Catalog, InstallationResult, Manager,
 };
@@ -423,7 +425,7 @@ async fn plugin_import_folder<R: tauri::Runtime>(
 async fn plugin_update_check(
     manager: tauri::State<'_, PluginManager>,
     id: String,
-) -> Result<UpdateCheck, String> {
+) -> Result<Candidate, String> {
     with_manager(manager, move |manager| check_saved_folder(&manager, &id)).await
 }
 #[tauri::command]
@@ -1117,7 +1119,10 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .plugin(app_navigation::init())
+        .plugin(app_navigation::init());
+    #[cfg(target_os = "macos")]
+    let builder = builder.plugin(writing_tools_affordance::init());
+    let builder = builder
         .manage(federated_identity.clone())
         .manage(federated_identity::access::Registrations::default())
         .manage(federated_identity::socket::Sockets::default())

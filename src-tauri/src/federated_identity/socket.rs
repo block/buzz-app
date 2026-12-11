@@ -246,7 +246,9 @@ pub(crate) fn relay_socket_send(
 
 /// A NIP-43 leave names no relay, so one signed for another community could
 /// leave whichever relay receives it: the caller checks removal against this
-/// socket's. An EVENT kind the relay would narrow to another value is refused.
+/// socket's. An EVENT kind the relay would narrow to another value is refused,
+/// and so is a NIP-SL instruction: it is published only over HTTP, which checks
+/// it against the community's `send_later` descriptor.
 fn leave_frame(data: &str) -> Result<bool, String> {
     let Ok(frame) = serde_json::from_str::<serde_json::Value>(data) else {
         return Ok(false);
@@ -255,7 +257,10 @@ fn leave_frame(data: &str) -> Result<bool, String> {
         return Ok(false);
     }
     let event = frame.get(1).ok_or("Invalid event kind")?;
-    Ok(crate::relay::event_kind(event)? == 28936)
+    match crate::relay::event_kind(event)? {
+        30360 => Err("Scheduled messages are not sent on the socket".into()),
+        kind => Ok(kind == 28936),
+    }
 }
 #[tauri::command]
 pub(crate) fn relay_socket_close(
@@ -421,6 +426,7 @@ mod tests {
             r#"["EVENT",{"kind":-1}]"#,
             r#"["EVENT",{"kind":28936.0}]"#,
             r#"["EVENT",{"kind":"28936"}]"#,
+            r#"["EVENT",{"kind":30360,"content":"","tags":[]}]"#,
             r#"["EVENT"]"#,
         ] {
             assert!(super::leave_frame(frame).is_err(), "{frame}");

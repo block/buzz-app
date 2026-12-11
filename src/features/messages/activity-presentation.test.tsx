@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
+import { publishStable } from "../../shared/freeze-array";
 import { createAgentActivity } from "../agents/activity";
 import type { ChannelMessage } from "../relay/contracts";
 import {
@@ -469,4 +470,164 @@ it("binds an agent update to the request it claims only when that is a loaded hu
   );
   expect(flatRows.get("answersFirst")?.requestId).toBe("first");
   expect(flatRows.get("toThreadReply")?.requestId).toBe("second");
+});
+
+it("lets a membership note follow an agent's activity without retiring its working cue", () => {
+  const row = (id: string, extra: Partial<ChannelMessage>) =>
+    ({
+      id,
+      channelId: "channel",
+      authorId: agent,
+      content: id,
+      createdAt: 1,
+      mentions: [],
+      participants: [],
+      attachments: [],
+      reactions: [],
+      replyCount: 0,
+      ...extra,
+    }) as ChannelMessage;
+  const update = row("update", { audience: "agents" });
+  const note = row("note", {
+    authorId: "person",
+    createdAt: 2,
+    content: "",
+    membership: { type: "member_joined", actor: "person", target: "other" },
+  });
+  const message = row("message", { authorId: "person", createdAt: 3 });
+  const present = (rows: ChannelMessage[]) =>
+    activityPresentation(rows, undefined, new Set([agent]));
+  // A note about who joined sits beside the work; it is not a newer message.
+  const noted = present([update, note]);
+  expect(noted.groups[0]?.followingMessage).toBeUndefined();
+  expect(noted.byRow.get("update")).toMatchObject({
+    followed: false,
+    ownsLive: true,
+  });
+  // The first real message after the note is what follows the work.
+  const followed = present([update, note, message]);
+  expect(followed.groups[0]?.followingMessage?.id).toBe("message");
+  expect(followed.byRow.get("update")?.followed).toBe(true);
+});
+
+it("keeps one live owner when a membership note splits an agent's activity", () => {
+  const row = (id: string, createdAt: number, extra: Partial<ChannelMessage>) =>
+    ({
+      id,
+      channelId: "channel",
+      authorId: agent,
+      content: id,
+      createdAt,
+      mentions: [],
+      participants: [],
+      attachments: [],
+      reactions: [],
+      replyCount: 0,
+      ...extra,
+    }) as ChannelMessage;
+  const first = row("first", 1, { audience: "agents" });
+  const note = row("note", 2, {
+    authorId: "person",
+    content: "",
+    membership: { type: "member_joined", actor: "person", target: "other" },
+  });
+  const second = row("second", 3, { audience: "agents" });
+  const message = row("message", 4, { authorId: "person" });
+  const owners = (rows: ChannelMessage[]) => {
+    const presented = activityPresentation(rows, undefined, new Set([agent]));
+    return {
+      groups: presented.groups.map((group) => group.ids),
+      live: [...presented.byRow]
+        .filter(([, value]) => value.ownsLive)
+        .map(([id]) => id),
+      followed: [...presented.byRow]
+        .filter(([, value]) => value.followed)
+        .map(([id]) => id),
+    };
+  };
+  // The note still separates the visible groups, but only the newest update
+  // owns the live work.
+  expect(owners([first, note, second])).toEqual({
+    groups: [["first"], ["second"]],
+    live: ["second"],
+    followed: ["first"],
+  });
+  // A genuine follow-up then follows the newest update too.
+  expect(owners([first, note, second, message])).toEqual({
+    groups: [["first"], ["second"]],
+    live: [],
+    followed: ["first", "second"],
+  });
+});
+
+it("binds each agent row to the first local run that published it, among many", () => {
+  const message = (
+    id: string,
+    authorId: string,
+    createdAt: number,
+  ): ChannelMessage =>
+    ({
+      id,
+      channelId: "channel",
+      authorId,
+      audience: "everyone",
+      content: id,
+      createdAt,
+      mentions: [],
+      participants: [],
+      attachments: [],
+      reactions: [],
+      replyCount: 0,
+    }) as unknown as ChannelMessage;
+  const count = 600;
+  const rows: ChannelMessage[] = [];
+  const local: Record<string, unknown>[] = [];
+  const request = (i: number) => `request-${i}`;
+  for (let i = 0; i < count; i++) {
+    rows.push(message(request(i), "person", 2 * i));
+    rows.push(message(`reply-${i}`, agent, 2 * i + 1));
+  }
+  // Each reply was published by the run for the request after the one it
+  // follows. A run of another agent or channel that lists it earlier, and a
+  // later run that lists it again, must not take it over.
+  for (let i = 0; i < count; i++) {
+    const published = [`reply-${i}`];
+    local.push(
+      { agent: "other", channelId: "channel", messageId: "decoy", published },
+      { agent, channelId: "elsewhere", messageId: "decoy", published },
+      {
+        agent,
+        channelId: "channel",
+        messageId: request((i + 1) % count),
+        published,
+      },
+      { agent, channelId: "channel", messageId: "late", published },
+    );
+  }
+  const snapshot = {
+    status: "listening",
+    records: [],
+    turns: [],
+    local: publishStable(
+      local.map(({ published, ...work }) => ({
+        scope: "scope",
+        state: "ended",
+        startedAt: 0,
+        ...work,
+        publishedMessageIds: published,
+      })),
+    ),
+    typing: [],
+    trimmed: 0,
+  } as unknown as Parameters<typeof activityPresentation>[1];
+  const { representedAgents } = activityPresentation(
+    rows,
+    snapshot,
+    new Set([agent]),
+  );
+  expect([...representedAgents.keys()].sort()).toEqual(
+    Array.from({ length: count }, (_, i) => request(i)).sort(),
+  );
+  for (const agents of representedAgents.values())
+    expect(agents).toEqual([agent]);
 });

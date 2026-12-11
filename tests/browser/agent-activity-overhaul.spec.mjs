@@ -65,6 +65,7 @@ test("message activity opens a grouped preview and the agent's profile without l
   page,
   app,
 }, testInfo) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
   const keys = [generateSecretKey(), generateSecretKey()];
   await page.route("**/agent-library", (route) =>
     route.fulfill({

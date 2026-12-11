@@ -30,6 +30,8 @@ import {
   ArrowUpIcon,
   CaretDownIcon,
   DotsThreeIcon,
+  PinIcon,
+  PinOffIcon,
   PlusIcon,
   TrashIcon,
 } from "../../shared/design-system/icons";
@@ -80,6 +82,7 @@ export function SidebarSection({
   move,
   onRemove,
   menuActions,
+  stickyPin,
   channelCount,
   removalFocus,
   heightScope,
@@ -103,6 +106,7 @@ export function SidebarSection({
       ) => ReactNode)
     | undefined;
   hideMoreActions?: boolean;
+  stickyPin?: { pinned: boolean; onToggle(): void } | undefined;
   /** Keep the disclosure affordance visible instead of revealing it on hover. */
   channelCount?: number | undefined;
   removalFocus?: (() => HTMLElement | null | undefined) | undefined;
@@ -189,7 +193,7 @@ export function SidebarSection({
     filter ||
     displayChoice
   );
-  const showMenu = !hideMoreActions || viewChoices;
+  const showMenu = !hideMoreActions || viewChoices || !!stickyPin;
   if (!showMenu && menuOpen) setMenuOpen(false);
   const [removeOpen, setRemoveOpen] = useState(false);
   const pendingToggle = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -291,8 +295,26 @@ export function SidebarSection({
               display={displayChoice}
             />
             {viewChoices &&
-              !hideMoreActions &&
-              (createSection || move || menuActions) && <MenuSeparator />}
+              (stickyPin ||
+                (!hideMoreActions &&
+                  (createSection || move || menuActions))) && <MenuSeparator />}
+            {stickyPin && (
+              <MenuItem
+                onClick={() => {
+                  stickyPin.onToggle();
+                  setMenuOpen(false);
+                }}
+              >
+                <MenuIcon>
+                  {stickyPin.pinned ? (
+                    <PinOffIcon size={14} />
+                  ) : (
+                    <PinIcon size={14} />
+                  )}
+                </MenuIcon>
+                {stickyPin.pinned ? "Unpin from top" : "Pin to top"}
+              </MenuItem>
+            )}
             {!hideMoreActions && createSection && (
               <MenuItem
                 disabled={!createSection.available}

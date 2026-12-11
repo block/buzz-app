@@ -81,11 +81,19 @@ export type ArtifactSourceScope = Readonly<{
     signal?: AbortSignal,
   ): Promise<boolean>;
 }>;
+type SourceTarget = Readonly<{ channelId: string; artifactType: string }>;
+type SourceConsumer = Readonly<{ context: object; pluginId: string }>;
+export type ConsumerArtifactSourceScope = Omit<
+  ArtifactSourceScope,
+  "prepareAdoption" | "prepareUnboundRevision"
+> &
+  Readonly<{ isCurrent(): boolean }>;
 export type ArtifactSources = Readonly<{
-  open(scope: {
-    channelId: string;
-    artifactType: string;
-  }): ArtifactSourceScope | undefined;
+  open(scope: SourceTarget): ArtifactSourceScope | undefined;
+  /** The provider selects the allowed consumer and coordinate before opening. */
+  openForConsumer(
+    input: SourceTarget & { consumer: SourceConsumer },
+  ): ConsumerArtifactSourceScope | undefined;
 }>;
 declare module "@deepseek-ai/cordis" {
   interface Context {
@@ -166,7 +174,11 @@ function selectedConnection(
       unsubscribe();
     }
   };
-  return { source: connection.source, run };
+  const isCurrent = () =>
+    relay.snapshot() === snapshot &&
+    !activation.aborted &&
+    !connection.signal.aborted;
+  return { source: connection.source, run, isCurrent };
 }
 
 const typePattern = /^[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)+$/;
@@ -183,25 +195,55 @@ export function issueArtifactSources(
   selectedRelay: () => RelayData | undefined,
   owner: { id: string },
   activation: AbortSignal,
+  consumerActivation: (consumer: SourceConsumer) => AbortSignal | undefined,
 ): ArtifactSources {
+  const openScope = (
+    { channelId, artifactType }: SourceTarget,
+    lifetime: AbortSignal,
+  ) => {
+    if (!isIssuedOwner(owner) || lifetime.aborted) return;
+    if (!sourceUuid(channelId))
+      throw new Error("Invalid artifact source channel");
+    requireArtifactType(artifactType, owner.id);
+    const relay = selectedRelay();
+    if (!relay) return;
+    const connection = selectedConnection(relay, relay.snapshot(), lifetime);
+    if (!connection) return;
+    const scope = new SourceScope(connection, {
+      channel: channelId,
+      artifactType,
+    });
+    return { handle: scope.handle(), isCurrent: connection.isCurrent };
+  };
   const capability: ArtifactSources = {
-    open({ channelId, artifactType }) {
-      if (!isIssuedOwner(owner) || activation.aborted) return;
-      if (!sourceUuid(channelId))
-        throw new Error("Invalid artifact source channel");
-      requireArtifactType(artifactType, owner.id);
-      const relay = selectedRelay();
-      if (!relay) return;
-      const connection = selectedConnection(
-        relay,
-        relay.snapshot(),
-        activation,
+    open(scope) {
+      return openScope(scope, activation)?.handle;
+    },
+    openForConsumer({ consumer, ...scope }) {
+      const downstream = consumerActivation(consumer);
+      if (!downstream) return;
+      const opened = openScope(
+        scope,
+        AbortSignal.any([activation, downstream]),
       );
-      if (!connection) return;
-      return new SourceScope(connection, {
-        channel: channelId,
-        artifactType,
-      }).handle();
+      if (!opened) return;
+      const {
+        inventory,
+        reserve,
+        release,
+        operation,
+        prepareRevision,
+        currentRevision,
+      } = opened.handle;
+      return Object.freeze({
+        inventory,
+        reserve,
+        release,
+        operation,
+        prepareRevision,
+        currentRevision,
+        isCurrent: opened.isCurrent,
+      });
     },
   };
   return Object.freeze(capability);

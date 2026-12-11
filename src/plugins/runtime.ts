@@ -31,6 +31,10 @@ const cordisState = { active: 2, failed: 3, disposed: 4 } as const;
 export class PluginRuntime {
   private readonly root: Context;
   private readonly entries = new Map<string, Entry>();
+  private readonly activations = new WeakMap<
+    object,
+    { id: string; signal: AbortSignal }
+  >();
   private states: PluginStates = {};
   private closed = false;
 
@@ -196,22 +200,40 @@ export class PluginRuntime {
       const scope = this.root.extend({
         pluginOwner:
           entry.plugin.source === "bundled" ? bundledOwner(owner) : owner,
-        artifactSources: issueArtifactSources(
-          () => this.root.reflect.get("relay"),
-          owner,
-          entry.activation.signal,
-        ),
       });
       const fiber = scope.plugin({
         name: entry.plugin.manifest.id,
         inject: module.inject ?? [],
-        apply: (ctx: Context) => module.apply(ctx),
+        apply: (ctx: Context) => {
+          const application = new AbortController();
+          ctx.effect(() => () => application.abort());
+          const signal = AbortSignal.any([
+            entry.activation.signal,
+            application.signal,
+          ]);
+          const applied = ctx.extend({
+            artifactSources: issueArtifactSources(
+              () => this.root.reflect.get("relay"),
+              owner,
+              signal,
+              ({ context, pluginId }) => this.consumerSignal(context, pluginId),
+            ),
+          });
+          this.activations.set(applied, { id: owner.id, signal });
+          return module.apply(applied);
+        },
       });
       entry.fiber = fiber;
       this.watch(entry, fiber);
     } catch (reason) {
       this.fail(entry, reason);
     }
+  }
+
+  private consumerSignal(context: object, expectedId: string) {
+    const activation = this.activations.get(context);
+    if (!activation || activation.id !== expectedId) return;
+    if (!activation.signal.aborted) return activation.signal;
   }
 
   private watch(entry: Entry, fiber: Fiber) {

@@ -604,6 +604,15 @@ writers are ready. The plugin capability does not change coverage.
   `"confirmed"` or `"never-started"` as the outcome. Keep the operation UUID
   through a timeout or restart.
 
+A provider that already authorizes another plugin for a source scope can call
+`sources?.openForConsumer?.({ channelId, artifactType, consumer })`. Set
+`consumer.context` to the original context passed to that plugin's `apply`.
+Set `consumer.pluginId` to the ID from the provider's existing policy. The host
+checks the actual activation and binds the handle to this channel and artifact
+type. Check `isCurrent()` before forwarding a page or resuming an operation.
+The consumer handle exposes claim and guarded revision methods. The provider's
+own handle supplies adoption and unbound writes.
+
 ## Host access (`manifest.host`)
 
 Declare in `manifest.json` the commands, processes, network origins and files your plugin uses, then add `"host"` to `inject`. The host's own APIs only do what's declared, so this is how they get wired up. It isn't a security boundary: plugin code runs in the app and can reach past it.

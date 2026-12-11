@@ -39,6 +39,10 @@ const plugin = {
   reloadable: true,
   error: null,
 } satisfies PluginInfo;
+const consumerPlugin = {
+  ...plugin,
+  manifest: { id: "example.dispatch", name: "Dispatch", apiVersion: 1 },
+};
 const row = {
   resource,
   source: "  {opaque:é}  ",
@@ -124,9 +128,13 @@ async function fixture(
     async clearCache() {},
   });
   const loaded = deferred<Context>();
-  const runtime = new PluginRuntime(root, async () => ({
+  const consumerLoaded = deferred<Context>();
+  const runtime = new PluginRuntime(root, async (info) => ({
     apply: (ctx) => {
-      loaded.resolve(ctx);
+      (info.manifest.id === plugin.manifest.id
+        ? loaded
+        : consumerLoaded
+      ).resolve(ctx);
     },
   }));
   const transport = configure(simulatedTransport());
@@ -137,18 +145,21 @@ async function fixture(
     await root.fiber.dispose();
     session.dispose();
   });
-  runtime.reconcile([plugin]);
+  runtime.reconcile([plugin, consumerPlugin]);
   const ctx = await loaded.promise;
+  const consumer = await consumerLoaded.promise;
   const handle = ctx.artifactSources?.open(input);
   if (!handle) throw new Error("Artifact source handle unavailable");
   return {
     ctx,
+    consumer,
     handle,
     deselect() {
       snapshot = { ...snapshot, status: "disconnected", generation: 2 };
       for (const listener of listeners) listener();
     },
     disable: () => runtime.reconcile([]),
+    disableConsumer: () => runtime.reconcile([plugin]),
   };
 }
 
@@ -203,6 +214,66 @@ it("binds authority to the plugin activation and the selected signed-in relay", 
   await expect(handle.inventory()).rejects.toMatchObject({
     name: "AbortError",
   });
+});
+
+it("binds a consumer to its live apply context and one source coordinate", async () => {
+  const response = await proofResponse();
+  const { ctx, consumer, disableConsumer } = await fixture((transport) => ({
+    ...transport,
+    query: async () => Response.json(response),
+  }));
+  const sources = ctx.artifactSources;
+  const grant = { context: consumer, pluginId: consumerPlugin.manifest.id };
+  const foreign = await fixture((transport) => transport);
+  expect(
+    sources?.openForConsumer({
+      ...input,
+      consumer: { ...grant, context: foreign.consumer },
+    }),
+  ).toBeUndefined();
+  expect(
+    sources?.openForConsumer({
+      ...input,
+      consumer: { ...grant, context: ctx },
+    }),
+  ).toBeUndefined();
+  expect(
+    sources?.openForConsumer({
+      ...input,
+      consumer: {
+        ...grant,
+        context: { pluginOwner: consumer.pluginOwner },
+      },
+    }),
+  ).toBeUndefined();
+
+  const scope = sources?.openForConsumer({ ...input, consumer: grant });
+  const other = sources?.openForConsumer({
+    ...input,
+    channelId: community,
+    consumer: grant,
+  });
+  if (!scope || !other) throw new Error("Consumer scope unavailable");
+  expect(scope.isCurrent()).toBe(true);
+  expect("prepareAdoption" in scope).toBe(false);
+  const inventory = await scope.inventory(checkMapping);
+  if (inventory.coverage !== "complete")
+    throw new Error("Expected complete inventory");
+  await expect(
+    other.reserve({
+      operation,
+      resource,
+      mode: "sweep",
+      proof: inventory.proof,
+    }),
+  ).rejects.toThrow("fresh complete");
+
+  disableConsumer();
+  expect(scope.isCurrent()).toBe(false);
+  expect(
+    sources?.openForConsumer({ ...input, consumer: grant }),
+  ).toBeUndefined();
+  await expect(scope.inventory()).rejects.toMatchObject({ name: "AbortError" });
 });
 
 it("passes opaque rows unchanged and withholds proof when the plugin cannot map a row", async () => {

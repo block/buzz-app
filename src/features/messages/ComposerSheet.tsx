@@ -665,6 +665,7 @@ export function ComposerSheet({
   scrollBehind = false,
   tall = false,
   list = false,
+  leavesFocus,
   onClosed,
   onMoveToTab,
   spotlight,
@@ -704,6 +705,9 @@ export function ComposerSheet({
    * covering it, and the rows' text lines up with the title while their
    * hover backgrounds reach past it. */
   list?: boolean;
+  /** True when the close at hand leaves focus where it is, because whoever
+   * closed it moves focus itself. */
+  leavesFocus?: (() => boolean) | undefined;
   /** Once a close has finished its motion. */
   onClosed?: (() => void) | undefined;
   /** Hands what this sheet reads to a side-pane tab. */
@@ -736,6 +740,17 @@ export function ComposerSheet({
   const popup = useRef<HTMLDivElement | null>(null);
   const grown = useRef<HTMLDivElement | null>(null);
   const focus = useFinalFocusUnlessMoved(finalFocus, undefined);
+  // Base UI returns focus to the sheet's opener even after the owner moved
+  // it, so a close that leaves focus where it is opts out.
+  const popupFinalFocus: typeof focus.finalFocus = leavesFocus
+    ? (closeType) => {
+        if (leavesFocus()) return false;
+        const base = focus.finalFocus;
+        if (typeof base === "function") return base(closeType);
+        if (typeof base === "object") return base.current;
+        return base ?? true;
+      }
+    : focus.finalFocus;
   const previousReaderKey = useRef(readerKey);
   useLayoutEffect(() => {
     if (previousReaderKey.current === readerKey) return;
@@ -802,7 +817,7 @@ export function ComposerSheet({
           style={style.sheet}
           // A thread places focus in its reply box; a reader takes it itself.
           initialFocus={containsComposer ? false : popup}
-          finalFocus={focus.finalFocus}
+          finalFocus={popupFinalFocus}
           onScrollCapture={readerOnly ? updateReaderHeader : undefined}
         >
           <div className={styles.content}>

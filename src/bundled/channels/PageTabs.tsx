@@ -543,6 +543,7 @@ export function PageTabs({
         threadDraftKey(channelId, rootId),
         undefined,
       );
+    sheetLeavesFocus.current = false;
     setSheet({
       owner: sheetOwner,
       key: ++sheetKey.current,
@@ -591,18 +592,14 @@ export function PageTabs({
     };
   });
   const closingMessage = useRef(() => {});
+  const sheetLeavesFocus = useRef(false);
   useLayoutEffect(() => {
-    // The page moves focus to what it reveals, so the sheet gives focus up
-    // first: a sheet closed with focus inside returns it to its opener.
+    // The page moves focus to what it reveals, so the sheet leaves focus
+    // where the page puts it instead of returning it to its opener.
     closingMessage.current = () => {
       if (!mounted.current || !sheetState) return;
       sheetTrigger.current = null;
-      const focused = document.activeElement;
-      if (
-        focused instanceof HTMLElement &&
-        focused.closest("[data-details-sheet-surface]")
-      )
-        focused.blur();
+      sheetLeavesFocus.current = true;
       setSheet(undefined);
     };
   });
@@ -863,6 +860,9 @@ export function PageTabs({
                                       tall={false}
                                       seen={seen}
                                       close={closeSheet}
+                                      leavesFocus={() =>
+                                        sheetLeavesFocus.current
+                                      }
                                       moveToTab={() => {
                                         setSheet(undefined);
                                         opening.current({

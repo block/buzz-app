@@ -77,6 +77,17 @@ export const closedForMessage = (state: RemindersState, messageId: string) =>
  * for three lines on the Saved page. */
 export const PREVIEW_LIMIT = 320;
 
+/** Characters of a note the Saved page shows before "…". */
+export const NOTE_LIMIT = 200;
+
+/** A note cut to `NOTE_LIMIT` characters, whole code points, with "…" when
+ * cut. */
+export function shortNote(note: string) {
+  const points = Array.from(note);
+  if (points.length <= NOTE_LIMIT) return note;
+  return `${points.slice(0, NOTE_LIMIT).join("").trimEnd()}…`;
+}
+
 /** The target a saved item keeps for a message. */
 export const messageTarget = (message: ChannelMessage): ReminderTarget => ({
   eventId: message.id,

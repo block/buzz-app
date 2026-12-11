@@ -509,6 +509,15 @@ it("reads a label this build doesn't offer as no label", async () => {
   expect(screen.queryByRole("menuitem", { name: "Remove label" })).toBeNull();
 });
 
+it("cuts a long note on screen and keeps it whole for screen readers", () => {
+  const note = `${"word ".repeat(50)}end`;
+  page([{ ...reminder("noted", "pending", 1), note }]);
+  const row = screen.getByRole("listitem");
+  expect(within(row).getByTitle(note)).toBeVisible();
+  expect(within(row).getByText(/…$/)).toHaveAttribute("aria-hidden", "true");
+  expect(within(row).getByText(note.trim())).toHaveClass("sr-only");
+});
+
 it("restores a dismissed item from Completed", async () => {
   const user = userEvent.setup();
   const restore = vi.fn(() => Promise.resolve());

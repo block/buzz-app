@@ -78,6 +78,7 @@ import {
   dueLabel,
   isDisplayable,
   labelOf,
+  shortNote,
   navigableTarget,
   presetHint,
   savedCounts,
@@ -230,6 +231,18 @@ export function RemindersPage({
 }
 
 /** A label's colored dot. Decorative: the label's name always sits beside it. */
+/** A note cut to `NOTE_LIMIT` on screen, read in full by screen readers. */
+function NoteText({ note }: { note: string }) {
+  const short = shortNote(note);
+  if (short === note) return note;
+  return (
+    <>
+      <span aria-hidden="true">{short}</span>
+      <span className="sr-only">{note}</span>
+    </>
+  );
+}
+
 function LabelDot({ label }: { label: SavedLabel }) {
   return (
     <span className={styles.dot} data-color={label.color} aria-hidden="true" />
@@ -650,17 +663,27 @@ function ReminderRow({
         id={`${id}-preview`}
         className={`text-body ${pending ? "text-standard" : "text-subtle"} ${styles.preview}`}
         data-message={reminder.target?.preview ? "" : undefined}
-        title={reminder.target?.preview ? undefined : preview}
+        title={
+          !reminder.target?.preview && preview && shortNote(preview) !== preview
+            ? preview
+            : undefined
+        }
       >
-        {preview || sender}
+        {reminder.target?.preview ? (
+          preview || sender
+        ) : preview ? (
+          <NoteText note={preview} />
+        ) : (
+          sender
+        )}
       </span>
       {note && (
         <span
           id={`${id}-note`}
           className={`text-caption text-subtle ${styles.note}`}
-          title={note}
+          title={shortNote(note) !== note ? note : undefined}
         >
-          {note}
+          <NoteText note={note} />
         </span>
       )}
     </span>
@@ -684,7 +707,7 @@ function ReminderRow({
             <span
               id={`${id}-hint-${item.id}`}
               aria-hidden="true"
-              className="text-caption text-tertiary"
+              className={`text-caption ${styles.hint}`}
             >
               {item.hint}
             </span>

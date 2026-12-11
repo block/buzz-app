@@ -139,11 +139,10 @@
   overflow-wrap: anywhere;
 }
 
-/* Long text clamps so one item can't take over the list: a message preview
-   at three lines (about 45 words), a note at four. The row opens the full
-   message, and a note's full text is in its tooltip and read aloud in full. */
-.preview,
-.note {
+/* A message preview clamps at three lines (about 45 words); the row opens
+   the full message. A note is cut at NOTE_LIMIT characters in code, with its
+   full text in the tooltip and for screen readers. */
+.preview[data-message] {
   display: -webkit-box;
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
@@ -152,7 +151,6 @@
 
 .note,
 .preview:not([data-message]) {
-  -webkit-line-clamp: 4;
   white-space: pre-wrap;
 }
 
@@ -186,6 +184,16 @@
 .option {
   display: grid;
   gap: var(--space-half);
+}
+
+/* Read on the row, so the menu's highlighted row brightens it. */
+.hint {
+  color: var(--text-metadata);
+}
+
+/* A disabled row greys its name; the hint follows. */
+[data-disabled] .hint {
+  color: inherit;
 }
 
 /* Matches the menu icon box, held to the name's line, not the pair's middle. */

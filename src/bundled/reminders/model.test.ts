@@ -20,6 +20,7 @@ import {
   savedCounts,
   savedGroups,
   shiftedFrom,
+  shortNote,
   todayDateString,
 } from "./model";
 
@@ -344,5 +345,16 @@ describe("dueLabel", () => {
     expect(presetHint(at(afterMidnight), at(late))).toBe(
       `${afterMidnight.toLocaleDateString([], { weekday: "short" })} ${time(afterMidnight)}`,
     );
+  });
+});
+
+describe("shortNote", () => {
+  it("keeps a note of up to 200 characters", () => {
+    expect(shortNote("x".repeat(200))).toBe("x".repeat(200));
+  });
+
+  it("cuts a longer note at 200 code points and adds an ellipsis", () => {
+    expect(shortNote(`${"x".repeat(199)} tail`)).toBe(`${"x".repeat(199)}…`);
+    expect(shortNote("👍".repeat(201))).toBe(`${"👍".repeat(200)}…`);
   });
 });

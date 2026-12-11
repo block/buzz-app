@@ -127,7 +127,6 @@ import {
   unsupportedSynced,
   unverifiedSynced,
 } from "../../features/agents/agent-config";
-import type { ResumeBoundary } from "../../features/agents/interrupted";
 import { conversationHistory } from "./history";
 import { buzzHome } from "./setup";
 import {
@@ -249,7 +248,7 @@ type Request = {
   failActivity(reason: string): void;
   /** Given again after a reload stopped its turn partway. */
   resumed?: true;
-  resumeThrough?: ResumeBoundary;
+  resumeSteers?: readonly EventData[];
   /** Notes plugins left for this turn, taken when its input is first built:
    * one that fails or is cancelled before then leaves them for the next. */
   notes?: readonly string[];
@@ -388,7 +387,13 @@ function addressed(
 ) {
   const id =
     typeof args.request === "string" ? args.request.trim().toLowerCase() : "";
-  const named = id && answering.find((pending) => pending.event?.id === id);
+  const named =
+    id &&
+    answering.find(
+      (pending) =>
+        pending.event?.id === id ||
+        pending.resumeSteers?.some((steer) => steer.id === id),
+    );
   if (named) return named;
   const channel =
     typeof args.channel === "string" ? args.channel : place.channel;
@@ -2995,8 +3000,13 @@ export class CodexRuntime {
       ...(delivery.action ? { action: delivery.action } : {}),
       ...(delivery.acknowledged ? { acknowledged: delivery.acknowledged } : {}),
       ...(delivery.superseded ? { superseded: delivery.superseded } : {}),
-      ...(trigger.type === "mention" && trigger.resumed
-        ? { resumed: true, resumeThrough: trigger.resumeThrough }
+      ...(trigger.type === "mention"
+        ? {
+            ...(trigger.resumed ? { resumed: true } : {}),
+            ...(trigger.resumeSteers
+              ? { resumeSteers: trigger.resumeSteers }
+              : {}),
+          }
         : {}),
       ...(solo && delivery.named ? { named: delivery.named } : {}),
       ...(delivery.gateway ? { gateway: delivery.gateway } : {}),
@@ -3164,7 +3174,7 @@ export class CodexRuntime {
                 threadId: active.threadId,
                 expectedTurnId: active.turnId,
                 input: input(
-                  `${context}${project ? `${project}\n\n` : ""}${(active.elsewhere === undefined ? request.project : request.projectAt?.(active.elsewhere)) ?? ""}${turnInput(request.agent.key, request.event, request.conversation, true, noteOf(request), wake, this.people(request))}`,
+                  `${context}${project ? `${project}\n\n` : ""}${(active.elsewhere === undefined ? request.project : request.projectAt?.(active.elsewhere)) ?? ""}${this.mentionInput(request, true, wake)}`,
                 ),
               });
               request.steering = steered.then(
@@ -3175,6 +3185,7 @@ export class CodexRuntime {
               this.keepShown(active.threadId, request, [
                 ...shown,
                 ...(request.wake ? [] : [request.event.id]),
+                ...(request.resumeSteers?.map(({ id }) => id) ?? []),
               ]);
               if (communityLane && !(active.adoptedVoice && active.finished))
                 entry.project.resolve(
@@ -3672,6 +3683,7 @@ export class CodexRuntime {
               taken !== request &&
               taken.event &&
               !taken.wake &&
+              taken.finalDelivery !== true &&
               taken.conversation.channelId === request.conversation.channelId &&
               taken.replyRoot === request.replyRoot &&
               taken.conversation.sourceRoot === request.conversation.sourceRoot,
@@ -3932,7 +3944,6 @@ export class CodexRuntime {
             }
           : undefined,
         request.agent.owner,
-        request.resumeThrough,
       );
     } catch (error) {
       // The relay session already retried; a slow relay costs the turn its
@@ -3951,6 +3962,36 @@ export class CodexRuntime {
       owner: request.agent.owner,
       names: reads?.authorNames?.bind(reads),
     };
+  }
+  private mentionInput(
+    request: TextRequest,
+    steering: boolean,
+    wake?: ConversationWake,
+  ) {
+    const { agent, conversation, event, resumeSteers } = request;
+    const people = this.people(request);
+    return [
+      turnInput(
+        agent.key,
+        event,
+        conversation,
+        steering,
+        noteOf(request),
+        wake,
+        people,
+      ),
+      ...(resumeSteers?.map((steer) =>
+        turnInput(
+          agent.key,
+          steer,
+          conversation,
+          true,
+          undefined,
+          undefined,
+          people,
+        ),
+      ) ?? []),
+    ].join("\n\n");
   }
   // Tags the owner even when a sibling asked: tagging the sibling would wake
   // it, and two agents failing alike would wake each other without end.
@@ -5085,7 +5126,7 @@ export class CodexRuntime {
                 ]
                   .filter(Boolean)
                   .join("\n\n")) ??
-              `${context}${request.project ?? ""}${turnInput(request.agent.key, request.event, request.conversation, false, noteOf(request), wake, this.people(request))}`,
+              `${context}${request.project ?? ""}${this.mentionInput(request, false, wake)}`,
           ),
           model,
           effort,
@@ -5117,6 +5158,7 @@ export class CodexRuntime {
         this.keepShown(threadId, request, [
           ...shown,
           ...(request.wake ? [] : [request.event.id]),
+          ...(request.resumeSteers?.map(({ id }) => id) ?? []),
         ]);
         const session = this.promptKey(threadId);
         // A seat's turns get the sections as they are now, also on the

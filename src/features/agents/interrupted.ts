@@ -15,12 +15,6 @@ export type InterruptedMention = Readonly<{
   placement?: MentionPlacement;
   notes?: readonly string[];
 }>;
-export type ResumeBoundary = Readonly<{
-  id: string;
-  createdAt: number;
-  createdAtMs: number;
-}>;
-
 /** A channel string, including legacy records, keeps native placement, as
  * does a record without `placement`. Pending work can still route; any
  * accepted task has its own saved route. */
@@ -30,7 +24,8 @@ type InterruptedEntry =
       channel: string;
       placement?: "pending";
       mention?: InterruptedMention;
-      through?: ResumeBoundary;
+      /** The original request in the same conversation that accepted this steer. */
+      steeredInto?: string;
     }>;
 export type InterruptedTurns = Readonly<Record<string, InterruptedEntry>>;
 export type Interrupted = Readonly<Record<string, InterruptedTurns>>;
@@ -55,17 +50,6 @@ function interruptedMention(value: unknown): value is InterruptedMention {
   );
 }
 
-function resumeBoundary(value: unknown): value is ResumeBoundary {
-  if (!value || typeof value !== "object") return false;
-  const { id, createdAt, createdAtMs } = value as Record<string, unknown>;
-  return (
-    typeof id === "string" &&
-    ID.test(id) &&
-    Number.isSafeInteger(createdAt) &&
-    Number.isSafeInteger(createdAtMs)
-  );
-}
-
 function interruptedEntry(value: unknown): value is InterruptedEntry {
   return (
     typeof value === "string" ||
@@ -75,7 +59,8 @@ function interruptedEntry(value: unknown): value is InterruptedEntry {
       typeof value.channel === "string" &&
       (!("placement" in value) || value.placement === "pending") &&
       (!("mention" in value) || interruptedMention(value.mention)) &&
-      (!("through" in value) || resumeBoundary(value.through)))
+      (!("steeredInto" in value) ||
+        (typeof value.steeredInto === "string" && ID.test(value.steeredInto))))
   );
 }
 
@@ -86,8 +71,8 @@ export const interruptedNative = (entry: InterruptedEntry | undefined) =>
 export const interruptedMentionOf = (entry: InterruptedEntry | undefined) =>
   typeof entry === "object" ? entry.mention : undefined;
 
-export const interruptedThrough = (entry: InterruptedEntry | undefined) =>
-  typeof entry === "object" ? entry.through : undefined;
+export const interruptedSteeredInto = (entry: InterruptedEntry | undefined) =>
+  typeof entry === "object" ? entry.steeredInto : undefined;
 
 export function interruptedChannels(turns: InterruptedTurns = {}) {
   return Object.fromEntries(

@@ -43,7 +43,7 @@ import type {
   WorkOutcome,
 } from "./local-activity";
 import { mayDirect, type MentionRefusal } from "./owner-attestation";
-import { compareMessages, eventMs } from "../relay/message-order";
+import { compareIds, eventMs } from "../relay/message-order";
 import type { MentionPlacement } from "./mention-placement";
 import { actualTurnNotes } from "./mention-context";
 import { threadReference } from "../relay/thread-reference";
@@ -127,7 +127,7 @@ import {
   type InterruptedTurns,
   interruptedMentionOf,
   interruptedNative,
-  interruptedThrough,
+  interruptedSteeredInto,
 } from "./interrupted";
 import { AUTO_RESUME_MAX_AGE_SECONDS } from "./auto-resume";
 import {
@@ -2272,6 +2272,15 @@ export class AgentRunners {
     this.left = rest;
     const channels = interruptedChannels(left);
     const ids = Object.keys(channels);
+    const groupOf = (id: string) =>
+      JSON.stringify([channels[id], interruptedSteeredInto(left[id]) ?? id]);
+    const groups = new Map<string, string[]>();
+    for (const id of ids) {
+      const key = groupOf(id);
+      const group = groups.get(key);
+      if (group) group.push(id);
+      else groups.set(key, [id]);
+    }
     if (!runner.type.resumes) {
       this.host.abandonFollowUps?.(agent, channels);
       return this.unmark(runner.key, ids);
@@ -2355,6 +2364,10 @@ export class AgentRunners {
           this.host.abandonFollowUps?.(agent, channels);
           return;
         }
+        // A temporary read failure holds the entire request and its steers.
+        retry = [
+          ...new Set(retry.flatMap((id) => groups.get(groupOf(id)) ?? [id])),
+        ];
         // Without the owner's click, a few failed tries ask instead: a
         // channel may never be confirmed, as when the owner left it.
         const tries =
@@ -2382,10 +2395,19 @@ export class AgentRunners {
         }
         // Oldest first, as they were sent: a later correction stays last.
         const proven = (events.filter(hasEventProof) as RelayEvent[]).sort(
-          (a, b) =>
-            a.created_at - b.created_at ||
-            (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+          (a, b) => eventMs(a) - eventMs(b) || compareIds(a.id, b.id),
         );
+        const recovered = new Map<string, RelayEvent[]>();
+        const retrieved = new Set<string>();
+        for (const event of proven) {
+          if (retrieved.has(event.id) || channels[event.id] === undefined)
+            continue;
+          retrieved.add(event.id);
+          const key = groupOf(event.id);
+          const group = recovered.get(key);
+          if (group) group.push(event);
+          else recovered.set(key, [event]);
+        }
         // Turns that may not resume without asking stay saved, for the owner.
         const asks = new Set(
           automatic
@@ -2395,7 +2417,7 @@ export class AgentRunners {
                     channels[event.id] !== undefined &&
                     !this.autoResumable(agent, event),
                 )
-                .map(({ id }) => id)
+                .flatMap(({ id }) => groups.get(groupOf(id)) ?? [id])
             : [],
         );
         const back = [...new Set([...retry, ...asks])];
@@ -2422,24 +2444,29 @@ export class AgentRunners {
             this.host.interrupted.changed();
           }
         }
-        const resumed = proven.filter(
-          ({ id }) => channels[id] !== undefined && !asks.has(id),
-        );
         // A turn's own run forgets it when it settles.
         const kept = new Set<string>();
-        for (const event of resumed) {
+        for (const members of recovered.values()) {
+          // A reply may have settled the original before the steers. Resume
+          // the earliest unfinished mention if the original is gone.
+          const event =
+            members.find(({ id }) => !interruptedSteeredInto(left[id])) ??
+            members[0];
+          if (!event || back.includes(event.id)) continue;
           const channel = channels[event.id];
           if (channel === undefined) continue;
-          if (!this.hasSeen(runner, event.id, channelOf(event)))
-            this.markSeen(runner, event.id, channelOf(event));
+          for (const member of members) {
+            if (!this.hasSeen(runner, member.id, channelOf(member)))
+              this.markSeen(runner, member.id, channelOf(member));
+          }
           const mention = interruptedMentionOf(left[event.id]);
-          const resumeThrough = interruptedThrough(left[event.id]);
+          const resumeSteers = members.filter(({ id }) => id !== event.id);
           const queued = this.enqueue(runner, {
             trigger: {
               type: "mention",
               event,
               resumed: true,
-              ...(resumeThrough ? { resumeThrough } : {}),
+              ...(resumeSteers.length ? { resumeSteers } : {}),
             },
             ...(channel ? { channelId: channel } : {}),
             ...(interruptedNative(left[event.id])
@@ -2447,7 +2474,7 @@ export class AgentRunners {
               : {}),
             ...(mention ? { placed: mention } : {}),
           });
-          if (queued) kept.add(event.id);
+          if (queued) for (const { id } of members) kept.add(id);
         }
         if (automatic && kept.size) this.autoKept.add(runner.key);
         // Said once it settles; one that still asks shows only in that notice.
@@ -3935,13 +3962,19 @@ export class AgentRunners {
         ...(soloChat ? { soloChat: true } : {}),
         ...(soloChat && conversationName ? { conversationName } : {}),
       },
-      // A resumed mention must not reuse its resume marker on retry.
+      // Retry needs the accepted inputs, but does not reuse the resume marker.
       addressed(trigger) && !job.guardedWake
         ? () =>
             void this.enqueue(runner, {
               trigger:
                 trigger.type === "mention"
-                  ? { type: "mention", event: trigger.event }
+                  ? {
+                      type: "mention",
+                      event: trigger.event,
+                      ...(trigger.resumeSteers
+                        ? { resumeSteers: trigger.resumeSteers }
+                        : {}),
+                    }
                   : trigger,
               startupContext: job.startupContext,
               ...(job.channelId ? { channelId: job.channelId } : {}),
@@ -4752,10 +4785,12 @@ export class AgentRunners {
       event && (channelId ?? event.tags.find((tag) => tag[0] === "h")?.[1]);
     // Saved while it works, so a reload that stops it gives it again. A
     // plugin's wake has no event to read again.
-    let resumable =
+    const resumable =
       trigger.type === "mention" && runner.type?.resumes
         ? trigger.event.id
         : undefined;
+    const steers =
+      trigger.type === "mention" ? (trigger.resumeSteers ?? []) : [];
     let savedNative: Promise<void> | undefined;
     let typing: (() => void) | undefined;
     // The turn's place, once the run has worked it out.
@@ -4763,18 +4798,27 @@ export class AgentRunners {
     // What a plugin gave it, saved with it so it resumes with them.
     let given: InterruptedMention | undefined;
     const entry = (native: boolean): InterruptedTurns[string] => {
-      const through = resumable
-        ? interruptedThrough(this.turns[runner.key]?.[resumable])
+      const steeredInto = resumable
+        ? interruptedSteeredInto(this.turns[runner.key]?.[resumable])
         : undefined;
-      if (native && !through && !given) return channel ?? "";
+      if (native && !steeredInto && !given) return channel ?? "";
       return {
         channel: channel ?? "",
         ...(native ? {} : { placement: "pending" }),
         ...(given ? { mention: given } : {}),
-        ...(through ? { through } : {}),
+        ...(steeredInto ? { steeredInto } : {}),
       };
     };
-    if (resumable) this.mark(runner.key, resumable, entry(!!nativePlacement));
+    if (resumable) {
+      const turns = { ...this.turns[runner.key] };
+      const saved = entry(!!nativePlacement);
+      const steeredInto = interruptedSteeredInto(saved) ?? resumable;
+      for (const steer of steers) {
+        turns[steer.id] ??= { channel: channel ?? "", steeredInto };
+      }
+      turns[resumable] = saved;
+      void this.saveTurns(runner.key, { ...this.turns, [runner.key]: turns });
+    }
     const beginTyping = () => {
       if (typing || !event || !channel) return;
       // Where the turn lives, when the run decided it; otherwise read the
@@ -4820,7 +4864,8 @@ export class AgentRunners {
       runner.working--;
       this.noteWorking();
       typing?.();
-      if (resumable) this.unmark(runner.key, [resumable]);
+      if (resumable)
+        this.unmark(runner.key, [resumable, ...steers.map(({ id }) => id)]);
     };
     const abort = () => {
       work?.remove();
@@ -4866,33 +4911,29 @@ export class AgentRunners {
           holds <= 0
         )
           return;
-        const { [resumable]: _, ...remaining } = this.turns[runner.key] ?? {};
-        const base = remaining[original];
+        const turns = this.turns[runner.key];
+        const base = turns?.[original];
+        const own = turns?.[resumable];
         if (
           base === undefined ||
+          own === undefined ||
           (typeof base === "string" ? base : base.channel) !== channel
         )
           return;
-        const prior = interruptedThrough(base);
-        const through = trigger.resumeThrough ?? {
-          id: resumable,
-          createdAt: trigger.event.created_at,
-          createdAtMs: eventMs(trigger.event),
-        };
-        resumable = undefined;
-        // Keep the original request's route and completion identity. Its
-        // recovery prompt reads through the accepted steer, even after a crash
-        // before Codex made the next model request.
+        // Keep each live request's record until its own reply settles.
+        const steeredInto = interruptedSteeredInto(base) ?? original;
+        const updated = { ...turns };
+        for (const id of [resumable, ...steers.map(({ id }) => id)]) {
+          const record = updated[id];
+          if (record !== undefined)
+            updated[id] = {
+              ...(typeof record === "string" ? { channel: record } : record),
+              steeredInto,
+            };
+        }
         void this.saveTurns(runner.key, {
           ...this.turns,
-          [runner.key]: {
-            ...remaining,
-            [original]: {
-              ...(typeof base === "string" ? { channel: base } : base),
-              through:
-                prior && compareMessages(through, prior) < 0 ? prior : through,
-            },
-          },
+          [runner.key]: updated,
         });
       },
       placed: (

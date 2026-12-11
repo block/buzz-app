@@ -25,30 +25,6 @@ it("keeps each context message's meaningful tags, not its bookkeeping", async ()
   expect(history).not.toContain("8".repeat(128));
 });
 
-it("recovers same-chat context through the accepted steer, including within a second", async () => {
-  const alice = keypair();
-  const asked = message(alice, "c", "Original request", 10);
-  const steer = message(alice, "c", "Accepted correction", 20, [["ms", "100"]]);
-  const later = message(alice, "c", "Separate input", 20, [["ms", "200"]]);
-  const history = await conversationHistory(
-    asked,
-    { channelId: "c", name: "c" },
-    async (filters) => {
-      if (filters[0]?.kinds?.includes(40003)) return [];
-      expect(filters[0]?.until).toBe(20);
-      return [asked, steer, later];
-    },
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    { id: steer.id, createdAt: 20, createdAtMs: 20100 },
-  );
-  expect(history).toContain("Accepted correction");
-  expect(history).not.toContain("Original request");
-  expect(history).not.toContain("Separate input");
-});
-
 it("shows an edited message's files as its edit leaves them", async () => {
   const alice = keypair();
   const earlier = message(alice, "c", "Earlier", 10, [

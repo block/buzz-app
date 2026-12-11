@@ -1,4 +1,3 @@
-import type { ResumeBoundary } from "./interrupted";
 import type { ArtifactSummaryReader } from "../relay/artifact-summaries";
 import type { VerifiedProfileAuthority } from "../relay/verified-profile";
 import type { PublishOptions } from "../../buzz-mcp/client";
@@ -760,7 +759,8 @@ export type Trigger =
       type: "mention";
       event: RelayEvent;
       resumed?: true;
-      resumeThrough?: ResumeBoundary;
+      /** Accepted corrections recovered with this request, including on Retry. */
+      resumeSteers?: readonly RelayEvent[];
     }>
   | ConversationWake
   /** One matching watch; an event that matches several runs once for each. */
@@ -914,7 +914,7 @@ export type Delivery<Config = unknown> = Readonly<{
   acknowledged?(
     input?: Readonly<{
       steering?: true;
-      /** The original mention whose resumed history can include this steer. */
+      /** The earlier mention in the same conversation that accepted this steer. */
       steeredInto?: string;
     }>,
   ): void;

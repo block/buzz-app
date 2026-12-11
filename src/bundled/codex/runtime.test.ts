@@ -11756,14 +11756,31 @@ it("steers into the resumed community turn ahead of a waiting incompatible turn"
   const f = fixture();
   f.soloChannels.add("channel");
   const first = f.delivery("Resume the original task");
+  const correction = `${"x".repeat(4_100)} preserve this tail`;
+  const prior = f.delivery(correction, "a".repeat(64));
   const { config } = scoped(first);
-  if (first.trigger.type !== "mention") throw new Error("Expected mention");
+  if (first.trigger.type !== "mention" || prior.trigger.type !== "mention")
+    throw new Error("Expected mention");
   await f.runtime.run({
     ...first,
     config,
-    trigger: { ...first.trigger, resumed: true },
+    trigger: {
+      ...first.trigger,
+      resumed: true,
+      resumeSteers: [prior.trigger.event],
+    },
   });
   await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  expect(inputText(f.starts()[0])).toContain(correction);
+  expect(
+    (
+      await f.tool("send", {
+        audience: "everyone",
+        text: "Progress after restart",
+        request: prior.trigger.event.id,
+      })
+    )?.result,
+  ).toMatchObject({ success: true });
   const waiting = vi.fn();
   await f.runtime.run({
     ...f.delivery("Next task", "e".repeat(64)),

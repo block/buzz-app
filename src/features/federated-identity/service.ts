@@ -88,7 +88,7 @@ export type AuthenticatedRequest = Readonly<{
   }>;
   /** With the session of this community's sign-in server (`forCommunity`)
    * instead of the build's Builderlab; native allows only the bundled
-   * Builderlab plugin, and never with `apps`. */
+   * Builderlab and Webhooks plugins, and never with `apps`. */
   relay?: string;
 }>;
 export interface FederatedIdentity {

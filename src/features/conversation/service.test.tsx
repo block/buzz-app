@@ -53,6 +53,7 @@ it("registers both surfaces under the injecting plugin scope, removes and replac
     apply(ctx) {
       const conversation = ctx.conversation;
       expect(conversation.messageOpenActions).toBe(true);
+      expect(conversation.summaryAccessories).toBe(true);
       expect(conversation.ui.MembersDialog).toBe(ChannelMembersDialog);
       expect(conversation.ui.GeneralAccess).toBe(ChannelGeneralAccess);
       expect(conversation.ui.DocumentEditor).toBe(DocumentEditor);
@@ -294,6 +295,32 @@ it("accepts a boolean ownsSurface on a message renderer and rejects anything els
       ["boxed", false],
       ["owned", true],
     ]),
+  );
+});
+
+it("rejects a message action whose pressed state is not a function", async () => {
+  const h = harness({
+    inject: ["conversation"],
+    apply(ctx) {
+      const base = {
+        id: "save",
+        title: "Save",
+        matches: () => true,
+        component: Component,
+      };
+      for (const pressed of [true, "yes", {}, null])
+        expect(() =>
+          ctx.conversation.registerMessageAction({
+            ...base,
+            pressed,
+          } as never),
+        ).toThrow("matcher");
+      ctx.conversation.registerMessageAction({ ...base, pressed: () => false });
+    },
+  });
+  h.runtime.reconcile([h.plugin]);
+  await vi.waitFor(() =>
+    expect(h.runtime.snapshot()[h.plugin.manifest.id]?.status).toBe("active"),
   );
 });
 
@@ -702,7 +729,7 @@ it.each(["accessories", "gutterMarks"] as const)(
         ctx.conversation.registerAccessory({
           id: "status",
           title: "Status",
-          placement: "message",
+          placement: "summary",
           component: Component,
         });
     };

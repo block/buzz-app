@@ -61,7 +61,11 @@ if that desktop app is up and running.
   files.
 - **Teams**: saved groups of agents that can be mentioned together and carry instructions.
 - **Canvas**: shared Markdown notes for a channel.
-- **Memory**: an agent's own notes, readable in its **Memory** tab.
+- **Memory**: an agent's own notes, shown in its **Memory** tab. For an agent
+  that runs on this device, you can edit, add or delete entries there
+  yourself. Your change is saved as the agent, and Buzz won't save over a
+  change the agent made after you opened the memory. `core` can be edited but
+  not deleted, and hosted agents' memory stays read-only.
 - **Attention**: lets agents follow things with Interests, watches and timers. A timer repeats on a time interval or at a specific time.
 - **Huddles**: voice calls in a channel or DM, which your own agents can join.
 - **Workflows**: automations that run in a channel on a message, reaction,
@@ -77,14 +81,19 @@ if that desktop app is up and running.
   that card's list open. Use **Back** or press **Escape** in the list to return
   to the main sidebar.
 - **Threads and tabs**: threads, Canvas, profiles and link panels open by default
-  as a sheet over the conversation's message box; Back or **X** closes it. **Move to
+  as a sheet over the conversation's message box; Back or **X** closes it (on a
+  page such as a task page, only **X** does: Back leaves the page). **Move to
   side panel** on the sheet moves its content into a tab on the right. To open them as tabs
   instead, set **Settings → Appearance → Open threads in** to **Side pane** or
   **Main pane**. A thread opened from the side pane, as from a link in a thread
   or canvas there or from **Pinned messages**, opens as a tab in its channel's
   side pane, not as a sheet, and a sheet already open stays. A link in a
   conversation to a thread in another channel opens that thread over the
-  conversation you are in. The channel's name at the top of a thread shown
+  conversation you are in. A page with a conversation of its own, such as a
+  task's, shows its threads, and messages it opens, in a sheet over its own
+  message box, so you stay on the page. A thread another page opens, such as
+  a plugin's link to a message, returns you to that page when you close it.
+  The channel's name at the top of a thread shown
   outside its channel goes to that channel at the thread's first message,
   with the thread closed. Calls and apps always open as tabs on the
   right.
@@ -226,7 +235,10 @@ if that desktop app is up and running.
   written as `<https://…>`, or `[label](<https://…>)`, gets no preview. **Link
   previews** draws a card for each linked web page, not links straight to files; your Buzz reads the
   page, so the site sees your IP. A message previews its first five such
-  links; the rest stay plain links.
+  links; the rest stay plain links. A message's images and videos come first,
+  in one or two rows at a fixed height, with a "+N" on the last one for any
+  that don't fit; a video there plays where it is. Its files and voice notes
+  follow in one row, and its link cards come last in that row.
   A page with no description or image, such as a sign-in wall, gets a card
   only when no other link in the message has a fuller one.
   Turn it off in **Settings → Plugins**. A preview plugin can offer a × that
@@ -234,7 +246,8 @@ if that desktop app is up and running.
   Buzz puts that link's address in `<…>`, keeping any label, and the message
   isn't marked edited.
   Previews that support drafts appear above the message box once you pause
-  typing; their × sends the link as `<…>`.
+  typing, in one row with the draft's attachments, links first; their × sends
+  the link as `<…>`.
 - **Thread replies.** Select **Also send to channel** beside Send when writing a
   direct reply to show it in the channel as well as in the thread.
 - **Thread titles.** In a channel’s **…** menu, choose **Compact rows** (the
@@ -246,6 +259,9 @@ if that desktop app is up and running.
   Command- or Control-click a single mark to open it directly.
 - **Message links** open the message in Channels by default. An enabled plugin
   can open a message it recognizes in its own page after Buzz checks access.
+  A plugin that asks for them can also open a thread you open from a
+  message's replies, the channel activity card, Activity, a notification or
+  search; Back returns to where you opened it.
 - **Web links.** Right-click a link in a message to open or copy it. When a
   plugin offers a panel action, it appears below **Copy link**.
 - **Pins.** **Pin to channel** (**Pin to DM** in a DM) in a message's More
@@ -266,12 +282,18 @@ if that desktop app is up and running.
   emoji when you press Space or Enter. ⌘Z brings back what you typed.
   Emoticons in code and links stay as typed. Turn this off in
   **Settings → Appearance → Convert emoticons to emoji**.
-- **Schedule send.** Where the community supports it, the schedule-send button
-  beside the formatting button posts the message later, even if your devices are
-  off then. When that conversation has scheduled messages, a line above the
-  message box shows the count and next send time with **View** to edit,
-  reschedule, send now or cancel them, and shows ones that didn't send.
-  **Scheduled** in the sidebar lists them from every conversation.
+- **Schedule send.** Where the community supports it, the clock button beside
+  the formatting button posts the message later, even if your devices are off
+  then. It suggests in an hour, this time tomorrow or this time next week, or
+  **Pick date & time…** for any other. When a conversation has scheduled
+  messages, a line above the message box shows how many and when the next
+  sends; click it to see them over the message box, and click one to edit it.
+  While you edit one, click its time above the message box to change it.
+  Each has a send now button, and its **⋯** menu changes the time, copies or
+  cancels it (with **Undo**). Ones that didn't send come first, with why;
+  **Dismiss** in their menu clears one from the list on this device.
+  **Scheduled** in the sidebar lists them from every conversation: click one
+  to open its conversation. Its count is how many didn't send.
 - **Drafts.** Every message box open on a conversation shares its draft. A box
   you aren't working in follows a draft edited, sent or cleared elsewhere. If
   that could lose your work, **This draft changed elsewhere** offers **Keep my
@@ -318,12 +340,6 @@ if that desktop app is up and running.
   that support tasks, **⋯ → New task** works even when the pencil is hidden.
   Plugins can add actions after **View channel details** in a Solo channel’s
   **⋯** menu.
-- **Channel previews.** Hover a channel in the sidebar to see its unread
-  mentions and threads. Threads where only agents replied since you last read
-  them, without mentioning you, fold into one row at the end; open it to list
-  them. They stay unread. Agents working in the channel are listed too; to
-  hide them, turn off
-  **Settings → Appearance → Show working agents in channel previews**.
 - **Draft titles.** A plugin can show a workspace and parent in its draft title.
   These labels describe the draft. They do not set its destination.
   Open **Chat settings and draft location** to read the full path.
@@ -481,6 +497,13 @@ if that desktop app is up and running.
   sessions once current work finishes, including messages that arrive meanwhile.
   On gateway-forwarded turns, new delegates in a follow-up turn work normally,
   while resuming a prior turn's subagent cannot reach the new turn's Buzz tools.
+- When Buzz closes or reloads while agents are working, the next start asks
+  whether to resume them. **Settings → Agent setup → Agent behavior → Resume
+  interrupted agents automatically** (off by default, this device) resumes them
+  without asking and shows which did. It still asks about a request older than
+  a day, one from someone who can no longer direct the agent, and one it
+  already resumed this way that was interrupted again. Turning it on does not
+  answer a question Buzz is already asking.
 - **Settings → Agent setup → Base instructions** shows the instructions Buzz
   gives agents on this device. Open a section to read it. For editable
   sections, use **Save** or **Cancel**. **Options** lets you disable or enable
@@ -587,6 +610,13 @@ confirm the update to save the new source; no reinstall is needed.
 
 Manage plugins shows **Update** as soon as the background check finds a newer version, and the top bar shows an **Update** button for it (one menu when several plugins have updates). Hover the button and choose its **×** to hide it until Buzz restarts or a newer version arrives; it stays in Manage plugins. Buzz checks plugins that support updates, whether installed from a folder or Git, at startup and hourly while the app is visible; turn this off per plugin with **Check for updates automatically** in its menu. Saved folders are checked offline too. Opening Settings or returning to the window does not start a separate check. Automatic checks require update support; Git sources also need a network connection. To check a saved folder or Git source yourself, open the plugin’s details and choose **Check for updates**. Choosing **Update** opens a review before installing anything. A new plugin update appears in the top bar at most once per interval: every 2 hours by default, or the choice in **Manage plugins → Update notices**. Manage plugins and the profile menu’s **Plugins** list show every available update at any time.
 
+If your desktop plugin catalog offers **Select updates…**, Buzz opens one review
+for supported package updates. Check the ones you want. **Select all** checks
+only those with no new declared access and no change of package URL origin;
+select other eligible updates individually after reviewing the change. Choose
+**Update N plugins** once. Unchecked updates stay pending, and each plugin can
+still be updated on its own.
+
 A plugin runs with the same reach as Buzz itself, with no sandbox. Install
 one only if you trust its author with your account and your computer. An optional
 [plugin trust file](plugin-trust.md) restricts external plugins to trusted
@@ -670,6 +700,27 @@ app quits.
 **Settings → Plugins → Attention** turns it off for all your local agents;
 mentions still work.
 
+## Saved
+
+Saved is a bundled plugin, off by default in new profiles. Turn it on in **Settings → Plugins →
+Manage plugins**, then open **Saved** from the sidebar's **Plugins** card.
+
+Hover a message and choose the bookmark, or right-click it and choose
+**Save**, to keep it in **Saved**. Choose the bookmark again to remove it. **⋯ → Remind me** saves it with a due time, which notifies you when
+it arrives, and **⋯ → Save and mark unread** also leaves it unread. Saved lists items under **Due now** and **Later**, and filters them
+by label (**To-do**, **Follow up** or **Keep**) or shows **Completed** ones. Saving a completed message again moves it back out of Completed with its label. While a
+decisions provider can answer (Builderlab with decisions, the default when
+signed in, or one set up under **Settings → Buzz → Decisions API**), saving a
+message with the bookmark, **Save and mark unread** or **Remind me**, or saving
+again a completed one that has no label, sends up to 4,000 characters of its text to
+that provider to pick the label and, when it's confident, a reminder time. A
+label or time you chose stays. Saves from direct messages, Solo chats and system
+channels are never sent. Without a provider, in those channels, or when it fails
+or isn't sure, the item shows **No label** and appears only under **All**, as
+does an item filed under a label this version doesn't offer; change its label
+from the chip on its row. Saved items are stored encrypted on your relay so only
+you can read them, and sync across your devices.
+
 ## Smart routing
 
 Smart routing is a bundled plugin, off by default. Turn it on in **Settings →
@@ -695,6 +746,14 @@ the decision; agents can read recent decisions with `smart_routing_log`.
   setups you started.
 - **Settings → Security** and **Settings → External apps** list connections and
   revoke them.
+- **Webhooks** post another service's events, such as PagerDuty incidents,
+  into channels as cards. Where a community runs a webhook gateway, the
+  **Webhooks** page lists them, and its **Create a webhook** keyboard
+  shortcut creates one and shows its URL. Open a webhook you own to edit
+  its expressions, reset its signing secret or delete it. The **Webhooks**
+  button in a channel's header chooses which integrations post there and
+  filters them. Both need Buzz desktop, and creating a webhook needs the
+  community to have a sign-in server.
 
 ## Troubleshooting
 

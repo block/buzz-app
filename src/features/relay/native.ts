@@ -67,6 +67,12 @@ import { OLD_EVENT_NOT_FOUND, PublishNotSent, PublishRejected } from "./outbox";
 
 import { readCoordinate, parseReadBlob } from "./read-state-model";
 import {
+  ACTIVITY_API_BASE,
+  activityApiSupported,
+  activityFailure,
+  intentBody,
+} from "./activity-api";
+import {
   followCoordinate,
   readStateRefusal,
   type ReadStateSigning,
@@ -135,6 +141,8 @@ export const nativeWriteKinds = [
   ...WORKFLOW_KINDS,
 ] as const;
 
+/** The signed list read, which native also lets a caller cancel. */
+const ACTIVITY_READ = `${ACTIVITY_API_BASE}/me/activity?`;
 /** Searches and reads native code may abandon. Mirrors `cancellable_read` in
  * `src-tauri/src/relay.rs`. */
 const CANCELLABLE_READS = new Set([
@@ -156,8 +164,9 @@ export async function nativeRelayRequest(
     AbortSignal.timeout(30_000),
   ]);
   bounded.throwIfAborted();
+  const activityRead = body === undefined && path.startsWith(ACTIVITY_READ);
   const id =
-    body !== undefined && CANCELLABLE_READS.has(path)
+    (body !== undefined && CANCELLABLE_READS.has(path)) || activityRead
       ? crypto.randomUUID()
       : undefined;
   const cancel = () => {
@@ -180,12 +189,11 @@ export async function nativeRelayRequest(
     // once for a cancelled read, otherwise within its timeout.
     bounded.throwIfAborted();
     const response = nativeResponse(result);
-    // Only a signed request speaks for the session, as native decides (`send`
-    // in relay.rs signs only POST): a refused GET says nothing about it.
-    if (
-      body !== undefined &&
-      (response.status === 401 || response.status === 403)
-    )
+    // Only a signed request speaks for the session, as native decides
+    // (`signed_http` in relay.rs): every POST and the viewer's own activity
+    // read. A refused unsigned GET says nothing about it.
+    const signed = body !== undefined || activityRead;
+    if (signed && (response.status === 401 || response.status === 403))
       await announceRefusal(community, response);
     return response;
   } finally {
@@ -539,6 +547,7 @@ export async function connectNativeTransport(
   signal?.throwIfAborted();
   const writer = transport.writer;
   const readCommunity = readSnapshotCommunity(info.read_state_snapshot);
+  const activityApi = activityApiSupported(info);
   if (!writer) throw new Error("Native relay writer is unavailable");
   const commandWriter = (
     route:
@@ -595,6 +604,33 @@ export async function connectNativeTransport(
   return {
     ...transport,
     observeRefusal,
+    ...(activityApi
+      ? {
+          activityApi: {
+            request: (path: string, body: unknown, signal: AbortSignal) => {
+              const signed = body === undefined ? undefined : intentBody(body);
+              if (body !== undefined && !signed)
+                return Promise.reject(
+                  new Error("Read state intents are malformed"),
+                );
+              return admitSignedRequest(
+                origin,
+                transport.viewer,
+                () =>
+                  nativeRelayRequest(
+                    origin,
+                    `${ACTIVITY_API_BASE}${path}`,
+                    signed,
+                    signal,
+                  ),
+                signal,
+                "background",
+                activityFailure,
+              );
+            },
+          },
+        }
+      : {}),
     ...(artifactSummaryCapability(info)
       ? {
           artifactSummaries: createArtifactSummaryReader(

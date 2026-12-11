@@ -724,6 +724,7 @@ it.each([
     const detail = (target: string) => ({
       ...alpha,
       channelId: lands,
+      ...(view === "sheet" && { inline: root.id, inlineChannel: "beta" }),
       detail: {
         target,
         rootId: root.id,
@@ -734,9 +735,6 @@ it.each([
     fireEvent.click(within(dialog).getByRole("button", { name: "Open next" }));
     expect(shown()).toEqual(detail(next));
     present();
-    await screen.findByRole("textbox", {
-      name: lands === "alpha" ? "Message #Alpha" : "Message #Beta",
-    });
     expect(await screen.findByText(acts(next, "beta"))).toBeVisible();
     // The dialog again, then Move to side panel.
     visit(reading);
@@ -748,10 +746,12 @@ it.each([
     );
     expect(shown()).toEqual(detail(first));
     present();
-    await screen.findByRole("textbox", {
-      name: lands === "alpha" ? "Message #Alpha" : "Message #Beta",
-    });
     expect(await screen.findByText(acts(first, "beta"))).toBeVisible();
+    expect(
+      view === "sheet"
+        ? await screen.findByRole("dialog", { name: "Thread" })
+        : await screen.findByRole("textbox", { name: "Message #Beta" }),
+    ).toBeVisible();
     host.dispose();
   },
 );
@@ -796,11 +796,13 @@ it("a panel moved out of a linked thread retargets the open tab it opens to that
   );
   expect(shown()).toEqual({
     ...alpha,
+    inline: root.id,
+    inlineChannel: "beta",
     detail: { target: next, rootId: root.id, channelId: "beta" },
   });
   present();
   expect(await screen.findByText(acts(next, "beta"))).toBeVisible();
-  expect(screen.getByRole("textbox", { name: "Message #Alpha" })).toBeVisible();
+  expect(await screen.findByRole("dialog", { name: "Thread" })).toBeVisible();
   host.dispose();
 });
 

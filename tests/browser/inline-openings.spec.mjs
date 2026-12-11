@@ -216,11 +216,14 @@ test.describe("Inline", () => {
       .getByRole("button", { name: "Move to side panel", exact: true })
       .click();
     await expect(pullHeading(tab)).toBeVisible();
-    await expect(sheets(page)).toHaveCount(0);
-    await expect(beta).toBeVisible();
-    // Its address is this channel's, and names the thread it acts in.
+    await expect(github(page)).toHaveCount(0);
+    await expect(channel).toBeVisible();
+    // The docked tab and the inline thread share the visit's address.
     const moved = {
       channelId: "beta",
+      inline: root.id,
+      inlineChannel: "alpha",
+      inlineMessage: reply.id,
       detail: { target: pull, rootId: root.id, channelId: "alpha" },
     };
     expect(await address(page)).toMatchObject(moved);
@@ -228,25 +231,22 @@ test.describe("Inline", () => {
     // link there selects the tab, beside the reader's channel as before.
     await page.goBack();
     await expect(channel).toBeVisible();
-    await expect(opened).toBeFocused();
+    await expect(opened).toBeVisible();
     await activate(pullLink(thread(page)));
     await expect(pullHeading(tab)).toBeVisible();
     await expect(github(page)).toHaveCount(0);
-    await expect(beta).toBeVisible();
+    await expect(channel).toBeVisible();
     expect(await address(page)).toMatchObject(moved);
-    // A reload restores the tab from that address, in this channel.
+    // A reload restores both from that address, in this channel.
     await page.reload();
     await expect(pullHeading(tab)).toBeVisible();
-    await expect(beta).toBeVisible();
+    await expect(opened).toBeVisible();
     expect(await address(page)).toMatchObject(moved);
     // Moved to the side panel, the linked thread's tab names its channel
     // too. That button goes there as the sheet's does: the root is shown and
     // no thread is opened, over the channel or beside it. The tab stays
     // beside the channel it was opened in, as when the reader leaves that
-    // channel from the sidebar. The reload ends with focus on the restored
-    // tab; the link is chosen only once that focus has landed.
-    await expect(side(page).getByRole("tab")).toBeFocused();
-    await activate(link);
+    // channel from the sidebar.
     await thread(page)
       .getByRole("button", { name: "Move to side panel", exact: true })
       .click();
@@ -897,6 +897,79 @@ test.describe("Inline", () => {
     await page.mouse.click(...(await background(page)));
     await expect(thread(page)).toHaveCount(0);
     await expect(side(page).getByRole("tab")).toHaveCount(0);
+  });
+
+  test("docked pull requests keep their thread until it explicitly closes", async ({
+    page,
+    app,
+  }) => {
+    await routePull(page);
+    await open(page, app);
+    await settle(page);
+    const [root] = roots(app);
+    app.append("primary", "alpha", `Review ${pull}`, true, false, root.id);
+    await clickRow(page, viewThread(page, root));
+    const draft = reply(thread(page));
+    await expect(thread(page)).toHaveAttribute("data-revealed", "");
+    await draft.click();
+    await page.keyboard.type("Draft reply");
+    await activate(pullLink(thread(page)));
+    const move = github(page).getByRole("button", {
+      name: "Move to side panel",
+    });
+    await move.click();
+    const dock = page.getByRole("complementary", { name: "GitHub" });
+    await expect(pullHeading(dock)).toBeVisible();
+    await pullHeading(dock).click();
+    await expect(draft).toHaveText("Draft reply");
+    await side(page)
+      .getByRole("button", { name: /^Close .* tab$/ })
+      .click();
+    await expect(dock).toHaveCount(0);
+    await expect(draft).toHaveText("Draft reply");
+    await activate(pullLink(thread(page)));
+    await move.click();
+    app.append(
+      "primary",
+      "alpha",
+      "Review https://github.com/sample/project/pull/43",
+      true,
+      false,
+      root.id,
+    );
+    const second = dock.getByRole("heading", { name: "Fixture change #43" });
+    await activate(
+      thread(page).getByRole("link", { name: "project#43 · Fixture change" }),
+    );
+    await move.click();
+    await expect(second).toBeVisible();
+    // Back still reaches the first pull request, with the thread open.
+    await page.goBack();
+    await expect(pullHeading(dock)).toBeVisible();
+    await expect(draft).toHaveText("Draft reply");
+    await page.goForward();
+    await expect(second).toBeVisible();
+
+    // Revisit the first pull request while the thread is still open.
+    await activate(pullLink(thread(page)));
+    await move.click();
+    await expect(pullHeading(dock)).toBeVisible();
+    await close(thread(page)).click();
+    await expect(thread(page)).toHaveCount(0);
+    await expect(pullHeading(dock)).toBeVisible();
+    await page.reload();
+    await expect(pullHeading(dock)).toBeVisible();
+    await page.goBack();
+    await expect(second).toBeVisible();
+    await expect(thread(page)).toHaveCount(0);
+    await page.goBack();
+    await expect(pullHeading(dock)).toBeVisible();
+    await expect(thread(page)).toHaveCount(0);
+    await page.goForward();
+    await expect(second).toBeVisible();
+    await page.goForward();
+    await expect(pullHeading(dock)).toBeVisible();
+    await expect(thread(page)).toHaveCount(0);
   });
 
   test("opening a profile keeps the thread mounted in a joined hidden channel", async ({

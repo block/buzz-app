@@ -354,6 +354,53 @@ it("does not reach the native updater outside the desktop app", async () => {
   expect(platform.check).not.toHaveBeenCalled();
 });
 
+it("refreshes a waiting older release only with a newer one", async () => {
+  platform.channels = async () => channels;
+  const updater = createUpdates(platform, channelStorage().host);
+  updates = updater;
+  const older = handle("1.0.0", true);
+  (await check(0)).resolve(older.update);
+  older.download.resolve();
+  await vi.waitFor(() => expect(state()).toBe("ready"));
+  const shown = updater.snapshot();
+
+  const blocked = updater.checkForUpdate();
+  expect(platform.check).toHaveBeenLastCalledWith("stable", true);
+  (await check(1)).resolve({ blocked: true, version: "0.9.0" });
+  await blocked;
+  expect(updater.snapshot()).toBe(shown);
+  expect(updater.refreshSnapshot()).toMatchObject({ state: "error" });
+
+  await vi.advanceTimersByTimeAsync(BACKGROUND_UPDATE_CHECK_INTERVAL_MS);
+  expect(platform.check).toHaveBeenLastCalledWith("stable", false);
+  const newer = handle("1.1.0", true);
+  (await check(2)).resolve(newer.update);
+  newer.download.resolve();
+  await vi.waitFor(() =>
+    expect(updater.snapshot()).toEqual({
+      state: "ready",
+      version: "1.1.0",
+      isOlder: true,
+    }),
+  );
+  expect(older.update.close).toHaveBeenCalledOnce();
+});
+
+it("closes both handles when disposed during a replacement download", async () => {
+  const updater = start();
+  const waiting = await readyUpdate();
+  void updater.checkForUpdate();
+  const newer = handle("1.2.4");
+  (await check(1)).resolve(newer.update);
+  await vi.waitFor(() => expect(newer.update.download).toHaveBeenCalled());
+  const shown = updater.snapshot();
+  updater.dispose();
+  expect(waiting.update.close).toHaveBeenCalledOnce();
+  newer.download.resolve();
+  await vi.waitFor(() => expect(newer.update.close).toHaveBeenCalledOnce());
+  expect(updater.snapshot()).toBe(shown);
+});
+
 it("repeats background checks on the interval", async () => {
   start();
   (await check(0)).resolve(null);

@@ -285,6 +285,7 @@ describe("cross-client rich content compatibility", () => {
       undefined,
       undefined,
       undefined,
+      undefined,
       async (target, verified) => {
         const row = foldMessages(channel, relay.pubkey, relayHeld, {
           includeReplies: true,

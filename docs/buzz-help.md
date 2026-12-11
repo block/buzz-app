@@ -264,12 +264,18 @@ if that desktop app is up and running.
   emoji when you press Space or Enter. ⌘Z brings back what you typed.
   Emoticons in code and links stay as typed. Turn this off in
   **Settings → Appearance → Convert emoticons to emoji**.
-- **Schedule send.** Where the community supports it, the schedule-send button
-  beside the formatting button posts the message later, even if your devices are
-  off then. When that conversation has scheduled messages, a line above the
-  message box shows the count and next send time with **View** to edit,
-  reschedule, send now or cancel them, and shows ones that didn't send.
-  **Scheduled** in the sidebar lists them from every conversation.
+- **Schedule send.** Where the community supports it, the clock button beside
+  the formatting button posts the message later, even if your devices are off
+  then. It suggests in an hour, this time tomorrow or this time next week, or
+  **Pick date & time…** for any other. When a conversation has scheduled
+  messages, a line above the message box shows how many and when the next
+  sends; click it to see them over the message box, and click one to edit it.
+  While you edit one, click its time above the message box to change it.
+  Each has a send now button, and its **⋯** menu changes the time, copies or
+  cancels it (with **Undo**). Ones that didn't send come first, with why;
+  **Dismiss** in their menu clears one from the list on this device.
+  **Scheduled** in the sidebar lists them from every conversation: click one
+  to open its conversation. Its count is how many didn't send.
 - **Drafts.** Every message box open on a conversation shares its draft. A box
   you aren't working in follows a draft edited, sent or cleared elsewhere. If
   that could lose your work, **This draft changed elsewhere** offers **Keep my

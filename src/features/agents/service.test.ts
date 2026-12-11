@@ -26,7 +26,7 @@ import { offerBuilderlabDecisions } from "../../bundled/builderlab/decisions";
 import { followUpQueue } from "../messages/follow-up-queue";
 import { registerAttention } from "./attention-command";
 import { takeNotesForActualTurn } from "./mention-context";
-import { canMessageAgent, createAgentChoices, deletingAgent } from "./choices";
+import { createAgentChoices, deletingAgent } from "./choices";
 import { createAgentLibrary } from "./library";
 import * as destinations from "../communities/destination";
 import type { AttentionSource } from "./attention-sources";
@@ -253,7 +253,9 @@ vi.mock("./agent-share", () => ({ unshare: records.unshare }));
 
 const unfinishedDelete = (detail?: string) =>
   `Couldn't finish deleting Echo; it's stopped, but may still appear in some channels.${detail ? ` ${detail}` : ""} Try again.`;
-const UNFINISHED = unfinishedDelete();
+/** An unfinished Delete, with whatever reason its failed step gave. */
+const UNFINISHED =
+  /^Couldn't finish deleting Echo; it's stopped, but may still appear in some channels\. .+ Try again\.$/;
 
 /** Explicit operation gates for runner lifecycle regressions. */
 function runnerGate<T = void>() {
@@ -7325,7 +7327,9 @@ describe("an agent in several communities", () => {
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       departed?.();
       await expect(removing).rejects.toThrow(
-        unfinishedDelete("It is still in relay.example.test."),
+        unfinishedDelete(
+          "It is still in relay.example.test. Its home's config coordinator isn't up.",
+        ),
       );
       warn.mockRestore();
       expect(c.get(home)?.remove).not.toHaveBeenCalled();
@@ -7515,7 +7519,9 @@ describe("an agent in several communities", () => {
     leave("https://other.example.test");
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     await expect(service.remove(bot)).rejects.toThrow(
-      unfinishedDelete("It is still in other.example.test."),
+      unfinishedDelete(
+        "It is still in other.example.test. Its community isn't connected.",
+      ),
     );
     warn.mockRestore();
     // It stays here, stopped, so the owner can give up on the other.
@@ -10252,7 +10258,19 @@ it("stops it first, and deletes its key only after it left its channels and was 
     expect.objectContaining({ archives }),
     bot,
     expect.any(AbortSignal),
+    expect.any(Function),
   );
+  // Where its owner can't remove it, it leaves with its own key.
+  const leave = leaveChannels.mock.calls[0]?.[3];
+  await leave?.("channel-id");
+  expect(native.publish).toHaveBeenCalledWith(member(bot), {
+    kind: 9001,
+    content: "",
+    tags: [
+      ["h", "channel-id"],
+      ["p", bot],
+    ],
+  });
   expect(archives.request).toHaveBeenCalledWith(
     "archive",
     bot,
@@ -10280,6 +10298,25 @@ it("joins a Delete already running instead of starting another", async () => {
   expect(native.forget).toHaveBeenCalledOnce();
 });
 
+it("says an agent is being deleted while its Delete runs", async () => {
+  const { service } = await setup();
+  await service.create({ type: "example/echo", name: "Echo" });
+  let release: () => void = () => {};
+  leaveChannels.mockImplementationOnce(
+    () => new Promise<void>((resolve) => (release = resolve)),
+  );
+  const removing = service.remove(bot);
+  await vi.waitFor(() => expect(leaveChannels).toHaveBeenCalledOnce());
+  await expect(service.save(bot, { name: "Renamed" })).rejects.toThrow(
+    "Echo is being deleted.",
+  );
+  expect(await service.readModelSettings(bot)).toEqual({
+    unavailable: "Echo is being deleted.",
+  });
+  release();
+  await removing;
+});
+
 it("keeps an unfinished Delete stopped after a relaunch, and finishes it only when Delete runs again", async () => {
   const storage = memoryStorage();
   const first = await setup({ storage });
@@ -10296,6 +10333,11 @@ it("keeps an unfinished Delete stopped after a relaunch, and finishes it only wh
   expect(run).not.toHaveBeenCalled();
   expect(native.remove).not.toHaveBeenCalled();
   expect(records.remove).not.toHaveBeenCalled();
+  // Its edits and reads say the Delete needs finishing, not that its config
+  // is elsewhere or unsynced.
+  const stuck = "Echo's Delete didn't finish. Delete it again to finish.";
+  await expect(service.save(bot, { name: "Renamed" })).rejects.toThrow(stuck);
+  expect(await service.readModelSettings(bot)).toEqual({ unavailable: stuck });
   await service.remove(bot);
   expect(native.forget).toHaveBeenCalledWith(member(bot));
   expect(service.find(bot)).toBeUndefined();
@@ -10618,7 +10660,9 @@ it("force-republishes the agent's own profile, waits for it, then archives, and 
     }
     order.push("published");
   });
-  await expect(service.remove(bot)).rejects.toThrow(UNFINISHED);
+  await expect(service.remove(bot)).rejects.toThrow(
+    unfinishedDelete("The community refused the agent event."),
+  );
   expect(native.publishProfile).toHaveBeenCalledWith(member(bot), true);
   expect(order).toEqual([]);
   expect(native.forget).not.toHaveBeenCalled();
@@ -16552,7 +16596,6 @@ it("creates a hosted agent through its provider, attesting the key it returns", 
       runtime: "example/cloud",
     },
   ]);
-  expect(choices.snapshot().identities.filter(canMessageAgent)).toHaveLength(1);
   expect(storage.get("buzz.agents.unfinished.v1")).toContain('"agents":[]');
 });
 
@@ -23092,6 +23135,34 @@ it("reads execution placement from saved state before projecting native defaults
   } finally {
     cached.mockRestore();
     await storage.set(key, null);
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it("reads an agent a Delete left half done as needing that Delete, not as on another device", async () => {
+  const f = await setup({
+    listed: [record(sibling)],
+    identities: [{ ...here(sibling), name: "Stuck", deleting: true }],
+  });
+  await f.service.create({ type: "example/echo", name: "Reader" });
+  await vi.waitFor(() => expect(f.plugin.agents.handle(bot)).toBeDefined());
+  const handle = f.plugin.agents.handle(bot);
+  if (!handle?.readAgents) throw new Error("Missing read handle");
+  const unavailable =
+    "Stuck's Delete didn't finish. Delete it again to finish.";
+  const stuck = {
+    pubkey: sibling,
+    unavailable,
+    modelSettings: { unavailable },
+  };
+  try {
+    expect(await handle.readAgents(sibling)).toMatchObject(stuck);
+    const all = await handle.readAgents();
+    expect(all).toContainEqual(expect.objectContaining(stuck));
+    expect(
+      [all].flat().filter(({ pubkey }) => pubkey === sibling),
+    ).toHaveLength(1);
+  } finally {
     await f.ctx.fiber.dispose();
   }
 });

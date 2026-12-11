@@ -966,7 +966,7 @@ it("keeps a thread title's spoilers hidden, and the full row when it holds more 
     cleanup();
   }
 });
-it("keeps a thread title's Reply, reactions and accessories on its line", () => {
+it("keeps a thread title's Reply, reactions and accessories on its line, and summary accessories after a full row's summary", async () => {
   const subscribe = () => () => {};
   const channels = { channels: [], status: "ready" };
   const noTyping: never[] = [];
@@ -1005,16 +1005,36 @@ it("keeps a thread title's Reply, reactions and accessories on its line", () => 
       placement: "response" as const,
       component: () => <button type="button">Stop</button>,
     },
+    // Two unrelated owners share the summary line; neither excludes the other.
+    ...[
+      ["reminder", "Remind me", 2],
+      ["minimize", "Minimize", 1],
+    ].map(([id, label, order]) => ({
+      id: id as string,
+      key: `test:${id}`,
+      pluginId: "test",
+      revision: "1",
+      title: label as string,
+      order: order as number,
+      placement: "summary" as const,
+      component: (
+        props: import("../conversation/contracts").ComposerAccessoryProps,
+      ) =>
+        props.message ? (
+          <button type="button" onClick={() => props.openThread?.()}>
+            {label}
+          </button>
+        ) : null,
+    })),
   ];
   const open = vi.fn();
-  const view = renderMessage({
-    row: {
-      ...row,
-      content: "Fix the login test",
-      threadTitle: true,
-      reactions: [{ content: "👍", events: [{ id: "r1", authorId: "juno" }] }],
-    },
-    profile: { name: "Alex" },
+  const full = {
+    ...row,
+    content: "Fix the login test",
+    reactions: [{ content: "👍", events: [{ id: "r1", authorId: "juno" }] }],
+  };
+  const titled = { ...full, threadTitle: true as const };
+  const props = {
     session,
     scope: "test",
     onOpenThread: open,
@@ -1025,6 +1045,11 @@ it("keeps a thread title's Reply, reactions and accessories on its line", () => 
       tools: empty,
       accessories: { snapshot: () => entries, subscribe },
     },
+  };
+  const view = renderMessage({
+    row: titled,
+    profile: { name: "Alex" },
+    ...props,
   });
   try {
     const line = screen.getByRole("button", {
@@ -1042,6 +1067,51 @@ it("keeps a thread title's Reply, reactions and accessories on its line", () => 
     ).not.toBeNull();
     expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
     expect(entry?.querySelector("[data-message-reactions]")).not.toBeNull();
+    // A one-line title has no summary line for summary accessories.
+    expect(screen.queryByRole("button", { name: "Remind me" })).toBeNull();
+
+    view.rerender(
+      <MessageRow
+        row={full}
+        profile={{ name: "Alex" }}
+        media={() => undefined}
+        onOpenLink={() => false}
+        day={false}
+        retry={undefined}
+        {...props}
+      />,
+    );
+    const summary = screen.getByRole("button", { name: /^View thread: 23/ });
+    const summaryLine = summary.closest<HTMLElement>("[data-summary-line]");
+    // The decorator still wraps the line; accessories follow the summary.
+    expect(summaryLine?.closest("[data-decorated]")).not.toBeNull();
+    expect(
+      [...(summaryLine?.querySelectorAll("button") ?? [])].map(
+        (button) => button.textContent,
+      ),
+    ).toEqual([summary.textContent, "Minimize", "Remind me"]);
+    open.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Remind me" }));
+    expect(open).toHaveBeenCalledWith("root", "root");
+    // When the summary leaves, a focused accessory hands focus to the menu.
+    screen.getByRole("button", { name: "Remind me" }).focus();
+    view.rerender(
+      <MessageRow
+        row={{ ...full, replyCount: 0 }}
+        profile={{ name: "Alex" }}
+        media={() => undefined}
+        onOpenLink={() => false}
+        day={false}
+        retry={undefined}
+        {...props}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Remind me" })).toBeNull();
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "More message actions" }),
+      ).toHaveFocus(),
+    );
   } finally {
     view.unmount();
   }

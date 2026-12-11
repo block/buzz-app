@@ -302,7 +302,7 @@ export type ComposerAccessoryProps = Readonly<{
   /** The request this row is its author's latest public reply to; that
    * author's outcome caption follows this row. */
   stoppedRequest?: ChannelMessage | undefined;
-  /** Host geometry for response-side accessories. */
+  /** Host geometry for response- and summary-placed accessories. */
   messageLayout?: "timeline" | "thread" | "continuation" | undefined;
   /** A single selected decorator may wrap the host summary with its preview.
    * Render without activity when idle; the host owns reply counts/navigation. */
@@ -323,8 +323,12 @@ export type ComposerAccessoryProps = Readonly<{
 }>;
 export type ComposerAccessory = Readonly<{
   /** Defaults to the composer. Message accessories sit beside reactions;
-   * response accessories occupy an incoming row after the triggering message. */
-  placement?: "composer" | "message" | "response";
+   * response accessories occupy an incoming row after the triggering message.
+   * Summary accessories sit inline after a message's reply summary, on the
+   * host's summary line, only while that summary shows; every matching one
+   * renders. Hosts that support it set `conversation.summaryAccessories`;
+   * older hosts refuse the placement. */
+  placement?: "composer" | "message" | "response" | "summary";
   /** Opt into decorating the message summary; only the first ordered owner wins. */
   decoratesMessageSummary?: boolean;
   id: string;

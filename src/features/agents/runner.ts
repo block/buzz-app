@@ -964,6 +964,7 @@ export class AgentRunners {
   private readonly autoAsked = new Set<string>();
   /** Agents whose follow-ups wait for their stopped turns, as given then. */
   private readonly followUpHolds = new Map<string, Agent>();
+  private readonly custodyLosses = new Map<AgentKey, number>();
   private workingNow = false;
   private readonly workingListeners = new Set<() => void>();
   constructor(private readonly host: RunnerHost) {
@@ -1056,6 +1057,19 @@ export class AgentRunners {
       this.host.abandonFollowUps?.(agent, interruptedChannels(turns)) !== false
     )
       this.followUpHolds.delete(key);
+  }
+  /** How many times another copy was confirmed to hold `key`: work started
+   * before a change may be stale even if this copy holds it again. */
+  custodyGeneration(key: AgentKey) {
+    return this.custodyLosses.get(key) ?? 0;
+  }
+  /** Another copy holds `key` now and may run its turns. */
+  private lostTo(key: AgentKey) {
+    this.countLoss(key);
+    this.forgetResume(key);
+  }
+  private countLoss(key: AgentKey) {
+    this.custodyLosses.set(key, this.custodyGeneration(key) + 1);
   }
   /** Drops the choice to resume `key`'s turns, as another copy holds it
    * now and may run them: if this copy holds it again, the notice asks. */
@@ -2265,6 +2279,7 @@ export class AgentRunners {
         retry.at > Date.now())
     )
       return;
+    const generation = this.custodyGeneration(runner.key);
     const { [runner.key]: _, ...rest } = this.left;
     this.left = rest;
     const channels = interruptedChannels(left);
@@ -2338,18 +2353,22 @@ export class AgentRunners {
     };
     void read().then(
       ({ events, retry, off }) => {
+        // Another copy held it during the read, even if this one holds it
+        // again: that copy may have run these turns.
+        const lost = this.custodyGeneration(runner.key) !== generation;
         // Custody is unknown, as when a claim failed: as after a failed read,
         // the turns wait, held, for the next try once this copy holds it.
-        if (!this.runs(runner.key) && runner.custodyUnknown) {
+        if (!lost && !this.runs(runner.key) && runner.custodyUnknown) {
           this.left = { ...this.left, [runner.key]: left };
           return;
         }
-        // Another copy holds it now: this one neither starts nor forgets its
-        // turns, and the notice asks if it holds it again.
-        if (!this.runs(runner.key)) {
+        // Another copy holds it, or did: this one neither starts nor forgets
+        // its turns, and the notice asks while this copy holds it.
+        if (lost || !this.runs(runner.key)) {
           this.left = { ...this.left, [runner.key]: left };
           this.forgetResume(runner.key);
           this.host.abandonFollowUps?.(agent, channels);
+          this.host.interrupted.changed();
           return;
         }
         // Without the owner's click, a few failed tries ask instead: a
@@ -4896,7 +4915,7 @@ export class AgentRunners {
         const held =
           (await this.host.custody?.claim(runner.member.pubkey)) ?? false;
         // Another copy holds it: that copy may run its turns meanwhile.
-        if (!held) this.forgetResume(runner.key);
+        if (!held) this.lostTo(runner.key);
         return this.claimed(runner, held);
       } catch (error) {
         this.claimed(runner, false, false);
@@ -4934,12 +4953,12 @@ export class AgentRunners {
   /** Claims exclusively for a provider migration. Unlike turn execution,
    * uncertainty is unsafe here because changing native type is destructive. */
   private claimForRetype(runner: Runner) {
-    return this.custodied(runner.member.pubkey, async () =>
-      this.claimed(
-        runner,
-        (await this.host.custody?.claim(runner.member.pubkey)) ?? false,
-      ),
-    );
+    return this.custodied(runner.member.pubkey, async () => {
+      const held =
+        (await this.host.custody?.claim(runner.member.pubkey)) ?? false;
+      if (!held) this.countLoss(runner.key);
+      return this.claimed(runner, held);
+    });
   }
   private async release(runner: Runner) {
     if (!runner.mayHold) return;

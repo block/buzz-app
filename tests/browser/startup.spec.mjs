@@ -392,6 +392,8 @@ test("launch waits for the initial sidebar and message history before revealing 
   app,
 }) => {
   await page.clock.install();
+  // Only the explicit runFor calls should consume the startup settling budget.
+  await page.clock.pauseAt(new Date(Date.now() + 2_000));
   app.relay.holdUnread();
   const head = held();
   let requested = false;
@@ -438,6 +440,7 @@ test("launch waits for the initial sidebar and message history before revealing 
     await page.clock.runFor(1900);
     await expect(launch).toBeVisible();
 
+    await page.clock.resume();
     head.release();
     await expect(
       page.getByRole("region", { name: "Channel message history" }),

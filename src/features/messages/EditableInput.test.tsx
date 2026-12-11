@@ -1202,11 +1202,18 @@ describe("pasting a bare URL over a selection", () => {
     );
   });
 
-  // A linked "@Honey" reads as a mention but opens the URL, so a selection
-  // touching a mention takes the paste as text instead.
+  // A linked "@Honey" reads as a mention but opens the URL, so the link
+  // leaves out mentions at the selection's edges and never covers one.
   it.each([
     ["the mention alone", 4, 10, `Ask ${url} today`, false],
-    ["a mention and the text after it", 4, 16, `Ask ${url} `, false],
+    [
+      "a mention and the text after it",
+      4,
+      16,
+      `Ask @Honey [today](${url})`,
+      true,
+    ],
+    ["text, a mention and a space", 0, 11, `[Ask](${url}) @Honey today`, true],
     ["the text after a mention", 11, 16, `Ask @Honey [today](${url})`, true],
   ])(
     "never links a mention when %s is selected",
@@ -1217,7 +1224,6 @@ describe("pasting a bare URL over a selection", () => {
       act(() => h.input.insertText("today"));
       expect(h.draft().recipients).toEqual([{ ...honey, start: 4, end: 10 }]);
       act(() => h.input.setSelectionRange(from, to));
-      expect(h.input.editLink() === null).toBe(!kept);
       paste(h.input, url);
       expect(h.markdown()).toBe(expected);
       expect(h.draft().recipients).toEqual(
@@ -1225,6 +1231,19 @@ describe("pasting a bare URL over a selection", () => {
       );
     },
   );
+
+  it("pastes text over a mention between words, and keeps Cmd+K off mentions", () => {
+    const h = mount("Ask ");
+    const honey = { pubkey: "a".repeat(64), name: "Honey" };
+    act(() => h.input.insertText("", honey));
+    act(() => h.input.insertText("today"));
+    act(() => h.input.setSelectionRange(4, 10));
+    expect(h.input.editLink()).toBeNull();
+    act(() => h.input.setSelectionRange(0, 16));
+    expect(h.input.editLink()).toBeNull();
+    paste(h.input, url);
+    expect(h.markdown()).toBe(`${url} `);
+  });
 
   it("re-targets a fully selected link and splits a partially selected one", () => {
     const old = "https://old.example/x";

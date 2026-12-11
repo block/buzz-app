@@ -1887,7 +1887,11 @@ export function EditableInput({
       })(editor.state, (tr) => editor.dispatch(closeHistory(tr)));
       editor.focus();
     };
-    const editLink = (): ComposerLinkEdit | null => {
+    /** `range` narrows the selection for a paste that leaves mentions out. */
+    const linkEdit = (range?: {
+      from: number;
+      to: number;
+    }): ComposerLinkEdit | null => {
       if (
         !editable() ||
         composing.current ||
@@ -1899,8 +1903,8 @@ export function EditableInput({
         source = projection();
       const context = composerMarkdownContext(doc, source);
       const literals = markdownRanges(context.text).literal;
-      let { from, to } = editor.state.selection;
-      if (editor.state.selection instanceof AllSelection) {
+      let { from, to } = range ?? editor.state.selection;
+      if (!range && editor.state.selection instanceof AllSelection) {
         from = Selection.atStart(doc).from;
         to = Selection.atEnd(doc).to;
       }
@@ -2066,6 +2070,44 @@ export function EditableInput({
         save: (label, url) => commit(label, url),
         remove: () => commit(text),
       };
+    };
+    const editLink = () => linkEdit();
+    /** The selection without mentions and spaces at its edges, so a URL pasted
+     * over "@Honey notes" links only "notes". Undefined when no mention sits at
+     * an edge; an empty range when nothing but mentions and spaces is selected. */
+    const unmentionedSelection = () => {
+      const { doc, selection } = editor.state;
+      if (selection instanceof AllSelection) return;
+      let { from, to } = selection;
+      let trimmed = false;
+      const skip = (position: number, forward: boolean) => {
+        const near = doc.resolve(position);
+        const node = forward ? near.nodeAfter : near.nodeBefore;
+        if (!node) return 0;
+        if (
+          (node.type === composerSchema.nodes.token &&
+            (node.attrs.recipient || node.attrs.pending)) ||
+          (node.isText && composerSchema.marks.recipient.isInSet(node.marks))
+        ) {
+          trimmed = true;
+          return node.nodeSize;
+        }
+        const edge = node.isText
+          ? forward
+            ? node.text?.[0]
+            : node.text?.at(-1)
+          : undefined;
+        return edge === " " || edge === "\u00a0" ? 1 : 0;
+      };
+      for (let step = skip(from, true); step && from < to; ) {
+        from = Math.min(from + step, to);
+        step = skip(from, true);
+      }
+      for (let step = skip(to, false); step && to > from; ) {
+        to = Math.max(to - step, from);
+        step = skip(to, false);
+      }
+      return trimmed ? { from, to } : undefined;
     };
     // Edit → Copy stays enabled, so WebKit fires copy and cut with nothing
     // selected. Cancelling without data leaves the system clipboard as it was
@@ -3210,7 +3252,8 @@ export function EditableInput({
             // editors do. editLink() owns the guards (code, resources, unsafe
             // URLs, limits); when it declines, the paste replaces as before.
             // Like the Link dialog, a selection inside a longer link re-targets
-            // the whole link, while one crossing its edge splits it.
+            // the whole link, while one crossing its edge splits it. Mentions
+            // at the selection's edges stay outside the link.
             const url = text.trim().replace(/^<(.*)>$/, "$1");
             if (!code && !markdownAsTyped() && !editor.state.selection.empty) {
               const bare = (value: string) => {
@@ -3221,7 +3264,11 @@ export function EditableInput({
                 });
                 return whole;
               };
-              const edit = bare(url) ? editLink() : null;
+              const range = unmentionedSelection();
+              const edit =
+                bare(url) && (!range || range.from < range.to)
+                  ? linkEdit(range)
+                  : null;
               // A whitespace-only label is not a link the timeline recognises,
               // and pasting over a selected URL swaps it rather than labelling it.
               if (

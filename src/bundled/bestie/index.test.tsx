@@ -13,6 +13,7 @@ import {
 import { relayPartition } from "../../features/relay/partition";
 import { readView } from "../../shared/view-state";
 import * as stable from "../../../tests/fixtures/stable-v1.0.14-unfinished/unfinished";
+import * as stableRegistration from "../../../tests/fixtures/stable-v1.0.14-registration/registration";
 import { localStore, UNFINISHED_KEY } from "../../features/agents/store";
 import { providerNamed } from "../../features/agents/provider-name";
 import { bestieFixture, cleanups, COMMUNITY } from "./testing";
@@ -254,6 +255,81 @@ describe("a first agent's creation retried after Stable rewrote its setup", () =
     expect(readView(scope, `bestie-first-agent.v1:${firstKey}`, null)).toEqual({
       channel: null,
     });
+  });
+
+  it("saves the greeting of a first agent Stable recovered, past the replay window, without registering", async () => {
+    registered.length = 0;
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    let lost = true;
+    const answer = provider(() => false);
+    const before = await bestieFixture(native.invoke, {
+      builderlab: (path, body) => {
+        // The provider makes the agent, but its answer is lost.
+        const made = answer(path, body);
+        const first = (body as { first_agent?: boolean } | undefined)
+          ?.first_agent;
+        return path === "register-agent" && first && lost ? undefined : made;
+      },
+    });
+    await expect(create(before, false)).rejects.toThrow("not confirmed");
+    await expect(create(before, true)).rejects.toThrow();
+    lost = false;
+    const firstRequest = registered.find((entry) => entry.first)?.key;
+    const type = before.agents.types().find((item) => item.remote)?.key;
+    for (const dispose of cleanups.splice(0).reverse()) await dispose();
+    // Stable replays the copy Beta mirrored for it, and records its agent and
+    // setup as an ordinary one's.
+    const slot = Object.keys(localStorage).find(
+      (key) =>
+        key.startsWith("buzz.builderlab.registration.v1:") &&
+        !key.includes("first-agent"),
+    );
+    if (!slot) throw new Error("Missing mirrored request");
+    const [target, subject] = JSON.parse(
+      slot.slice("buzz.builderlab.registration.v1:".length),
+    );
+    const intent = stableRegistration.registrationIntent(
+      target,
+      subject,
+      "My agent",
+    );
+    expect(intent.key).toBe(firstRequest);
+    localStorage.setItem(
+      `buzz.builderlab.adapter-identity.v1:${firstKey}`,
+      JSON.stringify({
+        target,
+        subject,
+        id: `id-${firstKey}`,
+        registration: intent,
+      }),
+    );
+    const store = localStore();
+    await stable.writeUnfinished(store, [
+      ...stable.readUnfinished(store),
+      {
+        pubkey: firstKey,
+        type: type ?? "",
+        name: "My agent",
+        relay: COMMUNITY,
+        owner: before.viewer,
+      },
+    ]);
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 7 * 86_400_000);
+    registered.length = 0;
+    const after = await bestieFixture(native.invoke, {
+      builderlab: provider(() => true),
+      identity: before.identity,
+    });
+    expect((await after.agents.finish(firstKey)).pubkey).toBe(firstKey);
+    expect(registered).toEqual([]);
+    const scope = relayPartition(COMMUNITY, after.viewer);
+    expect(readView(scope, `bestie-first-agent.v1:${firstKey}`, null)).toEqual({
+      channel: null,
+    });
+    expect(stable.readUnfinished(store)).toEqual([
+      expect.objectContaining({ pubkey: ordinaryKey, name: "My agent" }),
+    ]);
+    expect(after.agents.find(ordinaryKey)?.unfinished).toBe(true);
   });
 
   it("sends no fresh registration once the original request is too old to replay, and Finish setup attests the original agent", async () => {

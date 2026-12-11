@@ -12,6 +12,7 @@ import {
 } from "../../features/solo/default-agent";
 import { relayPartition } from "../../features/relay/partition";
 import { readView } from "../../shared/view-state";
+import { providerNamed } from "../../features/agents/provider-name";
 import { bestieFixture, cleanups, COMMUNITY } from "./testing";
 
 const native = vi.hoisted(() => ({ isTauri: () => true, invoke: vi.fn() }));
@@ -102,7 +103,7 @@ it("keeps the registered Bestie tab in sync with the account choice", async () =
   expect(tab?.when?.(agent)).toBe(false);
 });
 
-it("lets a first agent finished in Agents under a replacement key ask for its greeting", async () => {
+it("lets a first agent finished in Agents under a replacement key ask for its greeting and follow its provider's name", async () => {
   const lost = "a1".repeat(32);
   const replacement = "b2".repeat(32);
   let made = lost;
@@ -141,6 +142,7 @@ it("lets a first agent finished in Agents under a replacement key ask for its gr
   made = replacement;
   expect((await h.agents.finish(lost)).pubkey).toBe(replacement);
   expect(receipt(replacement)).toEqual({ channel: null });
+  expect(providerNamed(scope)).toEqual([replacement]);
 });
 
 it("opens the existing new-agent dialog from the chooser", async () => {

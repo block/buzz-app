@@ -155,6 +155,167 @@ function sourceBinding(saved: SavedSource | undefined, source: string) {
   throw new Error("Artifact collection query changed");
 }
 
+type Then = <T>(request: IDBRequest<T>, next: (value: T) => void) => void;
+type IndexedCollection = Readonly<{
+  scope: string;
+  collection: string;
+  definition: ArtifactCollectionDefinition;
+}>;
+const keyIn = ({ scope, collection }: IndexedCollection, id: string) => [
+  scope,
+  collection,
+  id,
+];
+
+/** Writes only the index rows that differ from the record's projection. */
+function writeIndexChanges(
+  entries: IDBObjectStore,
+  target: IndexedCollection,
+  row: Row,
+  preference: JsonValue | undefined,
+  saved: readonly IDBValidKey[],
+) {
+  const { scope, collection, definition } = target;
+  const projected = new Map<string, ArtifactIndex>();
+  for (const index of definition.project({
+    record: row.record,
+    ...(preference !== undefined ? { preference } : {}),
+  })) {
+    if (
+      !index.index ||
+      typeof index.value !== "string" ||
+      typeof index.order !== "string"
+    )
+      throw new Error("Invalid artifact index entry");
+    projected.set(
+      JSON.stringify([
+        scope,
+        collection,
+        index.index,
+        index.value,
+        index.order,
+        row.id,
+      ]),
+      index,
+    );
+  }
+  for (const old of saved)
+    if (!projected.delete(JSON.stringify(old))) entries.delete(old);
+  for (const index of projected.values())
+    entries.put({ ...index, scope, collection, id: row.id });
+}
+
+// Bounds how long a rebuild holds the database from other collections.
+const REBUILD_BATCH_SIZE = 200;
+type SavedSchema = Readonly<{
+  version?: number;
+  type?: string;
+  rebuild?: Readonly<{ version: number; after: string }>;
+}>;
+type RebuildStep = "current" | "continue" | "upgraded" | "created";
+
+/** Reindexes one batch after a record ID, with one read per store. */
+function reindexBatch(
+  tx: IDBTransaction,
+  then: Then,
+  target: IndexedCollection,
+  after: string | undefined,
+  done: (last: string | undefined) => void,
+) {
+  const prefix = [target.scope, target.collection];
+  const entries = tx.objectStore("entries");
+  const lower = after === undefined ? prefix : keyIn(target, after);
+  const range = IDBKeyRange.bound(lower, [...prefix, []], after !== undefined);
+  then(
+    tx.objectStore("records").getAll(range, REBUILD_BATCH_SIZE),
+    (rows: Row[]) => {
+      const first = rows[0];
+      const last = rows.at(-1);
+      if (!first || !last) {
+        done(undefined);
+        return;
+      }
+      const bounds = IDBKeyRange.bound(
+        keyIn(target, first.id),
+        keyIn(target, last.id),
+      );
+      // Requests in one transaction return in queue order.
+      const preferences: IDBRequest<(StoredPreference & { id: string })[]> = tx
+        .objectStore("preferences")
+        .getAll(bounds);
+      then(entries.index("record").getAllKeys(bounds), (keys) => {
+        const saved = new Map<string, IDBValidKey[]>();
+        for (const key of keys as IndexKey[])
+          saved.set(key[5], [...(saved.get(key[5]) ?? []), key]);
+        const values = new Map(
+          preferences.result.map((pref) => [pref.id, pref.value]),
+        );
+        for (const row of rows)
+          writeIndexChanges(
+            entries,
+            target,
+            row,
+            values.get(row.id),
+            saved.get(row.id) ?? [],
+          );
+        done(rows.length === REBUILD_BATCH_SIZE ? last.id : undefined);
+      });
+    },
+  );
+}
+
+/**
+ * Runs one bounded step of an index rebuild. The schema keeps its old version
+ * until the last batch, with the resume point beside it, so a host that does
+ * not know the resume point still rebuilds the whole collection itself.
+ */
+function rebuildStep(
+  tx: IDBTransaction,
+  then: Then,
+  target: IndexedCollection,
+  done: (step: RebuildStep) => void,
+) {
+  const { scope, collection, definition } = target;
+  const metadata = tx.objectStore("metadata");
+  then(metadata.get(keyIn(target, "schema")), (schema?: SavedSchema) => {
+    if (schema?.type && schema.type !== definition.type)
+      throw new Error("Artifact collection type changed");
+    const version = schema?.version ?? 0;
+    if (version > definition.version)
+      throw new Error("Artifact collection requires a newer plugin");
+    if (version === definition.version && !schema?.rebuild) {
+      done("current");
+      return;
+    }
+    const resume =
+      schema?.rebuild?.version === definition.version
+        ? schema.rebuild.after
+        : undefined;
+    if (schema && resume === undefined) {
+      metadata.delete(keyIn(target, "refresh"));
+      // Saved records do not depend on the projection, so relay progress
+      // stays valid for the same query. See sourceBinding.
+      then(metadata.get(keyIn(target, "source")), (source) => {
+        if (source) metadata.put({ ...source, unconfirmed: true });
+      });
+    }
+    reindexBatch(tx, then, target, resume, (last) => {
+      const key = { scope, collection, key: "schema" };
+      metadata.put(
+        last === undefined
+          ? { ...key, version: definition.version, type: definition.type }
+          : {
+              ...schema,
+              ...key,
+              rebuild: { version: definition.version, after: last },
+            },
+      );
+      if (last !== undefined) done("continue");
+      else done(schema ? "upgraded" : "created");
+    });
+  });
+}
+
 /** Same IndexedDB transaction boundary as the relay journals. No head-cache eviction. */
 export function createArtifactStore(viewer: string, relay: string) {
   if (!viewer || !relay)
@@ -235,7 +396,6 @@ export function createArtifactStore(viewer: string, relay: string) {
     }
     return opening;
   }
-  type Then = <T>(request: IDBRequest<T>, next: (value: T) => void) => void;
   async function transact<T>(
     mode: IDBTransactionMode,
     stores: string[],
@@ -374,6 +534,7 @@ export function createArtifactStore(viewer: string, relay: string) {
         notification.close();
       }
     };
+    const target = { scope, collection, definition };
     function reindex(
       tx: IDBTransaction,
       then: Then,
@@ -385,84 +546,24 @@ export function createArtifactStore(viewer: string, relay: string) {
       then(
         entries.index("record").getAllKeys(IDBKeyRange.only(key(row.id))),
         (keys) => {
-          const projected = new Map<string, ArtifactIndex>();
-          for (const index of definition.project({
-            record: row.record,
-            ...(preference !== undefined ? { preference } : {}),
-          })) {
-            if (
-              !index.index ||
-              typeof index.value !== "string" ||
-              typeof index.order !== "string"
-            )
-              throw new Error("Invalid artifact index entry");
-            projected.set(
-              JSON.stringify([
-                ...prefix,
-                index.index,
-                index.value,
-                index.order,
-                row.id,
-              ]),
-              index,
-            );
-          }
-          for (const old of keys)
-            if (!projected.delete(JSON.stringify(old))) entries.delete(old);
-          for (const index of projected.values())
-            entries.put({ ...index, scope, collection, id: row.id });
+          writeIndexChanges(entries, target, row, preference, keys);
           next();
         },
       );
     }
-    let upgraded = false;
-    const ready = transact<void>(
-      "readwrite",
-      STORES,
-      (tx, then, done) => {
-        const metadata = tx.objectStore("metadata");
-        then(metadata.get(key("schema")), (schema) => {
-          if (schema?.type && schema.type !== definition.type)
-            throw new Error("Artifact collection type changed");
-          if (schema?.version === definition.version) {
-            done();
-            return;
-          }
-          if (schema?.version > definition.version)
-            throw new Error("Artifact collection requires a newer plugin");
-          upgraded = !!schema;
-          metadata.delete(key("refresh"));
-          // Saved records do not depend on the projection, so relay progress
-          // stays valid for the same query. See sourceBinding.
-          then(metadata.get(key("source")), (source) => {
-            if (source) metadata.put({ ...source, unconfirmed: true });
-          });
-          const request = tx.objectStore("records").openCursor(range(prefix));
-          then(request, (cursor) => {
-            if (!cursor) {
-              metadata.put({
-                scope,
-                collection,
-                key: "schema",
-                version: definition.version,
-                type: definition.type,
-              });
-              done();
-              return;
-            }
-            then(
-              tx.objectStore("preferences").get(key(cursor.value.id)),
-              (pref: StoredPreference | undefined) =>
-                reindex(tx, then, cursor.value, pref?.value, () =>
-                  cursor.continue(),
-                ),
-            );
-          });
-        });
-      },
-      lifetime.signal,
-    ).then(() => {
-      if (upgraded) publish({ reset: true });
+    const step = () =>
+      transact<RebuildStep>(
+        "readwrite",
+        STORES,
+        (tx, then, done) => rebuildStep(tx, then, target, done),
+        lifetime.signal,
+      );
+    // Each step is its own transaction, so other collections wait for at
+    // most one batch.
+    const started = step();
+    const ready = started.then(async function next(result): Promise<void> {
+      if (result === "upgraded") publish({ reset: true });
+      if (result === "continue") return next(await step());
     });
     // Keep an unopened handle's initialization rejection observable by its first operation.
     void ready.catch(() => {});
@@ -472,17 +573,23 @@ export function createArtifactStore(viewer: string, relay: string) {
       work: Parameters<typeof transact<T>>[2],
       signal?: AbortSignal,
     ) {
-      await ready;
+      // Reads wait for a complete index. Writes index with the new
+      // projection, which the rebuild then finds unchanged.
+      await (mode === "readonly" ? ready : started);
       if (disposed) throw new Error("Artifact collection closed");
       return transact<T>(
         mode,
         stores,
         (tx, then, done) => {
-          then(tx.objectStore("metadata").get(key("schema")), (schema) => {
-            if (schema?.version !== definition.version)
-              throw new Error("Artifact collection version changed");
-            work(tx, then, done);
-          });
+          then(
+            tx.objectStore("metadata").get(key("schema")),
+            (schema?: SavedSchema) => {
+              const active = schema?.rebuild?.version ?? schema?.version;
+              if (active !== definition.version)
+                throw new Error("Artifact collection version changed");
+              work(tx, then, done);
+            },
+          );
         },
         signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal,
       );

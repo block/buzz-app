@@ -1844,6 +1844,144 @@ test("continues relay sync after a projection upgrade and starts over for a new 
   });
 });
 
+test("rebuilds an upgraded index in batches without holding writes or other collections", async ({
+  page,
+  storageUrl,
+}) => {
+  await open(page, storageUrl);
+  const result = await page.evaluate(async () => {
+    const t = window.artifactTest;
+    await t.seed(t.open(), 5000);
+    const other = t.open("viewer", "relay", "test", { name: "other" });
+    await other.importBatch({ records: [{ id: "x", local: {} }] });
+    const hints = [];
+    const upgraded = t.open("viewer", "relay", "test", t.prefixed);
+    upgraded.subscribeChanges((hint) => hints.push(hint));
+    const resets = () => hints.filter((hint) => hint.reset).length;
+    // The last batch reaches this record after the write.
+    await upgraded.preferences.update("task-04999", () => ({ pinned: true }));
+    const afterWrite = resets();
+    await other.get("x");
+    const afterOtherRead = resets();
+    const first = await upgraded.page({
+      index: "archive",
+      value: "a:true",
+      limit: 1,
+    });
+    const fresh = t.open("viewer", "relay", "test", {
+      ...t.prefixed,
+      name: "fresh",
+    });
+    await t.seed(fresh, 5000);
+    await fresh.preferences.update("task-04999", () => ({ pinned: true }));
+    const rebuilt = await t.entries("tasks");
+    return {
+      afterWrite,
+      afterOtherRead,
+      resets: resets(),
+      first: first.entries.map((entry) => entry.record.id),
+      written: rebuilt.filter((row) => row[3] === "task-04999"),
+      size: rebuilt.length,
+      matchesFresh:
+        JSON.stringify(rebuilt) === JSON.stringify(await t.entries("fresh")),
+    };
+  });
+  expect(result).toEqual({
+    afterWrite: 0,
+    afterOtherRead: 0,
+    resets: 1,
+    first: ["task-00000"],
+    written: [
+      ["archive", "a:false", "task-04999", "task-04999"],
+      ["pin", "p:true", "task-04999", "task-04999"],
+    ],
+    size: 10_000,
+    matchesFresh: true,
+  });
+});
+
+test("resumes an interrupted rebuild and rebuilds back for the saved version", async ({
+  page,
+  storageUrl,
+}) => {
+  await open(page, storageUrl);
+  const result = await page.evaluate(async () => {
+    const t = window.artifactTest;
+    await t.seed(t.open(), 1000);
+    const fresh = t.open("viewer", "relay", "test", {
+      ...t.prefixed,
+      name: "fresh",
+    });
+    await t.seed(fresh, 1000);
+    const matchesFresh = async () =>
+      JSON.stringify(await t.entries("tasks")) ===
+      JSON.stringify(await t.entries("fresh"));
+    const put = IDBObjectStore.prototype.put;
+    const getAll = IDBObjectStore.prototype.getAll;
+    // Quits during the second batch.
+    const interrupt = async (overrides) => {
+      const handle = t.open("viewer", "relay", "test", overrides);
+      let batches = 0;
+      IDBObjectStore.prototype.put = function (value, ...args) {
+        const request = put.call(this, value, ...args);
+        if (this.name === "metadata" && value.rebuild && ++batches === 2)
+          handle.close();
+        return request;
+      };
+      try {
+        return await handle.page({ index: "archive", value: "a:true" }).then(
+          () => "unexpected",
+          (error) => error.message,
+        );
+      } finally {
+        IDBObjectStore.prototype.put = put;
+      }
+    };
+    const reopen = async (overrides) => {
+      const starts = [];
+      IDBObjectStore.prototype.getAll = function (range, ...args) {
+        if (this.name === "records") starts.push(range.lower.at(-1));
+        return getAll.call(this, range, ...args);
+      };
+      try {
+        await t
+          .open("viewer", "relay", "test", overrides)
+          .page({ index: "archive", value: "a:true", limit: 1 });
+        return starts[0];
+      } finally {
+        IDBObjectStore.prototype.getAll = getAll;
+      }
+    };
+    const closed = await interrupt(t.prefixed);
+    const interrupted = await t.schema("tasks");
+    const resumedAfter = await reopen(t.prefixed);
+    const upgraded = await matchesFresh();
+    await interrupt({ version: 3 });
+    await reopen(t.prefixed);
+    return {
+      closed,
+      interrupted,
+      resumedAfter,
+      upgraded,
+      rolledBack: await matchesFresh(),
+      saved: await t.schema("tasks"),
+    };
+  });
+  expect(result).toEqual({
+    closed: "Artifact collection closed",
+    interrupted: {
+      key: "schema",
+      version: 1,
+      type: "test.task",
+      rebuild: { version: 2, after: "task-00199" },
+    },
+    resumedAfter: "task-00199",
+    upgraded: true,
+    rolledBack: true,
+    saved: { key: "schema", version: 2, type: "test.task" },
+  });
+});
+
 test("purges one identity and relay across collections", async ({
   page,
   storageUrl,

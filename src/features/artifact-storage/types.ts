@@ -34,8 +34,12 @@ export type ArtifactCollectionDefinition = Readonly<{
   /** The shared artifact type admitted by this collection. */
   type: string;
   /**
-   * Increase when the projection changes. Saved rows are reindexed atomically
-   * and relay sync continues from its saved progress.
+   * Increase when the projection changes. Saved rows are then reindexed in
+   * bounded batches that resume after a restart. Only changed index rows are
+   * written. Reads of this collection wait until the new index is complete.
+   * Writes during the rebuild use the new projection. Other collections wait
+   * for one batch at most. Subscribers get one reset when the new index takes
+   * effect. Relay sync continues from its saved progress.
    */
   version: number;
   project(entry: ArtifactEntry): readonly ArtifactIndex[];

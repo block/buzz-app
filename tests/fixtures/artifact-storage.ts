@@ -23,8 +23,58 @@ const definition: ArtifactCollectionDefinition = {
     ];
   },
 };
+// Version 2 changes every index value of the version 1 projection.
+const prefixed: Partial<ArtifactCollectionDefinition> = {
+  version: 2,
+  project: (entry) =>
+    definition.project(entry).map((index) => ({
+      ...index,
+      value: `${index.index[0]}:${index.value}`,
+    })),
+};
+type SavedRow = Record<string, unknown>;
+/** Rows as persisted, read past the collection API. */
+function savedRows(store: string, name: string) {
+  const prefix = ["relay:viewer", JSON.stringify(["test", name])];
+  return new Promise<SavedRow[]>((resolve, reject) => {
+    const opening = indexedDB.open("buzz-artifacts-v1");
+    opening.onerror = () => reject(opening.error);
+    opening.onsuccess = () => {
+      const db = opening.result;
+      const rows = db
+        .transaction(store)
+        .objectStore(store)
+        .getAll(IDBKeyRange.bound(prefix, [...prefix, []]));
+      rows.onsuccess = () => resolve(rows.result);
+      rows.onerror = () => reject(rows.error);
+      db.close();
+    };
+  });
+}
 const api = {
   reconcile: reconcileArtifactDelta,
+  prefixed,
+  seed: (collection: HostArtifactCollection, count: number) =>
+    collection.importBatch({
+      records: Array.from({ length: count }, (_, i) => ({
+        id: `task-${String(i).padStart(5, "0")}`,
+        local: { archived: i % 3 === 0 },
+      })),
+    }),
+  async entries(name: string) {
+    return (await savedRows("entries", name)).map((row) => [
+      row.index,
+      row.value,
+      row.order,
+      row.id,
+    ]);
+  },
+  async schema(name: string) {
+    const saved = await savedRows("metadata", name);
+    const { scope, collection, ...schema } =
+      saved.find((row) => row.key === "schema") ?? {};
+    return schema;
+  },
   open(
     viewer = "viewer",
     relay = "relay",

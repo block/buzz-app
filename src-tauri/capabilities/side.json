@@ -81,8 +81,6 @@
     "allow-media-lift-subject",
     "allow-media-lift-subject-supported",
     "allow-clipboard-write-text",
-    "allow-draft-diagnostics-save",
-    "allow-web-inspector",
     "allow-get-build-identity",
     "allow-media-stream-base",
     "allow-get-os-idle-seconds",
@@ -101,16 +99,6 @@
     "allow-decide",
     "allow-speech-connect",
     "allow-title-bar-double-click",
-    "allow-notification-permission-state",
-    "allow-request-notification-access",
-    "allow-open-notification-settings",
-    "allow-browser-attach",
-    "allow-browser-set-bounds",
-    "allow-browser-set-media-suspended",
-    "allow-browser-detach",
-    "allow-browser-navigate",
-    "allow-browser-action",
-    "allow-browser-status",
     "core:app:allow-version",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
@@ -120,7 +108,6 @@
     "core:window:allow-start-dragging",
     "core:window:allow-internal-toggle-maximize",
     "core:window:allow-is-fullscreen",
-    "core:window:allow-is-focused",
     "core:window:allow-cursor-position",
     "core:window:allow-monitor-from-point",
     "core:window:allow-current-monitor",
@@ -143,5 +130,7 @@
       ]
     }
   ],
-  "webviews": ["side"]
+  "webviews": [
+    "side"
+  ]
 }

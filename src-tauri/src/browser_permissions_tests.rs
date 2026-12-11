@@ -420,6 +420,7 @@ fn native_command_permissions_isolate_webviews() {
         "agent_mcp_env_values",
         "notification_show",
         "unread_indicator_set",
+        "browser_attach",
     ] {
         assert!(
             invoke(side.as_ref(), command, local_origin).is_err(),

@@ -283,9 +283,11 @@ export function builderlabType(
             }
             throw error;
           }
+          // Attested, it is never registered again, but stays the first
+          // agent until its setup finishes, since Stable drops that from it.
           if (saved?.first) {
             if (saved.registration) clearRegistration(saved.registration);
-            remember(pubkey, saved.id);
+            remember(pubkey, saved.id, undefined, saved.first);
           }
           if (draft) await client.configure(pubkey, draft, signal);
         }),
@@ -296,9 +298,10 @@ export function builderlabType(
           const first = saved?.first;
           if (!first) return { pubkey };
           const firstAgent = true as const;
-          // Past Beekeeper's replay window its key can't be replayed, and a
-          // new key could make a second agent: attest the one it made.
-          if (saved.registration && registrationExpired(saved.registration))
+          // Attested, or past Beekeeper's replay window, its key can't be
+          // replayed, and a new key could make a second agent: attest the one
+          // it made.
+          if (!saved.registration || registrationExpired(saved.registration))
             return { pubkey, firstAgent };
           const agent = await client.register(
             name,

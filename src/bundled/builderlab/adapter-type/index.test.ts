@@ -289,11 +289,11 @@ it("keeps a first agent's creation until attestation is confirmed, unlike an ord
   h.request.mockResolvedValue(response({ status: 1 }));
   await h.remote.activate({ ...provision, name: "First", pubkey, auth: proof });
   expect(pendingCreations()).toEqual([]);
-  // Attested, it is no longer replayed as a first agent.
+  // Attested, it is never replayed, but stays the first agent.
   h.request.mockClear();
   expect(
     await h.remote.reregister?.({ ...provision, name: "First", pubkey }),
-  ).toEqual({ pubkey });
+  ).toEqual({ pubkey, firstAgent: true });
   expect(h.request).not.toHaveBeenCalled();
 });
 

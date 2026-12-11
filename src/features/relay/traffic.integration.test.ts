@@ -519,18 +519,29 @@ it("makes a thread title from the body the relay holds, never an edit the relay 
     restored.session.channels.window("c").rows.find((row) => row.id === root.id)
       ?.content,
   ).not.toBe(corrected.content);
-  // Another edit is still sending when the toggle reads the relay, and the
-  // relay refuses it during that read.
-  restored.session.messages.edit(root.id, "Refused during", root.id);
+  // Another edit is still sending when the toggle reads the relay; the relay
+  // refuses it during the first read, and it is discarded before the second.
+  const during = restored.session.messages.edit(
+    root.id,
+    "Refused during",
+    root.id,
+  );
   await h.sign();
-  const read = h.staleRead();
+  const overlays = h.staleRead();
   const claiming = restored.session.messages.setThreadTitle(root, true);
   await flush();
   const publication = h.publications.shift();
   assert.exists(publication);
   publication.result.reject(new PublishRejected("blocked"));
   await flush();
-  read.resolve([root, corrected]);
+  // The user discards the refused edit before the second read finishes.
+  const removals = h.staleRead();
+  overlays.resolve([root, corrected]);
+  await flush();
+  assert.exists(restored.session.outbox);
+  await restored.session.outbox.dismiss(during);
+  await flush();
+  removals.resolve([]);
   const claim = await h.sign();
   await expect(claiming).resolves.toBe(claim.id);
   expect(claim).toMatchObject({

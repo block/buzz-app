@@ -3613,47 +3613,59 @@ export function createRelaySession(
               // are read by `#e` alone, as a thread does: a deletion need not
               // carry the channel's `h` tag.
               const scope = { limit: 500, consistency: "strong" } as const;
-              const overlays: readonly EventData[] = await session.read(
-                [{ kinds: [5, 9005, 40003], "#e": [original.id], ...scope }],
-                settings,
-              );
+              // Relay history only: a projected local write could be one the
+              // relay refused, or one discarded before the next read.
+              const relayHeld = (filters: readonly ReadFilter[]) =>
+                finiteRead(filters, settings, (signal) =>
+                  readVerified(filters, { ...settings, signal }),
+                );
+              const overlays: readonly EventData[] = await relayHeld([
+                { kinds: [5, 9005, 40003], "#e": [original.id], ...scope },
+              ]);
               const edits = overlays.filter((event) => event.kind === 40003);
               const removals: readonly EventData[] = edits.length
-                ? await session.read(
-                    [
-                      {
-                        kinds: [5, 9005],
-                        "#e": edits.map((event) => event.id),
-                        ...scope,
-                      },
-                    ],
-                    settings,
-                  )
+                ? await relayHeld([
+                    {
+                      kinds: [5, 9005],
+                      "#e": edits.map((event) => event.id),
+                      ...scope,
+                    },
+                  ])
                 : [];
-              // The reads project local writes into their results. One the
-              // relay refused, even during a read, is shown by no other
-              // client, so it can't be the body.
-              const refused = new Set(
-                local().flatMap((item) =>
-                  item.refused
-                    ? [item.event.id, ...(item.signed ? [item.signed.id] : [])]
-                    : [],
-                ),
-              );
-              const unsent = local().flatMap(({ event, signed, refused }) =>
-                !refused &&
-                event.kind === 40003 &&
-                event.tags.some(
-                  ([name, value]) => name === "e" && value === original.id,
-                )
+              // The only local input: this device's edits of the message, and
+              // its deletions of those edits, still pending now. One the relay
+              // refused is shown by no other client.
+              const targets = new Set([
+                original.id,
+                ...edits.map((event) => event.id),
+              ]);
+              const pending = local().flatMap(({ event, signed, refused }) =>
+                !refused && (event.kind === 40003 || event.kind === 5)
                   ? [signed ?? event]
                   : [],
               );
+              for (const event of pending)
+                if (
+                  event.kind === 40003 &&
+                  event.tags.some(
+                    ([name, value]) => name === "e" && value === original.id,
+                  )
+                )
+                  targets.add(event.id);
+              const unsent = pending.filter((event) =>
+                event.tags.some(
+                  ([name, value]) =>
+                    name === "e" &&
+                    !!value &&
+                    targets.has(value) &&
+                    (event.kind === 5 || value === original.id),
+                ),
+              );
               const events = [
                 ...new Map(
-                  [original, ...overlays, ...removals, ...unsent]
-                    .filter((event) => !refused.has(event.id))
-                    .map((event) => [event.id, event]),
+                  [original, ...overlays, ...removals, ...unsent].map(
+                    (event) => [event.id, event],
+                  ),
                 ).values(),
               ];
               const row = foldMessages(

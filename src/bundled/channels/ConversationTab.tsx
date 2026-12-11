@@ -70,6 +70,8 @@ type ConversationTabProps = {
   onDifferentThread?: ((requested: string, kept: string) => void) | undefined;
   /** Where this conversation lives, when it can open there. */
   parent?: ThreadPanelProps["parent"];
+  /** A main-pane thread shown as a flat chat (experimental setting). */
+  chat?: boolean | undefined;
 };
 /** Each secondary conversation retains its own editing and media-review scope. */
 export function ConversationTab({
@@ -96,6 +98,7 @@ export function ConversationTab({
   onResolvedRoot,
   onDifferentThread,
   parent,
+  chat = false,
 }: ConversationTabProps) {
   // A saved reply intent belongs to the previous visit, not this restoration;
   // a renamed or merged copy of the tab carries the same request.
@@ -193,6 +196,7 @@ export function ConversationTab({
             <ComposerScopeProvider rootId={rootOfTab(tab)} shown={active}>
               <PassMainDraft>
                 <ConversationThread
+                  chatPresentation={chat && !soloConversation}
                   intro={intro}
                   trailing={trailing}
                   latestRequest={active ? latestRequest : undefined}

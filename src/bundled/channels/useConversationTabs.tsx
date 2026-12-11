@@ -51,6 +51,7 @@ import {
 } from "../../features/markdown/plain-text";
 import { dmLabel } from "../inbox/dm-label";
 import { ConversationTab } from "./ConversationTab";
+import { threadChatPreference } from "../../features/messages/thread-chat-preference";
 import { TabSlot, useTabNodes } from "./TabHosts";
 import { createPortal, flushSync } from "react-dom";
 import type { PageNavigation } from "../../features/navigation/service";
@@ -295,6 +296,7 @@ export function useConversationTabs({
     keep?: string,
   ): void;
 }) {
+  const threadChat = threadChatPreference.usePreference();
   const currentId = current?.id;
   const viewer = queries.viewer;
   const { entries, setEntries } = tabState;
@@ -1332,6 +1334,7 @@ export function useConversationTabs({
             <ConversationTab
               focusOnMount={continuingVisit}
               restored={visitTab.entered.get(tab.id)}
+              chat={threadChat && tabPane(tab) === "main"}
               active={active}
               visit={visits}
               tab={tab}

@@ -42,6 +42,7 @@ it("offers appearance, clock, names and the message and agent preferences, and n
     { key: "clock.local_time_details", value: true, saved: true },
     { key: "people.show_by", value: "username", saved: true },
     { key: "conversations.thread_placement", value: "inline", saved: true },
+    { key: "conversations.threads_as_chats", value: false, saved: true },
 
     {
       key: "conversations.latest_agent_message",

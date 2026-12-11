@@ -50,6 +50,16 @@ it("keeps branches one level deep, in history order", () => {
   expect(tree.children.get("first")).toBeUndefined();
   expect(tree.ancestors("deep")).toEqual(["branch"]);
 });
+it("keeps every reply at the top level, in history order, when flat", () => {
+  const rows = [
+    row("branch", "root"),
+    row("first", "branch"),
+    row("deep", "first"),
+  ];
+  const tree = replyTree(rows, "root", true);
+  expect(tree.children.get(undefined)).toEqual(rows);
+  expect(tree.ancestors("deep")).toEqual([]);
+});
 it("does not lose rows to self references, cycles, or chains entering cycles", () => {
   const rows = [row("a", "b"), row("b", "a"), row("c", "a"), row("d", "d")];
   const tree = replyTree(rows, "root");

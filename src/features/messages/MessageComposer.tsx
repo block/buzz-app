@@ -1153,10 +1153,13 @@ function Composer({
     session.agentChoices.snapshot,
     session.agentChoices.snapshot,
   );
-  // A Solo chat keeps its explicit model/effort picks across turns and mounts.
-  const stickyPicks = !!ownSoloConversation;
+  // A Solo chat keeps its explicit model/effort picks across turns and
+  // mounts, and so does a thread shown as a chat, under its own root.
+  const chatThread = chatPresentation && !!threadRootId && !ownSoloConversation;
+  const stickyPicks = !!ownSoloConversation || chatThread;
   const stickyPicksKey =
-    submission?.modelPicksKey ?? soloModelPicksKey(channelId);
+    submission?.modelPicksKey ??
+    soloModelPicksKey(chatThread ? `${channelId}:${threadRootId}` : channelId);
   // A remount reuses the picks another composer confirmed, so Send needs no
   // read. New chat keeps its loading gate: its settings, outside this
   // composer, stay editable until it starts.

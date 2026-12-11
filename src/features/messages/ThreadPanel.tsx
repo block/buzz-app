@@ -116,6 +116,9 @@ export type ThreadPanelProps = {
   channelId: string;
   /** Solo agents answer at top level, so a Solo thread is read-only. */
   soloConversation?: boolean | undefined;
+  /** Experimental: read the thread as a flat chat, every reply in order
+   * after its root, with the chat composer. */
+  chatPresentation?: boolean | undefined;
   /** For details policies; see MessageRow. */
   conversationKind?: ConversationKind | undefined;
   disabled?: boolean | undefined;
@@ -611,6 +614,7 @@ function OwnedThreadPanel({
   onOpenMediaReview,
   canOpenLink,
   soloConversation,
+  chatPresentation,
   conversationKind,
   disabled,
   replyRequest,
@@ -699,6 +703,7 @@ function OwnedThreadPanel({
       intro={intro}
       trailing={trailing}
       soloConversation={soloConversation}
+      chatPresentation={chatPresentation}
       conversationKind={conversationKind}
       disabled={disabled}
       extensions={extensions}
@@ -751,6 +756,7 @@ function ThreadMessages({
   onOpenMediaReview,
   canOpenLink,
   soloConversation,
+  chatPresentation,
   conversationKind,
   disabled,
   replyRequest,
@@ -783,6 +789,9 @@ function ThreadMessages({
   selectionFailure?: SelectionFailure | undefined;
   /** Solo agents answer at top level, so a Solo thread is read-only. */
   soloConversation?: boolean | undefined;
+  /** Experimental: read the thread as a flat chat, every reply in order
+   * after its root, with the chat composer. */
+  chatPresentation?: boolean | undefined;
   conversationKind?: ConversationKind | undefined;
   disabled?: boolean | undefined;
   extensions?: ConversationExtensions | undefined;
@@ -869,8 +878,8 @@ function ThreadMessages({
     return current.status === "ready" ? current.root : undefined;
   }, [view]);
   const tree = useMemo(
-    () => replyTree(snapshot.replies, snapshot.root?.id),
-    [snapshot.replies, snapshot.root?.id],
+    () => replyTree(snapshot.replies, snapshot.root?.id, chatPresentation),
+    [snapshot.replies, snapshot.root?.id, chatPresentation],
   );
   const branchReplies = useMemo(() => {
     const branches = new Map<string, ChannelMessage[]>();
@@ -2519,7 +2528,9 @@ function ThreadMessages({
             session={session}
             scope={scope}
             onReply={
-              snapshot.root && !soloConversation ? targetReply : undefined
+              snapshot.root && !soloConversation && !chatPresentation
+                ? targetReply
+                : undefined
             }
             row={row}
             getThreadRoot={getThreadRoot}
@@ -3295,6 +3306,7 @@ function ThreadMessages({
             placeholder={replyPlaceholder(composerRoot)}
             threadRootId={composerRoot.id}
             sourceRootId={sourceRootId}
+            chatPresentation={chatPresentation}
             shown={composerShown}
             threadSeed={threadSeed}
             replyParentId={

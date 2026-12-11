@@ -5,7 +5,12 @@ import type { ChannelMessage } from "../relay/contracts";
  * Branches are one level deep: a reply to a nested reply joins its branch, in
  * order, so continuing a conversation never drifts further in.
  */
-export function replyTree(rows: readonly ChannelMessage[], rootId?: string) {
+/** `flat` keeps every reply at the top level, in order, as a chat reads. */
+export function replyTree(
+  rows: readonly ChannelMessage[],
+  rootId?: string,
+  flat = false,
+) {
   const byId = new Map(rows.map((row) => [row.id, row]));
   const parentOf = (row: ChannelMessage | undefined) => {
     const parent = row?.replyParentId;
@@ -54,7 +59,7 @@ export function replyTree(rows: readonly ChannelMessage[], rootId?: string) {
   const parents = new Map<string, string>();
   const children = new Map<string | undefined, ChannelMessage[]>();
   for (const row of rows) {
-    const head = resolveHead(row.id);
+    const head = flat ? undefined : resolveHead(row.id);
     const parent = head && head !== row.id ? head : undefined;
     if (parent) parents.set(row.id, parent);
     const siblings = children.get(parent) ?? [];

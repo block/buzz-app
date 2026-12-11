@@ -7,6 +7,8 @@ import {
   linkedDraftKey,
 } from "../../features/solo/linked-chat";
 import { EmptyState } from "../../shared/design-system/ui/EmptyState";
+import { threadChatPreference } from "../../features/messages/thread-chat-preference";
+import { whenDelivered } from "./when-delivered";
 import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import { TypingDots } from "../../shared/design-system/ui/TypingDots";
 import {
@@ -158,6 +160,7 @@ import {
   LockIcon,
   ChatCircleIcon,
   GearIcon,
+  PlusIcon,
 } from "../../shared/design-system/icons/index";
 import { channelIcon, channelText } from "../../features/channels/channel-icon";
 import { communityRefusalTitle } from "../../features/federated-identity/CommunitySignIn";
@@ -1039,6 +1042,19 @@ function ChannelWorkspace({
   // The Solo treatment: an agent conversation. In the owner's own chat it
   // also files into a project; the conversation scope owns composer policy.
   const solo = current?.channelType === "solo";
+  // Experimental: with threads shown as chats, a channel can start one from
+  // a blank draft, as a Solo chat starts.
+  const threadChat = threadChatPreference.usePreference();
+  const [threadDraft, setThreadDraft] = useState<string>();
+  if (threadDraft && threadDraft !== currentId) setThreadDraft(undefined);
+  const draftingThread =
+    threadChat && !solo && !!currentId && threadDraft === currentId;
+  // A started thread opens once the relay has its root, so the thread can
+  // read it; a failed send returns to the channel, where its row shows why.
+  const [startedThread, setStartedThread] = useState<{
+    channelId: string;
+    id: string;
+  }>();
   // Until a region's chat has a message, `#` can also file it, as its
   // workspace control does.
   const filed = useRegionWorkspace(queries, solo ? currentId : undefined);
@@ -2309,6 +2325,15 @@ function ChannelWorkspace({
       tabState.leaveVisit,
     ],
   );
+  useEffect(() => {
+    if (!startedThread) return;
+    const { channelId, id } = startedThread;
+    return whenDelivered(queries.outbox, id, (delivered) => {
+      setStartedThread(undefined);
+      setThreadDraft(undefined);
+      if (delivered) openChannelThread(channelId, id, id);
+    });
+  }, [startedThread, queries.outbox, openChannelThread]);
   // A thread is never inline and in a tab at once: its tab wins.
   const inlineThread =
     inlineRoot && inlineChannelId && !hasThreadTab(inlineChannelId, inlineRoot)
@@ -3360,7 +3385,10 @@ function ChannelWorkspace({
         ref={historyContainer}
         className={`relative flex min-h-0 flex-col${current ? " flex-1" : ""}`}
       >
-        {current ? (
+        {current && draftingThread ? (
+          // A blank pane, as a new Solo chat starts; the composer below sends.
+          <section className="flex-1" aria-label="New thread" />
+        ) : current ? (
           <ChannelBody
             onContentReady={setContentReadyChannel}
             offerMessageLinks={
@@ -3526,7 +3554,17 @@ function ChannelWorkspace({
                   }
                 : undefined
             }
-            onSend={onComposerSend}
+            onSend={
+              draftingThread
+                ? (id) => {
+                    onComposerSend(id);
+                    setStartedThread({ channelId: current.id, id });
+                  }
+                : onComposerSend
+            }
+            {...(draftingThread
+              ? { chatPresentation: true, placeholder: "Start a thread" }
+              : {})}
             onCommand={handleCommand}
             focusRequest={pendingComposerFocus ?? 0}
           />
@@ -3859,6 +3897,23 @@ function ChannelWorkspace({
                     }
                     actions={
                       <>
+                        {threadChat && current && !current.archived && (
+                          <IconButton
+                            hint="familiar"
+                            size="toolbar"
+                            aria-label="New thread"
+                            title="New thread"
+                            aria-pressed={draftingThread}
+                            icon={<PlusIcon size="1rem" aria-hidden="true" />}
+                            onClick={() => {
+                              tabState.selectMain(undefined);
+                              setThreadDraft(
+                                draftingThread ? undefined : current.id,
+                              );
+                              setComposerFocus((value) => value + 1);
+                            }}
+                          />
+                        )}
                         {drawer.launchers}
                         {channelHeaderMenu(settingsTrigger)}
                         {current && hasChannelPanel && !showingChannelPanel && (

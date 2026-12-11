@@ -20,6 +20,7 @@ import type {
 import { foldMessages, messageAuthor } from "../../features/relay/fold";
 import { compareMessages, eventMs } from "../../features/relay/message-order";
 import { relayedFromClaim } from "../../features/relay/relayed-from";
+import type { ResumeBoundary } from "../../features/agents/interrupted";
 import type { Conversation } from "./prompt";
 
 /** Reuse the message owner's edits/deletions projection on verified relay reads. */
@@ -36,12 +37,13 @@ export async function conversationHistory(
   cursor?: { shown: ReadonlySet<string>; pending: string[] },
   /** The agent's owner, whose messages may relay another agent's text. */
   owner?: string,
+  resumeThrough?: ResumeBoundary,
 ) {
   const { channelId, root } = conversation;
   const filter = {
     kinds: [9, 40002],
     "#h": [channelId],
-    until: event.created_at,
+    until: Math.max(event.created_at, resumeThrough?.createdAt ?? 0),
   };
   const found = await read(
     root
@@ -78,13 +80,18 @@ export async function conversationHistory(
           )
         ).events
       : found;
-  const earlier = history.filter(
-    (item) =>
-      compareMessages(
-        { id: item.id, createdAt: item.created_at, createdAtMs: eventMs(item) },
-        cutoff,
-      ) < 0,
-  );
+  const earlier = history.filter((item) => {
+    if (item.id === event.id) return false;
+    const at = {
+      id: item.id,
+      createdAt: item.created_at,
+      createdAtMs: eventMs(item),
+    };
+    return (
+      compareMessages(at, cutoff) < 0 ||
+      (resumeThrough && compareMessages(at, resumeThrough) <= 0)
+    );
+  });
   const ids = earlier.map((message) => message.id);
   const changes = ids.length
     ? await read([

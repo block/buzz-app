@@ -360,6 +360,38 @@ it("reuses a replacement download when Update finds the same release", async () 
   });
 });
 
+it("releases a replacement download that Update passes over for a newer release", async () => {
+  const updater = start();
+  await readyUpdate();
+  await vi.advanceTimersByTimeAsync(BACKGROUND_UPDATE_CHECK_INTERVAL_MS);
+  const passed = handle("1.2.4");
+  (await check(1)).resolve(passed.update);
+  await vi.waitFor(() => expect(passed.update.download).toHaveBeenCalled());
+  const installing = updater.installAndRelaunch(updater.snapshot());
+  const newest = handle("1.2.5");
+  (await check(2)).resolve(newest.update);
+  await vi.waitFor(() => expect(newest.update.download).toHaveBeenCalled());
+  newest.download.resolve();
+  await installing;
+  expect(updater.snapshot()).toMatchObject({
+    state: "ready",
+    version: "1.2.5",
+  });
+
+  // The passed-over download no longer stands in for a new check.
+  const manual = updater.checkForUpdate();
+  expect(updater.refreshSnapshot()).toEqual({ state: "checking" });
+  (await check(3)).resolve(null);
+  await manual;
+  expect(updater.refreshSnapshot()).toEqual({ state: "newest" });
+  expect(passed.update.close).not.toHaveBeenCalled();
+  passed.download.resolve();
+  await vi.waitFor(() => expect(passed.update.close).toHaveBeenCalledOnce());
+  await vi.advanceTimersByTimeAsync(0);
+  expect(passed.update.close).toHaveBeenCalledOnce();
+  expect(newest.update.close).not.toHaveBeenCalled();
+});
+
 it("drops a settled manual result when the hourly check runs again", async () => {
   const updater = start();
   await readyUpdate();

@@ -116,6 +116,27 @@ export function completeAdoption(
   }
 }
 
+/** Ends every pending adoption of `pubkey` in `community`, once that agent
+ * opened here by any route, so the same name creates again. Another
+ * community's record of it is left alone. */
+export function adoptionOpened(pubkey: string, community: string) {
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const storageKey = localStorage.key(i);
+      if (!storageKey?.startsWith(PENDING)) continue;
+      const scope: unknown = JSON.parse(storageKey.slice(PENDING.length));
+      if (!Array.isArray(scope) || scope[3] !== community) continue;
+      if (
+        JSON.parse(localStorage.getItem(storageKey) ?? "null")?.pubkey ===
+        pubkey
+      )
+        localStorage.removeItem(storageKey);
+    }
+  } catch {
+    // A record left behind only repeats an adoption already done.
+  }
+}
+
 /** Ends every pending adoption of `pubkey`: the provider confirmed deleting
  * it, so no adoption of it remains to wait for. Never for an agent that is
  * only missing from a list, which a lagging replica also shows. */

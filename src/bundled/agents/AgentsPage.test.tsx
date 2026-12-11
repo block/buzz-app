@@ -7025,6 +7025,27 @@ it("keeps an adoption pending while Keep editing leaves its winner unopened, and
   expect(pendingAdoption(pending)).toBeUndefined();
 });
 
+it("ends a pending adoption in the winner's community once its own card opens it, keeping other communities'", async () => {
+  const user = userEvent.setup();
+  const far: Agent = { ...agent("Far", 3), place: "elsewhere", attention: {} };
+  setup([agent("Ada", 1), far]);
+  const here = ["target", "subject", "Nova", far.relay] as const;
+  const elsewhere = [
+    "target",
+    "subject",
+    "Nova",
+    "wss://other.example",
+  ] as const;
+  rememberAdoption(here, far.pubkey, "request-1");
+  rememberAdoption(elsewhere, far.pubkey, "request-2");
+  await user.click(screen.getByText("Ada"));
+  expect(pendingAdoption(here)).toMatchObject({ pubkey: far.pubkey });
+  await user.click(screen.getByText("Far"));
+  expect(await screen.findByRole("heading", { name: "Far" })).toBeVisible();
+  expect(pendingAdoption(here)).toBeUndefined();
+  expect(pendingAdoption(elsewhere)).toMatchObject({ pubkey: far.pubkey });
+});
+
 it("ends the pending adoption once Finish setup opens the winner another device made", async () => {
   const user = userEvent.setup();
   const sky: Agent = { ...agent("Sky", 4), place: "hosted", unfinished: true };

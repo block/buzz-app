@@ -5,6 +5,7 @@ import {
 } from "../../features/search/checked-first";
 import {
   AdoptExistingAgent,
+  adoptionOpened,
   completeAdoption,
 } from "../../features/agents/adopt-existing-agent";
 import { candidatesFor, onAutomatic } from "../../features/agents/recommended";
@@ -372,6 +373,12 @@ export function AgentsPage({
     }
   }
   const selected = find(selectedKey);
+  // However its panel opened, an agent waiting to be adopted is now adopted.
+  const openedKey = selected?.pubkey;
+  const openedRelay = selected?.relay;
+  useEffect(() => {
+    if (openedKey && openedRelay) adoptionOpened(openedKey, openedRelay);
+  }, [openedKey, openedRelay]);
   const panelKey = (agent: Agent) =>
     replaced?.to === agent.pubkey ? replaced.from : agent.pubkey;
   // The open panel's unsaved edits, asked about before it is replaced or closed.

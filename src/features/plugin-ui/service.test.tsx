@@ -259,6 +259,39 @@ it("lets a plugin offer actions in a host menu that leads to a dialog", async ()
   expect(trigger).toHaveFocus();
 });
 
+it("lets a plugin leave out an icon trigger's tooltip to show its own", async () => {
+  const loose = pluginUi as unknown as Record<
+    "Menu" | "Popover",
+    (props: Record<string, unknown>) => ReturnType<typeof h>
+  >;
+  // The tooltip a keyboard user sees on the trigger, which keeps its name.
+  const hint = async (
+    control: "Menu" | "Popover",
+    props: Record<string, unknown>,
+  ) => {
+    const { unmount } = render(
+      h(loose[control], { "aria-label": "Snooze", items: [], ...props }),
+    );
+    act(() => screen.getByRole("button", { name: "Snooze" }).focus());
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    const text = screen.queryByRole("tooltip")?.textContent ?? null;
+    unmount();
+    return text;
+  };
+  vi.useFakeTimers();
+  try {
+    const icon = h("svg");
+    expect(await hint("Menu", {})).toBe("Snooze");
+    expect(await hint("Popover", { icon })).toBe("Snooze");
+    expect(await hint("Menu", { tooltip: false })).toBeNull();
+    expect(await hint("Popover", { icon, tooltip: false })).toBeNull();
+    // A malformed value keeps the default.
+    expect(await hint("Menu", { tooltip: "no" })).toBe("Snooze");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("lets a plugin offer view choices in a submenu with check marks", async () => {
   expect(pluginUi.menuItemKinds).toBe(true);
   const Menu = pluginUi.Menu ?? fail("Menu was not provided");

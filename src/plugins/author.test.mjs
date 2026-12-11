@@ -134,7 +134,7 @@ export function apply(ctx: Context) {
     // @ts-expect-error Menu is missing on hosts from before it was added and must be checked.
     void createElement(ui.Menu, { "aria-label": "More", items: [] });
     if (ui.Menu)
-      void createElement(ui.Menu, { "aria-label": "More", align: "end",
+      void createElement(ui.Menu, { "aria-label": "More", align: "end", tooltip: false,
         items: [{ label: "Dismiss", tone: "destructive", onSelect: () => {} }] });
     if (ui.Menu && ui.menuItemKinds === true)
       void createElement(ui.Menu, { "aria-label": "View", items: [

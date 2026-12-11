@@ -262,7 +262,8 @@ function checked<Contract, Extra extends PropertyKey = never>() {
 
 /**
  * A popup's own trigger: a quiet button with `label`, else an icon button
- * named by `aria-label`, else a quiet button showing that name.
+ * named by `aria-label` and showing it as a tooltip unless `tooltip` is
+ * `false`, else a quiet button showing that name.
  */
 function triggerButton(
   props: Readonly<{
@@ -270,6 +271,7 @@ function triggerButton(
     "aria-label"?: unknown;
     icon?: unknown;
     disabled?: unknown;
+    tooltip?: unknown;
   }>,
   fallbackIcon?: ReactElement,
 ) {
@@ -280,7 +282,7 @@ function triggerButton(
   return label === undefined && icon !== undefined ? (
     <IconButton
       aria-label={name ?? ""}
-      title={name}
+      title={props.tooltip === false ? undefined : name}
       icon={icon}
       disabled={disabled}
     />
@@ -297,7 +299,7 @@ function triggerButton(
   );
 }
 
-type Trigger = "label" | "aria-label" | "icon" | "disabled";
+type Trigger = "label" | "aria-label" | "icon" | "disabled" | "tooltip";
 const dialogProps = checked<PluginDialogProps>()(dialog);
 const menuProps = checked<PluginMenuProps, Trigger>()(menu);
 const popoverProps = checked<PluginPopoverProps, Trigger>()(popover);

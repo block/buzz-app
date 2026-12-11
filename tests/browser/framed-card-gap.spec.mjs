@@ -10,7 +10,7 @@ test("a card that owns its surface keeps the ungrouped row gap from its group", 
   await page.goto(gallery);
   await expect(
     page.getByRole("region", { name: "Card", exact: true }),
-  ).toHaveCount(3);
+  ).toHaveCount(5);
   const gap = (above, below) =>
     page.evaluate(
       ([above, below]) => {
@@ -39,5 +39,10 @@ test("a card that owns its surface keeps the ungrouped row gap from its group", 
         await gap(above, below),
         `${density} ${above}`,
       ).toBeGreaterThanOrEqual(ungrouped - 0.5);
+    // Two grouped cards share one gap rather than each adding its own.
+    expect(
+      Math.abs((await gap("card-pair-first", "card-pair-second")) - ungrouped),
+      `${density} card pair`,
+    ).toBeLessThanOrEqual(1);
   }
 });

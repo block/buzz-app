@@ -3665,16 +3665,17 @@ export class CodexRuntime {
       prior?.superseded?.();
       active.activity.set(scope, request);
     }
-    const original = active.requests[0];
     const steeredInto =
-      steering &&
-      original?.event &&
-      !original.wake &&
-      !request.wake &&
-      original.conversation.channelId === request.conversation.channelId &&
-      original.replyRoot === request.replyRoot &&
-      original.conversation.sourceRoot === request.conversation.sourceRoot
-        ? original.event.id
+      steering && !request.wake
+        ? active.requests.find(
+            (taken) =>
+              taken !== request &&
+              taken.event &&
+              !taken.wake &&
+              taken.conversation.channelId === request.conversation.channelId &&
+              taken.replyRoot === request.replyRoot &&
+              taken.conversation.sourceRoot === request.conversation.sourceRoot,
+          )?.event?.id
         : undefined;
     request.acknowledged?.(
       steering

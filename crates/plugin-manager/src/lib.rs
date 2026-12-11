@@ -966,22 +966,23 @@ fn is_reserved(id: &str) -> bool {
         || is_org_bundled(id)
 }
 
-fn manifest_without_min_buzz_version<S: serde::Serializer>(
+fn registry_manifest<S: serde::Serializer>(
     manifest: &Manifest,
     serializer: S,
 ) -> std::result::Result<S::Ok, S::Error> {
-    Manifest {
-        min_buzz_version: None,
-        ..manifest.clone()
+    let mut saved = manifest.clone();
+    saved.min_buzz_version = None;
+    if let Some(host) = &mut saved.host {
+        host.secrets.clear();
     }
-    .serialize(serializer)
+    saved.serialize(serializer)
 }
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Installed {
-    /// Saved without `minBuzzVersion`: a Buzz from before the field rejects the
-    /// whole registry over an unknown key, and the gate reads it from the artifact.
-    #[serde(serialize_with = "manifest_without_min_buzz_version")]
+    /// Older builds reject the entire registry on an unknown field. Keep
+    /// minBuzzVersion and credential declarations in the original artifact.
+    #[serde(serialize_with = "registry_manifest")]
     manifest: Manifest,
     current: String,
     #[serde(default)]
@@ -1373,6 +1374,8 @@ fn default_home() -> Result<PathBuf> {
     }
     Ok(home)
 }
+type CatalogSlots = BTreeMap<String, (String, Vec<secret_slots::SecretSlot>)>;
+
 #[derive(Clone)]
 pub struct Manager {
     home: PathBuf,
@@ -1391,8 +1394,8 @@ pub struct Manager {
     vault: secret_vault::Result<secret_vault::Root>,
     /// The running Buzz, for manifests' `minBuzzVersion`. `None` refuses nothing.
     buzz_version: Option<BuzzVersion>,
-    /// Only isolated tests can opt in until Stable reads `host.secrets` in registry.json.
-    allow_secret_installs: bool,
+    /// Only the current revision per plugin. Never used to authorize a request.
+    catalog_slots: std::sync::Arc<std::sync::Mutex<CatalogSlots>>,
 }
 /// Exclusive credential management for one action in one profile.
 struct Credentials<'a> {
@@ -1505,24 +1508,8 @@ impl Manager {
             vault,
             home,
             buzz_version: None,
-            allow_secret_installs: false,
+            catalog_slots: Default::default(),
         })
-    }
-    /// Check before writing an artifact or purging the installed version's credentials.
-    fn check_install(&self, manifest: &Manifest) -> Result<()> {
-        manifest.check_buzz_version(self.buzz_version)?;
-        if !self.allow_secret_installs
-            && manifest
-                .host
-                .as_ref()
-                .is_some_and(|host| !host.secrets.is_empty())
-        {
-            return Err(
-                "This version of Buzz can't install plugins that request saved credentials yet."
-                    .into(),
-            );
-        }
-        Ok(())
     }
     /// Refuse to install a plugin, or update, reload or roll one back, when its
     /// manifest needs a newer Buzz than `version`. The desktop passes its own version. Without
@@ -1855,6 +1842,12 @@ impl Manager {
         signature: Option<&Event>,
         own_publisher: impl FnOnce() -> Result<String>,
     ) -> Result<Artifact> {
+        let artifact = self.read_artifact(id, revision)?;
+        let publisher = verified_publisher(revision, signature)?;
+        self.trust().check(publisher.as_deref(), own_publisher)?;
+        Ok(artifact)
+    }
+    fn read_artifact(&self, id: &str, revision: &str) -> Result<Artifact> {
         valid_id(id)?;
         valid_hash(revision)?;
         let text = read_limited(&self.artifact_path(id, revision))?;
@@ -1863,8 +1856,6 @@ impl Manager {
                 "Installed artifact failed its integrity check; reinstall or roll back".into(),
             );
         }
-        let publisher = verified_publisher(revision, signature)?;
-        self.trust().check(publisher.as_deref(), own_publisher)?;
         let a: Artifact = serde_json::from_str(&text).map_err(err)?;
         a.manifest.validate()?;
         if a.manifest.id != id {
@@ -1872,11 +1863,40 @@ impl Manager {
         }
         Ok(a)
     }
+    /// Only a network grant can have slots. Read them once per content hash,
+    /// outside the registry and cache locks, rather than on every catalog poll.
+    fn restore_slots(&self, id: &str, revision: &str, host: &mut HostGrants) -> Result<()> {
+        if host.network_origins.is_empty() {
+            return Ok(());
+        }
+        if let Some((saved, slots)) = self.catalog_slots.lock().map_err(err)?.get(id) {
+            if saved == revision {
+                host.secrets.clone_from(slots);
+                return Ok(());
+            }
+        }
+        let manifest = self.read_artifact(id, revision)?.manifest;
+        host.secrets = manifest.host.unwrap_or_default().secrets;
+        self.catalog_slots
+            .lock()
+            .map_err(err)?
+            .insert(id.to_owned(), (revision.to_owned(), host.secrets.clone()));
+        Ok(())
+    }
     pub fn external_plugins_paused(&self) -> bool {
         self.safe_mode
     }
     pub fn catalog(&self) -> Result<Catalog> {
         let registry = self.lock().and_then(|_lock| self.read())?;
+        self.catalog_slots
+            .lock()
+            .map_err(err)?
+            .retain(|id, (revision, _)| {
+                registry
+                    .installed
+                    .get(id)
+                    .is_some_and(|p| p.current == *revision)
+            });
         let mut plugins: Vec<PluginInfo> = bundled_manifests_for(self.gateway)
             .into_iter()
             .map(|manifest| {
@@ -1927,10 +1947,15 @@ impl Manager {
             } else {
                 None
             };
-            let manifest = Manifest {
+            let mut manifest = Manifest {
                 min_buzz_version: self.saved_min_buzz_version(&id, &p.current),
                 ..p.manifest
             };
+            if let Some(host) = &mut manifest.host {
+                if let Err(reason) = self.restore_slots(&id, &p.current, host) {
+                    error.get_or_insert(reason);
+                }
+            }
             // The frontend does not load a plugin the catalog reports an error for.
             if error.is_none() {
                 error = needs_newer_buzz(
@@ -1995,7 +2020,7 @@ impl Manager {
         let own = self.own_publisher_unlocked(release.publisher().as_deref());
         self.trust().check(release.publisher().as_deref(), &own)?;
         let manifest = artifact.manifest.clone();
-        self.check_install(&manifest)?;
+        manifest.check_buzz_version(self.buzz_version)?;
         let readme_revision = artifact.readme_revision();
         let icon_png_revision = icon_revision(artifact.icon_png.as_deref());
         let icon_jpg_revision = icon_revision(artifact.icon_jpg.as_deref());
@@ -2135,8 +2160,13 @@ impl Manager {
                     .ok_or("Plugin is not installed")?;
                 match action {
                     "enable" => {
-                        self.artifact_trusting(id, &p.current, p.current_signature.as_ref(), &own)?;
-                        authorized(p.enabled, &p.manifest)?;
+                        let artifact = self.artifact_trusting(
+                            id,
+                            &p.current,
+                            p.current_signature.as_ref(),
+                            &own,
+                        )?;
+                        authorized(p.enabled, &artifact.manifest)?;
                         p.enabled = true;
                     }
                     "disable" => {
@@ -2155,6 +2185,8 @@ impl Manager {
                         p.update_checks = Some(action == "enable-update-checks");
                     }
                     "remove" => {
+                        // A failed receipt must leave the installed plugin's credentials intact.
+                        automatic::remember_removal(self, id)?;
                         incomplete = revoke();
                         registry.installed.remove(id);
                     }
@@ -2173,7 +2205,7 @@ impl Manager {
                             p.previous_signature.as_ref(),
                             &own,
                         )?;
-                        self.check_install(&a.manifest)?;
+                        a.manifest.check_buzz_version(self.buzz_version)?;
                         authorized(p.enabled, &a.manifest)?;
                         p.current = previous;
                         p.current_signature = p.previous_signature.take();
@@ -2186,11 +2218,6 @@ impl Manager {
                     }
                     _ => return Err("Unknown management action".into()),
                 }
-            }
-            if action == "remove" {
-                // Recorded first, so a removal Buzz kept is never undone by a later
-                // automatic install.
-                automatic::remember_removal(self, id)?;
             }
             self.save(&registry)?;
             if action == "remove" {
@@ -2232,7 +2259,7 @@ impl Manager {
         if is_reserved(id) {
             return Err("Bundled plugins cannot be reloaded from disk".into());
         }
-        let snapshot = {
+        let (current, source, mut granted, enabled) = {
             let _lock = self.lock()?;
             let registry = self.read()?;
             let plugin = registry
@@ -2249,28 +2276,29 @@ impl Manager {
             (
                 plugin.current.clone(),
                 source,
-                plugin.manifest.id.clone(),
                 plugin.manifest.host.clone().unwrap_or_default(),
                 plugin.enabled,
             )
         };
-        let release = prepare_reload_artifact(&snapshot.1)?;
+        let release = prepare_reload_artifact(&source)?;
         let artifact = release.artifact()?;
         let own = self.own_publisher_unlocked(release.publisher().as_deref());
         self.trust().check(release.publisher().as_deref(), &own)?;
         let manifest = artifact.manifest.clone();
-        self.check_install(&manifest)?;
+        manifest.check_buzz_version(self.buzz_version)?;
         let readme_revision = artifact.readme_revision();
         let icon_png_revision = icon_revision(artifact.icon_png.as_deref());
         let icon_jpg_revision = icon_revision(artifact.icon_jpg.as_deref());
-        if manifest.id != snapshot.2 {
+        if manifest.id != id {
             return Err("Reloaded plugin manifest ID changed; import it as a new plugin".into());
         }
-        if !live
-            && effective_grants(manifest.host.clone().unwrap_or_default())
-                != effective_grants(snapshot.3)
-        {
-            return Err("Host access changed; use Load from folder to review it".into());
+        if !live {
+            self.restore_slots(id, &current, &mut granted)?;
+            if effective_grants(manifest.host.clone().unwrap_or_default())
+                != effective_grants(granted)
+            {
+                return Err("Host access changed; use Load from folder to review it".into());
+            }
         }
         let revision = hash(&release.bytes);
         before_commit();
@@ -2286,9 +2314,9 @@ impl Manager {
             if plugin.enabled && !live {
                 return Err("Disable the plugin before reloading it from disk".into());
             }
-            if plugin.current != snapshot.0
-                || plugin.current_source.as_ref() != Some(&snapshot.1)
-                || plugin.enabled != snapshot.4
+            if plugin.current != current
+                || plugin.current_source.as_ref() != Some(&source)
+                || plugin.enabled != enabled
             {
                 return Err("Plugin changed while reload was reading from disk; try again".into());
             }
@@ -2300,7 +2328,7 @@ impl Manager {
                 }
             }
             self.trust().check(release.publisher().as_deref(), &own)?;
-            self.purge_before(&credentials, id, snapshot.4, &manifest)?;
+            self.purge_before(&credentials, id, enabled, &manifest)?;
             let (previous, previous_source) = if plugin.current == revision {
                 (plugin.previous.clone(), plugin.previous_source.clone())
             } else {
@@ -2316,7 +2344,7 @@ impl Manager {
             plugin.manifest = manifest;
             plugin.current = revision;
             plugin.current_signature = release.signature;
-            plugin.current_source = Some(snapshot.1);
+            plugin.current_source = Some(source);
             plugin.previous = previous;
             plugin.previous_signature = previous_signature;
             plugin.previous_source = previous_source;
@@ -3917,8 +3945,7 @@ mod tests {
     fn saved_credentials_never_outlive_the_policy_or_plugin_they_were_saved_for() {
         use secret_vault::Error;
         let temp = tempfile::tempdir().unwrap();
-        let mut manager = Manager::open(Some(temp.path().into()), "test", false).unwrap();
-        manager.allow_secret_installs = true;
+        let manager = Manager::open(Some(temp.path().into()), "test", false).unwrap();
         let source = temp.path().join("build");
         fs::create_dir(&source).unwrap();
         fs::write(source.join("plugin.js"), "export function apply() {}").unwrap();
@@ -3951,6 +3978,14 @@ mod tests {
         let one = release("https://one.example", "API key");
         manager.change("enable", "example.page").unwrap();
         save(&one);
+        // A removal that cannot be recorded must leave the working plugin intact.
+        let receipt = manager.root.join("managed-automatic.json");
+        fs::create_dir(&receipt).unwrap();
+        assert!(manager.change("remove", "example.page").is_err());
+        assert!(read(&one).is_ok());
+        fs::remove_dir(receipt).unwrap();
+        manager.change("enable", "example.page").unwrap();
+        assert!(read(&one).is_ok());
         // A label alone keeps it; a new authority removes it before it applies.
         release("https://one.example", "Key");
         assert!(read(&one).is_ok());
@@ -4543,11 +4578,9 @@ mod tests {
         use secret_vault::Error;
         let temp = tempfile::tempdir().unwrap();
         let open = |version: &str| {
-            let mut manager = Manager::open(Some(temp.path().into()), "test", false)
+            Manager::open(Some(temp.path().into()), "test", false)
                 .unwrap()
-                .with_buzz_version(version);
-            manager.allow_secret_installs = true;
-            manager
+                .with_buzz_version(version)
         };
         let source = temp.path().join("build");
         fs::create_dir(&source).unwrap();
@@ -4609,13 +4642,6 @@ mod tests {
         let previous = plugin.previous.unwrap();
         // The refused rollback removes no saved credential.
         assert!(read().is_ok());
-        // Even with the right version, a shared registry that cannot accept
-        // credential slots must refuse before purging the current one.
-        let mut restricted = newer.clone();
-        restricted.allow_secret_installs = false;
-        assert!(restricted.change("rollback", "example.page").is_err());
-        assert!(read().is_ok());
-        assert_eq!(plugin_info(&newer).revision, current);
         // The Buzz it needs can still roll back, which purges as usual.
         newer.change("rollback", "example.page").unwrap();
         let plugin = newer
@@ -4628,6 +4654,10 @@ mod tests {
         assert_eq!(plugin.revision, previous);
         // The catalog reports the restored revision's minimum.
         assert_eq!(plugin.manifest.min_buzz_version.as_deref(), Some("1.5.0"));
+        assert_eq!(
+            plugin.manifest.host.unwrap().secrets[0].origins,
+            ["https://one.example"]
+        );
         assert!(matches!(read(), Err(Error::Missing)));
     }
 

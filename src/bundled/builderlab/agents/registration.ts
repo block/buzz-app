@@ -239,6 +239,21 @@ export function firstAgentHoldingSlot(
     : undefined;
 }
 
+/** The community of the first agent's request saved under `key` for `name`,
+ * which a build that knows no first agents may have replayed and recorded as
+ * an ordinary request. */
+export function firstAgentRequest(
+  target: string,
+  subject: string,
+  name: string,
+  key: string,
+): Readonly<{ community: string }> | undefined {
+  const found = firstAgentIntents(target, subject, name).find(
+    ({ intent }) => intent.key === key,
+  );
+  return found && { community: found.community };
+}
+
 /** Persist only the intent, never the credential or owner proof. */
 export function registrationIntent(
   target: string,

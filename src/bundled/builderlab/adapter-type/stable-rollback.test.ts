@@ -217,3 +217,27 @@ it("leaves a different request's record alone when Stable completes", async () =
   stableCompletes();
   expect(JSON.parse(storage.get(slot ?? "") ?? "{}").key).toBe(newer);
 });
+
+it("restores a first agent's provenance after Stable recovered its lost registration as an ordinary one", async () => {
+  const before = await beta();
+  lose = true;
+  await expect(
+    before.remote.provision({ ...provision, firstAgent: true }),
+  ).rejects.toThrow("Retry the same name");
+  lose = false;
+  const original = sent[0]?.key as string;
+  stableReplays(before.target);
+  before.session.dispose();
+
+  const after = await beta();
+  sent.length = 0;
+  expect(
+    await after.remote.reregister?.({
+      pubkey,
+      name: provision.name,
+      community: provision.community,
+      signal: provision.signal,
+    }),
+  ).toEqual({ pubkey, firstAgent: true });
+  expect(sent).toEqual([{ key: original, first: true }]);
+});

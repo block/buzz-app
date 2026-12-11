@@ -19,6 +19,7 @@ import type { RelayData } from "../../../features/relay/service";
 import type { AgentClient } from "../agents/client";
 import {
   clearRegistration,
+  firstAgentRequest,
   pendingOrdinary,
   registrationExpired,
   retireFirstAgent,
@@ -306,8 +307,18 @@ export function builderlabType(
         pinned(signal, async (signal) => {
           await session.ensureSignedIn(signal);
           const saved = identity(pubkey);
-          const first = saved?.first;
-          if (!first) return { pubkey };
+          // Stable records a first agent's request it replayed as an ordinary
+          // one, so the first agent's own record of that request names it.
+          const first =
+            saved?.first ??
+            (saved?.registration &&
+              firstAgentRequest(
+                saved.target,
+                saved.subject,
+                name.trim(),
+                saved.registration.key,
+              ));
+          if (!saved || !first) return { pubkey };
           const firstAgent = true as const;
           // Attested, or past Beekeeper's replay window, its key can't be
           // replayed, and a new key could make a second agent: attest the one

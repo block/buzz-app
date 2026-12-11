@@ -177,10 +177,10 @@ function readProof(raw: unknown, expected: SourceCoordinate & SourcePrincipal) {
     throw invalid();
   if (event.tags.length !== 0) throw invalid();
 
-  return { event, startedAt: proofStart(event.content, expected) };
+  return { event, ...proofDetails(event.content, expected) };
 }
 
-function proofStart(
+function proofDetails(
   content: string,
   expected: SourceCoordinate & SourcePrincipal,
 ) {
@@ -193,8 +193,10 @@ function proofStart(
   };
   if (Object.entries(coordinates).some(([key, value]) => data[key] !== value))
     throw invalid();
-  required(natural, data.generation);
-  return required(natural, data.started_at);
+  return {
+    generation: required(natural, data.generation),
+    startedAt: required(natural, data.started_at),
+  };
 }
 
 export async function readSourceInventory(

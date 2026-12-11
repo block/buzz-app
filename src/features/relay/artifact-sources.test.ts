@@ -16,6 +16,10 @@ import {
   attachArtifactSourceTransport,
 } from "./artifact-sources";
 import { eventDto, type RelayEvent } from "./events";
+import type {
+  ArtifactSourceJournal,
+  SavedSourceRevision,
+} from "./artifact-source-journal";
 import type { RelaySnapshot } from "./service";
 import { createRelaySession } from "./session";
 
@@ -73,6 +77,7 @@ function simulatedTransport(): ArtifactSourceTransport {
   return {
     principal: { viewer, community, relayAuthor },
     limits: { rows: 100, rowBytes: 8_192, proofSeconds: 45 },
+    journal: simulatedJournal(),
     async query() {
       return Response.json({ rows: [], coverage: "incomplete" });
     },
@@ -99,6 +104,20 @@ function simulatedTransport(): ArtifactSourceTransport {
     async readEvents() {
       return [];
     },
+  };
+}
+
+function simulatedJournal(): ArtifactSourceJournal {
+  const entries = new Map<string, SavedSourceRevision>();
+  return {
+    async save(scope, revision) {
+      entries.set(`${scope}:${revision.coordinate.revision}`, revision);
+      return revision.coordinate;
+    },
+    async read(scope, revision) {
+      return entries.get(`${scope}:${revision}`);
+    },
+    async confirm() {},
   };
 }
 
@@ -188,7 +207,7 @@ async function proofResponse({ wrongChannel = false, rows = [row] } = {}) {
   return { coverage: "complete", generation: 3, rows, proof };
 }
 
-async function inventoryProof(scope: ArtifactSourceScope) {
+async function inventoryProof(scope: Pick<ArtifactSourceScope, "inventory">) {
   const inventory = await scope.inventory(checkMapping);
   if (inventory.coverage !== "complete")
     throw new Error("Expected complete inventory");
@@ -209,6 +228,7 @@ it("binds authority to the plugin activation and the selected signed-in relay", 
   expect(await handle.inventory()).toEqual({
     coverage: "incomplete",
     rows: [],
+    checkAccess: expect.any(Function),
   });
   disable();
   await expect(handle.inventory()).rejects.toMatchObject({
@@ -270,6 +290,7 @@ it("binds a consumer to its live apply context and one source coordinate", async
 
   disableConsumer();
   expect(scope.isCurrent()).toBe(false);
+  expect(await inventory.checkAccess()).toBe(false);
   expect(
     sources?.openForConsumer({ ...input, consumer: grant }),
   ).toBeUndefined();
@@ -286,6 +307,7 @@ it("passes opaque rows unchanged and withholds proof when the plugin cannot map 
   expect(await handle.inventory({ verifyRows })).toEqual({
     coverage: "incomplete",
     rows: [row],
+    checkAccess: expect.any(Function),
   });
   expect(verifyRows).toHaveBeenCalledWith([row], expect.any(AbortSignal));
   const available = await handle.inventory(checkMapping);
@@ -332,6 +354,39 @@ it("abandons an interrupted inventory when the selected relay changes", async ()
   await started.promise;
   deselect();
   await expect(result).rejects.toMatchObject({ name: "AbortError" });
+});
+
+it("retires a cut when a home, work route, or source becomes unreadable", async () => {
+  const original = await proofResponse({ rows: [{ ...row, home: community }] });
+  const inaccessible = [
+    { rows: [], coverage: "incomplete", generation: original.generation },
+    { ...original, rows: [{ ...row, channel: community, home: community }] },
+    { rows: [], coverage: "incomplete" },
+  ];
+  let response: unknown = original;
+  const command = vi.fn<ArtifactSourceTransport["command"]>();
+  const { handle } = await fixture((transport) => ({
+    ...transport,
+    command,
+    query: async () => Response.json(response),
+  }));
+  for (const changed of inaccessible) {
+    const inventory = await handle.inventory(checkMapping);
+    if (inventory.coverage !== "complete") throw new Error("Missing proof");
+    expect(await inventory.checkAccess()).toBe(true);
+    response = changed;
+    await expect(
+      handle.reserve({
+        proof: inventory.proof,
+        mode: "sweep",
+        resource,
+        operation,
+      }),
+    ).rejects.toThrow("inventory is unavailable");
+    response = original;
+    expect(await inventory.checkAccess()).toBe(false);
+  }
+  expect(command).not.toHaveBeenCalled();
 });
 
 it("replays an exact reservation after a lost reply and confirms release by ID", async () => {
@@ -409,7 +464,13 @@ it("adopts only the exact legacy head while coverage is incomplete", async () =>
   const { handle } = await fixture((transport) => ({
     ...transport,
     query: async () =>
-      Response.json({ rows: [], coverage: "incomplete", generation: 0 }),
+      Response.json({
+        rows: head.tags.some(([key]) => key === "ar-source")
+          ? [{ ...row, revision: head.id }]
+          : [],
+        coverage: "incomplete",
+        generation: 0,
+      }),
     publishRevision: async (next) => {
       head = next;
     },
@@ -418,6 +479,7 @@ it("adopts only the exact legacy head while coverage is incomplete", async () =>
   expect(await handle.inventory(checkMapping)).toEqual({
     coverage: "incomplete",
     rows: [],
+    checkAccess: expect.any(Function),
   });
   const adoption = await handle.prepareAdoption({ event, binding: row });
   expect(await adoption.commit()).toBe(true);
@@ -464,4 +526,82 @@ it("confirms an exact explicitly unbound revision by writer readback after a los
   expect(
     await handle.currentRevision({ ...prepared, revision: "a".repeat(64) }),
   ).toBe(false);
+});
+
+it("resumes the saved signed dispatch revision under a fresh authorized activation", async () => {
+  const journal = simulatedJournal();
+  let held = true;
+  let head: RelayEvent | undefined;
+  const sign = vi.fn(simulatedTransport().signRevision);
+  const publish = vi.fn(async (signed: RelayEvent) => {
+    head = signed;
+    throw new Error("Reply lost");
+  });
+  const configure = (
+    transport: ArtifactSourceTransport,
+  ): ArtifactSourceTransport => ({
+    ...transport,
+    journal,
+    signRevision: sign,
+    publishRevision: publish,
+    readEvents: async () => (head ? [head] : []),
+    query: async (filter) =>
+      filter.operation
+        ? Response.json({
+            operation: { held, admitted: !!head, mode: "dispatch" },
+          })
+        : Response.json(
+            await proofResponse({
+              rows: head ? [{ ...row, revision: head.id }] : [],
+            }),
+          ),
+  });
+  const first = await fixture(configure);
+  const open = ({ ctx, consumer }: typeof first) => {
+    const scope = ctx.artifactSources?.openForConsumer({
+      ...input,
+      consumer: { context: consumer, pluginId: consumerPlugin.manifest.id },
+    });
+    if (!scope) throw new Error("Consumer scope unavailable");
+    return scope;
+  };
+  const before = open(first);
+  const event: EventTemplate = {
+    kind: 45010,
+    created_at: 1_700_000_000,
+    content: "{}",
+    tags: [
+      ["ar", "1"],
+      ["h", channelId],
+      ["d", artifact],
+      ["type", type],
+      ["op", "create"],
+      ["title", "Worker"],
+    ],
+  };
+  const saved = await before.prepareRevision({
+    event,
+    binding: { ...row, archived: false, dispatch: operation },
+    proof: await inventoryProof(before),
+  });
+  const { home, revision } = saved;
+  const coordinate = { home, artifact, revision };
+  first.disableConsumer();
+  await expect(saved.commit()).rejects.toMatchObject({ name: "AbortError" });
+  const restarted = await fixture(configure);
+  const after = open(restarted);
+  expect(await restarted.handle.resumeRevision(coordinate)).toBe(false);
+  held = false;
+  expect(await after.resumeRevision(coordinate)).toBe(false);
+  expect(publish).not.toHaveBeenCalled();
+  held = true;
+  expect(await after.resumeRevision(coordinate)).toBe(true);
+  expect(await after.resumeRevision(coordinate)).toBe(true);
+  expect(sign).toHaveBeenCalledTimes(1);
+  expect(publish).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ id: revision }),
+    expect.any(AbortSignal),
+  );
+  held = false;
+  expect(await after.resumeRevision(coordinate)).toBe(false);
 });

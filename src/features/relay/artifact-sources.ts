@@ -5,7 +5,6 @@ import {
   type ArtifactSourceLimits,
   type ArtifactSourceMode,
   type ArtifactSourceOperation,
-  type ArtifactSourceRow,
   type SourceCommand,
   type SourcePrincipal,
   readSourceInventory,
@@ -25,29 +24,24 @@ import {
 import type { RelayEvent } from "./events";
 import type { ReadTransport } from "./transport";
 import type { RelayData, RelaySnapshot } from "./service";
+import type { ArtifactSourceJournal } from "./artifact-source-journal";
+import {
+  SourceInventory,
+  type ArtifactSourceInventory,
+  type ArtifactSourceProof,
+  type InventoryOptions,
+} from "./artifact-source-inventory";
 
-declare const proofBrand: unique symbol;
-/** An in-memory handle for a complete inventory in this activation and scope. */
-export type ArtifactSourceProof = { readonly [proofBrand]: true };
-export type ArtifactSourceInventory =
-  | Readonly<{ coverage: "incomplete"; rows: readonly ArtifactSourceRow[] }>
-  | Readonly<{
-      coverage: "complete";
-      rows: readonly ArtifactSourceRow[];
-      proof: ArtifactSourceProof;
-    }>;
+export type {
+  ArtifactSourceInventory,
+  ArtifactSourceProof,
+} from "./artifact-source-inventory";
+
 type Reservation = Readonly<{
   operation: string;
   resource: string;
   mode: ArtifactSourceMode;
   proof: ArtifactSourceProof;
-}>;
-type InventoryOptions = Readonly<{
-  signal?: AbortSignal;
-  verifyRows?(
-    rows: readonly ArtifactSourceRow[],
-    signal: AbortSignal,
-  ): boolean | Promise<boolean>;
 }>;
 type Release = { operation: string; outcome: "confirmed" | "never-started" };
 type GuardedRevision = BoundRevisionWrite & { proof: ArtifactSourceProof };
@@ -63,7 +57,7 @@ export type ArtifactSourceScope = Readonly<{
     signal?: AbortSignal,
   ): Promise<ArtifactSourceOperation>;
   release(input: Release, signal?: AbortSignal): Promise<void>;
-  /** Save the returned coordinate before commit. Reconcile it with currentRevision after restart. */
+  /** Save the returned coordinate before commit. Reopen it with resumeRevision after restart. */
   prepareRevision(
     input: GuardedRevision,
     signal?: AbortSignal,
@@ -77,6 +71,11 @@ export type ArtifactSourceScope = Readonly<{
     signal?: AbortSignal,
   ): Promise<PreparedRevision>;
   currentRevision(
+    coordinate: RevisionCoordinate,
+    signal?: AbortSignal,
+  ): Promise<boolean>;
+  /** Reopen the saved signed revision and confirm it is the exact current head. */
+  resumeRevision(
     coordinate: RevisionCoordinate,
     signal?: AbortSignal,
   ): Promise<boolean>;
@@ -110,6 +109,7 @@ type SourceFilter = {
 export type ArtifactSourceTransport = Readonly<{
   principal: SourcePrincipal;
   limits: ArtifactSourceLimits;
+  journal: ArtifactSourceJournal;
   query(filter: SourceFilter, signal: AbortSignal): Promise<Response>;
   command(
     channel: string,
@@ -200,6 +200,7 @@ export function issueArtifactSources(
   const openScope = (
     { channelId, artifactType }: SourceTarget,
     lifetime: AbortSignal,
+    consumerId?: string,
   ) => {
     if (!isIssuedOwner(owner) || lifetime.aborted) return;
     if (!sourceUuid(channelId))
@@ -212,6 +213,7 @@ export function issueArtifactSources(
     const scope = new SourceScope(connection, {
       channel: channelId,
       artifactType,
+      consumerId,
     });
     return { handle: scope.handle(), isCurrent: connection.isCurrent };
   };
@@ -225,6 +227,7 @@ export function issueArtifactSources(
       const opened = openScope(
         scope,
         AbortSignal.any([activation, downstream]),
+        consumer.pluginId,
       );
       if (!opened) return;
       const {
@@ -234,6 +237,7 @@ export function issueArtifactSources(
         operation,
         prepareRevision,
         currentRevision,
+        resumeRevision,
       } = opened.handle;
       return Object.freeze({
         inventory,
@@ -242,6 +246,7 @@ export function issueArtifactSources(
         operation,
         prepareRevision,
         currentRevision,
+        resumeRevision,
         isCurrent: opened.isCurrent,
       });
     },
@@ -250,28 +255,29 @@ export function issueArtifactSources(
 }
 
 type Connection = { source: ArtifactSourceTransport; run: Run };
-type Enrollment = { channel: string; artifactType: string };
-type VerifiedInventory = {
-  event: RelayEvent;
-  startedAt: number;
-  rows: readonly ArtifactSourceRow[];
+type Enrollment = {
+  channel: string;
+  artifactType: string;
+  consumerId: string | undefined;
 };
-
 function requireOperation(id: string) {
   if (!sourceUuid(id)) throw new Error("Invalid artifact source operation ID");
   return id;
 }
 
 class SourceScope {
-  private readonly proofs = new WeakMap<
-    ArtifactSourceProof,
-    VerifiedInventory
-  >();
+  private readonly inventory: SourceInventory;
 
   constructor(
     private readonly connection: Connection,
     private readonly enrollment: Enrollment,
-  ) {}
+  ) {
+    this.inventory = new SourceInventory(
+      connection.run,
+      (signal) => this.readInventory(signal),
+      connection.source.limits.proofSeconds,
+    );
+  }
 
   private get source() {
     return this.connection.source;
@@ -306,32 +312,6 @@ class SourceScope {
     );
   }
 
-  private async inventory(
-    options: InventoryOptions | undefined,
-    signal: AbortSignal,
-  ): Promise<ArtifactSourceInventory> {
-    const { rows, proof: receipt } = await this.readInventory(signal);
-    if (!receipt || (await options?.verifyRows?.(rows, signal)) !== true)
-      return { coverage: "incomplete", rows };
-    signal.throwIfAborted();
-    const proof = Object.freeze({}) as ArtifactSourceProof;
-    this.proofs.set(proof, { ...receipt, rows });
-    return { coverage: "complete", rows, proof };
-  }
-
-  private requireProof(proof: ArtifactSourceProof) {
-    const exact = this.proofs.get(proof);
-    const now = Math.floor(Date.now() / 1_000);
-    if (!exact)
-      throw new Error("A fresh complete artifact source inventory is required");
-    if (
-      now - exact.startedAt >= this.source.limits.proofSeconds ||
-      exact.startedAt > now + 5
-    )
-      throw new Error("The complete artifact source inventory expired");
-    return exact;
-  }
-
   private async operationAt(scope: string, id: string, signal: AbortSignal) {
     return readSourceOperation(
       await this.query(scope, signal, requireOperation(id)),
@@ -341,7 +321,7 @@ class SourceScope {
 
   private async reserve(input: Reservation, signal: AbortSignal) {
     const { operation, resource, mode, proof } = input;
-    const exact = this.requireProof(proof);
+    const exact = await this.inventory.requireProof(proof, signal);
     if (!sourceHash(resource) || !sourceMode(mode))
       throw new Error("Invalid artifact source reservation");
     const scope = await this.scope();
@@ -391,12 +371,15 @@ class SourceScope {
       run,
       source,
       artifactType: this.enrollment.artifactType,
+      consumerId: this.enrollment.consumerId,
       scope: () => this.scope(),
       inventory: (signal) => this.readInventory(signal),
+      operation: async (id, signal) =>
+        this.operationAt(await this.scope(), id, signal),
     });
     const handle: ArtifactSourceScope = {
       inventory: (options) =>
-        run(options?.signal, (active) => this.inventory(options, active)),
+        run(options?.signal, (active) => this.inventory.open(options, active)),
       operation: (id, signal) =>
         run(signal, async (active) =>
           this.operationAt(await this.scope(), id, active),
@@ -405,20 +388,25 @@ class SourceScope {
         run(signal, (active) => this.reserve(input, active)),
       release: (input, signal) =>
         run(signal, (active) => this.release(input, active)),
-      prepareRevision: (input, signal) =>
-        run(signal, (active) =>
+      prepareRevision: (input, signal) => {
+        const { event, binding, proof } = input;
+        const candidate = structuredClone({ event, binding });
+        return run(signal, async (active) =>
           revisions.prepareRevision(
-            input,
-            this.requireProof(input.proof).rows,
+            candidate,
+            (await this.inventory.requireProof(proof, active)).rows,
             active,
           ),
-        ),
+        );
+      },
       prepareAdoption: (input, signal) =>
         run(signal, (active) => revisions.adopt(input, active)),
       prepareUnboundRevision: (event, signal) =>
         run(signal, (active) => revisions.unbound(event, active)),
       currentRevision: (coordinate, signal) =>
         run(signal, (active) => revisions.currentRevision(coordinate, active)),
+      resumeRevision: (coordinate, signal) =>
+        run(signal, (active) => revisions.resume(coordinate, active)),
     };
     return Object.freeze(handle);
   }

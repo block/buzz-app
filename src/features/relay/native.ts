@@ -97,6 +97,8 @@ import {
   ARTIFACT_SOURCE_KIND,
 } from "./artifact-source-protocol";
 import type { ArtifactSourceTransport } from "./artifact-sources";
+import { artifactSourceJournal } from "./artifact-source-journal";
+import { relayPartition } from "./partition";
 import {
   acceptPublish,
   acceptReadStatePublish,
@@ -547,6 +549,9 @@ function nativeArtifactSources({
   const artifactSources: ArtifactSourceTransport = {
     principal,
     limits,
+    journal: artifactSourceJournal(
+      relayPartition(new URL(origin).origin, principal.viewer),
+    ),
     readEvents: transport.query,
     query: (filter, signal) =>
       admitSignedRequest(

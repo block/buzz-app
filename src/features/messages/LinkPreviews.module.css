@@ -36,6 +36,13 @@
 .previews[data-align="end"] {
   justify-content: safe flex-end;
 }
+/* A large card's height never shrinks. The width is definite, not `min(100%,
+   …)`, so a bubble sized to its content still grows to the slot; the row's
+   max-width narrows it to the column. */
+.slot[data-rail-slot="large"] {
+  width: calc(var(--rail-large-height) * var(--rail-ratio));
+  height: var(--rail-large-height);
+}
 .previews:not([data-drawn]) {
   margin: 0;
   padding: 0;
@@ -45,6 +52,10 @@
 .previews[data-sent][data-drawn] {
   margin-block: calc(var(--space-2) - var(--space-1))
     calc(var(--space-4) - var(--space-1));
+}
+/* A large rail below sits a card gap away, as the cards in a rail do. */
+.previews[data-sent][data-drawn]:has(+ [data-large-rail][data-drawn]) {
+  margin-block-end: calc(-1 * var(--space-1));
 }
 .previews:focus {
   outline: none;

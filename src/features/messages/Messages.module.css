@@ -2578,7 +2578,7 @@ html[data-keyboard-navigation] .replyBranchCollapse:focus-visible {
       .relayedRow *,
       :has(> .messageBubble)
     )
-    > :is([data-link-previews], [data-message-attachments])
+    > :is([data-link-previews], [data-large-rail], [data-message-attachments])
     > :first-child,
   .replyItem
     .messageContent:not(:has(> .messageHeader > .byline))

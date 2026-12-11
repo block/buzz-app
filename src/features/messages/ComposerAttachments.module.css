@@ -11,6 +11,10 @@
 .attachments[hidden] {
   display: none;
 }
+/* Large link cards get a rail of their own above the small items. */
+.largeRail:not(:has(> [data-drawn])) {
+  display: none;
+}
 .list {
   /* The rail's small slot, so chips, tiles and link cards share one line. */
   --attachment-chip-height: var(--rail-small-height);

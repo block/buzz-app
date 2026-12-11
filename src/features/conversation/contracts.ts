@@ -212,11 +212,23 @@ export type LinkPreviewProps = Readonly<{
    * link is no longer there as drawn. */
   dismiss?: (() => Promise<void>) | undefined;
   /** The slot the host draws the card in, present only when its renderer
-   * sets `rail`. `small` is 58px tall at the default text size, scaling
-   * with it, and at most 24rem wide, narrowing with the column: a 40px tile,
-   * a one-line title and one caption line, as `ui.SmallCard` draws them.
-   * Absent on hosts that predate it. */
-  size?: "small" | undefined;
+   * sets `rail`, and only a size the renderer's `sizes` declared for the
+   * link. `small` is 58px tall at the default text size, scaling with it,
+   * and at most 24rem wide, narrowing with the column: a 40px tile, a
+   * one-line title and one caption line, as `ui.SmallCard` draws them.
+   * `large` is 15rem tall and as wide as the declared aspect, narrowed to
+   * the column. Absent on hosts that predate it. */
+  size?: "small" | "large" | undefined;
+}>;
+/** What a link's card can draw, from `LinkPreviewRenderer.sizes`. */
+export type CardSizes = Readonly<{
+  /** Can draw the host's small card. */
+  small?: true | undefined;
+  /** Can draw large, at this shape: `aspect` is width over height, held
+   * between 0.6 and 2. */
+  large?: Readonly<{ aspect: number }> | undefined;
+  /** A hint; the host decides. Default `small`. */
+  prefer?: "small" | "large" | undefined;
 }>;
 /** What a link preview has to show: `empty` when it adds nothing the link
  * doesn't already say, `loading` until it knows. */
@@ -261,6 +273,20 @@ export type LinkPreviewRenderer = Readonly<{
    * `dismiss` is present. `ui.SmallCard` follows all of this. Without `rail`,
    * the card keeps the size it draws itself. Hosts that predate it ignore it. */
   rail?: true | undefined;
+  /** The sizes this renderer can draw `url`'s card at. The host calls it
+   * only for links this renderer claimed, where `matches` returned true and
+   * it won on `order`, once per link before the card renders, so it must be
+   * synchronous and side-effect free. Undefined means small only. Honoured
+   * only with `rail`. A card draws large when it can only be large or
+   * prefers large, and small otherwise, whatever the cards beside it draw.
+   * Large cards get a rail of their own apart from the small ones, the
+   * host's file and audio cards included. The composer follows the same
+   * rules. The host passes only a size the card declared, and ignores keys
+   * it doesn't know, so later sizes and hints won't change what an existing
+   * renderer gets. A card that can only be large, where a surface can't fit
+   * large, gets the host's own small link card instead. Buzz 1.0.16 and
+   * later; set `minBuzzVersion` rather than checking. */
+  sizes?: ((url: string) => CardSizes | undefined) | undefined;
 }> &
   (
     | Readonly<{

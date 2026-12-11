@@ -500,7 +500,9 @@ export function apply(ctx: Context) {
 Subscriptions and providers are automatically removed with the calling Cordis
 scope, even if the plugin forgets the returned disposer. The optional third
 subscription argument `{ communities: [...] }` limits observation to exact
-community origins (omit for all; `[]` for none). Filtering happens in the host,
+community origins (omit the key for all; `[]` for none). A present key that is
+not an array, including `undefined` or `null` from JavaScript, observes none.
+Filtering happens in the host,
 not after delivery. In particular, a scoped search subscription does not enable
 query IDs or wire fields for other communities. Check `telemetry.communityScopes === true`
 before relying on filters: older preview hosts can ignore extra subscription
@@ -538,6 +540,60 @@ viewport-intersecting message rows (or a settled empty/error state), never route
 opens. Thread timing is deferred until an equally explicit input boundary is
 available. UI timings carry the community origin captured from the navigation
 owner at the input boundary, not the later selected community.
+
+### Raw search observations (preview)
+
+`ctx.telemetry.subscribe("search", listener)` observes the connected Search
+palette in process. **These events contain raw query text, filter values and
+result identities, including displayed search-supplement identities from other
+plugins.** The host does not redact, persist, export, settle or
+aggregate them. The consuming plugin must own consent and community scoping.
+
+The version-1 union contains `sessionStart`, `queryIssued`, `resultsUpdated`,
+`resultActivated`, and `sessionEnd`. Session scope is `global` or `conversation`;
+query filters also name the effective channel and parsed operators. A committed
+query (including a local/empty query) gets an ephemeral `queryId`. A logical
+message-search evaluation/retry gets a positive `attempt`; its pagination and
+read-budget fallbacks share that attempt. These IDs are not saved or derived
+from text or identity. No search listener means no generated IDs, search clocks,
+event buffers or extra filter fields. Request-topic subscribers alone do not
+activate search observations.
+
+Observed nonempty relay text searches carry the matching `query_id` and `attempt`
+filter extensions; ordinary history/profile/directory reads do not. The native
+and browser hosts preserve them. Server-side recording and joins require a
+relay that explicitly supports and enables these optional fields; client support
+alone does not establish a working join.
+Strict thread-window and artifact-sync routes are not eligible for these fields.
+Never treat a client-supplied ID as authority. A relay-superseded search (HTTP
+409) still follows existing search error handling; the operational request topic
+currently classifies that 4xx as `network`, not a distinct supersession outcome.
+
+Results describe the groups actually displayed, after group selection/clipping.
+`position` is one-based within the displayed group; `belowMessages` means a
+Messages group precedes that group in the current view. `source` is `device`,
+`relay`, `local`, or `unknown`, not the mouse/keyboard trigger. `unknown` is used
+for retained rows from an evaluation that was not observed or no longer matches
+the current query attempt (for example during a retry). Observed filter-only
+relay reads report `relay` even though they carry no text-search correlation
+fields. `eventId` and
+`relayRank` are null when unavailable; relay rank is the one-based returned page
+position before visibility/projection (with a page offset), not a relevance score.
+Only visible returned identities are included in rank metadata. Raw result snapshots can
+change repeatedly as sources finish or rerank; only identical committed
+snapshots are suppressed. Plugins own any settling/analytics policy.
+
+Listener cohort changes retire old observation handles; disabled/replacement
+plugins never receive old query completions. A new cohort starts a fresh
+session on the next committed palette update. If that render is committing an
+older in-flight read, results/activation remain unobserved until a fresh search
+evaluation starts (or the input changes). An opening query with no message
+evaluation (for example an empty palette showing Recents) can report its local
+results and activations immediately; an old relay response never acquires the
+new cohort's query ID. Closing or disposing the palette
+ends its current session. Page-only fallback search while no community/session
+is available is not covered yet. Core makes no server-correlation or exporter
+rollout claim for this preview.
 
 ## Speech providers
 

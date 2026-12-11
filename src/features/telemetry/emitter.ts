@@ -52,11 +52,13 @@ export function createTelemetryEmitter() {
     requests: new Set(),
     livePhase: new Set(),
     ui: new Set(),
+    search: new Set(),
   };
   const revisions: Record<keyof TelemetryTopics, number> = {
     requests: 0,
     livePhase: 0,
     ui: 0,
+    search: 0,
   };
   const providers = new Set<
     Entry<RequestInfo> & { provider: TraceContextProvider }
@@ -82,8 +84,16 @@ export function createTelemetryEmitter() {
       const entry = {
         active: true,
         listener,
-        ...(options?.communities
-          ? { communities: new Set(options.communities) }
+        ...(options != null && Object.hasOwn(options, "communities")
+          ? {
+              communities: new Set(
+                Array.isArray(options.communities)
+                  ? options.communities.filter(
+                      (value): value is string => typeof value === "string",
+                    )
+                  : [],
+              ),
+            }
           : {}),
       };
       entries.add(entry);

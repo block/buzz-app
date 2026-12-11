@@ -1,3 +1,4 @@
+import type { SearchEvent } from "./search-events.ts";
 /** Operational payloads contain no content. The separate search topic is raw and opt-in. */
 export type RequestOperation =
   | "query"
@@ -57,6 +58,7 @@ export type TelemetryTopics = {
   requests: RequestEvent;
   livePhase: LivePhaseEvent;
   ui: UiTimingEvent;
+  search: SearchEvent;
 };
 export type TraceContextProvider = (
   request: RequestInfo,

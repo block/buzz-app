@@ -25,6 +25,8 @@ import { PanelSubview } from "../../src/features/panels/PanelSubview";
 import { FolderOpenIcon } from "../../src/shared/design-system/icons";
 import type { PanelProps } from "../../src/features/panels/service";
 import type { NotificationInput } from "../../src/features/notifications/service";
+import type { SearchEvent } from "../../src/features/telemetry/search-events";
+import type { UiTimingEvent } from "../../src/features/telemetry/events";
 
 function DrillInFixture({ target, context }: PanelProps) {
   const [log, setLog] = useState(false);
@@ -82,6 +84,12 @@ function DrillInFixture({ target, context }: PanelProps) {
 
 declare global {
   interface Window {
+    fixtureUiTimings?: UiTimingEvent[];
+    fixtureSearchEvents?: SearchEvent[];
+    fixtureObserveSearch?: (
+      enabled: boolean,
+      communities?: readonly string[],
+    ) => void;
     fixtureLinkSetup?: (status: "checking" | "ready" | "needs-setup") => void;
     stalePanelClose?: () => void;
     fixtureNavigation?: Navigation;
@@ -248,6 +256,40 @@ function messageLinkFixture(
 }
 
 export const fixturePlugins: readonly BundledPlugin[] = [
+  {
+    manifest: {
+      id: "fixture.telemetry",
+      name: "Telemetry fixture",
+      apiVersion: 1,
+    },
+    module: {
+      inject: ["telemetry"],
+      apply(ctx) {
+        const events: UiTimingEvent[] = [];
+        window.fixtureUiTimings = events;
+        ctx.telemetry?.subscribe("ui", (event) => events.push(event));
+        const searches: SearchEvent[] = [];
+        window.fixtureSearchEvents = searches;
+        let stopSearch: (() => void) | undefined;
+        window.fixtureObserveSearch = (enabled, communities) => {
+          stopSearch?.();
+          stopSearch = enabled
+            ? ctx.telemetry?.subscribe(
+                "search",
+                (event) => searches.push(event),
+                communities ? { communities } : undefined,
+              )
+            : undefined;
+        };
+        ctx.effect(() => () => {
+          stopSearch?.();
+          delete window.fixtureSearchEvents;
+          delete window.fixtureObserveSearch;
+          delete window.fixtureUiTimings;
+        });
+      },
+    },
+  },
   messageLinkFixture("fixture.message-link", "Message link fixture", true),
   messageLinkFixture(
     "fixture.message-link-only",

@@ -474,6 +474,127 @@ access and resolve the link again. Settings resumes an ordinary Channels visit.
 If Settings covered a contributed page, Buzz rechecks the link and preserves the
 page's local state when the same page and route return.
 
+## Telemetry (preview)
+
+Inject `telemetry` to observe operational events independently of developer
+metrics. The host does not collect, persist, export, choose levels or manage
+consent; those are the consuming plugin's responsibility.
+
+```ts
+export const inject = ["telemetry"];
+export function apply(ctx: Context) {
+  ctx.telemetry.subscribe("requests", (event) => {
+    // version: 1, type: "request"; no content, query text or raw errors.
+  });
+  ctx.telemetry.subscribe("livePhase", (event) => {});
+  ctx.telemetry.subscribe("ui", (event) => {}, {
+    communities: ["https://community.example.org"],
+  });
+  ctx.telemetry.registerTraceContextProvider((request) => {
+    // Return undefined unless collection is enabled for request.community.
+    return undefined;
+  });
+}
+```
+
+Subscriptions and providers are automatically removed with the calling Cordis
+scope, even if the plugin forgets the returned disposer. The optional third
+subscription argument `{ communities: [...] }` limits observation to exact
+community origins (omit the key for all; `[]` for none). A present key that is
+not an array, including `undefined` or `null` from JavaScript, observes none.
+Filtering happens in the host,
+not after delivery. In particular, a scoped search subscription does not enable
+query IDs or wire fields for other communities. Check `telemetry.communityScopes === true`
+before relying on filters: older preview hosts can ignore extra subscription
+arguments. A consumer requiring strict scoping must not subscribe on those hosts.
+Changing the allowlist requires
+disposing and replacing the subscription. Events are frozen;
+consumer exceptions never interrupt app work. In-flight operations deliver only
+to the subscriptions present at their start that are still active at completion.
+With no consumer/provider there are no telemetry timers, event buffers, clocks
+or extra wire fields (only the boundary's inactive check).
+
+Providers run synchronously, in registration order. The first valid nonempty
+`{ traceparent?, correlationId? }` wins; throwing/invalid providers fail open.
+`traceparent` accepts lowercase W3C version `00`, nonzero trace/span IDs, and
+exactly 55 characters. `correlationId` accepts 1–128 ASCII letters, digits,
+periods, underscores or hyphens. HTTP sends these as `traceparent` and
+`x-buzz-correlation-id`, scoped to the requested relay; emitted request events
+echo the context. No headers are sent when context is absent. Nostr WebSocket
+frames currently have no negotiated metadata support: providers are not called
+for them, and filters and signed events remain unchanged.
+
+`requests` currently observes renderer-issued native relay HTTP, known finite
+browser broker relay-I/O routes, and native WebSocket AUTH/EVENT/REQ through
+OK/EOSE/CLOSED. Host-owned native uploads/media and browser broker WebSocket
+request/phase forwarding are outside the current preview. HTTP timing ends
+when the host/broker returns its buffered response. Bytes are native response
+UTF-8 bytes, broker Content-Length when available (otherwise zero), or received
+WebSocket frame bytes through completion. These are response bytes, not a
+bandwidth accounting API. HTTP 4xx other than 429 maps to `network`; 429 maps to
+`rate_limited`, and 5xx to `http_5xx`. Live-stream reads are background work.
+`livePhase` currently reports native connect-to-AUTH and AUTH-to-initial-route-settlement timing;
+failed connection attempts do not emit a completed phase. UI timing currently
+covers explicit sidebar click/keyboard channel activation through the first
+viewport-intersecting message rows (or a settled empty/error state), never route-only or mount
+opens. Thread timing is deferred until an equally explicit input boundary is
+available. UI timings carry the community origin captured from the navigation
+owner at the input boundary, not the later selected community.
+
+### Raw search observations (preview)
+
+`ctx.telemetry.subscribe("search", listener)` observes the connected Search
+palette in process. **These events contain raw query text, filter values and
+result identities, including displayed search-supplement identities from other
+plugins.** The host does not redact, persist, export, settle or
+aggregate them. The consuming plugin must own consent and community scoping.
+
+The version-1 union contains `sessionStart`, `queryIssued`, `resultsUpdated`,
+`resultActivated`, and `sessionEnd`. Session scope is `global` or `conversation`;
+query filters also name the effective channel and parsed operators. A committed
+query (including a local/empty query) gets an ephemeral `queryId`. A logical
+message-search evaluation/retry gets a positive `attempt`; its pagination and
+read-budget fallbacks share that attempt. These IDs are not saved or derived
+from text or identity. No search listener means no generated IDs, search clocks,
+event buffers or extra filter fields. Request-topic subscribers alone do not
+activate search observations.
+
+Observed nonempty relay text searches carry the matching `query_id` and `attempt`
+filter extensions; ordinary history/profile/directory reads do not. The native
+and browser hosts preserve them. Server-side recording and joins require a
+relay that explicitly supports and enables these optional fields; client support
+alone does not establish a working join.
+Strict thread-window and artifact-sync routes are not eligible for these fields.
+Never treat a client-supplied ID as authority. A relay-superseded search (HTTP
+409) still follows existing search error handling; the operational request topic
+currently classifies that 4xx as `network`, not a distinct supersession outcome.
+
+Results describe the groups actually displayed, after group selection/clipping.
+`position` is one-based within the displayed group; `belowMessages` means a
+Messages group precedes that group in the current view. `source` is `device`,
+`relay`, `local`, or `unknown`, not the mouse/keyboard trigger. `unknown` is used
+for retained rows from an evaluation that was not observed or no longer matches
+the current query attempt (for example during a retry). Observed filter-only
+relay reads report `relay` even though they carry no text-search correlation
+fields. `eventId` and
+`relayRank` are null when unavailable; relay rank is the one-based returned page
+position before visibility/projection (with a page offset), not a relevance score.
+Only visible returned identities are included in rank metadata. Raw result snapshots can
+change repeatedly as sources finish or rerank; only identical committed
+snapshots are suppressed. Plugins own any settling/analytics policy.
+
+Listener cohort changes retire old observation handles; disabled/replacement
+plugins never receive old query completions. A new cohort starts a fresh
+session on the next committed palette update. If that render is committing an
+older in-flight read, results/activation remain unobserved until a fresh search
+evaluation starts (or the input changes). An opening query with no message
+evaluation (for example an empty palette showing Recents) can report its local
+results and activations immediately; an old relay response never acquires the
+new cohort's query ID. Closing or disposing the palette
+ends its current session. Page-only fallback search while no community/session
+is available is not covered yet. Core makes no server-correlation or exporter
+rollout claim for this preview.
+
 ## Speech providers
 
 The host owns speech to text end to end: the microphone, a WebRTC peer

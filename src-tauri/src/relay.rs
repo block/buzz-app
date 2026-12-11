@@ -708,7 +708,47 @@ pub(crate) fn event_kind(event: &serde_json::Value) -> Result<u16> {
         .ok_or_else(|| "Invalid event kind".into())
 }
 
+/// Optional request correlation. Invalid context is ignored, never a request failure.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TraceContext {
+    traceparent: Option<String>,
+    correlation_id: Option<String>,
+}
+
+impl TraceContext {
+    fn valid(&self) -> bool {
+        let parent = self.traceparent.as_deref().is_none_or(|value| {
+            let bytes = value.as_bytes();
+            bytes.len() == 55
+                && value.starts_with("00-")
+                && bytes[35] == b'-'
+                && bytes[52] == b'-'
+                && [
+                    (&bytes[3..35], true),
+                    (&bytes[36..52], true),
+                    (&bytes[53..55], false),
+                ]
+                .iter()
+                .all(|(part, nonzero)| {
+                    part.iter()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+                        && (!nonzero || part.iter().any(|b| *b != b'0'))
+                })
+        });
+        let correlation = self.correlation_id.as_deref().is_none_or(|value| {
+            !value.is_empty()
+                && value.len() <= 128
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        });
+        parent && correlation && (self.traceparent.is_some() || self.correlation_id.is_some())
+    }
+}
+
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn relay_http(
     host: tauri::State<'_, IdentityHost>,
     fi: tauri::State<'_, FederatedIdentity>,
@@ -717,6 +757,7 @@ pub(crate) async fn relay_http(
     method: String,
     body: Option<String>,
     id: Option<String>,
+    trace_context: Option<TraceContext>,
 ) -> Result<RelayResponse> {
     let url = request_url(&community, &path, &method)?;
     if body.as_ref().is_some_and(|b| b.len() > MAX_BODY)
@@ -759,7 +800,7 @@ pub(crate) async fn relay_http(
             return Err("Invalid outgoing signature".into());
         }
     }
-    let request = send(
+    let request = send_traced(
         host.inner(),
         Some(fi.inner()),
         url,
@@ -767,6 +808,7 @@ pub(crate) async fn relay_http(
         body,
         signed_http(&method, &path),
         MAX_RESPONSE,
+        trace_context.as_ref().filter(|context| context.valid()),
     );
     cancellable(id.as_deref(), &method, &path, request).await
 }
@@ -850,6 +892,30 @@ async fn send(
     authenticated: bool,
     response_limit: usize,
 ) -> Result<RelayResponse> {
+    send_traced(
+        host,
+        fi,
+        url,
+        method,
+        body,
+        authenticated,
+        response_limit,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn send_traced(
+    host: &IdentityHost,
+    fi: Option<&FederatedIdentity>,
+    url: Url,
+    method: &str,
+    body: Option<String>,
+    authenticated: bool,
+    response_limit: usize,
+    trace_context: Option<&TraceContext>,
+) -> Result<RelayResponse> {
     let community = url.clone();
     let result = async {
         let assertion = if authenticated {
@@ -868,6 +934,7 @@ async fn send(
             body,
             authenticated,
             response_limit,
+            trace_context,
         )
         .await
     }
@@ -955,6 +1022,7 @@ pub(crate) fn watch_refusals<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn send_authorized(
     host: &IdentityHost,
     authorization: AuthorizationContext<'_>,
@@ -963,6 +1031,7 @@ async fn send_authorized(
     body: Option<String>,
     authenticated: bool,
     response_limit: usize,
+    trace_context: Option<&TraceContext>,
 ) -> Result<RelayResponse> {
     let mut request = client()?.request(
         reqwest::Method::from_bytes(method.as_bytes()).map_err(|_| "Invalid relay method")?,
@@ -1010,6 +1079,14 @@ async fn send_authorized(
         }
     } else {
         request = request.header("Accept", "application/nostr+json");
+    }
+    if let Some(context) = trace_context.filter(|context| context.valid()) {
+        if let Some(value) = &context.traceparent {
+            request = request.header("traceparent", value);
+        }
+        if let Some(value) = &context.correlation_id {
+            request = request.header("x-buzz-correlation-id", value);
+        }
     }
     if let Some(header) = authorization.assertion.and_then(Authorization::header) {
         request = request.header(HEADER, header);

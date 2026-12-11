@@ -471,10 +471,10 @@ export function useChosenAgent(scope: string) {
  * can tag, becomes the main agent and is saved on this device so it doesn't
  * shift between loads. Without a Bestie, starting a new chat with another
  * agent makes it the choice (`rememberStartedAgent`); tagging agents in an
- * existing chat doesn't. A chosen agent missing for another reason
- * is stood in for without replacing the choice. A requested agent, as when search opens a new chat with it, replaces
- * that choice: it is tagged once it can be, and no other agent stands in for
- * it.
+ * existing chat doesn't. A chosen agent missing for another reason is stood
+ * in for without replacing the choice. A requested agent, as when search
+ * opens a new chat with it, replaces that choice: it is tagged once it can
+ * be, and no other agent stands in for it.
  */
 export function useDefaultAgent(
   session: RelaySession,

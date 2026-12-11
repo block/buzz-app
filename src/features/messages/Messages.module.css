@@ -1654,8 +1654,8 @@ html[data-keyboard-navigation] .fileAttachment:focus-visible {
 .audioAttachment {
   flex-wrap: wrap;
   position: relative;
-  /* The voice note card's footprint, in the composer and in messages. */
-  width: 21rem;
+  /* The rail's small slot width, wherever the card sits outside a rail. */
+  width: 24rem;
   max-width: 100%;
   min-inline-size: 0;
   margin: var(--space-2) 0 0;

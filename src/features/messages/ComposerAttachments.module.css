@@ -331,9 +331,8 @@ html[data-keyboard-navigation] .preview:focus-visible {
   flex-basis: 100%;
 }
 
-/* An audio draft is its player. */
+/* An audio draft is its player, in the small slot every chip takes. */
 .item[data-audio] {
-  width: 21rem;
   padding: 0;
   border: 0;
   background: transparent;

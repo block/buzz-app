@@ -132,18 +132,26 @@ fn beside<R: Runtime>(
 ) -> Option<tauri::PhysicalPosition<i32>> {
     let at = main.outer_position().ok()?;
     let size = main.outer_size().ok()?;
-    let width = i32::try_from(side.outer_size().ok()?.width).ok()?;
+    let own = side.outer_size().ok()?;
+    let width = i32::try_from(own.width).ok()?;
+    let height = i32::try_from(own.height).ok()?;
     let monitor = main.current_monitor().ok()??;
     let area = monitor.work_area();
     let gap = (12.0 * monitor.scale_factor()) as i32;
     let right = at.x + i32::try_from(size.width).ok()? + gap;
     let edge = area.position.x + i32::try_from(area.size.width).ok()?;
-    Some(if right + width <= edge {
-        tauri::PhysicalPosition::new(right, at.y)
+    let bottom = area.position.y + i32::try_from(area.size.height).ok()?;
+    let (x, y) = if right + width <= edge {
+        (right, at.y)
     } else {
         let offset = (48.0 * monitor.scale_factor()) as i32;
-        tauri::PhysicalPosition::new(at.x + offset, at.y + offset)
-    })
+        (at.x + offset, at.y + offset)
+    };
+    // Keep it on the monitor, title bar included, whatever main's position.
+    Some(tauri::PhysicalPosition::new(
+        x.min(edge - width).max(area.position.x),
+        y.min(bottom - height).max(area.position.y),
+    ))
 }
 
 /// Closes the conversation windows with this title. WebKit's `window.close()`

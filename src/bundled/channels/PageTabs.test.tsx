@@ -766,7 +766,7 @@ it.each([false, true])(
 );
 
 it.each(["inline", "side"] as const)(
-  "a workspace's openMessage shows a message where %s threads go, and refuses one the viewer can't read",
+  "a workspace's openMessage shows a message where %s threads go, refuses one the viewer can't read, and closeMessage closes only a sheet",
   (placement) => {
     setThreadPlacementPreference(placement);
     const f = fixture();
@@ -809,7 +809,7 @@ it.each(["inline", "side"] as const)(
         screen.getByRole("region", { name: "Inline thread" }),
       ).toHaveTextContent("root in beta at reply");
       expect(screen.getAllByRole("tablist")).toHaveLength(1);
-      fireEvent.click(screen.getByRole("button", { name: "Close thread" }));
+      act(() => workspace.current?.closeMessage());
       expect(
         screen.queryByRole("region", { name: "Inline thread" }),
       ).toBeNull();
@@ -817,6 +817,7 @@ it.each(["inline", "side"] as const)(
         screen.getByText("conversation in alpha", { exact: false }),
       ).toBeVisible();
     } else {
+      act(() => workspace.current?.closeMessage());
       expect(
         screen.queryByRole("region", { name: "Inline thread" }),
       ).toBeNull();

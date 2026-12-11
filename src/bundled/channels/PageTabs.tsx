@@ -590,9 +590,18 @@ export function PageTabs({
       );
     };
   });
+  const closingMessage = useRef(() => {});
+  useLayoutEffect(() => {
+    closingMessage.current = () => {
+      if (mounted.current && sheetState) closeSheet();
+    };
+  });
   useImperativeHandle(
     workspace?.ref,
-    () => ({ openMessage: (target) => openingMessage.current(target) }),
+    () => ({
+      openMessage: (target) => openingMessage.current(target),
+      closeMessage: () => closingMessage.current(),
+    }),
     [],
   );
   const sheetView =

@@ -258,7 +258,9 @@ viewer can't read that conversation; fall back to `navigation.open` then, and
 on an older host. The sheet belongs to the mounted workspace and adds no
 visit, so Back leaves your page as it would without it; a new `id` or
 `target` starts without it. Threads opened from the workspace's own rows follow the same
-setting.
+setting. `handle.closeMessage()` closes an open sheet as its ✕ does, for a
+control in the sheet that moves the reader to your page underneath, such as a
+"go to card" link; side-pane tabs stay.
 
 For `ctx.agents.ui.Transcript`, give each turn a unique `turnId` that stays the same across reads. Return a new turn when it changes. Leave previously returned turns and their items untouched.
 

@@ -777,6 +777,10 @@ export type ConversationWorkspaceHandle = {
    * workspace can't show it: unmounted, or the viewer can't read that
    * conversation. */
   openMessage(target: WorkspaceMessageTarget): boolean;
+  /** Closes the workspace's inline thread sheet, if one is open, as its ✕
+   * does, so a control in it that moves the reader to the page underneath,
+   * such as a card the page also shows, can reveal it. Side-pane tabs stay. */
+  closeMessage(): void;
 };
 /** A page-owned conversation with the host's reader, composer, and side pane. */
 export type ConversationWorkspaceProps = {

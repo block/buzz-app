@@ -116,16 +116,26 @@ export function completeAdoption(
   }
 }
 
-/** Ends every pending adoption of `pubkey` in `community`, once that agent
- * opened here by any route, so the same name creates again. Another
- * community's record of it is left alone. */
-export function adoptionOpened(pubkey: string, community: string) {
+/** Ends `account`'s pending adoptions of `pubkey` in `community`, once that
+ * agent opened here by any route, so the same name creates again. Another
+ * account's or community's record of it is left alone. */
+export function adoptionOpened(
+  account: readonly [target: string, subject: string],
+  pubkey: string,
+  community: string,
+) {
   try {
     for (let i = localStorage.length - 1; i >= 0; i--) {
       const storageKey = localStorage.key(i);
       if (!storageKey?.startsWith(PENDING)) continue;
       const scope: unknown = JSON.parse(storageKey.slice(PENDING.length));
-      if (!Array.isArray(scope) || scope[3] !== community) continue;
+      if (
+        !Array.isArray(scope) ||
+        scope[0] !== account[0] ||
+        scope[1] !== account[1] ||
+        scope[3] !== community
+      )
+        continue;
       if (
         JSON.parse(localStorage.getItem(storageKey) ?? "null")?.pubkey ===
         pubkey

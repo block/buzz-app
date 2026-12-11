@@ -12,6 +12,7 @@ import {
 import type { AgentType } from "../../../features/agents/service";
 import {
   AdoptExistingAgent,
+  adoptionOpened,
   rememberAdoption,
 } from "../../../features/agents/adopt-existing-agent";
 import type { RelayData } from "../../../features/relay/service";
@@ -236,6 +237,16 @@ export function builderlabType(
       retire: ({ community }) => {
         const { target, subject } = scope();
         retireFirstAgent(target, subject, community);
+      },
+      opened: ({ pubkey, community }) => {
+        // Signed out, the record waits until the account is known again.
+        let account: ReturnType<typeof scope>;
+        try {
+          account = scope();
+        } catch {
+          return;
+        }
+        adoptionOpened([account.target, account.subject], pubkey, community);
       },
       release: ({ pubkey }) => {
         const saved = identity(pubkey);

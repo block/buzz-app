@@ -1369,6 +1369,10 @@ export type RemoteAgentType = Readonly<{
    * another device's claim instead. It names no agent to wait for, so nothing
    * is left to keep it pending. */
   retire?(input: Readonly<{ community: string }>): void;
+  /** Ends the signed-in account's pending adoptions of `pubkey` in
+   * `community`, once that agent opened here, so the same name creates
+   * again. Another account's are left alone. */
+  opened?(input: Readonly<{ pubkey: string; community: string }>): void;
   /** Hands over the owner's attestation (NIP-OA), which the agent attaches to
    * what it signs. The provider publishes its profile with the name and
    * picture it was made with, and starts it. For a first agent that lost the

@@ -5,6 +5,11 @@ import { createAgentClient, type OwnerIdentity } from "../agents/client";
 import type { BuilderlabSession } from "../session";
 import type { RelayData } from "../../../features/relay/service";
 import { builderlabType } from "./index";
+import { sessionTarget } from "../session";
+import {
+  pendingAdoption,
+  rememberAdoption,
+} from "../../../features/agents/adopt-existing-agent";
 
 const pubkey = "ab".repeat(32);
 const relay = {
@@ -1011,4 +1016,23 @@ it("points a saved first agent's setup at the copy the older version replays", a
   );
   expect(saved.registration.storageKey).toBe(ordinarySlotKey());
   expect(saved.registration.key).toBe(h.bodies()[0]?.idempotency_key);
+});
+
+it("ends only the signed-in account's pending adoption of an opened agent in its community", async () => {
+  const h = await fixture();
+  const target = sessionTarget(h.session);
+  const mine = [target, "account-a", "Nova", provision.community] as const;
+  const theirs = [target, "account-b", "Nova", provision.community] as const;
+  const elsewhere = [
+    target,
+    "account-a",
+    "Nova",
+    "wss://other.example",
+  ] as const;
+  for (const scope of [mine, theirs, elsewhere])
+    rememberAdoption(scope, pubkey, "request-1");
+  h.remote.opened?.({ pubkey, community: provision.community });
+  expect(pendingAdoption(mine)).toBeUndefined();
+  expect(pendingAdoption(theirs)).toMatchObject({ pubkey });
+  expect(pendingAdoption(elsewhere)).toMatchObject({ pubkey });
 });

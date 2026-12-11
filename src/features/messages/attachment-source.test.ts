@@ -27,6 +27,26 @@ it.each(["thumb.webp", "emoji.webp", "medium.webp", "large.webp"])(
     ).toBe(true);
   },
 );
+it("recognizes a variant that names its original on the same relay", () => {
+  const hash = "a".repeat(64);
+  const emoji = `https://relay.test/media/${hash}.emoji.webp`;
+  const source = (original: string) =>
+    `buzz-media://localhost/${encodeURIComponent(emoji)}?${new URLSearchParams({ original })}`;
+  expect(
+    isNativeMediaSource(source(`https://relay.test/media/${hash}.gif`)),
+  ).toBe(true);
+  expect(
+    isNativeMediaSource(source(`https://evil.test/media/${hash}.gif`)),
+  ).toBe(false);
+  expect(
+    isNativeMediaSource(
+      source(`https://relay.test/media/${"b".repeat(64)}.gif`),
+    ),
+  ).toBe(false);
+  expect(
+    isNativeMediaSource(source(`https://relay.test/media/${hash}.gif?x=1`)),
+  ).toBe(false);
+});
 it.each([
   `buzz-media://evil.test/${encodeURIComponent(media)}`,
   `buzz-media://localhost/${encodeURIComponent(`https://relay.test/media/${"a".repeat(64)}.medium.png`)}`,

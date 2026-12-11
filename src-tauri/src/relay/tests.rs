@@ -2527,6 +2527,17 @@ fn assert_strict(event: &serde_json::Value, verb: &str, server: &str) {
     assert_eq!(expiration, event["created_at"].as_u64().unwrap() + 60);
 }
 
+/// A whole, cacheable image read with no channel.
+fn image(url: Url, original: Option<Url>) -> MediaRequest {
+    MediaRequest {
+        url,
+        channel: None,
+        range: None,
+        cacheable: true,
+        original,
+    }
+}
+
 #[tokio::test]
 async fn saved_images_are_served_without_a_relay_read_until_cleared() {
     let dir = tempfile::tempdir().unwrap();
@@ -2536,7 +2547,7 @@ async fn saved_images_are_served_without_a_relay_read_until_cleared() {
     let webp = base
         .join(&format!("/media/{}.thumb.webp", "a".repeat(64)))
         .unwrap();
-    let read = || cached_media(&cache, &host, None, webp.clone(), None);
+    let read = || cached_media(&cache, &host, None, image(webp.clone(), None));
     // Concurrent views fetch once; the second waits for the fallback to be
     // saved under the URL that served it, which reads look up next.
     let (first, second) = tokio::join!(read(), read());
@@ -2553,6 +2564,58 @@ async fn saved_images_are_served_without_a_relay_read_until_cleared() {
 }
 
 #[tokio::test]
+async fn a_variant_read_uses_the_original_an_older_build_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = MediaCache::new(Some(dir.path().into()));
+    let host = IdentityHost::fixture();
+    let (base, paths) = variant_server(&["503 Service Unavailable"]);
+    let hash = "a".repeat(64);
+    let original = base.join(&format!("/media/{hash}.gif")).unwrap();
+    let emoji = base.join(&format!("/media/{hash}.emoji.webp")).unwrap();
+    cache
+        .put(&original, None, cache.ticket(), "image/gif", b"saved gif")
+        .unwrap();
+    let response = cached_media(&cache, &host, None, image(emoji, Some(original)))
+        .await
+        .unwrap();
+    assert_eq!(response.body(), b"saved gif");
+    assert_eq!(response.headers()["content-type"], "image/gif");
+    assert!(paths.lock().unwrap().is_empty());
+}
+
+#[test]
+fn media_requests_name_the_original_only_for_the_same_blob() {
+    let hash = "a".repeat(64);
+    let encode = |url: &str| {
+        percent_encoding::utf8_percent_encode(url, percent_encoding::NON_ALPHANUMERIC).to_string()
+    };
+    let variant = encode(&format!("https://relay.test/media/{hash}.emoji.webp"));
+    let original = |url: &str| {
+        let request = tauri::http::Request::get(format!(
+            "buzz-media://localhost/{variant}?original={}",
+            encode(url)
+        ))
+        .body(Vec::new())
+        .unwrap();
+        media_request(&request)
+            .ok()
+            .unwrap()
+            .original
+            .map(String::from)
+    };
+    let gif = format!("https://relay.test/media/{hash}.gif");
+    assert_eq!(original(&gif).as_deref(), Some(gif.as_str()));
+    assert_eq!(
+        original(&format!("https://other.test/media/{hash}.gif")),
+        None
+    );
+    assert_eq!(
+        original(&format!("https://relay.test/media/{}.gif", "b".repeat(64))),
+        None
+    );
+}
+
+#[tokio::test]
 async fn a_read_waiting_through_a_purge_does_not_save_its_image() {
     let dir = tempfile::tempdir().unwrap();
     let cache = MediaCache::new(Some(dir.path().into()));
@@ -2562,7 +2625,12 @@ async fn a_read_waiting_through_a_purge_does_not_save_its_image() {
         .join(&format!("/media/{}.jpg", "a".repeat(64)))
         .unwrap();
     let held = cache.turn(&photo, None).await;
-    let mut waiting = std::pin::pin!(cached_media(&cache, &host, None, photo.clone(), None));
+    let mut waiting = std::pin::pin!(cached_media(
+        &cache,
+        &host,
+        None,
+        image(photo.clone(), None)
+    ));
     assert!(futures_util::poll!(waiting.as_mut()).is_pending());
     cache.clear(&base).unwrap();
     drop(held);

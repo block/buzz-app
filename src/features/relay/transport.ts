@@ -328,7 +328,9 @@ const VARIANTS: Readonly<Record<MediaSize, string>> = {
 /** Third-party https images load directly; relay-hosted media needs a signed read. */
 export function mediaUrl(
   url: string,
-  relayProxy: ((url: string, channel?: string | null) => string) | undefined,
+  relayProxy:
+    | ((url: string, channel?: string | null, original?: string) => string)
+    | undefined,
   relayOrigin: string | undefined,
   size?: MediaSize,
   channel?: string | null,
@@ -344,7 +346,10 @@ export function mediaUrl(
           `/$1.${VARIANTS[size]}`,
         )
       : still;
-    return relayProxy?.(media, channel);
+    // Older builds loaded these sizes from the original URL and saved them
+    // under it; thumbnails were always the thumbnail.
+    const original = size && size !== "small" ? still : undefined;
+    return relayProxy?.(media, channel, original);
   }
   return /^https:\/\//.test(url) ? url : undefined;
 }
@@ -356,8 +361,9 @@ export interface Signer {
   /** Native hosts sign and send `PUT /upload` for these exact bytes. */
   upload?(file: File, signal: AbortSignal): Promise<Response>;
   /** Native hosts serve relay `/media/` URLs through an authenticated proxy,
-   * and save images by channel when given one. Null bypasses the cache. */
-  media?(url: string, channel?: string | null): string;
+   * and save images by channel when given one. Null bypasses the cache. A
+   * variant read names its `original`, which older builds saved. */
+  media?(url: string, channel?: string | null, original?: string): string;
   /** Hosts check incoming BIP-340 signatures off the main thread. */
   verifySignatures: SignatureVerifier;
 }

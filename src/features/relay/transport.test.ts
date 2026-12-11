@@ -5,6 +5,7 @@ import {
   connectSignedTransport,
   acceptPublish,
   acceptReadStatePublish,
+  mediaUrl,
 } from "./transport";
 import {
   ReadStateTimestampRejected,
@@ -571,6 +572,19 @@ it("requests relay thumbnails only for small media", async () => {
   expect(transport.media("https://images.example/avatar.png", "small")).toBe(
     "https://images.example/avatar.png",
   );
+});
+
+it("names the original beside a variant for the host's saved copies", () => {
+  const proxy = vi.fn((url: string) => url);
+  const original = `https://relay.test/media/${"1".repeat(64)}.gif`;
+  mediaUrl(original, proxy, "https://relay.test", "emoji", "c");
+  mediaUrl(original, proxy, "https://relay.test", "small", "c");
+  mediaUrl(original, proxy, "https://relay.test", undefined, "c");
+  expect(proxy.mock.calls).toEqual([
+    [original.replace(".gif", ".emoji.webp"), "c", original],
+    [original.replace(".gif", ".thumb.webp"), "c", undefined],
+    [original, "c", undefined],
+  ]);
 });
 
 it("loads the still image of a desktop animated avatar", async () => {

@@ -1580,15 +1580,15 @@ async fn serve_media_request(
     fi: Option<&FederatedIdentity>,
     request: MediaRequest,
 ) -> std::result::Result<tauri::http::Response<Vec<u8>>, u16> {
+    if request.cacheable && request.range.is_none() {
+        return cached_media(cache, host, fi, request).await;
+    }
     let MediaRequest {
         url,
-        channel,
         range,
         cacheable,
+        ..
     } = request;
-    if cacheable && range.is_none() {
-        return cached_media(cache, host, fi, url, channel).await;
-    }
     let (_, mut response) = serve_media(host, fi, url, range).await?;
     if !cacheable {
         response.headers_mut().insert(
@@ -1606,15 +1606,22 @@ async fn cached_media(
     cache: &MediaCache,
     host: &IdentityHost,
     fi: Option<&FederatedIdentity>,
-    url: Url,
-    channel: Option<String>,
+    request: MediaRequest,
 ) -> std::result::Result<tauri::http::Response<Vec<u8>>, u16> {
+    let MediaRequest {
+        url,
+        channel,
+        original,
+        ..
+    } = request;
     // Taken before waiting for the turn, so a purge while this read waits
     // keeps it from saving into the folder the purge dropped.
     let ticket = cache.ticket();
     let turn = cache.turn(&url, channel.as_deref()).await;
     let read = cache.clone();
-    let keys = [Some(url.clone()), fallback(&url)];
+    // Builds before variants saved each image under its original URL; that
+    // copy serves a variant read offline.
+    let keys = [Some(url.clone()), original, fallback(&url)];
     let from = channel.clone();
     if let Ok(Some((kind, body))) = tauri::async_runtime::spawn_blocking(move || {
         keys.iter()
@@ -2230,6 +2237,8 @@ struct MediaRequest {
     range: Option<(u64, u64)>,
     /// Draft previews have no channel to evict from (`?cache=no-store`).
     cacheable: bool,
+    /// The URL the message names, when `url` is a variant of it (`?original=`).
+    original: Option<Url>,
 }
 
 fn media_request(
@@ -2253,11 +2262,17 @@ fn media_request(
         .find(|(key, _)| key == "channel")
         .map(|(_, value)| value.into_owned())
         .filter(|channel| !channel.is_empty());
+    let original = query
+        .clone()
+        .find(|(key, _)| key == "original")
+        .and_then(|(_, value)| media_url(&value))
+        .filter(|original| same_blob(original, &url));
     Ok(MediaRequest {
+        cacheable: !query.any(|(key, value)| key == "cache" && value == "no-store"),
         url,
         channel,
         range,
-        cacheable: !query.any(|(key, value)| key == "cache" && value == "no-store"),
+        original,
     })
 }
 
@@ -2344,6 +2359,12 @@ fn media_url(target: &str) -> Option<Url> {
         && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
         && extension_ok)
         .then_some(url)
+}
+
+/// Both URLs name one blob on one relay.
+fn same_blob(a: &Url, b: &Url) -> bool {
+    let hash = |url: &Url| url.path().get(..71).map(str::to_owned);
+    a.origin() == b.origin() && hash(a) == hash(b)
 }
 
 /// One `bytes=START-[END]` range, bounded so a response fits one buffer.

@@ -124,6 +124,7 @@ export function InlineThreadSheet({
   tall,
   seen,
   close,
+  leavesFocus,
   moveToTab,
   onResolvedRoot,
 }: {
@@ -148,6 +149,8 @@ export function InlineThreadSheet({
   seen?: Seen | undefined;
   /** Explicit close: ✕, Escape or the scrim. */
   close(): void;
+  /** True when the sheet's owner closes it and moves focus itself. */
+  leavesFocus?: (() => boolean) | undefined;
   /** Moves the thread to a side-pane tab. */
   moveToTab(): void;
   /** The thread's verified root, which a link to one of its replies names
@@ -208,6 +211,7 @@ export function InlineThreadSheet({
           if (!next) close();
         }}
         host={host}
+        leavesFocus={leavesFocus}
         title="Thread"
         // The reader runs beneath the header, so the header names where the
         // thread lives, as a thread tab does above its history.

@@ -245,6 +245,27 @@ draft keeps its own recipients. Conversations opened beside the main tab, and
 the same thread shown in Channels, keep their usual seed. Older hosts ignore
 the prop.
 
+Check `ctx.conversation.workspaceSlots?.openMessage === true` before passing a
+`ref` to `ui.Workspace` to show a message without leaving your page, as from a
+card's "Open source message" control. The ref gets a
+`ConversationWorkspaceHandle`; call
+`handle.openMessage({ channelId, messageId, threadRootId? })` with the same
+fields as a `conversation` navigation target. The workspace shows the message's
+thread where the viewer's **Open threads in** setting puts threads opened in
+it: under **Inline**, in a sheet over the main composer, which closes back to
+your page as it was (scroll, cards, aside); otherwise, or when a tab already
+shows the thread, in a side-pane tab. The thread may belong to another
+conversation the viewer can read; its sheet names that conversation. Without
+`threadRootId` the message reads as its thread's root until the thread finds
+the real one. The call returns `false` when the workspace isn't mounted or the
+viewer can't read that conversation; fall back to `navigation.open` then, and
+on an older host. The sheet belongs to the mounted workspace and adds no
+visit, so Back leaves your page as it would without it; a new `id` or
+`target` starts without it. Threads opened from the workspace's own rows follow the same
+setting. `handle.closeMessage()` closes an open sheet for a control in it that moves
+the reader to your page underneath, such as a "go to card" link. Unlike ✕, it
+leaves focus to you, so move it to what you reveal; side-pane tabs stay.
+
 For `ctx.agents.ui.Transcript`, give each turn a unique `turnId` that stays the same across reads. Return a new turn when it changes. Leave previously returned turns and their items untouched.
 
 To refresh plugin-owned data whenever the owner chooses ordinary **Reload Buzz**,

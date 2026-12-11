@@ -23,9 +23,6 @@ const REPAIR_MS = 60_000;
  * refuses every saved checkpoint after any access change in the community,
  * which can be each minute; each refusal needs a full pass. */
 export const FULL_PASS_INTERVAL_MS = 10 * 60_000;
-/** Wait before a collection asks again while another collection's full pass
- * runs. */
-const FULL_PASS_BUSY_MS = 5_000;
 type Group = {
   key: string;
   scope: string;
@@ -40,10 +37,18 @@ export function provideArtifactStoreSync(
   storage: ArtifactStorageService,
 ) {
   const groups = new Map<string, Group>();
-  // One full pass at a time across collections, and the time each
-  // collection's last full pass completed, kept past a group's end.
+  // One full pass at a time across collections, given in the order they ask,
+  // and the time each collection's last full pass completed, kept past a
+  // group's end.
   let fullPassRunning = false;
+  const fullPassQueue: Group[] = [];
   const fullPassDone = new Map<string, number>();
+  const leaveFullPassQueue = (group: Group) => {
+    const index = fullPassQueue.indexOf(group);
+    if (index < 0) return;
+    fullPassQueue.splice(index, 1);
+    if (index === 0 && !fullPassRunning) fullPassQueue[0]?.request();
+  };
   function ensureGroup(
     viewer: string,
     relay: string,
@@ -140,22 +145,25 @@ export function provideArtifactStoreSync(
         deferredUntil = done + FULL_PASS_INTERVAL_MS;
         return;
       }
-      if (fullPassRunning) {
-        deferredUntil =
-          now +
-          FULL_PASS_BUSY_MS +
-          Math.floor(Math.random() * FULL_PASS_BUSY_MS);
+      if (fullPassRunning || (fullPassQueue[0] ?? group) !== group) {
+        if (!fullPassQueue.includes(group)) fullPassQueue.push(group);
         return;
       }
       fullPassRunning = true;
+      leaveFullPassQueue(group);
       admitted = true;
       let released = false;
       return () => {
         if (released) return;
         released = true;
         fullPassRunning = false;
+        fullPassQueue[0]?.request();
       };
     };
+    // A queued collection waits for its turn, which wakes it.
+    const queued = () =>
+      fullPassQueue.includes(group) &&
+      (fullPassRunning || fullPassQueue[0] !== group);
     const active = () => {
       const now = ctx.relay.snapshot();
       return (
@@ -206,6 +214,7 @@ export function provideArtifactStoreSync(
         schedule(notBefore - Date.now());
         return;
       }
+      if (!dirty.size && queued()) return;
       if (!dirty.size && Date.now() < deferredUntil) {
         schedule(deferredUntil - Date.now());
         return;
@@ -225,9 +234,10 @@ export function provideArtifactStoreSync(
       ]);
       running = (async () => {
         try {
-          if (requested && Date.now() >= deferredUntil) {
+          if (requested && Date.now() >= deferredUntil && !queued()) {
             requested = false;
             admitted = false;
+            let deferred = false;
             try {
               await reconcileArtifactDelta(
                 reader,
@@ -239,7 +249,11 @@ export function provideArtifactStoreSync(
               if (admitted) fullPassDone.set(group.key, Date.now());
             } catch (error) {
               requested = true;
+              deferred = error instanceof ArtifactFullPassDeferred;
               throw error;
+            } finally {
+              // A turn not taken passes to the next collection.
+              if (!deferred) leaveFullPassQueue(group);
             }
           }
           const ids = [...dirty].slice(
@@ -362,6 +376,7 @@ export function provideArtifactStoreSync(
       stopLive();
       stopWrites();
       group.request = () => {};
+      leaveFullPassQueue(group);
       await running;
     }
   }

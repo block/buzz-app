@@ -741,7 +741,7 @@ const newPass = (): ArtifactFullPass => ({
   startedAt: undefined,
   seen: new Set(),
 });
-it("keeps the refused checkpoint and every row when a full pass is deferred", async () => {
+it("keeps every row and drops the refused checkpoint when a full pass is deferred", async () => {
   const h = setup();
   h.rows.set(id, {
     record: { id, channelId: channel, availability: { state: "available" } },
@@ -755,23 +755,24 @@ it("keeps the refused checkpoint and every row when a full pass is deferred", as
   );
   const admitFullPass = vi.fn(() => undefined);
   const pass = newPass();
-  await expect(
+  const run = () =>
     reconcileArtifactDelta(
       h.reader,
       h.collection as unknown as HostArtifactCollection,
       "test.task",
       h.controller.signal,
       { reportFailure: true, admitFullPass, pass },
-    ),
-  ).rejects.toBeInstanceOf(ArtifactFullPassDeferred);
-  expect(admitFullPass).toHaveBeenCalledWith(true);
+    );
+  await expect(run()).rejects.toBeInstanceOf(ArtifactFullPassDeferred);
+  expect(pass.refused).toBe(old);
+  // A try that is deferred again sends nothing to the relay.
+  await expect(run()).rejects.toBeInstanceOf(ArtifactFullPassDeferred);
+  expect(admitFullPass.mock.calls).toEqual([[true], [true]]);
   expect(h.reader.delta).toHaveBeenCalledOnce();
   expect(h.reader.current).not.toHaveBeenCalled();
   expect(h.collection.setRefreshError).not.toHaveBeenCalled();
   expect(h.collection.completeRefresh).not.toHaveBeenCalled();
   expect(h.rows.get(id)?.record.availability.state).toBe("available");
-  // The next try sends the refused checkpoint again and asks again.
-  expect(pass.refused).toBeUndefined();
 });
 it("continues a failed full pass from its last committed page on the next try", async () => {
   const h = setup(null);
@@ -848,7 +849,7 @@ it("continues the pass after a reset without sending the refused checkpoint agai
     { cursor: "second" },
     { cursor: "second" },
   ]);
-  expect(options.admitFullPass.mock.calls).toEqual([[true], [false]]);
+  expect(options.admitFullPass.mock.calls).toEqual([[true], [true]]);
   expect(h.collection.completeRefresh).toHaveBeenCalledOnce();
   expect(h.collection.completeRefresh).toHaveBeenCalledWith(
     expect.anything(),

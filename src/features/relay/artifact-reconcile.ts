@@ -287,7 +287,7 @@ export async function reconcileArtifactCurrent(
   }
 }
 /** A full pass that the caller does not admit now; it tries again later. The
- * saved checkpoint and rows stay as they are. */
+ * saved rows stay as they are, and a refused checkpoint is not sent again. */
 export class ArtifactFullPassDeferred extends Error {
   constructor() {
     super("Artifact full pass deferred");
@@ -350,7 +350,7 @@ export async function reconcileArtifactDelta(
     if (!release) throw new ArtifactFullPassDeferred();
   };
   try {
-    if (recovery) admit(false);
+    if (recovery) admit(pass.refused !== undefined);
     let next: string;
     while (true) {
       let cursor = recovery ? pass.cursor : undefined;
@@ -432,13 +432,13 @@ export async function reconcileArtifactDelta(
           recovery
         )
           throw error;
-        // A deferred pass leaves the refused checkpoint unmarked, so the
-        // next try sends it again and asks for admission again.
-        admit(true);
+        // Mark the refused checkpoint before admission: a deferred pass
+        // resumes from here and does not send it again.
         checkpoint = undefined;
         recovery = true;
         restart(pass);
         pass.refused = expected ?? undefined;
+        admit(true);
       }
     }
     if (recovery)

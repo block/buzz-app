@@ -640,3 +640,129 @@ it("bounds full passes when the relay refuses every saved checkpoint", async () 
   }
   expect(mostRunning).toBe(1);
 });
+
+it.each([{ count: 1 }, { count: 20 }, { count: 3, close: "c1" }])(
+  "sends a refused checkpoint once and gives each of $count collections one full pass in turn (closed: $close)",
+  async ({ count, close }: { count: number; close?: string }) => {
+    const actual = await vi.importActual<typeof import("./artifact-reconcile")>(
+      "./artifact-reconcile",
+    );
+    vi.mocked(reconcileArtifactDelta).mockImplementation(
+      actual.reconcileArtifactDelta,
+    );
+    const passMs = 60_000;
+    const sent: { name: string; at: number; position: string }[] = [];
+    let running = 0;
+    let mostRunning = 0;
+    const reader = {
+      delta: vi.fn(
+        async (
+          query: { "#type": string[] },
+          position: { checkpoint?: string; cursor?: string },
+        ) => {
+          const name = query["#type"][0]?.replace("test.", "") ?? "";
+          const full =
+            position.checkpoint === undefined && position.cursor === undefined;
+          sent.push({
+            name,
+            at: Date.now(),
+            position: full ? "full" : (position.checkpoint ?? "cursor"),
+          });
+          // One access change before the first read: the relay refuses every
+          // checkpoint issued before it and accepts the later ones.
+          if (position.checkpoint === "old")
+            throw new ArtifactIncrementalError(
+              "incremental_reset",
+              "Reset",
+              "policy_changed",
+              409,
+            );
+          if (full) {
+            running++;
+            mostRunning = Math.max(mostRunning, running);
+            await new Promise((resolve) => setTimeout(resolve, passMs));
+            running--;
+          }
+          return {
+            startedAt: "2026-10-21T12:00:00Z",
+            overlapSeconds: 120,
+            changes: [],
+            nextCursor: null,
+            checkpoint: `new-${name}`,
+          };
+        },
+      ),
+      current: vi.fn(),
+    };
+    const h = setup(reader);
+    const start = Date.now();
+    // Varied jitter as in a live client: a fixed value hides which waiting
+    // collection takes a free slot.
+    let seed = 7;
+    vi.mocked(Math.random).mockImplementation(() => {
+      seed = (seed * 48_271) % 2_147_483_647;
+      return seed / 2_147_483_647;
+    });
+    const names = Array.from({ length: count }, (_, index) => `c${index}`);
+    const saved = new Map<string, string>();
+    const setRefreshError = vi.fn(async () => {});
+    const closers = new Map<string, AbortController>();
+    for (const name of names) {
+      saved.set(
+        name,
+        JSON.stringify({ protocol: "incremental-v1", checkpoint: "old" }),
+      );
+      const { controller } = h.add(1, {
+        name,
+        collection: {
+          checkpoint: async () => saved.get(name) ?? null,
+          beginRefresh: async (source: string) => ({
+            source,
+            generation: "generation",
+          }),
+          knownIds: async () => ({ ids: [] }),
+          applyBatch: async () => {},
+          setRefreshError,
+          completeRefresh: async (
+            _refresh: unknown,
+            checkpoint: { next: string },
+          ) => {
+            saved.set(name, checkpoint.next);
+          },
+        },
+      });
+      closers.set(name, controller);
+    }
+    if (close) {
+      // A collection closes while it waits for its turn.
+      await vi.advanceTimersByTimeAsync(passMs / 2);
+      closers.get(close)?.abort();
+    }
+    await vi.advanceTimersByTimeAsync(count * passMs + 5 * 60_000);
+    const open = names.filter((name) => name !== close);
+    const refused = (name: string) =>
+      sent.filter((read) => read.name === name && read.position === "old");
+    expect(
+      Object.fromEntries(names.map((name) => [name, refused(name).length])),
+    ).toEqual(Object.fromEntries(names.map((name) => [name, 1])));
+    // One full pass each, in the order the relay refused them, one at a time.
+    const order = [...open].sort(
+      (a, b) => (refused(a)[0]?.at ?? 0) - (refused(b)[0]?.at ?? 0),
+    );
+    const full = sent.filter((read) => read.position === "full");
+    expect(full.map((read) => read.name)).toEqual(order);
+    expect(mostRunning).toBe(1);
+    // The last collection waits only for the passes ahead of it.
+    expect((full.at(-1)?.at ?? Infinity) - start).toBeLessThanOrEqual(
+      (open.length - 1) * passMs + 1_000,
+    );
+    for (const name of open)
+      expect(saved.get(name)).toBe(
+        JSON.stringify({
+          protocol: "incremental-v1",
+          checkpoint: `new-${name}`,
+        }),
+      );
+    expect(setRefreshError).not.toHaveBeenCalled();
+  },
+);

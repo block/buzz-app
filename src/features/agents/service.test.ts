@@ -17331,6 +17331,56 @@ describe("a first agent's greeting marker, saved by the Bestie listener", () => 
       expect(unfinishedEntries(storage)).toEqual([]);
     });
 
+    it("resumes a first agent's creation retried as one, leaving an ordinary setup of the same name", async () => {
+      browserStorage();
+      const storage = memoryStorage();
+      const ordinary = "8".repeat(64);
+      const before = await process(storage);
+      before.remote.provision.mockResolvedValueOnce({ pubkey: ordinary });
+      before.remote.activate.mockRejectedValueOnce(new Error("offline"));
+      await expect(
+        before.service.create({ type: "example/cloud", name: "My agent" }),
+      ).rejects.toThrow("offline");
+      before.remote.activate.mockRejectedValueOnce(new Error("offline"));
+      await expect(
+        before.service.create({
+          type: "example/cloud",
+          name: "My agent",
+          firstAgent: true,
+        }),
+      ).rejects.toThrow("offline");
+      await stable.writeUnfinished(storage, stable.readUnfinished(storage));
+      expect(unfinishedEntries(storage)).toEqual([
+        expect.objectContaining({ pubkey: ordinary }),
+        expect.not.objectContaining({ firstAgent: true }),
+      ]);
+      const after = await process(storage);
+      await vi.waitFor(() =>
+        expect(after.service.find(hostedKey)?.unfinished).toBe(true),
+      );
+      // The provider replays the first agent's saved request.
+      after.remote.provision.mockResolvedValue({
+        pubkey: hostedKey,
+        firstAgent: true,
+      });
+      const agent = await after.service.create({
+        type: "example/cloud",
+        name: "My agent",
+        firstAgent: true,
+      });
+      expect(agent.pubkey).toBe(hostedKey);
+      expect(after.remote.provision).toHaveBeenCalledOnce();
+      expect(after.remote.activate).toHaveBeenCalledWith(
+        expect.objectContaining({ pubkey: hostedKey }),
+      );
+      expect(greets(hostedKey)).toBe(true);
+      expect(receipt(hostedKey)).not.toBeNull();
+      expect(unfinishedEntries(storage)).toEqual([
+        expect.objectContaining({ pubkey: ordinary, name: "My agent" }),
+      ]);
+      expect(after.service.find(ordinary)?.unfinished).toBe(true);
+    });
+
     it("saves the greeting of the agent another device won the first agent with", async () => {
       const { storage, after } = await firstThenStable();
       after.choosable.push(winner);

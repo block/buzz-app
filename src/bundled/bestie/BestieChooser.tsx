@@ -109,6 +109,10 @@ export function BestieChooser({
     setSaving(true);
     setError("");
     try {
+      // The claimed agent's greeted DM is kept before it is chosen, as the
+      // claim it came from goes once it is.
+      if (reservation.current.agent === pubkey)
+        rememberGreeted(pubkey, reservation.current.channel);
       await chooseDefaultAgent(session, scope, pubkey);
       if (adopting.current?.pubkey === pubkey)
         completeAdoption(adopting.current);

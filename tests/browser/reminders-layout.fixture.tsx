@@ -56,7 +56,7 @@ const initialState: RemindersState = Object.freeze({
       notBefore: now - (demo ? 60 : 400 * 86400),
       status: "pending" as const,
       target: target("b"),
-      label: "reply",
+      label: "to-do",
     },
     {
       id: "unbroken",
@@ -86,7 +86,7 @@ const initialState: RemindersState = Object.freeze({
             notBefore: now + 10800,
             status: "pending" as const,
             target: { ...target("e"), preview: "Share the final designs" },
-            label: "reply",
+            label: "to-do",
           },
           {
             id: "runbook",
@@ -97,7 +97,7 @@ const initialState: RemindersState = Object.freeze({
               ...target("f"),
               preview: "Rollback runbook for the relay deploy window",
             },
-            label: "bookmark",
+            label: "keep",
           },
         ]
       : []),

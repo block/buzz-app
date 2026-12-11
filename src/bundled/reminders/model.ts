@@ -89,38 +89,45 @@ export type SavedLabel = Readonly<{
   /** The stable id stored on the reminder. */
   id: string;
   name: string;
-  /** When a message belongs here, for people and the Decision Model. */
+  /** A few words under the name in the label picker, for people. */
+  hint: string;
+  /** When a message belongs here, for the Decision Model. Tuned against an
+   * eval set: change it with a test run, not only for copy. */
   description: string;
   /** The categorical hue of the label's dot. */
   color: "orange" | "blue" | "purple" | "green" | "amber";
 }>;
 
-/** The labels every saved message can be filed under. */
+/** The labels every saved message can be filed under, by who owes whom. */
 export const DEFAULT_LABELS: readonly SavedLabel[] = [
   {
-    id: "reply",
-    name: "Reply later",
+    id: "to-do",
+    name: "To-do",
+    hint: "You owe someone",
     description:
-      "Someone is waiting on me: a direct question, a review request, or an ask with a deadline.",
+      "I owe someone something: answer their question, make a decision, review or approve their work, or do a task they asked of me.",
     color: "orange",
   },
   {
-    id: "read-later",
-    name: "Read later",
+    id: "follow-up",
+    name: "Follow up",
+    hint: "Someone owes you",
     description:
-      "Something to read when I have time: a long update, a request for feedback, a design doc or a thread to catch up on.",
+      "Someone else owes me something: I asked a question, sent a PR or request, or handed off work, and I want to check it got done.",
     color: "blue",
   },
   {
-    id: "bookmark",
-    name: "Bookmark",
+    id: "keep",
+    name: "Keep",
+    hint: "Read or look up later",
     description:
-      "Something to find again: a runbook, reference doc, decision, announcement or link.",
+      "Nothing is owed either way: an update, analysis, decision, fact, link, command or how-to to read or look up later.",
     color: "purple",
   },
 ];
 
-/** The label a reminder is filed under, or undefined when unlabeled or unknown here. */
+/** The label a reminder is filed under, or undefined when unlabeled or the
+ * label is one this build doesn't offer, such as a retired default. */
 export const labelOf = (reminder: Reminder) =>
   DEFAULT_LABELS.find((label) => label.id === reminder.label);
 

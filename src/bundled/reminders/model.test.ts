@@ -104,13 +104,13 @@ describe("due reminders", () => {
 
 describe("saved groups", () => {
   const items = [
-    reminder({ id: "later", notBefore: 3000, label: "reply" }),
-    reminder({ id: "zero", notBefore: 0, label: "bookmark" }),
-    reminder({ id: "overdue", notBefore: 500, label: "reply" }),
-    reminder({ id: "undated-old", createdAt: 1, label: "bookmark" }),
+    reminder({ id: "later", notBefore: 3000, label: "to-do" }),
+    reminder({ id: "zero", notBefore: 0, label: "keep" }),
+    reminder({ id: "overdue", notBefore: 500, label: "to-do" }),
+    reminder({ id: "undated-old", createdAt: 1, label: "keep" }),
     reminder({ id: "undated-new", createdAt: 2 }),
     reminder({ id: "custom", createdAt: 3, label: "travel" }),
-    reminder({ id: "done", status: "done", createdAt: 1, label: "reply" }),
+    reminder({ id: "done", status: "done", createdAt: 1, label: "to-do" }),
     reminder({ id: "dismissed", status: "cancelled", createdAt: 2 }),
   ];
   const ids = (filter: string) =>
@@ -127,19 +127,19 @@ describe("saved groups", () => {
   });
 
   it("filters by label, leaving unlabeled and unknown labels under All only", () => {
-    expect(ids("reply")).toEqual([
+    expect(ids("to-do")).toEqual([
       ["Due now", ["overdue"]],
       ["Later", ["later"]],
     ]);
-    expect(ids("bookmark")).toEqual([
+    expect(ids("keep")).toEqual([
       ["Due now", ["zero"]],
       ["Later", ["undated-old"]],
     ]);
     expect(savedCounts(items)).toEqual({
       all: 6,
-      reply: 2,
-      "read-later": 0,
-      bookmark: 2,
+      "to-do": 2,
+      "follow-up": 0,
+      keep: 2,
       completed: 2,
     });
   });

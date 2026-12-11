@@ -2,7 +2,7 @@
   "id": "buzz.reminders",
   "name": "Saved",
   "apiVersion": 1,
-  "description": "Save messages under Reply later, Read later or Bookmark, and get reminded when they are due.",
+  "description": "Save messages under To-do, Follow up or Keep, and get reminded when they are due.",
   "discovery": {
     "category": "productivity",
     "tags": ["tasks"]

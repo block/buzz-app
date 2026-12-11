@@ -179,6 +179,22 @@
   color: var(--text-subtle);
 }
 
+/* A label picker row: the name, and a quiet hint under it. */
+.option {
+  display: grid;
+  gap: var(--space-half);
+}
+
+/* Matches the menu icon box, held to the name's line, not the pair's middle. */
+.optionDot {
+  display: grid;
+  width: 1rem;
+  height: 1lh;
+  flex: none;
+  place-items: center;
+  align-self: flex-start;
+}
+
 .dot {
   flex: none;
   width: var(--space-2);

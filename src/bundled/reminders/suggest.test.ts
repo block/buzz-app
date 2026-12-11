@@ -39,9 +39,9 @@ const answered = (
 });
 
 it("asks for a label and a reminder in plain text, for the message's community", async () => {
-  const decide = vi.fn(async () => answered(["reply", 0.9], ["tomorrow", 0.8]));
+  const decide = vi.fn(async () => answered(["to-do", 0.9], ["tomorrow", 0.8]));
   const suggestion = await suggestFor({ decide }, message);
-  expect(suggestion).toEqual({ label: "reply", notBefore: expect.any(Number) });
+  expect(suggestion).toEqual({ label: "to-do", notBefore: expect.any(Number) });
   expect(decide).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({
       state: expect.stringContaining(
@@ -50,7 +50,7 @@ it("asks for a label and a reminder in plain text, for the message's community",
       community: "wss://relay.example.org",
       questions: expect.objectContaining({
         label: expect.objectContaining({
-          options: expect.objectContaining({ reply: expect.any(String) }),
+          options: expect.objectContaining({ "to-do": expect.any(String) }),
         }),
         remind: expect.anything(),
       }),
@@ -61,7 +61,7 @@ it("asks for a label and a reminder in plain text, for the message's community",
 it("leaves a save unlabeled when the provider fails or isn't confident", async () => {
   for (const result of [
     { outcome: "failed", backend: undefined, reason: "unavailable" } as const,
-    answered(["reply", 0.3]),
+    answered(["to-do", 0.3]),
     answered(["unknown", 0.9]),
   ])
     expect(
@@ -76,12 +76,12 @@ it("keeps the label but drops an unsure or unneeded reminder", async () => {
   ] as [string, number][])
     expect(
       await suggestFor(
-        { decide: async () => answered(["bookmark", 0.8], remind) },
+        { decide: async () => answered(["keep", 0.8], remind) },
         message,
       ),
-    ).toEqual({ label: "bookmark" });
+    ).toEqual({ label: "keep" });
   const decide = vi.fn(async (_request: DecisionRequest) =>
-    answered(["reply", 0.9]),
+    answered(["to-do", 0.9]),
   );
   await suggestFor({ decide }, { ...message, dated: true });
   expect(decide.mock.calls[0]?.[0].questions).not.toHaveProperty("remind");

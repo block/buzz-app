@@ -510,7 +510,7 @@ function emptyCopy(
   if (label)
     return {
       title: `Nothing in ${label.name}`,
-      description: label.description,
+      description: `Items you file under ${label.name} show here.`,
     };
   return {
     title: counts.completed ? "You're all caught up" : "Nothing saved yet",
@@ -604,10 +604,10 @@ function ReminderRow({
           .replace(/^Yesterday/, "yesterday")}`}
       </time>
     ) : null;
+  // A label this build doesn't offer, such as a retired default or one a
+  // newer build added, reads as no label until the user files it again.
   const label = labelOf(reminder);
-  // A label this build doesn't know, such as one a newer build added.
-  const labelName =
-    label?.name ?? (reminder.label !== undefined ? "Other label" : "No label");
+  const labelName = label?.name ?? "No label";
   const snoozeItems = TIME_PRESETS.map((preset) => (
     <MenuItem
       key={preset.label}
@@ -671,11 +671,22 @@ function ReminderRow({
           key={item.id}
           disabled={busy || item.id === label?.id}
           onClick={() => update(() => reminders.relabel(reminder.id, item.id))}
+          aria-describedby={`${id}-hint-${item.id}`}
         >
-          <MenuIcon>
+          <span className={styles.optionDot} aria-hidden="true">
             <LabelDot label={item} />
-          </MenuIcon>
-          {item.name}
+          </span>
+          <span className={styles.option}>
+            {item.name}
+            {/* The item's description, so its name stays the label's name. */}
+            <span
+              id={`${id}-hint-${item.id}`}
+              aria-hidden="true"
+              className="text-caption text-tertiary"
+            >
+              {item.hint}
+            </span>
+          </span>
           {item.id === label?.id && (
             <MenuTrailing>
               <CheckIcon size={16} />
@@ -684,7 +695,7 @@ function ReminderRow({
           )}
         </MenuItem>
       ))}
-      {reminder.label !== undefined && (
+      {label && (
         <>
           <MenuSeparator />
           <MenuItem

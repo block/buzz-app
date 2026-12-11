@@ -79,7 +79,7 @@ it("saves an unsaved message once, reopens a closed one, and removes a saved one
               status: "cancelled",
               createdAt: 2,
               target: { eventId: "m" },
-              label: "bookmark",
+              label: "keep",
             },
           ],
         }),

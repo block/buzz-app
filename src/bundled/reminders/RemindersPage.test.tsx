@@ -209,8 +209,8 @@ it("marks done, snoozes, relabels and dismisses a pending item from its row", as
   await user.click(
     within(row).getByRole("button", { name: "No label, change label: Ada" }),
   );
-  await user.click(await screen.findByRole("menuitem", { name: "Bookmark" }));
-  expect(reminders.relabel).toHaveBeenCalledWith("due soon", "bookmark");
+  await user.click(await screen.findByRole("menuitem", { name: "Keep" }));
+  expect(reminders.relabel).toHaveBeenCalledWith("due soon", "keep");
   await user.click(within(row).getByRole("button", { name: "Mark done: Ada" }));
   expect(reminders.complete).toHaveBeenCalledWith("due soon");
   await user.click(within(row).getByRole("button", { name: "Snooze: Ada" }));
@@ -473,8 +473,8 @@ it("says the list is caught up when only completed items exist", () => {
 it("filters by label, leaving unlabeled items under All", async () => {
   const user = userEvent.setup();
   page([
-    { ...reminder("reply item", "pending", 3), label: "reply" },
-    { ...reminder("bookmark item", "pending", 2), label: "bookmark" },
+    { ...reminder("to-do item", "pending", 3), label: "to-do" },
+    { ...reminder("keep item", "pending", 2), label: "keep" },
     reminder("unlabeled item", "pending", 1),
   ]);
   expect(screen.getByRole("tab", { name: "All 3" })).toHaveAttribute(
@@ -482,17 +482,31 @@ it("filters by label, leaving unlabeled items under All", async () => {
     "true",
   );
   expect(
-    screen.getByRole("button", { name: "Reply later, change label: Ada" }),
+    screen.getByRole("button", { name: "To-do, change label: Ada" }),
   ).toBeVisible();
-  await user.click(screen.getByRole("tab", { name: "Reply later 1" }));
+  await user.click(screen.getByRole("tab", { name: "To-do 1" }));
   expect(screen.getAllByRole("listitem").map((row) => row.textContent)).toEqual(
-    [expect.stringContaining("reply item")],
+    [expect.stringContaining("to-do item")],
   );
   // The filter already names the label, so rows don't repeat it.
   expect(screen.queryByRole("button", { name: /change label/ })).toBeNull();
-  await user.click(screen.getByRole("tab", { name: "Bookmark 1" }));
-  expect(screen.getByText("bookmark item")).toBeVisible();
+  await user.click(screen.getByRole("tab", { name: "Keep 1" }));
+  expect(screen.getByText("keep item")).toBeVisible();
   expect(screen.queryByText("unlabeled item")).toBeNull();
+});
+
+it("reads a label this build doesn't offer as no label", async () => {
+  const user = userEvent.setup();
+  page([{ ...reminder("old item", "pending", 1), label: "reply" }]);
+  const chip = screen.getByRole("button", {
+    name: "No label, change label: Ada",
+  });
+  expect(screen.getByRole("tab", { name: "All 1" })).toBeVisible();
+  await user.click(chip);
+  const keep = await screen.findByRole("menuitem", { name: "Keep" });
+  // The hint is the item's description, so the name stays the label's.
+  expect(keep).toHaveAccessibleDescription("Read or look up later");
+  expect(screen.queryByRole("menuitem", { name: "Remove label" })).toBeNull();
 });
 
 it("restores a dismissed item from Completed", async () => {

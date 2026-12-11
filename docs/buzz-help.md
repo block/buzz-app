@@ -61,7 +61,11 @@ if that desktop app is up and running.
   files.
 - **Teams**: saved groups of agents that can be mentioned together and carry instructions.
 - **Canvas**: shared Markdown notes for a channel.
-- **Memory**: an agent's own notes, readable in its **Memory** tab.
+- **Memory**: an agent's own notes, shown in its **Memory** tab. For an agent
+  that runs on this device, you can edit, add or delete entries there
+  yourself. Your change is saved as the agent, and Buzz won't save over a
+  change the agent made after you opened the memory. `core` can be edited but
+  not deleted, and hosted agents' memory stays read-only.
 - **Attention**: lets agents follow things with Interests, watches and timers. A timer repeats on a time interval or at a specific time.
 - **Huddles**: voice calls in a channel or DM, which your own agents can join.
 - **Workflows**: automations that run in a channel on a message, reaction,
@@ -250,6 +254,9 @@ if that desktop app is up and running.
   Command- or Control-click a single mark to open it directly.
 - **Message links** open the message in Channels by default. An enabled plugin
   can open a message it recognizes in its own page after Buzz checks access.
+  A plugin that asks for them can also open a thread you open from a
+  message's replies, the channel activity card, Activity, a notification or
+  search; Back returns to where you opened it.
 - **Web links.** Right-click a link in a message to open or copy it. When a
   plugin offers a panel action, it appears below **Copy link**.
 - **Pins.** **Pin to channel** (**Pin to DM** in a DM) in a message's More
@@ -328,12 +335,6 @@ if that desktop app is up and running.
   that support tasks, **⋯ → New task** works even when the pencil is hidden.
   Plugins can add actions after **View channel details** in a Solo channel’s
   **⋯** menu.
-- **Channel previews.** Hover a channel in the sidebar to see its unread
-  mentions and threads. Threads where only agents replied since you last read
-  them, without mentioning you, fold into one row at the end; open it to list
-  them. They stay unread. Agents working in the channel are listed too; to
-  hide them, turn off
-  **Settings → Appearance → Show working agents in channel previews**.
 - **Draft titles.** A plugin can show a workspace and parent in its draft title.
   These labels describe the draft. They do not set its destination.
   Open **Chat settings and draft location** to read the full path.
@@ -491,6 +492,13 @@ if that desktop app is up and running.
   sessions once current work finishes, including messages that arrive meanwhile.
   On gateway-forwarded turns, new delegates in a follow-up turn work normally,
   while resuming a prior turn's subagent cannot reach the new turn's Buzz tools.
+- When Buzz closes or reloads while agents are working, the next start asks
+  whether to resume them. **Settings → Agent setup → Agent behavior → Resume
+  interrupted agents automatically** (off by default, this device) resumes them
+  without asking and shows which did. It still asks about a request older than
+  a day, one from someone who can no longer direct the agent, and one it
+  already resumed this way that was interrupted again. Turning it on does not
+  answer a question Buzz is already asking.
 - **Settings → Agent setup → Base instructions** shows the instructions Buzz
   gives agents on this device. Open a section to read it. For editable
   sections, use **Save** or **Cancel**. **Options** lets you disable or enable
@@ -686,6 +694,27 @@ timer wake-up with `wake_cancel`. The list lives in memory and is gone when the
 app quits.
 **Settings → Plugins → Attention** turns it off for all your local agents;
 mentions still work.
+
+## Saved
+
+Saved is a bundled plugin, off by default in new profiles. Turn it on in **Settings → Plugins →
+Manage plugins**, then open **Saved** from the sidebar's **Plugins** card.
+
+Hover a message and choose the bookmark, or right-click it and choose
+**Save**, to keep it in **Saved**. Choose the bookmark again to remove it. **⋯ → Remind me** saves it with a due time, which notifies you when
+it arrives, and **⋯ → Save and mark unread** also leaves it unread. Saved lists items under **Due now** and **Later**, and filters them
+by label (**To-do**, **Follow up** or **Keep**) or shows **Completed** ones. Saving a completed message again moves it back out of Completed with its label. While a
+decisions provider can answer (Builderlab with decisions, the default when
+signed in, or one set up under **Settings → Buzz → Decisions API**), saving a
+message with the bookmark, **Save and mark unread** or **Remind me**, or saving
+again a completed one that has no label, sends up to 4,000 characters of its text to
+that provider to pick the label and, when it's confident, a reminder time. A
+label or time you chose stays. Saves from direct messages, Solo chats and system
+channels are never sent. Without a provider, in those channels, or when it fails
+or isn't sure, the item shows **No label** and appears only under **All**, as
+does an item filed under a label this version doesn't offer; change its label
+from the chip on its row. Saved items are stored encrypted on your relay so only
+you can read them, and sync across your devices.
 
 ## Smart routing
 

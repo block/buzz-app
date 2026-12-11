@@ -29,6 +29,7 @@ import type { DraftAttachment } from "./attachment-draft";
 import styles from "./ComposerAttachments.module.css";
 import railStyles from "./LinkPreviews.module.css";
 import { useMediaElementSource } from "./use-media-element-source";
+import { LargeRailTarget } from "./LinkPreviews";
 
 /** Follows the relay's refusal of a file's type, which offers no Retry. */
 const UNSUPPORTED_GUIDANCE = " Remove it to send.";
@@ -75,6 +76,7 @@ export function ComposerAttachments({
     return !image && !video;
   });
   const [selected, setSelected] = useState<string>();
+  const [largeRail, setLargeRail] = useState<HTMLDivElement | null>(null);
   const restoreFocus = useRef<HTMLElement | null>(null);
   const reducedMotion = useReducedMotion();
   const instant =
@@ -122,6 +124,7 @@ export function ComposerAttachments({
               ease: [0.23, 1, 0.32, 1],
             }}
           >
+            <div ref={setLargeRail} className={styles.largeRail} />
             <ScrollRow
               as="ul"
               className={`${railStyles.rail} ${styles.list}`}
@@ -129,7 +132,9 @@ export function ComposerAttachments({
             >
               {links && (
                 <li className={styles.links} hidden={!linksDrawn}>
-                  {links}
+                  <LargeRailTarget.Provider value={largeRail}>
+                    {links}
+                  </LargeRailTarget.Provider>
                 </li>
               )}
               <AnimatePresence initial={!instant && !restored} propagate>

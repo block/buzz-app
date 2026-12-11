@@ -1,5 +1,5 @@
 import { cachedByteSize } from "./budget";
-import { viewerMember } from "./membership";
+import { channelRowChannel, channelRowKind, viewerMember } from "./membership";
 import type { ProfileQueries } from "./profile-directory";
 import { workflowOwner } from "./workflow-attribution";
 import { agentAudience, detailsBrief, messageAudience } from "./audience";
@@ -29,6 +29,7 @@ import { markMessage } from "./read-state-retention";
 import { LIVE_RESUME_LAG } from "./live";
 import type { Priority, RelayReader } from "./reader";
 import { foldMessages, deletionApplies, messageAuthor } from "./fold";
+import { reactionTarget } from "./reaction-target";
 import { compareIds, eventMs } from "./message-order";
 import { threadReference } from "./thread-reference";
 import {
@@ -83,6 +84,25 @@ export type UnreadSnapshot = Readonly<{
 /** Whether a channel's sidebar row shows unread. Opening a channel quiets
  * its row (`row`); a muted channel still shows its mentions and messages
  * marked unread, and a muted DM still shows. */
+
+/** A Map that counts its changes, so readers can tell when it may differ. */
+class RevisedMap<K, V> extends Map<K, V> {
+  revision = 0;
+  override set(key: K, value: V) {
+    this.revision++;
+    return super.set(key, value);
+  }
+  override delete(key: K) {
+    const deleted = super.delete(key);
+    if (deleted) this.revision++;
+    return deleted;
+  }
+  override clear() {
+    if (this.size) this.revision++;
+    super.clear();
+  }
+}
+
 export function rowUnread(
   snapshot: UnreadSnapshot,
   dm: boolean,
@@ -127,12 +147,6 @@ export type ThreadActivityItem = Readonly<{
   participating?: true;
   /** The newest unread reply that mentions the viewer. */
   mention?: MentionActivityItem;
-  /** Every unread reply is from a workflow or an agent with a verified owner,
-   * so no person wrote any of them. */
-  agentsOnly?: true;
-  /** The unread replies' authors other than workflows, sorted: the profiles
-   * `agentsOnly` reads an owner from, which a view showing it should load. */
-  replyAuthorIds?: readonly string[];
 }>;
 export type MentionActivityItem = Readonly<{
   channelId: string;
@@ -416,6 +430,20 @@ function changedKeys<T>(
  * for a list nobody is typing into; read marks and user actions bypass it.
  */
 const INBOX_COALESCE_MS = 200;
+/** Inbox items are frozen, so a kept item's serialized form never changes. */
+const inboxJsonCache = new WeakMap<object, string>();
+const inboxJson = (item: object) => {
+  let json = inboxJsonCache.get(item);
+  if (json === undefined) {
+    json = JSON.stringify(item);
+    inboxJsonCache.set(item, json);
+  }
+  return json;
+};
+/** Kinds kept as evidence: messages, edits and deletions. */
+const ACCEPTED_KINDS: ReadonlySet<number> = new Set([
+  9, 40002, 40008, 40003, 5, 9005,
+]);
 const channelIds = new WeakMap<RelayEvent, string | undefined>();
 /** Verified events are frozen, and every evidence index asks for each one. */
 const channelOf = (event: RelayEvent) => {
@@ -506,7 +534,7 @@ export function createUnread({
   let error: string | undefined;
   let refresh: Promise<void> | undefined;
   const lifetime = new AbortController();
-  const events = new Map<string, RelayEvent>();
+  const events = new RevisedMap<string, RelayEvent>();
   // Per repair batch (its channel IDs): the newest created_at a complete read of
   // it returned. `events` only grows until a reset below, so a later repair needs
   // just what is newer; every path that empties or shrinks `events` clears this,
@@ -716,14 +744,61 @@ export function createUnread({
       ? { authorId: event.pubkey, workflowOwnerId: owner }
       : { authorId: messageAuthor(event, signingAuthority) };
   }
+  // What `foldMessages` reads of a channel, kept with the index so a fold
+  // visits that channel's events alone: its rows (every retained event homed
+  // there, in retention order) and, by target id, the retained overlays that
+  // name an id (edits and deletions; `seq` is their retention order).
+  const foldRows = new Map<string, RelayEvent[]>();
+  const overlayRefs = new Map<string, { event: RelayEvent; seq: number }[]>();
+  let overlaySeq = 0;
+  function indexFoldInput(event: RelayEvent) {
+    if (channelRowKind(event.kind)) {
+      const channel = channelRowChannel(event);
+      if (!channel) return;
+      const rows = foldRows.get(channel) ?? [];
+      rows.push(event);
+      foldRows.set(channel, rows);
+      return;
+    }
+    if (event.kind === 39005) return;
+    const seq = overlaySeq++;
+    const targets =
+      event.kind === 7 ? [["e", reactionTarget(event)]] : event.tags;
+    for (const [name, id] of targets) {
+      if (name !== "e" || !id) continue;
+      const list = overlayRefs.get(id) ?? [];
+      list.push({ event, seq });
+      overlayRefs.set(id, list);
+    }
+  }
   function folded(channelId: string) {
     let rows = foldedRows.get(channelId);
     if (!rows) {
-      rows = foldMessages(channelId, "", [...events.values()], {
-        includeReplies: true,
-        signingAuthority,
-        agentOwner: profiles?.owner && agentOwner,
-      });
+      indexEvidence();
+      const own = foldRows.get(channelId) ?? [];
+      // The overlays of its rows, and those of the overlays (a deleted edit).
+      const picked = new Map<string, { event: RelayEvent; seq: number }>();
+      const take = (id: string) => {
+        for (const overlay of overlayRefs.get(id) ?? [])
+          picked.set(overlay.event.id, overlay);
+      };
+      for (const row of own) take(row.id);
+      for (const { event } of [...picked.values()]) take(event.id);
+      rows = foldMessages(
+        channelId,
+        "",
+        [
+          ...own,
+          ...[...picked.values()]
+            .sort((a, b) => a.seq - b.seq)
+            .map(({ event }) => event),
+        ],
+        {
+          includeReplies: true,
+          signingAuthority,
+          agentOwner: profiles?.owner && agentOwner,
+        },
+      );
       foldedRows.set(channelId, rows);
     }
     return rows;
@@ -779,7 +854,7 @@ export function createUnread({
   // They are not counted evidence. Evicting one forgets the lookups it backs,
   // so a membership never outlives the means to observe its deletion. Callers
   // remember a lookup before witnessing it, so eviction always sees it.
-  const witnesses = new Map<string, RelayEvent>();
+  const witnesses = new RevisedMap<string, RelayEvent>();
   const conversationKey = (channelId: string, parentId: string) =>
     `${channelId}:${parentId}`;
   function witness(lookup: Lookup, event: RelayEvent) {
@@ -874,6 +949,7 @@ export function createUnread({
       return false;
     markReferenced(event);
     const channel = indexContent(event);
+    indexFoldInput(event);
     if (channel) foldedRows.delete(channel);
     return true;
   }
@@ -882,6 +958,9 @@ export function createUnread({
     indexed = true;
     indexGeneration++;
     foldedRows.clear();
+    foldRows.clear();
+    overlayRefs.clear();
+    overlaySeq = 0;
     byChannel.clear();
     byId.clear();
     tombstones.clear();
@@ -889,7 +968,10 @@ export function createUnread({
     own.clear();
     joined.clear();
     ownThreads.clear();
-    for (const event of events.values()) markReferenced(event);
+    for (const event of events.values()) {
+      markReferenced(event);
+      indexFoldInput(event);
+    }
     for (const event of lookupEvents.values()) markReferenced(event);
     for (const event of events.values()) {
       if (event.kind !== 5 && event.kind !== 9005) continue;
@@ -1461,10 +1543,6 @@ export function createUnread({
     ownersRead.set(pubkey, owner);
     return owner;
   };
-  // An answer already recorded holds until the profile notification that
-  // changes it, which republishes every projection.
-  const recordedOwner = (pubkey: string) =>
-    ownersRead.has(pubkey) ? ownersRead.get(pubkey) : agentOwner(pubkey);
   function computeActivity(channelId: string): ThreadActivitySnapshot {
     if (!allowed(channelId) || !known.has(channelId))
       return Object.freeze({
@@ -1519,18 +1597,6 @@ export function createUnread({
         continue;
       const current = grouped.get(rootId);
       const preview = previewOf(event);
-      const workflow = !!workflowOwner(event, workflowAuthority);
-      const author = messageAuthor(event, signingAuthority);
-      // An agent's owner is verified, a workflow's is the relay's; anyone else
-      // is a person, including an agent whose profile has not loaded yet.
-      const agentsOnly =
-        (!current || current.agentsOnly) &&
-        (workflow || !!recordedOwner(author));
-      const authors = current?.replyAuthorIds ?? [];
-      const replyAuthorIds =
-        workflow || authors.includes(author)
-          ? authors
-          : freezeArray([...authors, author].sort());
       const participating = conversation(evidence)
         ? true
         : current?.participating;
@@ -1552,7 +1618,6 @@ export function createUnread({
       const marks = {
         ...(participating ? { participating } : {}),
         ...(mention ? { mention } : {}),
-        ...(agentsOnly ? { agentsOnly } : {}),
       };
       if (!current) {
         grouped.set(
@@ -1566,7 +1631,6 @@ export function createUnread({
             createdAt: event.created_at,
             preview,
             unreadCount: 1,
-            replyAuthorIds,
             ...marks,
           }),
         );
@@ -1589,7 +1653,6 @@ export function createUnread({
           createdAt: latest ? event.created_at : current.createdAt,
           preview: latest ? preview : current.preview,
           unreadCount: current.unreadCount + 1,
-          replyAuthorIds,
           ...marks,
         }),
       );
@@ -1636,8 +1699,6 @@ export function createUnread({
             item.preview === other.preview &&
             item.unreadCount === other.unreadCount &&
             item.participating === other.participating &&
-            item.agentsOnly === other.agentsOnly &&
-            item.replyAuthorIds?.join() === other.replyAuthorIds?.join() &&
             item.mention?.messageId === other.mention?.messageId &&
             item.mention?.authorId === other.mention?.authorId &&
             item.mention?.preview === other.mention?.preview
@@ -1838,9 +1899,7 @@ export function createUnread({
           );
           const stable = contribution.map((item) => {
             const old = before.get(item.id);
-            return old && JSON.stringify(old) === JSON.stringify(item)
-              ? old
-              : item;
+            return old && inboxJson(old) === JSON.stringify(item) ? old : item;
           });
           inboxChannels.set(channel.id, {
             generation: indexGeneration,
@@ -2005,7 +2064,9 @@ export function createUnread({
               messageIds: freezeArray(entries.map((entry) => entry.event.id)),
               ...(representative.rootId
                 ? { rootId: representative.rootId }
-                : {}),
+                : representative.parentId
+                  ? { rootUnknown: true as const }
+                  : {}),
               ...(dm &&
               representative.rootId &&
               unread.every((entry) => entry.rootId === representative.rootId)
@@ -2953,11 +3014,7 @@ export function createUnread({
     const owners = channelOwnership((id) => incoming.get(id) ?? events.get(id));
     let evicted = false;
     for (const event of batch) {
-      if (
-        ![9, 40002, 40008, 40003, 5, 9005].includes(event.kind) ||
-        events.has(event.id)
-      )
-        continue;
+      if (!ACCEPTED_KINDS.has(event.kind) || events.has(event.id)) continue;
       const channels = owners(event);
       if (!channels || [...channels].some((channel) => !allowed(channel)))
         continue;
@@ -4072,6 +4129,8 @@ export function createUnread({
     // Private session evidence lookup; never seeds timeline windows or grants access.
     // Reference-only auxiliaries inherit every owning channel through the same
     // bounded, fail-closed ancestry used for retention.
+    /** Changes whenever `event` may answer differently. */
+    eventsRevision: () => events.revision + witnesses.revision,
     event(id: string) {
       if (closed) return;
       const witnessed = witnesses.get(id);

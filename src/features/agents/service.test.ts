@@ -17014,6 +17014,7 @@ describe("first-agent adoption", () => {
       ).rejects.toThrow("offline");
       cloudType.remote.activate.mockClear();
       h.choosable.push(winner);
+      h.listed.push(record(winner));
       return { ...h, ...cloudType, storage };
     };
     const resume = (h: Awaited<ReturnType<typeof unfinished>>) =>
@@ -17036,6 +17037,7 @@ describe("first-agent adoption", () => {
     it("keeps the setup to finish again until the winner is a choice here, then hears it as the first agent", async () => {
       const h = await unfinished();
       h.choosable.length = 0;
+      h.listed.length = 0;
       const heard = vi.fn();
       h.service.onFirstAgent(heard);
       h.remote.reregister.mockRejectedValue(new AdoptExistingAgent(winner));
@@ -17048,6 +17050,7 @@ describe("first-agent adoption", () => {
       expect(h.service.find(hostedKey)?.unfinished).toBe(true);
       expect(heard).not.toHaveBeenCalled();
       h.choosable.push(winner);
+      h.listed.push(record(winner));
       await expect(h.service.finish(hostedKey)).rejects.toMatchObject({
         pubkey: winner,
       });
@@ -17056,6 +17059,19 @@ describe("first-agent adoption", () => {
         [`https://relay.example.test:${viewer}`, winner],
       ]);
       expect(h.remote.activate).not.toHaveBeenCalled();
+    });
+
+    it("keeps the setup while the winner is a choice here but not yet in Agents", async () => {
+      const h = await unfinished();
+      h.listed.length = 0;
+      h.remote.reregister.mockRejectedValue(new AdoptExistingAgent(winner));
+      await expect(h.service.finish(hostedKey)).rejects.toThrow(
+        "isn’t available yet",
+      );
+      expect(entries(h.storage)).toEqual([
+        expect.objectContaining({ pubkey: hostedKey }),
+      ]);
+      expect(h.service.find(winner)).toBeUndefined();
     });
 
     it("adopts the winner when it changes between the replay and the attest", async () => {
@@ -17291,6 +17307,7 @@ describe("a first agent's greeting marker, saved by the Bestie listener", () => 
       failing.push(marker);
       const during = await process(storage);
       during.choosable.push(winner);
+      during.listed.push(record(winner));
       during.remote.reregister.mockRejectedValue(
         new AdoptExistingAgent(winner),
       );
@@ -17307,6 +17324,7 @@ describe("a first agent's greeting marker, saved by the Bestie listener", () => 
       failing.length = 0;
       const after = await process(storage);
       after.choosable.push(winner);
+      after.listed.push(record(winner));
       after.remote.reregister.mockRejectedValue(new AdoptExistingAgent(winner));
       await vi.waitFor(() =>
         expect(after.service.find(hostedKey)?.unfinished).toBe(true),

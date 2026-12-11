@@ -3925,15 +3925,10 @@ export class AgentsService extends Service implements Agents {
       if (winner.pubkey === lost)
         throw new Error("The provider named this agent as the existing one");
       // A resumed setup is what's left to try again with until the winner
-      // can be chosen here.
+      // is in Agents to open.
       if (resumed) {
-        const choices = binding.session.agentChoices;
-        await choices.refresh(true, { fresh: true });
-        if (
-          !choices
-            .snapshot()
-            .selectable.some((choice) => choice.pubkey === winner.pubkey)
-        )
+        await this.refresh({ fresh: true });
+        if (!this.find(winner.pubkey))
           throw new Error(
             "Your agent from another device isn’t available yet. Try again.",
           );

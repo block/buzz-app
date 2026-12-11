@@ -18,8 +18,18 @@ it.each(["buzz-media://localhost", "http://buzz-media.localhost"])(
     ).toBe(true);
   },
 );
+it.each(["thumb.webp", "emoji.webp", "medium.webp", "large.webp"])(
+  "recognizes the relay's %s variant",
+  (variant) => {
+    const url = `https://relay.test/media/${"a".repeat(64)}.${variant}`;
+    expect(
+      isNativeMediaSource(`buzz-media://localhost/${encodeURIComponent(url)}`),
+    ).toBe(true);
+  },
+);
 it.each([
   `buzz-media://evil.test/${encodeURIComponent(media)}`,
+  `buzz-media://localhost/${encodeURIComponent(`https://relay.test/media/${"a".repeat(64)}.medium.png`)}`,
   `https://buzz-media.localhost/${encodeURIComponent(media)}`,
   `http://buzz-media.localhost.evil.test/${encodeURIComponent(media)}`,
   `buzz-media://localhost:123/${encodeURIComponent(media)}`,

@@ -29,7 +29,7 @@ export function isNativeMediaSource(source: string): boolean {
       !media.password &&
       !media.search &&
       !media.hash &&
-      /^\/media\/[0-9a-f]{64}(?:\.(?:[a-z0-9]{1,8}|thumb\.(?:jpg|webp)))?$/.test(
+      /^\/media\/[0-9a-f]{64}(?:\.(?:[a-z0-9]{1,8}|thumb\.(?:jpg|webp)|(?:emoji|medium|large)\.webp))?$/.test(
         media.pathname,
       )
     );

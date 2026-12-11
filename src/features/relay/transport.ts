@@ -306,19 +306,31 @@ export interface ReadTransport {
     priority: "foreground" | "background",
   ): Promise<RelayEvent[]>;
   /** Display URL for a media URL, or undefined when this transport cannot
-   * fetch it. A channel scopes the native cache, and null bypasses it. */
+   * fetch it. A size asks a relay image for a variant. A channel scopes the
+   * native cache, and null bypasses it. */
   media(
     url: string,
-    size?: "small",
+    size?: MediaSize,
     channel?: string | null,
   ): string | undefined;
 }
+/** The relay's smaller copies of an image, named for how a client draws it:
+ * `small` is the 320px thumbnail (always a still), `emoji` 128px, `medium`
+ * 1280px and `large` 2560px. A variant may carry the original's bytes, and the
+ * host media proxies load the original where a relay has no such variant. */
+export type MediaSize = "small" | "emoji" | "medium" | "large";
+const VARIANTS: Readonly<Record<MediaSize, string>> = {
+  small: "thumb.webp",
+  emoji: "emoji.webp",
+  medium: "medium.webp",
+  large: "large.webp",
+};
 /** Third-party https images load directly; relay-hosted media needs a signed read. */
 export function mediaUrl(
   url: string,
   relayProxy: ((url: string, channel?: string | null) => string) | undefined,
   relayOrigin: string | undefined,
-  size?: "small",
+  size?: MediaSize,
   channel?: string | null,
 ): string | undefined {
   if (url.startsWith("data:")) return avatarSource(url);
@@ -326,13 +338,12 @@ export function mediaUrl(
     // Desktop appends `#buzz-anim=<url>` to animated avatars. A fragment never
     // reaches the relay, and both media proxies reject it, so load the still.
     const still = url.split("#", 1)[0] ?? url;
-    const media =
-      size === "small"
-        ? still.replace(
-            /\/([0-9a-f]{64})(?:\.[a-z0-9]{1,8})?$/,
-            "/$1.thumb.webp",
-          )
-        : still;
+    const media = size
+      ? still.replace(
+          /\/([0-9a-f]{64})(?:\.[a-z0-9]{1,8})?$/,
+          `/$1.${VARIANTS[size]}`,
+        )
+      : still;
     return relayProxy?.(media, channel);
   }
   return /^https:\/\//.test(url) ? url : undefined;

@@ -10,13 +10,15 @@
 //! identity never changes within a process, and signing out deletes the whole
 //! cache directory.
 //!
-//! Originals, such as full-size photos, are saved beside the relay thumbnails
-//! of the same channel or community, so purges drop them too. Their file names
-//! end in `.original` and count against a separate, shorter-lived budget, so
-//! they cannot evict the avatars and thumbnails every view needs. Thumbnails
-//! keep the names older builds use. Older builds never read an `.original`
-//! file but still count and evict it; this build never reads the plain-named
-//! originals they save, which age out with the thumbnails.
+//! Originals, such as full-size photos, and the relay's large variants are
+//! saved beside the thumbnails of the same channel or community, so purges
+//! drop them too. Their file names end in `.original` and count against a
+//! separate, shorter-lived budget, so they cannot evict the avatars, emoji and
+//! timeline images every view needs. Thumbnails and the emoji and medium
+//! variants keep plain names, as older builds name thumbnails. Older builds
+//! never read an `.original` file but still count and evict it; this build
+//! never reads the plain-named originals they save, which age out with the
+//! thumbnails.
 
 use sha2::{Digest, Sha256};
 use std::{
@@ -64,10 +66,14 @@ fn digest(value: &str) -> String {
     hex::encode(Sha256::digest(value.as_bytes()))
 }
 
-/// Anything but a relay thumbnail (`/media/<sha256>.thumb.<ext>`): what the
-/// uploader sent, such as a full-size photo, emoji or GIF.
+/// Relay variants drawn on every view of a conversation: thumbnails, emoji and
+/// timeline (medium) images.
+const LONG_TERM: [&str; 3] = [".thumb.", ".emoji.", ".medium."];
+
+/// Anything opened on demand: what the uploader sent, such as a full-size
+/// photo or a GIF, and the large variant the gallery shows.
 fn is_original(url: &Url) -> bool {
-    !url.path().contains(".thumb.")
+    !LONG_TERM.iter().any(|variant| url.path().contains(variant))
 }
 
 /// Ends the name of every file saved for `url`, which picks its budget.
@@ -580,6 +586,25 @@ mod tests {
         );
         let photos = ["b", "c", "d"].map(|name| cache.get(&photo(name), Some("channel")).is_some());
         assert_eq!(photos.iter().filter(|kept| **kept).count(), 2);
+    }
+
+    #[test]
+    fn emoji_and_medium_variants_keep_plain_names_and_large_ones_count_as_originals() {
+        let cache = MediaCache::new(Some(PathBuf::from("/cache")));
+        let saved = |name: &str| {
+            let url = format!("https://relay.example.org/media/{}.{name}", "a".repeat(64));
+            let path = cache.path(&Url::parse(&url).unwrap(), None).unwrap();
+            path.to_string_lossy().ends_with(ORIGINAL)
+        };
+        for (name, original) in [
+            ("thumb.webp", false),
+            ("emoji.webp", false),
+            ("medium.webp", false),
+            ("large.webp", true),
+            ("png", true),
+        ] {
+            assert_eq!(saved(name), original, "{name}");
+        }
     }
 
     #[test]

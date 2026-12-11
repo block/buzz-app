@@ -135,7 +135,7 @@ function ReactionGlyph({
   session: RelaySession;
 }) {
   const emoji = useReactionEmoji(reaction, session);
-  const source = emoji ? session.media(emoji.url) : undefined;
+  const source = emoji ? session.media(emoji.url, "emoji") : undefined;
   return source ? (
     <ReactionImage key={source} source={source} reaction={reaction} />
   ) : (

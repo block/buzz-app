@@ -564,6 +564,10 @@ it("requests relay thumbnails only for small media", async () => {
   expect(transport.media(original, "small")).toBe(
     `/api/relay/media?url=${encodeURIComponent(thumbnail)}`,
   );
+  for (const size of ["emoji", "medium", "large"] as const)
+    expect(transport.media(original, size)).toBe(
+      `/api/relay/media?url=${encodeURIComponent(`https://relay.test/media/${hash}.${size}.webp`)}`,
+    );
   expect(transport.media("https://images.example/avatar.png", "small")).toBe(
     "https://images.example/avatar.png",
   );

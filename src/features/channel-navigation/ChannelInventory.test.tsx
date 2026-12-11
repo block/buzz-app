@@ -4756,6 +4756,7 @@ it("keeps active Team drags out of the Solo row context", async () => {
   expect(screen.getByText("Solo: idle")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Solo probe row" })).toBeVisible();
   fireEvent.pointerUp(document);
+  await act(() => new Promise((resolve) => setTimeout(resolve, 60)));
 });
 
 it("selects a channel row whose click drifts, and moves it only on a longer pull", async () => {

@@ -1385,6 +1385,10 @@ it("asks for a label only in channels whose text may leave the device", () => {
   expect(suggestsIn(of("dm"), "c")).toBe(false);
   expect(suggestsIn(of("solo"), "c")).toBe(false);
   expect(suggestsIn(of("system"), "c")).toBe(false);
-  // Unknown until the list holds it: kept on the device.
+  // Unknown until the list holds it, or until its metadata arrives: a DM is
+  // listed before its type is known.
   expect(suggestsIn(session([]), "c")).toBe(false);
+  expect(suggestsIn(session([{ id: "c", metadataPending: true }]), "c")).toBe(
+    false,
+  );
 });

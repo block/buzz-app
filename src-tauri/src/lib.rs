@@ -55,6 +55,7 @@ mod mesh_compute;
 mod private_folder;
 use mesh_compute::MeshHost;
 mod identity;
+mod model_proxy;
 mod native_mcp;
 mod nsec_backup;
 mod nsec_backup_choice;
@@ -936,6 +937,9 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         plugin_host_process_tool_credential,
         plugin_host_process_write,
         plugin_host_process_kill,
+        model_proxy::plugin_model_proxy_serve,
+        model_proxy::plugin_model_proxy_reply,
+        model_proxy::plugin_model_proxy_close,
         plugin_host_mcp_serve,
         plugin_host_mcp_authorize,
         plugin_host_mcp_pairing,
@@ -1398,6 +1402,7 @@ pub fn run() {
         .manage(agent_control::ControlFrames::default())
         .manage(HostMcpServers::default())
         .manage(HostForward::default())
+        .manage(model_proxy::ModelProxies::default())
         .manage(OAuthCallbackHost::default())
         .manage(NsecBackupHost::default().with_federated_identity(federated_identity))
         .manage(Notifications::default())
@@ -1463,6 +1468,7 @@ pub fn run() {
                 webview.state::<agent_env::AgentEnvs>().page_load();
                 webview.state::<HostMcpServers>().stop_all();
                 webview.state::<HostForward>().stop_all();
+                webview.state::<model_proxy::ModelProxies>().stop_all();
                 webview.state::<app_agents::AppAgentHost>().page_load();
                 if let Some(credentials) = webview.try_state::<credential_service::CredentialService>() {
                     credentials.page_load();
@@ -1554,6 +1560,7 @@ pub(crate) fn shut_down<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     host_command::stop_login_shell_probe();
     app.state::<HostMcpServers>().stop_all();
     app.state::<HostForward>().stop_all();
+    app.state::<model_proxy::ModelProxies>().stop_all();
     browser::shutdown();
     if let Err(error) = app.state::<Terminals>().shutdown() {
         eprintln!("Terminal shutdown failed: {error}");

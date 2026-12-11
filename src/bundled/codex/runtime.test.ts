@@ -191,6 +191,7 @@ function fixture(
   },
   resolveDirectory?: ConstructorParameters<typeof CodexRuntime>[14],
   routes?: ConstructorParameters<typeof CodexRuntime>[16],
+  endpoint?: ConstructorParameters<typeof CodexRuntime>[18],
 ) {
   let terminals = remainingTerminals;
   /** What `thread/unsubscribe` reports. */
@@ -294,6 +295,8 @@ function fixture(
             },
           ],
         };
+      if (request.method === "account/read")
+        result = { account: { type: "chatgpt" } };
       if (request.method === "config/read")
         result = {
           config: {
@@ -577,6 +580,7 @@ function fixture(
     undefined,
     routes,
     launcher,
+    endpoint,
   );
   runtimes.push(runtime);
   const events: EventData[] = [];
@@ -698,7 +702,13 @@ function fixture(
     vi.stubGlobal("navigator", { platform: "MacIntel" });
     apply({
       agentProtection: { registerModels: vi.fn() },
-      host: { spawn },
+      host: {
+        spawn,
+        serveModelProxy: async () => ({
+          url: "http://127.0.0.1:7777/private",
+          close: async () => {},
+        }),
+      },
       agents: {
         executionBinding: () => undefined,
         inspectExecution: async () => undefined,
@@ -9274,6 +9284,97 @@ describe("voice seats", () => {
   });
 });
 
+it.each([
+  [{}, "chatgpt", "openai"],
+  [
+    { chatgpt_base_url: "https://chat.example.test/backend-api" },
+    "https://chat.example.test/backend-api/codex",
+    "openai",
+  ],
+  [
+    { openai_base_url: "https://api.example.test/v1" },
+    "https://api.example.test/v1",
+    "openai",
+  ],
+  [
+    {
+      model_provider: "custom",
+      model_providers: {
+        custom: { base_url: "https://models.example.test/v1" },
+      },
+    },
+    "https://models.example.test/v1",
+    "custom",
+  ],
+] as const)(
+  "preserves provider identity while proxying %j",
+  async (configured, upstream, provider) => {
+    const endpoint = vi.fn(async () => "http://127.0.0.1:7777/private");
+    const f = fixture(
+      [],
+      undefined,
+      false,
+      configured,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      endpoint,
+    );
+    await f.runtime.run(f.delivery("work"));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    expect(endpoint).toHaveBeenCalledWith(upstream);
+    const started = f.sent.find((wire) => wire.method === "thread/start");
+    expect(started?.params).toMatchObject({
+      config: {
+        [`model_providers.${provider}.base_url`]:
+          "http://127.0.0.1:7777/private",
+        [`model_providers.${provider}.supports_websockets`]: false,
+        "features.enable_request_compression": false,
+      },
+    });
+    await f.complete();
+  },
+);
+
+it.each(["endpoint", "provider", "account"] as const)(
+  "does not open a hook bridge when %s preparation fails",
+  async (failure) => {
+    const serve = vi.fn(async () => ({
+      url: "http://127.0.0.1:1/mcp",
+      headers: [],
+      close: async () => {},
+      closed: new Promise<void>(() => {}),
+    }));
+    const f = fixture(
+      [],
+      undefined,
+      false,
+      failure === "provider" ? { model_provider: "missing" } : {},
+      undefined,
+      { serve, run: async () => ({}) },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      async () => {
+        throw new Error("Endpoint unavailable");
+      },
+    );
+    if (failure === "account") f.failing.add("account/read");
+    await f.runtime.run(f.delivery("work"));
+    await vi.waitFor(() => expect(f.publish).toHaveBeenCalledTimes(1));
+    expect(f.starts()).toHaveLength(0);
+    expect(serve).not.toHaveBeenCalled();
+  },
+);
+
 it("rejects an execution open that completes after the agent retires", async () => {
   const opened = deferred<AgentExecution>();
   const started = deferred<void>();
@@ -10290,6 +10391,7 @@ it("uses the default local flow without opening or claiming execution", async ()
     throw new Error("A local turn must not open an execution target");
   });
   const inspect = vi.fn(async () => undefined);
+  const endpoint = vi.fn(async () => "http://127.0.0.1:7777/private");
   const f = fixture(
     [],
     undefined,
@@ -10300,6 +10402,10 @@ it("uses the default local flow without opening or claiming execution", async ()
     execution,
     undefined,
     inspect,
+    undefined,
+    undefined,
+    undefined,
+    endpoint,
   );
   await f.runtime.run(f.delivery("local turn"));
   await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
@@ -10308,6 +10414,7 @@ it("uses the default local flow without opening or claiming execution", async ()
   ).toMatchObject({ cwd: "/tmp/codex-test" });
   expect(inspect).toHaveBeenCalledWith(pubkey);
   expect(execution).not.toHaveBeenCalled();
+  expect(endpoint).toHaveBeenCalledWith("chatgpt");
   expect(
     [...f.storage.keys()].some(
       (key) =>

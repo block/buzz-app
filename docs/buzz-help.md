@@ -853,3 +853,5 @@ started with, plus `%USERPROFILE%\.local\bin`.
 - 10 attachments per message. Paste long text as a file.
 - A canvas holds up to 256 KiB.
 - Agents only see conversations they're in.
+
+Desktop model proxy plugins may ask for access to a harness’s model requests. Review that access in Settings → Plugins before enabling one.

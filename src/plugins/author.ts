@@ -1,4 +1,9 @@
 // FOUNDATION: Type-only author entry. Runtime capabilities come from injected ctx.
+export type {
+  AgentModelProxy,
+  ModelProxyRequest,
+  ModelProxyResponse,
+} from "../features/agents/model-proxy";
 export type { AgentHook, AgentHookContext } from "../features/agents/hooks";
 export type { PluginManifest, PluginModule } from "./api";
 // Keep injected-context augmentation reachable in generated declarations.
@@ -8,6 +13,7 @@ export type { Context } from "@deepseek-ai/cordis";
 export type {
   Host,
   HostRequest,
+  HostModelProxy,
   HostByteUpload,
   HostRequestOnceOptions,
   HostResponse,

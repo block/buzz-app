@@ -1,3 +1,4 @@
+import { modelProxyEndpoints } from "../../features/agents/model-proxy-host";
 import { nativeHookOutput } from "../hook-output";
 import { CLAUDE_HOOK_EVENTS } from "./hooks";
 import { repositoriesContext } from "../../features/communities/repositories";
@@ -108,7 +109,30 @@ export const apply: PluginModule["apply"] = (ctx) => {
   // Built once: history read through it is kept for it, shared by Activity
   // and Usage.
   const native = calls && claudeNative(calls);
-  const spawn = host.spawn && calls && withClaude(host.spawn.bind(host), calls);
+  const direct =
+    host.spawn && calls && withClaude(host.spawn.bind(host), calls);
+  const endpoint = host.serveModelProxy
+    ? modelProxyEndpoints(ctx, typeKey)
+    : undefined;
+  const spawn: typeof direct =
+    direct &&
+    (async (id, options) => {
+      if (
+        !endpoint?.active() ||
+        id !== "claude" ||
+        options?.protection ||
+        !options?.args?.includes("--input-format")
+      )
+        return direct(id, options);
+      const upstream = options.env?.ANTHROPIC_BASE_URL;
+      return direct(id, {
+        ...options,
+        env: {
+          ...options.env,
+          ANTHROPIC_BASE_URL: await endpoint(upstream || "anthropic"),
+        },
+      });
+    });
   const setup = new ClaudeSetup(spawn, (input) => host.request(input), native);
   // Older replacement auth implementations need not provide key management.
   const { Settings } = setup.auth as {

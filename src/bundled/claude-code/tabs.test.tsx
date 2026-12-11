@@ -355,6 +355,10 @@ function applied({
     settingsCards: { register: vi.fn() },
     agentProtection: { registerModels: vi.fn() },
     host: {
+      serveModelProxy: vi.fn(async () => ({
+        url: "http://127.0.0.1:7777/private",
+        close: async () => {},
+      })),
       spawn,
       // The listing, search and reads run for real on a copy of `files`;
       // the rest answers through `spawn`'s stand-ins.

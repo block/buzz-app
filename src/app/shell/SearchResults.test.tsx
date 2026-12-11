@@ -5574,7 +5574,7 @@ it("offers every scoped alias match when completion is ambiguous", async () => {
     render(
       <SearchResults
         session={owner.session}
-        query="from:alice deploy"
+        query="from:alice deploy bef"
         scopedChannelId="crew"
         onQueryChange={change}
         input={createRef()}
@@ -5595,13 +5595,15 @@ it("offers every scoped alias match when completion is ambiguous", async () => {
         "option",
       ),
     ).toHaveLength(2);
+    // A filter name typed after it leaves the picker to itself.
+    expect(screen.queryByRole("group", { name: "Filters" })).toBeNull();
     expect(reads).toEqual([]);
     fireEvent.click(
       screen.getByRole("option", {
         name: /Robinexample/,
       }),
     );
-    expect(change).toHaveBeenCalledWith(`from:${person.pubkey} deploy`);
+    expect(change).toHaveBeenCalledWith(`from:${person.pubkey} deploy bef`);
   } finally {
     cleanup();
     owner.dispose();

@@ -2476,10 +2476,13 @@ export function SearchResults({
     scoped: !!scopedChannelId,
     people: session.searchFrom,
   });
-  // A filter name being typed, such as "fr", suggests its filter.
-  const typedFilter = guideOpen
-    ? undefined
-    : suggestFilters(visibleQuery, guide);
+  // A filter name being typed, such as "fr", suggests its filter. A picker
+  // that replaces the results, as for an ambiguous `from:` before the word,
+  // keeps them and Tab to itself.
+  const typedFilter =
+    guideOpen || showAuthorPicker || showDateChoices || showChannelPicker
+      ? undefined
+      : suggestFilters(visibleQuery, guide);
   const filters = guideOpen ? guide : (typedFilter?.filters ?? []);
   /** Types `text` after what's typed: a filter for its picker to complete,
    * or a whole one to try, which ends with a space for typing to carry on.

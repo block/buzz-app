@@ -501,9 +501,6 @@ if that desktop app is up and running.
   a section, or put the default text back in the editor for you to save.
 - **Sessions.** By default an agent starts a fresh conversation for each
   thread. Its settings can make it one per channel or one per community.
-  A community-scoped Codex agent can take a new mention into its running turn,
-  including after **Resume**. If the mention needs a separate turn, activity
-  shows that it is waiting.
 - **Custom ACP agents** run the command you confirmed. A conversation a plugin
   gave its own folder works there, and a change to a conversation's
   instructions starts a new session on its next turn. The agent's **History**

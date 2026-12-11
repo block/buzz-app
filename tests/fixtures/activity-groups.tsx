@@ -17,6 +17,8 @@ const titles = new URLSearchParams(location.search).has("thread-title");
 const gutter = new URLSearchParams(location.search).has("gutter");
 const splitDays = new URLSearchParams(location.search).has("split-days");
 const tailHistory = new URLSearchParams(location.search).has("tail-history");
+// Earlier history above a gutter mark on the newest message.
+const endMark = new URLSearchParams(location.search).has("end-mark");
 // Follows the system scheme, so its screenshots can show both themes.
 const appearance = titles ? createAppearance() : undefined;
 const viewer = keypair();
@@ -62,7 +64,7 @@ function Fixture() {
   const [rows, setRows] = useState<ChannelMessage[]>(
     titles
       ? [
-          ...(tailHistory
+          ...(tailHistory || endMark
             ? Array.from({ length: 80 }, (_, i) => ({
                 ...update(i - 80, false),
                 content: `Earlier message ${i}`,
@@ -99,11 +101,15 @@ function Fixture() {
                   threadTitle: true,
                   content: "Third title",
                 },
-                {
-                  ...update(4, false),
-                  id: "4".repeat(64),
-                  content: "The surrounding conversation continues here.",
-                },
+                ...(endMark
+                  ? []
+                  : [
+                      {
+                        ...update(4, false),
+                        id: "4".repeat(64),
+                        content: "The surrounding conversation continues here.",
+                      },
+                    ]),
               ]
             : []),
         ]

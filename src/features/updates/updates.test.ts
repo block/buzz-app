@@ -209,21 +209,131 @@ it("shares a fixed-feed background result with a manual check", async () => {
   expect(platform.check).toHaveBeenCalledOnce();
 });
 
-it("keeps a downloading or ready update when a manual check is requested", async () => {
+it("keeps a download in progress when a manual check is requested", async () => {
   const updates = start();
   const { update, download } = handle();
   (await check(0)).resolve(update);
   await vi.waitFor(() => expect(state()).toBe("downloading"));
   await updates.checkForUpdate();
   expect(state()).toBe("downloading");
-  download.resolve();
-  await vi.waitFor(() => expect(state()).toBe("ready"));
-  await updates.checkForUpdate();
-  expect(state()).toBe("ready");
   expect(platform.check).toHaveBeenCalledOnce();
-  expect(update.download).toHaveBeenCalledOnce();
-  expect(update.close).not.toHaveBeenCalled();
+  download.resolve();
 });
+
+async function readyUpdate(version = "1.2.3") {
+  const ready = handle(version);
+  (await check(0)).resolve(ready.update);
+  ready.download.resolve();
+  await vi.waitFor(() => expect(state()).toBe("ready"));
+  return ready;
+}
+
+it("swaps a newer release found on the hourly check into the waiting update", async () => {
+  const updates = start();
+  const waiting = await readyUpdate();
+  await vi.advanceTimersByTimeAsync(BACKGROUND_UPDATE_CHECK_INTERVAL_MS);
+  const newer = handle("1.2.5");
+  (await check(1)).resolve(newer.update);
+  await vi.waitFor(() => expect(newer.update.download).toHaveBeenCalled());
+  // The waiting release stays installable while the newer one downloads.
+  expect(updates.snapshot()).toMatchObject({
+    state: "ready",
+    version: "1.2.3",
+  });
+  expect(waiting.update.close).not.toHaveBeenCalled();
+  newer.download.resolve();
+  await vi.waitFor(() =>
+    expect(updates.snapshot()).toEqual({
+      state: "ready",
+      version: "1.2.5",
+      isOlder: false,
+    }),
+  );
+  expect(waiting.update.close).toHaveBeenCalledOnce();
+
+  // The same release again leaves the swapped one waiting.
+  await vi.advanceTimersByTimeAsync(BACKGROUND_UPDATE_CHECK_INTERVAL_MS);
+  const same = handle("1.2.5");
+  (await check(2)).resolve(same.update);
+  await vi.waitFor(() => expect(same.update.close).toHaveBeenCalledOnce());
+  expect(same.update.download).not.toHaveBeenCalled();
+  expect(newer.update.close).not.toHaveBeenCalled();
+  expect(updates.refreshSnapshot()).toBeNull();
+});
+
+it("reports a manual check's result without dropping the waiting update", async () => {
+  const updates = start();
+  const waiting = await readyUpdate();
+  const shown = updates.snapshot();
+
+  const newest = updates.checkForUpdate();
+  expect(updates.refreshSnapshot()).toEqual({ state: "checking" });
+  (await check(1)).resolve(null);
+  await newest;
+  expect(updates.refreshSnapshot()).toEqual({ state: "newest" });
+  expect(updates.snapshot()).toBe(shown);
+
+  const failing = updates.checkForUpdate();
+  (await check(2)).reject(new Error("network down"));
+  await failing;
+  expect(updates.refreshSnapshot()).toEqual({
+    state: "error",
+    message: "network down",
+  });
+
+  void updates.checkForUpdate();
+  const newer = handle("1.2.4");
+  (await check(3)).resolve(newer.update);
+  await vi.waitFor(() =>
+    expect(updates.refreshSnapshot()).toEqual({
+      state: "downloading",
+      version: "1.2.4",
+    }),
+  );
+  // A second click joins the download instead of checking again.
+  await updates.checkForUpdate();
+  expect(platform.check).toHaveBeenCalledTimes(4);
+  newer.download.reject(new Error("download interrupted"));
+  await vi.waitFor(() =>
+    expect(updates.refreshSnapshot()).toEqual({
+      state: "error",
+      message: "download interrupted",
+    }),
+  );
+  expect(updates.snapshot()).toBe(shown);
+  expect(newer.update.close).toHaveBeenCalledOnce();
+  expect(waiting.update.close).not.toHaveBeenCalled();
+});
+
+it.each(["install", "channel switch"])(
+  "abandons a replacement download on %s",
+  async (action) => {
+    platform.channels = async () => channels;
+    const updater = createUpdates(platform, channelStorage().host);
+    updates = updater;
+    const waiting = await readyUpdate();
+    void updater.checkForUpdate();
+    expect(platform.check).toHaveBeenLastCalledWith("stable", false);
+    const newer = handle("1.2.4");
+    (await check(1)).resolve(newer.update);
+    await vi.waitFor(() => expect(newer.update.download).toHaveBeenCalled());
+    if (action === "install") {
+      platform.check.mockResolvedValueOnce(null);
+      void updater.installAndRelaunch(updater.snapshot());
+    } else updater.selectChannel("beta");
+    newer.download.resolve();
+    await vi.waitFor(() => expect(newer.update.close).toHaveBeenCalledOnce());
+    if (action === "install") {
+      await vi.waitFor(() => expect(waiting.update.install).toHaveBeenCalled());
+      expect(waiting.update.close).not.toHaveBeenCalled();
+      waiting.install.resolve();
+    } else {
+      expect(state()).toBe("idle");
+      expect(waiting.update.close).toHaveBeenCalledOnce();
+    }
+    expect(newer.update.install).not.toHaveBeenCalled();
+  },
+);
 
 it("reports builds without the native updater as unavailable", async () => {
   const updates = start();
@@ -244,21 +354,13 @@ it("does not reach the native updater outside the desktop app", async () => {
   expect(platform.check).not.toHaveBeenCalled();
 });
 
-it("repeats background checks on the interval unless an update is in progress", async () => {
+it("repeats background checks on the interval", async () => {
   start();
   (await check(0)).resolve(null);
   await vi.advanceTimersByTimeAsync(BACKGROUND_UPDATE_CHECK_INTERVAL_MS - 1);
   expect(platform.check).toHaveBeenCalledOnce();
   await vi.advanceTimersByTimeAsync(1);
   expect(platform.check).toHaveBeenCalledTimes(2);
-
-  const { update, download } = handle();
-  (await check(1)).resolve(update);
-  download.resolve();
-  await vi.waitFor(() => expect(state()).toBe("ready"));
-  await vi.advanceTimersByTimeAsync(BACKGROUND_UPDATE_CHECK_INTERVAL_MS);
-  expect(platform.check).toHaveBeenCalledTimes(2);
-  expect(update.close).not.toHaveBeenCalled();
 });
 
 it("reports download and install failures and retires a retry when the channel changes", async () => {

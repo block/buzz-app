@@ -29,6 +29,14 @@ export type UpdateStatus =
 
 export type InstallStep = "checking" | "downloading" | "installing";
 
+/** A check run while an update waits; the waiting update stays installable. */
+export type RefreshStatus =
+  | { state: "checking" }
+  | { state: "downloading"; version: string }
+  | { state: "newest" }
+  | { state: "error"; message: string }
+  | null;
+
 /** The subset of the Tauri updater handle this owner uses. */
 export type UpdateHandle = {
   version: string;
@@ -59,12 +67,12 @@ export const BACKGROUND_UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 // The updater does not carry the check timeout over to the download.
 export const UPDATE_CHECK_TIMEOUT_MS = 30 * 1000;
 export const UPDATE_DOWNLOAD_TIMEOUT_MS = 30 * 60 * 1000;
-// Neither a background nor a manual check replaces an update in progress.
+// Neither a background nor a manual check replaces an update in progress. A
+// ready update keeps waiting while checks look for a newer one.
 const CHECK_BLOCKED_STATES = new Set<UpdateStatus["state"]>([
   "available",
   "downloading",
   "installing",
-  "ready",
 ]);
 
 const tauriPlatform: UpdatePlatform = {
@@ -152,6 +160,9 @@ export function createUpdates(
   let downloadInFlight = false;
   let installInFlight = false;
   let manualResultRequested = false;
+  let refresh: RefreshStatus = null;
+  // The revision and version of a newer release downloading behind a ready one.
+  let replacement: { revision: number; version: string } | null = null;
   let inlineViews = 0;
   let noticeRecovery = false;
   const listeners = new Set<() => void>();
@@ -160,6 +171,7 @@ export function createUpdates(
   };
   const setStatus = (next: UpdateStatus) => {
     status = next;
+    refresh = null;
     if (next.state === "ready") noticeRecovery = false;
     notify();
   };
@@ -169,6 +181,45 @@ export function createUpdates(
       version: current.version,
       isOlder: current.isOlder === true,
     });
+  };
+
+  const setRefresh = (next: RefreshStatus) => {
+    refresh = next;
+    notify();
+  };
+  // Only a manual check reports its result while an update waits.
+  const reportRefresh = (next: RefreshStatus) => {
+    if (refresh?.state === "checking" || refresh?.state === "downloading")
+      setRefresh(next);
+  };
+
+  /** Downloads a newer release behind the waiting one, then swaps it in. */
+  const replace = async (waiting: UpdateHandle, found: UpdateHandle) => {
+    const started = revision;
+    replacement = { revision: started, version: found.version };
+    if (refresh?.state === "checking")
+      setRefresh({ state: "downloading", version: found.version });
+    try {
+      await found.download(undefined, { timeout: UPDATE_DOWNLOAD_TIMEOUT_MS });
+      if (
+        !disposed &&
+        started === revision &&
+        !installInFlight &&
+        update === waiting
+      ) {
+        // Swap without an await so the button never names another handle.
+        update = found;
+        setReady(found);
+        void waiting.close().catch(() => {});
+        return;
+      }
+    } catch (err) {
+      if (started === revision)
+        reportRefresh({ state: "error", message: toErrorMessage(err) });
+    } finally {
+      if (replacement?.revision === started) replacement = null;
+    }
+    await found.close().catch(() => {});
   };
 
   const closeUpdate = async () => {
@@ -207,6 +258,9 @@ export function createUpdates(
     )
       return;
     installInFlight = true;
+    // Retire checks and replacement downloads that started before the click.
+    revision++;
+    manualResultRequested = false;
     try {
       setStatus({
         ...shown,
@@ -285,14 +339,21 @@ export function createUpdates(
       if (!background) setStatus({ state: "unavailable" });
       return;
     }
+    if (CHECK_BLOCKED_STATES.has(status.state)) return;
+    const waiting = status.state === "ready" ? update : null;
+    if (waiting && replacement?.revision === revision) {
+      if (!background)
+        setRefresh({ state: "downloading", version: replacement.version });
+      return;
+    }
     if (checkInFlight) {
       if (!background) {
         manualResultRequested = true;
-        setStatus({ state: "checking" });
+        if (waiting) setRefresh({ state: "checking" });
+        else setStatus({ state: "checking" });
       }
       return;
     }
-    if (CHECK_BLOCKED_STATES.has(status.state)) return;
 
     checkInFlight = true;
     manualResultRequested = false;
@@ -302,9 +363,12 @@ export function createUpdates(
     const needsManualCheck = () =>
       manualResultRequested && (started !== revision || backgroundChannelCheck);
     try {
-      await closeUpdate();
+      if (!waiting) await closeUpdate();
       if (disposed || started !== revision) return;
-      if (!background) setStatus({ state: "checking" });
+      if (!background) {
+        if (waiting) setRefresh({ state: "checking" });
+        else setStatus({ state: "checking" });
+      }
       if (!channelsLoaded) {
         const config = await platform.channels?.();
         if (disposed) return;
@@ -335,8 +399,11 @@ export function createUpdates(
         return;
       }
       const channel = channelState.selected;
-      const allowOlder = !background || manualResultRequested;
-      backgroundChannelCheck = Boolean(channel) && !allowOlder;
+      // Past a newer waiting update, an older release is never a replacement.
+      const olderEligible = !waiting || waiting.isOlder === true;
+      const allowOlder =
+        olderEligible && (!background || manualResultRequested);
+      backgroundChannelCheck = Boolean(channel) && olderEligible && !allowOlder;
       const found = await (channel
         ? platform.check(channel, allowOlder)
         : platform.check(undefined));
@@ -344,7 +411,24 @@ export function createUpdates(
         if (found && !("blocked" in found)) await found.close();
         return;
       }
-      if (found && "blocked" in found) {
+      if (waiting) {
+        if (found && !("blocked" in found)) {
+          if (
+            update === waiting &&
+            compareVersions(found.version, waiting.version) > 0
+          )
+            void replace(waiting, found);
+          else {
+            await found.close().catch(() => {});
+            reportRefresh({ state: "newest" });
+          }
+        } else
+          reportRefresh(
+            found
+              ? { state: "error", message: blockedUpdateMessage(found.version) }
+              : { state: "newest" },
+          );
+      } else if (found && "blocked" in found) {
         setStatus({ state: "blocked", version: found.version });
       } else if (found) {
         update = found;
@@ -356,7 +440,8 @@ export function createUpdates(
     } catch (err) {
       if (disposed || started !== revision || needsManualCheck()) return;
       const message = toErrorMessage(err);
-      if (!background || manualResultRequested || !channelsLoaded)
+      if (waiting) reportRefresh({ state: "error", message });
+      else if (!background || manualResultRequested || !channelsLoaded)
         setStatus(
           isUpdaterUnavailable(message)
             ? { state: "unavailable" }
@@ -382,6 +467,7 @@ export function createUpdates(
       return () => listeners.delete(listener);
     },
     snapshot: () => status,
+    refreshSnapshot: () => refresh,
     channelSnapshot: () => channelState,
     selectChannel(id: string) {
       if (disposed || downloadInFlight || installInFlight) return;

@@ -12,6 +12,7 @@ import {
   chooseDefaultAgent,
   defaultAgentControl,
   forgetDefaultAgent,
+  rememberStartedAgent,
   restoreDefaultAgent,
   savedAgentStore,
   setDefaultAgent,
@@ -447,6 +448,21 @@ it("a choice cached on this device waits for the account's, which replaces it", 
   expect(screen.getByRole("status").textContent).toBe("none");
   await act(async () => account.resolve());
   expect(screen.getByRole("status").textContent).toBe("Second");
+});
+
+it("an older build's automatic pick stops outranking started chats once the account shows no Bestie", async () => {
+  const { account, Selection } = accountSession(null);
+  // Older builds saved the first agent where the Bestie is kept.
+  setDefaultAgent("account", "b".repeat(64));
+  render(<Selection />);
+  await act(async () => account.resolve());
+  expect(screen.getByRole("status").textContent).toBe("Second");
+  expect(readView("account", "solo:default-agent", null)).toBeNull();
+  act(() => {
+    rememberStartedAgent("account", "a".repeat(64));
+  });
+  expect(screen.getByRole("status").textContent).toBe("First");
+  expect(account.write).not.toHaveBeenCalled();
 });
 
 it("keeps automatic picks on the device and saves explicit choices to the account", async () => {

@@ -660,7 +660,7 @@ function SoloDraftEditor({
       }
       admitted.current = true;
       // Later new chats start with the agent this one did.
-      if (recipients[0]) rememberStartedAgent(session, scope, recipients[0]);
+      if (recipients[0]) rememberStartedAgent(scope, recipients[0]);
       const { ready } = starting;
       // Observe admission immediately, even while local persistence awaits ownership.
       void ready.catch(() => {});

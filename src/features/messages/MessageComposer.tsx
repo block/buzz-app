@@ -97,7 +97,7 @@ import { useSendWithModEnterPreference } from "./send-key-preference";
 import { useEditWithUpArrowPreference } from "./edit-key-preference";
 import { matches } from "../shortcuts/bindings";
 import { isApplePlatform } from "../shortcuts/format";
-import { useChosenAgent } from "../solo/default-agent";
+import { useStandingAgent } from "../solo/default-agent";
 import { soloAudience } from "../solo/recipients";
 import { agentUnavailable } from "../agents/choices";
 import { useAgentChoices } from "../agents/use-choices";
@@ -3285,7 +3285,7 @@ function Composer({
     },
     [seekingAgents, session.channels, session.agentChoices, channelId],
   );
-  const chosenAgent = useChosenAgent(scope);
+  const chosenAgent = useStandingAgent(scope);
   const lastAgents = useSyncExternalStore(subscribeAgents, () => {
     if (!seekingAgents || defaultMention) return undefined;
     const history = session.channels.window?.(channelId);

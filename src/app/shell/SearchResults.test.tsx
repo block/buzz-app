@@ -7459,12 +7459,20 @@ it("chips a finished from: or in: that search resolved, with or without @ or #",
     await finish("in:#Buzz-Bugs ", "in:bugs ");
     // A DM named without `@` chips as its person, as the `in:@` picker does.
     await finish("in:Baxen ", `in:@${baxen.pubkey} `);
-    // A group DM has no one person to chip as.
-    change.mockClear();
-    view.rerender(<SearchResults {...props} query="in:crew-dm " />);
-    await act(
-      () => new Promise((done) => setTimeout(done, SEARCH_DEBOUNCE_MS + 100)),
+    // A bare `in:` is prose, which the DM it searches doesn't replace.
+    await finish(
+      `in:@${baxen.pubkey} signed in: hello`,
+      `in:@${baxen.pubkey} signed in: hello`,
     );
+    // A group DM has no one person to chip as, and a conversation's id isn't
+    // a channel's.
+    change.mockClear();
+    for (const query of ["in:crew-dm ", `in:${dm.id} `, `in:${group.id} `]) {
+      view.rerender(<SearchResults {...props} query={query} />);
+      await act(
+        () => new Promise((done) => setTimeout(done, SEARCH_DEBOUNCE_MS + 100)),
+      );
+    }
     expect(change).not.toHaveBeenCalled();
   } finally {
     cleanup();
@@ -7472,13 +7480,17 @@ it("chips a finished from: or in: that search resolved, with or without @ or #",
   }
 });
 
+const alice = keypair();
 it.each([
   ["deploy during:7d ", "during:7d deploy "],
   ["deploy from:me ", "from:me deploy "],
+  [`deploy from:${alice.pubkey} `, `from:${alice.pubkey} deploy `],
 ])("chips a finished %s as picking it would", async (query, chipped) => {
   const relay = keypair(),
     viewer = keypair();
-  const { owner } = operatorSession(viewer, relay, []);
+  const { owner } = operatorSession(viewer, relay, [
+    profile(alice, { display_name: "Alice" }),
+  ]);
   const change = vi.fn();
   const props = {
     ...operatorProps,
@@ -7532,7 +7544,7 @@ it("leaves in: as typed while searching one conversation, which ignores it", asy
   }
 });
 
-it("leaves a filter as typed when it names no one target or date, is unfinished, quoted or after ask:", async () => {
+it("leaves a filter as typed when it names no one target or date, repeats, is unfinished, quoted or after ask:", async () => {
   const relay = keypair(),
     viewer = keypair(),
     cleo = keypair();
@@ -7559,6 +7571,8 @@ it("leaves a filter as typed when it names no one target or date, is unfinished,
       "from:baxen ",
       "in:buzz ",
       "deploy after:lunch ",
+      "after:2026-01-01 after:2026-06-01 deploy ",
+      `from:${keypair().pubkey} `,
       "from:cleo",
       '"notes from:cleo ',
       "ask: from:cleo ",
@@ -7575,6 +7589,55 @@ it("leaves a filter as typed when it names no one target or date, is unfinished,
       expect(change).toHaveBeenCalledWith(`from:${cleo.pubkey} `),
     );
     expect(change).toHaveBeenCalledTimes(1);
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("waits for a space typed after a filter ahead of other text", async () => {
+  const relay = keypair(),
+    viewer = keypair();
+  const { owner } = operatorSession(viewer, relay, []);
+  const changes: string[] = [];
+  function Search() {
+    const [query, setQuery] = useState("");
+    return (
+      <SearchResults
+        {...operatorProps}
+        session={owner.session}
+        query={query}
+        onQueryChange={(next) => {
+          changes.push(next);
+          setQuery(next);
+        }}
+      />
+    );
+  }
+  try {
+    render(<Search />);
+    const field = screen.getByRole("combobox", { name: "Search Buzz" });
+    field.focus();
+    // `from:me` may be on its way to `from:megan`.
+    fireEvent.change(field, {
+      target: {
+        value: "deploy from:me error",
+        selectionStart: 14,
+        selectionEnd: 14,
+      },
+    });
+    await act(
+      () => new Promise((done) => setTimeout(done, SEARCH_DEBOUNCE_MS + 100)),
+    );
+    expect(changes.at(-1)).toBe("deploy from:me error");
+    fireEvent.change(field, {
+      target: {
+        value: "deploy from:me  error",
+        selectionStart: 15,
+        selectionEnd: 15,
+      },
+    });
+    await waitFor(() => expect(changes.at(-1)).toBe("from:me deploy error"));
   } finally {
     cleanup();
     owner.dispose();

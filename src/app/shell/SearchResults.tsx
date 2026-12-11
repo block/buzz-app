@@ -226,27 +226,25 @@ const joined = (channel: ChannelSummary) =>
   !channel.readOnly || !!channel.cached || channel.viewerRole === "guest";
 
 /** The filter tokens a space has finished in `query`, past the chip operands
- * that end at `from`. Only the last of each kind counts: the parser reads the
- * last `from:` and `in:`, and a chip replaces one of its own kind. */
+ * that end at `from`. A kind typed twice stays as typed: dates intersect and
+ * the parser reads the last `from:` or `in:`, so one chip can't stand for both. */
 function finishedFilters(query: string, from: number) {
-  const last = new Set<string>();
-  return operatorMatches(
+  const filters = operatorMatches(
     query,
-    /(?:^|\s)(?:from|in|after|before|on|during|has):\S*/gi,
+    /(?:^|\s)(?:from|in|after|before|on|during):\S+/gi,
   )
-    .reverse()
-    .flatMap((match) => {
+    .map((match) => {
       const token = match[0].trimStart();
       const end = match.index + match[0].length;
-      const start = end - token.length;
       const kind = token.slice(0, token.indexOf(":")).toLowerCase();
-      if (last.has(kind)) return [];
-      last.add(kind);
-      return start >= from && end < query.length
-        ? [{ start, end, token, kind }]
-        : [];
+      return { start: end - token.length, end, token, kind };
     })
-    .reverse();
+    .filter(({ start }) => start >= from);
+  return filters.filter(
+    ({ end, kind }) =>
+      end < query.length &&
+      filters.filter((other) => other.kind === kind).length === 1,
+  );
 }
 
 /** The operand a named `in:` conversation chips as. A DM chips as its one
@@ -393,7 +391,11 @@ export function SearchResults({
         (kind === "in" && value.startsWith("@") && isHexPubkey(pubkey));
       const channel =
         kind === "in" && !person
-          ? list.channels.find(({ id }) => id === value)
+          ? list.channels.find(
+              // A conversation chips as its person, not as a channel.
+              ({ id, channelType, huddle }) =>
+                id === value && channelType !== "dm" && !huddle,
+            )
           : undefined;
       if (kind === "from" && isViewerHandle(value))
         restored.push({
@@ -586,7 +588,7 @@ export function SearchResults({
       kind === "from" || kind === "in"
         ? visible
             .replace(
-              new RegExp(`"[^"]*"?|(^|\\s)${kind}:\\S*`, "gi"),
+              new RegExp(`"[^"]*"?|(^|\\s)${kind}:\\S+`, "gi"),
               (token, lead?: string) =>
                 token.startsWith('"') ? token : (lead ?? ""),
             )
@@ -1332,6 +1334,7 @@ export function SearchResults({
         person.ownerPubkey ? [person.ownerPubkey] : [],
       ),
       ...(search.namedAuthor ? [search.namedAuthor] : []),
+      ...[parsed.from ?? "", operatorPersonKey ?? ""].filter(isHexPubkey),
     ],
     messageHits.map((message) => message.mentioned),
   )
@@ -1356,33 +1359,40 @@ export function SearchResults({
     from: namedAuthor,
     in: namedIn,
   };
-  const resolvedFilter = asking
-    ? undefined
+  const resolvedFilters = asking
+    ? []
     : finishedFilters(query, chipPrefix.length)
         // Searching one conversation ignores `in:`.
         .filter(({ kind }) => !scopedChannelId || kind !== "in")
-        .map((filter) => {
+        .flatMap((filter) => {
+          // A key waits for the profile that names its chip.
+          const key = filter.token
+            .slice(filter.kind.length + 1)
+            .replace(/^@/, "");
+          if (isHexPubkey(key) && !profiles.get(key)) return [];
           const chip =
             restoreChips(filter.token).chips[0] ??
             restoreChips(namedOperands[filter.kind] ?? "").chips[0];
-          return chip ? { ...filter, chip } : undefined;
-        })
-        .find((filter) => filter !== undefined);
+          return chip ? [{ ...filter, chip }] : [];
+        });
   const resolvedKey =
-    resolvedFilter &&
-    `${resolvedFilter.start}:${resolvedFilter.end}:${resolvedFilter.chip.operand}`;
-  // Choosing rewrites the query, so it waits for the render that resolved it.
-  // It can land after focus moved on, so it leaves focus where it is.
+    resolvedFilters.length > 0 &&
+    `${query}\n${resolvedFilters.map(({ chip }) => chip.operand).join(" ")}`;
+  // Choosing rewrites the query, so it waits for the render that resolved it,
+  // before paint, so a key typed in between isn't lost. A token at the caret
+  // may still be growing, like `from:me` on the way to `from:megan`, so it
+  // waits for a space typed after it. It can land after focus moved on, so it
+  // leaves focus where it is.
   const chipResolvedFilter = useEffectEvent(() => {
-    if (resolvedFilter)
-      selectChip(
-        resolvedFilter.start,
-        resolvedFilter.end,
-        resolvedFilter.chip,
-        false,
-      );
+    const field = input.current;
+    const caret =
+      field instanceof HTMLInputElement && field === document.activeElement
+        ? chipPrefix.length + (field.selectionEnd ?? 0)
+        : undefined;
+    const filter = resolvedFilters.find(({ end }) => end !== caret);
+    if (filter) selectChip(filter.start, filter.end, filter.chip, false);
   });
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (resolvedKey) chipResolvedFilter();
   }, [resolvedKey]);
   const needle = parsed.text.toLowerCase().replace(/^#/, "");

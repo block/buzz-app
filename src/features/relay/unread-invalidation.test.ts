@@ -505,6 +505,10 @@ it("marks thread activity, and what needs you, agent-only once every unread repl
   notify();
   expect(item()).toMatchObject({ unreadCount: 2, agentsOnly: true });
   expect(needs()).toEqual({ waiting: true, count: 2, agentsOnly: true });
+  // Marking the whole channel unread is the viewer's own cue: not faint.
+  await h.unread.markUnreadLocal({ kind: "channel", channelId: "c0" });
+  expect(needs()).toMatchObject({ waiting: true });
+  expect(needs()).not.toHaveProperty("agentsOnly");
   h.owner.accept([reply(person, "Thanks, merging", 15)]);
   expect(item()).toMatchObject({
     unreadCount: 3,

@@ -437,7 +437,10 @@ function ActivityPopupBody({
   // The fold sets agent updates apart from the rest. With nothing else to
   // show, its rows are the list.
   const unfolded = !activeAgents.length && !mentions.length && !listed.length;
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(unfolded);
+  // Rows shown unfolded stay open when something else arrives, so the row
+  // under focus or the pointer stays put.
+  if (unfolded && !expanded) setExpanded(true);
   const foldId = useId();
   const threadRow = (item: ThreadActivityItem) => (
     <ActivityRow
@@ -538,32 +541,33 @@ function ActivityPopupBody({
             Unread threads
           </h2>
           {listed.map(threadRow)}
-          {unfolded && folded.map(threadRow)}
-          {!unfolded && folded.length > 0 && (
+          {folded.length > 0 && (
             <>
-              <div className={activityStyles.activityItem}>
-                <NavigationItem
-                  type="button"
-                  aria-expanded={expanded}
-                  aria-controls={foldId}
-                  onClick={() => setExpanded((value) => !value)}
-                  label={
-                    <span className={styles.activityFoldLabel}>
-                      {folded.length === 1
-                        ? "1 thread with agent updates"
-                        : `${folded.length} threads with agent updates`}
-                    </span>
-                  }
-                  trailing={
-                    <span
-                      className={styles.activityFoldCaret}
-                      data-expanded={expanded || undefined}
-                    >
-                      <CaretDownIcon strokeWidth={2.5} size={15} />
-                    </span>
-                  }
-                />
-              </div>
+              {!unfolded && (
+                <div className={activityStyles.activityItem}>
+                  <NavigationItem
+                    type="button"
+                    aria-expanded={expanded}
+                    aria-controls={foldId}
+                    onClick={() => setExpanded((value) => !value)}
+                    label={
+                      <span className={styles.activityFoldLabel}>
+                        {folded.length === 1
+                          ? "1 thread with agent updates"
+                          : `${folded.length} threads with agent updates`}
+                      </span>
+                    }
+                    trailing={
+                      <span
+                        className={styles.activityFoldCaret}
+                        data-expanded={expanded || undefined}
+                      >
+                        <CaretDownIcon strokeWidth={2.5} size={15} />
+                      </span>
+                    }
+                  />
+                </div>
+              )}
               <div id={foldId} hidden={!expanded}>
                 {expanded && folded.map(threadRow)}
               </div>

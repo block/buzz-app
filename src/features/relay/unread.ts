@@ -2007,6 +2007,10 @@ export function createUnread({
               !dm &&
               !timeline &&
               !manual &&
+              // A whole-channel mark forces replies unread without counting
+              // as their own mark.
+              snapshot({ kind: "channel", channelId: channel.id }).manual ===
+                "none" &&
               unread.length > 0 &&
               unread.every(
                 ({ event, parentId, mentioned }) =>

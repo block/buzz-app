@@ -174,7 +174,7 @@ export function UnreadCount({
     <span data-channel-needs-you="">
       <CountBadge
         count={needs.count}
-        label={needsYouLabel(needs.count)}
+        label={needsYouLabel(needs.count, !!needs.agentsOnly)}
         placement="corner"
       />
     </span>

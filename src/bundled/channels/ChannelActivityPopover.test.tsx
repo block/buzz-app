@@ -570,7 +570,7 @@ test("threads only agents replied to fold into one row that expands in place, an
   expect(openThread).toHaveBeenCalledExactlyOnceWith(report);
 });
 
-test("with only agent updates to show, their threads are listed without a fold", async () => {
+test("with only agent updates to show, their threads are listed without a fold, and stay open when a person replies", async () => {
   const user = userEvent.setup();
   const agent = "a".repeat(64);
   const thread = (
@@ -587,16 +587,21 @@ test("with only agent updates to show, their threads are listed without a fold",
     unreadCount: 1,
     agentsOnly: true,
   });
-  const snapshot: ThreadActivitySnapshot = {
+  const agentThreads = [
+    thread("report", "The telemetry work is complete", 5),
+    thread("checks", "CI is green again", 2),
+  ];
+  let snapshot: ThreadActivitySnapshot = {
     channelId: "studio",
-    items: [
-      thread("report", "The telemetry work is complete", 5),
-      thread("checks", "CI is green again", 2),
-    ],
+    items: agentThreads,
     coverage: "observed",
     freshness: "observed",
   };
-  const profiles = new Map([[agent, { name: "Zoord", isAgent: true }]]);
+  let notify = () => {};
+  const profiles = new Map([
+    [agent, { name: "Zoord", isAgent: true }],
+    ["alex", { name: "Alex" }],
+  ]);
   const session = {
     agentChoices: { snapshot: () => ({ identities: [] }) },
     unread: {
@@ -607,7 +612,10 @@ test("with only agent updates to show, their threads are listed without a fold",
         freshness: "unknown" as const,
       }),
       subscribeInbox: () => () => {},
-      subscribeActivity: () => () => {},
+      subscribeActivity: (_: string, listener: () => void) => {
+        notify = listener;
+        return () => {};
+      },
     },
     agentActivity: {
       snapshot: () => ({ records: [], turns: [], typing: [] }),
@@ -635,14 +643,48 @@ test("with only agent updates to show, their threads are listed without a fold",
   const popup = await screen.findByRole("dialog", {
     name: "Activity in Studio",
   });
-  expect(
+  const rows = () =>
     within(popup)
       .getAllByRole("button", { name: /^Open unread thread|agent updates$/ })
-      .map((row) => row.getAttribute("aria-label") ?? row.textContent),
-  ).toEqual([
+      .map((row) => row.getAttribute("aria-label") ?? row.textContent);
+  expect(rows()).toEqual([
     "Open unread thread from Zoord: The telemetry work is complete",
     "Open unread thread from Zoord: CI is green again",
   ]);
+  const report = screen.getByRole("button", {
+    name: "Open unread thread from Zoord: The telemetry work is complete",
+  });
+  report.focus();
+  // A person replies while the card is open: the fold returns, already
+  // open, and the focused row stays where it was.
+  act(() => {
+    snapshot = {
+      ...snapshot,
+      items: [
+        {
+          channelId: "studio",
+          rootId: "person",
+          latestMessageId: "person-reply",
+          authorId: "alex",
+          createdAt: 6,
+          preview: "Please review",
+          unreadCount: 1,
+        },
+        ...agentThreads,
+      ],
+    };
+    notify();
+  });
+  expect(rows()).toEqual([
+    "Open unread thread from Alex: Please review",
+    "2 threads with agent updates",
+    "Open unread thread from Zoord: The telemetry work is complete",
+    "Open unread thread from Zoord: CI is green again",
+  ]);
+  expect(
+    screen.getByRole("button", { name: "2 threads with agent updates" }),
+  ).toHaveAttribute("aria-expanded", "true");
+  expect(report).toHaveFocus();
 });
 
 test("a mention whose edits or deletions are unchecked shows the Inbox placeholder until they settle", async () => {

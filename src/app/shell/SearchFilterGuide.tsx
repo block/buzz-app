@@ -1,7 +1,9 @@
 import {
   CalendarIcon,
   ChatCircleIcon,
+  ChatsCircleIcon,
   HashIcon,
+  LinkIcon,
   RobotIcon,
   UserIcon,
   UsersIcon,
@@ -14,7 +16,10 @@ export type GuideFilter = {
   key:
     | "people"
     | "from"
+    | "to"
     | "in"
+    | "is"
+    | "has"
     | "during"
     | "before"
     | "after"
@@ -73,6 +78,15 @@ export function guideFilters({
       icon: UserIcon,
     },
     !scoped && {
+      key: "to",
+      label: "Who you wrote to",
+      syntax: "to:",
+      about:
+        "Your messages in direct messages and group chats with one person. Type a name after it to pick someone.",
+      examples: [],
+      icon: UserIcon,
+    },
+    !scoped && {
       key: "in",
       label: "Where it was sent",
       syntax: "in:",
@@ -80,6 +94,26 @@ export function guideFilters({
         "Messages in one channel, or in:@name for your direct messages with someone.",
       examples: channel ? [[`in:#${channel}`, `In #${channel}`]] : [],
       icon: HashIcon,
+    },
+    {
+      key: "is",
+      label: "What kind it is",
+      syntax: "is:",
+      about:
+        "is:dm finds messages in direct messages and group chats. is:thread finds replies in threads.",
+      examples: [
+        ["is:dm", "Direct messages"],
+        ["is:thread", "Thread replies"],
+      ],
+      icon: ChatsCircleIcon,
+    },
+    {
+      key: "has",
+      label: "What it contains",
+      syntax: "has:",
+      about: "has:link finds messages with a link. Links in code don’t count.",
+      examples: [["has:link", "With a link"]],
+      icon: LinkIcon,
     },
     ask && {
       key: "ask",

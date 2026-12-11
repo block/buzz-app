@@ -345,8 +345,13 @@ if that desktop app is up and running.
   opens the message with the cursor in its composer, or in the thread's reply
   box for a thread reply.
 - **Search** supports `from:people` (messages people wrote, leaving out agents
-  and workflows; `from:agents` for the reverse), `from:`, `in:#channel`, `in:@person`, `after:`, `before:`,
-  `"exact phrase"` and `-word`; type `?` for the full list. `ask:`
+  and workflows; `from:agents` for the reverse), `from:`, `to:@person` (your
+  messages in direct messages and group chats with them), `in:#channel`,
+  `in:@person`, `is:dm`, `is:thread` (replies), `has:link`, `after:`,
+  `before:`, `"exact phrase"` and `-word`; type `?` for the full list. A space
+  is fine after `from:`, `to:` and `in:` before an `@name` or `#channel`
+  (`from: @name`); write `from:people` and `from:agents` without one. A date that isn't
+  one, such as `after:soon`, is searched as text, and the results say so. `ask:`
   sends the query to your default agent as a new chat. Search also finds
   messages this device already received from any letters you remember
   (`dplyrlbk` finds "deploy rollback"), as you type, before the community's

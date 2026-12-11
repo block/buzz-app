@@ -122,6 +122,8 @@ export type MessageAttention = Readonly<{
   /** The event mentions the viewer, excluding trusted workflow-owner attribution. */
   mentioned?: boolean;
   rootId?: string;
+  /** The event is a thread reply, even while its root is unknown. */
+  reply?: true;
   /** The reply's conversation is still being looked up; it may become thread
    * attention when the lookup finishes. */
   pending?: boolean;
@@ -1396,6 +1398,7 @@ export function createUnread({
       ...(pending ? { pending: true } : {}),
       ...(entry.mentioned ? { mentioned: true } : {}),
       ...(entry.rootId ? { rootId: entry.rootId } : {}),
+      ...(entry.parentId ? { reply: true as const } : {}),
       unread: isUnread(entry, state, dm, -1, threadReadThrough),
       viewing,
       ...(prefixRead ? { prefixRead: true as const } : {}),

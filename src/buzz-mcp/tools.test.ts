@@ -5431,7 +5431,7 @@ it("sends to an archived identity, with a warning, when the archive list can't b
       audience: "everyone",
     }),
   ).toMatch(
-    /^sent [0-9a-f]+\nwarning: the relay's archive list could not be read, so archived identities were not checked\.$/,
+    /^sent [0-9a-f]+ · buzz:\/\/message\?\S+\nwarning: the relay's archive list could not be read, so archived identities were not checked\.$/,
   );
   expect(client.publish).toHaveBeenCalledOnce();
 });

@@ -24,10 +24,13 @@ import type { ChannelMessage } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
 import { useMemo, useState, useSyncExternalStore } from "react";
 import {
-  conversationWindows,
   openConversationWindow,
   type WindowTarget,
 } from "../../features/popout/conversation-windows";
+import {
+  secondaryWindow,
+  sideWindow,
+} from "../../features/popout/second-window";
 import {
   sideWindowCapable,
   sideWindowSections,
@@ -94,25 +97,20 @@ export function SideWindowItem({
   const inSide = useSyncExternalStore(sideWindowSections.subscribe, () =>
     sideWindowSections.has(scope, sectionKey),
   );
-  const open = useSyncExternalStore(
-    conversationWindows.subscribe,
-    () => !!conversationWindows.find("side"),
-  );
+  const open = useSyncExternalStore(sideWindow.subscribe, sideWindow.isOpen);
   // Set aside while the window is closed: the item reopens it.
   const shown = inSide && open;
   return (
     <MenuItem
-      onClick={(event) => {
+      onClick={() => {
         onDone?.();
         if (shown) {
           sideWindowSections.remove(scope, sectionKey);
-          if (!sideWindowSections.snapshot(scope).length)
-            conversationWindows.close("side");
+          if (!sideWindowSections.snapshot(scope).length) sideWindow.close();
           return;
         }
         sideWindowSections.add(scope, sectionKey);
-        const from = event.currentTarget.ownerDocument.defaultView ?? window;
-        if (!openConversationWindow({ side: true }, "Side window", from)) {
+        if (!sideWindow.open()) {
           if (!inSide) sideWindowSections.remove(scope, sectionKey);
           toast("Couldn't open a new window", "error");
         }
@@ -153,10 +151,7 @@ export function SideWindowMenu({
   const chosen = useSyncExternalStore(sideWindowSections.subscribe, () =>
     sideWindowSections.snapshot(scope),
   );
-  const open = useSyncExternalStore(
-    conversationWindows.subscribe,
-    () => !!conversationWindows.find("side"),
-  );
+  const open = useSyncExternalStore(sideWindow.subscribe, sideWindow.isOpen);
   // Picks for sections since deleted stay saved but aren't counted.
   const count = sections.filter((section) =>
     chosen.includes(section.key),
@@ -180,14 +175,12 @@ export function SideWindowMenu({
       <MenuPopup align="start">
         <MenuItem
           disabled={!open && !count}
-          onClick={(event) => {
+          onClick={() => {
             if (open) {
-              conversationWindows.close("side");
+              sideWindow.close();
               return;
             }
-            const from =
-              event.currentTarget.ownerDocument.defaultView ?? window;
-            if (!openConversationWindow({ side: true }, "Side window", from))
+            if (!sideWindow.open())
               toast("Couldn't open a new window", "error");
           }}
         >
@@ -214,7 +207,7 @@ export function SideWindowMenu({
                 }
                 sideWindowSections.remove(scope, section.key);
                 if (!sideWindowSections.snapshot(scope).length)
-                  conversationWindows.close("side");
+                  sideWindow.close();
               }}
             >
               {section.title}
@@ -243,8 +236,8 @@ export function SideWindowCard({
     sideWindowSections.snapshot(scope),
   );
   const windowOpen = useSyncExternalStore(
-    conversationWindows.subscribe,
-    () => !!conversationWindows.find("side"),
+    sideWindow.subscribe,
+    sideWindow.isOpen,
   );
   const sections = useMemo(
     () =>
@@ -253,8 +246,8 @@ export function SideWindowCard({
       ),
     [preferences, chosen],
   );
-  if (!windowOpen || !sections.length) return null;
-  const focus = () => conversationWindows.find("side")?.view.focus();
+  if (secondaryWindow || !windowOpen || !sections.length) return null;
+  const focus = () => sideWindow.focus();
   return (
     <SidebarSection
       sectionKey="side-window"
@@ -269,7 +262,7 @@ export function SideWindowCard({
           aria-label="Pop back into main window"
           title="Pop back into main window"
           icon={<ArrowsInIcon size={14} aria-hidden="true" />}
-          onClick={() => conversationWindows.close("side")}
+          onClick={() => sideWindow.close()}
         />
       }
     >

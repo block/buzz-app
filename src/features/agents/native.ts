@@ -9,6 +9,7 @@ import type {
   ProtectionDefaults,
 } from "../agent-protection/service";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { secondaryWindow } from "../popout/second-window";
 import type { SessionScope } from "../agent-harness/session-scope";
 import { createEventVerifier, type RelayEvent } from "../relay/events";
 import type { ControlAnswer, ControlRequest } from "./remote-stop";
@@ -266,7 +267,8 @@ export type AgentsNative = {
 const verifyAgentRead = createEventVerifier(verifyNativeSignatures);
 
 export const nativeAgents = (): AgentsNative | undefined =>
-  isTauri()
+  // The side window leaves this device's agents to main.
+  isTauri() && !secondaryWindow
     ? {
         list: () => invoke("app_agent_list"),
         create: (destination, owner, agentType, name) =>

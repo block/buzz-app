@@ -33,6 +33,14 @@ function write(scope: string, next: readonly string[]) {
   for (const listener of listeners) listener();
 }
 
+// The other window's changes arrive as storage events: read them again.
+if (typeof window !== "undefined")
+  window.addEventListener("storage", (event) => {
+    if (!event.key?.startsWith("buzz.side-window.sections:")) return;
+    cache.delete(event.key.slice("buzz.side-window.sections:".length));
+    for (const listener of listeners) listener();
+  });
+
 /** Sections the side window can show: the conversation lists the main sidebar files channels into. */
 export const sideWindowCapable = (key: string) =>
   key === "solo" ||

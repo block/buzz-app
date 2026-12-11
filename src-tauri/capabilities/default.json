@@ -5,6 +5,7 @@
   "permissions": [
     "allow-huddle-window-reset-incoming",
     "allow-popout-window-close",
+    "allow-side-window-open",
     "allow-huddle-window-open",
     "allow-huddle-window-update",
     "allow-huddle-open",
@@ -318,5 +319,5 @@
       ]
     }
   ],
-  "webviews": ["main"]
+  "webviews": ["main", "side"]
 }

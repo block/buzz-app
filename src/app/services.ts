@@ -24,6 +24,11 @@ import {
   type UnreadGates,
 } from "../features/notifications/community-unread";
 import { provideNavigation } from "../features/navigation/service";
+import { secondaryWindow } from "../features/popout/second-window";
+import {
+  agentBridgeClient,
+  serveAgentBridge,
+} from "../features/popout/agent-bridge";
 import { openPluginsForRequest } from "./plugin-request-settings";
 import {
   bindDeepLinks,
@@ -118,6 +123,9 @@ export function createServices() {
   new PluginDevelopmentService(ctx, () => plugins);
   const localAgents = createLocalAgents();
   const localActivity = createLocalAgentActivity();
+  // The side window runs no agents: it reads main's over a channel.
+  const agentBridge = secondaryWindow ? agentBridgeClient() : undefined;
+  const agentActivity = agentBridge?.activity ?? localActivity.reader;
   const navigationHost = provideNavigation(ctx);
   const navigation = navigationHost.navigation;
   const browser = new BrowserService(ctx);
@@ -154,7 +162,7 @@ export function createServices() {
     localAgents.agents,
     identity?.ready,
     identity ? connectNativeTransport : undefined,
-    localActivity.reader,
+    agentActivity,
     identity ? verifyNativeStored : undefined,
     identity ? askAgain : undefined,
   );
@@ -218,12 +226,18 @@ export function createServices() {
     }),
   );
   ctx.effect(() =>
-    localAgents.bind({
-      snapshot: agents.local,
-      subscribe: agents.subscribe,
-      refresh: () => agents.refresh(),
-    }),
+    localAgents.bind(
+      agentBridge?.agents ?? {
+        snapshot: agents.local,
+        subscribe: agents.subscribe,
+        refresh: () => agents.refresh(),
+      },
+    ),
   );
+  if (!secondaryWindow)
+    ctx.effect(() =>
+      serveAgentBridge(localAgents.agents, localActivity.reader),
+    );
   const notifications = new NotificationsService(
     ctx,
     navigation,
@@ -231,9 +245,15 @@ export function createServices() {
     undefined,
     (target) => notificationAuthorized(communities, target),
   );
-  ctx.effect(() =>
-    bindMessageNotifications(notifications, communities, localActivity.reader),
-  );
+  // Main alone notifies, keeps the Dock badge and takes OS deep links.
+  if (!secondaryWindow)
+    ctx.effect(() =>
+      bindMessageNotifications(
+        notifications,
+        communities,
+        localActivity.reader,
+      ),
+    );
   const inviteIntent = createInviteIntent();
   // Every visit of one opening carries its token: the opening's in-memory
   // state, retirement and completion follow it, not the address it started on.
@@ -445,7 +465,7 @@ export function createServices() {
       },
     },
   };
-  ctx.effect(() => bindDeepLinks(deepLinks, communities));
+  if (!secondaryWindow) ctx.effect(() => bindDeepLinks(deepLinks, communities));
   // Search ranks places by how often and how recently they were opened.
   ctx.effect(() =>
     bindSearchUsage(navigation, () => {
@@ -459,7 +479,7 @@ export function createServices() {
     allows: (target) => notifications.gated(target),
     subscribe: notifications.subscribeGates,
   };
-  if (notifications.indicator.available)
+  if (notifications.indicator.available && !secondaryWindow)
     ctx.effect(() =>
       bindUnreadIndicator(
         communities,
@@ -475,7 +495,7 @@ export function createServices() {
     identity,
     browser,
     notifications,
-    agentActivity: localActivity.reader,
+    agentActivity,
     navigation,
     navigationHost,
     shortcuts,

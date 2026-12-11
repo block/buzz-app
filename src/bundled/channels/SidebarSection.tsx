@@ -44,7 +44,10 @@ import { NavigationSectionHeading } from "../../shared/design-system/ui/Navigati
 import type { RelaySession } from "../../features/relay/session";
 import { SidebarGroupIcon } from "./SidebarGroupIcon";
 import { SideWindowItem } from "./OpenInWindow";
-import { conversationWindows } from "../../features/popout/conversation-windows";
+import {
+  secondaryWindow,
+  sideWindow,
+} from "../../features/popout/second-window";
 import {
   sideWindowCapable,
   sideWindowMount,
@@ -231,10 +234,10 @@ export function SidebarSection({
     sideScope ? sideWindowSections.has(sideScope, sectionKey) : false,
   );
   const sideOpen = useSyncExternalStore(
-    conversationWindows.subscribe,
-    () => !!conversationWindows.find("side"),
+    sideWindow.subscribe,
+    sideWindow.isOpen,
   );
-  const moved = inSide && sideOpen;
+  const moved = !secondaryWindow && inSide && sideOpen;
   const sideMount = useSyncExternalStore(
     sideWindowMount.subscribe,
     sideWindowMount.snapshot,
@@ -497,7 +500,8 @@ export function SidebarSection({
       )}
     </>
   );
-  if (moved && !sideMount) return null;
+  // The side window shows only the sections moved into it.
+  if (secondaryWindow ? !inSide : moved && !sideMount) return null;
   const sized = moved ? undefined : heightScope;
   const card = (
     <SidebarCardFrame

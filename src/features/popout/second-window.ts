@@ -1,0 +1,130 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+
+declare global {
+  interface Window {
+    __BUZZ_WINDOW_ROLE__?: string;
+  }
+}
+
+const roleKey = "buzz.window-role";
+
+function readRole() {
+  if (typeof window === "undefined") return false;
+  const asked =
+    window.__BUZZ_WINDOW_ROLE__ === "secondary" ||
+    new URLSearchParams(window.location.search).get("window") === "secondary";
+  try {
+    // Navigation rewrites the address, so a reload must still know its role.
+    if (asked) sessionStorage.setItem(roleKey, "secondary");
+    return asked || sessionStorage.getItem(roleKey) === "secondary";
+  } catch {
+    return asked;
+  }
+}
+
+/** This page is the side window: a second copy of Buzz that shows the
+ * sections moved out of main and leaves notifications, local agents and host
+ * processes to main. */
+export const secondaryWindow = readRole();
+
+// Lets plugin and theme CSS tell the window apart: `[data-buzz-window="side"]`.
+if (secondaryWindow && typeof document !== "undefined")
+  document.documentElement.setAttribute("data-buzz-window", "side");
+
+type Message =
+  | { type: "ping" }
+  | { type: "open" }
+  | { type: "closed" }
+  | { type: "close" }
+  | { type: "focus" };
+
+const channelName = "buzz.side-window";
+type Listener = () => void;
+const listeners = new Set<Listener>();
+let open = secondaryWindow;
+let channel: BroadcastChannel | undefined;
+
+function setOpen(next: boolean) {
+  if (open === next) return;
+  open = next;
+  for (const listener of listeners) listener();
+}
+
+function post(message: Message) {
+  channel?.postMessage(message);
+}
+
+function closeSelf() {
+  post({ type: "closed" });
+  if (isTauri())
+    void import("@tauri-apps/api/window")
+      .then(({ getCurrentWindow }) => getCurrentWindow().close())
+      .catch(() => window.close());
+  else window.close();
+}
+
+function focusSelf() {
+  if (isTauri())
+    void import("@tauri-apps/api/window")
+      .then(({ getCurrentWindow }) => getCurrentWindow().setFocus())
+      .catch(() => {});
+  else window.focus();
+}
+
+if (typeof BroadcastChannel !== "undefined") {
+  channel = new BroadcastChannel(channelName);
+  channel.onmessage = (event: MessageEvent<Message>) => {
+    const message = event.data;
+    if (secondaryWindow) {
+      if (message.type === "ping") post({ type: "open" });
+      else if (message.type === "close") closeSelf();
+      else if (message.type === "focus") focusSelf();
+      return;
+    }
+    if (message.type === "open") setOpen(true);
+    else if (message.type === "closed") setOpen(false);
+  };
+  if (secondaryWindow) {
+    post({ type: "open" });
+    window.addEventListener("pagehide", () => post({ type: "closed" }));
+  } else post({ type: "ping" });
+}
+
+/** The side window as either page sees it. In the side window it is always
+ * open, and closing it closes that page. */
+export const sideWindow = {
+  isOpen: () => open,
+  subscribe(listener: Listener) {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  },
+  /** Opens the side window, or brings it forward. Call it in a click. */
+  open(): boolean {
+    if (secondaryWindow) {
+      focusSelf();
+      return true;
+    }
+    if (isTauri()) {
+      void invoke("side_window_open").catch((error) =>
+        console.error("Couldn't open the side window", error),
+      );
+      return true;
+    }
+    const url = new URL(window.location.href);
+    url.search = "?window=secondary";
+    url.hash = "";
+    return !!window.open(url.href, "buzz-side-window", "width=1000,height=800");
+  },
+  close() {
+    if (secondaryWindow) closeSelf();
+    else {
+      post({ type: "close" });
+      setOpen(false);
+    }
+  },
+  focus() {
+    if (secondaryWindow) focusSelf();
+    else if (isTauri()) void invoke("side_window_open").catch(() => {});
+    else post({ type: "focus" });
+  },
+};

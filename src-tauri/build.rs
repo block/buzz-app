@@ -94,6 +94,7 @@ fn main() {
         attributes.app_manifest(tauri_build::AppManifest::new().commands(&[
             "huddle_window_reset_incoming",
             "popout_window_close",
+            "side_window_open",
             "huddle_window_open",
             "huddle_window_update",
             "huddle_window_watch",

@@ -8,6 +8,7 @@ use tauri::webview::{NewWindowFeatures, NewWindowResponse};
 use tauri::{AppHandle, Manager, Runtime, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
+pub(crate) const SIDE_LABEL: &str = "side";
 
 /// The main window, built here instead of from the config so it can answer
 /// `window.open`. Its config entry sets `create: false`.
@@ -55,6 +56,42 @@ fn open<R: Runtime>(
             NewWindowResponse::Deny
         }
     }
+}
+
+/// The side window: a second copy of the Buzz page with its own document,
+/// which the page runs in its secondary role (no notifications, local agents
+/// or host processes of its own). Opening it again brings it forward.
+#[tauri::command]
+pub(crate) fn side_window_open<R: Runtime>(window: WebviewWindow<R>) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Only the main window opens the side window".into());
+    }
+    let app = window.app_handle();
+    if let Some(side) = app.get_webview_window(SIDE_LABEL) {
+        let _ = side.unminimize();
+        let _ = side.show();
+        return side.set_focus().map_err(|error| error.to_string());
+    }
+    let builder = WebviewWindowBuilder::new(
+        app,
+        SIDE_LABEL,
+        WebviewUrl::App("index.html?window=secondary".into()),
+    )
+    // The URL's query can be lost to navigation; the role must not be.
+    .initialization_script("window.__BUZZ_WINDOW_ROLE__ = \"secondary\";")
+    .title("Buzz — Side window")
+    .inner_size(1000.0, 800.0)
+    .min_inner_size(480.0, 400.0)
+    .disable_drag_drop_handler();
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true)
+        .traffic_light_position(tauri::LogicalPosition::new(16.0, 24.0));
+    builder
+        .build()
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 /// Closes the conversation windows with this title. WebKit's `window.close()`

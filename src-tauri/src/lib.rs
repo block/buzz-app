@@ -776,6 +776,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         window_state::onboarding_preserve_window,
         huddle_window_reset_incoming,
         popout_window::popout_window_close,
+        popout_window::side_window_open,
         huddle_window_open,
         huddle_window_update,
         huddle_window_watch,

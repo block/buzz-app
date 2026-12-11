@@ -3950,18 +3950,30 @@ export class AgentsService extends Service implements Agents {
           community: setup.relay,
           signal,
         })
-        .catch(abandon);
-      if (found.pubkey === lost) return;
-      this.assertNewKey(found.pubkey, binding);
-      hold(found.pubkey);
-      setup = { ...setup, pubkey: found.pubkey };
+        .catch((reason) => {
+          // Only a first agent's replay finds another device's agent.
+          if (setup && adoption(reason)) setup = { ...setup, firstAgent: true };
+          return abandon(reason);
+        });
+      // Stable drops `firstAgent` when it rewrites the saved setups.
+      const restored = !!found.firstAgent && !setup.firstAgent;
+      if (found.pubkey === lost && !restored) return;
+      if (found.pubkey !== lost) {
+        this.assertNewKey(found.pubkey, binding);
+        hold(found.pubkey);
+      }
+      setup = {
+        ...setup,
+        pubkey: found.pubkey,
+        ...(found.firstAgent ? { firstAgent: true as const } : {}),
+      };
       const saving = this.writeUnfinished([
         ...this.unfinished.filter(
           (entry) => entry.pubkey !== lost && entry.pubkey !== found.pubkey,
         ),
         setup,
       ]);
-      replaced?.(found.pubkey);
+      if (found.pubkey !== lost) replaced?.(found.pubkey);
       await saving;
     };
     const attest = async () => {

@@ -1,5 +1,6 @@
 import { createHuddleVoices } from "../huddle/voice";
 import { followProviderName } from "./provider-name";
+import * as stable from "../../../tests/fixtures/stable-v1.0.14-unfinished/unfinished";
 import { AdoptExistingAgent, AgentNotFound } from "./adopt-existing-agent";
 import type { McpList } from "./mcp-servers";
 import type { RelayData } from "../relay/service";
@@ -16346,7 +16347,7 @@ function cloud() {
         pubkey: string;
         name: string;
         community: string;
-      }): Promise<{ pubkey: string }> => ({ pubkey }),
+      }): Promise<{ pubkey: string; firstAgent?: true }> => ({ pubkey }),
     ),
     profile: vi.fn(async (_: { name: string; picture?: string }) => {}),
     remove: vi.fn(
@@ -17288,6 +17289,60 @@ describe("a first agent's greeting marker, saved by the Bestie listener", () => 
       expect(unfinishedEntries(storage)).toEqual([]);
     },
   );
+
+  describe("after Stable rewrote the unfinished setups", () => {
+    const stableRewrites = async (
+      storage: ReturnType<typeof memoryStorage>,
+    ) => {
+      await stable.writeUnfinished(storage, stable.readUnfinished(storage));
+      expect(unfinishedEntries(storage)).toEqual([
+        expect.not.objectContaining({ firstAgent: true }),
+      ]);
+    };
+    const firstThenStable = async () => {
+      browserStorage();
+      const storage = memoryStorage();
+      const before = await process(storage);
+      before.remote.activate.mockRejectedValueOnce(new Error("offline"));
+      await expect(
+        before.service.create({
+          type: "example/cloud",
+          name: "My agent",
+          firstAgent: true,
+        }),
+      ).rejects.toThrow("offline");
+      await stableRewrites(storage);
+      const after = await process(storage);
+      await vi.waitFor(() =>
+        expect(after.service.find(hostedKey)?.unfinished).toBe(true),
+      );
+      return { storage, after };
+    };
+
+    it("finishes a first agent with its greeting once its provider confirms what it was made as", async () => {
+      const { storage, after } = await firstThenStable();
+      after.remote.reregister.mockResolvedValue({
+        pubkey: hostedKey,
+        firstAgent: true,
+      });
+      expect((await after.service.finish(hostedKey)).pubkey).toBe(hostedKey);
+      expect(greets(hostedKey)).toBe(true);
+      expect(receipt(hostedKey)).not.toBeNull();
+      expect(unfinishedEntries(storage)).toEqual([]);
+    });
+
+    it("saves the greeting of the agent another device won the first agent with", async () => {
+      const { storage, after } = await firstThenStable();
+      after.choosable.push(winner);
+      after.listed.push(record(winner));
+      after.remote.reregister.mockRejectedValue(new AdoptExistingAgent(winner));
+      await expect(after.service.finish(hostedKey)).rejects.toMatchObject({
+        pubkey: winner,
+      });
+      expect(greets(winner)).toBe(true);
+      expect(unfinishedEntries(storage)).toEqual([]);
+    });
+  });
 
   it.each(markers)(
     "keeps a setup that lost the reservation to finish, without registering again, when the winner's %s marker can't be saved",

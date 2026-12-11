@@ -1390,7 +1390,9 @@ export type RemoteAgentType = Readonly<{
    * registration now names: the same `pubkey`, or a new one when that agent
    * is gone and no other device holds the reservation. It throws
    * `AdoptExistingAgent` when another device does. A setup that was not a
-   * first agent resolves with its own `pubkey`, asking nothing. */
+   * first agent resolves with its own `pubkey`, asking nothing. A first
+   * agent's resolves with `firstAgent`, which a build that dropped it from
+   * the saved setup restores. */
   reregister?(
     input: Readonly<{
       pubkey: string;
@@ -1398,7 +1400,7 @@ export type RemoteAgentType = Readonly<{
       community: string;
       signal: AbortSignal;
     }>,
-  ): Promise<Readonly<{ pubkey: string }>>;
+  ): Promise<Readonly<{ pubkey: string; firstAgent?: true }>>;
   /** Publishes its profile with this name and picture (an HTTPS image URL). */
   profile(
     input: Readonly<{

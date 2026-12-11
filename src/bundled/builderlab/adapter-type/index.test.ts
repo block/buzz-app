@@ -305,12 +305,16 @@ it("replays a first agent's creation with its original key, and never swings bac
   h.request.mockResolvedValueOnce(
     response({ ...registration, agent_id: "fresh-id", agent_pubkey: fresh }),
   );
-  expect(await h.remote.reregister?.(again)).toEqual({ pubkey: fresh });
+  expect(await h.remote.reregister?.(again)).toEqual({
+    pubkey: fresh,
+    firstAgent: true,
+  });
   h.request.mockResolvedValueOnce(
     response({ ...registration, agent_id: "fresh-id", agent_pubkey: fresh }),
   );
   expect(await h.remote.reregister?.({ ...again, pubkey: fresh })).toEqual({
     pubkey: fresh,
+    firstAgent: true,
   });
   const [first, replay, replayed] = h.bodies();
   expect(replay).toEqual(first);
@@ -333,7 +337,10 @@ it.each([401, 403])(
       await expect(h.remote.reregister?.(again)).rejects.toThrow();
     }
     h.request.mockResolvedValueOnce(response(registration));
-    expect(await h.remote.reregister?.(again)).toEqual({ pubkey });
+    expect(await h.remote.reregister?.(again)).toEqual({
+      pubkey,
+      firstAgent: true,
+    });
     const keys = h.bodies().map((body) => body.idempotency_key);
     expect(keys).toEqual(Array(4).fill(keys[0]));
     h.request.mockResolvedValueOnce(response({}, status));
@@ -342,7 +349,10 @@ it.each([401, 403])(
     vi.spyOn(Date, "now").mockReturnValue(Date.now() + 7 * 86_400_000);
     h.request.mockClear();
     h.request.mockResolvedValue(response(registration));
-    expect(await h.remote.reregister?.(again)).toEqual({ pubkey });
+    expect(await h.remote.reregister?.(again)).toEqual({
+      pubkey,
+      firstAgent: true,
+    });
     expect(h.request).not.toHaveBeenCalled();
     h.request.mockResolvedValue(response({ status: 1 }));
     await h.remote.activate({ ...provision, pubkey, auth: proof });
@@ -364,6 +374,7 @@ it("attests a first agent whose saved creation has no recorded age once its pend
   h.request.mockClear();
   expect(await h.remote.reregister?.({ ...provision, pubkey })).toEqual({
     pubkey,
+    firstAgent: true,
   });
   expect(h.request).not.toHaveBeenCalled();
 });
@@ -385,7 +396,7 @@ it("signs in before reading a saved agent to resume its setup", async () => {
   });
   expect(
     await h.remote.reregister?.({ ...provision, name: "First", pubkey: other }),
-  ).toEqual({ pubkey: other });
+  ).toEqual({ pubkey: other, firstAgent: true });
   expect(acquire).toHaveBeenCalledTimes(2);
 });
 
@@ -399,8 +410,14 @@ it("attests a first agent whose creation is too old to replay, never registering
   try {
     h.request.mockClear();
     const again = { ...provision, pubkey };
-    expect(await h.remote.reregister?.(again)).toEqual({ pubkey });
-    expect(await h.remote.reregister?.(again)).toEqual({ pubkey });
+    expect(await h.remote.reregister?.(again)).toEqual({
+      pubkey,
+      firstAgent: true,
+    });
+    expect(await h.remote.reregister?.(again)).toEqual({
+      pubkey,
+      firstAgent: true,
+    });
     expect(h.request).not.toHaveBeenCalled();
     h.request.mockResolvedValue(response({ status: 1 }));
     await h.remote.activate({ ...provision, pubkey, auth: proof });

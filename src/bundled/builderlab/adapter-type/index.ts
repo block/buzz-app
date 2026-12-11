@@ -295,10 +295,11 @@ export function builderlabType(
           const saved = identity(pubkey);
           const first = saved?.first;
           if (!first) return { pubkey };
+          const firstAgent = true as const;
           // Past Beekeeper's replay window its key can't be replayed, and a
           // new key could make a second agent: attest the one it made.
           if (saved.registration && registrationExpired(saved.registration))
-            return { pubkey };
+            return { pubkey, firstAgent };
           const agent = await client.register(
             name,
             signal,
@@ -307,7 +308,7 @@ export function builderlabType(
             first,
             saved.registration,
           );
-          return { pubkey: agent.pubkey };
+          return { pubkey: agent.pubkey, firstAgent };
         }),
       profile: ({ signal, ...profile }) =>
         pinned(signal, async (signal) => {

@@ -165,7 +165,7 @@ export type MessageLinkOrigin = Readonly<{
 }>;
 export type MessageRowProps = {
   row: ChannelMessage;
-  /** The source shown by the channel timeline for a direct broadcast reply. */
+  /** The signed thread root for a broadcast shown in the channel timeline. */
   broadcastRoot?: string | undefined;
   broadcastExcerpt?: string | undefined;
   /** Read-only presentations can retain their own prose highlighting. */

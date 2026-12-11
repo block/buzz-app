@@ -460,9 +460,7 @@ export function foldMessages(
         channelId,
         threadRootId: thread?.rootId,
         replyParentId: thread?.parentId,
-        ...(broadcast && thread && thread.rootId === thread.parentId
-          ? { channelBroadcast: true as const }
-          : {}),
+        ...(broadcast && thread ? { channelBroadcast: true as const } : {}),
         ...(mediaTargetUrl ? { mediaTargetUrl } : {}),
         sentFromThread: (() => {
           const tag = event.tags.find(

@@ -33,17 +33,18 @@ test.describe("Share thread replies in the channel", () => {
     ).toBeVisible();
   }
 
-  test("shares from the narrow composer and the menu with links to their respective roots", async ({
+  test("shares from the narrow composer and the menu with visible root excerpts", async ({
     page,
     app,
   }) => {
     await openChannel(page, app);
-    const directRoot = app.append(
-      "primary",
-      "alpha",
-      "**North trail conditions**",
-    );
-    const manualRoot = app.append("primary", "alpha", "**Packing list**");
+    const definition = '[unused]: https://example.org/path "route note"';
+    const cases = [
+      [`Trail map\n\n${definition}`, "Trail map"],
+      ["Trail <!-- staff note --> map", "Trail map"],
+      [definition, undefined],
+      ["<!-- staff note -->", undefined],
+    ];
     const timeline = page.locator("[data-channel-timeline]");
     const channelRow = ({ id }) =>
       timeline.locator(`[data-message-id="${id}"]`);
@@ -72,7 +73,8 @@ test.describe("Share thread replies in the channel", () => {
         .filter(({ event }) => event.kind === 9)
         .map(({ event }) => event);
 
-    await openThread(directRoot);
+    const firstRoot = app.append("primary", "alpha", cases[0][0]);
+    await openThread(firstRoot);
     const resize = page.getByRole("separator", {
       name: "Resize main and secondary panels",
     });
@@ -101,54 +103,80 @@ test.describe("Share thread replies in the channel", () => {
         .getByRole("button", { name: "Attach files", exact: true })
         .click({ trial: true });
     }
-    await choice.focus();
-    await page.keyboard.press("Space");
-    await page.keyboard.press("Tab");
-    await expect(send).toBeFocused();
-    await page.keyboard.press("Enter");
-    await expect.poll(() => posts().length).toBe(1);
-    const [shared] = posts();
-    expect(shared.tags).toContainEqual(["broadcast", "1"]);
-    expect(shared.tags).toContainEqual(["e", directRoot.id, "", "reply"]);
-    await expect(threadRow(shared)).toBeVisible();
-    await expect(
-      threadRow(shared).getByRole("link", { name: /^Thread/ }),
-    ).toHaveCount(0);
-    await expect(choice).not.toBeChecked();
-
-    await openThread(manualRoot);
-    await reply.fill("Bring a map");
-    await reply.press("ControlOrMeta+Enter");
-    await expect.poll(() => posts().length).toBe(2);
-    const [, threadOnly] = posts();
-    expect(threadOnly.tags).not.toContainEqual(["broadcast", "1"]);
-    expect(threadOnly.tags).toContainEqual(["e", manualRoot.id, "", "reply"]);
-    await expect(channelRow(threadOnly)).toHaveCount(0);
-    await hoverMessage(threadRow(threadOnly));
-    await threadRow(threadOnly)
-      .getByRole("button", { name: "More message actions", exact: true })
-      .click();
-    await page
-      .getByRole("menuitem", { name: "Send to channel", exact: true })
-      .click();
-    await expect.poll(() => posts().length).toBe(3);
-    const [, , copy] = posts();
-    expect(copy.tags).toContainEqual(["buzz:copy-of", threadOnly.id]);
-
-    for (const [event, root, excerpt] of [
-      [shared, directRoot, "North trail conditions"],
-      [copy, manualRoot, "Packing list"],
-    ]) {
+    const sendBroadcast = async (root) => {
+      const start = posts().length;
+      await choice.focus();
+      await page.keyboard.press("Space");
+      await page.keyboard.press("Tab");
+      await expect(send).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect.poll(() => posts().length).toBe(start + 1);
+      const shared = posts()[start];
+      expect(shared.tags).toContainEqual(["broadcast", "1"]);
+      expect(shared.tags).toContainEqual(["e", root.id, "", "reply"]);
+      await expect(threadRow(shared)).toBeVisible();
+      await expect(
+        threadRow(shared).getByRole("link", { name: /^Thread/ }),
+      ).toHaveCount(0);
+      await expect(choice).not.toBeChecked();
+      return shared;
+    };
+    const shareFromMenu = async (root, text, excerpt) => {
+      const start = posts().length;
+      await reply.fill(text);
+      await reply.press("ControlOrMeta+Enter");
+      await expect.poll(() => posts().length).toBe(start + 1);
+      const threadOnly = posts()[start];
+      expect(threadOnly.tags).not.toContainEqual(["broadcast", "1"]);
+      expect(threadOnly.tags).toContainEqual(["e", root.id, "", "reply"]);
+      await expect(channelRow(threadOnly)).toHaveCount(0);
+      await hoverMessage(threadRow(threadOnly));
+      await threadRow(threadOnly)
+        .getByRole("button", { name: "More message actions", exact: true })
+        .click();
+      await page
+        .getByRole("menuitem", { name: "Send to channel", exact: true })
+        .click();
+      await expect.poll(() => posts().length).toBe(start + 2);
+      const copy = posts()[start + 1];
+      expect(copy.tags).toContainEqual(["buzz:copy-of", threadOnly.id]);
+      expect
+        .soft(copy.tags)
+        .toContainEqual([
+          "buzz:sent-from-thread",
+          root.id,
+          ...(excerpt ? [excerpt] : []),
+        ]);
+      return copy;
+    };
+    const expectSource = async (event, root, excerpt) => {
       const link = channelRow(event).getByRole("link", {
-        name: `Thread — ${excerpt}`,
+        name: excerpt ? `Thread — ${excerpt}` : "Thread",
+        exact: true,
       });
       await expect(channelRow(event).getByText("Sent from")).toBeVisible();
-      await link.click();
-      await expect(threadRow(root)).toBeVisible();
+      await expect(link).toHaveAttribute(
+        "href",
+        `buzz://message?channel=alpha&id=${root.id}&thread=${root.id}`,
+      );
+      await expect(link).toBeVisible();
+    };
+
+    for (const [index, [content, excerpt]] of cases.entries()) {
+      const root =
+        index === 0 ? firstRoot : app.append("primary", "alpha", content);
+      if (index > 0) {
+        await openThread(root);
+        await reply.fill("The trail is open");
+      }
+      const broadcast = await sendBroadcast(root);
+      const copy = await shareFromMenu(root, "Bring a map", excerpt);
+      await expectSource(broadcast, root, excerpt);
+      await expectSource(copy, root, excerpt);
     }
   });
 
-  test("shows an agent's channel reply source when its root arrives later", async ({
+  test("links direct and nested agent broadcasts to the signed root that arrives later", async ({
     page,
     app,
   }) => {
@@ -170,17 +198,60 @@ test.describe("Share thread replies in the channel", () => {
         ["broadcast", "1"],
       ],
     });
-    app.relay.publish("primary", reply);
-    const row = page.locator(
-      `[data-channel-timeline] [data-message-id="${reply.id}"]`,
-    );
+    const nested = app.signOwnerAgent({
+      kind: 9,
+      content: "The crossing is clear again.",
+      created_at: created_at + 2,
+      tags: [
+        ["h", "alpha"],
+        ["e", root.id, "", "root"],
+        ["e", reply.id, "", "reply"],
+        ["broadcast", "1"],
+      ],
+    });
+    const history = app.histories.get("primary/alpha");
+    const publish = (event) => {
+      history.push(event);
+      app.relay.publish("primary", event);
+    };
+    publish(reply);
+    publish(nested);
+    const channelRow = ({ id }) =>
+      page.locator(`[data-channel-timeline] [data-message-id="${id}"]`);
+    for (const event of [reply, nested]) {
+      const row = channelRow(event);
+      await expect(row).toBeVisible();
+      await expect(
+        row.getByRole("link", { name: "Thread", exact: true }),
+      ).toBeVisible();
+    }
+    publish(root);
+    const rootUrl = `buzz://message?channel=alpha&id=${root.id}&thread=${root.id}`;
+    const sourceLink = (event) =>
+      channelRow(event).getByRole("link", {
+        name: "Thread — River crossing",
+        exact: true,
+      });
+    for (const event of [reply, nested]) {
+      await expect(channelRow(event).getByText("Sent from")).toBeVisible();
+      await expect(sourceLink(event)).toHaveAttribute("href", rootUrl);
+    }
+    await sourceLink(nested).click();
+    const thread = page.getByRole("complementary", {
+      name: "Thread",
+      exact: true,
+    });
     await expect(
-      row.getByRole("link", { name: "Thread", exact: true }),
+      thread.locator(`[data-message-id="${root.id}"]`),
     ).toBeVisible();
-    app.relay.publish("primary", root);
-    await expect(
-      row.getByRole("link", { name: "Thread — River crossing", exact: true }),
-    ).toBeVisible();
+    await thread.getByRole("button", { name: /^View 1 reply/ }).click();
+    for (const event of [reply, nested]) {
+      const threadReply = thread.locator(`[data-message-id="${event.id}"]`);
+      await expect(threadReply).toBeVisible();
+      await expect(
+        threadReply.getByRole("link", { name: /^Thread/ }),
+      ).toHaveCount(0);
+    }
   });
 });
 

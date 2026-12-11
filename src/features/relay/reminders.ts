@@ -60,10 +60,11 @@ export type Reminders = Readonly<{
   subscribe(listener: () => void): () => void;
   refresh(): Promise<void>;
   create(
-    target: ReminderTarget,
+    target: ReminderTarget | undefined,
     notBefore: number,
     note?: string,
-  ): Promise<void>;
+    signal?: AbortSignal,
+  ): Promise<string>;
   snooze(id: string, notBefore: number): Promise<void>;
   complete(id: string): Promise<void>;
   cancel(id: string): Promise<void>;
@@ -260,9 +261,11 @@ export function createReminders(options: {
       .catch(() => {});
     return run;
   }
-  async function write(intent: ReminderIntent) {
-    const event = await host.sign(intent, signal);
-    await options.publish(event, signal);
+  async function write(intent: ReminderIntent, active = signal) {
+    active.throwIfAborted();
+    const event = await host.sign(intent, active);
+    active.throwIfAborted();
+    await options.publish(event, active);
     if (await accept([event])) publishChange();
   }
   const content = (current: Reminder, status: ReminderStatus) => ({
@@ -353,17 +356,26 @@ export function createReminders(options: {
       loading = read;
       return loading;
     },
-    create: (target, notBefore, note) =>
-      write({
-        d: randomD(),
-        createdAt: now(),
-        notBefore,
-        content: {
-          target,
-          ...(note?.trim() ? { note: note.trim() } : {}),
-          status: "pending",
+    async create(target, notBefore, note, caller) {
+      const trimmed = note?.trim();
+      if (!target && !trimmed)
+        throw new Error("A reminder needs a message or note");
+      const d = randomD();
+      await write(
+        {
+          d,
+          createdAt: now(),
+          notBefore,
+          content: {
+            ...(target ? { target } : {}),
+            ...(trimmed ? { note: trimmed } : {}),
+            status: "pending",
+          },
         },
-      }),
+        caller ? AbortSignal.any([signal, caller]) : signal,
+      );
+      return d;
+    },
     snooze: (id, notBefore) =>
       replace(id, (current) => ({
         notBefore,

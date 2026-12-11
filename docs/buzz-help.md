@@ -62,6 +62,10 @@ if that desktop app is up and running.
 - **Teams**: saved groups of agents that can be mentioned together and carry instructions.
 - **Canvas**: shared Markdown notes for a channel.
 - **Memory**: an agent's own notes, readable in its **Memory** tab.
+- **Reminders**: use **Remind me** on a message, or ask your agent in a
+  private chat with just you and that agent to save a reminder. Give a date
+  and time and either a note or a link to a Buzz message you both can read.
+  Saved items appear in **Reminders** and come due at the time you specify.
 - **Attention**: lets agents follow things with Interests, watches and timers. A timer repeats on a time interval or at a specific time.
 - **Huddles**: voice calls in a channel or DM, which your own agents can join.
 - **Workflows**: automations that run in a channel on a message, reaction,

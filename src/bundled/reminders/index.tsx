@@ -18,7 +18,7 @@ import {
   nowSeconds,
   savedForMessages,
 } from "./model";
-import { RemindDialog } from "./RemindDialog";
+import { RemindMenu } from "./RemindMenu";
 import { RemindersPage } from "./RemindersPage";
 import { SaveToggle } from "./SaveToggle";
 import { suggestFor } from "./suggest";
@@ -326,9 +326,9 @@ export const apply: PluginModule["apply"] = (ctx) => {
       />
     );
   }
-  function RemindAction(props: Parameters<typeof RemindDialog>[0]) {
+  function RemindAction(props: Parameters<typeof RemindMenu>[0]) {
     return (
-      <RemindDialog {...props} onSaved={file(props.session, props.message)} />
+      <RemindMenu {...props} onSaved={file(props.session, props.message)} />
     );
   }
 
@@ -425,7 +425,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     id: "remind-me",
     title: "Remind me",
     group: "primary",
-    icon: () => <AlarmIcon size={16} aria-hidden="true" />,
+    placement: "menu",
     matches: (_message, session) => !!session.reminders,
     component: RemindAction,
   });

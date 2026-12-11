@@ -6,6 +6,8 @@ API v1 loads one file from a blob URL: no CSS, no assets and no runtime imports.
 
 **Every specific here is a preview and can change between versions.** The reference is the code: the author types in [`src/plugins/author.ts`](https://github.com/block/buzz-app/blob/main/src/plugins/author.ts) and the bundled plugins in [`src/bundled/`](https://github.com/block/buzz-app/tree/main/src/bundled). [Plugins](https://github.com/block/buzz-app/blob/main/docs/plugins.md) says which parts change least. It describes the latest Buzz, which can have services this app doesn't.
 
+If your plugin needs something the API can't do, propose a generic host capability as [designing plugin APIs](https://github.com/block/buzz-app/blob/main/docs/plugin-api-design.md) describes, rather than one named for your plugin.
+
 ## Workflow
 
 1. Write a small first version as plain JS in a folder in your workspace, with no build step. A bundler is worth it only if it emits a single `plugin.js` with classic JSX and no runtime imports.
@@ -421,14 +423,30 @@ Buzz offers an activated message link after it confirms live channel access and
 verifies the message and its thread root. `link` contains `scope`, `channelId`,
 `messageId`, and `threadRootId`. Both message IDs match for a top-level message.
 
+A route that also sets `offerThreadOpens: true` is offered the threads the
+person chooses to open, in the same way: a message's replies or reply count in
+Channels (not its Reply action), the channel activity card, Activity and its
+preview, a notification, and a search result. `offerThreadOpens` must be a
+boolean and requires `resolveMessageLink`. Without it, a page gets only
+activated links, and those threads open in Buzz at once.
+A thread is offered before Buzz draws its sheet or tab, and Activity offers
+its row before opening the row's tab, from the message and root it already
+holds, so a claimed thread opens straight to your page. A reply whose root
+Activity can't find opens in its tab without an offer. A thread your page
+opens inside its own conversation workspace is never offered, so it opens
+there.
+
 Return JSON params for your own page, or `undefined` to decline. Buzz keeps the
 link's scope and checks the params with `route.validate`. Active pages get offers
 in contribution-key order, with a shared budget of up to one second. Honor the
-`AbortSignal` when the visit, reader, session, or page registration changes, or
-when the budget ends. Your page still checks access to its own data.
+`AbortSignal` when the visit, reader, session, or page registration changes,
+when the person acts again, or when the budget ends. If that act chooses
+nothing else, Activity opens its row at once. Your page still checks access to
+its own data.
 
-If no resolver supplies a valid route in time, Channels opens the message. The
-original link address and history visit stay the same. Back and Forward recheck
+If no resolver supplies a valid route in time, Channels opens the message or
+its thread, and Activity opens its tab. The original link address and history
+visit stay the same. Back and Forward recheck
 access and resolve the link again. Settings resumes an ordinary Channels visit.
 If Settings covered a contributed page, Buzz rechecks the link and preserves the
 page's local state when the same page and route return.

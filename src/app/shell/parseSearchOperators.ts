@@ -31,10 +31,18 @@ export type ParsedSearchOperators = {
    * `before:` day itself is not included (Slack-compatible).
    */
   until: number | null;
+  /** What the message must contain, from `has:`: all of them, in the order
+   * first named. Empty unless `has` parsing is on. */
+  has: readonly SearchHas[];
 };
 
+/** What `has:` can ask a message to contain, as the relay's `search_has`
+ * names it. */
+export const SEARCH_HAS = ["link", "media", "file"] as const;
+export type SearchHas = (typeof SEARCH_HAS)[number];
+
 /** Token-start only — not `\b`, which fires after hyphens and slashes. */
-const OPERATOR_RE = /(?:^|\s)(from|in|after|before|on|during):(\S+)/gi;
+const OPERATOR_RE = /(?:^|\s)(from|in|after|before|on|during|has):(\S+)/gi;
 
 const MONTHS = [
   "january",
@@ -150,11 +158,13 @@ function cleanOperatorValue(value: string): string {
 
 /**
  * Extract `from:` / `in:` / `after:` / `before:` / `on:` / `during:`
- * operators from `raw`, with dates in `now`'s local timezone.
+ * operators from `raw`, with dates in `now`'s local timezone, and `has:` when
+ * `options.has` says the relay reads it.
  *
- * Later `from:` / `in:` occurrences win; date bounds intersect. Date operators
- * whose value is not a recognized date, and operators inside quotes, stay in
- * the returned `text`.
+ * Later `from:` / `in:` occurrences win; date bounds intersect; `has:` values
+ * accumulate. Date operators whose value is not a recognized date, `has:`
+ * values it doesn't know (or any `has:` without `options.has`), and operators
+ * inside quotes, stay in the returned `text`.
  *
  * Multi-word handles (`from:@Will Pfleger`) are a known limitation: only the
  * first whitespace-delimited token is captured.
@@ -162,8 +172,10 @@ function cleanOperatorValue(value: string): string {
 export function parseSearchOperators(
   raw: string,
   now = new Date(),
+  options: { has?: boolean } = {},
 ): ParsedSearchOperators {
   let from: string | null = null;
+  const has = new Set<SearchHas>();
   let inValue: string | null = null;
   let since: number | null = null;
   let until: number | null = null;
@@ -187,6 +199,12 @@ export function parseSearchOperators(
       inValue = value;
       continue;
     }
+    if (kind === "has") {
+      const wanted = SEARCH_HAS.find((name) => name === value.toLowerCase());
+      if (options.has && wanted) has.add(wanted);
+      else kept.push(match[0]);
+      continue;
+    }
     const range = parseDateValue(value, kind === "during", now);
     if (!range) {
       kept.push(match[0]);
@@ -205,6 +223,7 @@ export function parseSearchOperators(
     in: inValue,
     since,
     until,
+    has: [...has],
   };
 }
 

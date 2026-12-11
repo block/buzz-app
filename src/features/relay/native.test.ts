@@ -278,15 +278,18 @@ it.each([
   },
 );
 it.each([
-  [undefined, undefined],
-  [["buzz-search-sort"], undefined],
-  ["buzz-search-from", undefined],
-  [["buzz-search-from"], true],
+  [undefined, undefined, undefined],
+  [["buzz-search-sort"], undefined, undefined],
+  ["buzz-search-from", undefined, undefined],
+  [["buzz-search-from"], true, undefined],
+  [["buzz-search-has"], undefined, true],
 ])(
-  "exposes searchFrom only with an explicit buzz-search-from advertisement: %o",
-  async (supported_extensions, expected) => {
+  "exposes search filters only with an explicit advertisement: %o",
+  async (supported_extensions, from, has) => {
     discovery = { supported_extensions };
-    expect((await connectNativeTransport(community)).searchFrom).toBe(expected);
+    const transport = await connectNativeTransport(community);
+    expect(transport.searchFrom).toBe(from);
+    expect(transport.searchHas).toBe(has);
   },
 );
 it.each([

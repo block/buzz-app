@@ -7,6 +7,8 @@ import {
   isViewerHandle,
   parseAuthorKindFilter,
   parseSearchOperators,
+  SEARCH_HAS,
+  type SearchHas,
 } from "./parseSearchOperators";
 
 /** The chip for a person: an author with `from`, your DM with them with `in`. */
@@ -49,6 +51,12 @@ export function dateChip(operand: string): SearchChip {
   };
 }
 
+/** The chip for what a message contains, such as `has:link`. */
+export function hasChip(value: SearchHas): SearchChip {
+  const operand = `has:${value}`;
+  return { operand, text: operand, edit: operand, label: `Remove ${operand}` };
+}
+
 const operatorOf = (operand: string) =>
   operand.slice(0, operand.indexOf(":")).toLowerCase();
 
@@ -62,6 +70,7 @@ export function useSearchChips({
   input,
   channels,
   searchFrom,
+  searchHas,
   personName,
 }: {
   query: string;
@@ -72,6 +81,8 @@ export function useSearchChips({
   channels: readonly ChannelSummary[];
   /** Whether the relay reads `from:people` and `from:agents`. */
   searchFrom: boolean;
+  /** Whether the relay reads `has:`. */
+  searchHas: boolean;
   /** A person's name as their chip shows it. */
   personName: (pubkey: string) => string;
 }) {
@@ -96,6 +107,10 @@ export function useSearchChips({
       const channel =
         kind === "in" && !person
           ? channels.find(({ id }) => id === value)
+          : undefined;
+      const contains =
+        kind === "has" && searchHas
+          ? SEARCH_HAS.find((name) => name === value.toLowerCase())
           : undefined;
       if (kind === "from" && isViewerHandle(value))
         restored.push({
@@ -122,6 +137,7 @@ export function useSearchChips({
           operand,
         });
       else if (channel) restored.push({ ...channelChip(channel), operand });
+      else if (contains) restored.push({ ...hasChip(contains), operand });
       // Only a date the parser reads; anything else is literal text.
       else if (
         /^(after|before|on|during)$/.test(kind) &&
@@ -171,31 +187,40 @@ export function useSearchChips({
     setChipQuery(chips.slice(0, -1), text ? `${text} ${last.edit}` : last.edit);
   };
   /**
-   * Replace the operator token at `tokenStart` with a chip. A chip for the
-   * same operator is replaced; other operators are independent filters. The
-   * parser keeps the last `from:` or `in:`, so a typed one ahead of the chip
-   * would win: it goes too, outside quotes. Date bounds intersect instead.
+   * Replace the operator token at `tokenStart` with chips. A chip for the
+   * same operator is replaced; other operators are independent filters, and
+   * `has:` values all apply, so only the same one is replaced. The parser
+   * keeps the last `from:` or `in:`, so a typed one ahead of the chip would
+   * win: it goes too, outside quotes. Date bounds intersect instead.
    */
   const selectChip = (
     tokenStart: number,
     tokenEnd: number,
-    chip: SearchChip,
+    chosen: SearchChip | readonly SearchChip[],
     focus = true,
   ) => {
-    const visible = `${query.slice(chipPrefix.length, tokenStart)}${query.slice(tokenEnd).trimStart()}`;
-    const kind = operatorOf(chip.operand);
-    setChipQuery(
-      [...chips.filter((other) => operatorOf(other.operand) !== kind), chip],
-      kind === "from" || kind === "in"
-        ? visible
-            .replace(
-              new RegExp(`"[^"]*"?|(^|\\s)${kind}:\\S*`, "gi"),
-              (token, lead?: string) =>
-                token.startsWith('"') ? token : (lead ?? ""),
-            )
-            .trimStart()
-        : visible,
-    );
+    let visible = `${query.slice(chipPrefix.length, tokenStart)}${query.slice(tokenEnd).trimStart()}`;
+    let next = chips;
+    for (const chip of "operand" in chosen ? [chosen] : chosen) {
+      const kind = operatorOf(chip.operand);
+      next = [
+        ...next.filter((other) =>
+          kind === "has"
+            ? other.operand !== chip.operand
+            : operatorOf(other.operand) !== kind,
+        ),
+        chip,
+      ];
+      if (kind === "from" || kind === "in")
+        visible = visible
+          .replace(
+            new RegExp(`"[^"]*"?|(^|\\s)${kind}:\\S*`, "gi"),
+            (token, lead?: string) =>
+              token.startsWith('"') ? token : (lead ?? ""),
+          )
+          .trimStart();
+    }
+    setChipQuery(next, visible);
     if (focus) input.current?.focus();
   };
   return {

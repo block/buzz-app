@@ -491,3 +491,93 @@ it("sends search_from: people across pages only when the relay advertises buzz-s
     legacy.dispose();
   }
 });
+
+it("sends search_has with or without words, alongside other filters, only when the relay advertises buzz-search-has", async () => {
+  const relay = keypair(),
+    viewer = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const discovery = [
+    metadata(relay, "crew", "crew"),
+    roster(relay, "crew", [viewer.pubkey]),
+  ];
+  const makeSession = (searchHas?: true) =>
+    createRelaySession({
+      ...wire.transport,
+      ...(searchHas ? { searchHas } : {}),
+      query(filters, signal) {
+        if (filters.some((filter) => filter.kinds?.includes(9)))
+          return wire.transport.query(filters, signal);
+        return Promise.resolve(
+          discovery.filter((event) =>
+            filters.some((filter) => filter.kinds?.includes(event.kind)),
+          ),
+        );
+      },
+    });
+  const supported = makeSession(true);
+  try {
+    supported.session.channels.ensureList();
+    await waitFor(() =>
+      expect(supported.session.channels.get?.("crew")).toBeDefined(),
+    );
+    const { result, rerender } = renderHook(
+      ({ query, channel }) =>
+        useSearchMessages(supported.session, query, undefined, channel),
+      {
+        initialProps: { query: "has:link" } as {
+          query: string;
+          channel?: string;
+        },
+      },
+    );
+    // Alone, it narrows the newest-first history read.
+    await waitFor(() => expect(wire.pending).toHaveLength(1));
+    const alone = wire.next();
+    expect(alone.filters[0]).toMatchObject({ search_has: ["link"] });
+    expect(alone.filters[0]).not.toHaveProperty("search");
+    await act(async () =>
+      alone.respond([
+        message(viewer, "crew", "https://example.org", 1700000000),
+      ]),
+    );
+    await waitFor(() => expect(result.current.messages).toHaveLength(1));
+    expect(result.current.newestFirst).toBe(true);
+
+    rerender({
+      query: "deploy has:file from:me in:crew during:7d has:media",
+      channel: "crew",
+    });
+    await waitFor(() => expect(wire.pending).toHaveLength(1));
+    const combined = wire.next();
+    expect(combined.filters[0]).toMatchObject({
+      search: "deploy",
+      search_has: ["file", "media"],
+      authors: [viewer.pubkey],
+      "#h": ["crew"],
+      since: expect.any(Number),
+      until: expect.any(Number),
+    });
+    await act(async () => combined.respond([]));
+  } finally {
+    cleanup();
+    supported.dispose();
+  }
+
+  // An older relay gets the words as typed.
+  const legacy = makeSession(undefined);
+  try {
+    legacy.session.channels.ensureList();
+    await waitFor(() =>
+      expect(legacy.session.channels.get?.("crew")).toBeDefined(),
+    );
+    renderHook(() => useSearchMessages(legacy.session, "has:link"));
+    await waitFor(() => expect(wire.pending).toHaveLength(1));
+    const typed = wire.next();
+    expect(typed.filters[0]).toMatchObject({ search: "has:link" });
+    expect(typed.filters[0]).not.toHaveProperty("search_has");
+    await act(async () => typed.respond([]));
+  } finally {
+    cleanup();
+    legacy.dispose();
+  }
+});

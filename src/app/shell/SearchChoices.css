@@ -17,8 +17,8 @@
   }
 
   /* Each filter keeps the hue of what it names: people, conversations and
-     agents as their results show them, dates orange. A chosen filter leads
-     with its dot; Ask keeps its icon in the same hue. */
+     agents as their results show them, dates orange, contents purple. A
+     chosen filter leads with its dot; Ask keeps its icon in the same hue. */
   .search-palette [data-operator="from"] {
     --filter-fill: var(--surface-categorical-green);
     --filter-fill-hover: var(--surface-categorical-green-hover);
@@ -39,6 +39,9 @@
       [data-operator="on"]
     ) {
     --filter-dot: var(--icon-categorical-orange);
+  }
+  .search-palette [data-operator="has"] {
+    --filter-dot: var(--icon-categorical-purple);
   }
   .search-palette [data-operator="ask"] {
     --filter-dot: var(--icon-categorical-amber);

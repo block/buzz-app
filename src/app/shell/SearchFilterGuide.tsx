@@ -2,12 +2,44 @@ import {
   CalendarIcon,
   ChatCircleIcon,
   HashIcon,
+  ImageIcon,
+  LinkIcon,
+  PaperclipIcon,
   RobotIcon,
   UserIcon,
   UsersIcon,
 } from "../../shared/design-system/icons/index";
 import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
 import { ValueChip } from "../../shared/design-system/ui/ValueChip";
+import type { SearchHas } from "./parseSearchOperators";
+import type { SearchDestination } from "./SearchChoices";
+
+/** What `has:`'s picker offers, in its order. */
+export const CONTENT_FILTERS: readonly {
+  value: SearchHas;
+  label: string;
+  about: string;
+  icon: typeof LinkIcon;
+}[] = [
+  {
+    value: "link",
+    label: "Links",
+    about: "Any URL in the message",
+    icon: LinkIcon,
+  },
+  {
+    value: "media",
+    label: "Images & video",
+    about: "Photos, GIFs and videos it carries",
+    icon: ImageIcon,
+  },
+  {
+    value: "file",
+    label: "Files",
+    about: "Files attached to it",
+    icon: PaperclipIcon,
+  },
+];
 
 /** A filter the guide teaches, with what Enter on its row types. */
 export type GuideFilter = {
@@ -15,6 +47,7 @@ export type GuideFilter = {
     | "people"
     | "from"
     | "in"
+    | "has"
     | "during"
     | "before"
     | "after"
@@ -41,6 +74,7 @@ export function guideFilters({
   agent,
   scoped,
   people = false,
+  has = false,
 }: {
   channel?: string | undefined;
   /** Whether `ask:` can start a chat here. */
@@ -49,6 +83,8 @@ export function guideFilters({
   scoped: boolean;
   /** Whether the relay advertises `buzz-search-from`. */
   people?: boolean;
+  /** Whether the relay advertises `buzz-search-has`. */
+  has?: boolean;
 }): GuideFilter[] {
   const filters: (GuideFilter | false)[] = [
     people && {
@@ -80,6 +116,19 @@ export function guideFilters({
         "Messages in one channel, or in:@name for your direct messages with someone.",
       examples: channel ? [[`in:#${channel}`, `In #${channel}`]] : [],
       icon: HashIcon,
+    },
+    has && {
+      key: "has",
+      label: "What it contains",
+      syntax: "has:",
+      about:
+        "Messages with a link, an image or video, or a file. Add more than one to need them all. Works without words too.",
+      examples: [
+        ["has:link", "Messages with a link"],
+        ["has:media from:me", "Images and videos you sent"],
+        ["has:file during:7d", "Files from the past 7 days"],
+      ],
+      icon: PaperclipIcon,
     },
     ask && {
       key: "ask",
@@ -145,6 +194,26 @@ export function guideFilters({
     },
   ];
   return filters.filter((filter) => !!filter);
+}
+
+/** `has:`'s picker rows that start with what's typed after it, by value or
+ * by name. */
+export function contentChoices(
+  typed: string,
+  choose: (value: SearchHas) => void,
+): SearchDestination[] {
+  const needle = typed.toLowerCase();
+  return CONTENT_FILTERS.filter(
+    ({ value, label }) =>
+      value.startsWith(needle) || label.toLowerCase().startsWith(needle),
+  ).map(({ value, label, about, icon }) => ({
+    key: `has:${value}`,
+    label,
+    detail: about,
+    icon,
+    trailing: <FilterSyntax text={`has:${value}`} />,
+    run: () => choose(value),
+  }));
 }
 
 /** What a filter's row types, as the guide shows it. */

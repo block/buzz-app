@@ -531,6 +531,9 @@ export async function connectNativeTransport(
   const searchFrom =
     Array.isArray(info.supported_extensions) &&
     info.supported_extensions.includes("buzz-search-from");
+  const searchHas =
+    Array.isArray(info.supported_extensions) &&
+    info.supported_extensions.includes("buzz-search-has");
   const artifacts = info.artifacts as
     | { sync?: { version?: unknown } }
     | undefined;
@@ -1192,6 +1195,7 @@ export async function connectNativeTransport(
     ...(searchSort ? { searchSort: true as const } : {}),
     ...(directMessageAgents ? { directMessageAgents: true as const } : {}),
     ...(searchFrom ? { searchFrom: true as const } : {}),
+    ...(searchHas ? { searchHas: true as const } : {}),
     ...(artifactSync ? { artifactSync: true as const } : {}),
     verifiedProfiles: verifiedProfileAuthority(info),
     async readVerifiedProfileAuthority(signal) {

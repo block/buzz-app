@@ -8,7 +8,11 @@ export type VisibleEvent = EventData &
 /** Local eligibility for ordinary NIP-01 filters. Server-ranked search/feed results
  * cannot be inferred locally, so those require a feature-specific projection. */
 export function matchesEvent(event: EventData, filter: ReadFilter): boolean {
-  if (filter.search !== undefined || filter.feed_types !== undefined)
+  if (
+    filter.search !== undefined ||
+    filter.search_has !== undefined ||
+    filter.feed_types !== undefined
+  )
     return false;
   if (filter.ids && !filter.ids.some((id) => event.id.startsWith(id)))
     return false;

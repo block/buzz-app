@@ -7494,6 +7494,29 @@ it.each([
   }
 });
 
+it("chips a finished has: where the relay reads it", async () => {
+  const relay = keypair(),
+    viewer = keypair();
+  const { owner } = operatorSession(viewer, relay, []);
+  const change = vi.fn();
+  try {
+    render(
+      <SearchResults
+        {...operatorProps}
+        session={{ ...owner.session, searchHas: true }}
+        onQueryChange={change}
+        query="deploy has:link "
+      />,
+    );
+    await waitFor(() =>
+      expect(change).toHaveBeenLastCalledWith("has:link deploy "),
+    );
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
 it("leaves in: as typed while searching one conversation, which ignores it", async () => {
   const relay = keypair(),
     viewer = keypair();
@@ -7559,6 +7582,8 @@ it("leaves a filter as typed when it names no one target or date, is unfinished,
       "from:baxen ",
       "in:buzz ",
       "deploy after:lunch ",
+      // Only a relay that reads has: chips it.
+      "deploy has:link ",
       "from:cleo",
       '"notes from:cleo ',
       "ask: from:cleo ",
@@ -7954,6 +7979,114 @@ it("turns date and channel picks into chips that Backspace edits", async () => {
       ).findByRole("option", { name: /crew/ }),
     );
     expect(changes.at(-1)).toBe("in:crew deploy ");
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("offers has: in the guide and its picker where the relay reads it, as chips that all apply", async () => {
+  const relay = keypair(),
+    viewer = keypair();
+  const { owner, reads } = operatorSession(viewer, relay, []);
+  const changes: string[] = [];
+  function Search({ session }: { session: typeof owner.session }) {
+    const [query, setQuery] = useState("has:media ");
+    return (
+      <SearchResults
+        {...operatorProps}
+        session={session}
+        query={query}
+        onQueryChange={(next) => {
+          changes.push(next);
+          setQuery(next);
+        }}
+      />
+    );
+  }
+  try {
+    // Without buzz-search-has, `has:` is words: no chip, no picker.
+    const legacy = render(<Search session={owner.session} />);
+    expect(
+      screen.queryByRole("button", { name: "Remove has:media" }),
+    ).toBeNull();
+    fireEvent.change(screen.getByRole("combobox", { name: "Search Buzz" }), {
+      target: { value: "has:" },
+    });
+    expect(screen.queryByRole("group", { name: "Contents" })).toBeNull();
+    legacy.unmount();
+
+    render(<Search session={{ ...owner.session, searchHas: true }} />);
+    const input = screen.getByRole("combobox", { name: "Search Buzz" });
+    // A remembered query opens with its chip, and alone reads newest first.
+    expect(
+      screen.getByRole("button", { name: "Remove has:media" }),
+    ).toBeVisible();
+    expect(input).toHaveValue("");
+    await waitFor(() =>
+      expect(reads.at(-1)?.[0]).toMatchObject({ search_has: ["media"] }),
+    );
+    expect(reads.at(-1)?.[0]).not.toHaveProperty("search");
+
+    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+    const guide = within(screen.getByRole("group", { name: "Filters" }));
+    const rows = guide
+      .getAllByRole("option")
+      .map((option) => option.textContent ?? "");
+    expect(rows.findIndex((row) => row.startsWith("What it contains"))).toBe(
+      rows.findIndex((row) => row.startsWith("Where it was sent")) + 1,
+    );
+    fireEvent.click(guide.getByRole("option", { name: /^What it contains/ }));
+    expect(changes.at(-1)).toBe("has:media has:");
+    const picker = within(screen.getByRole("group", { name: "Contents" }));
+    expect(
+      picker.getAllByRole("option").map((option) => option.textContent),
+    ).toEqual([
+      expect.stringMatching(/^LinksAny URL in the message/),
+      expect.stringMatching(/^Images & video/),
+      expect.stringMatching(/^Files/),
+    ]);
+    fireEvent.click(picker.getByRole("option", { name: /^Links/ }));
+    expect(changes.at(-1)).toBe("has:media has:link ");
+    // Another value adds a chip; the message must have both.
+    fireEvent.change(input, { target: { value: "deploy has:f" } });
+    fireEvent.click(
+      within(screen.getByRole("group", { name: "Contents" })).getByRole(
+        "option",
+      ),
+    );
+    expect(changes.at(-1)).toBe("has:media has:link has:file deploy ");
+    expect(input).toHaveValue("deploy ");
+    await waitFor(() =>
+      expect(reads.at(-1)?.[0]).toMatchObject({
+        search: "deploy",
+        search_has: ["media", "link", "file"],
+      }),
+    );
+
+    (input as HTMLInputElement).setSelectionRange(0, 0);
+    fireEvent.keyDown(input, { key: "Backspace" });
+    expect(input).toHaveValue("deploy has:file");
+    expect(
+      screen.queryByRole("button", { name: "Remove has:file" }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Remove has:media" }));
+    expect(changes.at(-1)).toBe("has:link deploy has:file");
+
+    // An example with two filters adds both chips.
+    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.click(
+      within(screen.getByRole("complementary", { name: "Preview" })).getByRole(
+        "button",
+        { name: /has:media from:me/ },
+      ),
+    );
+    expect(changes.at(-1)).toBe("has:link has:media from:me deploy has:file");
+    expect(
+      screen.getByRole("button", { name: "Remove author me" }),
+    ).toBeVisible();
   } finally {
     cleanup();
     owner.dispose();

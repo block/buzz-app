@@ -42,6 +42,8 @@ it.each(conformance.cases)("conforms to the portable grammar: $name", (row) => {
     in: row.in,
     since: localSeconds(row.since),
     until: localSeconds(row.until),
+    // The portable grammar has no `has:`; it stays text unless asked for.
+    has: [],
     fullText: row.fullText,
     positive: row.positive,
   });
@@ -68,6 +70,7 @@ it("leaves plain text unchanged", () => {
     in: null,
     since: null,
     until: null,
+    has: [],
   });
 });
 
@@ -108,6 +111,26 @@ it("keeps invalid date operators in the FTS text", () => {
   assert.equal(parsed.until, null);
 });
 
+it("reads has: values only when asked, keeping unknown ones as text", () => {
+  // A relay without `buzz-search-has` searches the words as typed.
+  assert.deepEqual(
+    parseSearchOperators("has:link deploy").text,
+    "has:link deploy",
+  );
+  const parsed = parseSearchOperators(
+    "deploy has:LINK has:media, has:gif has:link",
+    undefined,
+    { has: true },
+  );
+  assert.deepEqual(parsed.has, ["link", "media"]);
+  assert.equal(parsed.text, "deploy has:gif");
+  // Quoted, it is a phrase.
+  assert.deepEqual(
+    parseSearchOperators('"has:file"', undefined, { has: true }).has,
+    [],
+  );
+});
+
 it("later operators of the same kind win", () => {
   const parsed = parseSearchOperators(
     "from:@alice from:@bob in:one in:two after:2024-01-01 after:2024-03-01",
@@ -131,6 +154,7 @@ it("does not treat hyphen or slash adjacent tokens as operators", () => {
     in: null,
     since: null,
     until: null,
+    has: [],
   });
   assert.deepEqual(parseSearchOperators("sign-in:flow broken"), {
     text: "sign-in:flow broken",
@@ -138,6 +162,7 @@ it("does not treat hyphen or slash adjacent tokens as operators", () => {
     in: null,
     since: null,
     until: null,
+    has: [],
   });
   assert.deepEqual(parseSearchOperators("https://x.com/in:foo"), {
     text: "https://x.com/in:foo",
@@ -145,6 +170,7 @@ it("does not treat hyphen or slash adjacent tokens as operators", () => {
     in: null,
     since: null,
     until: null,
+    has: [],
   });
 });
 

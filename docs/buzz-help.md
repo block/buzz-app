@@ -340,7 +340,10 @@ if that desktop app is up and running.
   box for a thread reply.
 - **Search** supports `from:people` (messages people wrote, leaving out agents
   and workflows; `from:agents` for the reverse), `from:`, `in:#channel`, `in:@person`, `after:`, `before:`,
-  `"exact phrase"` and `-word`; type `?` for the full list. `ask:`
+  `"exact phrase"` and `-word`; type `?` for the full list. Where the
+  community supports it, `has:link`, `has:media` (images and video) and
+  `has:file` find messages that contain one; several must all match, and
+  without words they list the newest such messages. `ask:`
   sends the query to your default agent as a new chat. Search also finds
   messages this device already received from any letters you remember
   (`dplyrlbk` finds "deploy rollback"), as you type, before the community's

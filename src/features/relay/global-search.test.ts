@@ -235,6 +235,34 @@ it("resolves public authority for operator-only global reads without widening vi
   }
 });
 
+it("resolves public authority for a has:-only read, with no words", async () => {
+  const viewer = keypair(),
+    relay = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const owner = createRelaySession(wire.transport);
+  try {
+    const read = owner.session.read([
+      { kinds: [9], search_has: ["link"], limit: 20 },
+    ]);
+    await flush();
+    const hit = message(viewer, "open", "https://example.org", 1700000001);
+    wire.next().respond([hit]);
+    await flush();
+    const authority = wire.next();
+    expect(authority.filters[0]).toMatchObject({
+      kinds: [39000],
+      "#d": ["open"],
+    });
+    authority.respond([publicMetadata(relay, "open")]);
+    expect((await read).map((event) => event.id)).toEqual([hit.id]);
+    expect(owner.session.channels.get?.("open")).toMatchObject({
+      readOnly: true,
+    });
+  } finally {
+    owner.dispose();
+  }
+});
+
 it.each(["cancel", "clear", "dispose"])(
   "fences delayed metadata after %s",
   async (action) => {

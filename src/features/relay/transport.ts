@@ -220,6 +220,9 @@ export interface ReadTransport {
   /** The relay advertises `buzz-search-from`: bridge search accepts
    * `search_from: "people" | "agents"`. Older relays silently ignore it. */
   readonly searchFrom?: true;
+  /** The relay advertises `buzz-search-has`: bridge reads accept
+   * `search_has`, with or without `search`. Older relays reject it. */
+  readonly searchHas?: true;
   /** The relay advertises NIP-AR sync (`artifacts.sync.version` 1 in NIP-11):
    * a REQ with `"artifact": "current"` streams a complete set, then live heads. */
   readonly artifactSync?: true;
@@ -689,6 +692,7 @@ export async function connectBrokerTransport(
     searchSort?: boolean;
     directMessageAgents?: boolean;
     searchFrom?: boolean;
+    searchHas?: boolean;
     artifactSync?: boolean;
     artifactSummaries?: boolean;
     artifactFrameBytes?: number;
@@ -1114,6 +1118,7 @@ export async function connectBrokerTransport(
       ? { directMessageAgents: true as const }
       : {}),
     ...(session.searchFrom === true ? { searchFrom: true as const } : {}),
+    ...(session.searchHas === true ? { searchHas: true as const } : {}),
     ...(session.artifactSync === true ? { artifactSync: true as const } : {}),
     ...(session.artifactSummaries === true
       ? {

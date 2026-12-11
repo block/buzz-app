@@ -81,8 +81,9 @@ import type {
   SearchInputProps,
   SearchViews,
 } from "./SearchChoices";
-import { type SearchChip, SearchChoices } from "./SearchChoices";
+import { SearchChoices } from "./SearchChoices";
 import {
+  contentChoices,
   FilterGuidePreview,
   FilterSyntax,
   guideFilters,
@@ -113,6 +114,7 @@ import { type SearchSort, useSearchMessages } from "./useSearchMessages";
 import {
   channelChip,
   dateChip,
+  hasChip,
   personChip,
   useSearchChips,
 } from "./useSearchChips";
@@ -391,6 +393,7 @@ export function SearchResults({
     input,
     channels: list.channels,
     searchFrom: !!session.searchFrom,
+    searchHas: !!session.searchHas,
     personName: (pubkey) =>
       resolveName(pubkey, profiles.get(pubkey)?.name ?? pubkey.slice(0, 10)),
   });
@@ -410,8 +413,11 @@ export function SearchResults({
     setGuideQuery(undefined);
   const guideOpen = guideQuery === query && !asking;
   const parsed = useMemo(
-    () => parseSearchOperators(asking ? "" : query.trim()),
-    [query, asking],
+    () =>
+      parseSearchOperators(asking ? "" : query.trim(), undefined, {
+        has: session.searchHas,
+      }),
+    [query, asking, session.searchHas],
   );
   // `in:@` names a person too, so it shares the author picker. A question
   // for an agent is prose: its operators open no picker.
@@ -483,6 +489,23 @@ export function SearchResults({
   const showDateChoices =
     !!datePrompt && parseSearchOperators(datePrompt[0]).text !== "";
   const dateOperator = showDateChoices ? datePrompt?.[1]?.toLowerCase() : "";
+  // An unfinished `has:` picks what the message contains.
+  const hasPrompt =
+    asking || !session.searchHas
+      ? undefined
+      : operatorMatches(query, /(?:^|\s)has:([^\s]*)$/gi).at(-1);
+  const showHasChoices =
+    !!hasPrompt &&
+    !parseSearchOperators(hasPrompt[0], undefined, { has: true }).has.length;
+  const hasChoices = hasPrompt
+    ? contentChoices(hasPrompt[1] ?? "", (value) =>
+        selectChip(
+          hasPrompt.index + (hasPrompt[0].match(/^\s*/)?.[0].length ?? 0),
+          query.length,
+          hasChip(value),
+        ),
+      )
+    : [];
   /** Replace the unfinished date token with a completed `operator:value`. */
   const completeDate = (operand: string) =>
     selectChip(
@@ -791,6 +814,7 @@ export function SearchResults({
     parsed.from === null &&
     parsed.since === null &&
     parsed.until === null &&
+    !parsed.has.length &&
     (parsed.in === null || !!effectiveChannelId) &&
     prefixSearchable(parsed.text) &&
     !searchTextSyntax(parsed.text).fullText
@@ -854,7 +878,8 @@ export function SearchResults({
     parsed.from !== null ||
     parsed.in !== null ||
     parsed.since !== null ||
-    parsed.until !== null;
+    parsed.until !== null ||
+    parsed.has.length > 0;
   const peopleActive =
     !offline &&
     !scopedChannelId &&
@@ -862,6 +887,7 @@ export function SearchResults({
     !showAuthorPicker &&
     !showDateChoices &&
     !showChannelPicker &&
+    !showHasChoices &&
     !!peopleNeedle &&
     !peopleText.startsWith("#");
   // Plugin groups answer plain typed text, as people do.
@@ -874,6 +900,7 @@ export function SearchResults({
     !showAuthorPicker &&
     !showDateChoices &&
     !showChannelPicker &&
+    !showHasChoices &&
     !peopleText.startsWith("#")
       ? peopleText
       : "";
@@ -2415,12 +2442,13 @@ export function SearchResults({
         agent: askAgent?.name,
         scoped: !!scopedChannelId,
         people: session.searchFrom,
+        has: session.searchHas,
       })
     : [];
-  /** A guide example as the chip choosing it would make, when it is one. */
-  const exampleChip = (example: string): SearchChip | undefined => {
-    const restored = restoreChips(example).chips[0];
-    if (restored) return restored;
+  /** A guide example as the chips choosing it would make, when it is one. */
+  const exampleChip = (example: string) => {
+    const restored = restoreChips(example).chips;
+    if (restored.length) return restored;
     const channel = /^in:#(.+)$/.exec(example)?.[1];
     const found = channel
       ? channels.find(({ name }) => name === channel)
@@ -2503,7 +2531,11 @@ export function SearchResults({
   // An author or date picker replaces the result groups, so it announces
   // none of their lookups.
   const resultsShown =
-    !guideOpen && !showAuthorPicker && !showDateChoices && !showChannelPicker;
+    !guideOpen &&
+    !showAuthorPicker &&
+    !showDateChoices &&
+    !showChannelPicker &&
+    !showHasChoices;
   /** Results with a preview beside them: not a question or a picker. */
   const previewed = !asking && resultsShown;
   const searchAnnouncement = useSearchAnnouncement(
@@ -2921,15 +2953,21 @@ export function SearchResults({
             destinations: authorChoices.filter((choice) => choice.isAgent),
           },
         ]
-      : showDateChoices || showChannelPicker
+      : showDateChoices || showChannelPicker || showHasChoices
         ? [
             showDateChoices
               ? { label: "Dates", destinations: dateChoices }
-              : {
-                  label: "Channels",
-                  destinations: channelChoices,
-                  empty: "No matching channels.",
-                },
+              : showHasChoices
+                ? {
+                    label: "Contents",
+                    destinations: hasChoices,
+                    empty: "has: takes link, media or file.",
+                  }
+                : {
+                    label: "Channels",
+                    destinations: channelChoices,
+                    empty: "No matching channels.",
+                  },
           ]
         : asking
           ? [
@@ -3206,7 +3244,8 @@ export function SearchResults({
           (pickerPrompt ||
             showAmbiguousPicker ||
             showDateChoices ||
-            showChannelPicker)
+            showChannelPicker ||
+            showHasChoices)
         }
         completionPending={
           !guideOpen &&

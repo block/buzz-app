@@ -919,6 +919,7 @@ export function createRelaySession(
     const resolves = (filter: ReadFilter, broad: boolean) =>
       (broad ||
         filter.search !== undefined ||
+        filter.search_has !== undefined ||
         !!filter.authors?.length ||
         filter.since !== undefined ||
         filter.until !== undefined) &&
@@ -3815,6 +3816,8 @@ export function createRelaySession(
     searchSort: transport?.searchSort === true,
     /** Whether read() search filters may ask for `search_from: "people" | "agents"`. */
     searchFrom: transport?.searchFrom === true,
+    /** Whether read() filters may ask for `search_has`. */
+    searchHas: transport?.searchHas === true,
     /** The relay advertises NIP-AR sync: `artifacts.sync` can give a complete
      * set. */
     artifactSync: transport?.artifactSync === true,
@@ -3919,7 +3922,9 @@ export function createRelaySession(
       if (
         input.some(
           (filter) =>
-            filter.search !== undefined || filter.feed_types !== undefined,
+            filter.search !== undefined ||
+            filter.search_has !== undefined ||
+            filter.feed_types !== undefined,
         )
       )
         throw new Error(

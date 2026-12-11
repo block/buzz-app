@@ -257,7 +257,11 @@ export function useSearchMessages(
     },
     [session],
   );
-  const parsed = useMemo(() => parseSearchOperators(query), [query]);
+  const searchHas = session.searchHas;
+  const parsed = useMemo(
+    () => parseSearchOperators(query, undefined, { has: searchHas }),
+    [query, searchHas],
+  );
   const syntax = useMemo(() => searchTextSyntax(parsed.text), [parsed.text]);
   // Rerun the search only when the names change, not on every new map.
   const agentKey = JSON.stringify([...agentNames]);
@@ -280,7 +284,8 @@ export function useSearchMessages(
     !!(parsed.from && normalizeFromHandle(parsed.from)) ||
     !!(parsed.in && normalizeInChannel(parsed.in)) ||
     parsed.since !== null ||
-    parsed.until !== null;
+    parsed.until !== null ||
+    parsed.has.length > 0;
   // An unfinished author token is an identity prompt, not free-text search.
   // Both from:name and from:@name take the same picker path until an exact key
   // is selected (or the token is completed with a space).
@@ -583,6 +588,7 @@ export function useSearchMessages(
           ...(author ? { authors: [author] } : {}),
           ...(parsed.since !== null ? { since: parsed.since } : {}),
           ...(parsed.until !== null ? { until: parsed.until } : {}),
+          ...(parsed.has.length ? { search_has: parsed.has } : {}),
         };
         const read = (limit: number) =>
           readPage(

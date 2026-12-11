@@ -100,18 +100,20 @@ it.each([
   },
 );
 it.each([
-  [undefined, undefined],
-  [["buzz-search-sort"], undefined],
-  [["buzz-search-from"], true],
+  [undefined, undefined, undefined],
+  [["buzz-search-sort"], undefined, undefined],
+  [["buzz-search-from"], true, undefined],
+  [["buzz-search-has"], undefined, true],
 ])(
-  "propagates searchFrom through the relay broker only with buzz-search-from: %j",
-  async (supported_extensions, expected) => {
+  "propagates search filters through the relay broker only when advertised: %j",
+  async (supported_extensions, from, has) => {
     const h = await harness(() =>
       Response.json({ self, supported_extensions }),
     );
     try {
       const transport = await h.connect();
-      expect(transport.searchFrom).toBe(expected);
+      expect(transport.searchFrom).toBe(from);
+      expect(transport.searchHas).toBe(has);
     } finally {
       await h.close();
     }

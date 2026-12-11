@@ -137,6 +137,7 @@ impl Intent {
             [] => Reservation::Absent,
             [row] => self
                 .open(key, row)
+                .map(Box::new)
                 .map_or(Reservation::Conflict, Reservation::Saved),
             _ => Reservation::Conflict,
         })
@@ -231,7 +232,7 @@ impl SignedEvent {
 
 enum Reservation {
     Absent,
-    Saved(SignedEvent),
+    Saved(Box<SignedEvent>),
     Conflict,
 }
 
@@ -242,7 +243,7 @@ async fn send_once(
     intent: &Intent,
 ) -> Result<SendOnceReceipt, String> {
     let message = match intent.recover(key, relay).await? {
-        Reservation::Saved(message) => message,
+        Reservation::Saved(message) => *message,
         Reservation::Conflict => return Ok(SendOnceReceipt::Conflict),
         Reservation::Absent => match reserve(agent, key, relay, intent).await? {
             Ok(message) => message,
@@ -269,7 +270,7 @@ async fn reserve(
         Err(_) => return Ok(Err(SendOnceReceipt::Unconfirmed { event_id: None })),
     };
     match recovered {
-        Reservation::Saved(winner) => Ok(Ok(winner)),
+        Reservation::Saved(winner) => Ok(Ok(*winner)),
         Reservation::Conflict => Ok(Err(SendOnceReceipt::Conflict)),
         Reservation::Absent => match failure {
             PostFailure::Refused {

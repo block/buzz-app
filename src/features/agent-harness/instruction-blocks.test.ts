@@ -161,7 +161,9 @@ it("follows a conversation's folder and a community agent's thread", async () =>
   const sources = f.service.instructionSources(bot, thread);
   if (!sources || sources === "remote") throw new Error("no sources");
   // As harnesses do, the conversation starts in its folder and the base
-  // names the agent's workspace.
+  // names the agent's workspace. Runtimes pass the workspace resolved; the
+  // reader shows the settings spelling, which is allowed to differ, so this
+  // passes that spelling to compare the rest of the text.
   const delivery = { agent: { ...agent, promptSections: undefined } };
   const system = await f.service.harness.systemPrompt(delivery as never, {
     scope: "thread",

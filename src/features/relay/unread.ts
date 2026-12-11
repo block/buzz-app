@@ -669,19 +669,46 @@ export function createUnread({
     `${target.channelId}:${targetKey(target)}`;
   /** Counted evidence, or a fetched parent/root kept only for structure. */
   const structural = (id: string) => events.get(id) ?? lookupEvents.get(id);
+  /** Each held reply's verified root, by reply id, and the channel of each
+   * root a held reply verified. A root can leave the evidence window or the
+   * structural cache before its replies do; they, and later replies naming
+   * it, keep their thread and with it the thread's read state, instead of
+   * each becoming its own row. `indexEvidence` drops replies no longer held,
+   * and their roots with the last of them. */
+  const verifiedRoots = new Map<string, string>();
+  const rootChannels = new Map<string, string>();
   function root(event: RelayEvent): string | undefined {
+    const known = verifiedRoots.get(event.id);
+    if (known !== undefined) return known;
     const channel = channelOf(event);
+    const verified = (rootId: string) => {
+      if (channel && events.has(event.id)) {
+        verifiedRoots.set(event.id, rootId);
+        rootChannels.set(rootId, channel);
+      }
+      return rootId;
+    };
     let current = event;
     const seen = new Set<string>();
     for (let depth = 0; depth < 32; depth++) {
       if (seen.has(current.id)) return;
       seen.add(current.id);
       const reference = threadReference(current);
-      if (!reference) return current.id;
+      if (!reference)
+        return current === event ? current.id : verified(current.id);
+      if (channel && rootChannels.get(reference.rootId) === channel)
+        return verified(reference.rootId);
       const next = structural(reference.rootId);
       if (!next || !contentKind(next) || channelOf(next) !== channel) return;
       current = next;
     }
+  }
+  function pruneRoots() {
+    for (const id of verifiedRoots.keys())
+      if (!events.has(id)) verifiedRoots.delete(id);
+    const held = new Set(verifiedRoots.values());
+    for (const id of rootChannels.keys())
+      if (!held.has(id)) rootChannels.delete(id);
   }
   type Evidence = {
     event: RelayEvent;
@@ -881,6 +908,7 @@ export function createUnread({
     own.clear();
     joined.clear();
     ownThreads.clear();
+    pruneRoots();
     for (const event of events.values()) markReferenced(event);
     for (const event of lookupEvents.values()) markReferenced(event);
     for (const event of events.values()) {
@@ -1318,9 +1346,14 @@ export function createUnread({
   }
   function compute(target: ReadTarget): UnreadSnapshot {
     const key = targetKey(target);
+    // Prunes verified roots first, so a thread's access does not depend on
+    // when the last rebuild ran.
+    indexEvidence();
     const accessible =
       allowed(target.channelId) &&
       (target.kind === "channel" ||
+        (target.kind === "thread" &&
+          rootChannels.get(target.rootId) === target.channelId) ||
         (() => {
           const event =
             target.kind === "thread"
@@ -1350,7 +1383,6 @@ export function createUnread({
       rowMarked = 0;
     const rowThreads = new Set<string>();
     const dm = isDm(target.channelId);
-    indexEvidence();
     let latest: RelayEvent | undefined, oldest: RelayEvent | undefined;
     for (const entry of byChannel.get(target.channelId) ?? []) {
       const event = entry.event;
@@ -2289,6 +2321,7 @@ export function createUnread({
       if (!channels || [...channels].some((channel) => !allowed(channel)))
         events.delete(id);
     }
+    pruneRoots();
     indexed = false;
     for (const id of inboxChannels.keys())
       if (!allowed(id)) inboxChannels.delete(id);
@@ -2879,6 +2912,12 @@ export function createUnread({
         else lookup.evidence = undefined;
       }
     }
+    // The viewer's deletion of a fetched root sends its replies back to a
+    // fresh lookup, as dropping it from the cache does.
+    const gone = new Set(ids);
+    for (const [reply, rootId] of verifiedRoots)
+      if (gone.has(rootId)) verifiedRoots.delete(reply);
+    for (const id of gone) rootChannels.delete(id);
     for (const id of retracted) {
       if (retracted.size <= 1024) break;
       retracted.delete(id);
@@ -2956,6 +2995,8 @@ export function createUnread({
       const size = eventBytes(event);
       if (size > EVIDENCE_BYTES) {
         events.clear();
+        verifiedRoots.clear();
+        rootChannels.clear();
         indexed = false;
         forget();
         known.clear();
@@ -4115,6 +4156,8 @@ export function createUnread({
       repairAgain = requested;
       indexed = false;
       events.clear();
+      verifiedRoots.clear();
+      rootChannels.clear();
       inboxChannels.clear();
       forget();
       known.clear();
@@ -4148,6 +4191,8 @@ export function createUnread({
       activitySnapshots.clear();
       activityDirty.clear();
       events.clear();
+      verifiedRoots.clear();
+      rootChannels.clear();
       clearInboxTimer();
       inboxSnapshot = undefined;
       inboxDirty = true;

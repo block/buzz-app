@@ -22,10 +22,18 @@ import {
   verifyNativeStored,
 } from "./native";
 import { API_ACTIVE_LIMIT } from "./http-admission";
-import { keypair, message, nativeSignatureChecks, signed } from "./testing";
+import {
+  keypair,
+  message,
+  metadata,
+  nativeSignatureChecks,
+  roster,
+  signed,
+} from "./testing";
 import { createOutbox, type OutgoingEvent, PublishRejected } from "./outbox";
 import { createMessages } from "./messages";
 import { createRelaySession } from "./session";
+import type { ReadFilter } from "./events";
 import { NeedsHistoryChoice } from "./direct-messages";
 
 const progressChannels = new Map<string, (message: unknown) => void>();
@@ -2335,6 +2343,67 @@ it.each([
     stop?.();
   },
 );
+
+it("a failed request proof does not remove a joined channel, but a channel denial does", async () => {
+  const transport = await connectNativeTransport(community);
+  const owner = createRelaySession(transport, { warm: false });
+  const { session } = owner;
+  const history = [{ kinds: [9], "#h": ["channel"], limit: 10 }];
+  const row = message(viewer, "channel", "Still a member", 1700000001);
+  const joined = [
+    metadata(relay, "channel", "Channel"),
+    roster(relay, "channel", [viewer.pubkey], 1700000000),
+  ];
+  let rejectProof = true;
+  let denyChannel = false;
+  respond = ({ path, body }) => {
+    if (path !== "/query") return { body: [] };
+    const filters: ReadFilter[] = JSON.parse(body ?? "[]");
+    if (
+      filters.some(
+        (filter) => filter["#h"]?.includes("channel") && filter.limit === 10,
+      )
+    ) {
+      if (denyChannel)
+        return {
+          status: 403,
+          body: { error: "restricted: not a channel member" },
+        };
+      if (rejectProof) {
+        rejectProof = false;
+        return { status: 401, body: { error: "authentication failed" } };
+      }
+      return { body: [row] };
+    }
+    return {
+      body: joined.filter((event) =>
+        filters.some((filter) => filter.kinds?.includes(event.kind)),
+      ),
+    };
+  };
+  try {
+    session.channels.ensureList();
+    await vi.waitFor(() =>
+      expect(session.channels.list()).toMatchObject({
+        status: "ready",
+        channels: [{ id: "channel" }],
+      }),
+    );
+    expect(rejectProof).toBe(true);
+    await expect(session.read(history)).resolves.toEqual([row]);
+    expect(rejectProof).toBe(false);
+    expect(session.channels.list().channels.map(({ id }) => id)).toEqual([
+      "channel",
+    ]);
+    denyChannel = true;
+    await expect(session.read(history, { fresh: true })).rejects.toMatchObject({
+      status: 403,
+    });
+    expect(session.channels.list().channels).toEqual([]);
+  } finally {
+    owner.dispose();
+  }
+});
 
 it("an ordinary 403 reports no community refusal", async () => {
   const transport = await connectNativeTransport(community);

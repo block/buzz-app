@@ -553,12 +553,15 @@ async function readResponseError(response: Response) {
   );
 }
 
-/** A failed relay read. Only the relay's own 401/403 is a denial; an edge or
- * proxy page with that status (a VPN still reconnecting) is an outage. */
+/** A rejected request proof says nothing about channel membership. Only a
+ * recognized community refusal or a relay-shaped 403 is a denial. */
 async function relayReadError(response: Response) {
   const failure = await readApiFailure(response);
+  const denied =
+    failure.admission !== undefined ||
+    (response.status === 403 && failure.denied === true);
   return new ReadError(
-    failure.denied ? "denied" : "unavailable",
+    denied ? "denied" : "unavailable",
     failure.error,
     response.status,
     failure.retryAfterMs,

@@ -37,6 +37,7 @@ export function publicMessageNeighbor(
   rows: readonly ChannelMessage[],
   index: number,
   direction: -1 | 1,
+  gutterIds?: ReadonlySet<string>,
   authorId = rows[index]?.authorId,
 ) {
   for (
@@ -45,7 +46,7 @@ export function publicMessageNeighbor(
     next += direction
   ) {
     const row = rows[next];
-    if (!row) continue;
+    if (!row || gutterIds?.has(row.id)) continue;
     if (row.audience !== "agents") return row;
     if (authorId !== undefined && row.authorId !== authorId) return undefined;
   }
@@ -70,4 +71,33 @@ export function newestRow(
     if (row && test(row)) return row;
   }
   return undefined;
+}
+
+/** Consecutive eligible titles share a measured seam. Day and unread dividers
+ * remain in chronological order rather than disappearing inside a stack. */
+export function gutterRuns(
+  rows: readonly ChannelMessage[],
+  eligible: (row: ChannelMessage) => boolean,
+  boundary?: string,
+) {
+  const runs: { ids: string[]; gutter: ChannelMessage[] }[] = [];
+  let run: (typeof runs)[number] | undefined;
+  for (const row of rows) {
+    if (!eligible(row)) {
+      run = undefined;
+      continue;
+    }
+    if (
+      !run ||
+      row.id === boundary ||
+      calendarDay(run.gutter[0]?.createdAt ?? row.createdAt) !==
+        calendarDay(row.createdAt)
+    ) {
+      run = { ids: [], gutter: [] };
+      runs.push(run);
+    }
+    run.ids.push(row.id);
+    run.gutter.push(row);
+  }
+  return runs;
 }

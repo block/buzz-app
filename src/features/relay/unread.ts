@@ -1262,9 +1262,7 @@ export function createUnread({
     const event = events.get(messageId);
     if (!event || channelOf(event) !== channelId || !contentKind(event))
       return unknown;
-    const entry = byChannel
-      .get(channelId)
-      ?.find((row) => row.event.id === messageId);
+    const entry = byId.get(messageId);
     if (!entry || event.pubkey === viewer || entry.quiet)
       return Object.freeze({
         status: "ineligible",

@@ -7,7 +7,11 @@
  */
 
 import type { ActivityTarget, IntentOutcome, ReadIntent } from "./activity-api";
-import type { ActivityState, ActivityStore } from "./activity-store";
+import {
+  type ActivityState,
+  type ActivityStore,
+  listLoaded,
+} from "./activity-store";
 import {
   effectiveFrontier,
   overrideActive,
@@ -419,4 +423,23 @@ function muteChanges(
       .filter((id) => !next.has(id))
       .map((id) => state(id, "default")),
   ];
+}
+
+/** Whether NIP-RS has stopped merging other installations' read state: after
+ * the carryover, once the relay's list has loaded and answers for them (a
+ * stale list still does). Until it loads, and after an access change clears
+ * it, the NIP-RS answers standing in for it need every device's reads, so
+ * peers come back and `refresh` reads them again. */
+export function watchRelayPeers(store: ActivityStore, refresh: () => void) {
+  const off = () => {
+    const { carried, status } = store.snapshot();
+    return carried && listLoaded(status);
+  };
+  let was = off();
+  store.subscribe(() => {
+    const now = off();
+    if (was && !now) refresh();
+    was = now;
+  });
+  return off;
 }

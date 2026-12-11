@@ -3216,6 +3216,96 @@ describe("publication fences", () => {
       owner.dispose();
     }
   }, 30000);
+  describe("without peers (publish-only, after the relay carryover)", () => {
+    const decoded = (f: ReturnType<typeof fixture>) =>
+      f.host.decode.mock.calls.flatMap(([events]) => events);
+    it("decodes only its own records, still counts peers toward capacity and keeps publishing its reads", async () => {
+      const f = fixture(T);
+      const half = 4 * 1024 * 1024;
+      const filler = foreignAt(f.key.pubkey, 1, "x".repeat(half - 3000));
+      const owner = snapshotted(f, [foreignAt(f.key.pubkey, 0), filler])({
+        peers: () => false,
+      });
+      await owner.ready;
+      await owner.read("room", T, () => true);
+      await owner.flush();
+      await owner.refresh();
+      // The readback decoded this device's slot, and nothing of the peer's.
+      expect(decoded(f).length).toBeGreaterThan(0);
+      expect(
+        decoded(f).some((event) => event.content.startsWith("peer:")),
+      ).toBe(false);
+      expect(Object.values(f.own())).toEqual([
+        expect.objectContaining({ room: T }),
+      ]);
+      // A larger version of the peer's record arrives live: not decoded, but
+      // the shared snapshot it grows still refuses a send that overfills it.
+      const before = decoded(f).length;
+      owner.accept([
+        {
+          ...foreignAt(f.key.pubkey, 0, "x".repeat(half)),
+          id: "e".repeat(64),
+          created_at: T + 1,
+        },
+      ]);
+      expect(decoded(f)).toHaveLength(before);
+      expect(() =>
+        owner.admit([foreignAt(f.key.pubkey, 2, "x".repeat(4000))]),
+      ).toThrow("capacity reached");
+    }, 30000);
+    it("counts a peer's record toward capacity when it arrives beside its own", async () => {
+      const f = fixture(T);
+      const half = 4 * 1024 * 1024;
+      const filler = foreignAt(f.key.pubkey, 1, "x".repeat(half - 3000));
+      const owner = snapshotted(f, [foreignAt(f.key.pubkey, 0), filler])({
+        peers: () => false,
+      });
+      await owner.ready;
+      await owner.read("room", T, () => true);
+      await owner.flush();
+      const mine = f.host.publish.mock.calls.at(-1)?.[0];
+      if (!mine) throw new Error("Missing own marker");
+      const before = decoded(f).length;
+      owner.accept([
+        mine,
+        {
+          ...foreignAt(f.key.pubkey, 0, "x".repeat(half)),
+          id: "e".repeat(64),
+          created_at: T + 1,
+        },
+      ]);
+      await vi.waitFor(() =>
+        expect(() =>
+          owner.admit([foreignAt(f.key.pubkey, 2, "x".repeat(4000))]),
+        ).toThrow("capacity reached"),
+      );
+      expect(decoded(f).slice(before)).toEqual([mine]);
+    }, 30000);
+    it("merges another install's reads again once peers return", async () => {
+      const f = fixture();
+      let peers = false;
+      const owner = f.make({ peers: () => peers });
+      await owner.ready;
+      f.addRemote(
+        await signReadState(
+          {
+            slot: "b".repeat(32),
+            createdAt: 90,
+            blob: { v: 1, client_id: "peer", contexts: { room: 50 } },
+          },
+          f.key.secret,
+          100,
+        ),
+      );
+      await owner.refresh();
+      expect(f.host.decode).not.toHaveBeenCalled();
+      expect(f.journal()?.state.frontiers.room).toBeUndefined();
+      // The relay stopped carrying unread (v1 withdrawn): merge as before.
+      peers = true;
+      await owner.refresh();
+      expect(f.journal()?.state.frontiers.room).toBe(50);
+    });
+  });
 });
 
 /** A marker another device of the same viewer published for "room". */
@@ -3390,6 +3480,26 @@ describe("expiring unread (version 2)", () => {
       clear: T,
       baseline: 0,
     });
+  });
+
+  it("without peers (after the relay carryover), another install's unread record still merges, so a new mark is stamped above its newer clear", async () => {
+    const f = fixture(T);
+    // Another device cleared "room" 5 s ahead of this clock (clock skew).
+    f.addRemote(
+      await peerUnreadMarker(f, "room", 0, {
+        createdAt: T,
+        set: T - 10,
+        clear: T + 5,
+      }),
+    );
+    const owner = complete(f, { peers: () => false });
+    await owner.ready;
+    await owner.refresh();
+    await owner.markLocalUnread("room", () => true);
+    // Stamped above the peer's clear, so Stable and mobile, which merge both
+    // records by the newest set and clear, show the mark too.
+    expect(owner.state().overrides.room?.set).toBe(T + 6);
+    expect(active(owner)).toBe(true);
   });
 
   it("a captured read fence refuses a synced mark unread another window saved after the cut", async () => {

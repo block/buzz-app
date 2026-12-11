@@ -16,7 +16,12 @@ import {
   type ActivityTarget,
   type ReadIntent,
 } from "./activity-api";
-import type { ActivityState, ActivityStore } from "./activity-store";
+import {
+  type ActivityState,
+  type ActivityStore,
+  activityRowKey,
+  listLoaded,
+} from "./activity-store";
 import { agentAudience } from "./audience";
 import type { RelayEvent } from "./events";
 import type { InboxItem, InboxSnapshot } from "./inbox";
@@ -68,6 +73,12 @@ const activityTarget = (target: ReadTarget): ActivityTarget =>
     ? { channelId: target.channelId, rootId: target.rootId }
     : { channelId: target.channelId };
 
+/** The local target a relay row stands for. */
+const rowTarget = (row: ActivityRow): ReadTarget =>
+  row.kind === "thread"
+    ? { kind: "thread", channelId: row.channelId, rootId: row.id }
+    : { kind: "channel", channelId: row.channelId };
+
 /** One relay view of the rows, indexed per channel, rebuilt only when the
  * store's state changes. */
 type RowIndex = Readonly<{
@@ -92,20 +103,38 @@ function indexRows(rows: ReadonlyMap<string, ActivityRow>): RowIndex {
   return { conversation, threads, thread };
 }
 
+/** A scope's counts by its relay row: the relay decides whether it is
+ * unread, local evidence says how much. A muted row keeps local attention,
+ * since a mention gets through a mute. */
+function rowCounts(base: UnreadSnapshot, row: ActivityRow) {
+  const attention = row.unread || row.muted ? (base.attentionCount ?? 0) : 0;
+  // A muted row's mention still shows, as it does on the NIP-RS path.
+  const observed =
+    row.unread || attention > 0 ? Math.max(1, base.observedCount ?? 0) : 0;
+  return { observed, attention };
+}
+
+/** A thread's unread from its relay row, so its reply badge and Mark as read
+ * or unread agree with the thread list. */
+function threadSnapshot(base: UnreadSnapshot, row: ActivityRow) {
+  const { observed, attention } = rowCounts(base, row);
+  return Object.freeze<UnreadSnapshot>({
+    ...base,
+    observedCount: observed,
+    attentionCount: attention,
+    manual: "none",
+  });
+}
+
 /** A channel's unread from its relay row, in its top-level fields and its
  * sidebar row alike, so every caller (the row, Mark as read or unread,
- * Escape, archived DMs) agrees. Message counts stay local; the relay decides
- * whether the channel is unread. A muted row keeps local attention, since a
- * mention gets through a mute. */
+ * Escape, archived DMs) agrees. */
 function channelSnapshot(
   base: UnreadSnapshot,
   row: ActivityRow,
   threads: readonly ActivityRow[],
 ): UnreadSnapshot {
-  const attention = row.unread || row.muted ? (base.attentionCount ?? 0) : 0;
-  // A muted row's mention still shows, as it does on the NIP-RS path.
-  const observed =
-    row.unread || attention > 0 ? Math.max(1, base.observedCount ?? 0) : 0;
+  const { observed, attention } = rowCounts(base, row);
   return Object.freeze({
     ...base,
     observedCount: observed,
@@ -171,10 +200,8 @@ class RelayRows {
     return this.indexed.index;
   }
 
-  /** The list has loaded at least once; a stale one still answers. */
   loaded() {
-    const { status } = this.store.snapshot();
-    return status === "ready" || status === "stale";
+    return listLoaded(this.store.snapshot().status);
   }
 
   row(target: ReadTarget) {
@@ -233,15 +260,7 @@ class ActivityIntents {
 
   /** Every unread row, read through its preview. */
   all(): ReadIntent[] {
-    return this.rows
-      .unread()
-      .flatMap((row) =>
-        this.throughRow(
-          row.kind === "thread"
-            ? { kind: "thread", channelId: row.channelId, rootId: row.id }
-            : { kind: "channel", channelId: row.channelId },
-        ),
-      );
+    return this.rows.unread().flatMap((row) => this.throughRow(rowTarget(row)));
   }
 
   /** A message's scope: its thread when it is a reply. */
@@ -281,6 +300,23 @@ class ActivityIntents {
 
 type Send = (intents: readonly ReadIntent[]) => void;
 
+/** `activity` without the threads the relay reads, and without top-level
+ * mentions once the channel's own row (where they are unread) is read. */
+function threadActivityView(activity: ThreadActivitySnapshot, index: RowIndex) {
+  const items = activity.items?.filter(
+    (item) => !readOnRelay(index.thread.get(item.rootId)),
+  );
+  const mentions =
+    activity.mentions?.length &&
+    readOnRelay(index.conversation.get(activity.channelId));
+  if (items?.length === activity.items?.length && !mentions) return activity;
+  return Object.freeze({
+    ...activity,
+    items: items ?? null,
+    ...(mentions && { mentions: [] }),
+  });
+}
+
 /** Row state from the relay once it has loaded, `base` before then and for
  * any target the relay does not list. Snapshots keep their identity until
  * something they read changes. */
@@ -304,17 +340,8 @@ function rowViews(
       ),
     }),
   );
-  const activityView = memo(
-    (activity: ThreadActivitySnapshot, index: RowIndex) =>
-      activity.items
-        ? Object.freeze({
-            ...activity,
-            items: activity.items.filter(
-              (item) => !readOnRelay(index.thread.get(item.rootId)),
-            ),
-          })
-        : activity,
-  );
+  const threadView = memo(threadSnapshot);
+  const activityView = memo(threadActivityView);
   // Each subscription owns its store listener: callers pass one callback
   // for many targets, and the store's set would hold it once for all.
   const both = (stop: () => void, listener: () => void) => {
@@ -328,8 +355,10 @@ function rowViews(
     snapshot(target: ReadTarget) {
       const snapshot = base.snapshot(target);
       const row =
-        target.kind === "channel" && rows.loaded() && rows.row(target);
+        target.kind !== "message" && rows.loaded() && rows.row(target);
       if (!row) return snapshot;
+      if (target.kind === "thread")
+        return threadView(target.rootId, snapshot, row);
       const threads = rows.index().threads.get(target.channelId);
       return channelView(target.channelId, snapshot, row, threads);
     },
@@ -495,6 +524,77 @@ function rowMarks(
   };
 }
 
+/** Failed clears of one row's mark tried before it is left for this
+ * session, so one that keeps failing doesn't retry on every update. */
+const CLEAR_TRIES = 3;
+
+type DueClear = { target: ReadTarget; failed: number };
+
+/** A row a relay read shows read elsewhere, after the carryover, clears
+ * this device's Mark as unread on it: other installations' NIP-RS is no
+ * longer merged, so another device's read reaches this one only through the
+ * relay, and the mark would otherwise hold the row unread here. The store
+ * reports only rows the relay itself answered read, never one with this
+ * device's own mark pending or newer than the read. A clear that fails is
+ * tried again on the next update, up to `CLEAR_TRIES` times, while the row
+ * stays read and marked; one the row turns unread again gives way. A thread
+ * whose root isn't loaded is left for an update after it loads, without
+ * using a try. */
+class MarkClears {
+  private readonly due = new Map<string, DueClear>();
+  private readonly trying = new Set<string>();
+
+  constructor(
+    private readonly base: UnreadCapability,
+    private readonly store: ActivityStore,
+    private readonly event: EventLookup,
+  ) {
+    store.onReadElsewhere((read) => this.add(read));
+    store.subscribe(() => this.retry());
+  }
+
+  private add(read: readonly ActivityRow[]) {
+    if (!this.store.snapshot().carried) return;
+    for (const row of read)
+      this.due.set(activityRowKey(row), { target: rowTarget(row), failed: 0 });
+    this.retry();
+  }
+
+  private retry() {
+    const { rows } = this.store.snapshot();
+    for (const [key, entry] of this.due) {
+      if (this.trying.has(key)) continue;
+      if (!stillMarked(this.base, entry.target, rows.get(key)))
+        this.due.delete(key);
+      else if (this.rootLoaded(entry.target)) this.attempt(key, entry);
+    }
+  }
+
+  private rootLoaded(target: ReadTarget) {
+    return target.kind !== "thread" || !!this.event(target.rootId);
+  }
+
+  private attempt(key: string, entry: DueClear) {
+    this.trying.add(key);
+    // A row reported again meanwhile has a new entry, left to its own tries.
+    const drop = () => this.due.get(key) === entry && this.due.delete(key);
+    this.base
+      .clearUnreadLocal(entry.target)
+      .then(drop)
+      .catch(() => {
+        if (++entry.failed >= CLEAR_TRIES) drop();
+      })
+      .finally(() => this.trying.delete(key));
+  }
+}
+
+/** The relay still reads `row` and this device still marks its target. */
+const stillMarked = (
+  base: UnreadCapability,
+  target: ReadTarget,
+  row: ActivityRow | undefined,
+) => readOnRelay(row) && base.snapshot(target).manual !== "none";
+
 /** `base` with the relay's row state, once the store has loaded. Until then,
  * and for any target the relay does not list, `base` answers unchanged. */
 export function createActivityUnread({
@@ -508,6 +608,7 @@ export function createActivityUnread({
   const send: Send = (sent) => {
     if (sent.length) void store.send(sent).catch(() => {});
   };
+  new MarkClears(base, store, event);
   const tagsYou = (id: string) => {
     const found = event(id);
     return !!found && tagsViewer(found, viewer);

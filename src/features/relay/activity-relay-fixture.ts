@@ -100,6 +100,27 @@ export function scriptedRelay() {
   };
 }
 
+/** Holds every read (or write) until `release`; `waiting` says one is
+ * held. */
+export function holdRequests(
+  relay: ReturnType<typeof scriptedRelay>,
+  kind: "read" | "write",
+) {
+  const request = relay.host.request;
+  const held: (() => void)[] = [];
+  relay.host.request = async (path, body, signal) => {
+    if ((body === undefined) === (kind === "read"))
+      await new Promise<void>((go) => held.push(go));
+    return request(path, body, signal);
+  };
+  return {
+    waiting: () => held.length > 0,
+    release: () => {
+      for (const go of held.splice(0)) go();
+    },
+  };
+}
+
 /** Writes this many outcomes, each `applied`, with these rows. */
 export const applied = (count: number, rows: WireRow[] = []) => ({
   outcomes: Array.from({ length: count }, () => "applied"),

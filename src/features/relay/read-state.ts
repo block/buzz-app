@@ -374,6 +374,45 @@ export type MarkCoverage = Readonly<{
   /** The channel of a loaded, verified message. */
   home: (id: string) => string | undefined;
 }>;
+const UNREAD_RECORD_PREFIX = `${UNREAD_TAG}:`;
+/** Which of the viewer's read-state records an owner decodes. With peers,
+ * every one; without, this installation's slot and spill and every
+ * installation's unread record, and the rest are `undecoded`. Unread records
+ * stay merged so a new Mark as unread is stamped above another device's
+ * newer clear, as Stable and mobile merge them, and another device's mark or
+ * clear still arrives. Before the journal loads, every one. */
+function readSelection(
+  viewer: string,
+  journal: ReadJournal | undefined,
+  peers: () => boolean,
+) {
+  const kept = journal && !peers() ? keptWithoutPeers(journal) : undefined;
+  const coordinate = (event: RelayEvent) =>
+    event.pubkey === viewer ? readCoordinate(event) : undefined;
+  const mine = (at: string) => !kept || kept(at);
+  return {
+    decoded(event: RelayEvent) {
+      const at = coordinate(event);
+      return at && mine(at) ? at : undefined;
+    },
+    undecoded: (events: readonly RelayEvent[]) =>
+      events.filter((event) => {
+        const at = coordinate(event);
+        return at !== undefined && !mine(at);
+      }),
+  };
+}
+type ReadSelection = ReturnType<typeof readSelection>;
+/** Without peers: this installation's slot and spill slots, and any
+ * installation's unread record. */
+function keptWithoutPeers(journal: ReadJournal) {
+  const own = new Set(
+    [journal.slot, ...(journal.spill ?? [])].map(
+      (slot) => `read-state:${slot}`,
+    ),
+  );
+  return (at: string) => own.has(at) || at.startsWith(UNREAD_RECORD_PREFIX);
+}
 /** One durable domain owner. Read intent is not cache; one tab never saves over another's intent. */
 export function createReadState({
   viewer,
@@ -386,6 +425,7 @@ export function createReadState({
   debounceMs = 5000,
   broadcastName,
   floor = () => now() - READ_RETENTION_SECONDS,
+  peers = () => true,
 }: {
   viewer: string;
   reader: RelayReader;
@@ -398,6 +438,11 @@ export function createReadState({
   broadcastName?: string | undefined;
   /** Every message at or before this time counts as read. */
   floor?: (() => number) | undefined;
+  /** Whether other installations' read state is decrypted and merged. False
+   * once the relay carries this account's unread (the `/buzz/v1`
+   * carryover): only this installation's own coordinates are decoded, so its
+   * reads keep publishing for older clients. Asked at every observation. */
+  peers?: (() => boolean) | undefined;
 }) {
   let closed = false;
   const lifetime = new AbortController();
@@ -1004,12 +1049,21 @@ export function createReadState({
       void flush();
     }, debounceMs);
   }
-  async function decode(events: readonly RelayEvent[], signal: AbortSignal) {
+  const selection = () => readSelection(viewer, journal, peers);
+  /** Records left undecoded still count toward the shared snapshot's size. */
+  function noteUndecoded(events: readonly RelayEvent[], chosen: ReadSelection) {
+    for (const event of chosen.undecoded(events)) noteSize(event);
+  }
+  async function decode(
+    events: readonly RelayEvent[],
+    signal: AbortSignal,
+    chosen: ReadSelection,
+  ) {
     if (!host) throw new Error("Read-state decoding unsupported by this host");
     const selected = new Map<string, RelayEvent>();
     for (const event of events) {
-      const coordinate = readCoordinate(event);
-      if (event.pubkey === viewer && coordinate)
+      const coordinate = chosen.decoded(event);
+      if (coordinate)
         selected.set(coordinate, newer(selected.get(coordinate), event));
     }
     const result: { event: RelayEvent; parsed: ParsedReadBlob }[] = [];
@@ -1088,7 +1142,11 @@ export function createReadState({
     signal: AbortSignal,
     generation = epoch,
   ) {
-    const committed = await decode(events, signal);
+    // One choice for the batch: a record is either decoded or size-noted,
+    // noted first so no failure or cancellation below can skip it.
+    const chosen = selection();
+    noteUndecoded(events, chosen);
+    const committed = await decode(events, signal, chosen);
     // Merge locally before admitting slot versions. Failed storage must remain retryable.
     await save((current) => {
       signal.throwIfAborted();
@@ -1793,7 +1851,7 @@ export function createReadState({
             )
               throw new Error("Read-state signer changed identity or version");
             // Decode signed output too: a host response cannot acknowledge a different plaintext.
-            const decoded = await decode([event], signal);
+            const decoded = await decode([event], signal, selection());
             if (
               decoded[0]?.parsed.clientId !== journal.clientId ||
               !same(decoded[0]?.parsed.state, parseReadBlob(payload).state)
@@ -1935,7 +1993,8 @@ export function createReadState({
     );
     await ingest(events, signal);
     const own = slots.get(coordinate);
-    const payload = (await decode([pending.event], signal))[0]?.parsed;
+    const payload = (await decode([pending.event], signal, selection()))[0]
+      ?.parsed;
     if (!payload) throw new Error("Saved read-state decode missing");
     if (own && own.parsed.clientId !== before.clientId)
       throw new Error("Read-state slot conflict; publication blocked");
@@ -2446,14 +2505,12 @@ export function createReadState({
       }
     },
     accept(events: readonly RelayEvent[]) {
-      if (
-        closed ||
-        !host ||
-        !events.some(
-          (event) => event.pubkey === viewer && readCoordinate(event),
-        )
-      )
+      if (closed || !host) return;
+      const chosen = selection();
+      if (!events.some((event) => chosen.decoded(event))) {
+        noteUndecoded(events, chosen);
         return;
+      }
       const generation = epoch;
       const signal = AbortSignal.any([
         lifetime.signal,

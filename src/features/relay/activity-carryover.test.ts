@@ -6,6 +6,7 @@ import {
   muteIntents,
   nipRsSettled,
   type CarryoverSource,
+  watchRelayPeers,
 } from "./activity-carryover";
 import type { IntentOutcome } from "./activity-api";
 import { type ActivityStore, createActivityStore } from "./activity-store";
@@ -512,4 +513,35 @@ test("a mute follower disposed while a mute is in flight schedules no retry", as
   answer?.(["unknown"]);
   await vi.advanceTimersByTimeAsync(0);
   expect(vi.getTimerCount()).toBe(0);
+});
+
+test("other installs' reads stay off while a loaded list answers, stale too, and come back once a clear forgets it", async () => {
+  const relay = scriptedRelay();
+  const store = createActivityStore({
+    host: relay.host,
+    storage: memoryStorage({
+      v: 1,
+      marker: "100.5",
+      rows: [conversationRow(CHANNEL, { unread: false })],
+      totals: totals({}),
+      carried: true,
+      mutesMoved: true,
+    }),
+  });
+  const refresh = vi.fn();
+  const off = watchRelayPeers(store, refresh);
+  expect(off()).toBe(true);
+  // The relay has no answer queued: the read fails and the list goes stale.
+  await store.sync();
+  expect(store.snapshot().status).toBe("stale");
+  expect(off()).toBe(true);
+  expect(refresh).not.toHaveBeenCalled();
+  store.clear();
+  expect(off()).toBe(false);
+  expect(refresh).toHaveBeenCalledTimes(1);
+  relay.read({ rows: [], totals: totals({}), next: null, marker: "101.0" });
+  await store.sync();
+  expect(off()).toBe(true);
+  expect(refresh).toHaveBeenCalledTimes(1);
+  store.dispose();
 });

@@ -25,6 +25,10 @@ import {
  * the last good ones. */
 export type ActivityStatus = "empty" | "loading" | "ready" | "stale";
 
+/** The list has loaded at least once; a stale one still answers. */
+export const listLoaded = (status: ActivityStatus) =>
+  status === "ready" || status === "stale";
+
 export type ActivityState = Readonly<{
   status: ActivityStatus;
   rows: ReadonlyMap<string, ActivityRow>;
@@ -50,6 +54,15 @@ const BACKOFF_MAX_MS = 5 * 60_000;
  * into an immediate retry. */
 const RETRY_AFTER_MAX_MS = 60 * 60_000;
 const CONVERSATIONS = new Set(["channel", "dm", "solo"]);
+
+/** Every row key `intent` can land on, listed or not. */
+const intentKeys = (intent: ReadIntent) =>
+  intent.target.rootId
+    ? [`thread:${intent.target.rootId}`]
+    : [...CONVERSATIONS].map((kind) => `${kind}:${intent.target.channelId}`);
+
+const unreadKeys = (list: ActivityList) =>
+  new Set([...list.rows].filter(([, row]) => row.unread).map(([key]) => key));
 
 export const activityRowKey = (row: Pick<ActivityRow, "kind" | "id">) =>
   `${row.kind}:${row.id}`;
@@ -409,6 +422,16 @@ export class ActivityStore {
   private state: ActivityState | undefined;
   private readonly lifetime = new AbortController();
   private readonly listeners = new Set<() => void>();
+  private readonly readListeners = new Set<
+    (rows: readonly ActivityRow[]) => void
+  >();
+  /** The rows unread as the relay last answered them: a read (with the live
+   * messages it may predate) or a write's response, never a pending mark. */
+  private confirmed: Set<string>;
+  /** A clock reads and writes share, and when each row key's last write was
+   * answered: a read begun before that may answer from before the write. */
+  private clock = 0;
+  private wrote = new Map<string, number>();
 
   constructor({ host, storage, now, random }: ActivityStoreOptions) {
     this.host = host;
@@ -421,6 +444,7 @@ export class ActivityStore {
     this.carried = saved?.carried ?? false;
     this.mutesMoved = saved?.mutesMoved ?? false;
     this.pending = new PendingMarks(this.carried);
+    this.confirmed = unreadKeys(this.list);
   }
 
   /** A copy per change, so a consumer can compare snapshots by identity. */
@@ -443,6 +467,14 @@ export class ActivityStore {
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     return () => void this.listeners.delete(listener);
+  };
+
+  /** Rows a read showed read that the relay had last answered unread: read
+   * elsewhere. Never one this device wrote to after the read began, or one
+   * with a mark still pending or owed, since the read may predate it. */
+  onReadElsewhere = (listener: (rows: readonly ActivityRow[]) => void) => {
+    this.readListeners.add(listener);
+    return () => void this.readListeners.delete(listener);
   };
 
   private emit() {
@@ -516,29 +548,51 @@ export class ActivityStore {
     }, wait);
   }
 
-  private async readAndApply() {
+  private async readAndApply(): Promise<ActivityRow[]> {
     const epoch = this.epoch;
+    const started = ++this.clock;
     const list = this.list;
     const live: LiveSeen[] = [];
     this.live = live;
     try {
       const next = await this.readOnce(list);
-      if (this.closed) return;
-      // Cleared meanwhile: this read was for what came before.
-      if (epoch !== this.epoch) return;
+      // Closed or cleared meanwhile: this read was for what came before.
+      if (this.closed || epoch !== this.epoch) return [];
       for (const { message, at } of live) next.observe(message, at, true);
+      const read = this.readElsewhere(next, started);
       this.list = next;
       this.failures = 0;
       this.retryAt = 0;
       this.status = "ready";
       this.persist();
+      return read;
     } catch (error) {
-      if (this.closed || epoch !== this.epoch) return;
+      if (this.closed || epoch !== this.epoch) return [];
       this.failed(error);
       this.again = false;
+      return [];
     } finally {
       if (this.live === live) this.live = undefined;
     }
+  }
+
+  /** The rows `next` reads that the relay last answered unread, and
+   * updates that answer. A row the read may predate keeps its last answer,
+   * so a read begun after the write decides it. */
+  private readElsewhere(next: ActivityList, started: number) {
+    const marked = new Set(
+      [...this.pending.shown, ...this.owed].flatMap(intentKeys),
+    );
+    const predates = (key: string) =>
+      marked.has(key) || (this.wrote.get(key) ?? 0) > started;
+    const held = [...this.confirmed].filter(predates);
+    const read = [...next.rows]
+      .filter(([key, row]) => !row.unread && this.confirmed.has(key))
+      .filter(([key]) => !predates(key))
+      .map(([, row]) => row);
+    const answered = [...unreadKeys(next)].filter((key) => !predates(key));
+    this.confirmed = new Set([...answered, ...held]);
+    return read;
   }
 
   private async run() {
@@ -546,8 +600,10 @@ export class ActivityStore {
       this.again = false;
       if (this.status === "empty") this.status = "loading";
       this.emit();
-      await this.readAndApply();
+      const read = await this.readAndApply();
       this.emit();
+      if (read.length && !this.closed)
+        for (const listener of [...this.readListeners]) listener(read);
       // A read asked for while owed marks go out runs after them.
       if (!this.again) await this.flushOwed();
     } while (this.again && !this.closed);
@@ -574,14 +630,26 @@ export class ActivityStore {
     const epoch = this.epoch;
     const { outcomes, rows } = await this.write(intents);
     if (this.closed || epoch !== this.epoch) return outcomes;
+    const answered = ++this.clock;
+    for (const key of intents.flatMap(intentKeys))
+      this.wrote.set(key, answered);
     for (const row of rows) this.list.put(row, true);
     const returned = new Set(rows.map(activityRowKey));
     intents.forEach((intent, index) => {
       this.settle(intent, outcomes[index], mark, returned);
     });
+    const applied = intents.filter((_, index) => outcomes[index] === "applied");
+    this.confirm([...returned, ...applied.flatMap(intentKeys)]);
     this.persist();
     this.emit();
     return outcomes;
+  }
+
+  /** The relay's answer for `keys`, as the list now holds it. */
+  private confirm(keys: readonly string[]) {
+    for (const key of keys)
+      if (this.list.rows.get(key)?.unread) this.confirmed.add(key);
+      else this.confirmed.delete(key);
   }
 
   private settle(
@@ -770,6 +838,8 @@ export class ActivityStore {
     this.status = "empty";
     this.pending.clear();
     this.owed = [];
+    this.confirmed = new Set();
+    this.wrote.clear();
     this.storage.clear();
     if (this.carried || this.mutesMoved)
       this.storage.save({
@@ -790,6 +860,7 @@ export class ActivityStore {
     this.lifetime.abort();
     this.pending.open();
     this.listeners.clear();
+    this.readListeners.clear();
   }
 }
 

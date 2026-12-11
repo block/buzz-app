@@ -8,6 +8,7 @@ import {
   conversationRow,
   DM,
   hex,
+  holdRequests,
   memoryStorage,
   OTHER,
   ME,
@@ -38,22 +39,6 @@ function loaded(
   relay.read(firstPage(rows));
   const store = createActivityStore({ host: relay.host, storage });
   return { relay, storage, store };
-}
-
-/** Holds every write until `release`; `waiting` says one is held. */
-function holdWrites(relay: ReturnType<typeof scriptedRelay>) {
-  const request = relay.host.request;
-  const held: (() => void)[] = [];
-  relay.host.request = async (path, body, signal) => {
-    if (body !== undefined) await new Promise<void>((go) => held.push(go));
-    return request(path, body, signal);
-  };
-  return {
-    waiting: () => held.length > 0,
-    release: () => {
-      for (const go of held.splice(0)) go();
-    },
-  };
 }
 
 test("a first page fills the list, and a restart reads since its saved marker", async () => {
@@ -231,7 +216,7 @@ test("after the carryover, a mark shows before its write is answered", async () 
   const { relay, store } = loaded();
   await store.sync();
   store.settleCarryover();
-  const writes = holdWrites(relay);
+  const writes = holdRequests(relay, "write");
   relay.write(applied(1));
   const sending = store.send([
     {
@@ -283,7 +268,7 @@ test("a read asked for while owed marks go out runs after them", async () => {
   store.settleCarryover();
   relay.write({ outcomes: [{ status: "unknown", retryable: true }] });
   relay.read({ rows: [], marker: "101.0" });
-  const writes = holdWrites(relay);
+  const writes = holdRequests(relay, "write");
   const sending = store.send([
     { type: "mark_unread", target: { channelId: CHANNEL } },
   ]);
@@ -308,7 +293,7 @@ test("a read asked for while owed marks go out runs after them", async () => {
 test("a clear during a long write leaves the batches not sent unknown", async () => {
   const { relay, store } = loaded();
   await store.sync();
-  const writes = holdWrites(relay);
+  const writes = holdRequests(relay, "write");
   relay.write(applied(100));
   const intents = Array.from({ length: 101 }, (_, index) => ({
     type: "carry_unread" as const,
@@ -517,6 +502,38 @@ test("clear forgets the list, drops a read in flight, and the next read is page 
   expect(storage.value).toMatchObject({ marker: "200.0" });
 });
 
+test("a row a saved list holds unread is read elsewhere once a read after a restart shows it read", async () => {
+  const first = loaded([conversationRow(CHANNEL, { unread: true })]);
+  await first.store.sync();
+  const relay = scriptedRelay();
+  relay.read({
+    rows: [conversationRow(CHANNEL, { unread: false })],
+    marker: "101.0",
+  });
+  const restarted = createActivityStore({
+    host: relay.host,
+    storage: first.storage,
+  });
+  const read = vi.fn();
+  restarted.onReadElsewhere(read);
+  await restarted.sync();
+  expect(read.mock.calls).toEqual([
+    [[expect.objectContaining({ channelId: CHANNEL, unread: false })]],
+  ]);
+});
+
+test("clear forgets which rows the relay answered unread", async () => {
+  const { relay, store } = loaded([conversationRow(CHANNEL, { unread: true })]);
+  await store.sync();
+  const read = vi.fn();
+  store.onReadElsewhere(read);
+  store.clear();
+  relay.read(firstPage([conversationRow(CHANNEL, { unread: false })]));
+  await store.sync();
+  expect(store.snapshot().rows.get(`channel:${CHANNEL}`)?.unread).toBe(false);
+  expect(read).not.toHaveBeenCalled();
+});
+
 test("clear keeps the carryover and mute flags, saved, for a restart", async () => {
   const { store, storage, relay } = loaded();
   await store.sync();
@@ -529,22 +546,6 @@ test("clear keeps the carryover and mute flags, saved, for a restart", async () 
     carried: true,
   });
 });
-
-/** Holds every read until `release`; `waiting` says one is held. */
-function holdReads(relay: ReturnType<typeof scriptedRelay>) {
-  const request = relay.host.request;
-  const held: (() => void)[] = [];
-  relay.host.request = async (path, body, signal) => {
-    if (body === undefined) await new Promise<void>((go) => held.push(go));
-    return request(path, body, signal);
-  };
-  return {
-    waiting: () => held.length > 0,
-    release: () => {
-      for (const go of held.splice(0)) go();
-    },
-  };
-}
 
 test("an unknown mark gives way to a later one for its scope applied in the same drain", async () => {
   const { relay, store } = loaded();
@@ -628,7 +629,7 @@ test("a live message that lands during a read stays applied after it", async () 
   const { relay, store, storage } = loaded([
     conversationRow(CHANNEL, { unread: false }),
   ]);
-  const reads = holdReads(relay);
+  const reads = holdRequests(relay, "read");
   const unread = () => store.snapshot().rows.get(`channel:${CHANNEL}`)?.unread;
   /** Reads, with `message` arriving while the read is in flight. */
   const during = async (message: ReturnType<typeof live>) => {

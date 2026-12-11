@@ -136,6 +136,29 @@ export function SideWindowMenu({
   session: RelaySession;
   scope: string;
 }) {
+  // The side window only offers its way back; main picks what it shows.
+  if (secondaryWindow)
+    return (
+      <Button
+        variant="ghost"
+        size="sm"
+        aria-label="Pop back into main window"
+        onClick={() => sideWindow.close()}
+      >
+        <ArrowsInIcon size={14} aria-hidden="true" />
+        Pop back in
+      </Button>
+    );
+  return <MainSideWindowMenu session={session} scope={scope} />;
+}
+
+function MainSideWindowMenu({
+  session,
+  scope,
+}: {
+  session: RelaySession;
+  scope: string;
+}) {
   const toast = useToastNotification();
   const preferences = useSyncExternalStore(
     session.sidebarPreferences.subscribe,

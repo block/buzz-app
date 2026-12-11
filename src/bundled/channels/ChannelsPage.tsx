@@ -115,7 +115,10 @@ import {
   messageLinkOffer,
   type PageNavigation,
 } from "../../features/navigation/service";
-import type { Navigation } from "../../features/navigation/controller";
+import {
+  type Navigation,
+  visitBeneath,
+} from "../../features/navigation/controller";
 import { targetKey, type OpenTarget } from "../../features/navigation/targets";
 import {
   dismissalOf,
@@ -2348,6 +2351,11 @@ function ChannelWorkspace({
       navigator?.snapshot().entry.target,
       rootId,
       !!routedThread,
+      (visits) =>
+        visitBeneath(
+          navigator,
+          inlineLinkNavigation ? [inlineLinkNavigation.entryId] : visits,
+        )?.target,
     );
     if (dismissal) dismissInline(dismissal);
   };

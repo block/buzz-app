@@ -84,7 +84,9 @@ if that desktop app is up and running.
   or canvas there or from **Pinned messages**, opens as a tab in its channel's
   side pane, not as a sheet, and a sheet already open stays. A link in a
   conversation to a thread in another channel opens that thread over the
-  conversation you are in. The channel's name at the top of a thread shown
+  conversation you are in. A thread opened from a page, such as a plugin's
+  link to a message, returns you to that page when you close it. The
+  channel's name at the top of a thread shown
   outside its channel goes to that channel at the thread's first message,
   with the thread closed. Calls and apps always open as tabs on the
   right.
@@ -226,7 +228,10 @@ if that desktop app is up and running.
   written as `<https://…>`, or `[label](<https://…>)`, gets no preview. **Link
   previews** draws a card for each linked web page, not links straight to files; your Buzz reads the
   page, so the site sees your IP. A message previews its first five such
-  links; the rest stay plain links.
+  links; the rest stay plain links. A message's images and videos come first,
+  in one or two rows at a fixed height, with a "+N" on the last one for any
+  that don't fit; a video there plays where it is. Its files and voice notes
+  follow in one row, and its link cards come last in that row.
   A page with no description or image, such as a sign-in wall, gets a card
   only when no other link in the message has a fuller one.
   Turn it off in **Settings → Plugins**. A preview plugin can offer a × that
@@ -234,7 +239,8 @@ if that desktop app is up and running.
   Buzz puts that link's address in `<…>`, keeping any label, and the message
   isn't marked edited.
   Previews that support drafts appear above the message box once you pause
-  typing; their × sends the link as `<…>`.
+  typing, in one row with the draft's attachments, links first; their × sends
+  the link as `<…>`.
 - **Thread titles.** In a channel’s **…** menu, choose **Compact rows** (the
   default) or **Gutter marks** for title-only thread roots. This choice is
   local to your device and channel. Hover a mark to preview its title rows.

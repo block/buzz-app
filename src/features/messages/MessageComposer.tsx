@@ -119,7 +119,7 @@ import { channelIcon } from "../channels/channel-icon";
 import { channelIconClass } from "../../shared/inline-reference";
 import { useVoiceCapture } from "./useVoiceCapture";
 import { ComposerAttachments } from "./ComposerAttachments";
-import { ComposerLinkPreviews } from "./ComposerLinkPreviews";
+import { ComposerLinkPreviews, useSettledLinks } from "./ComposerLinkPreviews";
 import {
   attachmentDraft,
   MAX_ATTACHMENT_FILES,
@@ -4777,17 +4777,26 @@ function Composer({
       "forum"
       ? fullSession(session)
       : undefined;
+  const [settledLinks, settleLinks] = useSettledLinks(
+    editing.target ? undefined : draft,
+  );
+  const linked = !!extensions?.linkPreviews && !!settledLinks;
+  const [linksDrawn, setLinksDrawn] = useState(false);
   // The attachments section animates out over 150 ms; the form's gap and
   // padding (data-attachments) collapse when it has, not when the list empties.
-  // An edit unmounts the section at once, so no exit completes during one.
+  // Blank link cards alone keep the section mounted but hidden, which needs no
+  // exit. An edit unmounts the section at once, so no exit completes during one.
   const hasAttachments = sentFiles.length > 0 || (!replacing && !!gifs?.length);
+  const railMounted = hasAttachments || linked;
+  const railDrawn = hasAttachments || (linked && linksDrawn);
   const [attachmentsExiting, setAttachmentsExiting] = useState(false);
-  const [hadAttachments, setHadAttachments] = useState(hasAttachments);
-  if (hadAttachments !== hasAttachments) {
-    setHadAttachments(hasAttachments);
-    setAttachmentsExiting(!hasAttachments);
+  const [railWasDrawn, setRailWasDrawn] = useState(railDrawn);
+  if (railWasDrawn !== railDrawn) {
+    setRailWasDrawn(railDrawn);
+    setAttachmentsExiting(!railMounted);
   }
-  if (attachmentsExiting && editing.target) setAttachmentsExiting(false);
+  if (attachmentsExiting && (editing.target || railMounted))
+    setAttachmentsExiting(false);
   // Keystrokes re-render the composer; stable commands let contributed tools
   // and accessories skip those renders while still calling the latest code.
   const toolCommands = useLatestCallbacks({
@@ -5022,8 +5031,7 @@ function Composer({
             (active && !editing.target && !!trailingTool) || undefined
           }
           data-attachments={
-            (!editing.target && (hasAttachments || attachmentsExiting)) ||
-            undefined
+            (!editing.target && (railDrawn || attachmentsExiting)) || undefined
           }
           onKeyDown={(event) => {
             if (
@@ -5256,6 +5264,32 @@ function Composer({
                   input.current?.focus();
                 }}
                 disabled={editingDisabled}
+                links={
+                  linked && extensions?.linkPreviews ? (
+                    <ComposerLinkPreviews
+                      settled={settledLinks}
+                      settle={settleLinks}
+                      current={() => valueRef.current.text}
+                      registry={extensions.linkPreviews}
+                      settings={extensions.settings}
+                      onOpenLink={(url) => onOpenLink?.(url) ?? false}
+                      onDrawn={setLinksDrawn}
+                      replace={({ start, end, text }) => {
+                        const replaced = !!input.current?.insertText(
+                          text,
+                          undefined,
+                          { start, end },
+                          undefined,
+                          false,
+                        );
+                        // The removed card took focus with it.
+                        if (replaced) input.current?.focus();
+                        return replaced;
+                      }}
+                    />
+                  ) : undefined
+                }
+                linksDrawn={linksDrawn}
                 onExitComplete={() => setAttachmentsExiting(false)}
                 remove={(id) => {
                   const item = composerFiles.items.find(
@@ -5280,27 +5314,6 @@ function Composer({
                           setError(undefined);
                       }
                 }
-              />
-            )}
-            {!editing.target && (
-              <ComposerLinkPreviews
-                text={draft}
-                current={() => valueRef.current.text}
-                registry={extensions?.linkPreviews}
-                settings={extensions?.settings}
-                onOpenLink={(url) => onOpenLink?.(url) ?? false}
-                replace={({ start, end, text }) => {
-                  const replaced = !!input.current?.insertText(
-                    text,
-                    undefined,
-                    { start, end },
-                    undefined,
-                    false,
-                  );
-                  // The removed card took focus with it.
-                  if (replaced) input.current?.focus();
-                  return replaced;
-                }}
               />
             )}
             <ComposerLinkMenu

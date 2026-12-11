@@ -196,7 +196,7 @@ export type PluginMenuProps = Readonly<
      * it to assistive technology as the trigger's description. `false` shows
      * none; a tooltip you draw around the control gets neither of those.
      */
-    tooltip?: ReactNode;
+    tooltip?: string | ReactElement | false | undefined;
   } & (
     | { label: string; "aria-label"?: string | undefined }
     /** Without a visible `label`, the trigger is an icon button with this name. */
@@ -548,7 +548,7 @@ export type PluginPopoverProps = Readonly<
      * it to assistive technology as the trigger's description. `false` shows
      * none; a tooltip you draw around the control gets neither of those.
      */
-    tooltip?: ReactNode;
+    tooltip?: string | ReactElement | false | undefined;
     /** Default `bottom`. */
     side?: "top" | "right" | "bottom" | "left" | undefined;
     /** Default `start`. */

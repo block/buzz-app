@@ -560,9 +560,15 @@ coordinate work on the same external resource across devices. For example,
 a service catalog can reserve a resource before it starts a worker or runs
 a cleanup. The host owns relay access, proof verification and signing.
 
-During plugin activation, call
-`ctx.artifactSources?.open({ channelId, artifactType })`. The artifact type
-must be the installed plugin ID followed by a dot and one final name.
+During plugin activation, check for the capability before opening a scope.
+Cordis can throw when a plugin reads an unknown property on an older host.
+
+```ts
+const sources = "artifactSources" in ctx ? ctx.artifactSources : undefined;
+const scope = sources?.open({ channelId, artifactType });
+```
+
+The artifact type must be the installed plugin ID followed by a dot and one final name.
 The `buzz.` prefix is reserved for the host. The handle applies to the
 selected signed-in community and the original channel. Older hosts and
 unsupported connections leave the handle unavailable.

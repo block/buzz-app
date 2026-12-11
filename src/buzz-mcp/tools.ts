@@ -274,6 +274,13 @@ export const TOOLS: readonly Tool[] = [
     ["audience"],
   ),
   tool(
+    "send_once",
+    "Send or reconcile one top-level text message as this agent. Use the same shared operation UUID, channel and exact text on every attempt. The result reports the confirmed event ID or a conflict, unconfirmed, expired or rejected attempt.",
+    { operation_id: str, channel: str, text: str },
+    ["operation_id", "channel", "text"],
+    { readOnlyHint: false },
+  ),
+  tool(
     "reply_in_subthread",
     "Reply under a specific message, nested in a subthread below it rather than in the main thread. Use when asked to reply in a subthread, or to keep a side discussion under the message it is about. Takes send's text, path, files, mentions, audience, request and final, and refuses what send refuses; the channel is the parent's.",
     {
@@ -668,7 +675,7 @@ export function callTool(
   if (
     name.startsWith("channel_") ||
     name.startsWith("member_") ||
-    name === "agent_update"
+    ["agent_update", "send_once"].includes(name)
   ) {
     const listed =
       TOOLS.find((tool) => tool.name === name)?.inputSchema.properties ?? {};
@@ -874,6 +881,21 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     // subthread rather than the physical root.
     const joined = thread.find(([, , , marker]) => marker === "reply")?.[1];
     return post(tools, channel, args, thread, audienceTags, joined);
+  },
+
+  async send_once({ client }, args) {
+    if (!client.sendOnce)
+      throw new Error(
+        "Shared message reservations are unavailable on this host",
+      );
+    const operation_id = required(args, "operation_id");
+    const channel = required(args, "channel");
+    const text = required(args, "text");
+    checkLength("details", text);
+    await checkCodeBlocks(text);
+    return JSON.stringify(
+      await client.sendOnce({ operation_id, channel, text }),
+    );
   },
 
   async reply_in_subthread(tools, args) {

@@ -1,6 +1,10 @@
 import type { ArtifactSummaryReader } from "../relay/artifact-summaries";
 import type { VerifiedProfileAuthority } from "../relay/verified-profile";
-import type { PublishOptions } from "../../buzz-mcp/client";
+import type {
+  PublishOptions,
+  SendOnceInput,
+  SendOnceReceipt,
+} from "../../buzz-mcp/client";
 import type { MemoryDelete, MemoryWrite } from "../../buzz-mcp/memory-write";
 import type {
   AgentModelSettings,
@@ -574,6 +578,7 @@ export type AgentHandle = Readonly<{
     check?: () => void,
     options?: PublishOptions,
   ): Promise<RelayEvent>;
+  sendOnce?(input: SendOnceInput, check: () => void): Promise<SendOnceReceipt>;
   /** Reads the community as the agent, seeing only what it may see. */
   artifactSummaries?: ArtifactSummaryReader;
   query(filters: readonly object[]): Promise<RelayEvent[]>;

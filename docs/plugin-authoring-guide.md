@@ -133,6 +133,31 @@ if (typeof ctx.notifications?.dockBadge === "function") {
 
 Agent tool names match `/^[a-z][a-z0-9_]{0,63}$/` and are unique across plugins; prefix them with your plugin. Changing a tool's name, description or schema restarts some agent sessions. `addInstructions` text is sent on every turn, so keep it short.
 
+For a cross-device job that sends one message, such as a scheduled report or an
+incident notice, give the publishing agent a stable, shared operation UUID. The
+desktop agent tool `send_once({ operation_id, channel, text })` and optional
+`BuzzClient.sendOnce` send one top-level text message with the `details` audience.
+The caller owns the operation ID and freezes the destination, agent identity and
+message text before dispatch. Retries use the same community and inputs. The
+same agent identity must be available on each device that retries.
+
+The community must advertise NIP-AR artifact head queries. The first accepted
+reservation binds the operation UUID across the community. Buzz saves the
+signed message encrypted to its agent in an artifact in the destination
+channel. The channel's normal read and write rules apply. A destination reader
+can see the reservation metadata. The agent can recover the signed message.
+
+The result is `confirmed` with the exact `event_id` after an acknowledgement or
+matching readback. A different binding or a taken slot that the agent cannot
+recover returns `conflict` without the existing binding. `unconfirmed` can have
+a null event ID when the reservation itself is uncertain. `rejected` gives the
+event ID and reason for the last submission refusal. A retry checks for the exact
+event before it can replay the saved bytes. The relay's current submission window
+is 15 minutes from signing. After it passes, successful readback still confirms
+the event. Otherwise, `expired` means delivery remains unconfirmed. On an older
+host, an unsupported community, or an uncertain result, keep the original
+operation UUID. Ordinary `send` has its own publication identity.
+
 A plugin that posts another agent's text through the owner's account tags the kind 9 message (or its edit) with `["relayed-from", "<agent pubkey hex>", "<source channel id>"?]`, exactly once. The timeline draws it as that agent's message when the owner owns the agent. An agent whose owner signed it gets a `relayed_from: { pubkey, username?, display_name? }` field on the message in its turn's event, conversation history, watch and catch-up wakes and `read` output (Mesh agents get a label instead), and treats the text as that agent's, without the owner's authority; the owner's folder and skill chips in it are ignored. The field follows the revision shown, an edit's claim before the original's. Agents ignore the tag from any other signer. It is the owner account's assertion, not the source agent's signature.
 
 Use `ctx.agents.registerMentionContext?.({ id, note })` to add a private note when an owner’s signed mention starts a turn at a channel root. `note({ agent, communityOrigin, channel, event })` reads local state and returns text or `undefined` synchronously. Buzz calls it after admission when the harness takes the turn’s notes. It caps the combined startup notes at 2,000 characters. Match the exact agent, community, channel, and `event.id`. Keep the callback free of I/O and side effects.

@@ -1,4 +1,4 @@
-import type { PublishOptions } from "../../buzz-mcp/client";
+import type { PublishOptions, SendOnceInput } from "../../buzz-mcp/client";
 import type { DeviceSettings } from "../../shared/device-settings";
 import { freezeArray } from "../../shared/freeze-array.ts";
 import type { ProtectionAction } from "../agent-protection/service";
@@ -157,6 +157,7 @@ export type RunnerHandleHost = {
     | Pick<
         AgentsNative,
         | "publish"
+        | "sendOnce"
         | "query"
         | "artifactSummaries"
         | "effectiveEdit"
@@ -418,6 +419,7 @@ export function createRunnerHandle(
   const settings = run ? host.settings?.() : undefined;
   const workspaces = run ? host.workspaces?.(agent) : undefined;
   const creations = new Map<string, (event: RelayEvent) => void>();
+  const sendOnce = host.custody?.sendOnce;
   const handle = guarded(
     {
       protection: protection && {
@@ -495,6 +497,15 @@ export function createRunnerHandle(
           sent?.(confirmed);
         }
       },
+      ...(sendOnce && {
+        sendOnce: async (input: SendOnceInput, check: () => void) => {
+          lifetime.throwIfAborted();
+          await host.starting?.(agent, input.channel)?.catch(() => {});
+          lifetime.throwIfAborted();
+          check();
+          return sendOnce(runner.member, input);
+        },
+      }),
       query: async (filters: readonly object[]) => {
         lifetime.throwIfAborted();
         return requireCustody(host).query(agent, filters);

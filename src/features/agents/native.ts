@@ -3,7 +3,11 @@ import {
   type ArtifactSummary,
   type ArtifactSummaryFilter,
 } from "../relay/artifact-summaries";
-import type { PublishOptions } from "../../buzz-mcp/client";
+import type {
+  PublishOptions,
+  SendOnceInput,
+  SendOnceReceipt,
+} from "../../buzz-mcp/client";
 import type {
   ProtectionBinding,
   ProtectionDefaults,
@@ -205,6 +209,7 @@ export type AgentsNative = {
     event: AgentEventTemplate,
     options?: PublishOptions,
   ): Promise<RelayEvent>;
+  sendOnce?(member: Membership, input: SendOnceInput): Promise<SendOnceReceipt>;
   /** Checks and decrypts the owner's control frame to the agent, in the copy
    * of the app that runs it; refused anywhere else, and for anything but a
    * fresh, unseen `cancel_turn` from the agent's owner. */
@@ -347,6 +352,8 @@ export const nativeAgents = (): AgentsNative | undefined =>
               tags: event.tags ?? [],
             },
           }),
+        sendOnce: ({ pubkey, relay }, input) =>
+          invoke("app_agent_send_once", { pubkey, relay, input }),
         decodeControl: ({ relay }, event) =>
           invoke("app_agent_control_decode", { relay, event }),
         answerControl: ({ pubkey, relay }, answer) =>

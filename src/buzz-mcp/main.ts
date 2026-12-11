@@ -42,7 +42,10 @@ serveStdio(() => {
   const tools: readonly (
     | (typeof TOOLS)[number]
     | (typeof SOLO_WORKER_TOOLS)[number]
-  )[] = [...TOOLS, ...SOLO_WORKER_TOOLS];
+  )[] = [
+    ...TOOLS.filter(({ name }) => name !== "send_once"),
+    ...SOLO_WORKER_TOOLS,
+  ];
   for (const tool of tools)
     server.registerTool(
       tool.name,

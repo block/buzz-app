@@ -107,6 +107,7 @@ export function appClient(
   const { settings, workspaces } = agent;
   const signal = options.callSignal ?? options.signal;
   const readArtifactSummaries = agent.artifactSummaries;
+  const sendOnce = agent.sendOnce;
   const client: BuzzClient = {
     ...(signal ? { signal } : {}),
     ...(options.contextTokens ? { contextTokens: options.contextTokens } : {}),
@@ -340,6 +341,16 @@ export function appClient(
       return agent.searchProfiles(query, limit);
     },
     publish: (event, publishOptions) => publish(event, publishOptions),
+    ...(sendOnce && {
+      sendOnce: async (input) => {
+        const checkSend = () => {
+          check();
+          signal?.throwIfAborted();
+        };
+        checkSend();
+        return sendOnce(input, checkSend);
+      },
+    }),
     publishChecked: async (event, isCurrent, publishOptions) =>
       publish(event, publishOptions, () => {
         check();

@@ -12,6 +12,7 @@ export const TOOL_TITLES = {
   team_read: "Read team",
   team_update: "Draft team changes",
   send: "Send message",
+  send_once: "Send message once",
   reply_in_subthread: "Reply in subthread",
   self_handoff: "Hand off to self",
   edit: "Edit message",

@@ -30,7 +30,7 @@ const reply = message(alice, "a", "Selected reply", 10000, [
 ]);
 const aux = (kind: number, target: RelayEvent, content = "", time = 10001) =>
   signed(alice, { kind, content, created_at: time, tags: [["e", target.id]] });
-function setup(id = reply.id, subthread = false) {
+function setup(id = reply.id, subthread = false, openedRoot?: string) {
   const wire = scriptedTransport(viewer.pubkey, relay.pubkey, { scope });
   let traffic!: LiveCallbacks;
   const owner = createRelaySession({
@@ -45,7 +45,7 @@ function setup(id = reply.id, subthread = false) {
     ...wire,
     ...owner,
     traffic,
-    view: owner.session.thread("a", id, { exact: true, subthread }),
+    view: owner.session.thread("a", id, { exact: true, subthread, openedRoot }),
   };
 }
 async function respondThread(
@@ -237,6 +237,50 @@ it("keeps a fetched root in the existing thread surface", async () => {
     target: { id: root.id },
     targetStatus: "ready",
   });
+});
+
+it.each([
+  ["reads it alongside the target", "right"],
+  ["rereads the root the target names when it names another", "wrong"],
+] as const)("an opening that names its root %s", async (_, hint) => {
+  const other = message(alice, "a", "Other root", 2);
+  const otherReply = message(alice, "a", "Other reply", 3, [
+    ["e", other.id, "", "reply"],
+  ]);
+  const named = hint === "right" ? root : other;
+  const h = setup(reply.id, false, named.id);
+  const loading = h.view.refresh();
+  await flush();
+  const sent = h.pending.splice(0);
+  const find = (match: (filter: ReadFilter) => boolean) => {
+    const read = sent.find((entry) => entry.filters.some(match));
+    if (!read) throw new Error("Expected an early read");
+    return read;
+  };
+  // The target, its overlays, and the named root's thread all leave together.
+  const target = find((filter) => filter.ids?.[0] === reply.id);
+  const overlays = find((filter) => !!filter["#e"]?.includes(reply.id));
+  const namedRoot = find((filter) => filter.ids?.[0] === named.id);
+  const namedWindow = find((filter) => !!filter.thread_window);
+  expect(sent).toHaveLength(4);
+  namedRoot.respond([named]);
+  await threadWindowAnswer(
+    by,
+    namedWindow,
+    hint === "wrong" ? [otherReply] : [],
+  );
+  target.respond([reply]);
+  overlays.respond([]);
+  await flush();
+  if (hint === "wrong") await respondThread(h);
+  await loading;
+  expect(h.pending).toHaveLength(0);
+  expect(h.view.snapshot()).toMatchObject({
+    root: { id: root.id },
+    targetStatus: "ready",
+    target: { id: reply.id },
+  });
+  expect(h.view.snapshot().replies.map((row) => row.id)).toEqual([reply.id]);
 });
 
 it("distinguishes absent targets and failed lookup, then permits explicit retry", async () => {

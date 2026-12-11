@@ -975,6 +975,10 @@ export class AgentRunners {
   isWorking() {
     return this.workingNow;
   }
+  /** Whether an agent holds a voice seat, opening or live. */
+  inVoiceCall() {
+    return this.seats.size > 0;
+  }
   subscribeWorking(listener: () => void) {
     this.workingListeners.add(listener);
     return () => void this.workingListeners.delete(listener);

@@ -13,18 +13,6 @@
   border-inline-end: 1px solid var(--border-standard);
   background: var(--surface-panel);
 }
-.heading {
-  display: flex;
-  align-items: center;
-  margin: var(--space-3) var(--space-1) var(--space-1) var(--space-2);
-}
-.title {
-  flex: 1;
-  margin: 0;
-  font-size: var(--text-label-sm);
-  color: var(--text-metadata);
-  font-weight: var(--type-weight-semibold);
-}
 .pane {
   display: flex;
   flex-direction: column;
@@ -36,7 +24,4 @@
   margin: auto;
   color: var(--text-metadata);
   font-size: var(--text-label-sm);
-}
-.unread {
-  font-weight: var(--type-weight-semibold);
 }

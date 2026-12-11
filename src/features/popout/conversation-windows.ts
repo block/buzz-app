@@ -21,6 +21,8 @@ export type ConversationWindow = Readonly<{
   root: HTMLElement;
 }>;
 
+const WINDOW_ATTRIBUTE = "data-buzz-window";
+
 type Listener = () => void;
 const listeners = new Set<Listener>();
 let windows: readonly ConversationWindow[] = [];
@@ -77,7 +79,8 @@ function mirror(source: Document, view: Window) {
   };
   const attributes = (from: Element, to: Element) => {
     for (const { name } of [...to.attributes])
-      if (!from.hasAttribute(name)) to.removeAttribute(name);
+      if (!from.hasAttribute(name) && name !== WINDOW_ATTRIBUTE)
+        to.removeAttribute(name);
     for (const { name, value } of [...from.attributes])
       to.setAttribute(name, value);
   };
@@ -143,6 +146,11 @@ export function openConversationWindow(
   const view = from.open("about:blank", "", size);
   if (!view) return false;
   view.document.title = label;
+  // Lets plugin and theme CSS tell the window apart: `[data-buzz-window="side"]`.
+  view.document.documentElement.setAttribute(
+    WINDOW_ATTRIBUTE,
+    isListTarget(target) ? "side" : "conversation",
+  );
   const root = view.document.createElement("div");
   root.dataset.conversationWindow = "";
   root.style.cssText =

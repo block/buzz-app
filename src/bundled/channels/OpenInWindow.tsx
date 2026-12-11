@@ -1,4 +1,12 @@
-import { ArrowSquareOutIcon } from "../../shared/design-system/icons";
+import {
+  ArrowSquareOutIcon,
+  ArrowsInIcon,
+} from "../../shared/design-system/icons";
+import { IconButton } from "../../shared/design-system/ui/IconButton";
+import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
+import { SidebarGroupIcon } from "./SidebarGroupIcon";
+import { SidebarSection } from "./SidebarSection";
+import { SidebarStarIcon } from "./SidebarStarIcon";
 import {
   MenuCheckboxItem,
   MenuGroup,
@@ -14,7 +22,7 @@ import { Button } from "../../shared/design-system/ui/Button";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import type { ChannelMessage } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
-import { useMemo, useSyncExternalStore } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 import {
   conversationWindows,
   openConversationWindow,
@@ -215,5 +223,73 @@ export function SideWindowMenu({
         </MenuGroup>
       </MenuPopup>
     </MenuRoot>
+  );
+}
+
+/** Main's stand-in for the sections the open side window shows: one card naming them. */
+export function SideWindowCard({
+  session,
+  scope,
+}: {
+  session: RelaySession;
+  scope: string;
+}) {
+  const [open, setOpen] = useState(true);
+  const preferences = useSyncExternalStore(
+    session.sidebarPreferences.subscribe,
+    session.sidebarPreferences.snapshot,
+  );
+  const chosen = useSyncExternalStore(sideWindowSections.subscribe, () =>
+    sideWindowSections.snapshot(scope),
+  );
+  const windowOpen = useSyncExternalStore(
+    conversationWindows.subscribe,
+    () => !!conversationWindows.find("side"),
+  );
+  const sections = useMemo(
+    () =>
+      sidebarSections([], preferences.data).filter((section) =>
+        chosen.includes(section.key),
+      ),
+    [preferences, chosen],
+  );
+  if (!windowOpen || !sections.length) return null;
+  const focus = () => conversationWindows.find("side")?.view.focus();
+  return (
+    <SidebarSection
+      sectionKey="side-window"
+      title="In side window"
+      session={session}
+      open={open}
+      onToggle={setOpen}
+      hideMoreActions
+      headerActions={
+        <IconButton
+          size="compact"
+          aria-label="Pop back into main window"
+          title="Pop back into main window"
+          icon={<ArrowsInIcon size={14} aria-hidden="true" />}
+          onClick={() => conversationWindows.close("side")}
+        />
+      }
+    >
+      {sections.map((section) => (
+        <NavigationItem
+          key={section.key}
+          data-side-window-section={section.key}
+          label={section.title}
+          icon={
+            section.key === "starred" ? (
+              <SidebarStarIcon />
+            ) : typeof section.icon === "string" ? (
+              <SidebarGroupIcon icon={section.icon} session={session} />
+            ) : (
+              <ArrowSquareOutIcon size={14} aria-hidden="true" />
+            )
+          }
+          onClick={focus}
+        />
+      ))}
+    </SidebarSection>
   );
 }

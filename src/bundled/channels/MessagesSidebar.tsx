@@ -21,7 +21,7 @@ import { SidebarList } from "../../features/channel-navigation/SidebarList";
 import { SidebarTour } from "./SidebarTour";
 import { SidebarUnread } from "./SidebarUnread";
 import { SidebarSection } from "./SidebarSection";
-import { SideWindowMenu } from "./OpenInWindow";
+import { SideWindowCard, SideWindowMenu } from "./OpenInWindow";
 import { SIDEBAR_PAGES_SECTION } from "../../features/relay/sidebar-preferences";
 import { sidebarSectionTitle } from "./sidebar-sections";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -242,6 +242,9 @@ function ScopedSidebar({
                 children: (slots, sources) => {
                   const teamContent = (
                     <>
+                      {!restriction && (
+                        <SideWindowCard session={session} scope={scope} />
+                      )}
                       {slots
                         .filter(
                           (slot) =>

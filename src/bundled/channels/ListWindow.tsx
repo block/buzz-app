@@ -1,7 +1,6 @@
 import { useMemo, useState, useSyncExternalStore } from "react";
 import type { ConversationExtensions } from "../../features/conversation/contracts";
 import type { ConversationHostServices } from "../../features/conversation/ConversationHost";
-import { channelIcon } from "../../features/channels/channel-icon";
 import { sideWindowSections } from "../../features/popout/side-window";
 import { conversationWindows } from "../../features/popout/conversation-windows";
 import { ArrowsInIcon } from "../../shared/design-system/icons";
@@ -10,11 +9,16 @@ import type { ChannelSummary } from "../../features/relay/contracts";
 import { useChannelList } from "../../features/relay/react";
 import type { RelaySession } from "../../features/relay/session";
 import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
+import { SidebarList } from "../../features/channel-navigation/SidebarList";
+import type { ContributionReader } from "../../features/conversation/contracts";
+import type { ChatIcon } from "../../features/conversation/service";
+import { ChannelSidebarItem } from "./ChannelSidebarItem";
+import { SidebarSection } from "./SidebarSection";
+
+const noSubscription = () => () => {};
 import { ConversationWorkspace } from "./PageTabs";
 import { sidebarSections } from "./sidebar-sections";
-import { UnreadBadge, useUnreadState } from "./UnreadBadge";
 import { useChannelLabels } from "./useChannelLabels";
-import { useNeedsYou } from "../../features/relay/useNeedsYou";
 import styles from "./ListWindow.module.css";
 
 type Section = ReturnType<typeof sidebarSections<ChannelSummary>>[number];
@@ -27,64 +31,19 @@ export function sideSections(
   return sections.filter((section) => chosen.includes(section.key));
 }
 
-function Row({
-  session,
-  channel,
-  selected,
-  onSelect,
-}: {
-  session: RelaySession;
-  channel: ChannelSummary;
-  selected: boolean;
-  onSelect: () => void;
-}) {
-  const dm = channel.channelType === "dm";
-  const { ordinary, count, manual, muted } = useUnreadState(
-    session,
-    channel.id,
-    dm,
-  );
-  const needs = useNeedsYou(session, channel.id);
-  // Solo labels bold every unread message and anything waiting on you, as
-  // Buzz's own Solo rows do; mute quiets everything but a manual mark.
-  const bold =
-    channel.channelType === "solo"
-      ? manual || (!muted && ((count ?? 0) > 0 || needs.waiting))
-      : ordinary;
-  const Icon = channelIcon(channel);
-  return (
-    <NavigationItem
-      data-list-window-row={channel.id}
-      aria-current={selected ? "page" : undefined}
-      selected={selected}
-      icon={<Icon size={16} aria-hidden="true" />}
-      label={
-        <span className={bold ? styles.unread : undefined}>{channel.name}</span>
-      }
-      trailing={
-        <UnreadBadge
-          session={session}
-          channelId={channel.id}
-          dm={dm}
-          labelUnread={channel.channelType === "solo" ? "all" : "ordinary"}
-        />
-      }
-      onClick={onSelect}
-    />
-  );
-}
-
 /** The side window: the sidebar sections moved out of main, and the conversation picked from them. */
 export function ListWindow({
   session,
   scope,
   host,
   extensions,
+  chatIcons,
 }: {
   session: RelaySession;
   scope: string;
   host: ConversationHostServices;
   extensions: ConversationExtensions;
+  chatIcons?: ContributionReader<ChatIcon> | undefined;
 }) {
   const list = useChannelList(session.channels);
   const { channels: roster } = useChannelLabels(
@@ -117,6 +76,28 @@ export function ListWindow({
     if (!sideWindowSections.snapshot(scope).length) closeWindow();
   };
   const [picked, setPicked] = useState<string>();
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const toggle = (key: string, open: boolean) =>
+    setCollapsed((current) => {
+      const next = new Set(current);
+      if (open) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  const workingIds = useSyncExternalStore(
+    session.agentActivity.subscribeWorking,
+    session.agentActivity.workingSnapshot,
+  );
+  const working = useMemo(
+    () => new Set<string>(JSON.parse(workingIds)),
+    [workingIds],
+  );
+  const chatIcon = useSyncExternalStore(
+    chatIcons?.subscribe ?? noSubscription,
+    () => chatIcons?.snapshot()[0]?.component,
+  );
   // Nothing opens until a row is picked, so opening the window marks nothing read.
   const selected = rows.find((row) => row.id === picked);
   return (
@@ -127,30 +108,46 @@ export function ListWindow({
           label="Pop back into main window"
           onClick={popBackIn}
         />
-        {sections.map((section) => (
-          <section key={section.key} data-side-section={section.key}>
-            <div className={styles.heading}>
-              <h2 className={styles.title}>{section.title}</h2>
-              <IconButton
-                size="compact"
-                variant="bare"
-                aria-label={`Move ${section.title} back to main window`}
-                title="Move back to main window"
-                icon={<ArrowsInIcon size={14} aria-hidden="true" />}
-                onClick={() => moveBack(section.key)}
-              />
-            </div>
-            {section.rows.map((channel) => (
-              <Row
-                key={channel.id}
-                session={session}
-                channel={channel}
-                selected={channel.id === selected?.id}
-                onSelect={() => setPicked(channel.id)}
-              />
-            ))}
-          </section>
-        ))}
+        <SidebarList navigation={{ label: "Side window sections" }}>
+          {sections.map((section) => (
+            <SidebarSection
+              key={section.key}
+              sectionKey={section.key}
+              title={section.title}
+              icon={section.icon}
+              session={session}
+              open={!collapsed.has(section.key)}
+              onToggle={(open) => toggle(section.key, open)}
+              hideMoreActions
+              headerActions={
+                <IconButton
+                  size="compact"
+                  aria-label={`Move ${section.title} back to main window`}
+                  title="Move back to main window"
+                  icon={<ArrowsInIcon size={14} aria-hidden="true" />}
+                  onClick={() => moveBack(section.key)}
+                />
+              }
+            >
+              {section.rows.map((channel) => (
+                <ChannelSidebarItem
+                  key={channel.id}
+                  channel={channel}
+                  session={session}
+                  sectionKey={section.key}
+                  chatIcon={
+                    channel.channelType === "solo" ? chatIcon : undefined
+                  }
+                  working={working.has(channel.id)}
+                  selected={selected?.id}
+                  onSelect={setPicked}
+                  onOpenThread={setPicked}
+                  onOpenMessage={setPicked}
+                />
+              ))}
+            </SidebarSection>
+          ))}
+        </SidebarList>
       </nav>
       <div className={styles.pane}>
         {!selected && <p className={styles.empty}>Pick a conversation</p>}

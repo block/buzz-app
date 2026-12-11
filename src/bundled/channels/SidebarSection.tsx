@@ -28,7 +28,6 @@ import {
 } from "../../shared/design-system/ui/Menu";
 import {
   ArrowDownIcon,
-  ArrowSquareOutIcon,
   ArrowUpIcon,
   CaretDownIcon,
   DotsThreeIcon,
@@ -49,7 +48,6 @@ import {
   sideWindowCapable,
   sideWindowSections,
 } from "../../features/popout/side-window";
-import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
 import { SidebarStarIcon } from "./SidebarStarIcon";
 import { SidebarCardResize, useSidebarCardSize } from "./SidebarCardResize";
 import {
@@ -478,6 +476,8 @@ export function SidebarSection({
       )}
     </>
   );
+  // Listed in main's one In side window card while the side window shows it.
+  if (moved) return null;
   return (
     <SidebarCardFrame
       sectionKey={sectionKey}
@@ -541,14 +541,7 @@ export function SidebarSection({
         inert={!open}
         hidden={!open}
       >
-        {moved ? (
-          <NavigationItem
-            data-side-window-note=""
-            label="In side window"
-            icon={<ArrowSquareOutIcon size={14} aria-hidden="true" />}
-            onClick={() => conversationWindows.find("side")?.view.focus()}
-          />
-        ) : display === "icons" ? (
+        {display === "icons" ? (
           // Tiles keep the list's size, rounded up to fill their last row.
           <div className={styles.cardTiles} data-card-display="icons">
             <SidebarCardDisplayContext.Provider value="icons">
@@ -573,7 +566,7 @@ export function SidebarSection({
           <div>{children}</div>
         )}
       </div>
-      {heightScope && open && !moved && (
+      {heightScope && open && (
         <SidebarSectionSubnav
           card={sectionKey}
           title={title}

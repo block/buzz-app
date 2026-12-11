@@ -126,7 +126,13 @@ export const apply: PluginModule["apply"] = (ctx) => {
   const navigator = ctx.navigation;
   ctx.pages.registerOverlay({
     id: "conversation-windows",
-    component: () => <ConversationWindows host={ctx} extensions={extensions} />,
+    component: () => (
+      <ConversationWindows
+        host={ctx}
+        extensions={extensions}
+        chatIcons={ctx.conversation.chatIcons}
+      />
+    ),
   });
   ctx.conversation.registerMessageAction({
     id: "open-thread-window",

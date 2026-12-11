@@ -58,6 +58,11 @@ pub(crate) struct EventTemplate {
     pub content: String,
 }
 
+pub(crate) struct ArtifactSourceIdentity {
+    pub viewer: String,
+    pub relay: nostr::PublicKey,
+}
+
 impl Key {
     fn sign(&self, event: EventTemplate) -> Result<serde_json::Value> {
         self.sign_bounded(event, 64 * 1024)
@@ -1548,6 +1553,34 @@ impl IdentityHost {
 
     pub(crate) async fn sign(&self, event: EventTemplate) -> Result<serde_json::Value> {
         self.sign_bounded(event, 64 * 1024).await
+    }
+
+    /// The source declaration is encrypted and attached inside owner key custody.
+    pub(crate) async fn sign_source_revision(
+        &self,
+        signer: ArtifactSourceIdentity,
+        mut event: EventTemplate,
+        plaintext: Option<String>,
+    ) -> Result<serde_json::Value> {
+        with_identity(self.clone(), move |identity| {
+            if identity.restore()?.as_deref() != Some(signer.viewer.as_str()) {
+                return Err("Artifact source owner changed".into());
+            }
+            let State::Ready(key) = &identity.state else {
+                return Err("Set up your identity first".into());
+            };
+            let declaration = match plaintext {
+                Some(plaintext) => {
+                    let secret = NostrSecretKey::from_slice(key.0.as_ref()).map_err(|_| INVALID)?;
+                    nip44::encrypt(&secret, &signer.relay, &plaintext, nip44::Version::V2)
+                        .map_err(|_| "Could not encrypt artifact source declaration")?
+                }
+                None => "unbound".into(),
+            };
+            event.tags.push(vec!["ar-source".into(), declaration]);
+            key.sign_bounded(event, buzz_agent_controller::ARTIFACT_MAX_EVENT_BYTES)
+        })
+        .await
     }
 
     /// Signs with a caller-validated serialized-event bound, e.g. NIP-AP catalogs.

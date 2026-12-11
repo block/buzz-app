@@ -23,7 +23,9 @@ use std::{
 use tokio::sync::oneshot;
 use url::Url;
 
+mod artifact_source;
 mod catalog;
+pub(crate) use artifact_source::relay_artifact_source_sign;
 mod channel_writes;
 mod kit;
 pub(crate) use channel_writes::{

@@ -1,5 +1,6 @@
 import { isAdminAddition } from "../channel-members/administration-protocol.ts";
 import type { ArtifactIncrementalReader } from "./artifact-incremental-reader.ts";
+import type { ArtifactSourceTransport } from "./artifact-sources";
 import {
   ARTIFACT_MAX_FRAME_BYTES,
   ARTIFACT_SAVE_LIMIT_ERROR,
@@ -139,6 +140,7 @@ export interface ReadTransport {
     listener: (kind: CommunityRefusal) => void,
   ) => () => void;
   readonly artifactIncremental?: ArtifactIncrementalReader;
+  readonly artifactSources?: ArtifactSourceTransport;
   readonly artifactSummaries?: ArtifactSummaryReader;
   readonly projectGit?: RepoGit;
   readonly readAgentMemories?: MemoryReader;

@@ -3,6 +3,7 @@ import type { PluginModule } from "./api";
 import type { PluginInfo } from "./types";
 import { withTimeout } from "./timeout.ts";
 import { bundledOwner, issuedOwner } from "./provenance";
+import { issueArtifactSources } from "../features/relay/artifact-sources";
 import type {} from "./status";
 
 export type PluginState = {
@@ -15,6 +16,7 @@ type Entry = {
   plugin: PluginInfo;
   cancelled: boolean;
   failed: boolean;
+  activation: AbortController;
   fiber?: Fiber;
   unwatch?: () => void;
   stopped?: Promise<void>;
@@ -123,6 +125,7 @@ export class PluginRuntime {
         plugin,
         cancelled: false,
         failed: false,
+        activation: new AbortController(),
         predecessor: previous ? this.stop(previous) : Promise.resolve(),
       };
       this.entries.set(id, entry);
@@ -193,6 +196,11 @@ export class PluginRuntime {
       const scope = this.root.extend({
         pluginOwner:
           entry.plugin.source === "bundled" ? bundledOwner(owner) : owner,
+        artifactSources: issueArtifactSources(
+          () => this.root.reflect.get("relay"),
+          owner,
+          entry.activation.signal,
+        ),
       });
       const fiber = scope.plugin({
         name: entry.plugin.manifest.id,
@@ -242,6 +250,7 @@ export class PluginRuntime {
   private fail(entry: Entry, reason: unknown) {
     if (entry.cancelled || entry.failed) return;
     entry.failed = true;
+    entry.activation.abort();
     entry.unwatch?.();
     this.update(entry, "failed", String(reason));
     // Failure stays visible until an explicit retry. Retain the cleanup barrier
@@ -254,6 +263,7 @@ export class PluginRuntime {
 
   private stop(entry: Entry): Promise<void> {
     entry.cancelled = true;
+    entry.activation.abort();
     entry.unwatch?.();
     entry.stopped ??= Promise.all([
       entry.predecessor,

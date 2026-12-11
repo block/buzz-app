@@ -21,6 +21,7 @@ import { mediaUrl, type ReadTransport } from "./transport";
 import { retryFailedImages } from "../../shared/design-system/useReadyImage";
 import { createOwnerMentionStore } from "./owner-mentions";
 import { refusalOfError, type CommunityRefusal } from "./http-admission";
+import { attachArtifactSourceTransport } from "./artifact-sources";
 /** The snapshot's error for a refusal heard after connecting, for logs and
  * diagnostics; what it offers follows `refusal`, never this text. */
 const REFUSAL_ERRORS: Record<CommunityRefusal, string> = {
@@ -464,6 +465,12 @@ export function provideRelay(
             await refuse(refused);
             return;
           }
+          if (transport.artifactSources)
+            attachArtifactSourceTransport(
+              store.session,
+              transport.artifactSources,
+              signal,
+            );
           publish({
             status: "ready",
             generation,

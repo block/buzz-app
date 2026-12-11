@@ -40,7 +40,9 @@ type Message =
   /** The side window has loaded and asks whether it may come forward. */
   | { type: "ready" }
   /** Main's answer: the person clicked or typed in main since Pop out. */
-  | { type: "settle"; busy: boolean };
+  | { type: "settle"; busy: boolean }
+  /** The side window hands a main-only screen to main. */
+  | { type: "open-in-main"; target: unknown };
 
 const channelName = "buzz.side-window";
 type Listener = () => void;
@@ -51,6 +53,7 @@ let shown: string | undefined;
 let channel: BroadcastChannel | undefined;
 /** In main: when Pop out was asked, and whether input in main followed. */
 let opening: { busy: boolean } | undefined;
+let mainOpener: ((target: unknown) => void) | undefined;
 
 function setOpen(next: boolean, scope = next ? shown : undefined) {
   if (open === next && shown === scope) return;
@@ -91,7 +94,10 @@ if (typeof BroadcastChannel !== "undefined" && typeof window !== "undefined") {
       else if (message.type === "settle" && !message.busy) focusSelf();
       return;
     }
-    if (message.type === "ready") {
+    if (message.type === "open-in-main") {
+      mainOpener?.(message.target);
+      focusSelf();
+    } else if (message.type === "ready") {
       // Only a Pop out may bring it forward, not a reload of the side window.
       post({ type: "settle", busy: opening ? opening.busy : true });
       opening = undefined;
@@ -129,6 +135,17 @@ if (!secondaryWindow)
  * open, and closing it closes that page. */
 export const sideWindow = {
   isOpen: () => open,
+  /** In main: how a screen handed over from the side window opens. */
+  setMainOpener(opener: (target: unknown) => void) {
+    mainOpener = opener;
+    return () => {
+      if (mainOpener === opener) mainOpener = undefined;
+    };
+  },
+  /** In the side window: opens `target` in main and brings main forward. */
+  openInMain(target: unknown) {
+    post({ type: "open-in-main", target });
+  },
   /** The side window is open on this community, so it shows its moved sections. */
   shows: (scope: string) => open && shown === scope,
   /** The side window reports the community its sidebar shows. */

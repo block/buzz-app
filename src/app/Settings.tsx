@@ -111,6 +111,8 @@ import type { ShortcutBindings } from "../features/shortcuts/preferences";
 import { ShortcutSettings } from "./ShortcutSettings";
 import { DeveloperSettings } from "./DeveloperSettings";
 import { AgentSettings } from "./AgentSettings";
+import { OpenInMain } from "../features/popout/OpenInMain";
+import { secondaryWindow } from "../features/popout/second-window";
 import { pluginSection as replaceableSection } from "../features/agent-harness/sections";
 import type { SettingsCards } from "../features/settings/service";
 import { OwnedContribution } from "../plugins/OwnedContribution";
@@ -1543,20 +1545,27 @@ export function Settings({
           )}
         </div>
         <div hidden={selected !== "agents"}>
-          {visited.has("agents") && (
-            <AgentSettings
-              agents={agents}
-              active={selected === "agents"}
-              sectionPlugins={(section) =>
-                sectionPlugins(
-                  catalog?.plugins ?? [],
-                  section,
-                  externalPluginsPaused,
-                )
-              }
-              navigation={navigation}
-              onProvider={onProvider}
+          {visited.has("agents") && secondaryWindow ? (
+            <OpenInMain
+              title="Agent setup is in the main window"
+              target={{ version: 1, kind: "settings", section: "agents" }}
             />
+          ) : (
+            visited.has("agents") && (
+              <AgentSettings
+                agents={agents}
+                active={selected === "agents"}
+                sectionPlugins={(section) =>
+                  sectionPlugins(
+                    catalog?.plugins ?? [],
+                    section,
+                    externalPluginsPaused,
+                  )
+                }
+                navigation={navigation}
+                onProvider={onProvider}
+              />
+            )
           )}
         </div>
         {decisions && (

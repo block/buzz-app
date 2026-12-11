@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
-  "identifier": "side-window",
-  "description": "The side window: a second Buzz page that reads, sends and navigates. Main alone runs agents, plugin host calls, identity changes, sign-out and updates.",
+  "identifier": "shared-window",
+  "description": "Commands both the main and side windows use: relay, media, microphone, window controls and reading identity and agent storage.",
   "permissions": [
     "allow-nsec-backup-choice",
     "allow-nsec-backup-state",
@@ -130,7 +130,5 @@
       ]
     }
   ],
-  "webviews": [
-    "side"
-  ]
+  "webviews": ["main", "side"]
 }

@@ -24,7 +24,7 @@ import {
   type UnreadGates,
 } from "../features/notifications/community-unread";
 import { provideNavigation } from "../features/navigation/service";
-import { secondaryWindow } from "../features/popout/second-window";
+import { secondaryWindow, sideWindow } from "../features/popout/second-window";
 import { agentStorage } from "../features/agents/state";
 import {
   agentBridgeClient,
@@ -67,6 +67,7 @@ import type {
 } from "../features/communities/invite-intent";
 import {
   joinBeneath,
+  parseOpenTarget,
   withoutJoin,
   type OpenTarget,
 } from "../features/navigation/targets";
@@ -236,6 +237,16 @@ export function createServices() {
       },
     ),
   );
+  if (!secondaryWindow)
+    ctx.effect(() =>
+      sideWindow.setMainOpener((target) => {
+        try {
+          void navigation.open(parseOpenTarget(target));
+        } catch (error) {
+          console.error("Couldn't open a screen from the side window", error);
+        }
+      }),
+    );
   if (agentBridge) ctx.effect(() => agentBridge.dispose);
   else
     ctx.effect(() =>

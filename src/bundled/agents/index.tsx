@@ -18,6 +18,8 @@ import { ExternalConnectionSettings } from "./ExternalConnectionSettings";
 import { externalMcpEnabled } from "../../features/agents/external-connection";
 import { forgetMemoryListingsOnSelection } from "../../features/agents/memory";
 import inlineStyles from "../../shared/InlineReference.module.css";
+import { OpenInMain } from "../../features/popout/OpenInMain";
+import { secondaryWindow } from "../../features/popout/second-window";
 import { gatewayRoutes } from "../../features/agents/gateway/route";
 
 export const inject = [
@@ -104,15 +106,28 @@ export const apply: PluginModule["apply"] = (ctx) => {
       version: 1,
       validate: availableAgentProviderRoute,
     },
-    component: ({ navigation }) => (
-      <AgentsPage
-        linkRenderers={ctx.conversation.links}
-        agents={agents}
-        relay={relay}
-        communities={ctx.communityReader}
-        navigator={navigator}
-        {...(navigation ? { navigation } : {})}
-      />
-    ),
+    component: ({ navigation }) =>
+      secondaryWindow ? (
+        <OpenInMain
+          title="Agents are in the main window"
+          target={
+            navigation?.target ?? {
+              version: 1,
+              kind: "page",
+              pluginId: "buzz.agents",
+              pageId: "agents",
+            }
+          }
+        />
+      ) : (
+        <AgentsPage
+          linkRenderers={ctx.conversation.links}
+          agents={agents}
+          relay={relay}
+          communities={ctx.communityReader}
+          navigator={navigator}
+          {...(navigation ? { navigation } : {})}
+        />
+      ),
   });
 };

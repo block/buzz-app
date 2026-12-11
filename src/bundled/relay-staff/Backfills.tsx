@@ -97,13 +97,11 @@ export function Backfills() {
       action,
       requestId: crypto.randomUUID(),
     });
-  // One stable place above the list, so a reload never remounts it and
-  // focus stays on Send again.
-  const last = useLastControl(write);
-
   return (
     <div className="flex flex-col gap-4">
-      {last}
+      {/* One stable place above the list, so a reload never remounts it and
+          focus stays on Send again. */}
+      <LastControl write={write} />
       <Loaded
         read={list}
         onRetry={reload}
@@ -204,11 +202,19 @@ const actions = (backfill: BackfillDto) =>
  * request ID, Discard gives it up. While Send again is in flight the last
  * result stays shown, so focus and context stay where they were.
  */
-function useLastControl(write: ReturnType<typeof useWrite<Control>>) {
+function LastControl({
+  write,
+}: {
+  write: ReturnType<typeof useWrite<Control>>;
+}) {
   const { held, busy, frozen } = write;
   const last = useRef<{ outcome: StaffOutcome<unknown>; sent: Control }>(null);
-  if (!busy && held?.outcome && held.sent)
-    last.current = { outcome: held.outcome, sent: held.sent };
+  // Remember the last settled answer once it is on screen, so a resend can
+  // keep showing it while it is in flight.
+  useEffect(() => {
+    if (!busy && held?.outcome && held.sent)
+      last.current = { outcome: held.outcome, sent: held.sent };
+  }, [busy, held]);
   const resending = busy && last.current?.sent.requestId === frozen?.requestId;
   const shown = busy ? (resending ? last.current : null) : held;
   const outcome = shown?.outcome;

@@ -771,21 +771,20 @@ export function AgentCreateDialog({
         );
       }
     } catch (reason) {
-      setPending(false);
-      if (reason instanceof AdoptExistingAgent) {
-        if (onAdopted) {
-          adopted.current = { agent: reason, request };
-          try {
-            await onAdopted(reason);
-            adopted.current = undefined;
-            return;
-          } catch (adopting) {
-            setFailure({ text: message(adopting), thrown: adopting });
-            return;
-          }
+      if (reason instanceof AdoptExistingAgent && onAdopted) {
+        adopted.current = { agent: reason, request };
+        try {
+          await onAdopted(reason);
+          adopted.current = undefined;
+        } catch (adopting) {
+          setFailure({ text: message(adopting), thrown: adopting });
+        } finally {
+          setPending(false);
         }
-        setExisting(true);
+        return;
       }
+      setPending(false);
+      if (reason instanceof AdoptExistingAgent) setExisting(true);
       if (settings) throw reason;
       setFailure({ text: message(reason), thrown: reason });
     }

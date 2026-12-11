@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { deferred } from "../builderlab/test-helpers";
 import "@testing-library/jest-dom/vitest";
 import {
   noAvatarSources,
@@ -3741,6 +3742,33 @@ it.each([
     expect(onAdopted).toHaveBeenCalledOnce();
   },
 );
+
+it("keeps the form locked while the agent the provider named is being adopted", async () => {
+  const handed = deferred<void>();
+  const onAdopted = vi
+    .fn<(adopted: { pubkey: string }) => Promise<void>>()
+    .mockReturnValueOnce(handed.promise);
+  const { agents, dialog, user } = setup(
+    [carrying("test/local", "Local", false)],
+    async () => {
+      throw new AdoptExistingAgent("9".repeat(64));
+    },
+    undefined,
+    undefined,
+    undefined,
+    { onAdopted },
+  );
+  await user.type(within(dialog).getByLabelText("Name"), "Nova");
+  await user.click(createButton());
+  await waitFor(() => expect(onAdopted).toHaveBeenCalledOnce());
+  expect(within(dialog).getByLabelText("Name")).toBeDisabled();
+  submitForm(dialog);
+  expect(agents.create).toHaveBeenCalledOnce();
+  handed.resolve();
+  await waitFor(() =>
+    expect(within(dialog).getByLabelText("Name")).toBeEnabled(),
+  );
+});
 
 it("stays open with the error and tries again when the adopted agent is not available yet", async () => {
   const localType = carrying("test/local", "Local", false);

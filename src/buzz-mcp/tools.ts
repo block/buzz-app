@@ -3,6 +3,7 @@ import {
   verifiedSubthreadReplyAnchors,
 } from "../features/relay/subthread";
 import { messageAuthor } from "../features/relay/fold";
+import { relayedFromClaim } from "../features/relay/relayed-from";
 import { contextTags } from "../features/relay/context-size";
 // The Buzz tools: what an agent does in Buzz, in the wire formats the `buzz`
 // CLI writes. Names, arguments and descriptions are kept short because every
@@ -53,7 +54,9 @@ import { LIVE_CANVAS_BYTES } from "../features/channel-templates/model";
 import { threadReference } from "../features/relay/thread-reference";
 import {
   editedTags,
+  quoted,
   readableTags,
+  relayedSource,
 } from "../features/agent-harness/turn-records";
 import { parseBuzzLink } from "../features/navigation/buzz-links";
 import { soloChannelMetadata } from "../features/relay/discovery";
@@ -3318,10 +3321,27 @@ class Tools {
       ? await this.client.query([{ kinds: [40003], "#e": ids, limit: 500 }])
       : [];
     const messages = edited([...events, ...edits]);
-    const names = await this.names(messages.map((event) => event.pubkey));
-    return messages.map((event) =>
-      messageLine(event, names.get(event.pubkey), scope),
+    const owner = this.client.owner && pubkey(this.client.owner);
+    const sources = new Map(
+      messages.map((event) => [event.id, relayedSource(owner, event)]),
     );
+    const names = await this.names(
+      [...messages.map((event) => event.pubkey), ...sources.values()].filter(
+        (key): key is string => !!key,
+      ),
+    );
+    return messages.map((event) => {
+      const source = sources.get(event.id);
+      const name = source && names.get(source);
+      return messageLine(
+        event,
+        names.get(event.pubkey),
+        scope,
+        source
+          ? { pubkey: source, ...(name ? { display_name: name } : {}) }
+          : undefined,
+      );
+    });
   }
 
   /** NIP-30 tags for the community emoji `content` uses, as the composer
@@ -3464,6 +3484,8 @@ function messageLine(
   event: BuzzEvent,
   name: string | undefined,
   scope: Readonly<{ channel?: string; root?: string }>,
+  /** The agent whose text the owner's account relayed. */
+  relayed?: Readonly<{ pubkey: string; display_name?: string }>,
 ) {
   const channel = tag(event, "h");
   const owner = tag(event, "auth");
@@ -3481,6 +3503,7 @@ function messageLine(
     event.id,
     `from ${event.pubkey}`,
     name && JSON.stringify(name),
+    relayed && `relayed_from: ${quoted(relayed)}`,
     owner && `claimed owner ${owner}`,
     channel && channel !== scope.channel && `in ${channel}`,
     thread && thread !== scope.root && `re ${thread}`,
@@ -3527,16 +3550,23 @@ function edited(events: readonly BuzzEvent[]) {
   return messages
     .map((event) => {
       const edit = edits.get(event.id);
+      // The shown text's `relayed-from` claim: the edit's, else the original's.
+      const relayed = (
+        edit && relayedFromClaim({ kind: 9, tags: edit.tags }) ? edit : event
+      ).tags.filter(([name]) => name === "relayed-from");
       return edit
         ? {
             ...event,
             content: edit.content,
-            tags: editedTags(
-              event.tags,
-              edit.tags,
-              (edit.tags.some(([name]) => name === "emoji") ? edit : event)
-                .tags,
-            ),
+            tags: [
+              ...editedTags(
+                event.tags,
+                edit.tags,
+                (edit.tags.some(([name]) => name === "emoji") ? edit : event)
+                  .tags,
+              ).filter(([name]) => name !== "relayed-from"),
+              ...relayed,
+            ],
           }
         : event;
     })

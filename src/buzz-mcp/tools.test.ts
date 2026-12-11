@@ -1296,6 +1296,57 @@ it("reads the current thread with each message's latest edit", async () => {
   ]);
 });
 
+it("reads who wrote text the owner relayed, from the shown revision", async () => {
+  const worker = "d".repeat(64);
+  const relayed = (tags: string[][]) => [...tags, ["relayed-from", worker]];
+  const { client } = fake([
+    members,
+    profile(alice, "Alice Smith"),
+    profile(worker, "Worker"),
+    event({ id: root, content: "relayed", tags: relayed([["h", "chan"]]) }),
+    event({
+      id: nested,
+      tags: [
+        ["h", "chan"],
+        ["e", root, "", "reply"],
+      ],
+    }),
+    // The owner's edit relays its text; another signer's claim counts for nothing.
+    event({
+      id: "e".repeat(64),
+      kind: 40003,
+      created_at: 120,
+      content: "replaced",
+      tags: relayed([
+        ["h", "chan"],
+        ["e", nested],
+      ]),
+    }),
+    event({
+      id: "3".repeat(64),
+      pubkey: bob,
+      created_at: 110,
+      content: "bob's",
+      tags: relayed([
+        ["h", "chan"],
+        ["e", root, "", "reply"],
+      ]),
+    }),
+  ]);
+  const text = (await callTool(
+    { ...client, owner: alice },
+    { channel: "chan", root },
+    "read",
+    {},
+  )) as string;
+  const from = `relayed_from: {"pubkey":"${worker}","display_name":"Worker"}`;
+  expect(text.split("\n").slice(1, 4)).toEqual([
+    `${root} from ${alice} "Alice Smith" ${from} at 1970-01-01T00:01Z: relayed`,
+    `${nested} from ${alice} "Alice Smith" ${from} at 1970-01-01T00:01Z: replaced`,
+    `${"3".repeat(64)} from ${bob} at 1970-01-01T00:01Z: bob's`,
+  ]);
+});
+
 // As a model that fills in every optional field sends it.
 it("reads the current thread when optional fields are blank or 0", async () => {
   const { client } = fake(community);

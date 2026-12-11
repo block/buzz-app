@@ -26,8 +26,12 @@ const cases = [
   "thread-scroll-reverse",
   "background-traffic",
   "background-traffic-large-sidebar",
+  "agent-traffic-50",
+  "agent-traffic-300",
   "thread-unread-open-60",
   "thread-unread-open-200",
+  "pull-changes-open",
+  "pull-changes-reopen",
 ];
 // A case name selects only that case; a group selects every case it prefixes.
 const groups = [
@@ -37,6 +41,8 @@ const groups = [
   "thread",
   "thread-scroll",
   "background-traffic",
+  "agent-traffic",
+  "pull-changes",
 ];
 const scenarios = [...groups, ...cases];
 try {

@@ -1,3 +1,4 @@
+import { LineBuffer } from "../../shared/line-buffer";
 import { writeJSON } from "../../features/agent-protection/json-stream";
 // The Pi host (host.mjs): one process for every Pi agent here, started when
 // something needs it, spoken to over stdio, one JSON message a line. Requests
@@ -30,6 +31,9 @@ export type ToolCall = Readonly<{
   conversation: number;
   /** Where the tools default to for that conversation. */
   context: Context;
+  /** That conversation's context size when it called: the tokens of its
+   * latest model call; absent when unknown. */
+  contextTokens?: number;
   name: string;
   arguments: Record<string, unknown>;
 }>;
@@ -77,6 +81,9 @@ export type PiGatewayAnswer =
       /** Where an admitted request goes: the gateway's root for Pi, ahead
        * of each protocol's path, and the build's header profile. */
       root?: string;
+      /** The gateway's root for each pass-through provider, ahead of the
+       * provider's own paths. */
+      passThrough?: Readonly<Record<string, string>>;
       profile?: GatewayProfile;
       /** Whether a refusal dropped the route's current access. */
       applied?: boolean;
@@ -311,7 +318,7 @@ export class Pi {
         resolve();
       };
     });
-    let buffer = "";
+    const stdout = new LineBuffer();
     let stderr = "";
     const connection: Connection = {
       lifetime: new AbortController(),
@@ -443,12 +450,8 @@ export class Pi {
           }
         : {}),
       onStdout: (data) => {
-        buffer += data;
-        let newline = buffer.indexOf("\n");
-        while (newline >= 0) {
-          const line = buffer.slice(0, newline).trim();
-          buffer = buffer.slice(newline + 1);
-          newline = buffer.indexOf("\n");
+        for (const raw of stdout.lines(data)) {
+          const line = raw.trim();
           if (!line) continue;
           try {
             handle(JSON.parse(line));

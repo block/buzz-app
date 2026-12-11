@@ -5,7 +5,11 @@ import { afterEach, assert, expect, it, vi } from "vitest";
 import type { ChannelQueries, ChannelSummary } from "./contracts";
 import type { ProfileQueries } from "./profile-directory";
 import { createReadState } from "./read-state";
-import { readJournal, type ReadJournal } from "./read-state-storage";
+import {
+  newReadJournal,
+  readJournal,
+  type ReadJournal,
+} from "./read-state-storage";
 import {
   keypair,
   message,
@@ -34,6 +38,7 @@ async function setup(
   project: (channel: ChannelSummary, viewer: string) => ChannelSummary = (
     channel,
   ) => channel,
+  initial?: ReadJournal,
 ) {
   const viewer = keypair(),
     peer = keypair();
@@ -64,7 +69,7 @@ async function setup(
     ensure() {},
     loadOlder() {},
   };
-  let journal: ReadJournal | undefined;
+  let journal = initial;
   const reader = { read: vi.fn(async () => []) };
   const reads = createReadState({
     floor: () => 0,
@@ -80,7 +85,6 @@ async function setup(
       close() {},
     },
   });
-  await reads.ready;
   const state = vi.spyOn(reads, "state");
   const owner = createUnread({
     reads,
@@ -90,6 +94,7 @@ async function setup(
     ...(profiles && { profiles }),
   });
   owners.push(owner);
+  await reads.ready;
   const targets = roster.map(({ id }) => ({
     kind: "channel" as const,
     channelId: id,
@@ -281,6 +286,15 @@ it("keeps read-state and freshness invalidation global", async () => {
   expect(h.unread.snapshot(at(h.targets, 1))).toBe(before[1]);
   expect(h.unread.activity("c0")).toBe(activity);
   expect(activityChanges).not.toHaveBeenCalled();
+  // A save that changes no read state, like most of a publication pass, and
+  // a sync health change recompute nothing and notify only health listeners.
+  readChanges.mockClear();
+  h.reset();
+  await h.reads.learnHomes({});
+  expect(readChanges).not.toHaveBeenCalled();
+  h.reads.stale();
+  expect(readChanges).toHaveBeenCalledOnce();
+  expect(h.state).not.toHaveBeenCalled();
   h.owner.stale();
   expect(
     h.targets.map((target) => h.unread.snapshot(target).freshness),
@@ -302,6 +316,25 @@ it("keeps read-state and freshness invalidation global", async () => {
   expect(
     h.targets.map((target) => h.unread.snapshot(target).freshness),
   ).toEqual(["observed", "observed", "observed"]);
+});
+
+it("rechecks a legacy thread reminder when sync health changes after its root arrives", async () => {
+  const root = message(keypair(), "c0", "late root", 12);
+  const target = { kind: "thread", channelId: "c0", rootId: root.id } as const;
+  // The channel was read after a reminder saved without its channel or baseline.
+  const h = await setup(1, undefined, undefined, {
+    ...newReadJournal(),
+    state: { frontiers: { c0: 20 }, overrides: {} },
+    localUnread: { [`thread:${root.id}`]: 1 },
+    revision: 2,
+    acceptedRevision: 2,
+  });
+  h.owner.accept([root]);
+  expect(h.unread.snapshot(target).manual).toBe("local-only");
+
+  h.reads.stale();
+
+  await expect.poll(() => h.unread.snapshot(target).manual).toBe("none");
 });
 
 it.each([5, 9005])(
@@ -426,3 +459,51 @@ it.each(["deny", "omit", "all"] as const)(
     });
   },
 );
+
+it("marks thread activity agent-only once every unread reply author's agent owner is verified, until a person replies", async () => {
+  const first = keypair(),
+    second = keypair(),
+    person = keypair();
+  const verified = new Map<string, string>();
+  let notify = () => {};
+  const profiles = {
+    snapshot: () => new Map(),
+    subscribe(listener: () => void) {
+      notify = listener;
+      return () => {};
+    },
+    ensure: async () => {},
+    owner: (pubkey: string) => verified.get(pubkey),
+  } satisfies ProfileQueries;
+  const h = await setup(1, profiles);
+  const root = message(h.viewer, "c0", "Can you check the build?", 12);
+  const reply = (author: Key, content: string, time: number) =>
+    message(author, "c0", content, time, [["e", root.id, "", "reply"]]);
+  h.owner.accept([
+    root,
+    reply(first, "Looking into it", 13),
+    reply(second, "The build is green", 14),
+  ]);
+  const item = () => h.unread.activity("c0").items?.[0];
+  // Both cold: the item names every author whose profile decides it, not
+  // only the newest one, so a view can load them all.
+  expect(item()).toMatchObject({
+    unreadCount: 2,
+    authorId: second.pubkey,
+    replyAuthorIds: [first.pubkey, second.pubkey].sort(),
+  });
+  expect(item()).not.toHaveProperty("agentsOnly");
+  // Until each owner is verified, its agent counts as a person.
+  verified.set(second.pubkey, h.viewer.pubkey);
+  notify();
+  expect(item()).not.toHaveProperty("agentsOnly");
+  verified.set(first.pubkey, h.viewer.pubkey);
+  notify();
+  expect(item()).toMatchObject({ unreadCount: 2, agentsOnly: true });
+  h.owner.accept([reply(person, "Thanks, merging", 15)]);
+  expect(item()).toMatchObject({
+    unreadCount: 3,
+    replyAuthorIds: [first.pubkey, second.pubkey, person.pubkey].sort(),
+  });
+  expect(item()).not.toHaveProperty("agentsOnly");
+});

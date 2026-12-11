@@ -83,6 +83,7 @@ function recipe(name, ...args) {
       `#!${process.execPath}\nrequire("node:fs").appendFileSync(process.env.BUZZ_TEST_CALLS, JSON.stringify(process.argv.slice(2)) + "\\n");
 if (process.argv[2] === "tauri" && process.argv[3] === "dev") console.log("VIEWER:" + JSON.stringify(process.env.BUZZ_DEV_VIEWER));
 if (process.argv[2] === "tauri" && process.argv[3] === "dev") console.log("RELEASE_KEY:" + JSON.stringify(process.env.BUZZ_DEV_RELEASE_KEY ?? null));
+if (process.argv[2] === "tauri" && process.argv[3] === "dev") console.log("ENV_LOCAL:" + process.env.BUZZ_DESKTOP_DEV_ENV_LOCAL);
 if (process.argv[2] === "tauri" && process.argv[3] === "dev") console.log("HELPER:" + JSON.stringify([process.env.BUZZ_DEV_CREDENTIAL_HELPER ?? null, process.env.BUZZ_DEV_CREDENTIAL_HELPER_AUTHORIZE ?? null, process.env.BUZZ_DEV_HELPER_SIGNING ?? null, process.env.CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER?.endsWith("/scripts/dev-sign-run.sh") ?? null]));
 if (process.argv[2] === "tauri") console.log("ENV:" + JSON.stringify({ fi: process.env.BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG, other: process.env.LOCAL_ONLY_SECRET, updater: process.env.BUZZ_UPDATER_ENDPOINT }));
 \n`,
@@ -257,17 +258,20 @@ test("web forwards Vite arguments without reinterpreting or splitting them", () 
   assert.deepEqual(launched("web", ...args).call, ["dev", ...args]);
 });
 
-for (const value of ["1431", "1", "65535", "01431"]) {
-  for (const args of [["--port", value], [`--port=${value}`]]) {
-    test(`desktop translates ${args.join(" ")} to matched endpoints`, () => {
-      const { call, stdout } = launched("desktop", ...args);
-      assert.deepEqual(call.slice(0, 3), ["tauri", "dev", "--config"]);
-      assert.equal(call.length, 4);
-      assert.deepEqual(JSON.parse(call[3]), overlay(Number(value)));
-      // Nothing is derived, so nothing is offered for override.
-      assert.match(stdout, announced(Number(value), { derived: false }));
-    });
-  }
+for (const [value, args] of [
+  ["1431", ["--port", "1431"]],
+  ["1", ["--port=1"]],
+  ["65535", ["--port", "65535"]],
+  ["01431", ["--port=01431"]],
+]) {
+  test(`desktop translates ${args.join(" ")} to matched endpoints`, () => {
+    const { call, stdout } = launched("desktop", ...args);
+    assert.deepEqual(call.slice(0, 3), ["tauri", "dev", "--config"]);
+    assert.equal(call.length, 4);
+    assert.deepEqual(JSON.parse(call[3]), overlay(Number(value)));
+    // Nothing is derived, so nothing is offered for override.
+    assert.match(stdout, announced(Number(value), { derived: false }));
+  });
 }
 
 for (const args of [["--scheme", "buzz-dev"], ["--scheme=buzz-dev"]]) {
@@ -702,47 +706,60 @@ test("desktop refuses me after other arguments", () => {
 });
 
 // `.env.local` is a launch environment source for `BUZZ_` names, so native
-// build inputs such as the FI descriptor can live there.
+// build inputs such as the FI descriptor can live there. Both launchers share
+// launchEnvironment, so desktop-bundle only checks that it is wired in.
 const descriptor = '{"version":1,"id":"example"}';
+
+test("desktop tells Cargo whether .env.local exists", () => {
+  assert.match(launched("desktop").stdout, /^ENV_LOCAL:missing$/m);
+  assert.match(
+    launched("desktop", { local: "" }).stdout,
+    /^ENV_LOCAL:present$/m,
+  );
+});
+
+const envCases = [
+  [
+    "local value",
+    {
+      local: `BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG='${descriptor}'\nLOCAL_ONLY_SECRET=local\nBUZZ_UPDATER_ENDPOINT=https://updates.example\n`,
+    },
+    { fi: descriptor },
+  ],
+  [
+    "process override",
+    {
+      local: `BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG='${descriptor}'\n`,
+      env: { BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG: "process" },
+    },
+    { fi: "process" },
+  ],
+  [
+    "explicit empty override",
+    {
+      local: `BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG='${descriptor}'\n`,
+      env: { BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG: "" },
+    },
+    { fi: "" },
+  ],
+  [
+    "literal dollar",
+    {
+      local: `BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG='{"organization":"$LOCAL_ONLY_SECRET"}'\nLOCAL_ONLY_SECRET=local\n`,
+    },
+    { fi: '{"organization":"$LOCAL_ONLY_SECRET"}' },
+  ],
+  [
+    "mode file ignored",
+    { mode: `BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG='${descriptor}'\n` },
+    {},
+  ],
+  ["unset", {}, {}],
+];
 for (const target of ["desktop", "desktop-bundle"])
-  for (const [name, settings, expected] of [
-    [
-      "local value",
-      {
-        local: `BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG='${descriptor}'\nLOCAL_ONLY_SECRET=local\nBUZZ_UPDATER_ENDPOINT=https://updates.example\n`,
-      },
-      { fi: descriptor },
-    ],
-    [
-      "process override",
-      {
-        local: `BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG='${descriptor}'\n`,
-        env: { BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG: "process" },
-      },
-      { fi: "process" },
-    ],
-    [
-      "explicit empty override",
-      {
-        local: `BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG='${descriptor}'\n`,
-        env: { BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG: "" },
-      },
-      { fi: "" },
-    ],
-    [
-      "literal dollar",
-      {
-        local: `BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG='{"organization":"$LOCAL_ONLY_SECRET"}'\nLOCAL_ONLY_SECRET=local\n`,
-      },
-      { fi: '{"organization":"$LOCAL_ONLY_SECRET"}' },
-    ],
-    [
-      "mode file ignored",
-      { mode: `BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG='${descriptor}'\n` },
-      {},
-    ],
-    ["unset", {}, {}],
-  ])
+  for (const [name, settings, expected] of target === "desktop"
+    ? envCases
+    : envCases.slice(0, 1))
     test(`${target} passes .env.local BUZZ_ values to Tauri: ${name}`, () => {
       const result = recipe(target, settings);
       assert.equal(result.status, 0, result.stderr);

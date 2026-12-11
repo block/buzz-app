@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
+import { Context } from "@deepseek-ai/cordis";
 import { formatPublicKey } from "../../shared/identity/public-key";
 import {
   act,
@@ -15,7 +16,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ConversationHostServices } from "../../features/conversation/ConversationHost";
 import type { ConversationExtensions } from "../../features/conversation/contracts";
 import { LinkThreadTabContext } from "../../features/conversation/LinkLabelContext";
+import { MessageMarkdown } from "../../features/messages/MessageMarkdown";
 import { setThreadPlacementPreference } from "../../features/messages/thread-preferences";
+import { PanelsService } from "../../features/panels/service";
+import type { ChannelMessage } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
 import type { ConversationTab as Tab } from "./useChannelTabState";
 import {
@@ -25,50 +29,92 @@ import {
   type PageTabTarget,
 } from "./PageTabs";
 
+const panelTarget = "example-plugin://task/123";
+const panelLinkMessage: ChannelMessage = {
+  id: "panel-link-message",
+  channelId: "alpha",
+  authorId: "author",
+  content: `[Open task](${panelTarget})`,
+  createdAt: 1,
+  mentions: [],
+  participants: [],
+  attachments: [],
+  reactions: [],
+  replyCount: 0,
+  emoji: [],
+};
+
 // The tab's own conversation has its mounted suite; this owner places it.
-vi.mock("./ConversationTab", () => ({
-  ConversationTab: ({
-    tab,
-    channel,
-    visit,
-    onResolvedRoot,
-    parent,
-    intro,
-    trailing,
-  }: {
-    intro?: import("react").ReactNode;
-    trailing?: { content(state: object): import("react").ReactNode };
-    tab: Tab;
-    channel: { name: string };
-    visit: boolean;
-    onResolvedRoot?: (rootId: string) => void;
-    parent?: { label: string; open(): void };
-  }) => (
-    <p
-      data-tab={tab.id}
-      data-message={tab.messageId}
-      data-reveal={tab.revealRequest}
-      data-mark-read={tab.kind === "conversation" ? tab.markRead : undefined}
-      data-focus={tab.focusRequest}
-      data-reply={tab.kind === "thread" ? tab.replyRequest : undefined}
-    >
-      {intro}
-      {tab.kind} in {channel.name}
-      {trailing?.content({ expanded: false, toggle() {} })}
-      {!visit && " unvisited"}
-      {onResolvedRoot && (
-        <button type="button" onClick={() => onResolvedRoot("older")}>
-          Resolve root
-        </button>
-      )}
-      {parent && (
-        <button type="button" onClick={parent.open}>
-          {parent.label}
-        </button>
-      )}
-    </p>
-  ),
-}));
+vi.mock("./ConversationTab", async () => {
+  const hold = await import("../../features/messages/reply-hold");
+  // What the tab's own composer reads, as the real tab claims it.
+  const Composer = () => {
+    const { composerDefault } = hold.useReplyHold();
+    return composerDefault ? (
+      <p>Composer addressed to {composerDefault}</p>
+    ) : null;
+  };
+  return {
+    ConversationTab: ({
+      tab,
+      channel,
+      visit,
+      onResolvedRoot,
+      parent,
+      intro,
+      trailing,
+      canOpenLink,
+      openLink,
+    }: {
+      intro?: import("react").ReactNode;
+      trailing?: { content(state: object): import("react").ReactNode };
+      tab: Tab;
+      channel: { name: string };
+      visit: boolean;
+      onResolvedRoot?: (rootId: string) => void;
+      parent?: { label: string; open(): void };
+      canOpenLink(target: string): boolean;
+      openLink(target: string): boolean;
+    }) => (
+      <div
+        data-tab={tab.id}
+        data-message={tab.messageId}
+        data-reveal={tab.revealRequest}
+        data-mark-read={tab.kind === "conversation" ? tab.markRead : undefined}
+        data-focus={tab.focusRequest}
+        data-reply={tab.kind === "thread" ? tab.replyRequest : undefined}
+      >
+        {intro}
+        {tab.kind} in {channel.name}
+        {trailing?.content({ expanded: false, toggle() {} })}
+        {tab.messageId === panelLinkMessage.id && (
+          <MessageMarkdown
+            row={panelLinkMessage}
+            media={() => undefined}
+            canOpenLink={canOpenLink}
+            onOpenLink={openLink}
+          />
+        )}
+        {!visit && " unvisited"}
+        {onResolvedRoot && (
+          <button type="button" onClick={() => onResolvedRoot("older")}>
+            Resolve root
+          </button>
+        )}
+        {parent && (
+          <button type="button" onClick={parent.open}>
+            {parent.label}
+          </button>
+        )}
+        <hold.ClaimMainDraft>
+          <hold.MainComposer>
+            <Composer />
+          </hold.MainComposer>
+        </hold.ClaimMainDraft>
+      </div>
+    ),
+  };
+});
 beforeEach(() => {
   vi.stubGlobal(
     "ResizeObserver",
@@ -254,6 +300,9 @@ it.each(["archive", "guest"])(
     expect(page.open({ channelId, threadId: "root" })).toBe(true);
     expect(screen.getByText(`thread in ${channelId}`)).toBeVisible();
     expect(page.close({ channelId, threadId: "root" })).toBe(true);
+    // Under Inline, Open link opens as a click does, so only a pane
+    // setting opens its tab here.
+    setThreadPlacementPreference("side");
     expect(page.link(channelId, "root")).toBe(true);
     expect(screen.getByText(`thread in ${channelId}`)).toBeVisible();
   },
@@ -403,8 +452,7 @@ it("names a thread's conversation inside it, linking where the menu's Open in ch
     kind: "conversation",
     scope: { viewer: "viewer", communityOrigin: "origin" },
     channelId: "alpha",
-    messageId: "reply",
-    threadRootId: "root",
+    messageId: "root",
     context: "channel",
   });
   page.open({ channelId: "dm", threadId: "root" });
@@ -441,8 +489,7 @@ it("opens a tab's conversation in its channel from the tab's menu", async () => 
     kind: "conversation",
     scope,
     channelId: "alpha",
-    messageId: "reply",
-    threadRootId: "root",
+    messageId: "root",
     context: "channel",
   });
   page.open({ channelId: "beta" });
@@ -459,6 +506,21 @@ it("opens a tab's conversation in its channel from the tab's menu", async () => 
       kind: "conversation",
       scope,
       channelId: "beta",
+    }),
+  );
+  // A DM's menu names where it goes.
+  page.open({ channelId: "dm" });
+  await user.pointer({
+    keys: "[MouseRight]",
+    target: screen.getByRole("tab", { name: /Alice/ }),
+  });
+  await user.click(await screen.findByRole("menuitem", { name: "Open in DM" }));
+  await vi.waitFor(() =>
+    expect(page.navigation.open).toHaveBeenLastCalledWith({
+      version: 1,
+      kind: "conversation",
+      scope,
+      channelId: "dm",
     }),
   );
 });
@@ -510,6 +572,78 @@ it("a workspace gives its trailing content to its main reader", () => {
     />,
   );
   expect(screen.getByText("Decision card")).toBeVisible();
+});
+
+it("a workspace gives its composerDefault to its main reader's composer", () => {
+  const f = fixture();
+  cleanup();
+  const workspace = (composerDefault?: string) => (
+    <ConversationWorkspace
+      id="task"
+      session={f.session}
+      scope="origin:viewer"
+      target={{ channelId: "alpha", threadId: "root" }}
+      label="Task"
+      host={f.host}
+      composerDefault={composerDefault}
+    />
+  );
+  const view = render(workspace("a".repeat(64)));
+  expect(
+    screen.getByText(`Composer addressed to ${"a".repeat(64)}`),
+  ).toBeVisible();
+  view.rerender(workspace("b".repeat(64)));
+  expect(
+    screen.getByText(`Composer addressed to ${"b".repeat(64)}`),
+  ).toBeVisible();
+  view.rerender(workspace());
+  expect(screen.queryByText(/Composer addressed to/)).toBeNull();
+});
+
+it("updates links in the main reader when a panel is added or removed", async () => {
+  const f = fixture();
+  cleanup();
+  const root = new Context();
+  root.provide("pluginStatus", {
+    isActive: () => true,
+    subscribe: () => () => {},
+  });
+  const panels = new PanelsService(root);
+  try {
+    render(
+      <ConversationWorkspace
+        id="panel-links"
+        session={f.session}
+        scope="origin:viewer"
+        target={{ channelId: "alpha", messageId: panelLinkMessage.id }}
+        label="Task"
+        host={{ ...f.host, panels }}
+      />,
+    );
+    expect(screen.getByText("Open task")).toBeVisible();
+    expect(screen.queryByRole("link", { name: "Open task" })).toBeNull();
+    const plugin = root.extend({
+      pluginOwner: { id: "tasks", revision: "one" },
+    });
+    const fiber = plugin.plugin((ctx) => {
+      ctx.panels.register({
+        id: "task",
+        title: "Task details",
+        matches: (target) => target === panelTarget,
+        component: () => <p>Task details panel</p>,
+      });
+    });
+    await act(() => fiber.await());
+    fireEvent.click(screen.getByRole("link", { name: "Open task" }));
+    expect(await screen.findByText("Task details panel")).toBeVisible();
+    await act(() => fiber.dispose());
+    expect(screen.queryByText("Task details panel")).toBeNull();
+    expect(screen.getByText("Open task")).toBeVisible();
+    expect(screen.queryByRole("link", { name: "Open task" })).toBeNull();
+  } finally {
+    cleanup();
+    await root.fiber.dispose();
+  }
 });
 
 it.each([

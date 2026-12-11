@@ -1,14 +1,15 @@
 use std::{collections::BTreeMap, path::Path};
 
-/// Watches .env.local without making an unchanged desktop launch rebuild when it is absent.
-pub fn watch_local(path: &Path) {
+/// Watches .env.local and avoids marking an absent file dirty on every build.
+#[cfg_attr(test, allow(dead_code))]
+pub fn watch_local_env(path: &Path) {
     const PRESENCE: &str = "BUZZ_DESKTOP_DEV_ENV_LOCAL";
+    println!("cargo:rerun-if-env-changed=CI");
     println!("cargo:rerun-if-env-changed={PRESENCE}");
-    // Without the launcher's presence check, keep watching the path so direct
-    // Cargo builds can still see a newly created .env.local.
-    if std::env::var(PRESENCE).as_deref() != Ok("missing")
-        || !matches!(path.try_exists(), Ok(false))
-    {
+    // Direct builds outside CI still need to notice when .env.local is created.
+    let skip_missing = std::env::var("CI").as_deref() == Ok("true")
+        || std::env::var(PRESENCE).as_deref() == Ok("missing");
+    if !skip_missing || !matches!(path.try_exists(), Ok(false)) {
         println!("cargo:rerun-if-changed={}", path.display());
     }
 }

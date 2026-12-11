@@ -25,7 +25,7 @@ const MAX_PREVIEW_BYTES: usize = 32 * 1024 * 1024;
 const MAX_REPO_BYTES: u64 = 256 * 1024 * 1024;
 const BLOBS_REFUSED: &str = "The repository host would not send the plugin files by object ID";
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Candidate {
     pub path: String,
@@ -286,19 +286,18 @@ pub fn prepare_saved_folder(manager: &Manager, id: &str) -> Result<PreparedImpor
     Ok(prepared)
 }
 
-/// No preview is retained, installed, or published to the native import slot.
-#[derive(Debug, Serialize)]
-pub struct UpdateCheck {
-    pub revision: String,
-    pub publisher: Option<String>,
-}
-
-pub fn check_saved_folder(manager: &Manager, id: &str) -> Result<UpdateCheck> {
-    let (_, release) = read_saved_folder(manager, id)?;
-    Ok(UpdateCheck {
-        revision: hash(&release.bytes),
-        publisher: release.publisher(),
-    })
+/// The saved folder's candidate, as a review would show it. No preview is
+/// retained, installed, or published to the native import slot.
+pub fn check_saved_folder(manager: &Manager, id: &str) -> Result<Candidate> {
+    let mut prepared = prepare_saved_folder(manager, id)?;
+    match prepared.preview.candidates.pop() {
+        Some(candidate) => Ok(candidate),
+        None => Err(prepared
+            .preview
+            .warnings
+            .pop()
+            .unwrap_or_else(|| "The saved folder has no plugin to check".into())),
+    }
 }
 
 fn read_saved_folder(manager: &Manager, id: &str) -> Result<(ReloadSource, Release)> {
@@ -868,6 +867,7 @@ impl Git {
         let mut child = command
             .spawn()
             .map_err(|e| format!("Could not start Git: {e}. Install Git to load repositories."))?;
+        let mut poll = Duration::from_millis(5);
         let result = (|| loop {
             if self.retired.as_ref().is_some_and(|retired| retired()) {
                 return Err("Repository authorization retired".into());
@@ -896,7 +896,8 @@ impl Git {
                 }
                 return read_output(output, limit).map(|output| (true, output));
             }
-            thread::sleep(Duration::from_millis(50));
+            thread::sleep(poll);
+            poll = (poll * 2).min(Duration::from_millis(50));
         })();
         if result.is_err() {
             // Stop the complete Git/SSH transport group, not just its parent, before cleanup.
@@ -1054,6 +1055,8 @@ impl Git {
         let mut args = vec![
             "-C",
             "repository",
+            "-c",
+            "fetch.negotiationAlgorithm=noop",
             "fetch",
             "--no-tags",
             "--no-write-fetch-head",
@@ -1063,8 +1066,9 @@ impl Git {
             "origin",
         ];
         args.extend(oids);
-        // One request instead of one per file. Reading falls back to fetching each blob on
-        // demand, so only the reads themselves report a refusal.
+        // One request instead of one per file. Skip negotiation so Git does not advertise
+        // the already-cloned commit as `have`, which causes remotes to omit its missing
+        // blobs and fail connectivity checks. Reading still falls back to on-demand fetches.
         self.run(&args, LIMIT).is_ok()
     }
     fn read_plugins(
@@ -2522,12 +2526,11 @@ mod tests {
         )
         .unwrap();
         sign(&source);
-        assert_ne!(
-            check_saved_folder(&manager, "example.checked")
-                .unwrap()
-                .revision,
-            original
-        );
+        // The check carries what a review needs: the plugin's manifest at its saved path.
+        let checked = check_saved_folder(&manager, "example.checked").unwrap();
+        assert_ne!(checked.revision, original);
+        assert_eq!(checked.manifest.id, "example.checked");
+        assert_eq!(checked.path, "dist");
         // A read never installs bytes or invalidates an unrelated captured preview.
         let current = manager.catalog().unwrap();
         assert_eq!(

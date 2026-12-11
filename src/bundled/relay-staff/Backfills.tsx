@@ -21,11 +21,13 @@ type Control = Extract<StaffRequest, { route: "controlBackfill" }>;
 /**
  * The actions the relay applies from each state (docs/data-backfills.md).
  * Validate also needs a started row: one with no bound has nothing to check.
+ * A `validating` row offers no Validate: the worker's validation holds the
+ * lock, so the relay would answer that another validation is running.
  */
 const ACTIONS: Record<BackfillState, BackfillAction[]> = {
   pending: ["start"],
   running: ["pause", "validate"],
-  validating: ["pause", "validate"],
+  validating: ["pause"],
   paused: ["resume", "validate"],
   blocked: ["retry", "validate"],
   failed: ["retry", "validate"],

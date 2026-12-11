@@ -3992,11 +3992,12 @@ it("a validation answer that a resend cannot change settles at once", async () =
   );
 });
 
-it("a backfill that never started offers no Validate, and a deferred retry shows its time", async () => {
+it("a backfill that never started or is validating offers no Validate, and a deferred retry shows its time", async () => {
   routes.listBackfills = () =>
     ok({
       backfills: [
         backfillRow({ id: "a", state: "failed", startedAt: null }),
+        backfillRow({ id: "c", state: "validating" }),
         backfillRow({
           id: "b",
           state: "running",
@@ -4011,6 +4012,10 @@ it("a backfill that never started offers no Validate, and a deferred retry shows
   ).toBeInTheDocument();
   expect(
     screen.queryByRole("button", { name: "Validate a" }),
+  ).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Pause c" })).toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Validate c" }),
   ).not.toBeInTheDocument();
   expect(screen.getByText(/Next retry/)).toBeInTheDocument();
 });

@@ -744,6 +744,7 @@ const relayState = (
   totals,
   carried: true,
   mutesMoved: true,
+  healed: false,
   rows: new Map(rows.map((row, index) => [String(index), row as ActivityRow])),
 });
 
@@ -822,6 +823,7 @@ it("on /buzz/v1, a left-out channel takes off only its unread mentions, once the
     totals: relayTotals({ channel: 1, thread: 1, mention: 3 }),
     carried: true,
     mutesMoved: true,
+    healed: false,
     rows: new Map([
       row({ kind: "channel", id: "c", channelId: "c", unread: true }),
       row({ kind: "thread", id: THREAD, channelId: "c", unread: true }),

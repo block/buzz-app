@@ -2103,6 +2103,8 @@ export function createReadState({
     state: () => state,
     localUnread: (key: string) => ownValue(journal?.localUnread, key),
     localUnreadKeys: () => Object.keys(journal?.localUnread ?? {}),
+    /** The frontiers this installation advanced itself, never a peer's. */
+    own: (): Readonly<Record<string, number>> => journal?.own ?? {},
     /** A mark's saved covering context, while it is still the saved mark. */
     localCover: (key: string) => journal && coverOf(journal, key),
     /** A key's saved synced mark-unread stamp: a newer one fences reading. */

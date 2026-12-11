@@ -534,17 +534,27 @@ test("clear forgets which rows the relay answered unread", async () => {
   expect(read).not.toHaveBeenCalled();
 });
 
-test("clear keeps the carryover and mute flags, saved, for a restart", async () => {
+test("clear keeps the carryover, mute and heal flags, saved, for a restart", async () => {
   const { store, storage, relay } = loaded();
   await store.sync();
   store.settleCarryover();
+  store.settleHeal();
+  expect(store.readThisStart()).toBe(true);
   store.clear();
-  expect(storage.value).toEqual({ v: 1, carried: true, mutesMoved: false });
+  expect(store.readThisStart()).toBe(false);
+  expect(storage.value).toEqual({
+    v: 1,
+    carried: true,
+    mutesMoved: false,
+    healed: true,
+  });
   const restarted = createActivityStore({ host: relay.host, storage });
   expect(restarted.snapshot()).toMatchObject({
     status: "empty",
     carried: true,
+    healed: true,
   });
+  expect(restarted.carriedBefore).toBe(true);
 });
 
 test("an unknown mark gives way to a later one for its scope applied in the same drain", async () => {
@@ -692,9 +702,15 @@ test("Clear cache forgets the saved list but keeps the carryover and mute flags"
     totals: totals({ channel: 1 }),
     carried: true,
     mutesMoved: false,
+    healed: true,
   });
   await purge();
-  expect(storage.load()).toEqual({ v: 1, carried: true, mutesMoved: false });
+  expect(storage.load()).toEqual({
+    v: 1,
+    carried: true,
+    mutesMoved: false,
+    healed: true,
+  });
   // With neither flag set, nothing is left.
   storage.save({ v: 1, marker: "1.0", rows: [], totals: totals() });
   await purge();

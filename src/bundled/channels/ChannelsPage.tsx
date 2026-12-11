@@ -1236,7 +1236,7 @@ function ChannelWorkspace({
       current?.cached ||
       !navigation ||
       !requestedMessage ||
-      requestedThread === requestedMessage ||
+      requestedThread ||
       requestedInChannel ||
       !currentId ||
       navigation.signal.aborted
@@ -1270,15 +1270,15 @@ function ChannelWorkspace({
   ]);
   // A live connection can still be confirming its restored membership. Keep
   // the pending intent; an exact reader cannot use display-only authority.
+  // A thread hint opens the thread at once instead of waiting for the channel
+  // head: the thread reads its own root and reports the real one.
   const exact = useMemo(
     () =>
       cached || current?.cached
         ? undefined
         : navigation && requestedInChannel
           ? { request: navigation, inTimeline: true }
-          : navigation &&
-              requestedMessage &&
-              requestedThread === requestedMessage
+          : navigation && requestedMessage && requestedThread
             ? { request: navigation, inTimeline: false }
             : exactOpening?.request === navigation
               ? exactOpening

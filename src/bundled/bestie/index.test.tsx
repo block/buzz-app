@@ -2,7 +2,7 @@
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { composerDOMFixture } from "../../features/messages/composer-testing";
 import { deferred } from "../builderlab/test-helpers";
 import type { Agent } from "../../features/agents/service";
@@ -12,6 +12,8 @@ import {
 } from "../../features/solo/default-agent";
 import { relayPartition } from "../../features/relay/partition";
 import { readView } from "../../shared/view-state";
+import * as stable from "../../../tests/fixtures/stable-v1.0.14-unfinished/unfinished";
+import { localStore, UNFINISHED_KEY } from "../../features/agents/store";
 import { providerNamed } from "../../features/agents/provider-name";
 import { bestieFixture, cleanups, COMMUNITY } from "./testing";
 
@@ -143,6 +145,104 @@ it("lets a first agent finished in Agents under a replacement key ask for its gr
   expect((await h.agents.finish(lost)).pubkey).toBe(replacement);
   expect(receipt(replacement)).toEqual({ channel: null });
   expect(providerNamed(scope)).toEqual([replacement]);
+});
+
+describe("a first agent's creation retried after Stable rewrote its setup", () => {
+  const firstKey = "a1".repeat(32);
+  const ordinaryKey = "c3".repeat(32);
+  const registered: { key: string; first: boolean }[] = [];
+  const provider =
+    (attested: () => boolean) => (path: string, body: unknown) => {
+      const request = body as {
+        idempotency_key?: string;
+        first_agent?: boolean;
+      };
+      if (path === "register-agent") {
+        registered.push({
+          key: request.idempotency_key ?? "",
+          first: !!request.first_agent,
+        });
+        const made = request.first_agent ? firstKey : ordinaryKey;
+        return { status: 1, agent_id: `id-${made}`, agent_pubkey: made };
+      }
+      if (path === "attest-agent") return { status: attested() ? 1 : 99 };
+      if (path === "update-agent" || path === "get-owner-welcome") return {};
+      return undefined;
+    };
+  const create = (
+    h: Awaited<ReturnType<typeof bestieFixture>>,
+    firstAgent: boolean,
+  ) => {
+    const type = h.agents.types().find((item) => item.remote);
+    if (!type) throw new Error("Missing Builderlab type");
+    return h.agents.create({
+      type: type.key,
+      name: "My agent",
+      ...(firstAgent ? { firstAgent: true as const } : {}),
+      config: {
+        instructions: "",
+        modelId: "model-a",
+        reasoningEffort: "low",
+        subject: "owner",
+      },
+    });
+  };
+  /** Leaves an ordinary and a first agent's setup of one name unfinished,
+   * then restarts after Stable rewrote them. */
+  const restartAfterStable = async () => {
+    registered.length = 0;
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    const before = await bestieFixture(native.invoke, {
+      builderlab: provider(() => false),
+    });
+    await expect(create(before, false)).rejects.toThrow("not confirmed");
+    await expect(create(before, true)).rejects.toThrow("not confirmed");
+    for (const dispose of cleanups.splice(0).reverse()) await dispose();
+    const store = localStore();
+    await stable.writeUnfinished(store, stable.readUnfinished(store));
+    expect(stable.readUnfinished(store)).toEqual([
+      expect.objectContaining({ pubkey: ordinaryKey }),
+      expect.objectContaining({ pubkey: firstKey }),
+    ]);
+    expect(store.get(UNFINISHED_KEY)).not.toContain("firstAgent");
+    const firstRequest = registered.find((entry) => entry.first)?.key;
+    registered.length = 0;
+    const after = await bestieFixture(native.invoke, {
+      builderlab: provider(() => true),
+      identity: before.identity,
+    });
+    return { after, store, firstRequest };
+  };
+
+  it("replays the original request and resumes the original agent, keeping the ordinary setup", async () => {
+    const { after, store, firstRequest } = await restartAfterStable();
+    expect((await create(after, true)).pubkey).toBe(firstKey);
+    expect(registered).toEqual([{ key: firstRequest, first: true }]);
+    const scope = relayPartition(COMMUNITY, after.viewer);
+    expect(readView(scope, `bestie-first-agent.v1:${firstKey}`, null)).toEqual({
+      channel: null,
+    });
+    expect(stable.readUnfinished(store)).toEqual([
+      expect.objectContaining({ pubkey: ordinaryKey }),
+    ]);
+  });
+
+  it("sends no fresh registration once the original request is too old to replay, and Finish setup attests the original agent", async () => {
+    const { after, store } = await restartAfterStable();
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 7 * 86_400_000);
+    await expect(create(after, true)).rejects.toThrow(
+      "cannot be retried safely",
+    );
+    expect((await after.agents.finish(firstKey)).pubkey).toBe(firstKey);
+    expect(registered).toEqual([]);
+    const scope = relayPartition(COMMUNITY, after.viewer);
+    expect(readView(scope, `bestie-first-agent.v1:${firstKey}`, null)).toEqual({
+      channel: null,
+    });
+    expect(stable.readUnfinished(store)).toEqual([
+      expect.objectContaining({ pubkey: ordinaryKey }),
+    ]);
+  });
 });
 
 it("opens the existing new-agent dialog from the chooser", async () => {

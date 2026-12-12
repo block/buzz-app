@@ -20,18 +20,9 @@ const KEY = "solo:default-agent";
 // agent picked for them. They stay on this device and never write the
 // account's.
 const LAST = "solo:last-agent";
-// Each confirmed account save, broadcast to this device's other windows as
-// `{ agent, at }`, even when unchanged. It is newer than an account read
-// begun before `at`, so it overrides one. Older builds never write it.
-const CONFIRMED = "solo:bestie-confirmed";
 type Account = NonNullable<RelaySession["mainAgent"]>;
 /** What reading the Bestie needs: the account record, when there is one. */
 type BestieSession = { mainAgent?: RelaySession["mainAgent"] };
-// When each account's latest read began, which a broadcast must be newer than.
-const readStarted = new WeakMap<Account, number>();
-function confirm(scope: string, agent: string | null) {
-  writeView(scope, CONFIRMED, { agent, at: Date.now() });
-}
 const adopted = new WeakMap<Account, Promise<void>>();
 const revisions = new WeakMap<Account, number>();
 const revision = (account: Account) => revisions.get(account) ?? 0;
@@ -54,6 +45,9 @@ const known = new WeakSet<Account>();
 // here. A read that found no record leaves an account out.
 const recorded = new WeakSet<Account>();
 const saving = new WeakMap<Account, number>();
+// The choice each account's latest save here is writing, which this window
+// shows until it settles, whatever another window caches meanwhile.
+const pendingChoice = new WeakMap<Account, string | null>();
 // Accounts with an agent's Bestie change in progress.
 const changing = new WeakSet<Account>();
 const listeners = new Set<() => void>();
@@ -66,12 +60,12 @@ function remember(account: Account, agent: string | undefined) {
   notifySaved();
 }
 /** Saves `agent`, or none, to the account; its choice is known once saved. */
-async function save(account: Account, scope: string, agent: string | null) {
+async function save(account: Account, agent: string | null) {
   saving.set(account, (saving.get(account) ?? 0) + 1);
+  pendingChoice.set(account, agent);
   for (const listener of listeners) listener();
   try {
     await account.write(agent);
-    confirm(scope, agent);
     // Known with its value, before it stops counting as pending.
     saved.set(account, agent ?? undefined);
     // A failed choice after this falls back to it, not to an older read.
@@ -145,7 +139,7 @@ export async function chooseDefaultAgent(
   if (!account) return;
   const attempt = advance(account);
   try {
-    await save(account, scope, pubkey);
+    await save(account, pubkey);
   } catch {
     // Initial-read recovery must not replace an already settled account choice.
     if (revision(account) === attempt && !saved.has(account)) {
@@ -182,7 +176,7 @@ export async function clearDefaultAgent(session: RelaySession, scope: string) {
   if (!account) return;
   const attempt = advance(account);
   try {
-    await save(account, scope, null);
+    await save(account, null);
   } catch {
     if (revision(account) === attempt) {
       if (previous) setDefaultAgent(scope, previous);
@@ -302,7 +296,6 @@ export async function clearDeletedDefaultAgent(
     explicit.add(account);
     const attempt = advance(account);
     const next = await account.clear(pubkey);
-    confirm(scope, next ?? null);
     if (revision(account) === attempt) {
       const local = chosenAgent(scope);
       if (local === undefined || local === pubkey) cache(scope, next ?? null);
@@ -331,7 +324,6 @@ function adopt(account: Account, scope: string) {
   let pending = adopted.get(account);
   if (!pending) {
     const started = revision(account);
-    readStarted.set(account, Date.now());
     pending = account.read().then(
       (record) => {
         const agent = record ?? undefined;
@@ -498,46 +490,38 @@ export function useChosenAgent(scope: string) {
   return useStored(scope, chosenAgent, KEY);
 }
 
-function confirmedAgent(scope: string) {
-  const value = readView<unknown>(scope, CONFIRMED, null);
-  if (!value || typeof value !== "object") return undefined;
-  const { agent, at } = value as { agent?: unknown; at?: unknown };
-  if (typeof at !== "number") return undefined;
-  if (agent !== null && typeof agent !== "string") return undefined;
-  return `${at} ${agent ?? ""}`;
-}
-
 /** The viewer's Bestie as new chats read it. Without an account, this
- * device's choice. With one: while a choice here is saving, that choice;
- * else a choice another window confirmed after this one's account read began;
- * else the account's record once read, or this device's cached choice when it
- * couldn't be. Settled once the account read has. */
+ * device's choice. With one, while a choice here is saving, that choice, so it
+ * applies at once; else the account's record once read, or this device's
+ * cached choice when it couldn't be. A change another open window makes shows
+ * here at the next session's read. Settled once the account read has. */
 function useBestie(session: BestieSession, scope: string) {
   const account = session.mainAgent;
   const adoption = useAdopted(session, scope);
   const chosen = useChosenAgent(scope);
-  const confirmed = useStored(scope, confirmedAgent, CONFIRMED);
   const stateSnapshot = () =>
     !account
       ? "none"
       : saving.get(account)
         ? "saving"
-        : `${known.has(account) ? "known" : "unknown"} ${readStarted.get(account) ?? 0}`;
+        : known.has(account)
+          ? "known"
+          : "unknown";
   const state = useSyncExternalStore(
     subscribeSaved,
     stateSnapshot,
     stateSnapshot,
   );
-  const bestie = (() => {
-    if (!account || state === "saving") return chosen;
-    const [knownState, started] = state.split(" ");
-    if (confirmed !== undefined) {
-      const [at, agent] = confirmed.split(" ");
-      if (Number(at) > Number(started)) return agent || undefined;
-    }
-    return knownState === "known" ? adoption.agent : chosen;
-  })();
-  return { read: adoption.read, chosen, bestie };
+  return {
+    read: adoption.read,
+    chosen,
+    bestie:
+      state === "known"
+        ? adoption.agent
+        : state === "saving" && account
+          ? (pendingChoice.get(account) ?? undefined)
+          : chosen,
+  };
 }
 
 type Candidates = Pick<

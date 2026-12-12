@@ -490,36 +490,6 @@ it("an older build's automatic pick in the Bestie cache never outranks the agent
   expect(account.write).not.toHaveBeenCalled();
 });
 
-it("a Bestie another window confirms wins here, even one this device already cached", async () => {
-  const { account, Selection } = accountSession(null);
-  render(<Selection />);
-  await act(async () => account.resolve());
-  act(() => {
-    rememberStartedAgent("account", "b".repeat(64));
-  });
-  expect(screen.getByRole("status").textContent).toBe("Second");
-  // An older build cached First before the other window chose it.
-  act(() => otherWindowWrites("account", "a".repeat(64)));
-  expect(screen.getByRole("status").textContent).toBe("Second");
-  act(() =>
-    otherWindowWrites(
-      "account",
-      { agent: "a".repeat(64), at: Date.now() + 1 },
-      "solo:bestie-confirmed",
-    ),
-  );
-  expect(screen.getByRole("status").textContent).toBe("First");
-  // Removing it there brings back the agent last started with.
-  act(() =>
-    otherWindowWrites(
-      "account",
-      { agent: null, at: Date.now() + 2 },
-      "solo:bestie-confirmed",
-    ),
-  );
-  expect(screen.getByRole("status").textContent).toBe("Second");
-});
-
 it("a choice confirmed here outlasts an older build's cache write and the late first read", async () => {
   const { account, session, Selection } = accountSession(null);
   render(<Selection />);
@@ -530,15 +500,25 @@ it("a choice confirmed here outlasts an older build's cache write and the late f
   expect(screen.getByRole("status").textContent).toBe("Second");
 });
 
-it("a confirmation left by an earlier session doesn't override this one's account read", async () => {
-  otherWindowWrites(
-    "account",
-    { agent: "a".repeat(64), at: Date.now() - 1000 },
-    "solo:bestie-confirmed",
-  );
-  const { account, Selection } = accountSession("b".repeat(64));
+it("a choice still saving here wins over what another window caches meanwhile", async () => {
+  const { account, session, Selection } = accountSession(null);
   render(<Selection />);
   await act(async () => account.resolve());
+  let finish!: () => void;
+  account.write.mockImplementationOnce(
+    () => new Promise<void>((resolve) => (finish = resolve)),
+  );
+  let saving!: Promise<void>;
+  act(() => {
+    saving = chooseDefaultAgent(session, "account", "b".repeat(64));
+  });
+  expect(screen.getByRole("status").textContent).toBe("Second");
+  act(() => otherWindowWrites("account", "a".repeat(64)));
+  expect(screen.getByRole("status").textContent).toBe("Second");
+  await act(async () => {
+    finish();
+    await saving;
+  });
   expect(screen.getByRole("status").textContent).toBe("Second");
 });
 

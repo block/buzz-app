@@ -987,26 +987,18 @@ function otherWindowWrites(
     }),
   );
 }
-it("a Bestie saved in another window during this window's first account read wins over the agent this one starts with", async () => {
+it("a chat started while another window saves a Bestie never replaces that Bestie", async () => {
   const test = setup(),
     onStarted = vi.fn(),
     user = userEvent.setup();
   let record: string | null = null;
-  let finishFirst!: (value: string | null) => void;
-  const read = vi
-    .fn<() => Promise<string | null>>()
-    // The first read began before the other window's save and answers late.
-    .mockImplementationOnce(
-      () => new Promise((resolve) => (finishFirst = resolve)),
-    )
-    .mockImplementation(async () => record);
-  const session = {
-    ...test.session,
-    mainAgent: { read, write: vi.fn() },
-  } as unknown as RelaySession;
-  const view = (agent?: string) => (
+  const account = () => ({ read: async () => record, write: vi.fn() });
+  const session = (mainAgent: ReturnType<typeof account>) =>
+    ({ ...test.session, mainAgent }) as unknown as RelaySession;
+  const first = session(account());
+  const view = (current: RelaySession, agent?: string) => (
     <SoloDraft
-      session={session}
+      session={current}
       scope="test"
       agent={agent}
       extensions={withPill}
@@ -1014,26 +1006,22 @@ it("a Bestie saved in another window during this window's first account read win
       onFailed={vi.fn()}
     />
   );
-  // Search opens a chat with Outside agent while the account is read.
-  const first = render(view("b".repeat(64)));
+  // Search opens a chat with Outside agent; meanwhile another window saves
+  // Member agent as Bestie, caching it on this device too.
+  const opened = render(view(first, "b".repeat(64)));
   await waitFor(() => expect(sendingTo("Outside agent")).toBeInTheDocument());
-  // The other window saves Member agent and confirms it once saved.
   await act(async () => {
     record = "a".repeat(64);
     otherWindowWrites("test", "a".repeat(64));
-    otherWindowWrites(
-      "test",
-      { agent: "a".repeat(64), at: Date.now() + 1 },
-      "solo:bestie-confirmed",
-    );
   });
-  await act(async () => finishFirst(null));
   await user.type(screen.getByRole("textbox"), "Hello");
   await user.click(screen.getByRole("button", { name: "Send message" }));
   await waitFor(() => expect(onStarted).toHaveBeenCalledOnce());
-  first.unmount();
-  render(view());
+  opened.unmount();
+  // The next session reads the account, and its Bestie still wins.
+  render(view(session(account())));
   await waitFor(() => expect(sendingTo("Member agent")).toBeInTheDocument());
+  expect(readView("test", "solo:default-agent", null)).toBe("a".repeat(64));
 });
 it("a refused start whose text names only a reference gives the pill's chosen agent back", async () => {
   const test = setup(),

@@ -348,6 +348,7 @@ fn main() {
             "terminal_resize",
             "terminal_close",
             "terminal_close_owner",
+            "terminal_font_families",
             "update_restart",
             "update_channels",
             "update_channel_check",

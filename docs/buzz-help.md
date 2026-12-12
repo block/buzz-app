@@ -697,6 +697,15 @@ timer wake-up with `wake_cancel`. The list lives in memory and is gone when the
 app quits.
 **Settings → Plugins → Attention** turns it off for all your local agents;
 mentions still work.
+Buzz moves an agent's Attention to its community by itself, once, and the
+community's copy is the one that counts from then on. While it moves,
+edits to its Attention wait or are refused until the move finishes,
+which may take a restart; its watches and timers keep running meanwhile. If
+another device moved it there first, the agent
+switches to that copy and this device's differences are dropped. A move that
+stops tries again after an edit here, when the community reconnects, or after
+Buzz restarts. Removing an agent from a community removes its Attention there
+too. While it loads from the community, its watches and timers wait.
 
 ## Saved
 

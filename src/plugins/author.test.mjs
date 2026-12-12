@@ -559,6 +559,24 @@ export function apply(ctx: Context) {
   const missing: PanelWorkspaceItem = { id: "page", label: "Page" };
   const picture: ImageViewerProps = { src: "https://example.test/a.png", name: "A", onClose: () => {} };
   React.createElement(ctx.conversation.ui.ImageViewer, picture);
+  const supportsActionHeaderRef: true | undefined = ctx.conversation.ui.Message.supportsActionHeaderRef;
+  // @ts-expect-error Older hosts omit supportsActionHeaderRef; callers must check === true.
+  const alwaysSupportsActionHeaderRef: true = ctx.conversation.ui.Message.supportsActionHeaderRef;
+  if (ctx.conversation.ui.Message.supportsActionHeaderRef === true) {
+    const headingRef: { current: HTMLElement | null } = { current: null };
+    const messageProps: Parameters<typeof ctx.conversation.ui.Message>[0] = {
+      row: { id: "m1", channelId: "c1", authorId: "a1", content: "Hello", createdAt: 1, mentions: [], participants: [], reactions: [], replyCount: 0, attachments: [] },
+      scope: "example",
+      profile: undefined,
+      day: false,
+      retry: undefined,
+      media: (url) => url,
+      onOpenLink: () => false,
+      actionHeaderRef: headingRef,
+    };
+    React.createElement(ctx.conversation.ui.Message, messageProps);
+  }
+  void [supportsActionHeaderRef, alwaysSupportsActionHeaderRef];
   // @ts-expect-error The caller owns closing.
   const unclosable: ImageViewerProps = { src: "https://example.test/a.png" };
   void [bad, missing, unclosable];

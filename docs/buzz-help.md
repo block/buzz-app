@@ -560,13 +560,11 @@ if that desktop app is up and running.
 Huddles need the desktop app. The headphone button in a channel or DM header
 starts or joins one. Codex agents have voice, and Goose agents can too. Your
 running agent joins when it's a member of the huddle: starting a huddle in its
-DM adds it, and otherwise you add it from the huddle's members. Transcripts post
-in the huddle's room. An agent answers a typed mention in the huddle's chat in
-that message's thread: select the reply count under the message to read it in
-the chat panel. Each Codex agent's **Huddle voice** setting picks its
-voice. An agent hears whatever your microphone picks up, including people near
-you, and audio sent just before someone leaves can be credited to whoever takes
-their place.
+DM adds it, and otherwise you add it from the huddle's members. A Codex agent can reuse its session in the conversation where the Huddle started. If you leave while it's working there, Codex can finish and reply in that conversation.
+
+Huddle transcripts go to the Huddle room. When Codex reuses its originating session in a DM, private Solo chat, or private channel, it skips saving voice transcripts in the room. An agent answers a typed mention in Huddle chat in that message's thread. Select the reply count under the message to read it in the chat panel.
+
+Each Codex agent's **Huddle voice** setting picks its voice. An agent hears whatever your microphone picks up, including people near you, and audio sent just before someone leaves can be credited to whoever takes their place.
 
 On macOS 14 or later, pressing the stem of AirPods or Beats mutes and unmutes
 the huddle like the mute button, and both play the system's mute sounds. The
@@ -587,6 +585,10 @@ availability. Existing calls keep their settings until rejoin. Turning voice off
 ends them. Starting a huddle in a Goose agent's DM adds it only while the switch
 is on. Typed messages in the same conversation wait until Goose leaves voice.
 Each spoken line posts to the transcript after a second of quiet.
+
+If joining interrupts a Codex agent's typed work, it continues in the same
+session once the voice seat opens. Closing the Huddle lets that work finish.
+Use **Stop** on the work to cancel it.
 
 ## Workflows
 

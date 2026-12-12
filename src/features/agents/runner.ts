@@ -1422,6 +1422,8 @@ export class AgentRunners {
     const team = this.host.team(agent.key);
     seat.signal.throwIfAborted();
     const ownerName = this.host.displayName(agent, agent.owner) ?? agent.owner;
+    const scope = this.host.scope(agent);
+    const { channelId, root } = seat.conversation;
     return voice({
       ...seat,
       agent,
@@ -1429,16 +1431,59 @@ export class AgentRunners {
       revisions: start.revisions,
       ...(start.synced && { synced: start.synced }),
       ...(team && { team }),
+      ...(scope &&
+        seat.resumeOnClose && {
+          beginWork: (turnId, stop) => {
+            if (seat.signal.aborted) return;
+            const channel = this.host.channel(agent, {
+              tags: [["h", channelId]],
+            });
+            const solo = channel?.channelType === "solo";
+            const thread = root && !solo && channel?.channelType !== "dm";
+            const soloChat =
+              solo &&
+              !channel.cached &&
+              !channel.pending &&
+              !channel.metadataPending;
+            const conversationName = channel?.name?.trim();
+            const work = this.host.activity.begin({
+              scope,
+              agent: agent.pubkey,
+              channelId,
+              messageId: turnId,
+              syntheticMessage: true,
+              threadRootId: root ?? turnId,
+              sourceRootId: thread ? root : null,
+              ...(thread && { thread: true }),
+              ...(soloChat && { soloChat: true }),
+              ...(soloChat && conversationName && { conversationName }),
+            });
+            work.step("Working on a spoken request");
+            work.interruptible(stop);
+            return () => work.remove();
+          },
+        }),
       async transcript(speaker, text) {
-        if (seat.signal.aborted || !text.trim()) return;
+        if (
+          seat.signal.aborted ||
+          !text.trim() ||
+          seat.mayPublishTranscript?.() === false
+        )
+          return;
         const name = speaker === "owner" ? ownerName : agent.name;
         await handle.publish(
           {
             kind: 9,
             content: `${name} (transcribed by ${agent.name}): ${text}`,
-            tags: [["h", seat.conversation.channelId]],
+            tags: [
+              ["h", seat.transcriptChannel ?? seat.conversation.channelId],
+            ],
           },
-          () => seat.signal.throwIfAborted(),
+          () => {
+            seat.signal.throwIfAborted();
+            if (seat.mayPublishTranscript?.() === false)
+              throw new Error("The Huddle transcript destination changed.");
+          },
         );
       },
     });

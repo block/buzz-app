@@ -82,6 +82,8 @@ let channel: BroadcastChannel | undefined;
 /** In main: when Pop out was asked, and whether input in main followed. */
 let opening: { busy: boolean } | undefined;
 let mainOpener: ((target: unknown) => void) | undefined;
+/** In main: the community last asked for, until the side window shows it. */
+let wanted: string | undefined;
 /** In the side window: shows a community, and one asked for before it could. */
 let scopeOpener: ((scope: string) => void) | undefined;
 let pendingScope =
@@ -140,8 +142,16 @@ if (typeof BroadcastChannel !== "undefined" && typeof window !== "undefined") {
       // Only a Pop out may bring it forward, not a reload of the side window.
       post({ type: "settle", busy: opening ? opening.busy : true });
       opening = undefined;
-    } else if (message.type === "open") setOpen(true, message.scope);
-    else if (message.type === "closed") setOpen(false);
+    } else if (message.type === "open") {
+      setOpen(true, message.scope);
+      // Asked for while the side window was still starting: tell it now.
+      if (wanted && message.scope !== wanted)
+        post({ type: "show", scope: wanted });
+      else wanted = undefined;
+    } else if (message.type === "closed") {
+      setOpen(false);
+      wanted = undefined;
+    }
   };
   if (secondaryWindow) {
     // Main reacts to the window opening (its sidebar changes) and can take
@@ -215,6 +225,7 @@ export const sideWindow = {
       focusSelf();
       return true;
     }
+    wanted = scope;
     if (open && scope && shown !== scope) post({ type: "show", scope });
     if (!open) opening = { busy: false };
     if (isTauri()) {

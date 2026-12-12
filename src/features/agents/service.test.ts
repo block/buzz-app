@@ -12682,6 +12682,146 @@ describe("a turn closing or reloading the app stopped", () => {
         vi.useRealTimers();
       }
     });
+    it("asks when another copy held the agent mid-read and handed it back", async () => {
+      const asked = ownerMessage("saved", "Echo, go on", nowSeconds(), [
+        ["p", bot],
+      ]);
+      const storage = auto(memoryStorage());
+      await writeInterrupted(storage, bot, { [asked.id]: "saved" });
+      let confirm!: () => void;
+      vi.useFakeTimers();
+      try {
+        const app = await setup({
+          storage,
+          identities: [echo],
+          resumes: true,
+          history: [asked],
+          answer: ({ workingUntil }) => workingUntil(working()),
+          extend: ({ session }) => {
+            const resolve = session.channels.resolve;
+            if (!resolve) throw new Error("No channel resolve");
+            vi.mocked(resolve).mockImplementationOnce(
+              () =>
+                new Promise<never>((done) => {
+                  confirm = () => done(undefined as never);
+                }),
+            );
+          },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(confirm).toBeDefined();
+        // Another copy holds Echo, and may run the turn; then hands it back,
+        // all before the read settles.
+        app.native.claim.mockResolvedValue(false);
+        await vi.advanceTimersByTimeAsync(60_000);
+        app.native.claim.mockResolvedValue(true);
+        await vi.advanceTimersByTimeAsync(60_000);
+        confirm();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(app.run).not.toHaveBeenCalled();
+        expect(names(app.service.snapshot().interrupted)).toEqual(["Echo"]);
+        expect(readInterrupted(app.storage)).toEqual({
+          [bot]: { [asked.id]: "saved" },
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+    it("asks when another copy held the agent, seen in its other community, mid-read", async () => {
+      const asked = ownerMessage("saved", "Echo, go on", nowSeconds(), [
+        ["p", bot],
+      ]);
+      const storage = auto(memoryStorage());
+      await writeInterrupted(storage, bot, { [asked.id]: "saved" });
+      let confirm!: () => void;
+      vi.useFakeTimers();
+      try {
+        const app = await setup({
+          storage,
+          identities: [
+            echo,
+            {
+              ...echo,
+              relay: "wss://other.example.test",
+              home: echo.relay,
+            },
+          ],
+          resumes: true,
+          history: [asked],
+          answer: ({ workingUntil }) => workingUntil(working()),
+          extend: ({ session }) => {
+            const resolve = session.channels.resolve;
+            if (!resolve) throw new Error("No channel resolve");
+            vi.mocked(resolve).mockImplementationOnce(
+              () =>
+                new Promise<never>((done) => {
+                  confirm = () => done(undefined as never);
+                }),
+            );
+          },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(confirm).toBeDefined();
+        // Only the claim for its other community, the second each tick, sees
+        // another copy hold it.
+        const claims: string[] = [];
+        app.native.claim.mockImplementation(async (pubkey: string) => {
+          claims.push(pubkey);
+          return claims.length !== 2;
+        });
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(claims.length).toBeGreaterThan(1);
+        app.native.claim.mockResolvedValue(true);
+        await vi.advanceTimersByTimeAsync(60_000);
+        confirm();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(app.run).not.toHaveBeenCalled();
+        expect(names(app.service.snapshot().interrupted)).toEqual(["Echo"]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+    it("asks when another copy held the agent during its check and handed it back", async () => {
+      const asked = ownerMessage("saved", "Echo, go on", nowSeconds(), [
+        ["p", bot],
+      ]);
+      const local = auto(memoryStorage());
+      await writeInterrupted(local, bot, { [asked.id]: "saved" });
+      let open!: () => void;
+      const gate = new Promise<void>((done) => {
+        open = done;
+      });
+      const storage: AgentStore = {
+        ...local,
+        read: async (key) => {
+          if (key === `${AUTO_RESUMED_PREFIX}${bot}`) await gate;
+          return local.read(key);
+        },
+      };
+      vi.useFakeTimers();
+      try {
+        const app = await setup({
+          storage,
+          identities: [echo],
+          resumes: true,
+          history: [asked],
+          answer: ({ workingUntil }) => workingUntil(working()),
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(names(app.service.snapshot().interrupted)).toEqual([]);
+        // Another copy holds Echo while the check reads, then hands it back.
+        app.native.claim.mockResolvedValue(false);
+        await vi.advanceTimersByTimeAsync(60_000);
+        app.native.claim.mockResolvedValue(true);
+        await vi.advanceTimersByTimeAsync(60_000);
+        open();
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        expect(app.run).not.toHaveBeenCalled();
+        expect(names(app.service.snapshot().interrupted)).toEqual(["Echo"]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
     it("tries again once custody that was unknown mid-read is held", async () => {
       const asked = ownerMessage("saved", "Echo, go on", nowSeconds(), [
         ["p", bot],

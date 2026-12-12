@@ -3172,6 +3172,13 @@ export class AgentsService extends Service implements Agents {
     for (const agent of fresh) this.autoSaving.add(agent.key);
     const turns = (agent: Agent) =>
       Object.keys(runners.interruptedTurns(agent.key));
+    // Another copy that held an agent during the check, even if this one
+    // holds it again, may have run its turns.
+    const generations = new Map(
+      fresh.map((agent) => [agent.key, runners.custodyGeneration(agent.key)]),
+    );
+    const moved = (key: AgentKey) =>
+      runners.custodyGeneration(key) !== generations.get(key);
     // Another copy may have held these agents since this one started, and
     // resumed or finished their turns, or the owner may have turned the
     // setting off there: check what is saved now. An agent with a turn no
@@ -3218,12 +3225,13 @@ export class AgentsService extends Service implements Agents {
       for (const agent of fresh) {
         this.autoSaving.delete(agent.key);
         // Another copy took it during the check: considered again once held.
+        // One already held again asks, as that copy may have run its turns.
         if (!runners.runs(agent.key)) this.autoTried.delete(agent.key);
       }
       const still = runners.interrupted();
       const keys = resuming
         .map((agent) => agent.key)
-        .filter((key) => still.has(key) && runners.runs(key));
+        .filter((key) => still.has(key) && runners.runs(key) && !moved(key));
       if (on && keys.length && autoResumes(this.storage)) {
         // Follow-ups in a chat these agents resume in, shared with an agent
         // that asks, wait for the owner's Send rather than for these turns.

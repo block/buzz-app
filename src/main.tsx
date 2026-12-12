@@ -3,6 +3,7 @@
 import "./shared/styles/globals.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { isTauri } from "@tauri-apps/api/core";
 import { createServices } from "./app/services";
 import { loadAgentStorage } from "./features/agents/state";
 import { App } from "./app/App";
@@ -21,6 +22,11 @@ import {
 
 // React dev builds otherwise fill the User Timing buffer without limit.
 if (import.meta.env.DEV) clearReactDevMeasures();
+
+// WebKitGTK blurs on the CPU, so the Linux desktop drops backdrop blur
+// (globals.css) rather than lag whenever a dialog sits over glass.
+if (isTauri() && /Linux/i.test(navigator.platform))
+  document.documentElement.dataset.backdropBlur = "off";
 
 const container = document.getElementById("root");
 

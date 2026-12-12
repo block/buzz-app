@@ -743,3 +743,11 @@ body:has(.shell-header[data-integrated-window-controls]) .buzz-toast-viewport {
   background-color: var(--surface-sidebar-selected);
   color: var(--text-sidebar-selected);
 }
+
+/* WebKitGTK repaints backdrop-filter on the CPU, so on Linux desktop a dialog
+ * over glass held the compositor at a full core and lagged. There the glass
+ * keeps its tint without the blur. Set in main.tsx. */
+:root[data-backdrop-blur="off"] :is(*, *::before, *::after) {
+  /* biome-ignore lint/complexity/noImportantStyles: Must beat every glass recipe, layered or not. */
+  backdrop-filter: none !important;
+}

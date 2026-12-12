@@ -601,6 +601,15 @@ Declare in `manifest.json` the commands, processes, network origins and files yo
 
 Other grants (`mcp`, `managedFiles`, `publicImages`, `publicPages`, `agentHooks`, `agentPromptSections`, `deviceSettingWrites`) are in the types. A host that doesn't know a `host` field refuses the whole manifest.
 
+## Reaction pickers
+
+A conversation tool's `reactionComponent` receives optional `channelId` on
+message reactions. Older hosts and non-reaction choosers omit it. Use it for
+channel-scoped discovery only; `scope` identifies the community, not a channel.
+Forward props when wrapping another picker so it keeps that context. Send the
+explicit user's choice through `select(emoji)`; the host retains the target and
+owns reaction permissions and delivery. Do not infer the target from the DOM.
+
 ## UI
 
 - The host supplies the shell, navigation, error boundaries, and the outer surface of panels and Settings. Don't add your own page frame, overlays, global styles or theme. Panels sit in a host card, so render only the body. Pages own their padding and scrolling.

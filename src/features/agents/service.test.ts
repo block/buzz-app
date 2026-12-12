@@ -1,4 +1,9 @@
 import { createHuddleVoices } from "../huddle/voice";
+import {
+  createInstallSchedule,
+  INSTALL_SCHEDULE_KEY,
+} from "../updates/schedule";
+import type { Updates } from "../updates/updates";
 import type { McpList } from "./mcp-servers";
 import type { RelayData } from "../relay/service";
 import { AcpProcess } from "../agent-harness/acp/process";
@@ -7861,6 +7866,39 @@ describe("an agent in several communities", () => {
     release();
     await restarting;
     agents.reserveVoice(bot)();
+  });
+
+  it("holds a scheduled install while an agent's voice seat is reserved", async () => {
+    const { ctx, service } = await joined();
+    let clock = new Date(2026, 5, 11, 2, 59).getTime();
+    const ready = { state: "ready", version: "1.2.4", isOlder: false };
+    const installAndRelaunch = vi.fn(async () => {});
+    const values = new Map([[INSTALL_SCHEDULE_KEY, "03:00"]]);
+    const schedule = createInstallSchedule(
+      {
+        snapshot: () => ready,
+        subscribe: () => () => {},
+        installAndRelaunch,
+        checkInBackground: async () => true,
+        replacing: () => false,
+      } as unknown as Updates,
+      {
+        host: {
+          localStorage: { getItem: (key: string) => values.get(key) ?? null },
+        } as unknown as Window,
+        now: () => clock,
+        inCall: service.inVoiceCall,
+      },
+    );
+    // A seat reserved before its bridge opens, as a phone voice call's is.
+    const end = restarter(ctx).reserveVoice(bot);
+    clock = new Date(2026, 5, 11, 3, 1).getTime();
+    schedule.tick();
+    expect(installAndRelaunch).not.toHaveBeenCalled();
+    end();
+    schedule.tick();
+    expect(installAndRelaunch).toHaveBeenCalledOnce();
+    schedule.dispose();
   });
 
   /** The real Huddle owner seating `agent`, whose bridge opens only when

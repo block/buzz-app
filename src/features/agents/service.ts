@@ -3128,6 +3128,14 @@ export class AgentsService extends Service implements Agents {
       this.listeners.delete(listener);
     };
   };
+  /** Whether any local agent has a turn working now, of any kind: mentions,
+   * watches, timers and plugin wakes. Quitting or restarting stops it. */
+  isWorking = () => runnersOf(this).isWorking();
+  /** Whether a local agent is in a call, a Huddle or a phone DM voice call. */
+  inVoiceCall = () => runnersOf(this).inVoiceCall();
+  subscribeWorking = (listener: () => void) =>
+    runnersOf(this).subscribeWorking(listener);
+
   resumeInterrupted = () => {
     runnersOf(this).resumeInterrupted(this.interruptedKeys());
     this.update();

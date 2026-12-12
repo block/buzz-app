@@ -347,6 +347,59 @@ it("continues a new message's draft, which has no channel yet, on New message", 
   );
 });
 
+it("continues a draft to a channel, or to nobody yet, on New message", async () => {
+  saved("direct-message:channel-draft:team", "Post this");
+  saved("direct-message:new-draft", "Who for?");
+  const h = harness();
+  const Page = h.page.component;
+  render(<Page />);
+  // A draft to nobody yet shows the pencil it continues in, not a channel's #.
+  const nobody = screen.getByRole("button", {
+    name: "Continue draft in New message: Who for?",
+  });
+  const channel = screen.getByRole("button", {
+    name: "Continue draft in #launch-room: Post this",
+  });
+  expect(nobody.querySelector(".tabler-icon-pencil")).not.toBeNull();
+  expect(channel.querySelector(".tabler-icon-pencil")).toBeNull();
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: "Continue draft in #launch-room: Post this",
+    }),
+  );
+  await waitFor(() =>
+    expect(h.open).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "page",
+        pageId: "channels",
+        route: {
+          version: 1,
+          params: {
+            kind: "new-message",
+            channel: "team",
+            at: expect.any(Number),
+          },
+        },
+      }),
+    ),
+  );
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: "Continue draft in New message: Who for?",
+    }),
+  );
+  await waitFor(() =>
+    expect(h.open).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        route: {
+          version: 1,
+          params: { kind: "new-message", at: expect.any(Number) },
+        },
+      }),
+    ),
+  );
+});
+
 it("clears only the chosen draft from the keyboard, without opening it", async () => {
   const user = userEvent.setup();
   saved("draft:team", "Channel note");

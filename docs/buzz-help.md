@@ -296,8 +296,12 @@ if that desktop app is up and running.
   you aren't working in follows a draft edited, sent or cleared elsewhere. If
   that could lose your work, **This draft changed elsewhere** offers **Keep my
   draft** or **Load saved draft**.
-  A new direct message keeps a draft for each set of recipients, listed in
-  **Drafts & sent** until you send it. **New DM** starts an empty one.
+  A new message keeps a draft for each set of recipients, or for a channel,
+  listed in **Drafts & sent** until you send it. In **New DM** you can write
+  before choosing who it goes to; the draft goes to whoever you choose, and
+  **Send** waits until you choose someone. **To** also finds channels you can
+  post in (type `#` or part of a name). A channel is the only recipient, and
+  sending posts there and opens it. **New DM** starts an empty one.
 - **Message media.** Point at a message or Tab to the **Hide** button on or next
   to its media. Select it to collapse the group, and select the label to show it
   again. In a crowded forwarded gallery, the button has its own row above the

@@ -8,10 +8,12 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Contribution } from "../../plugins/contributions";
 import type { LinkRenderer } from "../../features/conversation/contracts";
+import type { HostProcessOptions } from "../../features/host/service";
 import {
   LinkDescriptionContext,
   LinkInteractiveContext,
@@ -25,6 +27,7 @@ import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import inlineStyles from "../../shared/InlineReference.module.css";
 import { apply as applyLinks } from "../links/index";
 import { apply } from "./index";
+import { REST_MS } from "./GitHubLink";
 import { PullLink } from "./PullLink";
 import { GitPullRequestApprovedIcon } from "../../shared/design-system/icons/index";
 import { issueIcons, stateIcons } from "./pull-state-view";
@@ -58,6 +61,7 @@ function fakeStates(initial?: PullState | "failed") {
     read: () => Promise.reject(new Error("Links do not read")),
     diff: () => Promise.reject(new Error("Links do not read")),
     diffDrops: () => 0,
+    ahead: () => {},
     unwatch,
     set(next: PullState | "failed" | undefined) {
       value = next;
@@ -567,5 +571,120 @@ it("leaves the plain link when the renderer fails", () => {
     expect(container.querySelector("[data-link-kind]")).toBeNull();
   } finally {
     error.mockRestore();
+  }
+});
+
+/** The plugin over `spawn`, with its link renderer and its panel. */
+function plugin(spawn: (id: string, options: HostProcessOptions) => unknown) {
+  const found: Contribution<LinkRenderer>[] = [];
+  let Panel:
+    | ((props: { target: string; close(): void }) => ReactNode)
+    | undefined;
+  apply({
+    host: { spawn },
+    panels: {
+      register: (panel: { component: typeof Panel }) => {
+        Panel = panel.component;
+      },
+    },
+    conversation: {
+      registerChatIcon: () => {},
+      registerChatMenu: () => {},
+      registerMessageAction: () => {},
+      registerLink: (renderer: LinkRenderer) => {
+        found.push({
+          ...renderer,
+          key: "buzz.github/pull",
+          pluginId: "buzz.github",
+          revision: "one",
+        });
+      },
+    },
+    relay: {},
+    agents: { addTool: () => {} },
+    inject: () => {},
+    provide: () => {},
+  } as never);
+  if (!Panel) throw new Error("expected the panel");
+  const link = () =>
+    render(
+      <ToastProvider>
+        <MessageLink
+          url={issue}
+          registry={registry(found)}
+          onOpenLink={() => true}
+          interactive
+        />
+      </ToastProvider>,
+    );
+  return { Panel, link };
+}
+
+it("opens an issue on the read its link started when pressed, with gh", async () => {
+  // gh answers the link's state, then holds the read the press starts.
+  let answer!: () => void;
+  const held = new Promise<void>((done) => (answer = done));
+  const spawn = vi.fn(async (_id: string, { onStdout }: HostProcessOptions) => {
+    const wait = spawn.mock.calls.length > 1 ? held : Promise.resolve();
+    let exit!: (code: number) => void;
+    return {
+      end: async () => {
+        await wait;
+        onStdout?.(
+          JSON.stringify({
+            data: {
+              r0: { issue: { state: "OPEN", title: "Crash on start" } },
+              repository: {
+                issueOrPullRequest: {
+                  __typename: "Issue",
+                  title: "Crash on start",
+                  body: "It stops at once.",
+                  state: "OPEN",
+                },
+              },
+            },
+          }),
+        );
+        exit(0);
+      },
+      exited: new Promise<number>((done) => (exit = done)),
+      kill: async () => {},
+    };
+  });
+  const { Panel, link } = plugin(spawn);
+  const view = link();
+  const label = await screen.findByText(/Crash on start/);
+  expect(spawn).toHaveBeenCalledOnce();
+  fireEvent.pointerDown(label);
+  await waitFor(() => expect(spawn).toHaveBeenCalledTimes(2));
+  view.unmount();
+  render(<Panel target={issue} close={() => {}} />);
+  expect(screen.getByRole("status")).toHaveTextContent("Loading");
+  answer();
+  expect(await screen.findByText("It stops at once.")).toBeVisible();
+  expect(spawn).toHaveBeenCalledTimes(2);
+});
+
+it("reads nothing before the click while gh does not answer, where reads are GitHub's 60 an hour", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const fetch = vi.fn(async () =>
+      Response.json({ title: "Crash on start", state: "open" }),
+    );
+    vi.stubGlobal("fetch", fetch);
+    const { link } = plugin(async () => {
+      throw new Error("Processes require an installed desktop plugin");
+    });
+    link();
+    // The link's own state, from the public API.
+    const label = await screen.findByText(/Crash on start/);
+    expect(fetch).toHaveBeenCalledOnce();
+    fireEvent.pointerEnter(label);
+    await vi.advanceTimersByTimeAsync(REST_MS);
+    fireEvent.pointerDown(label);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetch).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
   }
 });

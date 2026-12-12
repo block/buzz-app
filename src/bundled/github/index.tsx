@@ -28,13 +28,20 @@ import { usePanelTabTitle } from "../../features/panels/PanelWorkspace";
 import { usePanelHeading } from "../../features/panels/PanelHeading";
 import { parseGitHubReference, type GitHubReference } from "./references";
 import {
+  answering,
   gitHubCli,
   gitHubDiff,
   GitHubError,
   type GitHubCli,
   type GitHubDiff,
 } from "./gh";
-import { loadGitHubObject, readable, type GitHubObject } from "./object";
+import {
+  createGitHubObjects,
+  OBJECT_FRESH_MS,
+  readable,
+  type GitHubObject,
+  type GitHubObjects,
+} from "./object";
 import { PublicChecklist, PullChecklist } from "./PullChecklist";
 import styles from "./GitHub.module.css";
 import inlineStyles from "../../shared/InlineReference.module.css";
@@ -51,13 +58,14 @@ import {
   createPullStates,
   PANEL_REFRESH_MS,
   type PullDetails,
+  type PullState,
   type PullStates,
 } from "./pull-states";
 import { addPullStateTool } from "./pull-state-tool";
 import { gitHubPulls } from "./service";
 import { isRetryableRead, retryRead } from "../../features/relay/read-retry";
 import { stateIcons } from "./pull-state-view";
-import { GitHubLink } from "./GitHubLink";
+import { GitHubLink, type ReadAhead } from "./GitHubLink";
 import {
   ChatPullMessageAction,
   hasChatPullAction,
@@ -82,12 +90,25 @@ export const REFRESH_MS = PANEL_REFRESH_MS;
 
 export const inject = ["panels", "host", "conversation", "relay", "agents"];
 export const apply: PluginModule["apply"] = (ctx) => {
-  const gh = gitHubCli(ctx.host);
+  const cli = gitHubCli(ctx.host);
+  const signedIn = cli && answering(cli);
+  const gh = signedIn?.gh;
   const diff = gitHubDiff(ctx.host);
   // A pull request's state is nobody's community's: one store serves every
   // session's sidebar, every link in messages, the panel and agents, so one
   // shown in several places costs one read.
   const states = createPullStates(gh, diff);
+  // Repositories, issues and commits likewise: a link's read is the panel's.
+  const objects = createGitHubObjects(gh);
+  // A link rested on or pressed is read before its panel opens, so the
+  // panel opens on what was read, where the panel is what opens. Only while
+  // `gh` answers: a public read is one of 60 an hour, and the click may not
+  // come. A pressed pull request is left to its panel, which always reads.
+  const ahead: ReadAhead = (reference, pressed) => {
+    if (!openGitHubLinksInBuzz() || !signedIn?.answers()) return;
+    if (reference.kind !== "pull") objects.ahead(reference, pressed);
+    else if (!pressed) states.ahead(reference.url);
+  };
   const memory = createPanelMemory();
   const pulls = new WeakMap<RelaySession, SoloPulls>();
   const pullsFor = (session: RelaySession) => {
@@ -119,6 +140,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
           gh={gh}
           diff={diff}
           states={states}
+          objects={objects}
           memory={memory}
           {...(channelId && {
             resolveActions: (
@@ -157,7 +179,9 @@ export const apply: PluginModule["apply"] = (ctx) => {
     // whichever plugin registered first. Other GitHub pages stay with Links.
     order: -1,
     className: inlineStyles.link,
-    component: ({ url }) => <GitHubLink url={url} states={states} />,
+    component: ({ url }) => (
+      <GitHubLink url={url} states={states} ahead={ahead} />
+    ),
   });
   ctx.conversation.registerMessageAction({
     id: "chat-pull-link",
@@ -255,42 +279,49 @@ export const apply: PluginModule["apply"] = (ctx) => {
     });
   });
 };
-/** A repository, issue or commit, read when the panel opens. */
+/** A repository, issue or commit from the store: what it holds shows at
+ * once, and opening the panel reads it again unless it was just read, as
+ * when its link was pressed. */
 function useGitHubObject(
   reference: GitHubReference,
-  gh: GitHubCli | undefined,
+  objects: GitHubObjects,
   enabled: boolean,
 ) {
-  const [loaded, setLoaded] = useState<GitHubObject | string>();
+  const [loaded, setLoaded] = useState<GitHubObject | string | undefined>(() =>
+    enabled ? objects.get(reference) : undefined,
+  );
   const live = useRef<AbortController>(undefined);
-  const load = useCallback(async () => {
-    live.current?.abort();
-    const controller = new AbortController();
-    live.current = controller;
-    try {
-      const next = await loadGitHubObject(
-        reference,
-        AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]),
-        gh,
-      );
-      if (!controller.signal.aborted) setLoaded(next);
-    } catch (error) {
-      // A failed read again keeps what is shown.
-      if (!controller.signal.aborted)
-        setLoaded((shown) =>
-          typeof shown === "object"
-            ? shown
-            : error instanceof Error
-              ? error.message
-              : String(error),
-        );
-    }
-  }, [reference, gh]);
+  const read = useCallback(
+    async (maxAge: number) => {
+      live.current?.abort();
+      const controller = new AbortController();
+      live.current = controller;
+      try {
+        const next = await objects.read(reference, {
+          maxAge,
+          signal: controller.signal,
+        });
+        if (!controller.signal.aborted) setLoaded(next);
+      } catch (error) {
+        // A failed read again keeps what is shown.
+        if (!controller.signal.aborted)
+          setLoaded((shown) =>
+            typeof shown === "object"
+              ? shown
+              : error instanceof Error
+                ? error.message
+                : String(error),
+          );
+      }
+    },
+    [reference, objects],
+  );
   useEffect(() => {
     if (!enabled) return;
-    void load();
+    void read(OBJECT_FRESH_MS);
     return () => live.current?.abort();
-  }, [enabled, load]);
+  }, [enabled, read]);
+  const load = useCallback(() => read(0), [read]);
   return { loaded, load };
 }
 
@@ -345,8 +376,30 @@ function usePullPanel(states: PullStates, url: string, enabled: boolean) {
       .catch(() => {});
   }, [states, url]);
   const loaded: GitHubObject | string | undefined = held ?? error;
-  return { loaded, load, diffDrops };
+  return {
+    loaded,
+    load,
+    diffDrops,
+    state: typeof state === "object" ? state : undefined,
+  };
 }
+
+/** What the store holds of an issue, as its link shows it. It reads nothing:
+ * a link in view keeps it current. */
+function useIssueState(states: PullStates, url: string, enabled: boolean) {
+  const state = useSyncExternalStore(states.observe, () =>
+    enabled ? states.get(url) : undefined,
+  );
+  return typeof state === "object" ? state : undefined;
+}
+
+/** A state as the details name it, so the chip keeps its words once read. */
+const stateNames: Record<PullState["state"], string> = {
+  merged: "Merged",
+  closed: "closed",
+  draft: "Draft",
+  open: "open",
+};
 
 const labels = {
   repository: "Repository",
@@ -367,6 +420,7 @@ export function GitHubPanel({
   gh,
   diff,
   states: shared,
+  objects: sharedObjects,
   memory: sharedMemory,
   chatLink,
   resolveActions,
@@ -383,6 +437,8 @@ export function GitHubPanel({
   diff?: GitHubDiff | undefined;
   /** The plugin's pull request store; a panel alone keeps its own. */
   states?: PullStates | undefined;
+  /** The plugin's store of what else it read; a panel alone keeps its own. */
+  objects?: GitHubObjects | undefined;
   /** The plugin's panel memory; a panel alone keeps its own. */
   memory?: PanelMemory | undefined;
   /** Links a pull request to the chat the panel was opened from. */
@@ -395,15 +451,21 @@ export function GitHubPanel({
     [shared, gh, diff],
   );
   const states = shared ?? own;
+  const ownObjects = useMemo(
+    () => (sharedObjects ? undefined : createGitHubObjects(gh)),
+    [sharedObjects, gh],
+  );
+  const objects = sharedObjects ?? ownObjects;
   const [ownMemory] = useState(createPanelMemory);
   const memory = sharedMemory ?? ownMemory;
-  return reference && states ? (
+  return reference && states && objects ? (
     <ObjectPanel
       key={`${reference.url}:${attempt}`}
       reference={reference}
       gh={gh}
       diff={diff}
       states={states}
+      objects={objects}
       memory={memory}
       channelId={context?.channelId}
       chatLink={chatLink}
@@ -441,6 +503,7 @@ function ObjectPanel({
   gh,
   diff,
   states,
+  objects,
   memory,
   channelId,
   chatLink,
@@ -451,6 +514,7 @@ function ObjectPanel({
   gh: GitHubCli | undefined;
   diff: GitHubDiff | undefined;
   states: PullStates;
+  objects: GitHubObjects;
   memory: PanelMemory;
   /** Where it was opened: each channel keeps its own view of a pull request. */
   channelId: string | undefined;
@@ -476,8 +540,15 @@ function ObjectPanel({
   const [changesShown, setChangesShown] = useState(view === "changes");
   // The conversation likewise, so going back to Summary doesn't read it again.
   const [summaryShown, setSummaryShown] = useState(view === "summary");
-  const other = useGitHubObject(reference, gh, !isPull);
+  const other = useGitHubObject(reference, objects, !isPull);
   const loaded = isPull ? pull.loaded : other.loaded;
+  // What its link already shows stands in until the details are read.
+  const issue = useIssueState(
+    states,
+    reference.url,
+    reference.kind === "issue",
+  );
+  const known = isPull ? pull.state : issue;
   // A change made here reads the conversation again too, even within the
   // second GitHub's last-updated time counts in.
   const [changed, setChanged] = useState(0);
@@ -494,16 +565,27 @@ function ObjectPanel({
   );
   const link = reference.url;
   const result = typeof loaded === "object" ? loaded.details : loaded;
+  const heading =
+    typeof result === "object"
+      ? result.title
+      : result === undefined
+        ? known?.title
+        : undefined;
   // The number leads, so tabs of several pull requests stay apart when narrow.
   usePanelTabTitle(
     reference.kind === "repository"
       ? reference.repository
-      : typeof result === "object" && result.title
-        ? `${reference.label} ${result.title}`
+      : heading
+        ? `${reference.label} ${heading}`
         : reference.label,
   );
   const Icon = icons[reference.kind];
-  const state = typeof result === "object" ? result.state.toLowerCase() : "";
+  const state =
+    typeof result === "object"
+      ? result.state.toLowerCase()
+      : result === undefined
+        ? (known?.state ?? "")
+        : "";
   const StateIcon =
     reference.kind === "pull" && Object.hasOwn(stateIcons, state)
       ? stateIcons[state as keyof typeof stateIcons]
@@ -573,13 +655,22 @@ function ObjectPanel({
           target="_blank"
           rel="noreferrer"
         >
-          {typeof result === "object" ? result.title : labels.pull}{" "}
+          {heading ?? labels.pull}{" "}
           <span className={styles.titleNumber}>{reference.label}</span>
         </a>
       ) : (
-        typeof result === "object" && result.title
+        heading
       )}
     </h2>
+  );
+  const stateChip = (name: string) => (
+    <span
+      className={styles.state}
+      data-pr-state={reference.kind === "pull" ? name.toLowerCase() : undefined}
+    >
+      {StateIcon && <StateIcon size={12} aria-hidden="true" />}
+      {name}
+    </span>
   );
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: Delegates Command-clicks on the links inside; it adds no interaction of its own.
@@ -707,7 +798,15 @@ function ObjectPanel({
         <>
           {isPull && title}
           {result === undefined ? (
-            <p role="status">Loading from GitHub…</p>
+            <>
+              {known && (
+                <div className={styles.byline}>
+                  {stateChip(stateNames[known.state])}
+                </div>
+              )}
+              {!isPull && heading && title}
+              <p role="status">Loading from GitHub…</p>
+            </>
           ) : typeof result === "string" ? (
             <div role="alert">
               <p>{result}</p>
@@ -737,19 +836,7 @@ function ObjectPanel({
           ) : (
             <>
               <div className={styles.byline}>
-                {result.state && (
-                  <span
-                    className={styles.state}
-                    data-pr-state={
-                      reference.kind === "pull"
-                        ? result.state.toLowerCase()
-                        : undefined
-                    }
-                  >
-                    {StateIcon && <StateIcon size={12} aria-hidden="true" />}
-                    {result.state}
-                  </span>
-                )}
+                {result.state && stateChip(result.state)}
                 {result.author && (
                   <span>
                     by{" "}

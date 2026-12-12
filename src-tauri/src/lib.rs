@@ -1637,6 +1637,7 @@ mod tests {
         let manifest = include_str!("../build.rs");
         let capabilities = [
             include_str!("../capabilities/default.json"),
+            include_str!("../capabilities/shared-window.json"),
             include_str!("../capabilities/desktop-window.json"),
             include_str!("../capabilities/huddle.json"),
         ]

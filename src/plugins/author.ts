@@ -346,6 +346,7 @@ export type {
   SoloWorkspaceProps,
   SoloChannelGroupProps,
   SoloHeaderMenuAction,
+  SoloHeaderCreateAction,
   SoloRegionBinding,
   SoloRegionSnapshot,
   SoloRegionAction,

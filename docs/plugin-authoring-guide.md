@@ -808,6 +808,11 @@ does. In a channel group the host offers the action only while the viewer can
 write to the live, unarchived channel, and checks again before it calls
 `onActivate`.
 
+With `placement: "team-row"`, a channel group shows only the **+** button in
+the Team row, and narrow rows hide it. The Team row's native menu has no item
+for the action, so offer another way in, such as an item in your own content,
+if the action must stay reachable there.
+
 Older hosts lack the flag and take only `onNewTask()`, which they show as
 "New task". Pass `onNewTask` there if you need the action on those hosts. It
 is deprecated: newer hosts still accept it, but ignore it when

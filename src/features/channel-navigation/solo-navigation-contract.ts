@@ -197,7 +197,9 @@ export type SoloChannelGroupProps = Readonly<{
   disclosureLabel: string;
   onToggle(): void;
   /** Offered only while the viewer can write to this live, unarchived
-   * channel. The host checks again before it calls `onActivate`. */
+   * channel. The host checks again before it calls `onActivate`. In Team-row
+   * placement the host shows only the button, which narrow rows hide, and adds
+   * no Actions menu item. */
   headerCreateAction?: SoloHeaderCreateAction | undefined;
   /** @deprecated Use `headerCreateAction` where `ui.headerCreateAction` is
    * true. Shown as a create action labelled "New task"; ignored when

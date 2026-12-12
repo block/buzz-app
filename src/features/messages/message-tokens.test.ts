@@ -92,7 +92,7 @@ it("round-trips exact chips with extra metadata in one tag", () => {
 
 it("skips chips of kinds a newer build writes and keeps the rest", () => {
   const newer = {
-    kind: "plugin",
+    kind: "poll",
     id: "plan",
     label: "Launch plan",
     owner: "example/plans",
@@ -111,7 +111,7 @@ it("skips chips of kinds a newer build writes and keeps the rest", () => {
   for (const broken of [
     { ...folder, kind: "Folder" },
     { ...folder, kind: "" },
-    { kind: "plugin" },
+    { kind: "poll" },
     { ...newer, label: "" },
   ])
     expect(() => readMessageTokens(tag([folder, broken]))).toThrow();
@@ -165,4 +165,48 @@ it("gives the chips being signed only to the first send inside it", () => {
   ).toThrow("refused");
   // A refused send leaves nothing for the next one.
   expect(signedMessageTokenTags()).toEqual([]);
+});
+
+it("carries a plugin chip's label in the text and its owner and context in the tag", () => {
+  const chip: ComposerToken = {
+    kind: "plugin",
+    id: "c1",
+    label: "“to their passage”",
+    owner: "genui:plan-review",
+    context: "> to their passage\n\nTighten this.",
+  };
+  expect(composerTokenText(chip)).toBe(chip.label);
+  expect(readMessageTokens(messageTokenTags([chip]))).toEqual([chip]);
+  // Two owners may use the same id; one owner may not.
+  expect(() =>
+    messageTokenTags([chip, { ...chip, owner: "other:accessory" }]),
+  ).not.toThrow();
+  expect(() => messageTokenTags([chip, { ...chip }])).toThrow();
+  for (const bad of [
+    { ...chip, owner: "" },
+    { ...chip, owner: 1 },
+    { ...chip, context: 2 },
+    { ...chip, context: "x".repeat(4097) },
+  ])
+    expect(() => messageTokenTags([bad as ComposerToken])).toThrow();
+});
+
+it("measures chips as the signed event holds them, and the text and chips together", () => {
+  const quoted = (id: string, size: number): ComposerToken => ({
+    kind: "plugin",
+    id,
+    label: id,
+    owner: "example/plans",
+    context: '"'.repeat(size),
+  });
+  // 2,100 quotes take 4,200 bytes in the tag and 8,400 in the event.
+  expect(() => messageTokenTags([quoted("a", 2100)])).not.toThrow();
+  expect(() =>
+    messageTokenTags([quoted("a", 2100), quoted("b", 2100)]),
+  ).toThrow("too large");
+  const chip = quoted("a", 1000);
+  expect(() => messageTokenTags([chip], "x".repeat(20_000))).not.toThrow();
+  expect(() => messageTokenTags([chip], "x".repeat(26_000))).toThrow(
+    "This message and its chips are too large to send together",
+  );
 });

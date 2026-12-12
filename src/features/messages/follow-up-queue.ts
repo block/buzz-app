@@ -1,12 +1,50 @@
 import type { RelaySession } from "../relay/session";
 import type { OutboxRecovery, OutgoingEvent } from "../relay/outbox";
 import { followUpMessage } from "./follow-up-message";
+import { composerTokenText, type ComposerToken } from "./composer-token";
+import { composerSchema, projectComposerDocument } from "./composer-document";
+import { composerMarkdown } from "./composer-markdown";
+import { messageTokenTags } from "./message-tokens";
+
 import {
   followUpStorage,
   followUpRecovery,
   type FollowUpMessage,
   type FollowUpHandoff,
 } from "./follow-up-storage";
+
+const occurrences = (text: string, part: string) =>
+  part ? text.split(part).length - 1 : 0;
+
+/** Whether an edit of a queued message's stored text kept a chip's text. The
+ * text holds the chip as Markdown, escaped where its label has punctuation;
+ * the chip stays while that form appears as often as before. A chip whose
+ * form can't be found in the original stays, as it did before edits checked. */
+function keepsChip(token: ComposerToken, before: string, after: string) {
+  const source = composerTokenText(token);
+  const doc = composerSchema.node("doc", null, [
+    composerSchema.node("paragraph", null, [
+      composerSchema.nodes.token.create({ source, semantic: token }),
+    ]),
+  ]);
+  const forms = [
+    ...new Set([composerMarkdown(projectComposerDocument(doc).draft), source]),
+  ].filter((form) => occurrences(before, form) > 0);
+  return (
+    !forms.length ||
+    forms.some((form) => occurrences(after, form) >= occurrences(before, form))
+  );
+}
+
+/** Take a saved row's text and chips, which another window may have edited. */
+function adoptSaved(
+  message: Pick<FollowUpMessage, "text" | "tokens">,
+  saved: { text: string; tokens?: FollowUpMessage["tokens"] | undefined },
+) {
+  message.text = saved.text;
+  if (saved.tokens?.length) message.tokens = saved.tokens;
+  else delete message.tokens;
+}
 
 type Activity = ReturnType<RelaySession["agentActivity"]["snapshot"]>;
 type Wait = { agent: string; message?: string; turn?: string; resumed?: true };
@@ -85,7 +123,7 @@ function createQueue(session: RelaySession) {
         if (existing) {
           // Keep the message object captured by the original publish guards.
           existing.text = saved.text;
-          if (existing.message) existing.message.text = saved.text;
+          if (existing.message) adoptSaved(existing.message, saved);
           return existing;
         }
         return {
@@ -469,7 +507,7 @@ function createQueue(session: RelaySession) {
       const saved = storage.load().find((row) => row.id === entry.id);
       if (saved) {
         entry.text = saved.text;
-        entry.message.text = saved.text;
+        adoptSaved(entry.message, saved);
       }
     }
     if (
@@ -1108,9 +1146,21 @@ function createQueue(session: RelaySession) {
               throw new Error(
                 "This message changed in another window. Your edit has been kept.",
               );
-            storage.save({ ...saved, text });
+            // A chip whose text the edit removed doesn't send its context.
+            const tokens = saved.tokens?.filter((token) =>
+              keepsChip(token, originalText, text),
+            );
+            // Refuse an edit the message could no longer send, as the
+            // composer does.
+            messageTokenTags(tokens ?? [], text);
+            const { tokens: _old, ...rest } = saved;
+            storage.save({
+              ...rest,
+              text,
+              ...(tokens?.length ? { tokens } : {}),
+            });
             entry.text = text;
-            if (entry.message) entry.message.text = text;
+            if (entry.message) adoptSaved(entry.message, { text, tokens });
             entries = [...entries];
             emit();
           });

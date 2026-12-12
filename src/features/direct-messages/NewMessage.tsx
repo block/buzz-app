@@ -57,6 +57,11 @@ import {
 } from "../profiles/useVerifiedNames";
 import { abbreviatedPublicKey } from "../../shared/identity/public-key";
 import { RecipientPicker } from "./RecipientPicker";
+import {
+  draftTokens,
+  messageTokenTags,
+  signMessageTokens,
+} from "../messages/message-tokens";
 import { recipientView, type Recipient } from "./usePeople";
 import { usePassThroughUntilDrafted } from "../messages/draft-visit";
 import type { PageNavigation } from "../navigation/service";
@@ -568,6 +573,8 @@ export function NewMessage({
       }
       if (!current) {
         validateAgents();
+        // Refuse a message too large to send before the DM is opened for it.
+        messageTokenTags(draftTokens(draft), content);
         onPreparing?.(recipients.map((person) => person.pubkey));
         // The relay picks the DM of these people, which can differ from the
         // one shown, and named agents join it with its history. The message
@@ -587,26 +594,28 @@ export function NewMessage({
         ]);
         const tagged = draft.recipients.map((person) => person.pubkey);
         const mentions = tagged.filter((key) => members.has(key));
-        const messageId = sendWithOwnerMentions(
-          session,
-          explicitRecipientIds?.filter((key) => members.has(key)),
-          () =>
-            session.messages.send(
-              id,
-              content,
-              mentions,
-              uploaded,
-              {
-                key: recoveryKey,
-                value: JSON.stringify({
-                  people: recipients.map(recipientView),
-                  draft,
-                  ...(workspace ? { workspace } : {}),
-                  ...(starred ? { starred } : {}),
-                }),
-              },
-              tagged.filter((key) => !members.has(key)),
-            ),
+        const messageId = signMessageTokens(draftTokens(draft), () =>
+          sendWithOwnerMentions(
+            session,
+            explicitRecipientIds?.filter((key) => members.has(key)),
+            () =>
+              session.messages.send(
+                id,
+                content,
+                mentions,
+                uploaded,
+                {
+                  key: recoveryKey,
+                  value: JSON.stringify({
+                    people: recipients.map(recipientView),
+                    draft,
+                    ...(workspace ? { workspace } : {}),
+                    ...(starred ? { starred } : {}),
+                  }),
+                },
+                tagged.filter((key) => !members.has(key)),
+              ),
+          ),
         );
         current = {
           id: messageId,

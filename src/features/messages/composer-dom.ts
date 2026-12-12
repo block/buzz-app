@@ -149,6 +149,17 @@ export type ComposerInputElement = HTMLDivElement & {
     token: ComposerToken,
     range: { start: number; end: number },
   ): boolean;
+  /** A semantic chip at the caret, over any selection; one undo step. */
+  insertChip(token: ComposerToken): boolean;
+  /** Remove every chip `match` picks, with the space after it; one undo step.
+   * False when none matched or the draft can't be edited. */
+  removeChips(match: (token: ComposerToken) => boolean): boolean;
+  /** Replace every chip `match` picks with `token`, in place; one undo step.
+   * False when none matched or the draft can't take it. */
+  updateChips(
+    match: (token: ComposerToken) => boolean,
+    token: ComposerToken,
+  ): boolean;
   toggleFormat(format: ComposerFormat): void;
   insertLineBreak(kind?: "paragraph" | "hard"): boolean;
   /** Turn an emoticon such as `:D` that ends right at the caret into its

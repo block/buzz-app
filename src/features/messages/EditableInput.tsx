@@ -72,6 +72,7 @@ import {
   type ComposerToken,
 } from "./composer-token";
 import { ComposerSkillChip } from "./ComposerSkillChip";
+import { messageTokenTags } from "./message-tokens";
 import {
   activeBlockFormats,
   apply,
@@ -419,6 +420,13 @@ export type EditableInputProps = Omit<
   acceptRecipient?(pubkey: string): MentionRecipient | null;
   /** Register resolvers for plain handles held in the paste's own undo step. */
   onPastedMentions?: ((chips: readonly PendingChip[]) => void) | undefined;
+  /** Draws a plugin's chip (`kind: "plugin"`); without it the host draws its label. */
+  renderChip?:
+    | ((
+        token: Extract<ComposerToken, { kind: "plugin" }>,
+        returnCaret: () => boolean,
+      ) => ReactNode)
+    | undefined;
   /** Right-click or Mod+. on a shown annotation. Without it, marks are inert. */
   onAnnotationMenu?: ((request: AnnotationMenuRequest) => void) | undefined;
 };
@@ -493,6 +501,7 @@ export function EditableInput({
   acceptRecipient,
   onPastedMentions,
   onAnnotationMenu,
+  renderChip,
   ...events
 }: EditableInputProps & {
   draft: MentionDraft;
@@ -836,17 +845,19 @@ export function EditableInput({
         .setMeta("addToHistory", false);
       editor.dispatch(editor.hasFocus() ? tr.scrollIntoView() : tr);
     };
+    /** The editor's own length rule: what a command checks before it
+     * reports success is what the transaction filter enforces. */
+    const fits = (doc: EditorNode) => {
+      const { markdownMode, maxLength, serializeDraft } = current.current;
+      const length = markdownMode === "chat" ? plainChatLength(doc) : undefined;
+      return (
+        (length ?? serializeDraft(projectComposerDocument(doc).draft).length) <=
+        maxLength
+      );
+    };
     const normalize = new Plugin({
       filterTransaction(tr) {
-        if (!tr.docChanged) return true;
-        const { markdownMode, maxLength, serializeDraft } = current.current;
-        const length =
-          markdownMode === "chat" ? plainChatLength(tr.doc) : undefined;
-        return (
-          (length ??
-            serializeDraft(projectComposerDocument(tr.doc).draft).length) <=
-          maxLength
-        );
+        return !tr.docChanged || fits(tr.doc);
       },
       appendTransaction(transactions, old, state) {
         for (const tr of transactions) {
@@ -1678,6 +1689,12 @@ export function EditableInput({
         source.source(to) !== range.end
       )
         return false;
+      // A code block holds only text; a chip at its edge would split it.
+      if (
+        editor.state.doc.resolve(from).parent.type.spec.code ||
+        editor.state.doc.resolve(to).parent.type.spec.code
+      )
+        return false;
       const context = composerMarkdownContext(editor.state.doc, source);
       if (
         [...context.protected, ...markdownRanges(context.text).literal].some(
@@ -1696,17 +1713,94 @@ export function EditableInput({
           composerSchema.text(" "),
         ]),
       );
-      const next = projectComposerDocument(tr.doc);
-      if (
-        next.tokens.filter((item) => item.node.attrs.semantic).length > 32 ||
-        next.draft.text.length > current.current.maxLength
-      )
-        return false;
+      if (!accepts(tr.doc)) return false;
       tr.setSelection(
         Selection.near(tr.doc.resolve(tr.mapping.map(to, 1)), -1),
       );
       editor.dispatch(tr.scrollIntoView());
       editor.focus();
+      return true;
+    };
+    /** False when the message couldn't sign these chips: a duplicate, or
+     * more than the message's chip tag holds. */
+    const signable = (tokens: readonly ComposerToken[], content: string) => {
+      try {
+        messageTokenTags(tokens, content);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    /** Every chip edit, a plugin's or a folder or skill completion's, keeps
+     * the draft sendable: within the editor's length and signable as a
+     * whole. */
+    const accepts = (doc: EditorNode) => {
+      let chips = 0;
+      const tokens: ComposerToken[] = [];
+      doc.descendants((node) => {
+        if (node.type.name !== "token" || !node.attrs.semantic) return;
+        chips++;
+        const token = composerToken(node.attrs.semantic);
+        if (token) tokens.push(token);
+      });
+      return (
+        chips <= 32 &&
+        fits(doc) &&
+        (!tokens.length ||
+          signable(
+            tokens,
+            current.current.serializeDraft(projectComposerDocument(doc).draft),
+          ))
+      );
+    };
+    const insertChip = (value: ComposerToken) => {
+      if (!editable() || composing.current || editor.composing) return false;
+      const source = projection();
+      const { from, to } = editor.state.selection;
+      const start = source.source(from),
+        end = source.source(to);
+      if (typeof start !== "number" || typeof end !== "number") return false;
+      return insertToken(value, { start, end });
+    };
+    const removeChips = (match: (token: ComposerToken) => boolean) => {
+      if (!editable() || composing.current || editor.composing) return false;
+      const ranges: [number, number][] = [];
+      editor.state.doc.descendants((node, pos) => {
+        if (node.type.name !== "token") return;
+        const token = composerToken(node.attrs.semantic);
+        if (token && match(token)) ranges.push([pos, pos + node.nodeSize]);
+      });
+      if (!ranges.length) return false;
+      const tr = closeHistory(editor.state.tr);
+      for (const [from, to] of ranges.reverse()) {
+        const next = Math.min(to + 1, tr.doc.content.size);
+        tr.delete(from, tr.doc.textBetween(to, next) === " " ? next : to);
+      }
+      editor.dispatch(tr);
+      return true;
+    };
+    const updateChips = (
+      match: (token: ComposerToken) => boolean,
+      value: ComposerToken,
+    ) => {
+      if (!editable() || composing.current || editor.composing) return false;
+      const token = composerToken(value);
+      if (!token) return false;
+      const tr = closeHistory(editor.state.tr);
+      let hit = false;
+      editor.state.doc.descendants((node, pos) => {
+        if (node.type.name !== "token") return;
+        const item = composerToken(node.attrs.semantic);
+        if (!item || !match(item)) return;
+        hit = true;
+        tr.setNodeMarkup(pos, undefined, {
+          ...node.attrs,
+          source: composerTokenText(token),
+          semantic: token,
+        });
+      });
+      if (!hit || !accepts(tr.doc)) return false;
+      editor.dispatch(tr);
       return true;
     };
     /** True, or the reason shown by the host. The link must survive its context. */
@@ -2664,6 +2758,7 @@ export function EditableInput({
           // Tokens also come and go in transactions the normalizer appends,
           // which report no change of their own; render each new host's artwork.
           token(node, _view, getPos) {
+            let shown = node;
             const dom = document.createElement("span");
             dom.className = tokenClass.current;
             dom.contentEditable = "false";
@@ -2685,6 +2780,37 @@ export function EditableInput({
               stopEvent: (event) =>
                 event.target instanceof Element &&
                 !!event.target.closest("button"),
+              // A plugin's chip updated in place keeps its view, so an open
+              // popover and the focus in it survive the update.
+              update(next) {
+                // Unchanged markup, as on a selection change, keeps the view
+                // as ProseMirror's default would.
+                if (next.sameMarkup(shown)) {
+                  shown = next;
+                  return true;
+                }
+                const host = hosts.current.get(dom);
+                const before = host?.semantic;
+                const after = composerToken(next.attrs.semantic);
+                if (
+                  !host ||
+                  next.type.name !== "token" ||
+                  before?.kind !== "plugin" ||
+                  after?.kind !== "plugin" ||
+                  before.owner !== after.owner ||
+                  before.id !== after.id
+                )
+                  return false;
+                shown = next;
+                dom.dataset.source = next.attrs.source;
+                hosts.current.set(dom, {
+                  ...host,
+                  source: next.attrs.source,
+                  semantic: after,
+                });
+                tokenViews();
+                return true;
+              },
               destroy() {
                 hosts.current.delete(dom);
                 tokenViews();
@@ -3403,6 +3529,9 @@ export function EditableInput({
       },
       insertResource: { configurable: true, value: insertResource },
       insertToken: { configurable: true, value: insertToken },
+      insertChip: { configurable: true, value: insertChip },
+      removeChips: { configurable: true, value: removeChips },
+      updateChips: { configurable: true, value: updateChips },
       toggleFormat: { configurable: true, value: toggleFormat },
       insertLineBreak: {
         configurable: true,
@@ -3738,18 +3867,25 @@ export function EditableInput({
     const editor = view.current;
     if (editor?.hasFocus()) editor.dispatch(editor.state.tr.scrollIntoView());
   });
-  // Closing a chip's details returns the caret to right after the chip.
-  const caretAfter = (position: () => number | undefined) => {
+  // Closing a chip's details returns the caret to right after the chip. A
+  // chip its own details just removed leaves the caret where it was.
+  const caretAfter = (
+    position: () => number | undefined,
+    was?: number | undefined,
+  ) => {
     const editor = view.current;
+    if (!editor?.editable) return false;
     const pos = position();
-    const node = pos === undefined ? null : editor?.state.doc.nodeAt(pos);
-    if (!editor?.editable || pos === undefined || node?.type.name !== "token")
-      return false;
-    editor.dispatch(
-      editor.state.tr.setSelection(
-        TextSelection.create(editor.state.doc, pos + node.nodeSize),
-      ),
-    );
+    const node = pos === undefined ? null : editor.state.doc.nodeAt(pos);
+    const { doc } = editor.state;
+    const selection =
+      pos !== undefined && node?.type.name === "token"
+        ? TextSelection.create(doc, pos + node.nodeSize)
+        : was !== undefined
+          ? TextSelection.near(doc.resolve(Math.min(was, doc.content.size)))
+          : undefined;
+    if (!selection) return false;
+    editor.dispatch(editor.state.tr.setSelection(selection));
     editor.focus();
     return true;
   };
@@ -3908,6 +4044,8 @@ export function EditableInput({
               token={host.semantic}
               returnCaret={() => caretAfter(host.position)}
             />
+          ) : host.semantic?.kind === "plugin" && renderChip ? (
+            renderChip(host.semantic, () => caretAfter(host.position, position))
           ) : host.semantic ? (
             <span
               data-buzz-ui=""

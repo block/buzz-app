@@ -19,6 +19,7 @@ import {
 } from "./composer-token";
 import { mentionDraft, type MentionDraft } from "./mention-draft";
 import { composerMarkdown } from "./composer-markdown";
+import { messageTokenTags } from "./message-tokens";
 
 composerDOMFixture();
 afterEach(cleanup);
@@ -161,6 +162,171 @@ it("writes a skill chip as `$name` and shows the name alone", () => {
   expect(chips(f.draft())).toEqual([{ token: skill, start: 4, end: 11 }]);
 });
 
+it("keeps a plugin's chips signable: inserts, updates and removes in place, refuses a duplicate or an overfull tag, and restores from a saved draft", () => {
+  const plan = (id: string, context = "Ship it"): ComposerToken => ({
+    kind: "plugin",
+    id,
+    label: `Plan ${id}`,
+    owner: "example/plans",
+    context,
+  });
+  const isPlan = (id: string) => (token: ComposerToken) =>
+    token.kind === "plugin" && token.id === id;
+  const f = mount("Review ", 40_000);
+  act(() => {
+    expect(f.input.insertChip(plan("a"))).toBe(true);
+    // Same handler, before React renders: the editor itself sees the first.
+    expect(f.input.insertChip(plan("a"))).toBe(false);
+  });
+  expect(f.input).toHaveValue("Review Plan a ");
+  act(() => {
+    expect(
+      f.input.updateChips(isPlan("a"), {
+        ...plan("a", "Revised"),
+        label: "Plan v2",
+      }),
+    ).toBe(true);
+  });
+  expect(f.input).toHaveValue("Review Plan v2 ");
+  expect(chips(f.draft()).map(({ token }) => token)).toEqual([
+    { ...plan("a", "Revised"), label: "Plan v2" },
+  ]);
+  const saved = mentionDraft(JSON.parse(JSON.stringify(f.draft())));
+  f.view.unmount();
+  const restored = mount(saved, 40_000);
+  expect(restored.input).toHaveValue("Review Plan v2 ");
+  // Each fits alone; the message's one chip tag holds 16 KB in all.
+  const full = "x".repeat(4096);
+  act(() => {
+    expect(restored.input.insertChip(plan("b", full))).toBe(true);
+    expect(restored.input.insertChip(plan("c", full))).toBe(true);
+    expect(restored.input.insertChip(plan("d", full))).toBe(true);
+    expect(restored.input.insertChip(plan("e", full))).toBe(false);
+    expect(restored.input.updateChips(isPlan("a"), plan("a", full))).toBe(
+      false,
+    );
+  });
+  expect(chips(restored.draft())).toHaveLength(4);
+  act(() => {
+    expect(restored.input.removeChips(isPlan("a"))).toBe(true);
+  });
+  expect(chips(restored.draft()).map(({ token }) => token.id)).toEqual([
+    "b",
+    "c",
+    "d",
+  ]);
+});
+
+it("keeps a draft sendable whichever path adds the chip", () => {
+  const chip = (id: string, context: string): ComposerToken => ({
+    kind: "plugin",
+    id,
+    label: id,
+    owner: "example/plans",
+    context,
+  });
+  const f = mount("Use /no", 40_000);
+  // Fill the 16 KB chip tag with plugin chips until no more fit.
+  act(() => {
+    let n = 0;
+    while (f.input.insertChip(chip(`big${n}`, "x".repeat(4000)))) n++;
+    while (f.input.insertChip(chip(`small${n}`, "x".repeat(40)))) n++;
+  });
+  const before = f.draft();
+  // A folder completion goes through the same check, so it can't make the
+  // draft unsendable.
+  act(() => {
+    expect(
+      f.input.insertToken(
+        { kind: "folder", id: `/example/${"n".repeat(400)}`, label: "notes" },
+        { start: 4, end: 7 },
+      ),
+    ).toBe(false);
+  });
+  expect(f.draft()).toEqual(before);
+  expect(() =>
+    messageTokenTags(chips(f.draft()).map(({ token }) => token)),
+  ).not.toThrow();
+});
+
+it("updates a plugin chip without rebuilding it, so its open details stay", () => {
+  const chip: ComposerToken = {
+    kind: "plugin",
+    id: "c",
+    label: "Plan",
+    owner: "example/plans",
+  };
+  const f = mount("Review ");
+  act(() => {
+    expect(f.input.insertChip(chip)).toBe(true);
+  });
+  const before = f.input.querySelector('[data-source="Plan"]');
+  expect(before).not.toBeNull();
+  act(() => {
+    expect(f.input.updateChips(() => true, { ...chip, label: "Plan v2" })).toBe(
+      true,
+    );
+  });
+  expect(f.input.querySelector('[data-source="Plan v2"]')).toBe(before);
+});
+
+it("keeps every chip's view when a selection passes over it", () => {
+  const folder: ComposerToken = {
+    kind: "folder",
+    id: "/example/repos/notes",
+    label: "notes",
+  };
+  const f = mount("Open @no now");
+  act(() => {
+    expect(f.input.insertToken(folder, { start: 5, end: 8 })).toBe(true);
+  });
+  const before = f.input.querySelector(`[data-source="${folder.id}"]`);
+  expect(before).not.toBeNull();
+  act(() => {
+    f.input.setSelectionRange(0, f.input.value.length);
+  });
+  expect(f.input.querySelector(`[data-source="${folder.id}"]`)).toBe(before);
+});
+
+it("refuses a chip at the caret inside a code block", () => {
+  const f = mount("x");
+  act(() => {
+    f.input.toggleFormat("code_block");
+  });
+  const before = f.draft();
+  act(() => {
+    expect(
+      f.input.insertChip({
+        kind: "plugin",
+        id: "c",
+        label: "Plan",
+        owner: "example/plans",
+      }),
+    ).toBe(false);
+  });
+  expect(f.draft()).toEqual(before);
+});
+
+it("reports an update only when the editor keeps it", () => {
+  const f = mount("", 30);
+  const chip: ComposerToken = {
+    kind: "plugin",
+    id: "c",
+    label: "a",
+    owner: "example/plans",
+  };
+  act(() => {
+    expect(f.input.insertChip(chip)).toBe(true);
+  });
+  // 21 characters of text, but more than 30 once its Markdown is escaped.
+  act(() => {
+    expect(
+      f.input.updateChips(() => true, { ...chip, label: "*".repeat(20) }),
+    ).toBe(false);
+  });
+  expect(chips(f.draft()).map(({ token }) => token)).toEqual([chip]);
+});
+
 it("refuses an unknown kind, a stale or literal range, and edits beyond the chip or length bounds", () => {
   const f = mount("`@no` @no", 18);
   const before = f.draft();
@@ -273,7 +439,7 @@ it("restores a chip only from chip data its snapshot keeps", () => {
         attrs: {
           source: "**Launch**",
           semantic: {
-            kind: "plugin",
+            kind: "poll",
             id: "plan",
             label: "**Launch**",
             owner: "example/plans",

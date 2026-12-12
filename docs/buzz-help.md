@@ -759,8 +759,9 @@ another way. A message that went quiet stays quiet if its conversation leaves
 the list, until Buzz restarts. **Mark unread** still works on it.
 
 A plugin that declares credentials lists them under **Credentials** in its
-details. **Set** or **Replace** opens a separate private window for the value;
-**Cancel** keeps the old one. Credentials are stored but not used by requests
+details. **Set** or **Replace** opens a private window where you can check
+the plugin ID and destinations. Expand **Request details** for the
+methods, paths and header. Credentials are stored but not used by requests
 yet. The window opens only in a packaged build of Buzz, not the development
 server. If a credential can't be read, **Reset saved credentials** deletes this
 identity's saved plugin credentials across its profiles in this plugin home,

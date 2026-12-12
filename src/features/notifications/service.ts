@@ -43,10 +43,10 @@ export type NotificationGate = Readonly<{
   /** A throwing gate is skipped. */
   allows(target: OpenTarget): boolean;
 }>;
-/** Replaces the Dock dot with one bounded attention count while positive. */
+/** Supplies one bounded attention count for the Dock badge. */
 export type NotificationDockBadge = Readonly<{
   id: string;
-  /** Count for the current viewer and selected community session. */
+  /** Count for the current viewer and community. Zero suppresses the Activity count. */
   count(allows: (target: OpenTarget) => boolean): number;
   subscribe(listener: () => void): () => void;
   /** The lowest order wins among eligible badges. Host-shipped badges take
@@ -63,7 +63,7 @@ export interface Notifications {
   /** The owner's Notify while viewing choice, for an `eligible` check about
    * a conversation the owner may have on screen. Changing it re-asks. */
   notifyWhileViewing(): boolean;
-  /** A positive count displays 1…99+. Otherwise, unread activity displays a dot. */
+  /** A positive count displays 1…99+. Zero leaves the ordinary unread dot policy. */
   dockBadge(badge: NotificationDockBadge): () => void;
 }
 declare module "@deepseek-ai/cordis" {

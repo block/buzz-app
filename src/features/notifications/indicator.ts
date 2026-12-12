@@ -77,7 +77,10 @@ export function createUnreadIndicator(
   const failed = (error: unknown) =>
     publish({ error: error instanceof Error ? error.message : String(error) });
   function project() {
-    const count = badgeCountLabel(badgeCount) ?? badgeCountLabel(activity);
+    const count =
+      badgeCount === 0
+        ? undefined
+        : (badgeCountLabel(badgeCount) ?? badgeCountLabel(activity));
     desired =
       !closed && state.permission === "enabled"
         ? (count ?? (unread && state.unreadDot ? "•" : null))
@@ -175,7 +178,7 @@ export function createUnreadIndicator(
         project();
       }
     },
-    /** A plugin-owned count replaces Buzz's badge while positive; zero restores it. */
+    /** A plugin count of zero clears the number. Undefined restores Activity. */
     setBadgeCount(value: number | undefined) {
       if (!closed) {
         badgeCount = value;

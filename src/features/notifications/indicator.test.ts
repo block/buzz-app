@@ -167,7 +167,7 @@ it("uses a bounded plugin count while positive and restores the ordinary dot", a
   h.dock.setBadgeCount(Number.NaN);
   expect(h.set).toHaveBeenLastCalledWith("•");
 });
-it("shows the Activity count over the dot, the dot only while chosen, and a plugin count over both", async () => {
+it("uses the Activity count only when the plugin has no count", async () => {
   const h = setup();
   await h.dock.refresh();
   h.dock.setUnread(true);
@@ -177,7 +177,10 @@ it("shows the Activity count over the dot, the dot only while chosen, and a plug
   h.dock.setBadgeCount(7);
   await vi.waitFor(() => expect(h.set).toHaveBeenLastCalledWith("7"));
   h.dock.setBadgeCount(0);
+  await vi.waitFor(() => expect(h.set).toHaveBeenLastCalledWith("•"));
   h.dock.setUnreadDot(false);
+  await vi.waitFor(() => expect(h.set).toHaveBeenLastCalledWith(null));
+  h.dock.setBadgeCount(undefined);
   await vi.waitFor(() => expect(h.set).toHaveBeenLastCalledWith("3"));
   h.dock.setActivity(0);
   await vi.waitFor(() => expect(h.set).toHaveBeenLastCalledWith(null));

@@ -25,6 +25,7 @@ import type { AddedTool } from "../../buzz-mcp/session-tools";
 import type { BuzzClient } from "../../buzz-mcp/client";
 import { apply } from "./index";
 import { setOpenGitHubLinksInBuzz } from "./link-preference";
+import { setOpenLinksInBrowser } from "../../features/browser/link-preference";
 import type { SoloPull, SoloPulls } from "./solo-pull";
 import {
   SoloPullIcon,
@@ -251,6 +252,32 @@ it("gives agents a github_link_pr tool for the Solo chat they work in", async ()
   );
 });
 
+it("stops claiming GitHub links for its panel while all links open in the browser", () => {
+  const register = vi.fn();
+  apply({
+    host: {},
+    panels: { register },
+    conversation: {
+      registerChatIcon: () => {},
+      registerChatMenu: () => {},
+      registerMessageAction: () => {},
+      registerLink: () => {},
+    },
+    relay: relayWith([]).relay,
+    agents: { addTool: () => {}, relay: () => undefined },
+    inject: () => {},
+    provide: () => {},
+  } as never);
+  const panel = register.mock.calls[0]?.[0];
+  expect(panel.matches(pull)).toBe(true);
+  setOpenLinksInBrowser(true);
+  try {
+    expect(panel.matches(pull)).toBe(false);
+  } finally {
+    setOpenLinksInBrowser(false);
+  }
+});
+
 it("lets github_link_pr link a Solo chat its agent started for the owner", async () => {
   const agent = "a".repeat(64);
   const started = "33333333-3333-4333-8333-333333333333";
@@ -475,6 +502,25 @@ it("keeps the linked PR shortcut usable in browser mode and switches back live",
   expect(
     screen.getByRole("button", { name: "Open linked pull request" }),
   ).toBeEnabled();
+});
+
+it("links the PR shortcut to the browser while all links open there", () => {
+  setOpenLinksInBrowser(true);
+  try {
+    render(
+      <SessionPullLauncher
+        pulls={fakePulls({ [chat]: { url: pull } })}
+        channelId={chat}
+        open={() => true}
+        canOpen={() => true}
+      />,
+    );
+    expect(
+      screen.getByRole("link", { name: "Open linked pull request" }),
+    ).toHaveAttribute("href", pull);
+  } finally {
+    act(() => setOpenLinksInBrowser(false));
+  }
 });
 
 it("only mounts the PR shortcut for a Solo in the current community", () => {

@@ -10,6 +10,7 @@ import { smoothWheelSetting } from "../features/messages/smooth-wheel-preference
 import { threadPlacementSetting } from "../features/messages/thread-preferences";
 import { messageSortSetting } from "../features/search/message-sort-preference";
 import { unreadFirstSetting } from "../features/search/unread-first-preference";
+import { openLinksInBrowserSetting } from "../features/browser/link-preference";
 import { namePreferenceSetting } from "../features/profiles/name-preference";
 import { clockSettings } from "../shared/clock-preference";
 import {
@@ -38,6 +39,7 @@ export const deviceSettings = (appearance: Appearance) =>
     smoothWheelSetting,
     rememberAgentsSetting,
     unreadFirstSetting,
+    openLinksInBrowserSetting,
     messageSortSetting,
   ]);
 

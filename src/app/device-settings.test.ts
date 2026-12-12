@@ -22,7 +22,7 @@ const set = (
   value: unknown,
 ) => settings.set(key, value);
 
-it("offers appearance, clock, names and the message and agent preferences, and nothing else", () => {
+it("offers appearance, clock, names, links and the message and agent preferences, and nothing else", () => {
   const appearance = createAppearance(window);
   const expected = [
     { key: "appearance.mode", value: "system", saved: true },
@@ -59,6 +59,7 @@ it("offers appearance, clock, names and the message and agent preferences, and n
     { key: "conversations.smooth_mouse_wheel", value: true, saved: true },
     { key: "agents.remember_mentioned", value: true, saved: true },
     { key: "search.unread_first", value: true, saved: true },
+    { key: "links.open_in_browser", value: false, saved: true },
     { key: "search.message_sort", value: "relevance", saved: true },
   ] as const;
   type ExpectedKey = (typeof expected)[number]["key"];

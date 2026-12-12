@@ -76,6 +76,7 @@ import { PullFiles } from "./PullFiles";
 import { PullConversation } from "./PullConversation";
 import { GitHubSettings } from "./GitHubSettings";
 import { openGitHubLinksInBuzz } from "./link-preference";
+import { openLinksInBrowser } from "../../features/browser/link-preference";
 
 /** How often an open pull request panel reads GitHub again. */
 export const REFRESH_MS = PANEL_REFRESH_MS;
@@ -110,7 +111,9 @@ export const apply: PluginModule["apply"] = (ctx) => {
     ),
     deferUntilShown: true,
     matches: (target) =>
-      openGitHubLinksInBuzz() && !!parseGitHubReference(target),
+      !openLinksInBrowser() &&
+      openGitHubLinksInBuzz() &&
+      !!parseGitHubReference(target),
     component: (props: PanelProps) => {
       const channelId = props.context?.channelId;
       return (

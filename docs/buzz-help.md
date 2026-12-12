@@ -275,6 +275,9 @@ if that desktop app is up and running.
   search; Back returns to where you opened it.
 - **Web links.** Right-click a link in a message to open or copy it. When a
   plugin offers a panel action, it appears below **Copy link**.
+  Some web links, such as GitHub pages and apps, open in a Buzz panel. Turn on
+  **Settings → Appearance → Open links in your browser** to open them in your
+  default browser instead; Buzz message links still open in Buzz.
 - **Pins.** **Pin to channel** (**Pin to DM** in a DM) in a message's More
   menu adds it to the pin list, up to 250. Open **Channel actions → View
   pinned messages** to see the Pinned tab. The header pin appears when the

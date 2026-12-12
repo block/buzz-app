@@ -339,10 +339,18 @@ export function apply(ctx: Context) {
   sidebar?.register(section);
   const card: SidebarCardContribution = {
     id: "chart", title: "Chart", icon: createElement("span"),
+    padding: false,
     component: ({ Row, open, target }: SidebarCardBodyProps) =>
       createElement("div", null, createElement(Row, { label: "Open", trailing: "2", destination: { version: 1, kind: "home" } }), target.kind === "home" ? null : createElement("button", { type: "button", onClick: () => open({ version: 1, kind: "home" }) })),
   };
   sidebar?.registerCard?.(card);
+  const headerlessUnpaddedCard: SidebarCardContribution = {
+    id: "scene", title: "Scene", header: false, padding: false,
+    component: () => createElement("div"),
+  };
+  sidebar?.registerCard?.(headerlessUnpaddedCard);
+  // @ts-expect-error padding must be false or omitted.
+  sidebar?.registerCard?.({ id: "bad-padding", title: "Bad", padding: true, component: () => null });
   const soloNav: SoloNavigation | undefined = ctx.reflect.get("soloNavigation");
   if (soloNav && sidebar?.soloRegionCards) {
     const handle = soloNav.registerSource({
@@ -362,6 +370,8 @@ export function apply(ctx: Context) {
     sidebar.registerCard?.(soloCard);
     // @ts-expect-error A Solo region card cannot also set component.
     sidebar.registerCard?.({ id: "bad-solo", title: "Bad", soloRegion: handle, component: () => null });
+    // @ts-expect-error A Solo region card cannot set padding.
+    sidebar.registerCard?.({ id: "bad-solo-padding", title: "Board", soloRegion: handle, padding: false });
   }
   // @ts-expect-error A card's body is a component.
   sidebar?.registerCard?.({ id: "bad", title: "Bad", icon: null });

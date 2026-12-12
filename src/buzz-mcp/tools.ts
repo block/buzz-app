@@ -140,7 +140,7 @@ const final = {
 const threadTitle = {
   type: "boolean",
   description:
-    "Show the message as a thread title: one compact line whose thread holds the content, what people call a compact or minimized row. Use it only when the person you work for explicitly asked for a compact row, in this request or in a standing instruction they gave you; never on your own judgment. A sent one must be one line of text at the channel's top level, with audience everyone or agents (an agents title stays quiet) and no files. On edit, true makes your own top-level message a thread title and false shows it in full again; without text, the edit keeps the current text.",
+    "Show the message as a thread title: one compact line whose thread holds the content, what people call a compact or minimized row. Use it only when the person you work for explicitly asked for a compact row, in this request or in a standing instruction they gave you; never on your own judgment. A sent one must be one line of text at the channel's top level, with audience everyone or agents and no files; an agents title starts a quiet thread, such as one for delegated work, that never counts as unread. On edit, true makes your own top-level message a thread title and false shows it in full again; without text, the edit keeps the current text.",
 } as const;
 /** The channel types a channel list can ask for, as NIP-CL names them. */
 const CHANNEL_TYPES = ["stream", "forum", "dm", "workflow", "system"];
@@ -281,7 +281,7 @@ export const TOOLS: readonly Tool[] = [
       audience,
       request,
       final,
-      thread_title: threadTitle,
+      title: threadTitle,
     },
     ["audience"],
   ),
@@ -309,7 +309,7 @@ export const TOOLS: readonly Tool[] = [
   tool(
     "edit",
     "Edit your message.",
-    { id: str, text: str, thread_title: threadTitle },
+    { id: str, text: str, title: threadTitle },
     ["id"],
   ),
   tool(
@@ -2279,10 +2279,10 @@ function requestOf(args: Args): string[][] {
 /** Whether to make (true) or withdraw (false) a thread-title claim; left
  * out, or false on a new message, it leaves none. */
 function threadTitleOf(args: Args): boolean | undefined {
-  const { thread_title: claim } = args;
+  const { title: claim } = args;
   if (claim === undefined) return undefined;
   if (typeof claim !== "boolean")
-    throw new Error("thread_title must be true or false.");
+    throw new Error("title must be true or false.");
   return claim;
 }
 

@@ -9,6 +9,7 @@ import {
 } from "react";
 import type { RelaySession } from "../relay/session";
 import type { ReadingHandle } from "../relay/unread";
+import { isElement, isNode } from "../../shared/dom-realm";
 import { useMessageEditScope } from "./MessageEditScope";
 
 // Accessibility isolation, such as a modal menu, pauses reading; the same
@@ -164,7 +165,7 @@ export function useReading({
       );
     };
     const focused = (node: EventTarget | null) =>
-      node instanceof Node &&
+      isNode(node) &&
       (element.contains(node) ||
         !!surface?.contains(node) ||
         focusedTab(node) ||
@@ -191,7 +192,7 @@ export function useReading({
       handle = undefined;
     }
     function unqueue() {
-      if (frame !== undefined) cancelAnimationFrame(frame);
+      if (frame !== undefined) win.cancelAnimationFrame(frame);
       frame = undefined;
       pending?.dispose();
       pending = undefined;
@@ -250,7 +251,7 @@ export function useReading({
         if (rows) {
           for (const child of rows.children) {
             if (child === list) break;
-            if (child instanceof HTMLElement) {
+            if (isElement(child)) {
               if (child.dataset.messageId) {
                 if (shown(child, viewport, covers))
                   ids.push(child.dataset.messageId);
@@ -367,7 +368,9 @@ export function useReading({
         unqueue();
         return;
       }
-      frame ??= requestAnimationFrame(() => {
+      // The reading element's own window: an opener in the background may
+      // not run animation frames while the reader is in another window.
+      frame ??= win.requestAnimationFrame(() => {
         frame = undefined;
         const lease = pending;
         pending = undefined;
@@ -479,8 +482,7 @@ export function useReading({
     doc.addEventListener("visibilitychange", visibility);
     // Pane transforms can bring unchanged rows into view without a resize.
     const motion = (event: Event) => {
-      if (event.target instanceof Element && event.target.contains(element))
-        schedule();
+      if (isElement(event.target) && event.target.contains(element)) schedule();
     };
     doc.addEventListener("transitionend", motion);
     doc.addEventListener("animationend", motion);
@@ -498,7 +500,7 @@ export function useReading({
       if (
         !records.some(
           (record) =>
-            record.target instanceof Element && record.target.contains(element),
+            isElement(record.target) && record.target.contains(element),
         )
       )
         return;

@@ -268,6 +268,8 @@ if that desktop app is up and running.
   Click the mark to show its title rows inline. Click the mark again or press
   Escape to close the rows.
   Command- or Control-click a single mark to open it directly.
+  Messages with screenshots or files can also be shown as compact rows; open
+  the thread to view the message and its attachments.
   Ask an agent, in a request or a standing instruction, to post a message as
   a compact row and it can send a one-line title this way, or make one of its
   messages compact or full again. Agents don't do this on their own.

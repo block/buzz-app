@@ -316,7 +316,8 @@ export function GutterMarkRun({
       row.authorId,
       profiles.get(row.authorId)?.name ?? row.authorId.slice(0, 10),
     );
-  const title = (row: ChannelMessage) => threadTitleText(row.content);
+  const title = (row: ChannelMessage) =>
+    threadTitleText(row.content, row.attachments);
   /** The matching mark's destination first, then the host thread. */
   /** Whether the matching mark opened its own destination. */
   const openMark = (row: ChannelMessage) => {

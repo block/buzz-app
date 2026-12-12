@@ -4999,6 +4999,19 @@ html[data-keyboard-navigation]
   text-overflow: ellipsis;
   color: var(--text-standard);
 }
+.threadTitleAttachments {
+  @apply text-caption;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-half);
+  color: var(--text-subtle);
+}
+.threadTitleAttachmentIcon {
+  flex: none;
+  inline-size: var(--space-3);
+  block-size: var(--space-3);
+}
 /* Points right while closed and down while open, as other disclosures do. */
 .relayedCaret {
   flex: none;

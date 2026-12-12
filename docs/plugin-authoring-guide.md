@@ -460,21 +460,31 @@ own top-level message as one title line for everyone, as
 [NIP-TT](nips/NIP-TT.md#claims-in-edits) describes, and undo that:
 
 ```ts
-const { setThreadTitle } = ctx.relay.snapshot().session.messages;
+const { setThreadTitle, threadTitleAttachments } =
+  ctx.relay.snapshot().session.messages;
 if (typeof setThreadTitle === "function") {
-  await setThreadTitle(message, true); // show as one line
-  await setThreadTitle(message, false); // undo
+  if (!message.attachments.length || threadTitleAttachments === true) {
+    await setThreadTitle(message, true); // show as one line
+  }
+  await setThreadTitle(message, false); // undo, including on older hosts
 }
 ```
 
+Check `session.messages.threadTitleAttachments === true` before offering to
+collapse a message with attachments: older hosts omit it, reject
+`setThreadTitle(message, true)` on messages with attachments, and keep them
+expanded. Withdrawing an existing claim (`setThreadTitle(message, false)`) only
+needs `setThreadTitle`, even on an older host that cannot collapse attachments.
+
 Buzz reads the message's edits from the relay, then publishes an edit that
-copies what it shows, so it is not marked edited, older clients keep the full
-message, and an edit made on another device is never rolled back. The promise
-rejects for a reply or another person's message, for a claim on a message the
-title line can't show (attachments, a Send to channel copy, structured
-`message-data`), for a withdrawal that would drop `message-data`, for a
-message that shows its agent owner's edit, and when the read fails. It resolves to the edit's event ID; delivery follows the outbox
-like any edit.
+copies what it shows (including its attachments and custom emoji), so it is not
+marked edited, older clients keep the full message, and an edit made on another
+device is never rolled back. The promise rejects for a reply or another
+person's message, for a claim on a message the title line can't show (such as
+a Send to channel copy, a details post, structured `message-data`, or an empty
+wire body), for a withdrawal that would drop `message-data`, for a message that
+shows its agent owner's edit, and when the read fails. It resolves to the
+edit's event ID; delivery follows the outbox like any edit.
 
 ### Customize a thread-title gutter mark
 

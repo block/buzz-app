@@ -1,0 +1,157 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  readCommunityAgents,
+  type CommunityAgentPage,
+  type CommunityAgentResult,
+} from "../../features/communities/agent-directory";
+import { publicKeyLabels } from "../../shared/identity/public-key";
+import { RobotIcon } from "../../shared/design-system/icons/index";
+import { Avatar } from "../../shared/design-system/ui/Avatar";
+import { Button } from "../../shared/design-system/ui/Button";
+import { EmptyState } from "../../shared/design-system/ui/EmptyState";
+import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
+import styles from "./CommunityAdmin.module.css";
+
+type State =
+  | CommunityAgentResult
+  | { kind: "loading"; page?: CommunityAgentPage }
+  | { kind: "error" };
+
+export function CommunityAgents({
+  community,
+  viewer,
+  name,
+}: {
+  community: string;
+  viewer: string;
+  name(pubkey: string): string;
+}) {
+  const [state, setState] = useState<State>({ kind: "loading" });
+  const request = useRef<AbortController>(undefined);
+  const load = useCallback(
+    (previous?: CommunityAgentPage) => {
+      request.current?.abort();
+      const controller = new AbortController();
+      request.current = controller;
+      setState(
+        previous ? { kind: "loading", page: previous } : { kind: "loading" },
+      );
+      void readCommunityAgents(
+        community,
+        viewer,
+        controller.signal,
+        previous?.next_cursor ?? undefined,
+      ).then(
+        (result) => {
+          if (controller.signal.aborted) return;
+          if (result.kind === "ready" && previous) {
+            setState({
+              kind: "ready",
+              page: {
+                agents: [...previous.agents, ...result.page.agents],
+                next_cursor: result.page.next_cursor,
+              },
+            });
+          } else setState(result);
+        },
+        () => {
+          if (!controller.signal.aborted) setState({ kind: "error" });
+        },
+      );
+    },
+    [community, viewer],
+  );
+  useEffect(() => {
+    load();
+    return () => request.current?.abort();
+  }, [load]);
+
+  const page = "page" in state ? state.page : undefined;
+  const labels = publicKeyLabels(
+    page?.agents.map((agent) => agent.pubkey) ?? [],
+  );
+  return (
+    <LoadingRegion
+      pending={state.kind === "loading"}
+      label="Loading community agents…"
+    >
+      {state.kind === "unavailable" && (
+        <EmptyState
+          icon={<RobotIcon />}
+          title="Agents are unavailable on this relay"
+        />
+      )}
+      {state.kind === "denied" && (
+        <p role="status" className="text-body-sm">
+          You no longer have access to the community agent list.
+        </p>
+      )}
+      {state.kind === "error" && (
+        <div className="flex flex-col items-start gap-3">
+          <p role="alert" className="m-0 text-body-sm">
+            Could not load community agents.
+          </p>
+          <Button onClick={() => load()}>Retry</Button>
+        </div>
+      )}
+      {state.kind === "ready" && !state.page.agents.length && (
+        <EmptyState
+          icon={<RobotIcon />}
+          title="No owner-linked agents"
+          action={<Button onClick={() => load()}>Refresh</Button>}
+        />
+      )}
+      {page && page.agents.length > 0 && (
+        <div className="flex flex-col items-start gap-4">
+          <ul
+            className={`${styles.members} w-full`}
+            aria-label="Community agents"
+          >
+            {page.agents.map((agent) => {
+              const label = labels.get(agent.pubkey) ?? agent.pubkey;
+              return (
+                <li key={agent.pubkey} className={styles.member}>
+                  <Avatar
+                    alt=""
+                    shape="squircle"
+                    fallback={agent.display_name || label}
+                    fallbackContent={<RobotIcon />}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p
+                      className="m-0 truncate text-body-sm"
+                      title={agent.pubkey}
+                    >
+                      {agent.display_name
+                        ? `${agent.display_name} · ${label}`
+                        : label}
+                    </p>
+                    <p
+                      className="m-0 truncate text-caption text-muted"
+                      title={agent.owner_pubkey}
+                    >
+                      Owner: {name(agent.owner_pubkey)}
+                    </p>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+          <div className="flex gap-2">
+            <Button disabled={state.kind === "loading"} onClick={() => load()}>
+              Refresh
+            </Button>
+            {page.next_cursor && (
+              <Button
+                disabled={state.kind === "loading"}
+                onClick={() => load(page)}
+              >
+                Show more
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+    </LoadingRegion>
+  );
+}

@@ -124,7 +124,7 @@ const actions = (pubkey: string) =>
     name: new RegExp(`^Actions for ${NAMES.get(pubkey)} · `),
   });
 
-function relay(viewer: string) {
+function relay(viewer: string, origin = "https://primary.example") {
   const read = vi.fn(async () => [snapshot()]);
   const profiles = new Map(
     [...NAMES].map(([pubkey, name]) => [pubkey, { name }]),
@@ -150,21 +150,29 @@ function relay(viewer: string) {
       ensure: async () => {},
     },
   };
-  const value = {
+  let value = {
     status: "ready",
     generation: 1,
-    scope: `https://primary.example:${viewer}`,
+    scope: `${origin}:${viewer}`,
     viewer,
     session,
-  };
+  } as unknown as ReturnType<RelayData["snapshot"]>;
+  const listeners = new Set<() => void>();
   return {
+    replace(next: ReturnType<RelayData["snapshot"]>) {
+      value = next;
+      for (const listener of listeners) listener();
+    },
     emit: () => {
       for (const listener of live) listener({ events: [snapshot()] });
     },
     read,
     relay: {
       snapshot: () => value,
-      subscribe: () => () => {},
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
     } as unknown as RelayData,
   };
 }
@@ -686,4 +694,99 @@ it("shares the current invite on macOS and recovers when the native menu fails",
     }),
   );
   expect(share).toBeEnabled();
+});
+
+const directoryRow = (display_name: string, pubkey = "5".repeat(64)) => ({
+  pubkey,
+  owner_pubkey: owner,
+  display_name,
+});
+const directoryResponse = (
+  agents: ReturnType<typeof directoryRow>[],
+  next_cursor: string | null = null,
+) => ({ status: 200, body: JSON.stringify({ agents, next_cursor }) });
+
+it("shows the desktop agent directory separately and clears it when access is refused", async () => {
+  const user = userEvent.setup();
+  const first = directoryRow("Scout");
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    expect(command).toBe("relay_community_agents");
+    expect(args).toMatchObject({
+      community: "https://primary.example",
+      viewer: owner,
+    });
+    const after = (args as { after: string | null }).after;
+    if (!after) return directoryResponse([first], first.pubkey);
+    expect(after).toBe(first.pubkey);
+    return { status: 403, body: "authorization denied\n" };
+  });
+  const fixture = relay(owner);
+  render(<CommunityAdmin relay={fixture.relay} active={() => true} />);
+
+  await screen.findByRole("list", { name: "Members" });
+  expect(vi.mocked(invoke)).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("tab", { name: "Agents" }));
+  expect(await screen.findByText(/^Scout · /)).toBeVisible();
+  expect(screen.getByText(/^Owner: Olive · /)).toBeVisible();
+  expect(screen.queryByRole("list", { name: "Members" })).toBeNull();
+
+  await user.click(screen.getByRole("button", { name: "Show more" }));
+  expect(await screen.findByText(/no longer have access/)).toBeVisible();
+  expect(screen.queryByText(/^Scout · /)).toBeNull();
+  await user.click(screen.getByRole("tab", { name: "Members" }));
+  expect(shownRole(admin)).toBe("Admin");
+
+  act(() => {
+    roster.set(owner, "member");
+    fixture.emit();
+  });
+  await screen.findByText(/Only community owners and admins/);
+  expect(screen.queryByRole("tab", { name: "Agents" })).toBeNull();
+});
+
+it("discards a late agent page after the community and viewer change", async () => {
+  const fixture = relay(owner);
+  const second = relay(admin, "https://other.example");
+  const first = directoryRow("Scout");
+  const late = directoryRow("Late agent", "6".repeat(64));
+  let resolvePage!: (page: ReturnType<typeof directoryResponse>) => void;
+  const pending = new Promise<ReturnType<typeof directoryResponse>>(
+    (resolve) => {
+      resolvePage = resolve;
+    },
+  );
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    expect(command).toBe("relay_community_agents");
+    const request = args as {
+      community: string;
+      viewer: string;
+      after: string | null;
+    };
+    if (request.community === "https://other.example") {
+      expect(request).toMatchObject({ viewer: admin, after: null });
+      return { status: 404, body: "" };
+    }
+    expect(request).toMatchObject({ viewer: owner });
+    return request.after ? pending : directoryResponse([first], first.pubkey);
+  });
+  const user = userEvent.setup();
+  render(
+    <CommunityAdmin
+      relay={fixture.relay}
+      active={() => true}
+      selectedMethod="agents"
+    />,
+  );
+
+  expect(await screen.findByText(/^Scout · /)).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Show more" }));
+  act(() => fixture.replace(second.relay.snapshot()));
+  expect(
+    await screen.findByText("Agents are unavailable on this relay"),
+  ).toBeVisible();
+  expect(screen.queryByText(/^Scout · /)).toBeNull();
+
+  await act(async () => resolvePage(directoryResponse([late])));
+  expect(screen.queryByText(/^Late agent · /)).toBeNull();
+  expect(screen.queryByText("No owner-linked agents")).toBeNull();
 });

@@ -1,0 +1,82 @@
+import { invoke } from "@tauri-apps/api/core";
+import { communityDestination } from "./destination";
+
+export type CommunityAgent = {
+  pubkey: string;
+  owner_pubkey: string;
+  display_name: string | null;
+};
+
+export type CommunityAgentPage = {
+  agents: CommunityAgent[];
+  next_cursor: string | null;
+};
+
+export type CommunityAgentResult =
+  | { kind: "ready"; page: CommunityAgentPage }
+  | { kind: "unavailable" | "denied" };
+
+const publicKey = (value: unknown): value is string =>
+  typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+
+function agent(value: unknown): value is CommunityAgent {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    "pubkey" in value &&
+    publicKey(value.pubkey) &&
+    "owner_pubkey" in value &&
+    publicKey(value.owner_pubkey) &&
+    "display_name" in value &&
+    (value.display_name === null || typeof value.display_name === "string")
+  );
+}
+
+function page(value: unknown, after?: string): CommunityAgentPage {
+  if (
+    value &&
+    typeof value === "object" &&
+    "agents" in value &&
+    Array.isArray(value.agents) &&
+    value.agents.length <= 50 &&
+    value.agents.every(agent) &&
+    value.agents.every(
+      (row, index, rows) =>
+        row.pubkey > (rows[index - 1]?.pubkey ?? after ?? ""),
+    ) &&
+    "next_cursor" in value &&
+    (value.next_cursor === null ||
+      (publicKey(value.next_cursor) &&
+        value.next_cursor === value.agents.at(-1)?.pubkey))
+  )
+    return {
+      agents: value.agents,
+      next_cursor: value.next_cursor,
+    };
+  throw new Error("Invalid community agent directory response");
+}
+
+/** The signed page is read by the desktop host for this community and viewer. */
+export async function readCommunityAgents(
+  community: string,
+  viewer: string,
+  signal: AbortSignal,
+  after?: string,
+): Promise<CommunityAgentResult> {
+  signal.throwIfAborted();
+  const response = await invoke<{
+    status: number;
+    body: string;
+  } | null>("relay_community_agents", {
+    community: communityDestination(community).url,
+    viewer,
+    after: after ?? null,
+  });
+  signal.throwIfAborted();
+  if (!response || response.status === 404) return { kind: "unavailable" };
+  if (response.status === 401 || response.status === 403)
+    return { kind: "denied" };
+  if (response.status !== 200)
+    throw new Error("The community agent directory could not be read");
+  return { kind: "ready", page: page(JSON.parse(response.body), after) };
+}

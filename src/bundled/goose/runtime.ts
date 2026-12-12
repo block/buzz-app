@@ -32,10 +32,8 @@ import {
 } from "../../features/agent-harness/core-memory";
 import { RESUMED_PROMPT } from "../../buzz-mcp/prompt";
 import { respond } from "../../buzz-mcp/rpc";
-import {
-  LIVE_PROGRESS_LIMIT,
-  liveProgressText,
-} from "../../features/agents/local-activity";
+import { liveProgressText } from "../../features/agents/local-activity";
+import { LIVE_PROGRESS_TOOL } from "./progress";
 import { appClient, readFile, relayKeyOf } from "../../buzz-mcp/app-client";
 import {
   type AddedTool,
@@ -192,20 +190,7 @@ export type Config = Readonly<{
   compactAt?: string;
 }>;
 const LIVE_PROGRESS_GUIDANCE =
-  "For longer work on this request, use buzz progress instead of posting routine progress messages. Set one short, plain-English line about what you are doing or what materially changed, then replace it only when the work changes. Don't include private reasoning, tool names, commands, paths or output. Skip it for quick answers. If the cue is unavailable, carry on without retrying it.";
-const LIVE_PROGRESS_TOOL = {
-  name: "progress",
-  description:
-    "Replace the short live progress line for this request on the owner's device. Does not send a chat message.",
-  inputSchema: {
-    type: "object",
-    properties: {
-      text: { type: "string", minLength: 1, maxLength: LIVE_PROGRESS_LIMIT },
-    },
-    required: ["text"],
-    additionalProperties: false,
-  },
-} as const;
+  "For longer work on this request, use buzz__progress instead of posting routine progress messages. Set one short, plain-English line about what you are doing or what materially changed, then replace it only when the work changes. Don't include private reasoning, tool names, commands, paths or output. Skip it for quick answers. If the cue is unavailable, carry on without retrying it.";
 
 export const DEFAULT_CONFIG: Config = Object.freeze({
   model: "",

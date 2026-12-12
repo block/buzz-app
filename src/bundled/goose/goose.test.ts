@@ -438,10 +438,12 @@ describe("GooseProcess", () => {
     expect(process.options.env).toMatchObject({
       GOOSE_MODE: "auto",
       GOOSE_TOOL_DEFERRAL: "lookup",
-      GOOSE_TOOL_DEFERRAL_ALWAYS_LOAD: sessionTools()
-        .filter((tool) => tool.load === "always")
-        .map((tool) => `buzz__${tool.name}`)
-        .join(","),
+      GOOSE_TOOL_DEFERRAL_ALWAYS_LOAD: [
+        ...sessionTools()
+          .filter((tool) => tool.load === "always")
+          .map(({ name }) => `buzz__${name}`),
+        "buzz__progress",
+      ].join(","),
       BUZZ_PRIVATE_KEY: null,
       BUZZ_AUTH_TAG: null,
       BUZZ_RELAY_URL: null,

@@ -11,12 +11,14 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { respond } from "../../buzz-mcp/rpc";
+import { LIVE_PROGRESS_TOOL } from "./progress";
 import {
   answerMcp,
   type HostProcessOptions,
@@ -192,22 +194,64 @@ type Send = {
 
 /** A goose whose Buzz tool calls and own requests are recorded; sends
  * succeed without reaching a relay. */
-async function live(env?: Readonly<Record<string, string | null>>) {
+async function live(
+  env?: Readonly<Record<string, string | null>>,
+  progress = false,
+) {
   hits.length = 0;
   const calls: Call[] = [];
-  const tools: ToolServer = async (conversation, message) => {
+  const tools: ToolServer = async (
+    conversation,
+    message,
+    _signal,
+    _tokens,
+    _pinned,
+    report,
+  ) => {
     calls.push({
       conversation,
       method: message.method,
       params: message.params,
     });
-    if (message.method === "tools/call")
+    if (message.method === "tools/call") {
+      const call = message.params as Send;
+      if (
+        progress &&
+        call.name === LIVE_PROGRESS_TOOL.name &&
+        !(
+          typeof call.arguments?.text === "string" &&
+          report?.(call.arguments.text)
+        )
+      )
+        return {
+          jsonrpc: "2.0",
+          id: message.id,
+          result: {
+            isError: true,
+            content: [{ type: "text", text: "No live receipt" }],
+          },
+        };
       return {
         jsonrpc: "2.0",
         id: message.id,
         result: { content: [{ type: "text", text: "Sent." }] },
       };
-    return respond(undefined, {}, message);
+    }
+    return respond(
+      undefined,
+      {},
+      message,
+      progress
+        ? [
+            {
+              ...LIVE_PROGRESS_TOOL,
+              async call() {
+                throw new Error("Handled above");
+              },
+            },
+          ]
+        : [],
+    );
   };
   const cwd = mkdtempSync(join(tmpdir(), "buzz-goose-"));
   const goose = await GooseProcess.start(spawn, {
@@ -248,6 +292,115 @@ const homeSetup = () =>
   });
 
 describe.skipIf(!BIN)("goose-acp", () => {
+  it("offers live progress on the first model call and forwards two updates to the prompt receipt", {
+    timeout: 45_000,
+  }, async () => {
+    const lines = ["Checking the live avatar", "Testing it at chat size"];
+    const reports: string[] = [];
+    const catalogs: string[][] = [];
+    const provider = createServer(async (request, response) => {
+      if (request.method === "GET") {
+        response.writeHead(200, { "Content-Type": "application/json" });
+        return response.end(
+          JSON.stringify({
+            object: "list",
+            data: [{ id: "gpt-4o", object: "model" }],
+          }),
+        );
+      }
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      const input = JSON.parse(body) as {
+        tools?: { function: { name: string } }[];
+      };
+      catalogs.push((input.tools ?? []).map(({ function: tool }) => tool.name));
+      const index = catalogs.length - 1;
+      const text = lines[index];
+      const name = text ? "buzz__progress" : "buzz__send";
+      const arguments_ = text
+        ? { text }
+        : { text: "It fits.", audience: "everyone", final: true };
+      const delta =
+        index <= lines.length
+          ? {
+              role: "assistant",
+              tool_calls: [
+                {
+                  index: 0,
+                  id: `c${index}`,
+                  type: "function",
+                  function: { name, arguments: JSON.stringify(arguments_) },
+                },
+              ],
+            }
+          : { role: "assistant", content: "Done" };
+      response.writeHead(200, { "Content-Type": "text/event-stream" });
+      for (const choice of [
+        { index: 0, delta, finish_reason: null },
+        {
+          index: 0,
+          delta: {},
+          finish_reason: index <= lines.length ? "tool_calls" : "stop",
+        },
+      ])
+        response.write(
+          `data: ${JSON.stringify({ id: `r${index}`, object: "chat.completion.chunk", created: 1, model: "gpt-4o", choices: [choice] })}\n\n`,
+        );
+      response.end("data: [DONE]\n\n");
+    });
+    await new Promise<void>((resolve) =>
+      provider.listen(0, "127.0.0.1", resolve),
+    );
+    const address = provider.address();
+    if (!address || typeof address === "string")
+      throw new Error("No provider address");
+    const root = mkdtempSync(join(tmpdir(), "buzz-progress-goose-"));
+    try {
+      const { goose, cwd, tools, sends } = await live(
+        {
+          OPENAI_API_KEY: "local-test-only",
+          OPENAI_HOST: `http://127.0.0.1:${address.port}`,
+          OPENAI_BASE_PATH: "v1/chat/completions",
+          OPENAI_BASE_URL: null,
+          GOOSE_PATH_ROOT: root,
+          GOOSE_DISABLE_KEYRING: "1",
+          GOOSE_DISABLE_SESSION_NAMING: "true",
+        },
+        true,
+      );
+      try {
+        const session = await goose.open({
+          cwd,
+          tools,
+          choice: () => ({ provider: "openai", model: "gpt-4o" }),
+          systemPrompt: "You are a Buzz agent.",
+        });
+        expect(
+          await session.send("Check the avatar.", {
+            step: () => {},
+            progress: (text) => {
+              reports.push(text);
+              return true;
+            },
+          }),
+        ).toMatchObject({ ok: true, answered: true });
+        expect(catalogs[0]).toContain("buzz__progress");
+        expect(reports).toEqual(lines);
+        expect(sends()).toMatchObject([
+          { arguments: { text: "It fits.", final: true } },
+        ]);
+      } finally {
+        await goose.kill();
+        await goose.exited;
+        rmSync(cwd, { force: true, recursive: true });
+      }
+    } finally {
+      provider.closeAllConnections();
+      await new Promise<void>((resolve) => provider.close(() => resolve()));
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
   it("enables a deferred Buzz tool before executing it", {
     timeout: 180_000,
   }, async () => {

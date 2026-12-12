@@ -45,7 +45,9 @@ test("collapsed headings follow unread, confirmed mute and read changes", async 
   await disclose(false);
   await expect(cue).toBeVisible();
   await expect(summary).toHaveAccessibleDescription("Unread conversations");
-  await section.screenshot({ path: info.outputPath("collapsed-workspace.png") });
+  await section.screenshot({
+    path: info.outputPath("collapsed-workspace.png"),
+  });
   await summary.press("Enter");
   await expect(beta).toBeVisible();
   await action("Mute");

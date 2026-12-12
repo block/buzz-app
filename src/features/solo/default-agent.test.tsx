@@ -522,6 +522,97 @@ it("a choice still saving here wins over what another window caches meanwhile", 
   expect(screen.getByRole("status").textContent).toBe("Second");
 });
 
+it("a failed save here stops standing in for the Bestie the account holds", async () => {
+  const { account, session, Selection } = accountSession("a".repeat(64));
+  render(<Selection />);
+  await act(async () => account.resolve());
+  expect(screen.getByRole("status").textContent).toBe("First");
+  let fail!: () => void;
+  account.write.mockImplementationOnce(
+    () =>
+      new Promise<void>(
+        (_, reject) => (fail = () => reject(new Error("offline"))),
+      ),
+  );
+  let saving!: Promise<void>;
+  act(() => {
+    saving = chooseDefaultAgent(session, "account", "b".repeat(64)).catch(
+      () => {},
+    );
+  });
+  expect(screen.getByRole("status").textContent).toBe("Second");
+  await act(async () => {
+    fail();
+    await saving;
+  });
+  expect(screen.getByRole("status").textContent).toBe("First");
+});
+
+it("a failed save that supersedes one still in flight stops standing in at once", async () => {
+  const { account, session, Selection } = accountSession(null);
+  render(<Selection />);
+  await act(async () => account.resolve());
+  rememberStartedAgent("account", "a".repeat(64));
+  let finishFirst!: () => void;
+  let failSecond!: () => void;
+  account.write
+    .mockImplementationOnce(
+      () => new Promise<void>((resolve) => (finishFirst = resolve)),
+    )
+    .mockImplementationOnce(
+      () =>
+        new Promise<void>(
+          (_, reject) => (failSecond = () => reject(new Error("offline"))),
+        ),
+    );
+  let first!: Promise<void>;
+  let second!: Promise<void>;
+  act(() => {
+    first = clearDefaultAgent(session, "account");
+  });
+  act(() => {
+    second = chooseDefaultAgent(session, "account", "b".repeat(64)).catch(
+      () => {},
+    );
+  });
+  expect(screen.getByRole("status").textContent).toBe("Second");
+  await act(async () => {
+    failSecond();
+    await second;
+  });
+  // The earlier save is still in flight, yet the failed choice is dropped.
+  expect(screen.getByRole("status").textContent).toBe("First");
+  await act(async () => {
+    finishFirst();
+    await first;
+  });
+  expect(screen.getByRole("status").textContent).toBe("First");
+});
+
+it("nothing stands in for a Bestie the account is still being read for, in new chats or chats with no history", async () => {
+  const { account, session } = accountSession("b".repeat(64));
+  const choices = {
+    selectable: [
+      { pubkey: "a".repeat(64), name: "First", managed: true },
+      { pubkey: "b".repeat(64), name: "Second", managed: true },
+    ],
+    archives: { status: "ready" as const, archived: [] as string[] },
+  };
+  function Standing() {
+    const standing = useStandingAgents(session, "account");
+    return (
+      <output aria-label="standing">
+        {firstAvailable(standing, choices)?.name ?? "none"}
+      </output>
+    );
+  }
+  rememberStartedAgent("account", "a".repeat(64));
+  render(<Standing />);
+  expect(screen.getByLabelText("standing").textContent).toBe("none");
+  await act(async () => account.resolve());
+  expect(screen.getByLabelText("standing").textContent).toBe("Second");
+});
+
 it("an unavailable Bestie falls through to the agent last started with, for new chats and chats with no history alike", async () => {
   const { account, session } = accountSession("b".repeat(64));
   // The Bestie is offline here, so it isn't offered.

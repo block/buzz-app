@@ -46,8 +46,9 @@ const known = new WeakSet<Account>();
 const recorded = new WeakSet<Account>();
 const saving = new WeakMap<Account, number>();
 // The choice each account's latest save here is writing, which this window
-// shows until it settles, whatever another window caches meanwhile.
-const pendingChoice = new WeakMap<Account, string | null>();
+// shows until it settles, whatever another window caches meanwhile. One entry
+// per save, so only that save's end clears it.
+const pendingChoice = new WeakMap<Account, { agent: string | null }>();
 // Accounts with an agent's Bestie change in progress.
 const changing = new WeakSet<Account>();
 const listeners = new Set<() => void>();
@@ -62,7 +63,8 @@ function remember(account: Account, agent: string | undefined) {
 /** Saves `agent`, or none, to the account; its choice is known once saved. */
 async function save(account: Account, agent: string | null) {
   saving.set(account, (saving.get(account) ?? 0) + 1);
-  pendingChoice.set(account, agent);
+  const entry = { agent };
+  pendingChoice.set(account, entry);
   for (const listener of listeners) listener();
   try {
     await account.write(agent);
@@ -74,6 +76,9 @@ async function save(account: Account, agent: string | null) {
     recorded.add(account);
   } finally {
     saving.set(account, (saving.get(account) ?? 1) - 1);
+    // Settled, even by failing, it stops standing in for the account's choice.
+    if (pendingChoice.get(account) === entry) pendingChoice.delete(account);
+    notifySaved();
   }
 }
 function subscribeSaved(listener: () => void) {
@@ -499,27 +504,28 @@ function useBestie(session: BestieSession, scope: string) {
   const account = session.mainAgent;
   const adoption = useAdopted(session, scope);
   const chosen = useChosenAgent(scope);
-  const stateSnapshot = () =>
-    !account
-      ? "none"
-      : saving.get(account)
-        ? "saving"
-        : known.has(account)
-          ? "known"
-          : "unknown";
-  const state = useSyncExternalStore(
+  const pendingSnapshot = () =>
+    account ? pendingChoice.get(account) : undefined;
+  const pending = useSyncExternalStore(
     subscribeSaved,
-    stateSnapshot,
-    stateSnapshot,
+    pendingSnapshot,
+    pendingSnapshot,
+  );
+  const knownSnapshot = () => !!account && known.has(account);
+  const isKnown = useSyncExternalStore(
+    subscribeSaved,
+    knownSnapshot,
+    knownSnapshot,
   );
   return {
     read: adoption.read,
     chosen,
-    bestie:
-      state === "known"
-        ? adoption.agent
-        : state === "saving" && account
-          ? (pendingChoice.get(account) ?? undefined)
+    bestie: !account
+      ? chosen
+      : pending
+        ? (pending.agent ?? undefined)
+        : isKnown
+          ? adoption.agent
           : chosen,
   };
 }
@@ -528,13 +534,20 @@ type Candidates = Pick<
   ReturnType<RelaySession["agentChoices"]["snapshot"]>,
   "selectable" | "archives"
 >;
-/** The one precedence rule for who is tagged without being told: the first of
- * `candidates`, in order, that can be tagged here and isn't deleted. */
-export function firstAvailable(
-  candidates: readonly (string | undefined)[],
-  choices: Candidates,
-) {
-  for (const pubkey of candidates) {
+/** Who this device tags without being told: the Bestie, then the automatic
+ * pick, and whether the Bestie is settled (its account read has). */
+export type Standing = {
+  bestie: string | undefined;
+  last: string | undefined;
+  settled: boolean;
+};
+/** The one precedence rule for who is tagged without being told: the Bestie,
+ * then the automatic pick, whichever first can be tagged here and isn't
+ * deleted. Nothing is until the Bestie is settled, so a pick never stands in
+ * for a Bestie the account is still being read for. */
+export function firstAvailable(standing: Standing, choices: Candidates) {
+  if (!standing.settled) return undefined;
+  for (const pubkey of [standing.bestie, standing.last]) {
     if (pubkey === undefined || choices.archives.archived.includes(pubkey))
       continue;
     const choice = choices.selectable.find((item) => item.pubkey === pubkey);
@@ -543,12 +556,20 @@ export function firstAvailable(
   return undefined;
 }
 
-/** Who this device tags without being told, in order: the Bestie, then the
- * automatic pick. Resolve them with `firstAvailable`. */
-export function useStandingAgents(session: BestieSession, scope: string) {
-  const { bestie } = useBestie(session, scope);
+function useStanding(session: BestieSession, scope: string) {
+  const { read, chosen, bestie } = useBestie(session, scope);
   const last = useStored(scope, lastAgent, LAST);
-  return [bestie, last] as const;
+  return { chosen, bestie, last, settled: read };
+}
+
+/** Who this device tags without being told. Resolve it with
+ * `firstAvailable`. */
+export function useStandingAgents(
+  session: BestieSession,
+  scope: string,
+): Standing {
+  const { bestie, last, settled } = useStanding(session, scope);
+  return { bestie, last, settled };
 }
 
 /**
@@ -572,8 +593,8 @@ export function useDefaultAgent(
   scope: string,
   requested?: string,
 ): MentionRecipient | undefined {
-  const { read: accountRead, chosen, bestie } = useBestie(session, scope);
-  const last = useStored(scope, lastAgent, LAST);
+  const standing = useStanding(session, scope);
+  const { chosen, bestie, last } = standing;
   // The same evidence the Berd composer's mention roster reads.
   const choices = useAgentChoices(session, true, true);
   // Archives stay known through rereads, failures and reconnects, so once
@@ -584,12 +605,14 @@ export function useDefaultAgent(
   // Without a request, nothing is picked until the account's choice is read
   // and, with an account, the archives are known, so a new chat is never
   // tagged for a stale pick.
-  const settled = accountRead && (!session.mainAgent || read);
-  const fallbackReady = !requested && accountRead && read && choices.complete;
+  const settled = standing.settled && (!session.mainAgent || read);
+  const fallbackReady = !requested && settled && read && choices.complete;
+  // The automatic pick waits for the full agent list as well, so it isn't
+  // replaced by the first agent while some are still loading.
   const picked = requested
     ? choices.selectable.find((choice) => choice.pubkey === requested)
     : firstAvailable(
-        fallbackReady ? [bestie, last] : settled ? [bestie] : [],
+        { bestie, last: fallbackReady ? last : undefined, settled },
         choices,
       );
   const fallback =

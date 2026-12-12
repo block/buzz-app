@@ -4756,6 +4756,7 @@ it("keeps active Team drags out of the Solo row context", async () => {
   expect(screen.getByText("Solo: idle")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Solo probe row" })).toBeVisible();
   fireEvent.pointerUp(document);
+  await act(() => new Promise((resolve) => setTimeout(resolve, 60)));
 });
 
 it("selects a channel row whose click drifts, and moves it only on a longer pull", async () => {
@@ -5572,4 +5573,112 @@ it("retries a workspace's failed All filter under its saved key", async () => {
       await screen.findByRole("menu", { name: "Filter Laptop" }),
     ).getByRole("menuitemradio", { name: "All" }),
   ).toHaveAttribute("aria-checked", "true");
+});
+
+it("pins a channel to the sticky header above the scrolling list and unpins it back to its section", async () => {
+  const preferences = createSidebarPreferencesStore({
+    read: async () => ({
+      sections: [],
+      assignments: {},
+      starred: [],
+      muted: [],
+    }),
+    available: true,
+    write: async () => ({ sections: [], assignments: {} }),
+    writeStar: async () => [],
+  });
+  await preferences.queries.ensure();
+  const h = fixture(preferences.queries);
+  const user = userEvent.setup();
+  const { container } = render(h.view("alpha"));
+
+  const beta = await screen.findByRole("button", { name: "beta" });
+  expect(container.querySelector("[data-sidebar-pinned]")).toBeNull();
+
+  fireEvent.contextMenu(beta);
+  await user.click(await screen.findByRole("menuitem", { name: "Pin to top" }));
+
+  const pinnedRegion = container.querySelector<HTMLElement>(
+    "[data-sidebar-pinned]",
+  );
+  if (!pinnedRegion) throw new Error("Expected pinned sidebar region");
+  const pinnedBeta = within(pinnedRegion).getByRole("button", {
+    name: "beta",
+  });
+  // Rendered once: moved out of the scrolling section into the sticky header.
+  expect(screen.getAllByRole("button", { name: "beta" })).toHaveLength(1);
+  expect(pinnedBeta.closest("[data-sidebar-section]")).toHaveAttribute(
+    "data-sidebar-section",
+    "pinned",
+  );
+
+  const pinnedActionsTrigger = pinnedRegion.querySelector<HTMLButtonElement>(
+    '[data-row-action-section="pinned"][data-row-action-channel="beta"]',
+  );
+  if (!pinnedActionsTrigger)
+    throw new Error("Expected pinned row actions button");
+  await user.click(pinnedActionsTrigger);
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Unpin from top" }),
+  );
+
+  expect(container.querySelector("[data-sidebar-pinned]")).toBeNull();
+  expect(
+    screen
+      .getByRole("button", { name: "beta" })
+      .closest("[data-sidebar-section]"),
+  ).toHaveAttribute("data-sidebar-section", "channels");
+  preferences.dispose();
+});
+
+it("pins a sidebar section to the sticky header and unpins it back into the scrolling list", async () => {
+  const user = userEvent.setup();
+  const saved: SidebarPreferences = {
+    sections: [],
+    assignments: {},
+    starred: [],
+    muted: [],
+  };
+  const preferences = createSidebarPreferencesStore({
+    available: true,
+    read: async () => saved,
+    write: async () => saved,
+    writeStar: async () => [],
+  });
+  await preferences.queries.ensure();
+  const h = fixture(preferences.queries);
+  const { container } = render(h.view("alpha"));
+  await screen.findByRole("button", { name: "beta" });
+
+  await user.click(
+    screen.getByRole("button", { name: "More actions for Team" }),
+  );
+  await user.click(await screen.findByRole("menuitem", { name: "Pin to top" }));
+
+  const pinnedRegion = container.querySelector<HTMLElement>(
+    "[data-sidebar-pinned]",
+  );
+  if (!pinnedRegion) throw new Error("Expected pinned sidebar region");
+  expect(
+    pinnedRegion.querySelector('[data-sidebar-section="channels"]'),
+  ).not.toBeNull();
+  expect(
+    container.querySelectorAll('[data-sidebar-section="channels"]'),
+  ).toHaveLength(1);
+  expect(
+    within(pinnedRegion).getByRole("button", { name: "beta" }),
+  ).toBeVisible();
+
+  await user.click(
+    within(pinnedRegion).getByRole("button", { name: "More actions for Team" }),
+  );
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Unpin from top" }),
+  );
+
+  expect(container.querySelector("[data-sidebar-pinned]")).toBeNull();
+  expect(
+    container.querySelector('[data-sidebar-section="channels"]'),
+  ).not.toBeNull();
+  preferences.dispose();
 });

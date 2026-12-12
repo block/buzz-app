@@ -3,6 +3,7 @@ import { ActivityNavigationIcon } from "./ActivityNavigation";
 import {
   cloneElement,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ComponentProps,
@@ -27,19 +28,45 @@ import {
   PopoverRoot,
   PopoverTrigger,
 } from "../../shared/design-system/ui/Popover";
+import {
+  ContextMenuRoot,
+  ContextMenuTrigger,
+  MenuIcon,
+  MenuItem,
+  MenuPopup,
+} from "../../shared/design-system/ui/Menu";
+import { IconButton } from "../../shared/design-system/ui/IconButton";
+import {
+  PinFilledIcon,
+  PinIcon,
+  PinOffIcon,
+} from "../../shared/design-system/icons";
 import { EmptyBestieAvatar } from "../../bundled/bestie/EmptyBestieAvatar";
+import styles from "./PageNavigation.module.css";
+
+export type PagePinFocusTarget = "pin" | "row";
+
+export type PageStickyPins = Readonly<{
+  isPinned(pageKey: string): boolean;
+  toggle(pageKey: string, focusTarget?: PagePinFocusTarget): void;
+  pendingFocus?: Readonly<{ key: string; control: PagePinFocusTarget }> | null;
+  onFocusRestored?: (pageKey: string) => void;
+}>;
 
 export function PageNavigation({
   pages,
   selected,
   onSelect,
   previews = false,
+  stickyPins,
 }: {
   pages: readonly RegisteredPage[];
   selected: string;
   onSelect(key: string, options?: Pick<NavigationOpenOptions, "focus">): void;
   /** Show inactive page previews in this navigation surface on hover-capable devices. */
   previews?: boolean;
+  /** Allow pinning page rows to stay visible above the scrolling sidebar. */
+  stickyPins?: PageStickyPins | undefined;
 }) {
   const presentation = usePagePresentation();
   const hover = useHoverPointer();
@@ -97,7 +124,7 @@ export function PageNavigation({
         icon={<span className="shell-page-icon">{pageIcon}</span>}
       />
     );
-    return page.preview ? (
+    const row = page.preview ? (
       <PagePreview
         key={page.key}
         page={page}
@@ -110,7 +137,118 @@ export function PageNavigation({
     ) : (
       item
     );
+    if (!stickyPins) return row;
+    const restoreFocus =
+      stickyPins.pendingFocus?.key === page.key
+        ? stickyPins.pendingFocus.control
+        : undefined;
+    return (
+      <PinnablePageRow
+        key={page.key}
+        pageKey={page.key}
+        label={label}
+        pinned={stickyPins.isPinned(page.key)}
+        restoreFocus={restoreFocus}
+        onFocusRestored={
+          stickyPins.onFocusRestored
+            ? () => stickyPins.onFocusRestored?.(page.key)
+            : undefined
+        }
+        onToggle={(focusTarget) => stickyPins.toggle(page.key, focusTarget)}
+      >
+        {row}
+      </PinnablePageRow>
+    );
   });
+}
+
+function PinnablePageRow({
+  pageKey,
+  label,
+  pinned,
+  restoreFocus,
+  onFocusRestored,
+  onToggle,
+  children,
+}: {
+  pageKey: string;
+  label: string;
+  pinned: boolean;
+  restoreFocus?: PagePinFocusTarget | undefined;
+  onFocusRestored?: (() => void) | undefined;
+  onToggle: (focusTarget: PagePinFocusTarget) => void;
+  children: ReactElement;
+}) {
+  const rowRef = useRef<HTMLDivElement>(null);
+  const pinButtonRef = useRef<HTMLButtonElement>(null);
+  const restored = useRef(false);
+  useLayoutEffect(() => {
+    if (!restoreFocus || restored.current) return;
+    restored.current = true;
+    const focus = () => {
+      const target =
+        restoreFocus === "pin"
+          ? pinButtonRef.current
+          : rowRef.current?.querySelector<HTMLButtonElement>("button");
+      target?.focus({ preventScroll: true });
+    };
+    focus();
+    requestAnimationFrame(() => {
+      if (
+        rowRef.current?.isConnected &&
+        document.activeElement === document.body
+      ) {
+        focus();
+      }
+    });
+    onFocusRestored?.();
+  }, [restoreFocus, onFocusRestored]);
+  const pinLabel = pinned ? `Unpin ${label} from top` : `Pin ${label} to top`;
+  // The pin button stays mounted and CSS reveals it on hover or keyboard
+  // focus, so focusing a row never reshapes the list being tabbed through.
+  return (
+    <ContextMenuRoot>
+      <ContextMenuTrigger
+        render={
+          <div
+            ref={rowRef}
+            className={styles.pageRow}
+            data-page-pin-row={pageKey}
+            data-page-pinned={pinned || undefined}
+          />
+        }
+      >
+        {children}
+        <IconButton
+          ref={pinButtonRef}
+          size="compact"
+          data-page-pin-action=""
+          aria-label={pinLabel}
+          title={pinned ? "Unpin from top" : "Pin to top"}
+          aria-pressed={pinned}
+          icon={
+            pinned ? (
+              <PinFilledIcon size={15} aria-hidden="true" />
+            ) : (
+              <PinIcon size={15} aria-hidden="true" />
+            )
+          }
+          onClick={(event) => {
+            event.stopPropagation();
+            onToggle("pin");
+          }}
+        />
+      </ContextMenuTrigger>
+      <MenuPopup aria-label={`Actions for ${label}`}>
+        <MenuItem onClick={() => onToggle("row")}>
+          <MenuIcon>
+            {pinned ? <PinOffIcon size={14} /> : <PinIcon size={14} />}
+          </MenuIcon>
+          {pinned ? "Unpin from top" : "Pin to top"}
+        </MenuItem>
+      </MenuPopup>
+    </ContextMenuRoot>
+  );
 }
 
 const hoverQuery = "(hover: hover) and (pointer: fine)";

@@ -958,6 +958,46 @@ export function createThreadView({
         // page.
         readKind: replace && !(background && older) ? "refresh" : "older",
       });
+    const readRoot = (id: string) =>
+      reader.read([{ ids: [id], "#h": [channelId], limit: 1 }], {
+        signal: owned.signal,
+        ...yielding,
+      });
+    const readWindow = (id: string) =>
+      reader.read(
+        [
+          {
+            kinds: THREAD_WINDOW_KINDS,
+            "#h": [channelId],
+            "#e": [id],
+            depth_limit: 100,
+            limit: nextPages === 0 ? INITIAL_WINDOW_SIZE : PAGE_SIZE,
+            include_aux: true,
+            thread_window: true,
+            ...(nextCursor
+              ? { until: nextCursor.created_at, before_id: nextCursor.id }
+              : {}),
+          },
+        ],
+        { signal: owned.signal, ...yielding },
+      );
+    // An exact opening that names its root reads that thread while the target
+    // read confirms the root, saving a round trip. A different answer leaves
+    // these reads unused.
+    const hinted =
+      exact &&
+      replace &&
+      !subthreadId &&
+      openedRoot &&
+      openedRoot !== messageId &&
+      /^[0-9a-f]{64}$/.test(openedRoot)
+        ? openedRoot
+        : undefined;
+    const early = hinted
+      ? { root: hinted, rootRead: readRoot(hinted), window: readWindow(hinted) }
+      : undefined;
+    early?.rootRead.catch(() => undefined);
+    early?.window.catch(() => undefined);
     try {
       if (exact && replace) {
         const revision = selectionRevision;
@@ -1038,36 +1078,17 @@ export function createThreadView({
         }
         if (proofEpoch === rootProofEpoch) verifiedRootId = threadRoot;
       };
-      const windowRead = () =>
-        reader.read(
-          [
-            {
-              kinds: THREAD_WINDOW_KINDS,
-              "#h": [channelId],
-              "#e": [threadRoot],
-              depth_limit: 100,
-              limit: nextPages === 0 ? INITIAL_WINDOW_SIZE : PAGE_SIZE,
-              include_aux: true,
-              thread_window: true,
-              ...(nextCursor
-                ? { until: nextCursor.created_at, before_id: nextCursor.id }
-                : {}),
-            },
-          ],
-          { signal: owned.signal, ...yielding },
-        );
+      const windowRead = () => readWindow(threadRoot);
       // Window requests cannot batch an ID lookup with a window. Admit the
       // verified root first so channel-less root aux has visibility evidence:
       // the first window's rows are read only after it.
       // Revalidate once per run, not once per page of a retained-range repair.
-      const rootRead = reader.read(
-        [{ ids: [threadRoot], "#h": [channelId], limit: 1 }],
-        { signal: owned.signal, ...yielding },
-      );
-      let firstWindow: ReturnType<typeof windowRead> | undefined;
+      const confirmed = early?.root === threadRoot ? early : undefined;
+      const rootRead = confirmed?.rootRead ?? readRoot(threadRoot);
+      let firstWindow = confirmed?.window;
       // An admitting reader would drop root aux from a window answered
       // before the root; only an unadmitting one overlaps the window.
-      if (unadmitted) {
+      if (unadmitted && !firstWindow) {
         firstWindow = windowRead();
         firstWindow.catch(() => undefined);
       }

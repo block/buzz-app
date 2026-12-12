@@ -67,7 +67,11 @@ const clips = (style: CSSStyleDeclaration) =>
 const painted = (element: Element, style: CSSStyleDeclaration) =>
   style.visibility === "visible" &&
   (/^(img|svg|video|canvas)$/i.test(element.tagName) ||
-    !/(?:transparent|[,/]\s*0\))$/.test(style.backgroundColor) ||
+    // Computed colors drop an opaque alpha, so only a written zero alpha is
+    // transparent; three channels ending in 0 are an opaque color.
+    !/^(?:transparent|rgba\([^)]*,\s*0\)|[^)]*\/\s*0\))$/.test(
+      style.backgroundColor,
+    ) ||
     style.backgroundImage !== "none" ||
     style.boxShadow !== "none" ||
     Number.parseFloat(style.borderTopWidth) > 0 ||
@@ -399,8 +403,8 @@ export function GutterMarkRun({
       if (!mutations) return;
       mutations.disconnect();
       mutations.observe(list, { childList: true, subtree: true });
-      if (!compact) return;
-      // A text edit can change the seam clearance without resizing the row.
+      // A text edit can change the seam clearance without resizing the row,
+      // such as a one-line bubble or pill growing beside the mark.
       if (before)
         mutations.observe(before, { characterData: true, subtree: true });
       if (after)
@@ -423,7 +427,7 @@ export function GutterMarkRun({
       if (previous !== before || next !== after) {
         before = watch(before, previous);
         after = watch(after, next);
-        if (compact) observeMutations();
+        observeMutations();
       }
       // Read committed padding: a second measurement can precede React's
       // commit of the result from the first one.

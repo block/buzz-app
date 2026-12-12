@@ -286,7 +286,9 @@ if that desktop app is up and running.
 - **Composer.** **#** links a channel. On desktop, **!** gives your agents a
   folder and **/** a skill. Right-click a link to open or copy it. When a
   plugin offers a panel action, it appears below **Copy link**. Attach files by
-  pasting or dragging them in. Markdown formats as you type.
+  pasting or dragging them in. Audio files (WAV, MP3, FLAC, M4A and others)
+  convert to AAC `.m4a` and play inline; the original file isn't kept.
+  Markdown formats as you type.
   **Settings → Appearance → Disable formatting while typing** leaves the
   Markdown as plain characters until you send and hides the formatting toolbar.
   An emoticon typed as its own word, such as `:D`, `;)` or `<3`, becomes its
@@ -771,7 +773,7 @@ the decision; agents can read recent decisions with `smart_routing_log`.
 
 ### Buzz asks for FFmpeg when I upload a file
 
-On macOS or Windows, select **Install** when a video or voice note needs FFmpeg.
+On macOS or Windows, select **Install** when a video, voice note or audio file needs FFmpeg.
 For a HEIC photo, select **Install or update** to get FFmpeg 8 or newer.
 Buzz uses Homebrew on macOS and Windows App Installer (winget) on Windows. Approve any system prompt. When installation
 finishes, Buzz retries the selected file automatically.

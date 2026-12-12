@@ -1659,7 +1659,7 @@ it("renders proxy audio attachments with an inline player", () => {
   expect(html).toContain('aria-label="Seek audio"');
   const container = document.createElement("div");
   container.innerHTML = html;
-  expect(container.querySelector("fieldset")?.textContent).toBe("00:00 00:12");
+  expect(container.querySelector("fieldset")?.textContent).toBe("0:00 / 0:12");
   expect(html).not.toContain("Download file");
 });
 

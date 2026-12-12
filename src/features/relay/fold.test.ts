@@ -1295,6 +1295,16 @@ it.each([
   ]);
 });
 
+it("classifies converted audio files as audio players, not voice notes", () => {
+  const url = "https://x.test/media/hash";
+  const event = message(keypair(), "channel", "", 1, [
+    ["imeta", `url ${url}`, "m video/mp4", "filename Take 3.m4a"],
+  ]);
+  expect(parseAttachments(event, [])).toEqual([
+    { url, kind: "audio", mime: "video/mp4", name: "Take 3.m4a" },
+  ]);
+});
+
 it("detects legacy voice-note mp4s from the link label when filename is absent", () => {
   const url = "https://x.test/media/hash";
   const event = message(keypair(), "channel", `[voice-note-2.mp4](${url})`, 1, [

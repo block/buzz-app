@@ -8,8 +8,8 @@
   --github-open-bg: var(--affordance-success);
   --github-draft-text: var(--text-subtle);
   --github-draft-bg: var(--affordance-selected);
-  --github-closed-text: var(--text-subtle);
-  --github-closed-bg: var(--affordance-selected);
+  --github-closed-text: var(--text-danger);
+  --github-closed-bg: var(--affordance-danger);
   --github-merged-text: var(--text-categorical-purple);
   --github-merged-bg: var(--surface-categorical-purple);
   --github-additions-text: var(--text-success);
@@ -525,9 +525,9 @@
 /* The sidebar's icon and a message link's icon take one colour per state, as
    the panel's chip above does; a link's text stays a link. Open, merged and
    an issue completed use the icon-tier roles: the chip's step-12 text inks are
-   indistinguishable from a bubble's own ink. Draft, closed, an issue not
-   planned and not yet read are quiet: closed is not red here. Only the
-   sidebar shows an open one's checks and conflicts.
+   indistinguishable from a bubble's own ink. Closed is red, as on GitHub.
+   Draft, an issue not planned and not yet read are quiet. Only the sidebar
+   shows an open one's checks and conflicts.
    The sidebar's quiet icon is the row's subtle ink, which a hovered or
    selected row rebinds; a message's icons take the pair the bubble hands
    them, if any. */
@@ -540,6 +540,18 @@
 .soloPull[data-tone="open"],
 .pullState[data-pr-state="open"] {
   color: var(--message-icon-success, var(--icon-success));
+}
+.soloPull[data-tone="closed"],
+.pullState[data-pr-state="closed"] {
+  color: var(--message-icon-danger, var(--icon-danger));
+}
+/* The chat header's glyph takes its ink, but approved is green and closed
+   red, as in the sidebar. */
+.approved {
+  color: var(--icon-success);
+}
+.closed {
+  color: var(--icon-danger);
 }
 .soloPull[data-tone="failure"] {
   color: var(--text-danger);

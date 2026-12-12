@@ -781,6 +781,20 @@ export const ROLE_GROUPS: RoleGroup[] = [
         status: "core",
       },
       {
+        token: "icon-danger",
+        variable: "--icon-danger",
+        pointsAt: "red-11 light / red-11 dark",
+        use: "Danger / negative state icons, such as a closed pull request, including inside message bubbles. Not text.",
+        status: "core",
+      },
+      {
+        token: "icon-danger-own",
+        variable: "--icon-danger-own",
+        pointsAt: "icon-danger; the own bubble's link ink at Buzzin’",
+        use: "Danger state icons inside your own bubble, where the solid fill clears no red.",
+        status: "core",
+      },
+      {
         token: "text-link",
         variable: "--text-link",
         pointsAt: "text-standard (neutral outside message bubbles)",

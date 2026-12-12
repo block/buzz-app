@@ -1200,6 +1200,8 @@
   --text-metadata-own: var(--text-metadata);
   --icon-success: var(--green-11);
   --icon-success-own: var(--icon-success);
+  --icon-danger: var(--red-11);
+  --icon-danger-own: var(--icon-danger);
   --status-online: var(--green-11);
   --status-availability-online: var(--green-10);
   --status-avatar-online: var(--green-10);
@@ -1396,6 +1398,8 @@
   --text-metadata-own: var(--text-metadata);
   --icon-success: var(--green-11);
   --icon-success-own: var(--icon-success);
+  --icon-danger: var(--red-11);
+  --icon-danger-own: var(--icon-danger);
   --status-online: var(--green-11);
   --status-availability-online: var(--green-10);
   --status-avatar-online: var(--green-10);
@@ -2157,6 +2161,7 @@
   --icon-subtle-own: var(--text-message-link-own);
   --text-metadata-own: var(--text-message-link-own);
   --icon-success-own: var(--text-message-link-own);
+  --icon-danger-own: var(--text-message-link-own);
   --icon-categorical-purple-own: var(--text-message-link-own);
 }
 
@@ -2176,6 +2181,7 @@
   --icon-subtle-own: var(--text-message-link-own);
   --text-metadata-own: var(--text-message-link-own);
   --icon-success-own: var(--text-message-link-own);
+  --icon-danger-own: var(--text-message-link-own);
   --icon-categorical-purple-own: var(--text-message-link-own);
 }
 

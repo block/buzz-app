@@ -26,7 +26,7 @@ import inlineStyles from "../../shared/InlineReference.module.css";
 import { apply as applyLinks } from "../links/index";
 import { apply } from "./index";
 import { PullLink } from "./PullLink";
-import { GitPullRequestApprovedIcon } from "../../shared/design-system/icons/index";
+import { CheckCircleIcon } from "../../shared/design-system/icons/index";
 import { issueIcons, stateIcons } from "./pull-state-view";
 import type { PullState, PullStates } from "./pull-states";
 
@@ -69,12 +69,12 @@ const glyph = (
   Icon:
     | (typeof stateIcons)[keyof typeof stateIcons]
     | (typeof issueIcons)[keyof typeof issueIcons]
-    | typeof GitPullRequestApprovedIcon,
+    | typeof CheckCircleIcon,
 ) =>
   renderToStaticMarkup(
     <Icon aria-hidden="true" className={inlineStyles.icon} />,
   );
-/* The approved glyph's mask id comes from useId, so it differs per render. */
+/* Ids an icon takes from useId differ per render. */
 const withoutIds = (markup: string | undefined) =>
   markup?.replace(/id="[^"]*"|url\(#[^)]*\)/g, "");
 const icon = (container: HTMLElement) =>
@@ -133,7 +133,7 @@ it("checks an open pull request's glyph only when approved, and says when change
   for (const [state, Icon, words] of [
     [
       { state: "open", review: "approved" },
-      GitPullRequestApprovedIcon,
+      CheckCircleIcon,
       "Pull request, open, approved",
     ],
     // A draft cannot merge, approved or not, so it keeps the draft glyph.

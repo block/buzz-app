@@ -10,7 +10,6 @@ export type { DefinedIcon } from "./createDecorativeIcon";
 import { BestieMarkArtwork } from "./BestieMark";
 import { CircleCheckBigArtwork } from "./CircleCheckBig";
 import { GitHubIssueArtwork } from "./GitHubIssue";
-import { GitPullRequestApprovedArtwork } from "./GitPullRequestApproved";
 import { OneDriveLogoArtwork } from "./OneDriveLogo";
 import {
   BuilderlabLogoArtwork,
@@ -226,16 +225,15 @@ export const GitPullRequestIcon = defineIcon(
   "tabler",
   TablerGitPullRequestIcon,
 );
-export const GitPullRequestApprovedIcon = defineIcon(
-  "custom",
-  GitPullRequestApprovedArtwork,
-  {
-    meaning: "Approved pull request",
-    category: "Product mark",
-    provenance:
-      "Buzz-owned mark: Tabler Git Pull Request geometry with its head dot replaced by a solid check badge.",
-    intendedSizes: [{ width: 16, height: 16 }],
-  },
+import TablerGitPullRequestClosedIcon from "@tabler/icons-react/dist/esm/icons/IconGitPullRequestClosed.mjs";
+export const GitPullRequestClosedIcon = defineIcon(
+  "tabler",
+  TablerGitPullRequestClosedIcon,
+);
+import TablerGitPullRequestDraftIcon from "@tabler/icons-react/dist/esm/icons/IconGitPullRequestDraft.mjs";
+export const GitPullRequestDraftIcon = defineIcon(
+  "tabler",
+  TablerGitPullRequestDraftIcon,
 );
 import TablerGithubLogoIcon from "@tabler/icons-react/dist/esm/icons/IconBrandGithub.mjs";
 export const GithubLogoIcon = defineIcon("tabler", TablerGithubLogoIcon);

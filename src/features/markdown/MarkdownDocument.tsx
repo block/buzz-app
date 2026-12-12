@@ -3,6 +3,7 @@ import {
   isValidElement,
   memo,
   useContext,
+  type ComponentProps,
   useLayoutEffect,
   useMemo,
   useState,
@@ -154,6 +155,35 @@ const SCALES: Record<HeadingScale, string | undefined> = {
   inherit: undefined,
 };
 
+export function SharedLink({
+  href,
+  children,
+}: ComponentProps<"a"> & ExtraProps) {
+  const { openLink, session } = useContext(LinkCapabilitiesContext);
+  const showImages = useContext(ImageCapabilitiesContext) !== undefined;
+  if (!href) return children;
+  if (!openLink)
+    return (
+      <a href={href} target="_blank" rel="noreferrer">
+        {children}
+      </a>
+    );
+  // A raw autolink shows its destination's name, as in messages.
+  const label = labelText(children, showImages);
+  const raw = label === href;
+  return (
+    <MessageLink
+      url={href}
+      label={raw ? undefined : label}
+      registry={undefined}
+      session={session}
+      onOpenLink={openLink}
+    >
+      {raw ? undefined : children}
+    </MessageLink>
+  );
+}
+
 export function MarkdownTable({
   node: _node,
   ...props
@@ -164,31 +194,7 @@ export function MarkdownTable({
 /** Component types stay module-stable, so a re-render never remounts a
  * focused link or a plugin block; what changes per render is read here. */
 export const sharedComponents: Components = {
-  a: function SharedLink({ href, children }) {
-    const { openLink, session } = useContext(LinkCapabilitiesContext);
-    const showImages = useContext(ImageCapabilitiesContext) !== undefined;
-    if (!href) return children;
-    if (!openLink)
-      return (
-        <a href={href} target="_blank" rel="noreferrer">
-          {children}
-        </a>
-      );
-    // A raw autolink shows its destination's name, as in messages.
-    const label = labelText(children, showImages);
-    const raw = label === href;
-    return (
-      <MessageLink
-        url={href}
-        label={raw ? undefined : label}
-        registry={undefined}
-        session={session}
-        onOpenLink={openLink}
-      >
-        {raw ? undefined : children}
-      </MessageLink>
-    );
-  },
+  a: SharedLink,
   img: function SharedImage({ src, alt, title }) {
     const images = useContext(ImageCapabilitiesContext);
     return (
@@ -280,6 +286,7 @@ function renderDocumentBody(
     remarkPlugins.push([remarkLimitImages, imageLimit]);
   return Markdown({
     remarkPlugins,
+    ...(profile.rehype ? { rehypePlugins: [...profile.rehype] } : {}),
     components,
     skipHtml: profile.html === "omit",
     ...(transform ? { urlTransform: transform } : {}),

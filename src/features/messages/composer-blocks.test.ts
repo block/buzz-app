@@ -406,3 +406,38 @@ it("joins adjacent same-type lists when removing a blank line between them, but 
     "- one\n\n1. two",
   );
 });
+
+it("deletes a blank line above a list or quote without unwrapping its first block", () => {
+  const list = bullet_list.create(null, [
+    list_item.create(null, prose("one")),
+    list_item.create(null, prose("two")),
+  ]);
+  const quote = blockquote.create(null, prose("quoted"));
+  for (const container of [list, quote]) {
+    const node = doc.create(null, [prose("a"), paragraph.create(), container]);
+    const blank = prose("a").nodeSize + 1;
+    const next = run(at(node, blank), composerJoinForward);
+    expect(next?.doc.toJSON()).toEqual(
+      doc.create(null, [prose("a"), container]).toJSON(),
+    );
+    // The caret moves to the start of the block that followed the blank line,
+    // matching Backspace on that same line.
+    expect(next?.selection.$from.parent.textContent).toBe(
+      container === list ? "one" : "quoted",
+    );
+    expect(next?.selection.$from.parentOffset).toBe(0);
+    expect(run(at(node, blank), composerJoinBackward)?.doc.toJSON()).toEqual(
+      next?.doc.toJSON(),
+    );
+  }
+
+  const first = bullet_list.create(null, list_item.create(null, prose("one")));
+  const second = bullet_list.create(null, list_item.create(null, prose("two")));
+  const between = doc.create(null, [first, paragraph.create(), second]);
+  const joined = run(at(between, first.nodeSize + 1), composerJoinForward);
+  if (!joined) throw new Error("expected Delete to remove blank line");
+  expect(composerMarkdown(projectComposerDocument(joined.doc).draft)).toBe(
+    "- one\n- two",
+  );
+  expect(joined.selection.$from.parent.textContent).toBe("two");
+});

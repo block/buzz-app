@@ -582,10 +582,8 @@ function isListType(type: ResolvedPos["parent"]["type"]): boolean {
   );
 }
 
-function joinAdjacentLists(tr: Transaction, listDepth: number): void {
-  const { $from } = tr.selection;
-  if ($from.depth < listDepth) return;
-  const $join = tr.doc.resolve($from.after(listDepth));
+function joinListsAt(tr: Transaction, pos: number): void {
+  const $join = tr.doc.resolve(pos);
   const before = $join.nodeBefore;
   const after = $join.nodeAfter;
   if (
@@ -600,6 +598,37 @@ function joinAdjacentLists(tr: Transaction, listDepth: number): void {
   }
 }
 
+function joinAdjacentLists(tr: Transaction, listDepth: number): void {
+  const { $from } = tr.selection;
+  if ($from.depth < listDepth) return;
+  joinListsAt(tr, $from.after(listDepth));
+}
+
+/** Delete on a blank line directly above a list or quote removes the line, as
+ * Backspace on it does, instead of pulling the first item out of its wrapper. */
+function deleteBlankLineBefore(
+  state: EditorState,
+  $from: ResolvedPos,
+  dispatch?: (tr: Transaction) => void,
+): boolean {
+  const parent = $from.node(-1);
+  const index = $from.index(-1);
+  if (
+    $from.parent.content.size ||
+    $from.depth < 1 ||
+    !parent.canReplace(index, index + 1)
+  )
+    return false;
+  if (dispatch) {
+    const from = $from.before();
+    const tr = state.tr.delete(from, $from.after());
+    tr.setSelection(Selection.near(tr.doc.resolve(from)));
+    joinListsAt(tr, from);
+    dispatch(tr.scrollIntoView());
+  }
+  return true;
+}
+
 function joinAcrossBoundary(
   state: EditorState,
   forward: boolean,
@@ -612,6 +641,13 @@ function joinAcrossBoundary(
   if ($cut?.nodeBefore?.isTextblock && $cut.nodeAfter?.isTextblock) {
     return (forward ? joinForward : joinBackward)(state, dispatch, view);
   }
+  if (
+    forward &&
+    $cut &&
+    $cut.pos === $from.after() &&
+    deleteBlankLineBefore(state, $from, dispatch)
+  )
+    return true;
   const listDepth = $cut ? $cut.depth + 1 : undefined;
   return (forward ? joinTextblockForward : joinTextblockBackward)(
     state,

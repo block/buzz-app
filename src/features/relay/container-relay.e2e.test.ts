@@ -1,3 +1,7 @@
+import * as tauri from "@tauri-apps/api/core";
+import { decrypt, encrypt, getConversationKey } from "nostr-tools/nip44";
+import { relayPluginRecords } from "../agents/plugin-records";
+import type { RelayEvent } from "./events";
 // End-to-end checks against a real Buzz relay, for example the docker compose
 // stack. Skipped unless BUZZ_E2E_RELAY_URL names the relay's https origin.
 // BUZZ_E2E_OLD_RELAY_URL names a relay without NIP-CL (for example one built
@@ -17,6 +21,11 @@ import { relayBrokerPlugin } from "../../../browser-host/relay-broker.mjs";
 import { connectBrokerTransport } from "./transport";
 import { createRelaySession } from "./session";
 import { keypair } from "./testing";
+
+vi.mock("@tauri-apps/api/core", async (original) => {
+  const actual = await original<typeof tauri>();
+  return { ...actual, invoke: vi.fn(actual.invoke) };
+});
 
 const relayUrl = process.env.BUZZ_E2E_RELAY_URL;
 const oldRelayUrl = process.env.BUZZ_E2E_OLD_RELAY_URL;
@@ -388,5 +397,153 @@ it.skipIf(!relayUrl)(
       { timeout: 10_000 },
     );
     console.info("[e2e] running session dropped after", Date.now() - removed);
+  },
+);
+
+it.skipIf(!relayUrl)(
+  "commits one encrypted record revision per version and safely replays a lost acknowledgment",
+  { timeout: 60_000 },
+  async () => {
+    const { key, session } = await viewerSession();
+    const writer = session.configArtifactWriter;
+    assert.exists(writer);
+    const agent = keypair().pubkey;
+    const conversation = getConversationKey(key.secret, agent);
+    const address = crypto.randomUUID();
+    const label = `plugin-data-${crypto.randomUUID()}`;
+    const native = vi
+      .mocked(tauri.invoke)
+      .mockImplementation(
+        async <T>(command: string, args?: tauri.InvokeArgs): Promise<T> => {
+          expect(command).toBe("relay_agent_plugin_record");
+          const { operation } = args as {
+            operation:
+              | { action: "locate" }
+              | { action: "seal"; value: string }
+              | { action: "open"; event: RelayEvent };
+          };
+          switch (operation.action) {
+            case "locate":
+              return { address, label } as T;
+            case "seal":
+              return encrypt(operation.value, conversation) as T;
+            case "open":
+              return decrypt(operation.event.content, conversation) as T;
+          }
+        },
+      );
+    try {
+      let loseAcknowledgment = false;
+      const storage = {
+        session: {
+          ...session,
+          configArtifactWriter: {
+            ...writer,
+            async publish(event, signal) {
+              await writer.publish(event, signal);
+              if (loseAcknowledgment) throw new Error("Connection lost");
+            },
+          },
+        },
+        owner: key.pubkey,
+        agent,
+        plugin: "example.notes",
+        community: relayUrl ?? "",
+        signal: new AbortController().signal,
+        check() {},
+      } satisfies Parameters<typeof relayPluginRecords>[0];
+      const records = relayPluginRecords(storage);
+      const id = "example-record";
+      const initial = await records.prepare(id, null, "initial value");
+      const secondHome = await session.channelCreation.create({
+        name: "Private plugin data",
+        visibility: "private",
+        system: true,
+        labels: [label],
+      });
+      const secondDevice = relayPluginRecords({
+        ...storage,
+        session: {
+          ...storage.session,
+          channels: {
+            ...session.channels,
+            async findLabeled(query, options) {
+              const found = await session.channels.findLabeled?.(
+                query,
+                options,
+              );
+              return found?.filter(({ id }) => id === secondHome) ?? [];
+            },
+          },
+        },
+      });
+      const alternate = await secondDevice.prepare(id, null, "alternate value");
+      expect(JSON.parse(alternate).tags).toContainEqual(["h", secondHome]);
+      expect(JSON.parse(initial).tags).not.toContainEqual(["h", secondHome]);
+      const creates = await Promise.all([
+        records.commit(id, initial),
+        secondDevice.commit(id, alternate),
+      ]);
+      expect(creates.map(({ status }) => status).sort()).toEqual([
+        "committed",
+        "conflict",
+      ]);
+      const initialWon = creates[0].status === "committed";
+      const first = await records.read(id);
+      expect(first).toEqual({
+        version: JSON.parse(initialWon ? initial : alternate).id,
+        value: initialWon ? "initial value" : "alternate value",
+      });
+      assert.exists(first);
+      const [left, right] = await Promise.all([
+        records.prepare(id, first.version, "left value"),
+        records.prepare(id, first.version, "right value"),
+      ]);
+      const attempts = await Promise.all([
+        records.commit(id, left),
+        records.commit(id, right),
+      ]);
+      expect(attempts.map((result) => result.status).sort()).toEqual([
+        "committed",
+        "conflict",
+      ]);
+      const winner = await records.read(id);
+      expect(winner).toEqual({
+        version: JSON.parse(attempts[0]?.status === "committed" ? left : right)
+          .id,
+        value:
+          attempts[0]?.status === "committed" ? "left value" : "right value",
+      });
+      assert.exists(winner);
+
+      const lost = await records.prepare(
+        id,
+        winner.version,
+        "unacknowledged value",
+      );
+      expect(lost).not.toContain("unacknowledged value");
+      expect(lost).not.toContain(id);
+      loseAcknowledgment = true;
+      await expect(records.commit(id, lost)).resolves.toEqual({
+        status: "uncertain",
+      });
+      loseAcknowledgment = false;
+      const applied = await records.read(id);
+      assert.exists(applied);
+      expect(applied.value).toBe("unacknowledged value");
+      const newer = await records.prepare(id, applied.version, "newer value");
+      const latest = await records.commit(id, newer);
+      assert(latest.status === "committed");
+      await expect(records.commit(id, lost)).resolves.toEqual({
+        status: "committed",
+        version: applied.version,
+      });
+      await expect(records.read(id)).resolves.toEqual({
+        version: latest.version,
+        value: "newer value",
+      });
+    } finally {
+      native.mockRestore();
+    }
   },
 );

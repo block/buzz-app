@@ -5,7 +5,8 @@ import { AcpProcess } from "../agent-harness/acp/process";
 import { forwardRef, lazy, memo } from "react";
 import { GOOSE } from "../../bundled/goose/goose";
 import { fakeSpawn } from "../../bundled/goose/goose-testing";
-import { bundledOwner } from "../../plugins/provenance";
+import { bundledOwner, issuedOwner } from "../../plugins/provenance";
+import * as tauri from "@tauri-apps/api/core";
 import type { ModelRouteRequest } from "./model-routes";
 import { UnattestedProfile } from "../relay/identity-archives";
 import { createSidebarPreferencesStore } from "../relay/sidebar-preferences-store";
@@ -193,6 +194,14 @@ const deploy = (id: string, patch: Partial<RelayEvent> = {}) =>
 // place in the order matters.
 /** Owner messages a test treats as the relay's verified records. */
 const proven = vi.hoisted(() => new WeakSet<object>());
+vi.mock("@tauri-apps/api/core", async (original) => {
+  const actual = await original<typeof tauri>();
+  return {
+    ...actual,
+    invoke: vi.fn(actual.invoke),
+    isTauri: vi.fn(actual.isTauri),
+  };
+});
 vi.mock("../relay/events", async (original) => {
   const actual = await original<typeof import("../relay/events")>();
   return {
@@ -30275,6 +30284,82 @@ describe("agent gateway gate", () => {
     });
     expect(f.run).not.toHaveBeenCalled();
   });
+});
+
+it("binds encrypted record access to an issued plugin and a live agent tool call", async () => {
+  const desktop = vi.mocked(tauri.isTauri).mockReturnValue(true);
+  const locate = vi.mocked(tauri.invoke).mockResolvedValue({
+    address: "22222222-2222-4222-8222-222222222222",
+    label: "plugin-data-example",
+  });
+  try {
+    const f = await setup({
+      extend({ session }) {
+        Object.assign(session, {
+          snapshotRead: async () => [],
+          relayAuthor: viewer,
+          configArtifactWriter: {},
+        });
+        Object.assign(session.channels, { findLabeled: async () => [] });
+      },
+    });
+    await f.service.create({ type: "example/echo", name: "Worker" });
+    const handle = f.plugin.agents.handle(bot);
+    if (!handle) throw new Error("Expected running agent");
+    expect(() => f.plugin.agents.createPluginRecords?.()).toThrow(
+      "installed plugin",
+    );
+    const owner = issuedOwner(
+      Object.freeze({ id: "example.records", revision: "one" }),
+    );
+    const plugin = f.ctx.extend({ pluginOwner: owner }).plugin(() => {});
+    await plugin.await();
+    const records = plugin.ctx.agents.createPluginRecords?.();
+    if (!records) throw new Error("Expected desktop plugin storage");
+    const signal = new AbortController().signal;
+    const client = appClient(handle, {
+      nativeCall: () => {},
+      signal,
+      callSignal: signal,
+      read: vi.fn(),
+      memories: async () => ({ entries: [], partial: false }),
+    });
+    let readAfterCall: (() => Promise<unknown>) | undefined;
+    plugin.ctx.agents.addTool({
+      name: "example_read_record",
+      description: "Read an example record.",
+      inputSchema: { type: "object" },
+      operation: records.operation,
+      async call(_client, _context, args, proof) {
+        if (!proof) throw new Error("Expected an operation proof");
+        expect(() => records.forTool(proof, { id: "different" })).toThrow(
+          "No matching",
+        );
+        const scoped = records.forTool(proof, args);
+        readAfterCall = () => scoped.read("draft");
+        await expect(scoped.read("draft")).resolves.toBeUndefined();
+        return "read";
+      },
+    });
+    await expect(
+      callSessionTool(
+        client,
+        { channel, root: "root" },
+        "example_read_record",
+        { id: "draft" },
+        f.service.tools(),
+      ),
+    ).resolves.toBe("read");
+    await expect(readAfterCall?.()).rejects.toThrow("call has ended");
+    expect(locate).toHaveBeenCalledWith("relay_agent_plugin_record", {
+      community: "https://relay.example.test",
+      scope: { agent: bot, id: "draft", plugin: "example.records" },
+      operation: { action: "locate" },
+    });
+  } finally {
+    locate.mockRestore();
+    desktop.mockRestore();
+  }
 });
 
 it("checks a provider operation and admits one exact proposal from a consumer tool", async () => {

@@ -54,6 +54,7 @@ import type {
 } from "./hooks";
 import type { AgentReads } from "./reads";
 import type { AgentToolProvider } from "./tool-operation";
+import type { PluginRecords } from "./plugin-records";
 import type { SectionChoices } from "../agent-harness/sections/choices";
 import type { ComponentType, ReactNode } from "react";
 import type { DefinedIcon } from "../../shared/design-system/icons";
@@ -1751,6 +1752,7 @@ export type Agents = {
   addTool(tool: AddedTool): void;
   /** A provider keeps the resolver and shares only its operation descriptor. */
   createToolOperation(id: string): AgentToolProvider;
+  createPluginRecords?(): PluginRecords | undefined;
   /** The tools active plugins add now. A name is only ever one plugin's. */
   tools(): readonly AddedTool[];
   /** Adds standing instructions to every turn of the agents this copy of the

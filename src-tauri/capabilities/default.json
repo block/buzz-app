@@ -101,6 +101,7 @@
     "allow-relay-agent-resolve",
     "allow-relay-git-authorization",
     "allow-relay-agent-log-proof",
+    "allow-relay-agent-plugin-record",
     "allow-relay-agent-observer",
     "allow-relay-agent-control",
     "allow-relay-archive",

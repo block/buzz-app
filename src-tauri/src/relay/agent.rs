@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 
 const HEX: &str = "0123456789abcdef";
-fn key(value: &str) -> bool {
+pub(super) fn key(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| HEX.as_bytes().contains(&b))
 }
 fn signature(secret: &[u8; 32], text: &str) -> Result<String> {
@@ -23,7 +23,7 @@ fn signature(secret: &[u8; 32], text: &str) -> Result<String> {
     );
     Ok(schnorr::sign_no_aux_rand(&Sha256::digest(text), &pair).to_string())
 }
-fn relay(community: &str) -> Result<String> {
+pub(super) fn relay(community: &str) -> Result<String> {
     let mut url = origin(community)?;
     url.set_scheme("wss").map_err(|_| "Invalid community")?;
     Ok(url.to_string().trim_end_matches('/').to_string())

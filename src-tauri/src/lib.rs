@@ -121,6 +121,7 @@ use identity::{
     identity_legacy_available, identity_prepare_remote_agent_authorization, identity_restore,
     identity_sign_builderlab_binding, IdentityHost,
 };
+use relay::plugin_record::relay_agent_plugin_record;
 use relay::relay_agent_control;
 use relay::{
     file_download, media_copy_image, media_download, media_lift_subject, media_stream_base,
@@ -868,6 +869,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         relay_sign_reminder,
         relay_agent_resolve,
         relay_agent_log_proof,
+        relay_agent_plugin_record,
         relay_archive,
         seen::seen_merge,
         relay_agent_observer,

@@ -1,6 +1,7 @@
 //! Packaged human relay access. Credentials stay with IdentityHost; redirects never carry auth.
 pub(crate) mod agent;
 mod huddle;
+pub(crate) mod plugin_record;
 use crate::federated_identity::{
     assertion::{Authorization, HEADER, SIGNED_OUT},
     FederatedIdentity,

@@ -192,6 +192,7 @@ fn main() {
             "relay_agent_resolve",
             "relay_git_authorization",
             "relay_agent_log_proof",
+            "relay_agent_plugin_record",
             "relay_agent_observer",
             "relay_agent_control",
             "relay_archive",

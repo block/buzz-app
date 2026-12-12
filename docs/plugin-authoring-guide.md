@@ -298,6 +298,41 @@ restart agents**, page refreshes, or background community reconnects.
 
 A contributed page can separately opt into handling **Reload Buzz** (`⌘R` / `Ctrl+R`, or the user's rebound shortcut) while it is the visible, uncovered page by registering a synchronous handler on its `navigation` prop inside an effect (check `navigation?.onReload` for older hosts): `useEffect(() => navigation?.onReload?.(() => { refresh(); return true; }), [navigation])`. Return `true` synchronously to consume the reload and handle async refresh work yourself; return `false` to fall back to Buzz's ordinary community reload. The handler unregisters automatically when the page navigates away, its plugin disables or reloads, or its `navigation.forSession(...)` binding changes; still return the unregister function from `useEffect` cleanup. Pages covered by Settings, another modal, or a focused or covering companion panel stay suspended until uncovered (modeless dialogs leave the page eligible). **Reload Buzz and restart agents** (`⌘⇧R` / `Ctrl+Shift+R`) is unchanged. If a plugin uses both APIs, keep the page's contextual work distinct from its app-wide refresh to avoid doing the same work twice.
 
+### Versioned encrypted agent records
+
+An installed desktop plugin can call `ctx.agents.createPluginRecords?.()` during
+`apply`. Register its `operation` on the tools that access its records. In the
+tool callback, pass the provided operation proof and original arguments to
+`records.forTool(proof, args)`. The host checks the tool's existing protection
+and binds access to the plugin ID, signed-in owner, running agent and community.
+The owner-facing plugin UI can use `records.readOwner(agentKey, id, signal)`
+for the agent in the selected community.
+
+Desktop plugins share the app's renderer privileges. The supported API scopes
+each call to its plugin, while the native command trusts the renderer to name
+that plugin. An installed plugin that bypasses the API can reach another
+plugin's records for the same owner and agent. Install only plugins you trust
+with this data.
+
+- `read(id)` returns `{ value, version }` for the current readable record, or
+  `undefined` when no current record is visible. IDs are nonempty text up to
+  128 UTF-8 bytes without control characters. A value is opaque text up to
+  32 KiB of UTF-8. The relay sees a scoped coordinate and encrypted content.
+- `prepare(id, expectedVersion, value)` signs a conditional write without
+  submitting the record. Use `null` to create or the version returned by
+  `read` to replace it. Preparing the first record may create its private
+  system channel. Keep the returned opaque string before dispatch if you need
+  to retry across calls.
+- `commit(id, submission)` returns `{ status: "committed", version }`,
+  `{ status: "conflict" }`, or `{ status: "uncertain" }`. On conflict, read
+  the current value before deciding on a new write. After an uncertain or
+  interrupted submission, retry with the same string and ID under a fresh
+  authorized call if needed. Keep that string within this plugin's own scope.
+  An accepted replay confirms the original write even if a newer revision is
+  current. A submission that never reached the relay can eventually expire.
+  Channel access and relay moderation still apply, so a hidden record can
+  reserve its coordinate even when `read` returns `undefined`.
+
 ### Search supplements
 
 A search supplement adds one group, named by its `title`, to Buzz search.

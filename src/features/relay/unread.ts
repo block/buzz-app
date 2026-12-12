@@ -3966,6 +3966,9 @@ export function createUnread({
       // Decide the sweep from the list at invocation; channels granted later wait
       // for the next explicit action, like arrivals after a per-channel cut.
       const clickedAt = Math.floor(Date.now() / 1000);
+      const state = reads.state();
+      const floor = reads.floor();
+      const canSaveCut = reads.snapshot().capability === "frontier-sync";
       const selected = channels
         .list()
         .channels.filter(
@@ -3973,14 +3976,28 @@ export function createUnread({
             allowed(channel.id) && (!channelIds || channelIds.has(channel.id)),
         )
         .filter((channel) => {
-          const current = compute({ kind: "channel", channelId: channel.id });
+          // An incomplete observation cannot establish that a conversation is
+          // read. Save the click cutoff so older activity arriving later does
+          // not undo the sweep. Already-covered channels need no new write.
+          if (
+            canSaveCut &&
+            !channel.huddle &&
+            Math.max(ownValue(state.frontiers, channel.id) ?? -1, floor) <
+              clickedAt &&
+            (!sampled ||
+              freshness !== "observed" ||
+              narrowed.has(channel.id) ||
+              cutOff(channel.id, state))
+          )
+            return true;
           // The sidebar can be quiet while unopened replies still have receipts.
           // Explicit Mark all must consume retained unread intent, not styling.
+          const current = compute({ kind: "channel", channelId: channel.id });
           return (
             current.manual !== "none" ||
             (byChannel.get(channel.id) ?? []).some(
               (entry) =>
-                isUnread(entry, reads.state(), channel.channelType === "dm") ||
+                isUnread(entry, state, channel.channelType === "dm") ||
                 !!(
                   entry.rootId && reads.localUnread(`thread:${entry.rootId}`)
                 ) ||

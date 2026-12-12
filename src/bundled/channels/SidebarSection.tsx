@@ -41,6 +41,7 @@ import { Input } from "../../shared/design-system/ui/Input";
 import { NavigationSectionHeading } from "../../shared/design-system/ui/NavigationSection";
 import type { RelaySession } from "../../features/relay/session";
 import { SidebarGroupIcon } from "./SidebarGroupIcon";
+import { SidebarUnreadCue } from "./SidebarUnreadCue";
 import { SidebarStarIcon } from "./SidebarStarIcon";
 import { SidebarCardResize, useSidebarCardSize } from "./SidebarCardResize";
 import {
@@ -81,6 +82,7 @@ export function SidebarSection({
   onRemove,
   menuActions,
   channelCount,
+  unreadRows,
   removalFocus,
   heightScope,
   iconView = false,
@@ -105,6 +107,9 @@ export function SidebarSection({
   hideMoreActions?: boolean;
   /** Keep the disclosure affordance visible instead of revealing it on hover. */
   channelCount?: number | undefined;
+  unreadRows?:
+    | readonly Pick<ChannelSummary, "id" | "channelType">[]
+    | undefined;
   removalFocus?: (() => HTMLElement | null | undefined) | undefined;
   /** Where a card remembers the height its grip was left at; omit to fit. */
   heightScope?: string | undefined;
@@ -475,6 +480,9 @@ export function SidebarSection({
               tabIndex={0}
               {...dragHandle?.listeners}
               aria-label={title}
+              aria-describedby={
+                session && unreadRows ? `${id}-unread` : undefined
+              }
               aria-controls={id}
               onClick={(event) => {
                 event.preventDefault();
@@ -503,6 +511,13 @@ export function SidebarSection({
               >
                 <CaretDownIcon strokeWidth={2.5} size={15} />
               </span>
+              {session && unreadRows && (
+                <SidebarUnreadCue
+                  id={`${id}-unread`}
+                  session={session}
+                  rows={unreadRows}
+                />
+              )}
             </summary>
           </details>
         )}

@@ -20,12 +20,17 @@ export const BestieNavigationContext = createContext<BestieMark | undefined>(
   undefined,
 );
 export const BestieConversationContext = createContext<
-  { session: RelaySession; channelId: string } | undefined
+  { session: RelaySession; channelId: string; listed?: boolean } | undefined
 >(undefined);
 
-export function useBestieConversation(session: RelaySession | undefined) {
+export function useBestieConversation(
+  session: RelaySession | undefined,
+  listedOnly = false,
+) {
   const conversation = useContext(BestieConversationContext);
-  return session && conversation?.session === session
+  return session &&
+    conversation?.session === session &&
+    (!listedOnly || conversation.listed !== false)
     ? conversation.channelId
     : undefined;
 }

@@ -36,6 +36,7 @@
 //!   the page reloads or the app exits.
 use crate::{with_manager, PluginManager};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use buzzodz_plugins::gateway::PARENT_SESSION;
 use http_body_util::{combinators::BoxBody, BodyExt, Full, Limited};
 use hyper::body::{Body, Bytes, Frame, Incoming};
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
@@ -234,6 +235,25 @@ fn bundle(gateway: &Gateway, headers: &BTreeMap<String, String>) -> Result<Heade
     Ok(map)
 }
 
+/// A delegated goose child's inference headers: its parent generation's, plus
+/// the parent's Buzz session under the descriptor's parent-session header
+/// when it names one. A child has no Buzz session of its own, so this is the
+/// one link from its requests to the session that delegated them.
+fn child_bundle(gateway: &Gateway, inference: &HeaderMap) -> HeaderMap {
+    let mut child = inference.clone();
+    let name = gateway.headers.get(PARENT_SESSION);
+    let session = gateway
+        .headers
+        .get("launcher_session")
+        .and_then(|session| inference.get(session.as_str()));
+    if let (Some(name), Some(session)) = (name, session) {
+        if let Ok(name) = HeaderName::from_bytes(name.as_bytes()) {
+            child.insert(name, session.clone());
+        }
+    }
+    child
+}
+
 /// Whether `name` belongs to this connection alone: a fixed hop-by-hop name,
 /// or one any of `headers`' `Connection` fields nominates, whatever its case.
 fn hop(headers: &HeaderMap) -> impl Fn(&HeaderName) -> bool + '_ {
@@ -360,6 +380,8 @@ struct Generation {
     harness: Harness,
     session: Option<String>,
     inference: HeaderMap,
+    /// `inference` for a delegated child's requests: see `child_bundle`.
+    child_inference: HeaderMap,
     discovery: HeaderMap,
     state: State,
     /// Cancelled by revocation or close, aborting every admitted stream.
@@ -539,6 +561,7 @@ impl HostForward {
             return Err("Invalid harness session".into());
         }
         let inference = bundle(gateway, inference)?;
+        let child_inference = child_bundle(gateway, &inference);
         let discovery = bundle(gateway, discovery)?;
         let authority = self.listen()?;
         let mut registry = self.registry();
@@ -574,6 +597,7 @@ impl HostForward {
                 harness,
                 session,
                 inference,
+                child_inference,
                 discovery,
                 state: State::Open,
                 abort: CancellationToken::new(),
@@ -853,6 +877,7 @@ impl HostForward {
         }
         generation.requests += 1;
         let headers = match class {
+            Class::Inference if child.is_some() => generation.child_inference.clone(),
             Class::Inference => generation.inference.clone(),
             Class::Discovery => generation.discovery.clone(),
         };

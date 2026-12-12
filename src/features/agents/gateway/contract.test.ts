@@ -4,6 +4,8 @@ import {
   discoveryBundle,
   identityErrors,
   inferenceBundle,
+  newBuzzSession,
+  parentSession,
   turnErrors,
   type TurnContext,
 } from "./contract";
@@ -171,6 +173,53 @@ describe("bundles", () => {
         VECTOR_BINDING,
       ).ok,
     ).toBe(false);
+  });
+
+  it("name a child session's parent where the profile has a header for it, and only then", () => {
+    const PARENT_HEADER = "x-gw-parent-session";
+    const profile = {
+      ...VECTOR_PROFILE,
+      headers: { ...VECTOR_PROFILE.headers, parent_session: PARENT_HEADER },
+    };
+    const parent = newBuzzSession();
+    const child = inferenceBundle(profile, VECTOR_BINDING, MESSAGE, parent);
+    expect(child.ok && child.value[PARENT_HEADER]).toBe(parent);
+    expect(child.ok && child.value["x-gw-launcher-session"]).toBe(
+      VECTOR_BINDING.client_session_id,
+    );
+    // A standalone turn has no parent and sends no header.
+    const standalone = inferenceBundle(profile, VECTOR_BINDING, MESSAGE);
+    expect(standalone.ok && standalone.value).not.toHaveProperty(PARENT_HEADER);
+    expect(standalone.ok && Object.keys(standalone.value)).toHaveLength(8);
+    // Without the header in the profile, a child's parent is not sent.
+    const unnamed = inferenceBundle(
+      VECTOR_PROFILE,
+      VECTOR_BINDING,
+      MESSAGE,
+      parent,
+    );
+    expect(unnamed.ok && Object.keys(unnamed.value)).toHaveLength(8);
+    // A parent is another canonical Buzz session.
+    for (const bad of ["x", VECTOR_BINDING.client_session_id])
+      expect(inferenceBundle(profile, VECTOR_BINDING, MESSAGE, bad).ok).toBe(
+        false,
+      );
+  });
+
+  it("take a parent session only from a binding minted for the same identity", () => {
+    expect(parentSession({ ...VECTOR_BINDING }, VECTOR_IDENTITY)).toBe(
+      VECTOR_BINDING.client_session_id,
+    );
+    expect(
+      parentSession(VECTOR_BINDING, {
+        ...VECTOR_IDENTITY,
+        agent_pubkey: "f".repeat(64),
+      }),
+    ).toBeUndefined();
+    expect(parentSession(undefined, VECTOR_IDENTITY)).toBeUndefined();
+    expect(
+      parentSession({ ...VECTOR_BINDING, v: 2 }, VECTOR_IDENTITY),
+    ).toBeUndefined();
   });
 
   it("refuse a malformed binding", () => {

@@ -160,7 +160,10 @@ descriptor is public routing data, version 2:
 - `launcher_client`: optional, defaults to `"buzz"`.
 - `headers`: a lowercase header name for each context field. Buzz strips any
   incoming header matching these names or `reserved_prefixes` (up to 4) before
-  adding its own.
+  adding its own. An optional `parent_session` names the header that carries
+  the parent's Buzz session on requests made by a child session: a goose
+  delegate's, or an invocation subthread's in Claude Code and Codex. A
+  standalone session sends none, and so does every request when it is absent.
 - `upstreams`: a base path per harness (`claude-code`, `goose`, `codex`, `pi`).
   A harness without one keeps the user's own setup. `pi-databricks` is a
   pass-through for Pi's Databricks provider: Pi sends that provider's own

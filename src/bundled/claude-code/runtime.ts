@@ -142,6 +142,7 @@ import {
   inferenceBundle,
   isBuzzUuid,
   isHex64,
+  parentSession,
   parseBinding,
   type SessionEvent,
   type TurnContext,
@@ -321,8 +322,13 @@ const REMOTE_TRANSCRIPTS =
 /** The attribution notices kept for each agent, the oldest dropped first. */
 const NOTICE_LIMIT = 100;
 
-/** A turn's gateway route and frozen context, as `Delivery.gateway` has it. */
-type Gateway = Readonly<{ route: EligibleRoute; turn: TurnContext }>;
+/** A turn's gateway route and frozen context, as `Delivery.gateway` has it,
+ * and for an invocation subthread the Buzz session it branched from. */
+type Gateway = Readonly<{
+  route: EligibleRoute;
+  turn: TurnContext;
+  parent?: string;
+}>;
 /** The label of a base prompt that a saved session prompt got later. */
 const BASE_LABEL = "base ";
 /** The base prompt in a system prompt. */
@@ -1545,6 +1551,16 @@ export class ClaudeRuntime {
       : native.source;
     const replyRoot =
       route?.parent ?? threadReference(event)?.rootId ?? event.id;
+    // A subthread's requests name the conversation it branched from, when
+    // that one has a Buzz session for this membership.
+    const parent =
+      route && gateway
+        ? parentSession(
+            this.savedSessions(agent.key).get(native.key)?.gateway,
+            gateway.route.identity,
+          )
+        : undefined;
+    const turnGateway = parent && gateway ? { ...gateway, parent } : gateway;
     await rememberCommunitySource(this.storage, agent.key, key, channel);
     const admission = (deferred: boolean) =>
       delivery.prepareSession?.(
@@ -1787,7 +1803,7 @@ export class ClaudeRuntime {
           // Mentions already show the host's fallback under the request.
           ...this.turnAttribution(
             agent.key,
-            gateway,
+            turnGateway,
             wake ? gatewayFallback?.notice : undefined,
           ),
         });
@@ -2121,7 +2137,12 @@ export class ClaudeRuntime {
         await restore(refused(bound.message));
         return undefined;
       }
-      const bundle = inferenceBundle(route.profile, bound.binding, turn);
+      const bundle = inferenceBundle(
+        route.profile,
+        bound.binding,
+        turn,
+        gateway.parent,
+      );
       if (!bundle.ok) {
         await restore(refused(bundle.message));
         return bound.binding;

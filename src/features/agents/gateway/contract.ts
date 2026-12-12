@@ -58,12 +58,19 @@ export const GATEWAY_ROLES = Object.freeze([
   "thread_id",
 ] as const);
 export type GatewayRole = (typeof GATEWAY_ROLES)[number];
+/** The optional role a descriptor may also name: the Buzz session of the
+ * parent a child session's requests are made for. A profile without it
+ * sends no parent. */
+export const PARENT_SESSION_ROLE = "parent_session";
+export type GatewayHeaderNames = Readonly<
+  Record<GatewayRole, string> & { [PARENT_SESSION_ROLE]?: string }
+>;
 /** The build's context header profile: the launcher value, each role's
  * header name and the prefixes reserved to Buzz. Deployed values come only
  * from the build's descriptor; this code has none. */
 export type GatewayProfile = Readonly<{
   launcher_client: string;
-  headers: Readonly<Record<GatewayRole, string>>;
+  headers: GatewayHeaderNames;
   reserved_prefixes: readonly string[];
 }>;
 
@@ -180,17 +187,42 @@ export function parseBinding(saved: unknown): GatewayBinding | undefined {
   });
 }
 
-/** The inference headers for one request of the turn, all or nothing. */
+/** The inference headers for one request of the turn, all or nothing.
+ * `parent` is the Buzz session of the session this one was started for, a
+ * delegate child's or an invocation subthread's; a standalone session has
+ * none. */
 export function inferenceBundle(
   profile: GatewayProfile,
   binding: GatewayBinding,
   turn: TurnContext,
+  parent?: string,
 ): Checked<GatewayHeaders> {
   const parsed = parseBinding(binding);
   if (!parsed) return failed("The Buzz session binding is malformed");
   const invalid = turnErrors(turn);
   if (invalid) return failed(invalid);
-  return bundle(profile, parsed.client_session_id, parsed.identity, turn);
+  if (
+    parent !== undefined &&
+    (!isBuzzUuid(parent) || parent === parsed.client_session_id)
+  )
+    return failed("The parent Buzz session isn't another canonical UUID");
+  return bundle(profile, parsed.client_session_id, parsed.identity, {
+    ...turn,
+    ...(parent ? { parent } : {}),
+  });
+}
+
+/** The Buzz session saved beside a parent conversation, for its children's
+ * requests: only one minted for `identity`, so a child never names another
+ * membership's session. */
+export function parentSession(
+  saved: unknown,
+  identity: GatewayIdentity,
+): string | undefined {
+  const parsed = parseBinding(saved);
+  return parsed && sameIdentity(parsed.identity, identity)
+    ? parsed.client_session_id
+    : undefined;
 }
 
 /** Discovery headers for a membership: available identity only, with the
@@ -319,9 +351,11 @@ type BundleFields = Readonly<{
   channel_id?: string | null;
   message_id?: string | null;
   thread_id?: string | null;
+  parent?: string;
 }>;
 /** The wire form: lowercase names, an omitted header for null, the
- * roles' order, and the whole block within its byte budget. */
+ * roles' order, then the parent where the profile names it, and the whole
+ * block within its byte budget. */
 function bundle(
   profile: GatewayProfile,
   session: string | null,
@@ -350,6 +384,12 @@ function bundle(
       return failed(`${name} has a non-printable value`);
     headers[name] = text;
     bytes += name.length + 2 + text.length + 2;
+  }
+  // A validated UUID, sent only where the build's descriptor names it.
+  const parent = profile.headers[PARENT_SESSION_ROLE];
+  if (parent && fields.parent) {
+    headers[parent] = fields.parent;
+    bytes += parent.length + 2 + fields.parent.length + 2;
   }
   if (bytes > GATEWAY_HEADER_BUDGET)
     return failed("The gateway headers exceed their 2048-byte budget");

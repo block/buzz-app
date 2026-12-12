@@ -35,6 +35,9 @@ pub const FIELDS: [&str; 8] = [
     "message_id",
     "thread_id",
 ];
+/// The optional context field a descriptor may also map: the parent session
+/// a child session's requests name. A descriptor without it sends none.
+pub const PARENT_SESSION: &str = "parent_session";
 const PREFIX_LIMIT: usize = 4;
 /// The stable capability names an upstream may be configured for.
 /// `pi-databricks` is Pi's Databricks provider, apart from `pi`'s base.
@@ -385,15 +388,20 @@ fn protected(name: &str) -> bool {
     PROTECTED_EXACT.contains(&name) || PROTECTED_FAMILIES.iter().any(|f| name.starts_with(f))
 }
 
-/// The eight context header names: plain lowercase tokens, none protected,
-/// each distinct.
+/// The eight context header names, and the optional parent session's: plain
+/// lowercase tokens, none protected, each distinct.
 fn headers(value: &Value) -> Result<BTreeMap<String, String>, Invalid> {
-    let names = value
-        .as_object()
-        .filter(|headers| exactly(headers, &FIELDS))
-        .ok_or(Invalid::HeaderName)?;
+    let names = value.as_object().ok_or(Invalid::HeaderName)?;
+    let parent = names.contains_key(PARENT_SESSION);
+    let fields: Vec<&str> = FIELDS
+        .into_iter()
+        .chain(parent.then_some(PARENT_SESSION))
+        .collect();
+    if !exactly(names, &fields) {
+        return Err(Invalid::HeaderName);
+    }
     let mut headers = BTreeMap::new();
-    for field in FIELDS {
+    for field in fields.iter().copied() {
         let name = names[field]
             .as_str()
             .filter(|name| token(name, 1))
@@ -406,7 +414,7 @@ fn headers(value: &Value) -> Result<BTreeMap<String, String>, Invalid> {
     let mut distinct: Vec<&String> = headers.values().collect();
     distinct.sort();
     distinct.dedup();
-    if distinct.len() != FIELDS.len() {
+    if distinct.len() != fields.len() {
         return Err(Invalid::HeaderDuplicate);
     }
     Ok(headers)

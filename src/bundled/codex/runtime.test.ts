@@ -14951,6 +14951,50 @@ describe("gateway turns", () => {
     await f.complete(1);
   });
 
+  it("names the conversation's Buzz session as an invocation subthread's parent, and none on its own turns", async () => {
+    const { f, gatewayed } = routed();
+    const parentRole = "x-gw-parent-session";
+    const withParent = (delivery: Delivery): Delivery => {
+      const gateway = delivery.gateway;
+      if (!gateway) throw new Error("Expected gateway delivery");
+      return {
+        ...delivery,
+        gateway: {
+          ...gateway,
+          route: {
+            ...(gateway.route as EligibleRoute),
+            profile: {
+              ...VECTOR_PROFILE,
+              headers: {
+                ...VECTOR_PROFILE.headers,
+                parent_session: parentRole,
+              },
+            },
+          },
+        },
+      };
+    };
+    await f.runtime.run(withParent(gatewayed("@Codex one")));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    const own = headersOf(methods(f, "thread/start")[0]);
+    const parent = own?.["x-gw-launcher-session"];
+    expect(parent).toMatch(/^[0-9a-f-]{36}$/);
+    expect(own).not.toHaveProperty(parentRole);
+    await finish(f);
+    // An invocation in that thread runs in a subthread session of its own.
+    const invocation = withParent(gatewayed("@Codex take the task"));
+    const anchor = (invocation.trigger as { event: { id: string } }).event.id;
+    await f.runtime.run({
+      ...invocation,
+      routeConversation: async () => ({ root, parent: anchor }),
+    });
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+    const routedHeaders = headersOf(methods(f, "thread/start")[1]);
+    expect(routedHeaders?.["x-gw-launcher-session"]).not.toBe(parent);
+    expect(routedHeaders?.[parentRole]).toBe(parent);
+    await f.complete();
+  });
+
   it("keeps a thread's Buzz session through an ordinary turn", async () => {
     const { f, gatewayed } = routed();
     await f.runtime.run(gatewayed("@Codex one"));

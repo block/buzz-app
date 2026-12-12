@@ -4532,6 +4532,46 @@ it("attributes each new turn, keeps a steer on its turn, and keeps the Buzz sess
   f.runtime.dispose();
 });
 
+it("names the conversation's Buzz session as an invocation subthread's parent, and none on its own turns", async () => {
+  const f = setup([], { env: onGateway });
+  const parentRole = "x-gw-parent-session";
+  const withParent = (message: string) =>
+    ({
+      gateway: {
+        route: {
+          ...eligible,
+          profile: {
+            ...VECTOR_PROFILE,
+            headers: { ...roles, parent_session: parentRole },
+          },
+        },
+        turn: { channel_id: null, message_id: message, thread_id: null },
+        upstream: { base: "/claude" },
+      },
+    }) as unknown as Partial<Delivery>;
+  const { root, reply } = threadPair();
+  await f.deliver({ type: "mention", event: root }, withParent(root.id));
+  await settled(f);
+  const own = f.claudes()[0]?.headers[0];
+  const parent = header(own, roles.launcher_session);
+  expect(parent).toMatch(/^[0-9a-f-]{36}$/);
+  expect(header(own, parentRole)).toBeUndefined();
+  // The invocation in that thread runs in its own subthread session.
+  await f.deliver(
+    { type: "mention", event: reply },
+    {
+      ...withParent(reply.id),
+      routeConversation: async () => ({ root: root.id, parent: reply.id }),
+    },
+  );
+  await settled(f);
+  const routed = f.claudes().at(-1)?.headers.at(-1);
+  expect(f.claudes()).toHaveLength(2);
+  expect(header(routed, roles.launcher_session)).not.toBe(parent);
+  expect(header(routed, parentRole)).toBe(parent);
+  f.runtime.dispose();
+});
+
 it("resumes a stopped session on its Buzz session, and New session starts another", async () => {
   const f = setup([], { env: onGateway });
   const root = message("2", "@Claude hi", {

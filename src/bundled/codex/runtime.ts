@@ -153,6 +153,7 @@ import { findConversation } from "./transcript";
 import {
   bindSession,
   inferenceBundle,
+  parentSession,
   parseBinding,
   type Checked,
   type GatewayBinding,
@@ -252,8 +253,9 @@ type Request = {
    * one that fails or is cancelled before then leaves them for the next. */
   notes?: readonly string[];
   /** The membership's gateway route and this delivery's context, frozen at
-   * dispatch; used when Codex's own configuration routes to the gateway. */
-  gateway?: CodexGateway;
+   * dispatch; used when Codex's own configuration routes to the gateway. An
+   * invocation subthread's also names the Buzz session it branched from. */
+  gateway?: CodexGateway & Readonly<{ parent?: string }>;
   /** Why a wake ran without the gateway, for its Activity status. */
   gatewayFallback?: Delivery["gatewayFallback"];
 };
@@ -2866,6 +2868,17 @@ export class CodexRuntime {
       settings.scope === "community" ? COMMUNITY_SESSION : channelId,
       channelId,
     );
+    // A subthread's requests name the conversation it branched from, when
+    // that one has a Buzz session for this membership.
+    const parent =
+      route && delivery.gateway
+        ? parentSession(
+            this.localBindings(agent.key, reads.scope)[
+              scopedKey(configuredSettings.scope, channelId, rootOf(event))
+            ]?.gateway,
+            delivery.gateway.route.identity,
+          )
+        : undefined;
     const sourceRoot = route?.parent ?? (wake ? wake.root : rootOf(event));
     const admission = (deferred: boolean) =>
       delivery.prepareSession?.(
@@ -2997,7 +3010,13 @@ export class CodexRuntime {
         ? { resumed: true }
         : {}),
       ...(solo && delivery.named ? { named: delivery.named } : {}),
-      ...(delivery.gateway ? { gateway: delivery.gateway } : {}),
+      ...(delivery.gateway
+        ? {
+            gateway: parent
+              ? { ...delivery.gateway, parent }
+              : delivery.gateway,
+          }
+        : {}),
       ...(wake && delivery.gatewayFallback
         ? { gatewayFallback: delivery.gatewayFallback }
         : {}),
@@ -4475,7 +4494,7 @@ export class CodexRuntime {
    * is no such turn or provider, and the turn runs as configured. */
   private gatewayParams<Params extends { config: Record<string, unknown> }>(
     prepared: Readonly<{ params: Params; providers: ProviderConfig }>,
-    gateway: CodexRoute | undefined,
+    gateway: (CodexRoute & Readonly<{ parent?: string }>) | undefined,
   ) {
     // Only a local agent: Codex elsewhere has its own configuration.
     const provider =
@@ -4485,7 +4504,12 @@ export class CodexRuntime {
       gatewayProvider(prepared.providers, gateway.route.gatewayOrigin);
     if (!gateway || !provider) return undefined;
     return (binding: GatewayBinding, turn: TurnContext): Checked<Params> => {
-      const bundle = inferenceBundle(gateway.route.profile, binding, turn);
+      const bundle = inferenceBundle(
+        gateway.route.profile,
+        binding,
+        turn,
+        gateway.parent,
+      );
       if (!bundle.ok) return bundle;
       return {
         ok: true,

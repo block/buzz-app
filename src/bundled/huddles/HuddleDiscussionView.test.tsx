@@ -330,3 +330,42 @@ it("leaves focus alone on mount and keeps thread recovery off the hidden compose
   );
   outside.remove();
 });
+
+it("follows new messages until the reader scrolls up, even a little", () => {
+  const scrolled = vi.mocked(Element.prototype.scrollIntoView);
+  const view = (value: HuddleDiscussion) => (
+    <HuddleDiscussionView
+      discussion={value}
+      composer={null}
+      older={() => {}}
+      retry={() => {}}
+      recover={() => {}}
+    />
+  );
+  const first = discussion("failed");
+  const { rerender } = render(view(first));
+  const message = first.rows[0];
+  assert.exists(message);
+  const row = (id: string) => ({ ...message, id });
+  scrolled.mockClear();
+  rerender(view({ ...first, rows: [...first.rows, row("second")] }));
+  expect(scrolled).toHaveBeenCalledTimes(1);
+  // A smooth scroll's first frames stay near the end; leaving starts there.
+  const log = screen.getByRole("log", { name: "Huddle messages" });
+  log.style.overflowY = "auto";
+  Object.defineProperty(log, "scrollHeight", { get: () => 1000 });
+  Object.defineProperty(log, "clientHeight", { get: () => 200 });
+  log.scrollTop = 800;
+  fireEvent.scroll(log);
+  // An upward wheel leaves before its glide's first frame, and those frames,
+  // still near the end, don't rejoin it.
+  fireEvent.wheel(log, { deltaY: -4 });
+  scrolled.mockClear();
+  const third = [...first.rows, row("second"), row("third")];
+  rerender(view({ ...first, rows: third }));
+  expect(scrolled).not.toHaveBeenCalled();
+  log.scrollTop = 790;
+  fireEvent.scroll(log);
+  rerender(view({ ...first, rows: [...third, row("fourth")] }));
+  expect(scrolled).not.toHaveBeenCalled();
+});

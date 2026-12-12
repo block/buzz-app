@@ -1,4 +1,12 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+  type WheelEvent,
+} from "react";
+import { wheelScroller } from "../../features/messages/wheel-smoothing";
 import type { HuddleDiscussion } from "../../features/huddle/discussion";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
 import { ImageReviewStage } from "../../features/messages/ImageReviewStage";
@@ -58,6 +66,30 @@ export function HuddleDiscussionView({
   };
   const back = useRef<HTMLButtonElement>(null);
   const following = useRef(true);
+  const lastTop = useRef(0);
+  /** When the reader last scrolled the log themselves. */
+  const inputAt = useRef(-Infinity);
+  const input = () => {
+    inputAt.current = performance.now();
+  };
+  /** An upward wheel that scrolls the log leaves the latest before its
+   * glide's first frame, which a new message could otherwise beat. */
+  const wheel = (event: WheelEvent<HTMLDivElement>) => {
+    input();
+    if (
+      event.deltaY < 0 &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey &&
+      event.target instanceof Element &&
+      wheelScroller(
+        event.target,
+        event.deltaY,
+        event.nativeEvent.composedPath(),
+      ) === event.currentTarget
+    )
+      following.current = false;
+  };
   const newest = discussion.rows.at(-1)?.id;
   const thread = discussion.thread;
   const shownThread = useRef(thread);
@@ -126,10 +158,22 @@ export function HuddleDiscussionView({
           className={styles.messages}
           role="log"
           aria-label={thread ? "Thread messages" : "Huddle messages"}
+          onWheel={wheel}
+          onTouchMove={input}
+          onKeyDown={input}
+          onPointerDown={input}
           onScroll={(e) => {
             const el = e.currentTarget;
-            following.current =
-              el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+            // A glide's sub-pixel frames can read back unchanged.
+            const rose = el.scrollTop <= lastTop.current;
+            lastTop.current = el.scrollTop;
+            // The reader scrolling up leaves the latest even within 48px: a
+            // smooth scroll's first frames stay there, and following would
+            // pull it back down. Within 250ms of their input, past a notch's
+            // last frame.
+            const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+            const leaving = rose && performance.now() - inputAt.current < 250;
+            following.current = gap <= 1 || (gap < 48 && !leaving);
           }}
         >
           {discussion.historyLimited && (

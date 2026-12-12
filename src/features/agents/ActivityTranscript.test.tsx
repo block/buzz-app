@@ -502,6 +502,36 @@ it("opens at the latest turn and follows new ones until the reader scrolls up", 
   height = 1400;
   rerender(show([turn("a", 1), turn("b", 2)]));
   expect(view.scrollTop).toBe(1400);
+  // The browser reports that write. A correction up within the follow margin
+  // keeps following; the reader scrolling up there leaves the latest.
+  fireEvent.scroll(view);
+  view.scrollTop = 1195;
+  fireEvent.scroll(view);
+  height = 1500;
+  rerender(show([turn("a", 1), turn("b", 2), turn("b1", 2.2)]));
+  expect(view.scrollTop).toBe(1500);
+  fireEvent.scroll(view);
+  // An upward wheel leaves the latest before its glide's first frame...
+  fireEvent.wheel(view, { deltaY: -4 });
+  height = 1600;
+  rerender(
+    show([turn("a", 1), turn("b", 2), turn("b1", 2.2), turn("b2", 2.5)]),
+  );
+  expect(view.scrollTop).toBe(1500);
+  // ...and those frames, still within the follow margin, don't rejoin it.
+  view.scrollTop = 1390;
+  fireEvent.scroll(view);
+  height = 1700;
+  rerender(
+    show([
+      turn("a", 1),
+      turn("b", 2),
+      turn("b1", 2.2),
+      turn("b2", 2.5),
+      turn("b3", 2.7),
+    ]),
+  );
+  expect(view.scrollTop).toBe(1390);
   view.scrollTop = 100;
   fireEvent.scroll(view);
   height = 1800;

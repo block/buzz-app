@@ -11,6 +11,7 @@ import { HuddleWindowView } from "./HuddleWindowView";
 import { useKeyboardFocusVisibility } from "../../shared/design-system/useKeyboardFocusVisibility";
 import { clearReactDevMeasures } from "../../features/developer/react-dev-timing";
 import { savedDownloadsFromChannel } from "../../features/messages/native-download";
+import { useWheelSmoothingEverywhere } from "../../features/messages/wheel-smoothing";
 
 // React dev builds otherwise fill the User Timing buffer without limit.
 if (import.meta.env.DEV) clearReactDevMeasures();
@@ -20,6 +21,7 @@ const savedDownloadsChanged = savedDownloadsFromChannel();
 
 function Companion() {
   useKeyboardFocusVisibility();
+  useWheelSmoothingEverywhere();
   const [view, setView] = useState<HuddleView>();
   const [error, setError] = useState<string>();
   useEffect(() => {

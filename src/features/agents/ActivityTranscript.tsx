@@ -13,6 +13,7 @@ import {
   type ReactNode,
 } from "react";
 import remarkGfm from "remark-gfm";
+import { wheelScroller } from "../messages/wheel-smoothing";
 import {
   promptEventIds,
   sentEventIds,
@@ -206,6 +207,9 @@ function scroller(element: HTMLElement | null) {
 }
 /** How near the end still counts as reading the latest. */
 const END_SLACK = 32;
+/** How long after the reader's own input a scroll is theirs: past the last
+ * frame of a smooth wheel notch. */
+const INPUT_MS = 250;
 
 /** Opens at the latest step and keeps it in view as the transcript grows,
  * unless the reader has scrolled up to read earlier turns. */
@@ -216,15 +220,45 @@ function useFollowLatest(content: unknown, enabled: boolean) {
   useLayoutEffect(() => {
     const view = enabled ? scroller(timeline.current) : undefined;
     if (!view) return;
+    let last = view.scrollTop;
+    let inputAt = -Infinity;
+    const input = (event: Event) => {
+      inputAt = performance.now();
+      // An upward wheel that scrolls this view leaves the latest before its
+      // glide's first frame, which new content could otherwise beat.
+      if (
+        event instanceof WheelEvent &&
+        event.deltaY < 0 &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.shiftKey &&
+        event.target instanceof Element &&
+        wheelScroller(event.target, event.deltaY, event.composedPath()) === view
+      )
+        following.current = false;
+    };
     const read = () => {
       const top = view.scrollTop;
+      // A glide's sub-pixel frames can read back unchanged.
+      const rose = top <= last;
+      last = top;
       if (restoredTop.current === top) return;
       restoredTop.current = undefined;
-      following.current =
-        view.scrollHeight - top - view.clientHeight <= END_SLACK;
+      // The reader scrolling up leaves the latest even within END_SLACK: a
+      // smooth scroll's first frames stay there, and following would pull it
+      // back. The host's own corrections there keep following.
+      const gap = view.scrollHeight - top - view.clientHeight;
+      const leaving = rose && performance.now() - inputAt < INPUT_MS;
+      following.current = gap <= 1 || (gap <= END_SLACK && !leaving);
     };
+    const inputs = ["wheel", "touchmove", "keydown", "pointerdown"] as const;
     view.addEventListener("scroll", read, { passive: true });
-    return () => view.removeEventListener("scroll", read);
+    for (const name of inputs)
+      view.addEventListener(name, input, { passive: true });
+    return () => {
+      view.removeEventListener("scroll", read);
+      for (const name of inputs) view.removeEventListener(name, input);
+    };
   }, [enabled]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: content is the change to follow.
   useLayoutEffect(() => {

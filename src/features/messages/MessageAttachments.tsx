@@ -21,6 +21,7 @@ import { FileAttachment } from "./FileAttachment";
 import { MediaAttachment, type MediaPlayback } from "./MediaAttachment";
 import styles from "./Messages.module.css";
 import { briefOf, quietBriefs } from "./live-media";
+import type { MediaSize } from "../relay/transport";
 
 type Attachment = ChannelMessage["attachments"][number];
 const none: readonly never[] = [];
@@ -113,7 +114,7 @@ export function MessageAttachments({
   forwarded?: boolean;
   session?: RelaySession | undefined;
   extensions?: ConversationExtensions | undefined;
-  media(url: string, size?: "small"): string | undefined;
+  media(url: string, size?: MediaSize): string | undefined;
   onOpenLink(url: string): boolean;
   canOpenLink?: ((target: string) => boolean) | undefined;
   /** The channel is saved for offline reading. */

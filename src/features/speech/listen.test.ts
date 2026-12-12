@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, type Mock, vi } from "vitest";
 import {
   type Connect,
   type ListenOptions,
@@ -323,13 +323,21 @@ it("keeps speech from before the call connects and sends it first", async () => 
     static isTypeSupported = (type: string) => type === "audio/mp4";
     state = "inactive";
     mimeType = "audio/mp4";
+    constructor(private stream: { getTracks(): { stop: Mock }[] }) {
+      super();
+    }
     start() {
       this.state = "recording";
     }
     stop() {
       this.state = "inactive";
+      // Like WebKit, a recorder whose microphone already stopped gives no
+      // audio.
+      const ended = this.stream
+        .getTracks()
+        .some((track) => track.stop.mock.calls.length > 0);
       const data = Object.assign(new Event("dataavailable"), {
-        data: new Blob(["recorded"]),
+        data: new Blob(ended ? [] : ["recorded"]),
       });
       this.dispatchEvent(data);
       this.dispatchEvent(new Event("stop"));

@@ -18,7 +18,9 @@ const TYPES = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm"];
 
 export type EarlyAudio = Readonly<{
   /** Stops recording and gives the append events for what was heard. None
-   * when nothing was recorded or it can't be decoded. */
+   * when nothing was recorded or it can't be decoded. Call it before the
+   * microphone stops: WebKit drops the recording when the track ends first.
+   * Later calls give the same events. */
   take(): Promise<string[]>;
   /** Stops recording and drops it. */
   stop(): void;
@@ -52,27 +54,32 @@ export function recordEarlyAudio(stream: MediaStream): EarlyAudio | undefined {
   const stop = () => {
     if (recorder.state !== "inactive") recorder.stop();
   };
+  const take = async () => {
+    stop();
+    await Promise.race([
+      recorded,
+      new Promise((resolve) => setTimeout(resolve, DATA_MS)),
+    ]);
+    if (chunks.length === 0) return [];
+    try {
+      const blob = new Blob(chunks, { type: recorder.mimeType });
+      chunks.length = 0;
+      // An offline context decodes without opening an output device.
+      const audio = await new OfflineAudioContext(
+        1,
+        1,
+        SAMPLE_RATE,
+      ).decodeAudioData(await blob.arrayBuffer());
+      return appendEvents(pcm16(audio));
+    } catch {
+      return [];
+    }
+  };
+  let taken: Promise<string[]> | undefined;
   return {
-    async take() {
-      stop();
-      await Promise.race([
-        recorded,
-        new Promise((resolve) => setTimeout(resolve, DATA_MS)),
-      ]);
-      if (chunks.length === 0) return [];
-      try {
-        const blob = new Blob(chunks, { type: recorder.mimeType });
-        chunks.length = 0;
-        // An offline context decodes without opening an output device.
-        const audio = await new OfflineAudioContext(
-          1,
-          1,
-          SAMPLE_RATE,
-        ).decodeAudioData(await blob.arrayBuffer());
-        return appendEvents(pcm16(audio));
-      } catch {
-        return [];
-      }
+    take() {
+      taken ??= take();
+      return taken;
     },
     stop() {
       chunks.length = 0;

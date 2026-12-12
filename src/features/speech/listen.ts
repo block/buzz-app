@@ -271,6 +271,9 @@ export function listenHosted(
   const end = (stopped: boolean) => {
     if (ended || ending) return;
     ending = true;
+    // Finalize the early recording first: WebKit drops it once the
+    // microphone stops.
+    void early?.take();
     stopMicrophone();
     const done = () => {
       commit(stopped);

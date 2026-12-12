@@ -340,3 +340,68 @@ it("maps a denied microphone to denied", async () => {
   await r.start();
   expect(r.onError).toHaveBeenCalledWith("denied", expect.any(String));
 });
+
+it("keeps speech from before the call connects and sends it first", async () => {
+  class Recorder extends EventTarget {
+    static isTypeSupported = (type: string) => type === "audio/mp4";
+    state = "inactive";
+    mimeType = "audio/mp4";
+    start() {
+      this.state = "recording";
+    }
+    stop() {
+      this.state = "inactive";
+      const data = Object.assign(new Event("dataavailable"), {
+        data: new Blob(["recorded"]),
+      });
+      this.dispatchEvent(data);
+      this.dispatchEvent(new Event("stop"));
+    }
+  }
+  vi.stubGlobal("MediaRecorder", Recorder);
+  vi.stubGlobal(
+    "OfflineAudioContext",
+    class {
+      decodeAudioData = async () => ({
+        numberOfChannels: 1,
+        length: 3,
+        getChannelData: () => new Float32Array([0, 0.5, -1]),
+      });
+    },
+  );
+  const r = hosted();
+  listenHosted(r.options, r.connect);
+  await vi.advanceTimersByTimeAsync(0);
+  // Speech is kept from the moment the microphone opens.
+  expect(r.onState.mock.calls).toEqual([["starting"], ["listening"]]);
+  expect(r.replaceTrack).not.toHaveBeenCalled();
+
+  r.channel.dispatchEvent(new Event("open"));
+  await vi.advanceTimersByTimeAsync(0);
+  // 16-bit little-endian PCM of 0, 0.5 and -1.
+  expect(r.channel.send.mock.calls).toEqual([
+    [JSON.stringify({ type: "input_audio_buffer.append", audio: "AAAAQAGA" })],
+  ]);
+  expect(r.replaceTrack).toHaveBeenCalledWith(r.track);
+  expect(r.replaceTrack.mock.invocationCallOrder[0]).toBeGreaterThan(
+    r.channel.send.mock.invocationCallOrder[0] ?? Infinity,
+  );
+  expect(r.onState).toHaveBeenCalledTimes(2);
+
+  // Stopped before the call connects: the speech is sent and committed then.
+  const quick = hosted();
+  const short = listenHosted(quick.options, quick.connect);
+  await vi.advanceTimersByTimeAsync(0);
+  short.stop();
+  vi.advanceTimersByTime(1_000);
+  expect(quick.onState).not.toHaveBeenCalledWith("idle");
+  quick.channel.dispatchEvent(new Event("open"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(
+    quick.channel.send.mock.calls.map(([data]) => JSON.parse(data).type),
+  ).toEqual(["input_audio_buffer.append", "input_audio_buffer.commit"]);
+  expect(quick.replaceTrack).not.toHaveBeenCalled();
+  quick.receive({ type: COMMITTED, item_id: "a" });
+  quick.receive({ type: COMPLETED, item_id: "a", transcript: "Yes." });
+  expect(quick.onEnd.mock.calls).toEqual([["Yes."]]);
+});

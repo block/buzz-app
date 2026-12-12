@@ -13,6 +13,8 @@ const uuid = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const assetPath = new RegExp(`^/user-attachments/assets/(${uuid})$`, "i");
 const legacyPath = new RegExp(`^/[^/]+/[^/]+/assets/\\d+/(${uuid})$`, "i");
 const cdnPath = new RegExp(`^/\\d+/\\d+-(${uuid})\\.[a-z0-9]+$`, "i");
+const releasePath =
+  /^\/([\w.-]+)\/([\w.-]+)\/releases\/download\/([^/]+)\/([^/]+)$/;
 
 export function bodyUrl(value: string, base: string): string | undefined {
   try {
@@ -36,6 +38,7 @@ export function githubMediaUrl(value: string): URL | undefined {
     if (
       assetPath.test(url.pathname) ||
       legacyPath.test(url.pathname) ||
+      releasePath.test(url.pathname) ||
       /^\/user-attachments\/files\/\d+\/[^/]+$/.test(url.pathname)
     )
       return url;
@@ -120,9 +123,12 @@ export function attachmentFor(
   const kind = image
     ? "image"
     : (descriptor?.kind ?? filenameKind(url.pathname));
+  // Players may load only the media origins the app allows, and a release
+  // asset redirects elsewhere; an image may load from any https origin.
   if (
     !kind ||
-    (url.hostname === "raw.githubusercontent.com" && kind !== "image")
+    ((url.hostname === "raw.githubusercontent.com" || releaseAsset(value)) &&
+      kind !== "image")
   )
     return;
   return {
@@ -130,6 +136,30 @@ export function attachmentFor(
     kind,
     ...(descriptor?.name ? { name: descriptor.name } : {}),
   };
+}
+
+export type ReleaseAsset = Readonly<{
+  owner: string;
+  name: string;
+  tag: string;
+  file: string;
+}>;
+
+/** The release asset `value` downloads. GitHub renders a private
+ * repository's release assets with their own links, which need a sign-in. */
+export function releaseAsset(value: string): ReleaseAsset | undefined {
+  const url = githubMediaUrl(value);
+  const match =
+    url?.hostname === "github.com" && releasePath.exec(url.pathname);
+  if (!match) return;
+  try {
+    const [, owner = "", name = "", tag = "", file = ""] = match.map((part) =>
+      decodeURIComponent(part),
+    );
+    return { owner, name, tag, file };
+  } catch {
+    return undefined;
+  }
 }
 
 /** `value`'s signed link in the rendered HTML, for a private repository's

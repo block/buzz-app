@@ -31,10 +31,12 @@ import {
   bodyUrl,
   inertHtml,
   knownSize,
+  releaseAsset,
   rememberSize,
   signedUrl,
   type Size,
 } from "./attachments";
+import type { SignReleaseAsset } from "./release-links";
 import styles from "./GitHub.module.css";
 
 function images(node: NonNullable<ExtraProps["node"]>): unknown[] {
@@ -195,6 +197,7 @@ function EmbeddedAttachment({
   caption,
   width,
   onMedia,
+  onFailed,
 }: {
   source: string;
   /** The latest signed link for `source` in the rendered HTML. */
@@ -207,6 +210,8 @@ function EmbeddedAttachment({
   width?: number | undefined;
   /** The signed link `src` loaded, or failed. */
   onMedia?: ((loaded: boolean, src: string) => void) | undefined;
+  /** Its own link failed. */
+  onFailed?: (() => void) | undefined;
 }) {
   const [loaded, setLoaded] = useState(false);
   // Media loads its own link first. When that fails it takes the signed link,
@@ -249,6 +254,7 @@ function EmbeddedAttachment({
     setLoaded(next);
     setFailed(!next);
     if (shown !== source) onMedia?.(next, shown);
+    else if (!next) onFailed?.();
   };
   return (
     <div
@@ -362,17 +368,21 @@ const MAX_RETRIES = 3;
  * GitHub again with `refresh` and takes the link read. Each source reads at
  * once only on its first failure; when a read leaves media failed with no
  * newer link to try, it reads again after 30 seconds, at most three times.
- * So a mount reads at most once per signed source plus three times. */
+ * So a mount reads at most once per signed source plus three times.
+ * A private repository's release assets have no signed link in `bodyHtml`;
+ * one whose own link fails takes the link `signRelease` finds, once a mount. */
 export const GitHubBody = memo(function GitHubBody({
   body,
   bodyHtml,
   url,
   refresh,
+  signRelease,
 }: {
   body: string;
   bodyHtml?: string | undefined;
   url: string;
   refresh?: (() => Promise<unknown>) | undefined;
+  signRelease?: SignReleaseAsset | undefined;
 }) {
   const bounded = useMemo(
     () => fitsDocumentRenderBudget(body, PROFILE),
@@ -398,6 +408,10 @@ export const GitHubBody = memo(function GitHubBody({
     count: number;
     stopped?: boolean;
   }>({ count: 0 });
+  const [released, setReleased] = useState<ReadonlyMap<string, string>>(
+    () => new Map(),
+  );
+  const signing = useRef(new Set<string>());
   // A retry reads with the latest body's links and refresh.
   const latest = useRef({ metadata, refresh });
   useEffect(() => {
@@ -462,9 +476,19 @@ export const GitHubBody = memo(function GitHubBody({
     }
   };
 
+  const signReleased = (source: string) => {
+    if (!signRelease || signing.current.has(source)) return;
+    signing.current.add(source);
+    void signRelease(source).then((link) => {
+      if (link && !retry.current.stopped)
+        setReleased((current) => new Map(current).set(source, link));
+    });
+  };
+
   const media: Media = (source, label, image = false, description, width) => {
     const attachment = attachmentFor(source, metadata, image);
     const signed = signedUrl(source, metadata);
+    const release = !signed && !!releaseAsset(source);
     const link = (
       <a href={source} target="_blank" rel="noreferrer">
         {label || attachment?.name || "Open attachment"}
@@ -479,6 +503,10 @@ export const GitHubBody = memo(function GitHubBody({
           signed,
           onMedia: (loaded: boolean, link: string) =>
             renew(source, loaded, link),
+        })}
+        {...(release && {
+          signed: released.get(source),
+          onFailed: () => signReleased(source),
         })}
         image={attachment.kind === "image"}
         width={width}

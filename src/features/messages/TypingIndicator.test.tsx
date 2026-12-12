@@ -184,7 +184,7 @@ it.each([
     const f = fixture(),
       user = userEvent.setup();
     const base = f.session.agentChoices.snapshot();
-    let choices = {
+    const choices = {
       ...base,
       identities: base.identities.map((choice) => ({
         ...choice,
@@ -234,11 +234,10 @@ it.each([
       ],
     });
     render(<TypingIndicator session={f.session} channelId="channel" />);
-    const trigger = screen.getByRole("button", { name: label });
-    expect(trigger.querySelector(".tabler-icon-cloud")).toHaveAttribute(
-      "data-active",
-      "true",
-    );
+    const trigger = screen.getByRole("button", {
+      name: "Activity: Agent working",
+    });
+    expect(trigger).not.toHaveTextContent(label);
     await user.click(trigger);
     const dialog = await screen.findByRole("dialog", { name: "Working now" });
     expect(within(dialog).getByText(label, { exact: true })).toBeVisible();
@@ -246,16 +245,6 @@ it.each([
       within(dialog).queryByText("Only typing updates are reaching this app."),
     ).toBeNull();
     expect(dialog).not.toHaveTextContent("report.txt");
-    await user.keyboard("{Escape}");
-    choices = {
-      ...choices,
-      identities: choices.identities.map((choice) => ({
-        ...choice,
-        execution: "local",
-      })),
-    };
-    f.update([]);
-    expect(trigger.querySelector(".tabler-icon-cloud")).toBeNull();
   },
 );
 
@@ -1139,8 +1128,9 @@ it.each([false, true])(
   },
 );
 
-it("keeps dots beside a local tool step", () => {
+it("keeps a local shell command in activity details, not the conversation cue", async () => {
   const f = fixture();
+  const user = userEvent.setup();
   f.update([], {
     local: [
       {
@@ -1151,7 +1141,7 @@ it("keeps dots beside a local tool step", () => {
         threadRootId: root,
         state: "working",
         startedAt: 1,
-        step: { tool: "Read", target: "notes.txt" },
+        step: { tool: "Shell", target: "printf local-debug" },
       },
     ],
   });
@@ -1163,9 +1153,15 @@ it("keeps dots beside a local tool step", () => {
       inFlow
     />,
   );
-  const trigger = screen.getByRole("button", { name: "Reading notes.txt" });
-  expect(trigger).toHaveTextContent("Reading notes.txt");
+  const trigger = screen.getByRole("button", {
+    name: "Activity: Agent working",
+  });
+  expect(trigger).not.toHaveTextContent(/printf local-debug|running/i);
   expect(trigger.querySelector('[data-state="working"]')).not.toBeNull();
+  await user.click(trigger);
+  expect(
+    await screen.findByRole("dialog", { name: "Working now" }),
+  ).toHaveTextContent("printf local-debug");
 });
 
 it.each([undefined, root])(
@@ -1325,12 +1321,14 @@ it("keeps a new request's thinking signal separate from old activity in the same
     local: [{ ...waiting, state: "working", step: { tool: "Thinking" } }],
   });
   const thinking = screen.getByRole("button", {
-    name: "Thinking",
+    name: "Activity: Agent working",
   });
   expect(thinking.querySelector('[data-state="working"]')).not.toBeNull();
   expect(screen.getByText(old.content)).not.toHaveAttribute("data-active");
   f.update([], { local: [{ ...waiting, state: "done" }] });
-  expect(screen.queryByRole("button", { name: "Thinking" })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Activity: Agent working" }),
+  ).toBeNull();
   expect(screen.getByRole("status")).toBeEmptyDOMElement();
 });
 
@@ -1375,13 +1373,19 @@ it("keeps one agent's simultaneous thread indicators independent", () => {
   );
   const one = within(screen.getByRole("region", { name: "First thread" }));
   const two = within(screen.getByRole("region", { name: "Second thread" }));
-  expect(one.getByRole("button", { name: "Thinking" })).toBeVisible();
+  expect(
+    one.getByRole("button", { name: "Activity: Agent working" }),
+  ).toBeVisible();
   expect(one.queryByText("Reading notes.txt")).toBeNull();
-  expect(two.getByRole("button", { name: "Reading notes.txt" })).toBeVisible();
+  expect(
+    two.getByRole("button", { name: "Activity: Agent working" }),
+  ).toBeVisible();
   expect(two.queryByText("Thinking")).toBeNull();
   f.update([], { local: [{ ...first, state: "done" }, second] });
   expect(one.queryByRole("button")).toBeNull();
-  expect(two.getByRole("button", { name: "Reading notes.txt" })).toBeVisible();
+  expect(
+    two.getByRole("button", { name: "Activity: Agent working" }),
+  ).toBeVisible();
   f.update([], {
     local: [
       { ...first, state: "done" },

@@ -609,9 +609,9 @@ it("shows local receipt and failure without requiring an ACP transcript, and ope
     expect(bubble.querySelector('[data-state="working"]')).not.toBeNull();
     act(() => work.step("Read", "notes.txt"));
     expect(bubble).toHaveAccessibleName(
-      "View agent activity: Blossom, Reading notes.txt",
+      "View agent activity: Blossom, working",
     );
-    expect(bubble).toHaveTextContent("Reading notes.txt");
+    expect(bubble).not.toHaveTextContent("Reading notes.txt");
     expect(bubble.querySelector('[data-state="working"]')).not.toBeNull();
     act(() => work.finish({ ok: false, error: "Provider unavailable" }));
     expect(screen.getByText("Couldn’t finish")).toBeInTheDocument();
@@ -668,7 +668,7 @@ it("dismisses only that agent's error on this message, without changing other wo
     expect(
       screen.getByRole("button", { name: "View Bubbles profile" }),
     ).toBeInTheDocument();
-    expect(workingBadge).toHaveTextContent("Reading notes.txt");
+    expect(workingBadge).not.toHaveTextContent("Reading notes.txt");
     fireEvent.click(
       screen.getByRole("button", {
         name: /(?:View agent activity|Show activity history|Collapse activity history)/,
@@ -2083,7 +2083,7 @@ it.each([
   [true, false],
   [false, true],
 ])(
-  "shows one step label through handoff (stoppable=%s, thinking=%s)",
+  "shows one working cue through handoff (stoppable=%s, thinking=%s)",
   async (stoppable, thinking) => {
     const local = createLocalAgentActivity();
     const f = fixture(local);
@@ -2120,25 +2120,25 @@ it.each([
     try {
       expect(
         screen.getByRole("button", {
-          name: `View agent activity: Blossom, ${label}`,
+          name: "View agent activity: Blossom, working",
         }),
       ).toBeVisible();
       // The message bubble is the agent's one working indicator here.
       expect(
         screen.queryByRole("button", { name: /Activity: .*working/ }),
       ).toBeNull();
-      expect(screen.getAllByText(label)).toHaveLength(1);
+      expect(screen.queryByText(label)).not.toBeInTheDocument();
       view.rerender(ui([A]));
       expect(
         screen.getByRole("button", {
-          name: `View agent activity: Blossom, ${label}`,
+          name: "View agent activity: Blossom, working",
         }),
       ).toBeVisible();
       expect(
         screen.queryByRole("button", { name: /Activity: .*working/ }),
       ).toBeNull();
       expect(
-        screen.queryByRole("button", { name: "Reading notes.txt" }),
+        screen.queryByRole("button", { name: "Activity: Blossom working" }),
       ).toBeNull();
       openBubble();
       if (stoppable) {
@@ -2303,7 +2303,7 @@ it.each([true, false])(
       for (const shownRoot of [root, task.id]) {
         view.rerender(tail(shownRoot));
         fireEvent.click(
-          screen.getByRole("button", { name: "Reading notes.txt" }),
+          screen.getByRole("button", { name: "Activity: Blossom working" }),
         );
         expect(!!screen.queryByRole("button", { name: "Stop Blossom" })).toBe(
           stoppable,
@@ -2326,7 +2326,7 @@ it.each([true, false])(
       }
       view.rerender(tail(task.id, false));
       fireEvent.click(
-        screen.getByRole("button", { name: "Reading notes.txt" }),
+        screen.getByRole("button", { name: "Activity: Blossom working" }),
       );
       fireEvent.click(
         screen.getByRole("button", { name: "Open thread for Blossom" }),
@@ -2337,14 +2337,14 @@ it.each([true, false])(
       );
       view.rerender(tail("3".repeat(64)));
       expect(
-        screen.queryByRole("button", { name: "Reading notes.txt" }),
+        screen.queryByRole("button", { name: "Activity: Blossom working" }),
       ).toBeNull();
       view.rerender(accessory(task));
       const activity = `buzz:profile?agent=${A}&tab=activity`;
       claimProfileTranscript(activity);
       expect(
         screen.getByRole("button", {
-          name: "View agent activity: Blossom, Reading notes.txt",
+          name: "View agent activity: Blossom, working",
         }),
       ).toBeVisible();
       openBubble();
@@ -2407,11 +2407,11 @@ it.each([undefined, next])(
     try {
       expect(
         screen.getByRole("button", {
-          name: "View agent activity: Blossom, Reading first.txt",
+          name: "View agent activity: Blossom, working",
         }),
       ).toBeVisible();
       fireEvent.click(
-        screen.getByRole("button", { name: "Reading sibling.txt" }),
+        screen.getByRole("button", { name: "Activity: Blossom working" }),
       );
       const chooser = within(screen.getByLabelText("Agents working now"));
       fireEvent.click(chooser.getByRole("button", { name: "Stop Blossom" }));
@@ -2426,7 +2426,7 @@ it.each([undefined, next])(
 );
 
 it.each(["remote", "local"] as const)(
-  "keeps the end cue, step and composer status steady as a %s request's bubble mounts above newer messages",
+  "keeps the end cue and composer status steady as a %s request's bubble mounts above newer messages",
   (source) => {
     const local = createLocalAgentActivity();
     const f = fixture(local);
@@ -2495,7 +2495,7 @@ it.each(["remote", "local"] as const)(
         screen.queryByRole("button", { name: /^View agent activity: Blossom/ });
       const indicator = () =>
         screen.queryByRole("button", {
-          name: /^(Activity: Blossom working|Reading file\.ts)$/,
+          name: "Activity: Blossom working",
         });
       const status = () =>
         screen.getByRole("status", { name: "Conversation activity" });
@@ -2503,12 +2503,12 @@ it.each(["remote", "local"] as const)(
       expect(bubble()).toBeVisible();
       expect(indicator()).toBeNull();
       expect(status()).toBeEmptyDOMElement();
-      // A newer message leaves the cue and its step visible, regardless of
+      // A newer message leaves the cue visible, regardless of
       // whether the virtualizer keeps the request's bubble mounted.
       for (const mounted of [true, false, true]) {
         view.rerender(ui(next, mounted));
         expect(!!bubble()).toBe(mounted);
-        expect(indicator()).toHaveAccessibleName("Reading file.ts");
+        expect(indicator()).toHaveAccessibleName("Activity: Blossom working");
         expect(status()).toHaveTextContent("Blossom is working");
       }
       view.rerender(ui(root));
@@ -2567,11 +2567,11 @@ it("moves an agent's running work below its later message, into the conversation
       screen.queryByRole("button", { name: /^View agent activity:/ });
     const cue = () =>
       screen.queryByRole("button", {
-        name: /^(Activity: .* working|Reading file\.ts)$/,
+        name: /^Activity: .* working$/,
       });
     // Until an agent posts, the request's bubble is the one indicator.
     expect(bubble()).toHaveAccessibleName(
-      "View agent activity: Blossom, Reading file.ts; Bubbles, working",
+      "View agent activity: Blossom, working; Bubbles, working",
     );
     expect(cue()).toBeNull();
     // Blossom posted since: its work is in the cue, below that message.
@@ -2580,11 +2580,11 @@ it("moves an agent's running work below its later message, into the conversation
     expect(bubble()).toHaveAccessibleName(
       "View agent activity: Bubbles, working",
     );
-    expect(cue()).toHaveAccessibleName("Reading file.ts");
+    expect(cue()).toHaveAccessibleName("Activity: Blossom working");
     // With no cue to show it, the work stays under the request.
     view.rerender(ui([A], false));
     expect(bubble()).toHaveAccessibleName(
-      "View agent activity: Blossom, Reading file.ts; Bubbles, working",
+      "View agent activity: Blossom, working; Bubbles, working",
     );
     view.rerender(ui([A, B]));
     expect(bubble()).toBeNull();
@@ -2649,7 +2649,7 @@ it("keeps a queued request's acknowledgement under it when its agent posts about
       "View agent activity: Blossom, Received · waiting to start",
     );
     expect(
-      screen.getByRole("button", { name: "Reading file.ts" }),
+      screen.getByRole("button", { name: "Activity: Blossom working" }),
     ).toBeVisible();
   } finally {
     view.unmount();
@@ -2772,7 +2772,7 @@ it("shows an agent's running work under the message its thread places it at, onc
       });
     const cue = () =>
       screen.queryByRole("button", {
-        name: /^(Activity: .* working|Reading file\.ts)$/,
+        name: /^Activity: .* working$/,
       });
     // The name line a row of work has under another sender's message.
     const named = (id: string) =>
@@ -2783,7 +2783,7 @@ it("shows an agent's running work under the message its thread places it at, onc
     // another sender's message, so the work keeps its own name and joins no
     // group.
     expect(under("request")).toHaveAccessibleName(
-      "View agent activity: Blossom, Reading file.ts; Bubbles, working",
+      "View agent activity: Blossom, working; Bubbles, working",
     );
     expect(named("request")).toBeVisible();
     expect([...joined]).toEqual([]);
@@ -2794,7 +2794,7 @@ it("shows an agent's running work under the message its thread places it at, onc
       "View agent activity: Bubbles, working",
     );
     expect(under("first")).toHaveAccessibleName(
-      "View agent activity: Blossom, Reading file.ts",
+      "View agent activity: Blossom, working",
     );
     expect(cue()).toBeNull();
     // A thread may give every row its whole list of later posters. Bubbles
@@ -2823,7 +2823,7 @@ it("shows an agent's running work under the message its thread places it at, onc
     view.rerender(ui([A], "second"));
     expect(under("first")).toBeNull();
     expect(under("second")).toHaveAccessibleName(
-      "View agent activity: Blossom, Reading file.ts",
+      "View agent activity: Blossom, working",
     );
     expect(screen.getByTestId("second")).toContainElement(stop());
     expect(stop()).toHaveFocus();
@@ -2837,13 +2837,13 @@ it("shows an agent's running work under the message its thread places it at, onc
       "View agent activity: Blossom, Received · waiting to start",
     );
     expect(under("second")).toHaveAccessibleName(
-      "View agent activity: Blossom, Reading file.ts",
+      "View agent activity: Blossom, working",
     );
     // While that message has no row to show it, the work stays under the
     // request.
     view.rerender(ui([A], "second", false));
     expect(under("request")).toHaveAccessibleName(
-      "View agent activity: Blossom, Reading file.ts; Bubbles, working",
+      "View agent activity: Blossom, working; Bubbles, working",
     );
     expect(under("second")).toBeNull();
     expect(cue()).toBeNull();
@@ -2853,7 +2853,7 @@ it("shows an agent's running work under the message its thread places it at, onc
     // are hidden, or shown above the request.
     view.rerender(ui([A]));
     expect(under("request")).toHaveAccessibleName(
-      "View agent activity: Blossom, Reading file.ts; Bubbles, working",
+      "View agent activity: Blossom, working; Bubbles, working",
     );
     expect(cue()).toBeNull();
     // Work that fails leaves the agent's message; its outcome stays on the
@@ -3026,7 +3026,8 @@ it("shows thinking and its dots once, moving from the live bubble into recorded 
   );
   const view = render(ui(false));
   try {
-    expect(screen.getAllByText("Thinking")).toHaveLength(1);
+    expect(screen.queryByText("Thinking")).not.toBeInTheDocument();
+    expect(workingDots()).toHaveLength(1);
     // Until history owns the work, the message bubble is its one indicator.
     expect(workingCue()).toBeNull();
     // History then owns the work: one working row, its dots included.
@@ -3588,15 +3589,9 @@ it.each(["grouped", "standalone"])(
   },
 );
 
-it.each([
-  {
-    runtime: "block.builderlab/builderlab",
-    fallback: "Running remotely on Builderlab…",
-  },
-  { runtime: "other/provider", fallback: "Running on a remote machine…" },
-])(
-  "keeps one byline hint and a remote fallback until current steps arrive: $runtime",
-  async ({ runtime, fallback }) => {
+it.each(["block.builderlab/builderlab", "other/provider"])(
+  "keeps the remote hint without projecting private draft, thought, or tool text into chat: %s",
+  (runtime) => {
     const f = fixture();
     const base = f.props.session.agentChoices;
     const choices = {
@@ -3637,34 +3632,40 @@ it.each([
     try {
       f.send(B, "b1", 1, "turn_started", { triggeringEventIds: [root] });
       expect(hint()).toBeVisible();
-      await act(async () => {
-        fireEvent.click(
-          screen.getByRole("button", {
-            name: /(?:View agent activity|Show activity history|Collapse activity history): Bubbles, remote, /,
-          }),
-        );
-        vi.advanceTimersToNextFrame();
-      });
-      expect(screen.getByText(fallback)).toBeVisible();
+      expect(
+        screen.getByRole("button", {
+          name: "View agent activity: Bubbles, remote, working",
+        }),
+      ).toBeVisible();
       update(2, {
         sessionUpdate: "agent_message_chunk",
         content: { type: "text", text: "On it" },
       });
       expect(hint()).toBeVisible();
-      expect(screen.queryByText(fallback)).toBeNull();
+      expect(screen.queryByText("On it")).not.toBeInTheDocument();
       update(3, {
         sessionUpdate: "agent_thought_chunk",
         content: { type: "text", text: "Checking the row" },
       });
       expect(hint()).toBeVisible();
+      expect(screen.queryByText("Checking the row")).not.toBeInTheDocument();
       update(4, {
         sessionUpdate: "tool_call",
-        toolCallId: "read",
-        title: "buzz-dev-mcp__read_file",
+        toolCallId: "shell",
+        title: "buzz-dev-mcp__shell",
+        kind: "execute",
         status: "in_progress",
-        rawInput: { path: "/project/file.ts" },
+        rawInput: { command: "printf remote-debug" },
       });
       expect(hint()).toBeVisible();
+      const activity = screen.getByRole("button", {
+        name: "View agent activity: Bubbles, remote, working",
+      });
+      expect(activity).not.toHaveTextContent(/remote-debug|shell/i);
+      fireEvent.click(activity);
+      expect(f.props.open).toHaveBeenCalledWith(
+        `buzz:profile?agent=${B}&tab=activity`,
+      );
       f.send(B, "b1", 5, "turn_completed");
       // A local agent's tool call never shows it.
       f.send(A, "a1", 1, "turn_started", { triggeringEventIds: [root] });

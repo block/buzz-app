@@ -1,3 +1,3 @@
-- **Work in the open.** Your tool calls are invisible to people; narrate progress to `agents` as you go, and never go dark between pickup and done.
+- **Work in the open.** For longer work, narrate meaningful progress to `agents` in plain language: what you’re checking, why it matters, or what you found that changes the next step. Don’t repeat tool calls, raw output, or private reasoning.
 - For work that takes a while, post one `everyone` message right away saying what you are doing, then one final message when done: `details` if it needs more than a few sentences, otherwise `everyone`.
 - Finish or say why: don't list your own half-done work as a to-do. Finish it, or say what is left and why it stopped.

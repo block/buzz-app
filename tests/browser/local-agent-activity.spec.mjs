@@ -158,7 +158,8 @@ test("local agent receipt, work and failure agree across sidebar, thread and exa
     firstRow.getByRole("button", { name: /^View agent activity:/ }),
   ).toHaveCount(0);
   await page.evaluate((id) => window.localAgentFixture.handover(id), second.id);
-  await expect(waiting).toContainText("Reading notes.txt");
+  await expect(waiting).toHaveAccessibleName(/Local tester, working/);
+  await expect(waiting).not.toContainText("Reading notes.txt");
   // The message's live bubble is the only working indicator: the thread tail
   // adds no second one. Its dots stay visible without motion; jsdom cannot
   // prove CSS visibility.
@@ -311,7 +312,9 @@ test("Stop in a message's activity ends its local work quietly", async ({
       point,
     ),
   ).toBe(true);
-  // A long step stays on one line and ends in an ellipsis.
+  // A tool target does not replace the dots or widen the activity trigger.
+  await page.mouse.move(0, 0);
+  const restingBox = await activity.boundingBox();
   await page.evaluate(
     (id) =>
       window.localAgentFixture.step(
@@ -321,16 +324,14 @@ test("Stop in a message's activity ends its local work quietly", async ({
       ),
     event.id,
   );
-  await page.mouse.move(0, 0);
-  const restingBox = await activity.boundingBox();
-  await row
-    .getByRole("region", { name: "Agent activity on this message" })
-    .hover();
+  await expect(activity).not.toContainText("notes-for-the-stop-button.txt");
+  expect((await activity.boundingBox()).width).toBe(restingBox.width);
+  await page.mouse.move(point.x, point.y);
+  await expect(stop).toHaveCSS("pointer-events", "auto");
   await expect(stop).toHaveText("Stop");
   await expect(
     page.getByRole("dialog", { name: "Agent activity", exact: true }),
   ).toHaveCount(0);
-  expect((await activity.boundingBox()).width).toBe(restingBox.width);
   await stop.click({ trial: true });
   await page.mouse.move(0, 0);
   await activity.focus();
@@ -1294,12 +1295,13 @@ test.describe("A membership note during a Solo chat turn", () => {
     await expect(bubble).toBeVisible();
     await expect(working).toHaveCount(1);
     await expect(end.getByRole("button")).toHaveCount(0);
-    // The turn's next step still updates that one bubble.
+    // A new tool step does not put its filename into the conversation cue.
     await page.evaluate(
       (id) => window.localAgentFixture.step(id, "Edit", "plan.md"),
       request.id,
     );
-    await expect(bubble).toHaveAccessibleName(/plan\.md/);
+    await expect(bubble).toHaveAccessibleName(/Local tester, working/);
+    await expect(bubble).not.toContainText("plan.md");
     await expect(working).toHaveCount(1);
     await expect(end.getByRole("button")).toHaveCount(0);
     // A real follow-up still brings the turn's cue to the end of the chat.
@@ -1312,7 +1314,9 @@ test.describe("A membership note during a Solo chat turn", () => {
         tags: [["h", "alpha"]],
       }),
     );
-    await expect(end.getByRole("button", { name: /plan\.md/ })).toHaveCount(1);
+    await expect(
+      end.getByRole("button", { name: "Activity: Local tester working" }),
+    ).toHaveCount(1);
   });
 });
 
@@ -1411,7 +1415,7 @@ for (const requestIs of [
     // Every place the thread shows this agent working, top to bottom.
     const cues = thread
       .locator("[data-message-activity], [data-conversation-activity]")
-      .filter({ hasText: "Reading notes.txt" })
+      .filter({ has: page.locator('[data-state="working"]') })
       .filter({ visible: true });
     // Once, below `above` and above `next`, the message after it if any.
     const under = async (above, next) => {
@@ -1569,7 +1573,7 @@ for (const requestIs of [
               ...document.querySelectorAll(
                 "[data-thread-rows] :is([data-message-activity]:not([aria-hidden]), [data-conversation-activity])",
               ),
-            ].filter((node) => node.textContent.includes("Reading notes.txt"))
+            ].filter((node) => node.querySelector('[data-state="working"]'))
               .length,
           );
         for (const id of replies) {

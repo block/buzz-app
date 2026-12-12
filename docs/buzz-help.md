@@ -655,7 +655,8 @@ if that desktop app is up and running.
   picks a model and thinking level for that message, and the turn's activity
   says which and why. A message sent while the agent is working keeps its
   model, and a model chosen beside Send still wins.
-- **While it works**, the agent shows typing dots, and you can stop it. When
+- **While it works**, the agent shows typing dots and any progress updates it
+  posts. Tool details are in Activity, not in the live typing indicator. When
   one agent you can stop is working, hover or focus its dots to show **Stop**
   (always shown on touch screens), or click them to open its activity. When
   several work, hover the dots to stop each one. If it can't finish, it says

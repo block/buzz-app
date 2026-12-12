@@ -442,6 +442,10 @@ function changed(record: AgentRecord, change: AgentChange): AgentRecord {
     const { attentionEnabled: _, ...rest } = next;
     next = change.attentionEnabled ? { ...rest, attentionEnabled: true } : rest;
   }
+  if (change.dmOwner !== undefined) {
+    const { dmOwner: _, ...rest } = next;
+    next = change.dmOwner ? rest : { ...rest, dmOwner: false };
+  }
   for (const [slug, value] of Object.entries(change.attention ?? {}))
     next = setAttention(
       next,
@@ -4594,7 +4598,8 @@ export class AgentsService extends Service implements Agents {
       own.config !== undefined ||
       own.attention ||
       own.watchEnabled ||
-      own.attentionEnabled !== undefined
+      own.attentionEnabled !== undefined ||
+      own.dmOwner !== undefined
     )
       await this.change(
         key,
@@ -4708,7 +4713,8 @@ export class AgentsService extends Service implements Agents {
       change.config !== undefined ||
       change.attention ||
       change.watchEnabled ||
-      change.attentionEnabled !== undefined
+      change.attentionEnabled !== undefined ||
+      change.dmOwner !== undefined
     )
       throw new Error("A hosted agent's settings save through its provider");
     const name = change.name === undefined ? agent.name : change.name.trim();
@@ -7641,6 +7647,7 @@ export class AgentsService extends Service implements Agents {
       ...(record.sourceRuns ? { sourceRuns: record.sourceRuns } : {}),
       attentionHistory: record.attentionHistory,
       attentionEnabled: this.attentionRuns(identity.key, record),
+      ...(record.dmOwner === false && { dmOwner: false as const }),
       ...(this.attentionPending(identity.key, record) && {
         attentionPending: true,
       }),
@@ -8335,6 +8342,7 @@ export class AgentsService extends Service implements Agents {
           prior.sourceRuns === record.sourceRuns &&
           prior.attentionHistory === record.attentionHistory &&
           prior.attentionEnabled === this.attentionRuns(identity.key, record) &&
+          prior.dmOwner === record.dmOwner &&
           !!prior.attentionPending ===
             this.attentionPending(identity.key, record) &&
           prior.attentionProblem ===

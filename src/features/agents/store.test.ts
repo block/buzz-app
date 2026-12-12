@@ -150,18 +150,26 @@ it("keeps each agent's record under its own key and moves the old shared value",
   expect(storage.getItem(recordKey(other))).toBeNull();
 });
 
-it("saves attention only as on; absent or anything else reads as off", async () => {
+it("saves attention only as on and the DM owner only as off; absent or anything else is the default", async () => {
   const storage = memoryStorage();
   for (const saved of [
-    { ...record, attentionEnabled: true },
+    { ...record, attentionEnabled: true, dmOwner: false },
     { ...record, pubkey: "b".repeat(64) },
-    { ...record, pubkey: "c".repeat(64), attentionEnabled: false },
+    {
+      ...record,
+      pubkey: "c".repeat(64),
+      attentionEnabled: false,
+      dmOwner: true,
+    },
   ] as AgentRecord[])
     await writeRecord(storage, saved);
   const read = readRecords(storage);
   expect(read[pubkey]?.attentionEnabled).toBe(true);
-  expect(read["b".repeat(64)]).not.toHaveProperty("attentionEnabled");
-  expect(read["c".repeat(64)]).not.toHaveProperty("attentionEnabled");
+  expect(read[pubkey]?.dmOwner).toBe(false);
+  for (const other of ["b", "c"]) {
+    expect(read[other.repeat(64)]).not.toHaveProperty("attentionEnabled");
+    expect(read[other.repeat(64)]).not.toHaveProperty("dmOwner");
+  }
 });
 
 it("skips objects over the count limit in slug order, and refuses to add more", () => {

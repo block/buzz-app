@@ -57,6 +57,7 @@ import {
   newestRow,
   latestConversationMessage,
   publicMessageNeighbor,
+  ownsSurface,
 } from "./message-grouping";
 import { calendarDay } from "../../shared/datetime";
 import { renderedOncePerRender } from "./rendered-once-per-render";
@@ -884,7 +885,7 @@ function Timeline({
       });
   }, []);
   const titlePresentation = useThreadTitlePresentation(scope, channelId);
-  const titleRenderers = useSyncExternalStore(
+  const messageRenderers = useSyncExternalStore(
     extensions?.messages?.subscribe ?? noSubscribe,
     extensions?.messages?.snapshot ?? noContributions,
     noContributions,
@@ -901,7 +902,7 @@ function Timeline({
       (row) =>
         !relayedIds.has(row.id) &&
         isThreadTitleLine(row, startsThreads) &&
-        !findMessageRenderer(titleRenderers, row),
+        !findMessageRenderer(messageRenderers, row),
       newMessageBoundaryId,
     );
   }, [
@@ -909,7 +910,7 @@ function Timeline({
     onOpenThread,
     chronologicalRows,
     startsThreads,
-    titleRenderers,
+    messageRenderers,
     newMessageBoundaryId,
     relayed,
   ]);
@@ -2929,6 +2930,10 @@ function Timeline({
               }
               setExpandedActivity(next);
             };
+            const stacksUnderPrevious =
+              !!previousRow &&
+              !foldedActivity.has(previousRow.id) &&
+              continuesMessageGroup(previousRow, row);
             const renderMessage = (
               row: ChannelMessage,
               inside = false,
@@ -2954,11 +2959,17 @@ function Timeline({
                     presentation.byRow.get(row.id),
                     "history",
                   )}
-                  stackPrevious={
-                    inside ||
-                    (!!previousRow &&
-                      !foldedActivity.has(previousRow.id) &&
-                      continuesMessageGroup(previousRow, row))
+                  stackPrevious={inside || stacksUnderPrevious}
+                  previousOwnsSurface={
+                    // Only a directly adjacent row: activity or a title line
+                    // drawn in between keeps its own gap.
+                    !inside &&
+                    stacksUnderPrevious &&
+                    previousRow === rows[index - 1] &&
+                    ownsSurface(
+                      previousRow,
+                      findMessageRenderer(messageRenderers, previousRow),
+                    )
                   }
                   stackNext={
                     inside ||

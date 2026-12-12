@@ -72,10 +72,12 @@ import { plainText } from "../markdown/plain-text";
 import { createMediaSeek, type MediaSeek } from "./collapsed-media";
 import type { DetailsState } from "./DetailsMessage";
 import { MessageRow, type MessageLinkOrigin } from "./MessageRow";
+import { findMessageRenderer } from "../conversation/MessageBody";
 import { MessageContextMenus } from "./MessageActionBar";
 import {
   continuesMessageGroup,
   publicMessageNeighbor,
+  ownsSurface,
 } from "./message-grouping";
 import { MessageComposer, type MessageComposerProps } from "./MessageComposer";
 import { ChannelJoinNotice } from "./ChannelJoinNotice";
@@ -847,6 +849,11 @@ function ThreadMessages({
     view.subscribe,
     view.snapshot,
     view.snapshot,
+  );
+  const messageRenderers = useSyncExternalStore(
+    extensions?.messages?.subscribe ?? noSubscribe,
+    extensions?.messages?.snapshot ?? noContributions,
+    noContributions,
   );
   const activitySnapshot = useActivityHistorySnapshot(
     session.agentActivity,
@@ -2481,15 +2488,24 @@ function ThreadMessages({
           ? siblings[index + 1]
           : publicMessageNeighbor(siblings, index, 1);
       const children = tree.children.get(row.id);
+      const previousRow =
+        row.audience === "agents"
+          ? previousReply
+          : publicMessageNeighbor(siblings, index, -1);
       const continuation =
         !!previousReply &&
         previousReply !== snapshot.root &&
         previousParent === parent &&
-        continuesMessageGroup(
-          row.audience === "agents"
-            ? previousReply
-            : publicMessageNeighbor(siblings, index, -1),
-          row,
+        continuesMessageGroup(previousRow, row);
+      // Only the directly rendered row above: an activity group drawn in
+      // between keeps its own gap.
+      const previousOwnsSurface =
+        continuation &&
+        !!previousRow &&
+        previousRow === previousReply &&
+        ownsSurface(
+          previousRow,
+          findMessageRenderer(messageRenderers, previousRow),
         );
       // Day dividers mark only the top level. A branch's replies can be later
       // than the next top-level reply, so dividers inside one would read out of
@@ -2546,6 +2562,7 @@ function ThreadMessages({
             row={row}
             getThreadRoot={getThreadRoot}
             stackPrevious={inside || continuation}
+            previousOwnsSurface={!inside && previousOwnsSurface}
             stackNext={
               inside ||
               presentation.bubbleAnchors.has(row.id) ||
@@ -3436,3 +3453,7 @@ function contentTop(row: HTMLElement) {
   return (row.querySelector(contentSelector) ?? row).getBoundingClientRect()
     .top;
 }
+
+const noSubscribe = () => () => {};
+const emptyContributions: readonly never[] = [];
+const noContributions = () => emptyContributions;

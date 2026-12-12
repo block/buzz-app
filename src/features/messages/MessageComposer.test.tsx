@@ -9978,6 +9978,58 @@ it("an empty Solo chat with two agents waits for the Bestie's read before seedin
   expect(view.messages.send.mock.calls.at(-1)?.[2]).toEqual([second.pubkey]);
 });
 
+it("an empty Solo chat whose Bestie can't be read seeds from this device's cached Bestie", async () => {
+  const view = mount();
+  const channel = {
+    id: "channel",
+    channelType: "solo" as const,
+    members: [first.pubkey, second.pubkey],
+  };
+  const list = { status: "ready" as const, channels: [channel] };
+  const library = {
+    status: "ready" as const,
+    definitions: [],
+    identities: [first, { ...second, name: "Bee" }],
+  };
+  let failRead!: () => void;
+  const session = {
+    ...view.session,
+    viewer: "viewer",
+    channels: {
+      ...view.session.channels,
+      list: () => list,
+      subscribeList: () => () => {},
+    },
+    agentLibrary: {
+      snapshot: () => library,
+      subscribe: () => () => {},
+      refresh: vi.fn(async () => {}),
+    },
+    channelWrites: {
+      refreshMembership: vi.fn(async () => channel),
+      addAgents: vi.fn(async () => {}),
+    },
+    mainAgent: {
+      read: () =>
+        new Promise<string>(
+          (_, reject) => (failRead = () => reject(new Error("offline"))),
+        ),
+      write: vi.fn(async () => {}),
+    },
+  } as unknown as RelaySession;
+  setDefaultAgent("scope", second.pubkey);
+  rememberStartedAgent("scope", first.pubkey);
+  view.retarget({ session, soloConversation: true });
+  await act(async () => failRead());
+  view.fill("Keep going ");
+  expect(
+    screen.getByRole("status", { name: "Sending to Bee. Change agents" }),
+  ).toBeInTheDocument();
+  view.submit();
+  await waitFor(() => expect(view.messages.send).toHaveBeenCalled());
+  expect(view.messages.send.mock.calls.at(-1)?.[2]).toEqual([second.pubkey]);
+});
+
 it("requires explicit recipients when an ordinary Solo chat has multiple agents", async () => {
   const view = mount();
   const list = {

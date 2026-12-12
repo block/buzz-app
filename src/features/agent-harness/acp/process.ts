@@ -850,30 +850,32 @@ export class AcpProcess {
     const signal =
       session?.signal ?? AbortSignal.abort(new Error("The turn has ended"));
     const context = session?.contextTokens;
-    const response = (await (pinned === undefined
-      ? tools(session?.conversation, request, signal, context)
-      : tools(
-          session?.conversation,
-          request,
-          signal,
-          context,
-          pinned,
-        ))) as Wire;
     const call = (params ?? {}) as {
       name?: unknown;
       arguments?: { final?: unknown };
       _meta?: Record<string, unknown>;
     };
+    // Delegated subagents share the server but cannot write the parent's cue
+    // or mark the parent's turn answered or finished.
+    const caller = call._meta?.["agent-session-id"];
+    const fromParent =
+      session !== undefined && (caller === undefined || caller === session.id);
+    const progress = fromParent ? session.progressReporter() : undefined;
+    const response = (await (progress
+      ? tools(session?.conversation, request, signal, context, pinned, progress)
+      : pinned === undefined
+        ? tools(session?.conversation, request, signal, context)
+        : tools(
+            session?.conversation,
+            request,
+            signal,
+            context,
+            pinned,
+          ))) as Wire;
     const worked =
       method === "tools/call" &&
       !response.error &&
       !(response.result as { isError?: unknown } | undefined)?.isError;
-    // On a shared MCP server, delegated subagents carry their own session id in
-    // `_meta["agent-session-id"]`; only calls from the parent session mark its
-    // turn answered or finished.
-    const caller = call._meta?.["agent-session-id"];
-    const fromParent =
-      session !== undefined && (caller === undefined || caller === session.id);
     if (worked && fromParent && ANSWERS.has(String(call.name)))
       session.answered();
     // goose names the ACP tool call behind an MCP call in its `_meta`.

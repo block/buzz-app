@@ -41,11 +41,13 @@ export type ActivityPresentation = ActivityRun & {
   working: boolean;
   /** Latest recorded update belonging to a participant still working here. */
   workingUpdate: ChannelMessage | undefined;
+  progress?: string;
   standalone: boolean;
 };
 export type ActivityRowPresentation = {
   requestId: string | undefined;
   active: boolean;
+  progress?: string;
   ownsLive: boolean;
   /** A newer message follows this row's run, so the conversation keeps its cue. */
   followed?: boolean;
@@ -177,7 +179,8 @@ function activityStatus(
         state: "error",
         reason: row.content,
       });
-  return { retired, working, outcomes };
+  // Only the group's exact live request can supply its transient line.
+  return { retired, working, outcomes, pending };
 }
 
 /** Authors that loaded evidence shows acting as an agent. */
@@ -438,7 +441,7 @@ export function activityPresentation(
       requestId: requests.get(first.id) ?? first.threadRootId,
       followingMessage: nextMessage(latest.id),
     };
-    const { retired, working, outcomes } = activityStatus(
+    const { retired, working, outcomes, pending } = activityStatus(
       group,
       snapshot,
       agents,
@@ -455,10 +458,22 @@ export function activityPresentation(
       !continuesMessageGroup(anchor, first);
     if (!standalone && anchor) bubbleAnchors.add(anchor.id);
     const lastByAgent = new Map(history.map((row) => [row.authorId, row.id]));
+    const workingParticipants = liveParticipants.filter((agent) =>
+      working.has(agent),
+    );
+    const progressOwner =
+      workingParticipants.length === 1 ? workingParticipants[0] : undefined;
+    const progress =
+      !retired && !group.followingMessage && progressOwner
+        ? pending.find((entry) => entry.agent === progressOwner)?.progress
+        : undefined;
     for (const row of history) {
       const last = lastByAgent.get(row.authorId) === row.id;
       byRow.set(row.id, {
         requestId: group.requestId,
+        ...(last && row.authorId === progressOwner && progress
+          ? { progress }
+          : {}),
         active:
           last &&
           liveParticipants.includes(row.authorId) &&
@@ -485,9 +500,8 @@ export function activityPresentation(
         (agent) =>
           working.has(agent) || outcomes.some((entry) => entry.agent === agent),
       ),
-      workingParticipants: liveParticipants.filter((agent) =>
-        working.has(agent),
-      ),
+      workingParticipants,
+      ...(progress ? { progress } : {}),
       working: liveParticipants.some((agent) => working.has(agent)),
       workingUpdate: history
         .filter(
@@ -614,6 +628,7 @@ export function useStableRowActivity(rows?: readonly { id: string }[]) {
           prior &&
           prior.requestId === next.requestId &&
           prior.active === next.active &&
+          prior.progress === next.progress &&
           prior.ownsLive === next.ownsLive &&
           prior.followed === next.followed &&
           prior.showAuthor === next.showAuthor &&

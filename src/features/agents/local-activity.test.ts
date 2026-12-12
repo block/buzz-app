@@ -15,6 +15,48 @@ const scope = "https://relay.test:viewer",
   agent = "a".repeat(64),
   root = "b".repeat(64),
   reply = "c".repeat(64);
+it("keeps progress only on the accepted live request, not in reply history", async () => {
+  const local = createLocalAgentActivity();
+  const first = local.begin({
+    scope,
+    agent,
+    channelId: "channel",
+    threadRootId: root,
+    messageId: root,
+  });
+  const other = local.begin({
+    scope,
+    agent,
+    channelId: "channel",
+    threadRootId: reply,
+    messageId: reply,
+  });
+  first.started();
+  expect(first.progress("Too soon")).toBe(false);
+  first.acknowledged();
+  expect(first.progress("Checking the avatar")).toBe(true);
+  first.step("Shell", "printf debug");
+  expect(first.progress("Testing it at chat size")).toBe(true);
+  expect(local.reader.work().map((row) => row.progress)).toEqual([
+    "Testing it at chat size",
+    undefined,
+  ]);
+  expect(local.reader.work()[0]?.evidence?.messages).toEqual([]);
+  first.reply("sent", true);
+  expect(local.reader.work()[0]?.progress).toBeUndefined();
+  expect(first.progress("Finishing the check")).toBe(true);
+  first.supersede();
+  expect(first.progress("Too late")).toBe(false);
+  expect(local.reader.work()[0]?.progress).toBeUndefined();
+  other.started();
+  other.acknowledged();
+  other.progress("Checking the docs");
+  other.interruptible(async () => {});
+  await local.reader.interrupt?.({ scope, agent, messageId: reply });
+  expect(local.reader.work().some((row) => row.progress)).toBe(false);
+  expect(other.progress("After Stop")).toBe(false);
+});
+
 it.each([false, true])(
   "keeps source history across initial and threaded input (flat: %s)",
   (flat) => {

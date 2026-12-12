@@ -25,6 +25,7 @@ import {
 import { useActivityIndicator } from "./use-activity-indicator";
 import type { RelaySession } from "../relay/session";
 import { ShimmerText } from "../../shared/design-system/ui/ShimmerText";
+import { ActivityStepPreview } from "./ActivityStepPreview";
 import { TypingDots } from "../../shared/design-system/ui/TypingDots";
 import type { ActivityPresentation } from "./activity-presentation";
 import type { ChannelMessage, Profile } from "../relay/contracts";
@@ -87,6 +88,7 @@ export const ActivityGroupPreview = memo(function ActivityGroupPreview({
     participants,
     retired,
     working,
+    progress,
     outcomes,
   } = group;
   const live = useActivityIndicator(
@@ -164,6 +166,9 @@ export const ActivityGroupPreview = memo(function ActivityGroupPreview({
     )
     .join("; ");
   const namedPreview = `${speaker}: ${preview}`;
+  const progressLine = progress && (
+    <ActivityStepPreview progress={progress} state="working" />
+  );
   const summaryLabel = [
     outcomeText,
     working
@@ -216,7 +221,7 @@ export const ActivityGroupPreview = memo(function ActivityGroupPreview({
               pubkey={row.authorId}
               active={working || live}
             />
-            {working && <TypingDots size="message" />}
+            {working && !progress && <TypingDots size="message" />}
           </>
         }
         summary={
@@ -231,12 +236,15 @@ export const ActivityGroupPreview = memo(function ActivityGroupPreview({
                   }
                 />
               ))}
-              {working && <ShimmerText active>{namedPreview}</ShimmerText>}
+              {progressLine ||
+                (working && <ShimmerText active>{namedPreview}</ShimmerText>)}
             </span>
           ) : (
-            <ShimmerText active={working || live}>
-              {participants.length > 1 ? namedPreview : preview}
-            </ShimmerText>
+            progressLine || (
+              <ShimmerText active={working || live}>
+                {participants.length > 1 ? namedPreview : preview}
+              </ShimmerText>
+            )
           )
         }
         expandedSummary={outcomes.map((entry) => (

@@ -5000,6 +5000,11 @@ export class AgentRunners {
           : routing;
       const routingTrigger = addressed(job.trigger) ? job.trigger : anchor;
       const routeConversation = this.host.routeConversation;
+      const current = () =>
+        !lifetime.aborted &&
+        this.stillCurrent(runner, job) &&
+        (!destination ||
+          this.host.member(agent, wakeAnchor(destination)) === true);
       const delivery = Object.freeze({
         trigger: job.trigger,
         ...(routingTrigger && routeConversation
@@ -5066,6 +5071,8 @@ export class AgentRunners {
               },
               action: (eventId: string, observedAt?: number) =>
                 job.work?.action(eventId, observedAt),
+              progress: (text: string) =>
+                current() && job.work?.progress(text) === true,
               step: (tool: string, target?: string, origin?: StepOrigin) =>
                 job.work?.step(tool, target, origin),
             }
@@ -5078,11 +5085,7 @@ export class AgentRunners {
             }
           : {}),
         ...(named ? { named } : {}),
-        current: () =>
-          !lifetime.aborted &&
-          this.stillCurrent(runner, job) &&
-          (!destination ||
-            this.host.member(agent, wakeAnchor(destination)) === true),
+        current,
       });
       const runOnce = type.runOnce?.bind(type);
       if (addressed(trigger)) {

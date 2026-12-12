@@ -1128,6 +1128,50 @@ it.each([false, true])(
   },
 );
 
+it("replaces a request's dots with the latest progress and clears it on finish", () => {
+  const f = fixture();
+  const work = {
+    scope: "test",
+    agent,
+    channelId: "channel",
+    messageId: root,
+    threadRootId: root,
+    state: "working" as const,
+    startedAt: 1,
+    step: { tool: "Shell", target: "printf local-debug" },
+  };
+  f.update([], { local: [work] });
+  render(
+    <TypingIndicator
+      session={f.session}
+      channelId="channel"
+      threadRootId={root}
+      inFlow
+    />,
+  );
+  const cue = screen.getByRole("button", { name: "Activity: Agent working" });
+  expect(cue.querySelector('[data-state="working"]')).not.toBeNull();
+  f.update([], {
+    local: [
+      { ...work, progress: "Checking the live avatar" },
+      {
+        ...work,
+        messageId: "other",
+        threadRootId: "other",
+        progress: "Other thread's progress",
+      },
+    ],
+  });
+  expect(cue).toHaveTextContent("Checking the live avatar");
+  expect(cue).not.toHaveTextContent(/printf local-debug|Other thread/);
+  expect(cue.querySelector('[data-state="working"]')).toBeNull();
+  f.update([], { local: [{ ...work, progress: "Testing it at chat size" }] });
+  expect(cue).toHaveTextContent("Testing it at chat size");
+  expect(cue).not.toHaveTextContent("Checking the live avatar");
+  f.update([], { local: [{ ...work, state: "done" }] });
+  expect(cue).not.toBeInTheDocument();
+});
+
 it("keeps a local shell command in activity details, not the conversation cue", async () => {
   const f = fixture();
   const user = userEvent.setup();
@@ -1239,6 +1283,12 @@ it.each([undefined, root])(
     expect(
       screen.getByRole("button", { name: /Show activity history/ }),
     ).toContainElement(dots()[0] as HTMLElement);
+    f.update([], { local: [{ ...work, progress: "Testing it at chat size" }] });
+    expect(
+      screen.getByRole("button", { name: /Show activity history/ }),
+    ).toHaveTextContent("Testing it at chat size");
+    expect(cue()).toBeNull();
+    expect(dots()).toHaveLength(0);
     // The same agent's other request here has no presentation of its own.
     f.update([], {
       local: [work, { ...work, messageId: "follow-up", startedAt: 2 }],

@@ -17,6 +17,7 @@ export type RequestWork = {
   detail?: string;
   /** Latest live local step, such as a tool name. */
   step?: WorkStep;
+  progress?: string;
   lifecycle: boolean;
   /** Exact session root once a request has been routed inside a thread. */
   invocationRootId?: string;
@@ -131,6 +132,9 @@ export function requestWork(
           reason: chosen.error,
           ...(chosen.detail ? { detail: chosen.detail } : {}),
           ...(chosen.step ? { step: chosen.step } : {}),
+          ...(chosen.state === "working" && chosen.progress
+            ? { progress: chosen.progress }
+            : {}),
           turns: [],
           selected: {
             records: [],

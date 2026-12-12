@@ -333,6 +333,13 @@ test("Stop in a message's activity ends its local work quietly", async ({
     page.getByRole("dialog", { name: "Agent activity", exact: true }),
   ).toHaveCount(0);
   await stop.click({ trial: true });
+  expect(
+    await page.evaluate(
+      (id) => window.localAgentFixture.progress(id, "Checking one more detail"),
+      event.id,
+    ),
+  ).toBe(true);
+  await expect(activity).toContainText("Checking one more detail");
   await page.mouse.move(0, 0);
   await activity.focus();
   await page.keyboard.press(
@@ -351,6 +358,9 @@ test("Stop in a message's activity ends its local work quietly", async ({
   // Stopped work is neither finished nor failed: its live activity goes, a
   // toast confirms the stop, and the message keeps a note that it stopped.
   await expect(activity).toHaveCount(0);
+  await expect(
+    thread.getByText("Checking one more detail", { exact: true }),
+  ).toHaveCount(0);
   await expect(
     page.getByText("Stopped Local tester", { exact: true }),
   ).toBeVisible();
@@ -1304,6 +1314,24 @@ test.describe("A membership note during a Solo chat turn", () => {
     await expect(bubble).not.toContainText("plan.md");
     await expect(working).toHaveCount(1);
     await expect(end.getByRole("button")).toHaveCount(0);
+    // Authored progress replaces the dots in the same live control; no new
+    // message row is created and there is no second cue at the end of chat.
+    const rows = await timeline.locator("[data-message-id]").count();
+    const status = (text) =>
+      page.evaluate(
+        ({ id, text }) => window.localAgentFixture.progress(id, text),
+        { id: request.id, text },
+      );
+    expect(await status("Checking the live avatar")).toBe(true);
+    await expect(bubble).toContainText("Checking the live avatar");
+    await expect(working).toHaveCount(0);
+    expect(await status("Testing it at chat size")).toBe(true);
+    await expect(bubble).toContainText("Testing it at chat size");
+    await expect(
+      timeline.getByText("Checking the live avatar", { exact: true }),
+    ).toHaveCount(0);
+    await expect(timeline.locator("[data-message-id]")).toHaveCount(rows);
+    await expect(end.getByRole("button")).toHaveCount(0);
     // A real follow-up still brings the turn's cue to the end of the chat.
     app.relay.publish(
       "primary",
@@ -1316,7 +1344,34 @@ test.describe("A membership note during a Solo chat turn", () => {
     );
     await expect(
       end.getByRole("button", { name: "Activity: Local tester working" }),
-    ).toHaveCount(1);
+    ).toContainText("Testing it at chat size");
+    const key = new Uint8Array(32);
+    key[31] = 1;
+    app.relay.publish(
+      "primary",
+      finalizeEvent(
+        {
+          kind: 9,
+          content: "It fits at chat size.",
+          created_at: now + 3,
+          tags: [["h", "alpha"]],
+        },
+        key,
+      ),
+    );
+    await page.evaluate(
+      (id) => window.localAgentFixture.finish(id, true),
+      request.id,
+    );
+    await expect(
+      timeline.getByText("It fits at chat size.", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      timeline.getByText("Testing it at chat size", { exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      end.getByRole("button", { name: "Activity: Local tester working" }),
+    ).toHaveCount(0);
   });
 });
 

@@ -28,6 +28,7 @@ const pending: {
   id: string;
   handover(): void;
   step(tool: string, target?: string): void;
+  progress(text: string): boolean | undefined;
   finish(result: WorkOutcome): void;
 }[] = [];
 /** The latest run of request `id`: a retried request runs again. */
@@ -53,6 +54,9 @@ const controls = {
   },
   step(id: string, tool: string, target?: string) {
     latest(id).step(tool, target);
+  },
+  progress(id: string, text: string) {
+    return latest(id).progress(text);
   },
   finish(id: string, ok: boolean) {
     const row = latest(id);
@@ -205,6 +209,10 @@ export const localAgentPlugin: BundledPlugin = {
             id,
             handover,
             step: (tool, target) => delivery.step?.(tool, target),
+            progress: (text) => {
+              delivery.acknowledged?.();
+              return delivery.progress?.(text);
+            },
             finish,
           });
           return transferred;

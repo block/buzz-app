@@ -438,6 +438,7 @@ function MessageWork(
         reason: entry.reason,
         ...(entry.detail ? { detail: entry.detail } : {}),
         ...(entry.step ? { step: entry.step } : {}),
+        ...(entry.progress ? { progress: entry.progress } : {}),
         ...(entry.stoppable ? { stoppable: true } : {}),
         ...(entry.retryable ? { retryable: true } : {}),
         ...(entry.notice ? { notice: entry.notice } : {}),
@@ -613,6 +614,7 @@ type Entry = {
   reason: string | undefined;
   detail?: string;
   step?: WorkStep;
+  progress?: string;
   stoppable?: boolean;
   retryable?: boolean;
   notice?: string;
@@ -834,6 +836,8 @@ function ActivityBubble({
     entry.lifecycle &&
     (entry.state === "waiting" || (entry.state === "working" && !entry.step));
   const waiting = entries.some(starting);
+  const active = entries.filter((entry) => entry.working || starting(entry));
+  const progress = active.length === 1 ? active[0]?.progress : undefined;
   const stepping = entries.some((entry) => entry.working && !starting(entry));
 
   const failedCount = entries.filter((entry) => entry.state === "error").length;
@@ -877,7 +881,10 @@ function ActivityBubble({
       {otherEntries.length > 0 && (
         <span className={styles.summaryActivity} data-thread-working="">
           {(working || waiting) && (
-            <ActivityStepPreview state={stepping ? "working" : "waiting"} />
+            <ActivityStepPreview
+              state={stepping ? "working" : "waiting"}
+              progress={progress}
+            />
           )}
           {entries
             .filter((entry) => entry.state !== "error" && settledOutcome(entry))

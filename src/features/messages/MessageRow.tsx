@@ -54,6 +54,7 @@ import { profileMentionParts } from "./profile-mentions";
 import { addressedMessage } from "./audience-address";
 import { WorkflowByline } from "./WorkflowByline";
 import { threadWorkingAgents } from "../agents/thread-working";
+import { ActivityStepPreview } from "./ActivityStepPreview";
 import { TypingDots } from "../../shared/design-system/ui/TypingDots";
 import { ComposerAccessories } from "../conversation/ComposerAccessories";
 import { useConversationPresentation } from "../conversation/ConversationPresentation";
@@ -2734,7 +2735,15 @@ function AgentsMessageRow(
                     active={active}
                   />
                 )}
-                {active && <TypingDots size="message" />}
+                {active &&
+                  (activity?.progress ? (
+                    <ActivityStepPreview
+                      progress={activity.progress}
+                      state="working"
+                    />
+                  ) : (
+                    <TypingDots size="message" />
+                  ))}
                 {open && bubble && "Collapse"}
                 {!open && (
                   <span className={styles.audiencePreviewText}>

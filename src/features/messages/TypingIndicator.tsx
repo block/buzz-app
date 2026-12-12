@@ -93,6 +93,7 @@ const sameActivity = (
     const other = b.get(agent);
     return (
       other?.label === value.label &&
+      other.progress === value.progress &&
       other.detailAvailability === value.detailAvailability &&
       other.roots.length === value.roots.length &&
       other.roots.every((root, i) => root === value.roots[i])
@@ -303,6 +304,7 @@ export function useConversationAgents(
       threadRootId,
       includeThreads,
       channelThreadRoots,
+      presentedRequests,
     );
     if (!sameActivity(last.current, next)) last.current = next;
     return last.current;
@@ -851,6 +853,13 @@ export const TypingIndicator = memo(function TypingIndicator({
                       !inline?.stopping && starting ? "waiting" : "working"
                     }
                     stopping={inline?.stopping}
+                    progress={
+                      agents.length === 1 &&
+                      firstAgent &&
+                      !replaced.has(firstAgent)
+                        ? details.get(firstAgent)?.progress
+                        : undefined
+                    }
                   />
                 }
                 openTarget={

@@ -160,6 +160,7 @@ export type ActivityReceipt = Readonly<{
   activityScope?: string;
   step?: (tool: string, target?: string, origin?: "buzz") => void;
   action?: (eventId: string) => void;
+  progress?: (text: string) => boolean;
   acknowledged?: () => void;
   superseded?: () => void;
 }>;
@@ -176,6 +177,8 @@ export type ToolServer = (
   contextTokens?: number,
   /** The serving session's pinned snapshot, when its sessions pin one. */
   pinned?: unknown,
+  /** Can write only to the exact native prompt that received this tool call. */
+  progress?: (text: string) => boolean,
 ) => Promise<unknown>;
 
 /** The provider, model and thinking level a session's turns run on; empty is

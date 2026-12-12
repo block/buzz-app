@@ -452,6 +452,61 @@ it("registers identity marks and withdraws them with their plugin", async () => 
   );
 });
 
+it("registers channel views for a label and withdraws them with their plugin", async () => {
+  const h = harness({
+    inject: ["conversation"],
+    apply(ctx) {
+      expect(() =>
+        ctx.conversation.registerChannelView({
+          id: "board",
+          title: "Board",
+          label: " ",
+          component: Component,
+        }),
+      ).toThrow("channel label");
+      for (const label of ["buzz.solo", "other.plugin", "test.toolsx"])
+        expect(() =>
+          ctx.conversation.registerChannelView({
+            id: "board",
+            title: "Board",
+            label,
+            component: Component,
+          }),
+        ).toThrow('must be "test.tools" or start with "test.tools."');
+      ctx.conversation.registerChannelView({
+        id: "own",
+        title: "Own",
+        label: "test.tools",
+        component: Component,
+      });
+      expect(() =>
+        ctx.conversation.registerChannelView({
+          id: "board",
+          title: "Board",
+          label: "test.tools.board",
+          noun: "Boards!",
+          component: Component,
+        }),
+      ).toThrow("noun");
+      ctx.conversation.registerChannelView({
+        id: "board",
+        title: "Board",
+        label: "test.tools.board",
+        noun: "board",
+        component: Component,
+      });
+    },
+  });
+  h.runtime.reconcile([h.plugin]);
+  await vi.waitFor(() =>
+    expect(h.service.channelViews.snapshot()).toHaveLength(2),
+  );
+  h.runtime.reconcile([]);
+  await vi.waitFor(() =>
+    expect(h.service.channelViews.snapshot()).toHaveLength(0),
+  );
+});
+
 it("registers a send gate with only an id and hold, and withdraws it with its plugin", async () => {
   const h = harness({
     inject: ["conversation"],

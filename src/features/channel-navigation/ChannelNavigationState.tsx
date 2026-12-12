@@ -23,6 +23,11 @@ import type { RelayData } from "../relay/service";
 import type { RelaySession } from "../relay/session";
 import type { ChannelList, ChannelSummary } from "../relay/contracts";
 import type { ChannelLifecycleAction } from "../relay/channel-lifecycle-protocol";
+import type {
+  ChannelView,
+  ContributionReader,
+} from "../conversation/contracts";
+import type { Contribution } from "../../plugins/contributions";
 
 /** The session owns writes/recovery; each menu owns its focus and read status. */
 export type ChannelMenuSurface = {
@@ -189,6 +194,8 @@ type Handoff = State & {
   openSuccessor: RefObject<((channelId: string) => void) | undefined>;
   activityThread: RefObject<ActivityThread | undefined>;
   activityAgent: RefObject<ActivityAgent | undefined>;
+  /** Plugin channel views, whose nouns name their channels in menus and dialogs. */
+  channelViews: readonly Contribution<ChannelView>[];
   prepareDm(members: readonly string[]): void;
   clearPreparingDm(): void;
   openLifecycle(
@@ -206,16 +213,25 @@ type Handoff = State & {
 const ChannelNavigationContext = createContext<Handoff | undefined>(undefined);
 export const useChannelNavigation = () => useContext(ChannelNavigationContext);
 
+const noViews: readonly Contribution<ChannelView>[] = [];
+const noViewReader: ContributionReader<ChannelView> = {
+  snapshot: () => noViews,
+  subscribe: () => () => {},
+};
+
 // UI intent shared by the default sidebar and the visible conversation page.
 // Session replacement resets this state, not the independent page subtree.
 export function ChannelNavigationProvider({
   relay,
+  channelViews: views = noViewReader,
   children,
 }: {
   relay: RelayData;
+  channelViews?: ContributionReader<ChannelView>;
   children: ReactNode;
 }) {
   const connection = useRelayConnection(relay);
+  const channelViews = useSyncExternalStore(views.subscribe, views.snapshot);
   const scope = connection.scope ?? "disconnected";
   const mute = useOptimisticMute(connection.session.sidebarPreferences.setMute);
   const muteRecovery = useRef<
@@ -333,6 +349,7 @@ export function ChannelNavigationProvider({
       openSuccessor,
       activityThread,
       activityAgent,
+      channelViews,
       prepareDm(members) {
         // Capture before the caller starts opening the DM, not in a deferred updater.
         const existing = new Set(
@@ -432,6 +449,7 @@ export function ChannelNavigationProvider({
       clearPreparingDm,
       departOnSubmit,
       relay,
+      channelViews,
     ],
   );
   const archived = state.lifecycleDialog?.channel;
@@ -505,7 +523,7 @@ export function ChannelNavigationProvider({
             key={`${scope}:${connection.generation}`}
             channelId={state.lifecycleDialog.channel.id}
             channelName={state.lifecycleDialog.channel.name}
-            noun={lifecycleNoun(state.lifecycleDialog.channel)}
+            noun={lifecycleNoun(state.lifecycleDialog.channel, channelViews)}
             action={state.lifecycleDialog.action}
             confirmed={state.lifecycleDialog.confirmed ?? false}
             autoJoin={state.lifecycleDialog.channel.autoJoin ?? false}

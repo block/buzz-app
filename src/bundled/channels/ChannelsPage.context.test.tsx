@@ -2,8 +2,14 @@ import { cachedRoster } from "../../features/relay/testing";
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { ChannelNavigationProvider } from "../../features/channel-navigation/ChannelNavigationState";
 import type { ComponentProps, ReactElement } from "react";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import type {
+  ChannelView,
+  ContributionReader,
+} from "../../features/conversation/contracts";
 import { composerDOMFixture } from "../../features/messages/composer-testing";
 import { createNavigationController } from "../../features/navigation/controller";
 import { createMemoryHistory } from "../../features/navigation/history";
@@ -13,7 +19,16 @@ import type { Panels } from "../../features/panels/service";
 import type { ReadFilter, RelayEvent } from "../../features/relay/events";
 import { matchesEvent } from "../../features/relay/projection";
 import type { RelayData, RelaySnapshot } from "../../features/relay/service";
+import {
+  readJournal,
+  type ReadJournal,
+} from "../../features/relay/read-state-storage";
 import { createRelaySession } from "../../features/relay/session";
+import {
+  decodeReadState,
+  signReadState,
+  // @ts-expect-error Exercise the production codec with disposable identities.
+} from "../../../browser-host/read-state.mjs";
 import type { ReadTransport } from "../../features/relay/transport";
 import {
   bounds,
@@ -24,6 +39,7 @@ import {
   roster,
   type Key,
 } from "../../features/relay/testing";
+import type { Contribution } from "../../plugins/contributions";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { ChannelsPage } from "./ChannelsPage";
 
@@ -76,7 +92,10 @@ beforeAll(() => {
     ),
     channels: ["alpha", "beta", "gamma", "delta"].flatMap((id) => [
       roster(authority, id, [viewer.pubkey]),
-      metadata(authority, id, id, undefined, [["t", "stream"]]),
+      metadata(authority, id, id, undefined, [
+        ["t", "stream"],
+        ...(id === "alpha" ? [["t", "example.board"]] : []),
+      ]),
     ]),
   };
 });
@@ -138,13 +157,25 @@ function page(filter: ReadFilter, history: readonly RelayEvent[]) {
  * `root: false`, absent from its history. Alpha's older pages wait for
  * `release()`. A `cached` session has only alpha's saved head until
  * `connect()`. */
-async function channelsPage({ root = true, cached = false } = {}) {
+const none: readonly never[] = [];
+const noContributions = { snapshot: () => none, subscribe: () => () => {} };
+
+async function channelsPage({
+  root = true,
+  cached = false,
+  channelViews = undefined as ContributionReader<ChannelView> | undefined,
+} = {}) {
   const { viewer, authority, reply, newer, channels } = fixture;
   const alpha = [...(root ? [fixture.root] : []), reply, ...newer];
   const held: ((error?: Error) => void)[] = [];
   const transport: ReadTransport = {
     viewer: viewer.pubkey,
     relayAuthor: authority.pubkey,
+    readState: {
+      decode: async (events) => decodeReadState(events, viewer.secret),
+      sign: async (intent) => signReadState(intent, viewer.secret),
+      publish: async () => {},
+    },
     media: () => undefined,
     query: async (filters) => {
       const window = filters.find((filter) => filter.top_level);
@@ -166,8 +197,20 @@ async function channelsPage({ root = true, cached = false } = {}) {
     },
   };
   const outboxStorage = { load: () => [], save: () => {} };
+  let journal: ReadJournal | undefined;
   const owner = createRelaySession(transport, {
     outboxStorage,
+    // Saved read state, with every fixture message still unread.
+    readStateFloor: () => 0,
+    readPublisherLock: async (_signal, work) => work(),
+    readStateStorage: {
+      capture: async () => structuredClone(journal),
+      close() {},
+      async update(change) {
+        journal = readJournal(change(journal), viewer.pubkey);
+        return journal;
+      },
+    },
     ...(cached && {
       prepared: true,
       cachedOnly: true,
@@ -263,14 +306,28 @@ async function channelsPage({ root = true, cached = false } = {}) {
     attempts.set(navigation, lifetime);
     return navigation;
   };
+  const pageView = (navigation: PageNavigation) => (
+    <ChannelsPage
+      extensions={{
+        tools: noContributions,
+        inline: noContributions,
+        ...(channelViews && { channelViews }),
+      }}
+      relay={relay}
+      panels={panels}
+      navigator={navigator}
+      navigation={navigation}
+    />
+  );
   const view = (navigation: PageNavigation) => (
     <ToastProvider>
-      <ChannelsPage
-        relay={relay}
-        panels={panels}
-        navigator={navigator}
-        navigation={navigation}
-      />
+      {channelViews ? (
+        <ChannelNavigationProvider relay={relay} channelViews={channelViews}>
+          {pageView(navigation)}
+        </ChannelNavigationProvider>
+      ) : (
+        pageView(navigation)
+      )}
     </ToastProvider>
   );
   let shown: PageNavigation | undefined;
@@ -333,6 +390,90 @@ const renders = (channelId: string) =>
 const latest = (channelId: string) => renders(channelId).at(-1);
 const timeline = (channelId: string) =>
   document.querySelector(`[data-channel-timeline="${channelId}"]`);
+
+it("draws and reads a labelled channel through its plugin view until a destination needs the timeline, the view fails or its plugin turns off", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  let broken = false;
+  const board: Contribution<ChannelView> = {
+    key: "example/board",
+    pluginId: "example",
+    revision: "one",
+    id: "board",
+    title: "Board",
+    label: "example.board",
+    noun: "board",
+    component: ({ channel }) => {
+      if (broken) throw new Error("Broken board");
+      return <p>Board for {channel.name}</p>;
+    },
+  };
+  let views = [board];
+  const listeners = new Set<() => void>();
+  const publish = (next: Contribution<ChannelView>[]) =>
+    act(() => {
+      views = next;
+      for (const listener of listeners) listener();
+    });
+  const h = await channelsPage({
+    channelViews: {
+      snapshot: () => views,
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    },
+  });
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const alphaUnread = () =>
+    h.session.unread.snapshot({ kind: "channel", channelId: "alpha" });
+  await act(() => h.session.unread.ensure());
+  expect(alphaUnread().observedCount).toBeGreaterThan(0);
+  const opening = h.visit(h.target("alpha"), "board");
+  const complete = vi.spyOn(opening, "complete");
+  h.go(opening);
+  expect(
+    await screen.findByRole("region", { name: "Board" }),
+  ).toHaveTextContent("Board for alpha");
+  expect(complete).toHaveBeenCalledWith({ status: "opened" });
+  await vi.waitFor(() => expect(alphaUnread().observedCount).toBe(0));
+  expect(timeline("alpha")).toBeNull();
+  // The host keeps the channel's own header around the view.
+  expect(
+    screen.getByRole("button", { name: "Channel actions" }),
+  ).toBeInTheDocument();
+
+  h.go(h.visit(h.target("beta"), "unlabelled"));
+  await vi.waitFor(() => expect(timeline("beta")).not.toBeNull());
+  expect(screen.queryByText("Board for alpha")).toBeNull();
+
+  const newest = fixture.newer.at(-1);
+  if (!newest) throw new Error("Missing message fixture");
+  h.go(h.visit(h.target("alpha", { messageId: newest.id }), "message"));
+  await vi.waitFor(() => expect(timeline("alpha")).not.toBeNull());
+  expect(screen.queryByText("Board for alpha")).toBeNull();
+
+  broken = true;
+  h.go(h.visit(h.target("alpha"), "broken"));
+  await vi.waitFor(() => expect(timeline("alpha")).not.toBeNull());
+  expect(screen.queryByRole("region", { name: "Board" })).toBeNull();
+  broken = false;
+  publish([{ ...board, revision: "two" }]);
+  await screen.findByText("Board for alpha");
+  // The host names the channel by the view's noun.
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Channel actions" }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "View board details" }),
+  );
+  await screen.findByRole("tab", { name: /^Board settings/ });
+
+  publish([]);
+  await vi.waitFor(() => expect(timeline("alpha")).not.toBeNull());
+  expect(screen.queryByText("Board for alpha")).toBeNull();
+  expect(
+    screen.getByRole("tab", { name: /^Channel settings/ }),
+  ).toBeInTheDocument();
+});
 
 it("holds the list from the visit's start, then reveals the root beside the thread", async () => {
   const h = await channelsPage();

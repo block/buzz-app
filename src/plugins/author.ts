@@ -378,3 +378,5 @@ export type {
   Context as AddedToolContext,
 } from "../buzz-mcp/client";
 export type { Reply as AddedToolReply } from "../buzz-mcp/tools";
+
+export type { InboxSelection, InboxView } from "../features/relay/inbox";

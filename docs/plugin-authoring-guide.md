@@ -895,3 +895,22 @@ and any requested filing before opening it. If `NewChat` is absent, use Messages
 - Expecting `plugin_reload` to apply a `manifest.host` change.
 - Invalid ids, or an unknown manifest key.
 - Expecting React state to survive a reload, or a dragged-in folder to be reloadable.
+
+## Selected Activity views
+
+On newer hosts, `session.unread.inboxView({senders, categories})` creates a
+read-only view with `snapshot()`, `subscribe(listener)` and `dispose()`. Check
+that `inboxView` exists first. Senders are `person:<pubkey>` or
+`workflow:<owner-pubkey>` keys; a workflow never matches its owner's ordinary
+messages. Categories are `direct`, `mention` and `thread`. Omitted fields allow
+all; empty arrays allow none. Selection happens on verified evidence **before**
+conversation grouping, so a later message from another sender cannot replace a
+selected preview. The snapshot has Activity's bounded coverage and freshness,
+not a complete history. Subscribe and dispose with the consuming view. At most
+32 views can be owned by one session.
+
+Creating or reading a view performs no relay query, opens no channel window and
+marks nothing read. Use the existing `unread.ensure()` and `inboxFeed.ensure()`
+when Activity needs history, and host navigation for explicit conversation opens.
+Apply confirmed Activity mute preferences to displayed rows; the selector does
+not change mute, Focus or notification policy.

@@ -8,6 +8,8 @@ import {
   type InboxItem,
   type InboxSender,
   type InboxSnapshot,
+  type InboxSelection,
+  type InboxView,
 } from "./inbox";
 import type { ChannelMessage, ChannelQueries } from "./contracts";
 import type { RelayEvent } from "./events";
@@ -205,6 +207,9 @@ export type ReadingHandle = Readonly<{
 }>;
 export interface UnreadCapability {
   inbox(): InboxSnapshot;
+  /** Select verified messages before grouping. Opens no window, performs no
+   * read intent or relay reads. Dispose with the consumer. Older hosts omit it. */
+  inboxView?(selection: InboxSelection): InboxView;
   subscribeInbox(listener: () => void): () => void;
   snapshot(target: ReadTarget): UnreadSnapshot;
   /** Same verified attention/frontier policy as badges, not a notification event source.
@@ -549,6 +554,14 @@ export function createUnread({
   const activitySnapshots = new Map<string, ThreadActivitySnapshot>();
   const activityDirty = new Set<string>();
   const inboxListeners = new Set<() => void>();
+  const inboxViews = new Set<{
+    dirty: boolean;
+    listeners: Set<() => void>;
+  }>();
+  const notifyInboxViews = () => {
+    for (const view of inboxViews)
+      for (const listener of view.listeners) notify(listener);
+  };
   let inboxSnapshot: InboxSnapshot | undefined;
   let inboxDirty = true;
   // Pending coalesced recompute for live evidence; see publish().
@@ -1841,11 +1854,28 @@ export function createUnread({
   function inbox(): InboxSnapshot {
     if (inboxSnapshot && !inboxDirty) return inboxSnapshot;
     inboxDirty = false;
+    const next = projectInbox();
+    if (
+      !inboxSnapshot ||
+      inboxSnapshot.status !== next.status ||
+      inboxSnapshot.freshness !== next.freshness ||
+      inboxSnapshot.error !== next.error ||
+      !sameItems(inboxSnapshot.items, next.items)
+    )
+      inboxSnapshot = next;
+    return inboxSnapshot;
+  }
+  function projectInbox(selection?: InboxSelection): InboxSnapshot {
     indexEvidence();
+    const senders = selection?.senders && new Set(selection.senders);
+    const categories = selection?.categories && new Set(selection.categories);
     const state = reads.state();
-    const stale = inboxStale;
-    inboxStale = new Set();
-    const readStale = readChanges(state);
+    // Selected projections must neither reuse nor consume the ordinary
+    // Inbox's per-channel cache and pending read-state invalidations.
+    const cache = selection ? undefined : inboxChannels;
+    const stale = selection ? true : inboxStale;
+    if (!selection) inboxStale = new Set();
+    const readStale = selection ? true : readChanges(state);
     const rebuildAll =
       !incrementalInbox || stale === true || readStale === true;
     const floor = reads.floor();
@@ -1864,7 +1894,7 @@ export function createUnread({
         const channelEvidence = byChannel.get(channel.id);
         if (!channelEvidence?.length) continue;
         visited.add(channel.id);
-        const previous = inboxChannels.get(channel.id);
+        const previous = cache?.get(channel.id);
         if (
           previous &&
           !rebuildAll &&
@@ -1881,6 +1911,10 @@ export function createUnread({
         }
         const contribution: InboxItem[] = [];
         const settle = () => {
+          if (!cache) {
+            items.push(...contribution);
+            return;
+          }
           let floorFrom = -Infinity,
             floorBefore = Infinity;
           for (const { event } of channelEvidence)
@@ -1896,7 +1930,7 @@ export function createUnread({
             const old = before.get(item.id);
             return old && inboxJson(old) === JSON.stringify(item) ? old : item;
           });
-          inboxChannels.set(channel.id, {
+          cache.set(channel.id, {
             generation: indexGeneration,
             type: channel.channelType,
             count: channelEvidence.length,
@@ -1910,10 +1944,12 @@ export function createUnread({
         const session = channel.channelType === "solo";
         const evidence = channelEvidence.filter((entry) => {
           want(entry, dm);
+          const kind = category(entry, dm);
           return (
+            (!senders || senders.has(senderKey(inboxSender(entry.event)))) &&
+            (!categories || (!!kind && categories.has(kind))) &&
             entry.event.pubkey !== viewer &&
-            (!!category(entry, dm) ||
-              (session && !entry.parentId && !entry.quiet))
+            (!!kind || (session && !entry.parentId && !entry.quiet))
           );
         });
         // A session's top-level timeline is one conversation; its threads,
@@ -1955,20 +1991,21 @@ export function createUnread({
         // else, unless that message is the root of its own thread row. This
         // mostly matches its newest evidence, but follows a relay-signed row's
         // author rather than its signer.
-        const newest = session
-          ? rows.reduce<RelayEvent | undefined>((best, row) => {
-              const event = events.get(row.id);
-              return event &&
-                !row.threadRootId &&
-                !row.membership &&
-                row.audience !== "agents" &&
-                row.authorId !== viewer &&
-                !elsewhere.has(row.id) &&
-                (!best || order(event, best) > 0)
-                ? event
-                : best;
-            }, undefined)
-          : undefined;
+        const newest =
+          session && !senders && !categories
+            ? rows.reduce<RelayEvent | undefined>((best, row) => {
+                const event = events.get(row.id);
+                return event &&
+                  !row.threadRootId &&
+                  !row.membership &&
+                  row.audience !== "agents" &&
+                  row.authorId !== viewer &&
+                  !elsewhere.has(row.id) &&
+                  (!best || order(event, best) > 0)
+                  ? event
+                  : best;
+              }, undefined)
+            : undefined;
         for (const [id, entries] of groups) {
           entries.sort((a, b) => order(a.event, b.event));
           const project = (
@@ -2138,8 +2175,8 @@ export function createUnread({
         }
         settle();
       }
-    for (const id of inboxChannels.keys())
-      if (!visited.has(id)) inboxChannels.delete(id);
+    for (const id of cache?.keys() ?? [])
+      if (!visited.has(id)) cache?.delete(id);
     items.sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
     const next: InboxSnapshot = Object.freeze({
       status: error
@@ -2153,16 +2190,7 @@ export function createUnread({
       freshness,
       ...(error ? { error } : {}),
     });
-    // Keep React's snapshot stable for irrelevant evidence and duplicate deliveries.
-    if (
-      !inboxSnapshot ||
-      inboxSnapshot.status !== next.status ||
-      inboxSnapshot.freshness !== next.freshness ||
-      inboxSnapshot.error !== next.error ||
-      !sameItems(inboxSnapshot.items, next.items)
-    )
-      inboxSnapshot = next;
-    return inboxSnapshot;
+    return next;
   }
   function addActivityListener(channelId: string, listener: () => void) {
     activity(channelId);
@@ -2180,9 +2208,10 @@ export function createUnread({
   }
   function flushInbox() {
     inboxTimer = undefined;
-    if (closed || !inboxListeners.size) return;
-    if (inbox() !== inboxBase)
+    if (closed) return;
+    if (inboxListeners.size && inbox() !== inboxBase)
       for (const listener of inboxListeners) notify(listener);
+    notifyInboxViews();
   }
   /**
    * `deferInbox` coalesces the Inbox projection of live evidence into one
@@ -2201,7 +2230,9 @@ export function createUnread({
     if (!channelIds && !readsOnly) inboxStale = true;
     else if (channelIds && inboxStale !== true)
       for (const id of channelIds) inboxStale.add(id);
-    const defer = deferInbox && inboxListeners.size > 0;
+    for (const view of inboxViews) view.dirty = true;
+    const defer =
+      deferInbox && (inboxListeners.size > 0 || inboxViews.size > 0);
     // A pending window compares against what listeners last saw: a direct
     // inbox() read since then may already hold the newer snapshot.
     const previousInbox = inboxTimer ? inboxBase : inboxSnapshot;
@@ -2240,6 +2271,7 @@ export function createUnread({
     // Replace/invalidate ALL affected projections before any reentrant callback.
     if (nextInbox && nextInbox !== previousInbox)
       for (const listener of inboxListeners) notify(listener);
+    if (!defer) notifyInboxViews();
     for (const key of changed)
       for (const listener of listeners.get(key) ?? []) notify(listener);
     for (const channelId of changedActivity)
@@ -3239,6 +3271,42 @@ export function createUnread({
   }
   const capability: UnreadCapability = Object.freeze<UnreadCapability>({
     inbox,
+    inboxView(selection) {
+      if (inboxViews.size >= 32) throw new Error("Inbox view capacity reached");
+      const filter = {
+        ...(selection.senders ? { senders: [...selection.senders] } : {}),
+        ...(selection.categories
+          ? { categories: [...selection.categories] }
+          : {}),
+      };
+      const view = { dirty: true, listeners: new Set<() => void>() };
+      let previous: InboxSnapshot | undefined;
+      let disposed = false;
+      inboxViews.add(view);
+      return Object.freeze({
+        snapshot() {
+          if (!previous || view.dirty || closed || disposed) {
+            const next = projectInbox(disposed ? { senders: [] } : filter);
+            if (!previous || JSON.stringify(previous) !== JSON.stringify(next))
+              previous = next;
+            view.dirty = false;
+          }
+          return previous;
+        },
+        subscribe(listener: () => void) {
+          if (closed || disposed) return () => {};
+          view.listeners.add(listener);
+          return () => {
+            view.listeners.delete(listener);
+          };
+        },
+        dispose() {
+          disposed = true;
+          inboxViews.delete(view);
+          view.listeners.clear();
+        },
+      });
+    },
     subscribeInbox(listener) {
       inbox();
       inboxListeners.add(listener);
@@ -4219,6 +4287,8 @@ export function createUnread({
       inboxChannels.clear();
       inboxReads = undefined;
       inboxListeners.clear();
+      notifyInboxViews();
+      inboxViews.clear();
       openChannels.clear();
       seenRows.clear();
       reads.dispose();

@@ -8638,3 +8638,94 @@ it("marking a reply unread follows its thread, for good, unless agents coordinat
   await flush();
   expect(unread.following("room", agents.id)).toBe(false);
 });
+
+it("selects sender evidence before grouping, with independent previews, counts and lifecycle", async () => {
+  const h = setup();
+  const bob = keypair();
+  h.grant("dm");
+  h.emit([metadata(h.relay, "dm", "DM", 11, [["t", "dm"]])]);
+  h.grant("room");
+  const vipDm = message(h.alice, "dm", "VIP direct", 20);
+  const otherDm = message(bob, "dm", "Other direct", 21);
+  const root = message(h.viewer, "room", "My thread", 22);
+  const mention = message(h.alice, "room", "VIP mention", 23, [
+    ["e", root.id, "", "reply"],
+    ["p", h.viewer.pubkey],
+  ]);
+  const reply = message(h.alice, "room", "Not a mention", 24, [
+    ["e", root.id, "", "reply"],
+  ]);
+  h.emit([vipDm, otherDm, root, mention, reply]);
+  const inboxView = h.session.unread.inboxView;
+  assert(inboxView);
+  const view = inboxView({
+    senders: [`person:${h.alice.pubkey}`],
+    categories: ["direct", "mention"],
+  });
+  onTestFinished(() => view.dispose());
+  const snapshot = () => view.snapshot();
+  expect(snapshot().items.map((row) => row.preview)).toEqual([
+    "VIP mention",
+    "VIP direct",
+  ]);
+  expect(snapshot().items.flatMap((row) => row.messageIds)).toEqual([
+    mention.id,
+    vipDm.id,
+  ]);
+  expect(snapshot().items.map((row) => row.unreadCount)).toEqual([1, 1]);
+  expect(snapshot()).toBe(snapshot());
+  const otherView = inboxView({
+    senders: [`person:${bob.pubkey}`],
+    categories: ["direct", "mention"],
+  });
+  onTestFinished(() => otherView.dispose());
+  expect(otherView.snapshot().items.map((row) => row.preview)).toEqual([
+    "Other direct",
+  ]);
+  expect(snapshot().items.map((row) => row.preview)).toEqual([
+    "VIP mention",
+    "VIP direct",
+  ]);
+  expect(
+    h.session.unread.inbox().items.find((row) => row.channelId === "dm")
+      ?.preview,
+  ).toBe("Other direct");
+  expect(
+    h.session.unread.snapshot({ kind: "channel", channelId: "dm" })
+      .observedCount,
+  ).toBe(2);
+  const changed = vi.fn();
+  const stop = view.subscribe(changed);
+  // An older selected preview can change without changing the unfiltered byline.
+  h.emit([
+    signed(h.alice, {
+      kind: 40003,
+      content: "Edited VIP direct",
+      created_at: 25,
+      tags: [
+        ["h", "dm"],
+        ["e", vipDm.id],
+      ],
+    }),
+  ]);
+  await vi.waitFor(() =>
+    expect(
+      snapshot().items.some((row) => row.preview === "Edited VIP direct"),
+    ).toBe(true),
+  );
+  await vi.waitFor(() => expect(changed).toHaveBeenCalled());
+  await h.session.unread.markMessageRead("dm", vipDm.id);
+  expect(
+    snapshot().items.find((row) => row.channelId === "dm")?.unreadCount,
+  ).toBe(0);
+  expect(otherView.snapshot().items[0]?.unreadCount).toBe(1);
+  expect(
+    h.session.unread.snapshot({ kind: "channel", channelId: "dm" })
+      .observedCount,
+  ).toBe(1);
+  h.emit([roster(h.relay, "dm", [bob.pubkey], 30)]);
+  expect(snapshot().items.every((row) => row.channelId !== "dm")).toBe(true);
+  stop();
+  view.dispose();
+  expect(snapshot().items).toEqual([]);
+});

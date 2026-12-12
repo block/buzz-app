@@ -159,3 +159,16 @@ export type InboxSnapshot = Readonly<{
   freshness: "unknown" | "observed" | "stale";
   error?: string | undefined;
 }>;
+
+/** Evidence selection before conversation grouping, not a row-byline filter.
+ * Sender keys keep workflows separate from their owners (see `senderKey`). */
+export type InboxSelection = Readonly<{
+  senders?: readonly string[];
+  categories?: readonly ("direct" | "mention" | "thread")[];
+}>;
+/** An owned, read-only projection of the same bounded evidence as Activity. */
+export type InboxView = Readonly<{
+  snapshot(): InboxSnapshot;
+  subscribe(listener: () => void): () => void;
+  dispose(): void;
+}>;

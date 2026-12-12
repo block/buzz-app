@@ -49,6 +49,7 @@ export type {
 export type { Backdrop, Backdrops } from "../features/backdrops/service";
 export type { Notices } from "../features/notices/service";
 export type {
+  DateTimeSchema,
   DeviceSettings,
   SettingSchema,
   SettingState,

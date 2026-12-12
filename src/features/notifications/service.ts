@@ -7,7 +7,10 @@ import type { Navigation } from "../navigation/controller";
 import {
   OWN_AGENT_MESSAGES,
   createNotificationPreferences,
+  allowsAlerts,
+  isPaused,
   type NotificationPreferences,
+  type NotificationPreferencesPatch,
 } from "./preferences";
 import {
   createNotifications,
@@ -106,7 +109,12 @@ export type NotificationSnapshot = Readonly<{
   /** An alert was dropped because the system denies notifications. */
   reminder: boolean;
   developmentPaused: boolean;
+  /** Alerts are on but held until `preferences.pausedUntil`. False while
+   * they are off, even with a pause still running. */
+  paused: boolean;
 }>;
+const pausedNow = (preferences: NotificationPreferences) =>
+  preferences.enabled && isPaused(preferences);
 
 /** Running-session delivery only: no notification journal, inbox, or recovery protocol. */
 export class NotificationsService extends Service implements Notifications {
@@ -133,11 +141,15 @@ export class NotificationsService extends Service implements Notifications {
   private scheduled = false;
   private refreshDockBadge = () => this.indicator.setBadgeCount(undefined);
   private state: NotificationSnapshot;
+  private readonly preferences: ReturnType<
+    typeof createNotificationPreferences
+  >;
   constructor(
     ctx: Context,
     private readonly navigation: Navigation,
     private readonly platform: NotificationPlatform = createNotifications(),
-    private readonly preferences = createNotificationPreferences(),
+    /** A store the caller made stays the caller's to dispose. */
+    borrowed?: ReturnType<typeof createNotificationPreferences>,
     private readonly authorized: (target: OpenTarget) => boolean = (target) =>
       !("scope" in target && target.scope),
     private readonly playSound: (name: SoundName) => void = (name) =>
@@ -148,6 +160,8 @@ export class NotificationsService extends Service implements Notifications {
       document.hasFocus(),
   ) {
     super(ctx, "notifications");
+    const preferences = borrowed ?? createNotificationPreferences();
+    this.preferences = preferences;
     this.contributions =
       createContributions<NotificationCategoryDescriptor>(ctx);
     this.gates = createContributions<NotificationGate>(ctx);
@@ -164,11 +178,12 @@ export class NotificationsService extends Service implements Notifications {
       opensSettings: !!platform.openSettings,
       reminder: false,
       developmentPaused: import.meta.env.VITE_BUZZ_NOTIFICATIONS_PAUSED === "1",
+      paused: pausedNow(preferences.snapshot().preferences),
     });
     ctx.effect(() => {
       const stopPreferences = preferences.subscribe(() => {
-        const { preferences: value, error } = preferences.snapshot();
-        this.publish({ preferences: value, preferencesError: error });
+        this.syncPreferences();
+        this.publish({});
         this.revalidate();
       });
       const stopCategories = this.contributions.subscribe(() => {
@@ -199,7 +214,7 @@ export class NotificationsService extends Service implements Notifications {
         stopPreferences();
         stopCategories();
         stopGates();
-        preferences.dispose();
+        if (!borrowed) preferences.dispose();
         platform.dispose();
         this.listeners.clear();
         if (typeof window !== "undefined")
@@ -300,7 +315,29 @@ export class NotificationsService extends Service implements Notifications {
     });
     void this.refreshPermission();
   }
-  snapshot = () => this.state;
+  /** Reads the preferences store first, so a pause that ended or changed
+   * since it was last read shows here (and holds or frees alerts) at once. */
+  snapshot = () => {
+    this.syncPreferences();
+    return this.state;
+  };
+  private seenPreferences:
+    | ReturnType<ReturnType<typeof createNotificationPreferences>["snapshot"]>
+    | undefined;
+  /** Takes the store's snapshot into this one without telling subscribers,
+   * so it is safe during a render; the store tells them just after. */
+  private syncPreferences() {
+    if (this.closed) return;
+    const next = this.preferences.snapshot();
+    if (next === this.seenPreferences) return;
+    this.seenPreferences = next;
+    this.state = Object.freeze({
+      ...this.state,
+      preferences: next.preferences,
+      preferencesError: next.error,
+      paused: pausedNow(next.preferences),
+    });
+  }
   notifyWhileViewing = () => this.state.preferences.notifyWhileViewing;
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -329,8 +366,15 @@ export class NotificationsService extends Service implements Notifications {
     this.preferences.selectViewer(viewer);
     this.refreshDockBadge();
   }
-  updatePreferences(patch: Partial<NotificationPreferences>) {
+  updatePreferences(patch: NotificationPreferencesPatch) {
     return this.preferences.update(patch);
+  }
+  /** Holds alerts until `until` (Unix seconds); see the store's `pause`. */
+  pause(until: number) {
+    return this.preferences.pause(until);
+  }
+  resume() {
+    return this.preferences.resume();
   }
   reloadPreferences() {
     this.preferences.reload();
@@ -427,6 +471,7 @@ export class NotificationsService extends Service implements Notifications {
       void this.requestPermission({ quiet: true });
   }
   private allowed(item: Candidate) {
+    this.syncPreferences();
     return (
       !this.closed &&
       !this.state.developmentPaused &&
@@ -435,8 +480,7 @@ export class NotificationsService extends Service implements Notifications {
       item.expires > Date.now() &&
       item.valid() &&
       this.authorized(item.target) &&
-      this.state.preferences.enabled &&
-      this.state.preferences.categories[item.category] !== false &&
+      allowsAlerts(this.state.preferences, item.category) &&
       this.gated(item.target)
     );
   }

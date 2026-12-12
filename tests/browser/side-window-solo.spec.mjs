@@ -76,8 +76,12 @@ appTest(
   async ({ page, app }) => {
     await page.goto(app.origin);
     await openPage(page, "Messages");
-    const other = await page.context().newPage();
-    await other.goto(app.origin);
+    // A tab this one opens inherits its sessionStorage, not its side window.
+    const [other] = await Promise.all([
+      page.context().waitForEvent("page"),
+      page.evaluate((origin) => window.open(origin, "_blank"), app.origin),
+    ]);
+    await other.waitForLoadState();
     await openPage(other, "Messages");
     const sidebar = (tab) =>
       tab.getByRole("navigation", { name: "Subscribed channels" });

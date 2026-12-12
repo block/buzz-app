@@ -33,16 +33,23 @@ const ownerKey = "buzz.side-window.owner";
  * tab) talks only to its own side window, never to another tab's. */
 function readOwner() {
   if (typeof window === "undefined") return "";
-  const asked = new URLSearchParams(window.location.search).get("owner");
-  try {
-    const kept = sessionStorage.getItem(ownerKey);
-    const owner =
-      (secondaryWindow ? asked : null) ?? kept ?? crypto.randomUUID();
-    sessionStorage.setItem(ownerKey, owner);
-    return owner;
-  } catch {
-    return asked ?? crypto.randomUUID();
+  if (secondaryWindow) {
+    // The side window's own address names its owner; a reload keeps it.
+    const asked = new URLSearchParams(window.location.search).get("owner");
+    try {
+      const owner = asked ?? sessionStorage.getItem(ownerKey) ?? "";
+      sessionStorage.setItem(ownerKey, owner);
+      return owner;
+    } catch {
+      return asked ?? "";
+    }
   }
+  // A main window keeps its owner in its own name: unlike sessionStorage, a
+  // tab it opens doesn't inherit it, and a reload keeps it.
+  const prefix = "buzz-owner:";
+  if (!window.name.startsWith(prefix))
+    window.name = prefix + crypto.randomUUID();
+  return window.name.slice(prefix.length);
 }
 export const windowOwner = readOwner();
 

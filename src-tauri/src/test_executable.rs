@@ -26,6 +26,22 @@ pub(crate) fn write_executable(path: &Path, contents: impl AsRef<[u8]>) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
+/// The absolute path of `name` on the test's own `PATH`, for fixtures that
+/// must name a tool by path (a shebang, a command typed into a shell whose
+/// `PATH` the code under test sets).
+#[cfg(unix)]
+pub(crate) fn on_path(name: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .filter(|directory| directory.is_absolute())
+        .map(|directory| directory.join(name))
+        .find(|path| {
+            path.metadata()
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })
+        .unwrap_or_else(|| panic!("no executable {name} on PATH"))
+}
+
 /// Windows has no fork, so a plain write cannot leak a descriptor.
 #[cfg(not(unix))]
 pub(crate) fn write_executable(path: &Path, contents: impl AsRef<[u8]>) {

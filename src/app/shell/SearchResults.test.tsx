@@ -7599,7 +7599,7 @@ it("shows a from:me chip as the viewer by name, keeping from:me", async () => {
   const relay = keypair(),
     viewer = keypair();
   const { owner } = operatorSession(viewer, relay, [
-    profile(viewer, { display_name: "Charlie Croom" }),
+    profile(viewer, { display_name: "Morgan Reyes" }),
   ]);
   const changes: string[] = [];
   function Search({ initial }: { initial: string }) {
@@ -7620,9 +7620,9 @@ it("shows a from:me chip as the viewer by name, keeping from:me", async () => {
     // A remembered `from:me` names the viewer once their profile loads.
     render(<Search initial="from:me deploy" />);
     const chip = await screen.findByRole("button", {
-      name: "Remove author Charlie Croom (me)",
+      name: "Remove author Morgan Reyes (me)",
     });
-    expect(chip).toHaveTextContent("from:@Charlie Croom (me)");
+    expect(chip).toHaveTextContent("from:@Morgan Reyes (me)");
     // Backspace before the text gives back `from:me` as typed.
     const field = screen.getByRole("combobox", { name: "Search Buzz" });
     (field as HTMLInputElement).setSelectionRange(0, 0);
@@ -7635,7 +7635,7 @@ it("shows a from:me chip as the viewer by name, keeping from:me", async () => {
       target: { value: "from:me deploy" },
     });
     await screen.findByRole("button", {
-      name: "Remove author Charlie Croom (me)",
+      name: "Remove author Morgan Reyes (me)",
     });
     expect(changes.at(-1)).toBe("from:me deploy");
   } finally {
@@ -7644,72 +7644,103 @@ it("shows a from:me chip as the viewer by name, keeping from:me", async () => {
   }
 });
 
-it("lists the viewer, then the people they're closest to, for an empty from:", async () => {
+it("lists the viewer, then the people they're closest to, for an empty from:, keeping to who in:@ or one conversation can find", async () => {
   const relay = keypair(),
     viewer = keypair(),
     ada = keypair(),
-    dana = keypair();
+    dana = keypair(),
+    gus = keypair();
   const { owner } = operatorSession(viewer, relay, [
     metadata(relay, "crew", "crew"),
     roster(relay, "crew", [viewer.pubkey, ada.pubkey]),
-    profile(viewer, { display_name: "Charlie Croom" }),
+    profile(viewer, { display_name: "Morgan Reyes" }),
     profile(ada, { display_name: "Ada" }),
     profile(dana, { display_name: "Dana" }),
+    profile(gus, { display_name: "Gus" }),
   ]);
-  const dm = {
-    id: "dm-dana",
+  const dm = (id: string, participants: string[]) => ({
+    id,
     name: "",
     channelType: "dm" as const,
-    participants: [dana.pubkey],
+    participants,
     lastActivityAt: Math.floor(Date.now() / 1000),
-  };
-  // The joined channels load after mount, so the DM joins each snapshot.
-  const withDm = new WeakMap<object, ChannelList>();
-  const list = () => {
-    const base = owner.session.channels.list();
-    const joined = withDm.get(base) ?? {
-      ...base,
-      channels: [...base.channels, dm],
-    };
-    withDm.set(base, joined);
-    return joined;
-  };
-  const session = {
-    ...owner.session,
-    channels: { ...owner.session.channels, list },
-  } as typeof owner.session;
+  });
+  const dms = [
+    dm("dm-dana", [dana.pubkey]),
+    dm("dm-group", [dana.pubkey, gus.pubkey]),
+  ];
   const change = vi.fn();
+  // The joined channels load after mount, so the DMs join each snapshot.
+  const rows = async (query: string, extra = dms) => {
+    cleanup();
+    const joined = new WeakMap<object, ChannelList>();
+    const list = () => {
+      const base = owner.session.channels.list();
+      const next = joined.get(base) ?? {
+        ...base,
+        channels: [...base.channels, ...extra],
+      };
+      joined.set(base, next);
+      return next;
+    };
+    const session = {
+      ...owner.session,
+      channels: { ...owner.session.channels, list },
+    } as typeof owner.session;
+    render(
+      <SearchResults
+        {...operatorProps}
+        session={session}
+        query={query}
+        onQueryChange={change}
+      />,
+    );
+    const people = within(await screen.findByRole("group", { name: "People" }));
+    await waitFor(() =>
+      expect(people.getAllByRole("option")).not.toHaveLength(0),
+    );
+    await act(
+      () => new Promise((done) => setTimeout(done, SEARCH_DEBOUNCE_MS + 100)),
+    );
+    return people;
+  };
+  const labels = (people: Awaited<ReturnType<typeof rows>>) =>
+    people.getAllByRole("option").map((row) => row.textContent);
   try {
     await act(async () => {
       await owner.session.profiles.ensure([
         viewer.pubkey,
         ada.pubkey,
         dana.pubkey,
+        gus.pubkey,
       ]);
     });
-    render(
-      <SearchResults
-        {...operatorProps}
-        session={session}
-        query="from:"
-        onQueryChange={change}
-      />,
-    );
-    const people = within(await screen.findByRole("group", { name: "People" }));
-    await waitFor(() =>
-      expect(
-        people.getAllByRole("option").map((row) => row.textContent),
-      ).toEqual([
-        expect.stringContaining("Charlie Croom (you)"),
-        expect.stringContaining("Dana"),
-        expect.stringContaining("Ada"),
-      ]),
-    );
+    // A DM, then a group DM, then a shared channel.
+    const people = await rows("from:");
+    expect(labels(people)).toEqual([
+      expect.stringContaining("Morgan Reyes (you)"),
+      expect.stringContaining("Dana"),
+      expect.stringContaining("Gus"),
+      expect.stringContaining("Ada"),
+    ]);
     // Choosing the viewer chips as a typed `from:me` does.
     fireEvent.click(
-      people.getByRole("option", { name: /Charlie Croom \(you\)/ }),
+      people.getByRole("option", { name: /Morgan Reyes \(you\)/ }),
     );
     expect(change).toHaveBeenLastCalledWith("from:me ");
+    // `in:@` finds only a one-to-one DM, the viewer's own included.
+    expect(labels(await rows("in:@"))).toEqual([
+      expect.stringContaining("Dana"),
+    ]);
+    expect(labels(await rows("in:@", [...dms, dm("dm-self", [])]))).toEqual([
+      expect.stringContaining("Morgan Reyes (you)"),
+      expect.stringContaining("Dana"),
+    ]);
+    // Inside one conversation, only its members.
+    expect(labels(await rows("in:#crew from:"))).toEqual([
+      expect.stringContaining("Morgan Reyes (you)"),
+      expect.stringContaining("Ada"),
+    ]);
   } finally {
     cleanup();
     owner.dispose();

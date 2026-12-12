@@ -1287,12 +1287,30 @@ export function SearchResults({
     }
   }
   // An empty name lists the viewer, then the people they're closest to, in
-  // the order typed text lists People.
+  // the order typed text lists People. `in:@` finds only a one-to-one DM, the
+  // viewer's own included, and a search inside one conversation only finds
+  // its members.
+  const conversationPicker = authorPrompt?.[1]?.toLowerCase() === "in:@";
+  const reachable = (pubkey: string) =>
+    !effectiveChannelId || members.includes(pubkey);
+  const selfDm = list.channels.some(
+    ({ channelType, huddle, participants }) =>
+      channelType === "dm" && !huddle && participants?.length === 0,
+  );
   const closestAuthors = blankAuthorPicker
     ? [
-        ...(session.viewer ? [session.viewer] : []),
+        ...(session.viewer &&
+        reachable(session.viewer) &&
+        (!conversationPicker || selfDm)
+          ? [session.viewer]
+          : []),
         ...rankPeople(
-          people.filter(({ agent }) => !agent),
+          people.filter(
+            ({ pubkey, agent, relationship }) =>
+              !agent &&
+              reachable(pubkey) &&
+              (!conversationPicker || relationship === 0),
+          ),
           "",
           usage,
           undefined,

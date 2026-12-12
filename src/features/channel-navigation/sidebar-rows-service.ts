@@ -36,6 +36,15 @@ export type SidebarRowSortModifier = Readonly<{
    */
   compare: (a: SidebarRow, b: SidebarRow) => number;
 }>;
+/**
+ * Items sharing a group id form a submenu at the first item's position.
+ * Host items come first, then contributions by key, each in returned order.
+ * The first item supplies the label and icon. A lone or invalid group stays
+ * flat. A throwing contribution adds nothing and a failed item hides only
+ * itself. Grouping grants no control over another item's action or label.
+ */
+export type SidebarRowMenuItem = SidebarSectionAction &
+  Readonly<{ group?: Readonly<{ id: string; label: string }> }>;
 export type SidebarRowContribution = Readonly<{
   version: 1;
   id: string;
@@ -49,13 +58,15 @@ export type SidebarRowContribution = Readonly<{
   sortModifiers?: readonly SidebarRowSortModifier[];
   /** Items for a row's menu, after Mute, in the sidebar and the channel
    * header. Asked each time the menu renders. */
-  menuItems?: (row: SidebarRow) => readonly SidebarSectionAction[];
+  menuItems?: (row: SidebarRow) => readonly SidebarRowMenuItem[];
 }>;
 export type RegisteredSidebarRows = Contribution<SidebarRowContribution>;
 export type SidebarRows = Readonly<{
   version: 1;
   /** Present and true on hosts that apply `sortModifiers` in the Sort menu. */
   readonly sortModifiers?: true;
+  /** Present and true on hosts that honor a row menu item's `group`. */
+  readonly menuGroups?: true;
   snapshot: () => readonly RegisteredSidebarRows[];
   subscribe: (listener: () => void) => () => void;
   settled?: () => boolean;
@@ -74,6 +85,7 @@ const idPattern = /^[a-z0-9][a-z0-9._-]*$/;
 export class SidebarRowsService extends Service implements SidebarRows {
   readonly version = 1 as const;
   readonly sortModifiers = true as const;
+  readonly menuGroups = true as const;
   private readonly contributions;
   private source: readonly RegisteredSidebarRows[] = [];
   private ordered: readonly RegisteredSidebarRows[] = [];
@@ -221,12 +233,50 @@ export function sidebarRowMenuItems(
               (item, index, valid) =>
                 valid.findIndex((other) => other.id === item.id) === index,
             )
-            .map((item) => ({ ...item, key: `${entry.key}/${item.id}` }))
+            .map(({ group, ...item }: SidebarRowMenuItem) => {
+              const { id, label } = group ?? {};
+              return {
+                ...item,
+                key: `${entry.key}/${item.id}`,
+                group:
+                  typeof id === "string" &&
+                  idPattern.test(id) &&
+                  typeof label === "string" &&
+                  label.trim()
+                    ? { id, label }
+                    : undefined,
+              };
+            })
         : [];
     } catch {
       return [];
     }
   });
+}
+
+export function sidebarRowMenuLayout(
+  entries: readonly {
+    group: SidebarRowMenuItem["group"];
+    icon: ReactElement;
+    item: ReactElement;
+  }[],
+) {
+  const groups = new Map<string, ReactElement[]>();
+  const slots = [];
+  for (const { group, icon, item } of entries) {
+    const existing = group && groups.get(group.id);
+    if (existing) {
+      existing.push(item);
+      continue;
+    }
+    const items = [item];
+    if (group) groups.set(group.id, items);
+    slots.push({ group, icon, items });
+  }
+  return slots.map(({ group, icon, items }) => ({
+    submenu: group && items.length > 1 ? { ...group, icon } : undefined,
+    items,
+  }));
 }
 
 export function sidebarRowSortModes(entries: readonly RegisteredSidebarRows[]) {

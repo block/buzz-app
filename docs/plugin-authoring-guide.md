@@ -816,6 +816,25 @@ instead of a separate Solo region section. The handle must belong to the same
 plugin, its card `title` must match the source's title so reveal and recovery
 name the same section, and `component`, `actions`, and `header` are omitted.
 
+## Sidebar row menu items
+
+Use `sidebarRows.register({ version: 1, id, menuItems })` to add actions to
+the sidebar row and channel header `⋯` menus. Buzz calls `menuItems(row)` on
+each render. Return actions with `id`, `label`, `icon` and `onSelect`.
+
+Give related actions the same `group`, such as
+`{ id: "example.export", label: "Export" }` for CSV and JSON downloads.
+Two or more actions with the same group ID share a submenu. The first
+action sets the trigger’s position, label and icon. Buzz lists Mute first when
+available, then contributions by key, preserving each array's order.
+Mute uses `{ id: "notifications", label: "Notifications" }`.
+
+Group IDs are shared across plugins. Prefix one with your plugin ID unless
+you want to join another group. Use the same ID format as actions and a
+nonblank label. Single actions and items with invalid groups stay flat.
+Hosts with this feature set `sidebarRows.menuGroups === true`. Older hosts
+ignore `group` and show the actions flat.
+
 ## Solo draft titles
 
 `SoloRegionSource.draftHeader(binding, input)` can label a native Solo draft.

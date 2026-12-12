@@ -5574,7 +5574,7 @@ it("offers every scoped alias match when completion is ambiguous", async () => {
     render(
       <SearchResults
         session={owner.session}
-        query="from:alice deploy"
+        query="from:alice deploy bef"
         scopedChannelId="crew"
         onQueryChange={change}
         input={createRef()}
@@ -5595,13 +5595,15 @@ it("offers every scoped alias match when completion is ambiguous", async () => {
         "option",
       ),
     ).toHaveLength(2);
+    // A filter name typed after it leaves the picker to itself.
+    expect(screen.queryByRole("group", { name: "Filters" })).toBeNull();
     expect(reads).toEqual([]);
     fireEvent.click(
       screen.getByRole("option", {
         name: /Robinexample/,
       }),
     );
-    expect(change).toHaveBeenCalledWith(`from:${person.pubkey} deploy`);
+    expect(change).toHaveBeenCalledWith(`from:${person.pubkey} deploy bef`);
   } finally {
     cleanup();
     owner.dispose();
@@ -7058,6 +7060,115 @@ it("opens a filter guide from Filters or ?, adds a filter for its picker, and cl
       ),
     );
     expect(change).toHaveBeenLastCalledWith("during:7d from:me deploy ");
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("suggests a filter for its typed name: Tab adds it for its picker, and Enter on a word still opens the top result", () => {
+  const relay = keypair(),
+    viewer = keypair();
+  const owner = createRelaySession(
+    scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+  );
+  const change = vi.fn();
+  const openPage = vi.fn();
+  function Harness() {
+    const [query, setQuery] = useState("");
+    return (
+      <SearchResults
+        session={owner.session}
+        query={query}
+        onQueryChange={(next) => {
+          change(next);
+          setQuery(next);
+        }}
+        input={createRef<HTMLInputElement>()}
+        // As PageSearch would, only a page whose name starts with the text.
+        pages={
+          query && "onboarding".startsWith(query)
+            ? [
+                {
+                  key: "onboarding",
+                  label: "Onboarding",
+                  icon: ChatCircleIcon,
+                  run: openPage,
+                },
+              ]
+            : []
+        }
+        inlineSettings={[
+          {
+            label: "Settings",
+            destinations: [
+              {
+                key: "notifications",
+                label: "Notifications",
+                icon: ChatCircleIcon,
+                run() {},
+              },
+            ],
+          },
+        ]}
+        openNewMessage={() => {}}
+        openConversation={() => {}}
+      />
+    );
+  }
+  try {
+    render(<Harness />);
+    const field = screen.getByRole("combobox", { name: "Search Buzz" });
+    fireEvent.change(field, { target: { value: "deploy fr" } });
+    expect(
+      within(screen.getByRole("group", { name: "Filters" }))
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual([expect.stringMatching(/^Who sent itfrom:me/)]);
+    expect(fireEvent.keyDown(field, { key: "Tab" })).toBe(false);
+    expect(change).toHaveBeenLastCalledWith("deploy from:");
+    expect(screen.queryByRole("group", { name: "Filters" })).toBeNull();
+    expect(screen.getByRole("group", { name: "People" })).toBeInTheDocument();
+    // A word that is also a filter's name keeps Enter for the top result.
+    fireEvent.change(field, { target: { value: "on" } });
+    // It follows the top result, ahead of weaker matches such as settings.
+    expect(
+      screen
+        .getByRole("group", { name: "Filters" })
+        .compareDocumentPosition(
+          screen.getByRole("group", { name: "Settings" }),
+        ) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(openPage).toHaveBeenCalledOnce();
+    expect(change).toHaveBeenLastCalledWith("on");
+    // Moved past the suggestion, Tab steps through every group, Filters too.
+    fireEvent.keyDown(field, { key: "ArrowDown" });
+    fireEvent.keyDown(field, { key: "ArrowDown" });
+    const rail = within(screen.getByRole("group", { name: "Result groups" }));
+    for (const name of [/^Pages/, /^Filters/, /^Settings/]) {
+      fireEvent.keyDown(field, { key: "Tab" });
+      expect(rail.getByRole("button", { name })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+    }
+    expect(change).toHaveBeenLastCalledWith("on");
+    fireEvent.keyDown(field, { key: "Escape" });
+    // With no result to open, a short name still keeps Enter from it.
+    fireEvent.change(field, { target: { value: "du" } });
+    expect(screen.getByRole("group", { name: "Filters" })).toBeVisible();
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(change).toHaveBeenLastCalledWith("du");
+    // Part of a longer name leads, so Enter adds its filter too.
+    fireEvent.change(field, { target: { value: "bef" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(change).toHaveBeenLastCalledWith("before:");
+    expect(screen.getByRole("group", { name: "Dates" })).toBeInTheDocument();
+    // A key that is part of an IME composition, as WebKit can report it.
+    fireEvent.change(field, { target: { value: "deploy fr" } });
+    fireEvent.keyDown(field, { key: "Tab", keyCode: 229 });
+    expect(change).toHaveBeenLastCalledWith("deploy fr");
   } finally {
     cleanup();
     owner.dispose();
@@ -13245,6 +13356,86 @@ it("ranks a plugin's search group by its best name, exact names first, and opens
       expect(screen.queryByRole("group", { name: "Tasks" })).toBeNull(),
     );
     expect(search).toHaveBeenCalledOnce();
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("leaves plugin groups and inline settings to plain text, not a filter being typed", async () => {
+  const relay = keypair(),
+    viewer = keypair();
+  const owner = createRelaySession({
+    ...scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+    async query() {
+      return [];
+    },
+  });
+  const scope = { viewer: viewer.pubkey, communityOrigin: "wss://relay.test" };
+  const search = vi.fn(({ query }: { query: string }) => ({
+    items: [
+      {
+        id: query,
+        label: query,
+        target: {
+          version: 1 as const,
+          kind: "page" as const,
+          pluginId: "example.tasks",
+          pageId: "task",
+          scope,
+          route: { version: 1, params: {} },
+        },
+      },
+    ],
+  }));
+  const results = (query: string) => (
+    <SearchResults
+      session={owner.session}
+      query={query}
+      onQueryChange={() => {}}
+      input={createRef()}
+      pages={[]}
+      // As PageSearch matches them, a plugin toggle for its name.
+      inlineSettings={[
+        {
+          label: "Plugins",
+          destinations: [
+            { key: "usage", label: "Usage", icon: ChatCircleIcon, run() {} },
+          ],
+        },
+      ]}
+      supplements={{
+        entries: [
+          {
+            key: "example.tasks/tasks",
+            pluginId: "example.tasks",
+            revision: "one",
+            id: "tasks",
+            title: "Tasks",
+            search,
+          },
+        ],
+        scope,
+        pagePresentation: () => ({ icon: ChatCircleIcon }),
+        open() {},
+      }}
+      openNewMessage={() => {}}
+      openConversation={() => {}}
+    />
+  );
+  try {
+    const { rerender } = render(results("usage"));
+    await screen.findByRole("group", { name: "Tasks" });
+    expect(screen.getByRole("group", { name: "Plugins" })).toBeVisible();
+    // A bare filter, before or after its picker closes, and a filter's name
+    // of three or more letters, part or whole.
+    for (const query of ["from:", "from: ", "fro", "from"]) {
+      rerender(results(query));
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      expect(screen.queryByRole("group", { name: "Plugins" })).toBeNull();
+      expect(screen.queryByRole("group", { name: "Tasks" })).toBeNull();
+    }
+    expect(search.mock.calls.map(([{ query }]) => query)).toEqual(["usage"]);
   } finally {
     cleanup();
     owner.dispose();

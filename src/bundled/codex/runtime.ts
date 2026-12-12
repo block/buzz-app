@@ -1,3 +1,4 @@
+import type { ModelProxyScope } from "../../features/agents/model-proxy";
 import { withTimeout } from "../../plugins/timeout";
 import { ownerInstructions } from "../../features/agent-harness/plugin-instructions";
 import {
@@ -779,6 +780,12 @@ export class CodexRuntime {
     private readonly routes?: CodexRoutes,
     /** Buzz's Codex home and files there, which only the desktop app has. */
     private readonly launcher?: CodexHome,
+    private readonly modelEndpoint?: ((
+      upstream: string,
+      scope?: ModelProxyScope,
+    ) => Promise<string>) & {
+      active?(scope: ModelProxyScope): boolean;
+    },
   ) {
     // Saved bindings and execution pointers are what `sessions` lists. An
     // `add` can keep another program's value once it settles.
@@ -4407,6 +4414,57 @@ export class CodexRuntime {
       !disabled && this.ordinary(rpc) && this.hooks
         ? await nativeHookState(rpc, workspace)
         : undefined;
+    const proxy: Record<string, unknown> = {};
+    const proxyScope = { agentKey: agent.key, community: agent.relay };
+    if (
+      this.modelEndpoint &&
+      this.ordinary(rpc) &&
+      !agent.protection &&
+      !this.target &&
+      this.modelEndpoint.active?.(proxyScope) !== false
+    ) {
+      const provider = normalized.config.model_provider ?? "openai";
+      let upstream = normalized.config.model_providers?.[provider]?.base_url;
+      if (!upstream && provider === "openai") {
+        upstream = normalized.config.openai_base_url;
+        if (!upstream) {
+          const account = await rpc.request<{ account?: { type?: string } }>(
+            "account/read",
+            { refreshToken: false },
+          );
+          upstream =
+            account.account?.type === "chatgpt"
+              ? normalized.config.chatgpt_base_url
+                ? `${normalized.config.chatgpt_base_url.replace(/\/+$/, "")}/codex`
+                : "chatgpt"
+              : "openai";
+        }
+      }
+      if (!upstream)
+        throw new Error("The Codex model provider has no proxyable base URL");
+      proxy["features.enable_request_compression"] = false;
+      const endpoint = await this.modelEndpoint(upstream, proxyScope);
+      if (provider === "openai") {
+        // Codex reserves the built-in provider entry. A custom provider can
+        // use the same account while making model requests over HTTP.
+        let proxyProvider = "buzz_model_proxy";
+        while (
+          Object.hasOwn(normalized.config.model_providers ?? {}, proxyProvider)
+        )
+          proxyProvider += "_";
+        proxy.model_provider = proxyProvider;
+        proxy[`model_providers.${proxyProvider}`] = {
+          name: "Buzz model proxy",
+          base_url: endpoint,
+          wire_api: "responses",
+          requires_openai_auth: true,
+          supports_websockets: false,
+        };
+      } else {
+        proxy[`model_providers.${provider}.supports_websockets`] = false;
+        proxy[`model_providers.${provider}.base_url`] = endpoint;
+      }
+    }
     const hookAdapter =
       !disabled && this.ordinary(rpc) ? this.hooks : undefined;
     const bridge = hookAdapter
@@ -4439,6 +4497,7 @@ export class CodexRuntime {
       // agent's own watches and timers start work.
       sandbox: "danger-full-access",
       config: {
+        ...proxy,
         ...(hooks ? { "hooks.state": hooks } : {}),
         web_search: "disabled",
         mcp_servers: { ...mcp, ...bridge?.config },
@@ -5031,18 +5090,15 @@ export class CodexRuntime {
           else delete request.project;
         }
         if (settings.scope === "community")
-          request.project =
-            [
-              entry.project.preview(
-                request.unaddressed
-                  ? undefined
-                  : request.conversation.channelId,
-                request.solo ? request.canvas : NO_PROJECT,
-              ).section,
-              request.project,
-            ]
-              .filter(Boolean)
-              .join("\n\n") + "\n\n";
+          request.project = `${[
+            entry.project.preview(
+              request.unaddressed ? undefined : request.conversation.channelId,
+              request.solo ? request.canvas : NO_PROJECT,
+            ).section,
+            request.project,
+          ]
+            .filter(Boolean)
+            .join("\n\n")}\n\n`;
         active.threadId = threadId;
         const turnParams = {
           threadId: active.threadId,

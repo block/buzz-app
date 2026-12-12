@@ -1,3 +1,4 @@
+import { modelProxyEndpoints } from "../../features/agents/model-proxy-host";
 import { nativeHookOutput } from "../hook-output";
 import { CODEX_HOOK_EVENTS } from "./hook-bridge";
 import { repositoriesContext } from "../../features/communities/repositories";
@@ -118,6 +119,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
       ),
     CODEX_ROUTES,
     launcher,
+    ctx.host.serveModelProxy ? modelProxyEndpoints(ctx, typeKey) : undefined,
   );
   // Failed turns' notices link to where Codex signs in.
   runtime.explain = (notice) =>

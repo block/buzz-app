@@ -1643,6 +1643,15 @@ export type ModelSettings = Readonly<{
  * it, and leaving it out keeps it. */
 export type NoteChange = Readonly<{ note?: PluginNote | null }>;
 export type Agents = {
+  hasModelProxy(
+    harness: string,
+    scope?: import("./model-proxy").ModelProxyScope,
+  ): boolean;
+  registerModelProxy(proxy: import("./model-proxy").AgentModelProxy): void;
+  dispatchModelProxy(
+    harness: string,
+    request: import("./model-proxy").ModelProxyRequest,
+  ): Promise<import("./model-proxy").ModelProxyResult>;
   readonly invocationSubthreads?: true;
   readonly invocationIntentVersion?: 1;
   readonly invocationTurnContext?: true;

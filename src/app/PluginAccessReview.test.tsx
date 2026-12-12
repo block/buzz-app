@@ -483,3 +483,29 @@ it("counts choosing the program as changed access", () => {
     ).getByRole("button", { name: /Start any program the plugin names/ }),
   ).toBeVisible();
 });
+
+it("discloses model request and execution access together", () => {
+  render(
+    <PluginAccessReview
+      manifest={{
+        id: "trim",
+        name: "Trim",
+        apiVersion: 1,
+        host: {
+          modelProxies: ["buzz.codex/codex"],
+          agentExecution: ["buzz.codex/codex"],
+        },
+      }}
+    />,
+  );
+  expect(
+    screen.getByRole("button", {
+      name: /Read and change buzz.codex\/codex model requests/,
+    }),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("button", {
+      name: /Run buzz.codex\/codex on another host/,
+    }),
+  ).toBeInTheDocument();
+});

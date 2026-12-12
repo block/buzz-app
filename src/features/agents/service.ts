@@ -2,6 +2,12 @@ import { createAgentWorkspaces } from "./agent-workspaces";
 import { connectExternalAgent } from "./external-bridge";
 import { MODEL_FIELDS, resolveModelRoute, routable } from "./model-routing";
 import { hasMember } from "../relay/membership";
+import {
+  createModelProxies,
+  type AgentModelProxy,
+  type ModelProxyRequest,
+  type ModelProxyScope,
+} from "./model-proxy";
 import { followUpQueue } from "../messages/follow-up-queue";
 import type {
   AgentModelSettingsContext,
@@ -732,6 +738,24 @@ export class AgentsService extends Service implements Agents {
       throw new Error("A mention context source needs an id and note callback");
     this.mentionContexts.register(this.ctx, source);
   }
+  private readonly modelProxies;
+  hasModelProxy(harness: string, scope?: ModelProxyScope) {
+    return this.ctx.pluginOwner &&
+      harness.startsWith(this.ctx.pluginOwner.id + "/")
+      ? this.modelProxies.active(harness, scope)
+      : false;
+  }
+  registerModelProxy(proxy: AgentModelProxy) {
+    this.modelProxies.register(this.ctx, proxy);
+  }
+  dispatchModelProxy(harness: string, request: ModelProxyRequest) {
+    const owner = this.ctx.pluginOwner;
+    if (!owner || !harness.startsWith(`${owner.id}/`))
+      throw new Error(
+        "Plugins can dispatch model requests only for their own types",
+      );
+    return this.modelProxies.dispatch(harness, request);
+  }
   private readonly executions;
   private async checkExecution(key: AgentKey, type: string) {
     if (!(await this.executions.inspect(key))) return;
@@ -1030,6 +1054,7 @@ export class AgentsService extends Service implements Agents {
     this.mentionContexts = createContributions<MentionContextSource>(ctx);
     this.contributions = createContributions<HostedAgentType>(ctx);
     this.hookContributions = createAgentHooks(ctx);
+    this.modelProxies = createModelProxies(ctx);
     this.tabContributions = createContributions<AgentAddedTab>(ctx);
     this.avatarSourceContributions =
       createContributions<AgentAvatarSource>(ctx);

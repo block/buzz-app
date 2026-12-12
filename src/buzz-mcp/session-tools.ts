@@ -122,7 +122,6 @@ const SEARCHED = new Set([
   "canvas_history",
   "canvas_restore",
   "repo",
-  "tabs",
 ]);
 
 /** The tools a session lists: the Buzz tools, then those plugins add. */

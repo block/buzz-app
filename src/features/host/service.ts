@@ -1,4 +1,10 @@
 import { runtimePerformance } from "../developer/runtime-performance";
+import {
+  ModelProxyFailure,
+  type ModelProxyRequest,
+  type ModelProxyResponse,
+  type ModelProxyResult,
+} from "../agents/model-proxy";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { Service, type Context } from "@deepseek-ai/cordis";
 import type {} from "../../plugins/api";
@@ -318,11 +324,22 @@ export type HostRepositoryFolder = Readonly<{
   path: string;
   displayPath: string;
 }>;
+/** A native loopback model endpoint owned by the harness plugin. */
+export type HostModelProxy = Readonly<{
+  url: string;
+  closed?: Promise<void>;
+  close(): Promise<void>;
+}>;
 export interface Host {
   externalMcpPairing?(
     operation: "get" | "resume" | "revoke",
     request?: McpAuthorization,
   ): Promise<McpPairing | null>;
+  /** Serve streamed model requests with body transformations. Requires host.modelEndpoint. */
+  serveModelProxy?: (
+    upstream: string,
+    handler: (request: ModelProxyRequest) => Promise<ModelProxyResult>,
+  ) => Promise<HostModelProxy>;
   denyMcpAuthorization?(request: McpAuthorization): Promise<void>;
   runCommand(id: string, input?: string): Promise<string | null>;
   /** Starts a process the manifest declares in `host.processes`. It lives until
@@ -876,6 +893,74 @@ export class HostService extends Service implements Host, HostFileWrites {
           request,
         }).catch(rethrow),
     });
+  }
+
+  async serveModelProxy(
+    upstream: string,
+    handler: (request: ModelProxyRequest) => Promise<ModelProxyResult>,
+  ): Promise<HostModelProxy> {
+    const owner = this.ctx.pluginOwner;
+    if (!owner || !isTauri())
+      throw new Error("Model endpoints require a desktop plugin");
+    let handle: number | undefined;
+    let finish!: () => void;
+    const closed = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    type Event =
+      | { type: "request"; request: number; path: string; body: string }
+      | { type: "closed" };
+    const onEvent = new Channel<Event>((event) => {
+      if (event.type === "closed") {
+        finish();
+        return;
+      }
+      void (async () => {
+        let result: ModelProxyResult | null = null;
+        let failure: { code: string; plugin: string | null } | null = null;
+        try {
+          result = await handler({ path: event.path, body: event.body });
+        } catch (error) {
+          failure =
+            error instanceof ModelProxyFailure
+              ? { code: error.code, plugin: error.pluginId }
+              : { code: "callback_failed", plugin: null };
+          console.warn("Buzz model proxy callback failed", failure);
+        }
+        await invoke("plugin_model_proxy_reply", {
+          id: owner.id,
+          handle,
+          request: event.request,
+          body: typeof result === "string" ? result : null,
+          ...(result &&
+            typeof result !== "string" && {
+              response: result satisfies ModelProxyResponse,
+            }),
+          failure,
+        }).catch(() => {});
+      })();
+    });
+    const server = await invoke<{ handle: number; url: string }>(
+      "plugin_model_proxy_serve",
+      {
+        id: owner.id,
+        revision: owner.revision,
+        upstream,
+        onEvent,
+      },
+    );
+    handle = server.handle;
+    const close = () =>
+      invoke<void>("plugin_model_proxy_close", { id: owner.id, handle }).catch(
+        () => {},
+      );
+    try {
+      this.ctx.effect(() => () => void close(), "model proxy listener");
+    } catch (error) {
+      void close();
+      throw error;
+    }
+    return Object.freeze({ url: server.url, closed, close });
   }
 
   async denyMcpAuthorization(request: McpAuthorization) {

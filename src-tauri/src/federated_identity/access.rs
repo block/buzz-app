@@ -577,6 +577,111 @@ mod tests {
         manager.change("disable", "example.fi").unwrap();
         assert!(request("/api/list", BTreeMap::new()).await.is_err());
     }
+    // In CI's `host_request` lane, the one built with a federated identity server.
+    mod host_request {
+        use super::*;
+
+        #[tokio::test]
+        async fn bundled_builderlab_forwards_both_owner_welcome_routes() {
+            use super::super::super::{
+                config::Config,
+                tests::{record, Memory},
+            };
+            use std::io::{Read, Write};
+
+            // The build's own Builderlab server, whose authority and API base the
+            // bundled grant names. A build without one grants Builderlab nothing.
+            let Some(servers) =
+                option_env!("BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG").filter(|raw| !raw.is_empty())
+            else {
+                return;
+            };
+            let mut config = Config::parse_list(servers).unwrap().remove(0);
+            let routes = ["get-owner-welcome", "enqueue-owner-welcome"]
+                .map(|route| format!("{}v3/beekeeper/{route}", config.api_base_path));
+            let temp = tempfile::tempdir().unwrap();
+            let manager =
+                buzzodz_plugins::Manager::open(Some(temp.path().into()), "test", false).unwrap();
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            // Plain loopback wire fixture only, as in the 401 test below.
+            config.identity_origin = format!("http://{address}");
+            let server = std::thread::spawn(move || {
+                let mut paths = Vec::new();
+                for _ in 0..2 {
+                    let (mut socket, _) = listener.accept().unwrap();
+                    let mut buffer = [0u8; 4096];
+                    let count = socket.read(&mut buffer).unwrap();
+                    let request = String::from_utf8_lossy(&buffer[..count]);
+                    paths.push(request.split_whitespace().nth(1).unwrap().to_owned());
+                    socket
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+                        )
+                        .unwrap();
+                }
+                paths
+            });
+            let store = std::sync::Arc::new(Memory::default());
+            let host = FederatedIdentity::with_store(
+                Some(config),
+                "fingerprint".into(),
+                "account".into(),
+                store.clone(),
+            );
+            let session = record();
+            *store.raw.lock().unwrap() = Some(session.raw.clone());
+            {
+                let mut state = host.state();
+                state.snapshot.revision = session.record.revision.clone();
+                state.snapshot.status = super::super::super::Status::SignedIn;
+                state.session = Some(session.clone());
+            }
+            let app = tauri::test::mock_builder()
+                .manage(crate::PluginManager(Ok(manager)))
+                .manage(host)
+                .manage(Registrations::default())
+                .build(crate::app_context())
+                .unwrap();
+            let token = uuid::Uuid::new_v4().to_string();
+            federated_identity_register(
+                app.state(),
+                app.state(),
+                app.state(),
+                "block.builderlab".into(),
+                "bundled".into(),
+                token.clone(),
+            )
+            .await
+            .unwrap();
+            for path in &routes {
+                let response = federated_identity_request(
+                    app.state(),
+                    app.state(),
+                    app.state(),
+                    "block.builderlab".into(),
+                    "bundled".into(),
+                    token.clone(),
+                    session.record.revision.clone(),
+                    Request {
+                        path: path.clone(),
+                        method: "POST".into(),
+                        headers: BTreeMap::from([(
+                            "content-type".into(),
+                            "application/json".into(),
+                        )]),
+                        body: Some("{}".into()),
+                        ..Request::default()
+                    },
+                )
+                .await
+                .unwrap();
+                assert_eq!(response.status, 200);
+            }
+            assert_eq!(server.join().unwrap(), routes);
+        }
+    }
+
     #[tokio::test]
     async fn a_granted_401_asks_the_session_route_once_before_answering() {
         use super::super::tests::{adapter_with_status, at_adapter, record, Memory};

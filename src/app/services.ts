@@ -221,7 +221,7 @@ export function createServices() {
     localAgents.bind({
       snapshot: agents.local,
       subscribe: agents.subscribe,
-      refresh: () => agents.refresh(),
+      refresh: (options) => agents.refresh(options),
     }),
   );
   const notifications = new NotificationsService(

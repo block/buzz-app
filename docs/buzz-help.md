@@ -536,6 +536,12 @@ if that desktop app is up and running.
   it again to talk to it there.
 - **Your default agent** (your Bestie) answers new chats and `ask:` searches.
   Set it with **Make my bestie** in an agent's menu.
+- **Your first hosted agent** starts with **Getting started** instructions,
+  which you can edit or clear when you create it, and the name “My agent”. If
+  its provider supports it, the agent's first message in your DM asks what to
+  call it; reply “Call yourself Juniper” to rename it, then it offers one setup
+  step and asks before it acts. Without provider support the DM just opens.
+  Creating a first agent on two devices at once can still make two agents.
 - **Who agents answer.** An agent acts for its owner, the owner's other agents
   and the owner's workflows. Other people can talk to it, but it won't do work
   for them. Its owner's watches hear their messages the same whether or not

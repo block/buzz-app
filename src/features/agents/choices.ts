@@ -9,6 +9,7 @@ import {
   type IdentityArchives,
 } from "../relay/identity-archives";
 import { relayPartition } from "../relay/partition";
+import { providerNamed } from "./provider-name";
 
 /** Community evidence, not process readiness or permission to grant access. */
 export function sameCommunityAgents(
@@ -165,6 +166,8 @@ export function createAgentChoices({
     if (legacy.status === "ready")
       for (const row of legacy.identities)
         choices.set(row.pubkey, { ...row, managed: false });
+    // A followed provider name outranks the owner's record of the agent.
+    const named = providerNamed(scope);
     if (local?.status === "ready")
       for (const row of sameCommunityAgents(local.hosted ?? [], scope)) {
         choices.set(row.pubkey, {
@@ -172,6 +175,7 @@ export function createAgentChoices({
           name: row.name,
           ...(row.picture ? { avatar: row.picture } : {}),
           ...choices.get(row.pubkey),
+          ...(named.includes(row.pubkey) ? { name: row.name } : {}),
           managed: false,
           messageable: true,
           execution: "remote",
@@ -290,7 +294,7 @@ export function createAgentChoices({
       if (signal.aborted) return;
       await Promise.all([
         usesLegacy(source) ? library.refresh({ fresh }) : undefined,
-        usesLocal(source) ? native?.refresh() : undefined,
+        usesLocal(source) ? native?.refresh({ fresh }) : undefined,
         // Archive reads stay lazy; templates always need fresh evidence.
         source === "templates" || archives?.snapshot().status !== "idle"
           ? archives?.refresh()

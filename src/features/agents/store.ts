@@ -703,14 +703,21 @@ export type Unfinished = Readonly<{
   picture?: string;
   /** Provider-owned creation settings, retained only until setup succeeds. */
   config?: unknown;
+  /** Made as its owner's first agent in the community. */
+  firstAgent?: true;
 }>;
 export const UNFINISHED_KEY = "buzz.agents.unfinished.v1";
 
 /** Reads every unfinished setup, skipping any that is not one. */
 export function readUnfinished(storage: AgentStore): readonly Unfinished[] {
+  return parseUnfinished(storage.get(UNFINISHED_KEY));
+}
+
+/** The unfinished setups saved as `text`. */
+export function parseUnfinished(text: string | null): readonly Unfinished[] {
   let stored: unknown;
   try {
-    stored = JSON.parse(storage.get(UNFINISHED_KEY) ?? "null");
+    stored = JSON.parse(text ?? "null");
   } catch {
     return [];
   }
@@ -736,6 +743,7 @@ export function readUnfinished(storage: AgentStore): readonly Unfinished[] {
               ? { picture: agent.picture }
               : {}),
             ...(agent.config !== undefined ? { config: agent.config } : {}),
+            ...(agent.firstAgent === true ? { firstAgent: true as const } : {}),
           },
         ]
       : [],

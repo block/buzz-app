@@ -1,3 +1,4 @@
+import { followProviderName } from "../../features/agents/provider-name";
 import type { ReactNode } from "react";
 import type { PluginModule } from "../../plugins/api";
 import type { Navigation } from "../../features/navigation/controller";
@@ -17,6 +18,7 @@ import {
   PanelHeaderLabel,
 } from "../../shared/design-system/ui/PanelHeader";
 import { BestieChooser } from "./BestieChooser";
+import { rememberFirstAgent } from "./FirstAgentWelcome";
 import { PinnedBestie } from "./PinnedBestie";
 import { bestieRoute, bestieDetailRoute, bestieInlineRoute } from "./routes";
 import { onBestieMade } from "../agents/BestieChoice";
@@ -54,6 +56,15 @@ export const apply: PluginModule["apply"] = (ctx) => {
       rememberNewBestie(ctx.relay, ctx.agents, pubkey).catch((error) =>
         console.warn("Bestie's memory wasn't turned on", error),
       );
+    }),
+  );
+  // A first agent whose setup ends outside the chooser, as with Finish setup,
+  // still asks for its greeting once it is Bestie, and shows the name its
+  // provider gives it, which may already differ when another device made it.
+  ctx.effect(() =>
+    ctx.agents.onFirstAgent((scope, agent) => {
+      followProviderName(scope, agent);
+      return rememberFirstAgent(scope, agent);
     }),
   );
   ctx.pages.register({

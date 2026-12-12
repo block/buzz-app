@@ -1,3 +1,8 @@
+import {
+  AdoptExistingAgent,
+  pendingAdoption,
+  rememberAdoption,
+} from "../../features/agents/adopt-existing-agent";
 import { ProfilePanel } from "../profiles/ProfilePanel";
 import { createAgentMemories } from "../../features/agents/memory";
 import {
@@ -201,6 +206,7 @@ function setup(
     teams = [] as AgentsSnapshot["teams"],
     setupErrorAction = undefined as RegisteredAgentType["SetupErrorAction"],
     linkTab = false,
+    later = undefined as Agent | undefined,
   } = {},
 ) {
   let snapshot: AgentsSnapshot = {
@@ -212,6 +218,7 @@ function setup(
     teams,
   };
   const listeners = new Set<() => void>();
+  let appeared = false;
   const echoProvider = provider("ready", ({ onClose }) => (
     <>
       <p>Echo controls</p>
@@ -361,6 +368,12 @@ function setup(
       return () => listeners.delete(listener);
     },
     find: (pubkey: string) => snapshot.agents.find((a) => a.pubkey === pubkey),
+    refresh: vi.fn(async () => {
+      if (appeared && later && !snapshot.agents.includes(later)) {
+        snapshot = { ...snapshot, agents: [...snapshot.agents, later] };
+        for (const listener of listeners) listener();
+      }
+    }),
     relay: () => undefined,
     handle: () => undefined,
     canConnectExternal: () => false,
@@ -381,7 +394,10 @@ function setup(
       for (const listener of listeners) listener();
       return created;
     }),
-    finish: vi.fn(async (_: string) => created),
+    finish: vi.fn(
+      async (_: string, _replaced?: (pubkey: string) => void) => created,
+    ),
+    onFirstAgent: () => () => {},
     portable: vi.fn(discover),
     port: vi.fn(async () => ({ agent: created, notes: [] })),
     portTeam: vi.fn(
@@ -588,6 +604,9 @@ function setup(
     notify,
     relay,
     held,
+    appear: () => {
+      appeared = true;
+    },
     ...view,
   };
 }
@@ -1344,6 +1363,44 @@ it("makes a new agent in the create dialog and goes straight to building it", as
   });
   expect(await screen.findByRole("tab", { name: "Settings" })).toBeVisible();
   expect(screen.getByRole("heading", { name: "Nova" })).toBeInTheDocument();
+});
+
+it("opens the agent from another device instead of making one when the provider names it", async () => {
+  const user = userEvent.setup();
+  const far: Agent = { ...agent("Far", 3), place: "elsewhere", attention: {} };
+  const { agents } = setup([agent("Ada", 1), far]);
+  agents.create.mockRejectedValueOnce(new AdoptExistingAgent(far.pubkey));
+  await user.click(screen.getByRole("button", { name: "New agent" }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Create a new agent" }),
+  );
+  await user.type(screen.getByLabelText("Name"), "Nova");
+  await user.click(screen.getByRole("button", { name: "Create agent" }));
+  expect(await screen.findByText(/another of your devices/)).toBeVisible();
+  expect(screen.queryByRole("dialog", { name: "Create agent" })).toBeNull();
+  expect(agents.create).toHaveBeenCalledTimes(1);
+});
+
+it("loads the agent from another device before closing creation, and keeps creation open while it is missing", async () => {
+  const user = userEvent.setup();
+  const far: Agent = { ...agent("Far", 3), place: "elsewhere", attention: {} };
+  const { agents, appear } = setup([agent("Ada", 1)], { later: far });
+  agents.create.mockRejectedValue(new AdoptExistingAgent(far.pubkey));
+  await user.click(screen.getByRole("button", { name: "New agent" }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Create a new agent" }),
+  );
+  await user.type(screen.getByLabelText("Name"), "Nova");
+  await user.click(screen.getByRole("button", { name: "Create agent" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "isn't available here yet",
+  );
+  expect(screen.getByRole("dialog", { name: "Create agent" })).toBeVisible();
+  appear();
+  await user.click(screen.getByRole("button", { name: "Create agent" }));
+  expect(await screen.findByText(/another of your devices/)).toBeVisible();
+  expect(screen.queryByRole("dialog", { name: "Create agent" })).toBeNull();
+  expect(agents.refresh).toHaveBeenCalledWith({ fresh: true });
 });
 
 it("stays on the grid when the new agent belongs to a community no longer shown", async () => {
@@ -3665,7 +3722,7 @@ it("shows an agent on another device read-only, and offers only Finish setup and
     screen.getByRole("button", { name: "Delete agent" }),
   ).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Finish setup" }));
-  expect(agents.finish).toHaveBeenCalledWith(sky.pubkey);
+  expect(agents.finish).toHaveBeenCalledWith(sky.pubkey, expect.any(Function));
   const alert = await screen.findByRole("alert");
   expect(alert).toHaveTextContent("Setup was refused");
   await user.click(
@@ -3676,22 +3733,152 @@ it("shows an agent on another device read-only, and offers only Finish setup and
   expect(screen.getByRole("grid")).toBeInTheDocument();
 });
 
-it("moves focus from Finish setup to the first tab once the setup finishes", async () => {
+it.each(["itself", "its replacement", "another device's first agent"])(
+  "moves focus from Finish setup to the first tab of the agent it ends on: %s",
+  async (outcome) => {
+    const user = userEvent.setup();
+    const sky: Agent = { ...agent("Sky", 4), place: "hosted", attention: {} };
+    const finished: Agent =
+      outcome === "itself" ? sky : { ...agent("Sea", 5), place: "hosted" };
+    const { agents, show } = setup([{ ...sky, unfinished: true }]);
+    agents.finish.mockImplementationOnce(async (_, replaced) => {
+      if (outcome === "its replacement") {
+        show([{ ...finished, unfinished: true }]);
+        replaced?.(finished.pubkey);
+        await Promise.resolve();
+      }
+      show([finished]);
+      if (outcome === "another device's first agent")
+        throw new AdoptExistingAgent(finished.pubkey);
+      return finished;
+    });
+    await user.click(screen.getByText("Sky"));
+    screen.getByRole("button", { name: "Finish setup" }).focus();
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("tab", { name: "Reply" })).toHaveFocus();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  },
+);
+
+it("keeps Finish setup on its replacement while it runs, showing a failure there to try again", async () => {
   const user = userEvent.setup();
-  const finished: Agent = {
-    ...agent("Sky", 4),
-    place: "hosted",
-    attention: {},
-  };
-  const { agents, show } = setup([{ ...finished, unfinished: true }]);
-  agents.finish.mockImplementationOnce(async () => {
-    show([finished]);
-    return finished;
+  const sky: Agent = { ...agent("Sky", 4), place: "hosted", unfinished: true };
+  const sea: Agent = { ...agent("Sea", 5), place: "hosted", unfinished: true };
+  const { agents, show } = setup([sky]);
+  agents.finish.mockImplementationOnce(async (_, replaced) => {
+    show([sea]);
+    replaced?.(sea.pubkey);
+    await Promise.resolve();
+    throw new Error("Activation failed");
   });
   await user.click(screen.getByText("Sky"));
-  screen.getByRole("button", { name: "Finish setup" }).focus();
-  await user.keyboard("{Enter}");
-  expect(await screen.findByRole("tab", { name: "Reply" })).toHaveFocus();
+  await user.click(screen.getByRole("button", { name: "Finish setup" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Activation failed",
+  );
+  await user.click(screen.getByRole("button", { name: "Finish setup" }));
+  expect(agents.finish).toHaveBeenLastCalledWith(
+    sea.pubkey,
+    expect.any(Function),
+  );
+});
+
+describe("when saving Finish setup's replacement fails", () => {
+  const sky: Agent = { ...agent("Sky", 4), place: "hosted", unfinished: true };
+  const sea: Agent = { ...agent("Sea", 5), place: "hosted", unfinished: true };
+  const failure = "Could not save the replacement";
+  const start = (others: Agent[] = []) => {
+    let fail = () => {};
+    const released = new Promise<void>((resolve) => {
+      fail = resolve;
+    });
+    const view = setup([sky, ...others]);
+    view.agents.finish.mockImplementationOnce(async (_, replaced) => {
+      view.show([sea, ...others]);
+      replaced?.(sea.pubkey);
+      await released;
+      view.show([sky, ...others]);
+      throw new Error(failure);
+    });
+    return { ...view, fail };
+  };
+  const retry = async (
+    user: ReturnType<typeof userEvent.setup>,
+    agents: ReturnType<typeof setup>["agents"],
+  ) => {
+    await user.click(screen.getByRole("button", { name: "Finish setup" }));
+    expect(agents.finish).toHaveBeenLastCalledWith(
+      sky.pubkey,
+      expect.any(Function),
+    );
+  };
+
+  it("returns to the original setup with the error and a retry", async () => {
+    const user = userEvent.setup();
+    const { agents, fail } = start();
+    await user.click(screen.getByText("Sky"));
+    await user.click(screen.getByRole("button", { name: "Finish setup" }));
+    fail();
+    expect(await screen.findByRole("alert")).toHaveTextContent(failure);
+    await retry(user, agents);
+  });
+
+  it("keeps another agent the owner chose meanwhile, and shows the error when the original is reopened", async () => {
+    const user = userEvent.setup();
+    const other: Agent = { ...agent("Other", 6), place: "hosted" };
+    const { agents, fail } = start([other]);
+    await user.click(screen.getByText("Sky"));
+    await user.click(screen.getByRole("button", { name: "Finish setup" }));
+    await user.click(screen.getByText("Other"));
+    fail();
+    const reopened = await screen.findByText("Sky");
+    expect(
+      screen.queryByRole("button", { name: "Finish setup" }),
+    ).not.toBeInTheDocument();
+    await user.click(reopened);
+    expect(await screen.findByRole("alert")).toHaveTextContent(failure);
+    await retry(user, agents);
+  });
+});
+
+it("keeps the panel on the latest saved setup, with its error, when a second replacement fails to save", async () => {
+  const user = userEvent.setup();
+  const sky: Agent = { ...agent("Sky", 4), place: "hosted", unfinished: true };
+  const sea: Agent = { ...agent("Sea", 5), place: "hosted", unfinished: true };
+  const reef: Agent = {
+    ...agent("Reef", 6),
+    place: "hosted",
+    unfinished: true,
+  };
+  const { agents, show } = setup([sky]);
+  agents.finish
+    .mockImplementationOnce(async (_, replaced) => {
+      show([sea]);
+      replaced?.(sea.pubkey);
+      await Promise.resolve();
+      throw new Error("Activation failed");
+    })
+    .mockImplementationOnce(async (_, replaced) => {
+      show([reef]);
+      replaced?.(reef.pubkey);
+      await Promise.resolve();
+      show([sea]);
+      throw new Error("Could not save the replacement");
+    });
+  await user.click(screen.getByText("Sky"));
+  await user.click(screen.getByRole("button", { name: "Finish setup" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Activation failed",
+  );
+  await user.click(screen.getByRole("button", { name: "Finish setup" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Could not save the replacement",
+  );
+  await user.click(screen.getByRole("button", { name: "Finish setup" }));
+  expect(agents.finish).toHaveBeenLastCalledWith(
+    sea.pubkey,
+    expect.any(Function),
+  );
 });
 
 it("keeps a failed Delete's agent and its warning on screen", async () => {
@@ -6799,6 +6986,183 @@ it("opens Create agent from an agent card's link and retires the link's visits w
     expect(
       matches({ ...routed, route: { version: 1, params: { card: "occam" } } }),
     ).toBe(false);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps an adoption pending while Keep editing leaves its winner unopened, and ends it once the winner opens", async () => {
+  const user = userEvent.setup();
+  const far: Agent = { ...agent("Far", 3), place: "elsewhere", attention: {} };
+  const { agents } = setup([agent("Ada", 1), far], { dirtySettings: true });
+  const pending = ["target", "subject", "Nova", "wss://c.example"] as const;
+  const winner = new AdoptExistingAgent(far.pubkey, "request-1");
+  rememberAdoption(pending, winner.pubkey, winner.request ?? "");
+  agents.create.mockRejectedValue(winner);
+  const grid = screen.getByRole("grid", { name: "Agents" });
+  await user.click(within(grid).getByText("Ada"));
+  await user.type(screen.getByRole("textbox", { name: "Reply" }), "!");
+  const create = async () => {
+    await user.click(screen.getByRole("button", { name: "New agent" }));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Create a new agent" }),
+    );
+    await user.type(screen.getByLabelText("Name"), "Nova");
+    await user.click(screen.getByRole("button", { name: "Create agent" }));
+  };
+  await create();
+  const asked = await screen.findByRole("alertdialog", {
+    name: "Discard changes?",
+  });
+  await user.click(within(asked).getByRole("button", { name: "Keep editing" }));
+  expect(pendingAdoption(pending)).toMatchObject({ pubkey: far.pubkey });
+
+  await create();
+  const again = await screen.findByRole("alertdialog", {
+    name: "Discard changes?",
+  });
+  await user.click(
+    within(again).getByRole("button", { name: "Discard changes" }),
+  );
+  expect(await screen.findByText(/another of your devices/)).toBeVisible();
+  expect(pendingAdoption(pending)).toBeUndefined();
+});
+
+it("asks the winner's provider to end its pending adoption once the winner's own card opens it", async () => {
+  const user = userEvent.setup();
+  const opened = vi.fn();
+  const far: Agent = {
+    ...agent("Far", 3),
+    type: "test/cloud",
+    place: "elsewhere",
+    attention: {},
+  };
+  const { types } = setup([agent("Ada", 1), far]);
+  types.push({
+    ...types[0],
+    key: "test/cloud",
+    title: "Cloud",
+    remote: { opened },
+  } as unknown as RegisteredAgentType);
+  await user.click(screen.getByText("Ada"));
+  expect(opened).not.toHaveBeenCalled();
+  await user.click(screen.getByText("Far"));
+  expect(await screen.findByRole("heading", { name: "Far" })).toBeVisible();
+  expect(opened).toHaveBeenCalledWith({
+    pubkey: far.pubkey,
+    community: far.relay,
+  });
+});
+
+it("ends the pending adoption once Finish setup opens the winner another device made", async () => {
+  const user = userEvent.setup();
+  const sky: Agent = { ...agent("Sky", 4), place: "hosted", unfinished: true };
+  const far: Agent = { ...agent("Far", 3), place: "elsewhere", attention: {} };
+  const { agents } = setup([sky, far]);
+  const pending = ["target", "subject", "Sky", "wss://c.example"] as const;
+  const winner = new AdoptExistingAgent(far.pubkey, "request-1");
+  rememberAdoption(pending, winner.pubkey, "request-1");
+  agents.finish.mockRejectedValueOnce(winner);
+  await user.click(screen.getByText("Sky"));
+  await user.click(screen.getByRole("button", { name: "Finish setup" }));
+  expect(await screen.findByRole("heading", { name: "Far" })).toBeVisible();
+  expect(pendingAdoption(pending)).toBeUndefined();
+});
+
+it("keeps the pending adoption when the owner switched panels while Finish setup recovered its winner", async () => {
+  const user = userEvent.setup();
+  const sky: Agent = { ...agent("Sky", 4), place: "hosted", unfinished: true };
+  const far: Agent = { ...agent("Far", 3), place: "elsewhere", attention: {} };
+  const { agents } = setup([sky, far, agent("Ada", 1)]);
+  const pending = ["target", "subject", "Sky", "wss://c.example"] as const;
+  const winner = new AdoptExistingAgent(far.pubkey, "request-1");
+  rememberAdoption(pending, winner.pubkey, "request-1");
+  let recovered!: () => void;
+  agents.finish.mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        recovered = () => reject(winner);
+      }),
+  );
+  await user.click(screen.getByText("Sky"));
+  await user.click(screen.getByRole("button", { name: "Finish setup" }));
+  await user.click(screen.getByText("Ada"));
+  expect(await screen.findByRole("heading", { name: "Ada" })).toBeVisible();
+  await act(async () => recovered());
+  expect(screen.getByRole("heading", { name: "Ada" })).toBeVisible();
+  expect(pendingAdoption(pending)).toMatchObject({ pubkey: far.pubkey });
+});
+
+it("keeps an adoption pending through an agent card's creation until the agent from another device is opened", async () => {
+  const user = userEvent.setup();
+  const base = {
+    version: 1,
+    kind: "page",
+    pluginId: "buzz.agents",
+    pageId: "agents",
+    scope: null,
+  } as const;
+  const routed = {
+    ...base,
+    route: { version: 1, params: { card: "tinker" } },
+  } as const;
+  const navigator = {
+    snapshot: () => ({ entry: { id: "card", target: routed } }),
+    open: vi.fn(),
+    dismiss: vi.fn(),
+  } as unknown as Navigation;
+  const navigation: PageNavigation = {
+    entryId: "card",
+    openingId: "card",
+    target: routed,
+    signal: new AbortController().signal,
+    focus: "content",
+    position: () => undefined,
+    savePosition() {},
+    passThrough: () => () => {},
+    forSession: () => navigation,
+    resolve: () => true,
+    complete: () => true,
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json({
+        id: "tinker",
+        name: "Tinker",
+        avatarUrl: "https://cdn.example/tinker/avatar.png",
+        instructions: "You are Tinker.",
+      }),
+    ),
+  );
+  try {
+    const far: Agent = {
+      ...agent("Far", 3),
+      place: "elsewhere",
+      attention: {},
+    };
+    const { agents, appear } = setup([agent("Ada", 1)], {
+      later: far,
+      page: { navigator, navigation },
+    });
+    const winner = new AdoptExistingAgent(far.pubkey, "request-1");
+    const pending = ["target", "subject", "Tinker", "wss://c.example"] as const;
+    rememberAdoption(pending, winner.pubkey, "request-1");
+    agents.create.mockRejectedValue(winner);
+    const dialog = await screen.findByRole("dialog", { name: "Create agent" });
+    await user.click(
+      within(dialog).getByRole("button", { name: "Create agent" }),
+    );
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "isn't available here yet",
+    );
+    expect(pendingAdoption(pending)).toMatchObject({ pubkey: far.pubkey });
+    appear();
+    await user.click(
+      within(dialog).getByRole("button", { name: "Create agent" }),
+    );
+    expect(await screen.findByText(/another of your devices/)).toBeVisible();
+    expect(pendingAdoption(pending)).toBeUndefined();
   } finally {
     vi.unstubAllGlobals();
   }

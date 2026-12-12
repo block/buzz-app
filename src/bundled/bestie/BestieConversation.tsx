@@ -71,6 +71,8 @@ import { flushSync } from "react-dom";
 import { PanelWorkspace } from "../../features/panels/PanelWorkspace";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
+import type { Agents } from "../../features/agents/service";
+import { useAgent } from "../../features/agents/react";
 import { GearIcon, SidebarRightIcon } from "../../shared/design-system/icons";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
@@ -83,7 +85,12 @@ import {
   bestieInlineRoute,
   bestieInlineTarget,
 } from "./routes";
-import { FirstAgentWelcome, useFirstAgentWelcome } from "./FirstAgentWelcome";
+import {
+  FirstAgentWelcome,
+  useFirstAgentWelcome,
+  useProviderGreets,
+} from "./FirstAgentWelcome";
+import { useOwnerWelcome } from "./owner-welcome";
 import styles from "./PinnedBestie.module.css";
 
 /** Bestie owns its pinned destination; Messages owns conversation tabs and readers. */
@@ -96,6 +103,7 @@ export function BestieConversation({
   navigation,
   channel,
   agent,
+  agents,
   community,
   icon,
 }: {
@@ -107,11 +115,23 @@ export function BestieConversation({
   navigation?: PageNavigation | undefined;
   channel: ChannelSummary;
   agent: { pubkey: string; name: string; picture?: string | undefined };
+  agents: Agents;
   community?: string | undefined;
   icon: ReactNode;
 }) {
   const bestie = agent.name;
   const welcome = useFirstAgentWelcome(scope, agent.pubkey, channel.id);
+  const greets = useProviderGreets(scope, agent.pubkey);
+  const remote = useAgent(agents, agent.pubkey)?.type?.remote?.welcome;
+  const provider = greets ? remote : undefined;
+  useOwnerWelcome({
+    session,
+    scope,
+    community,
+    agent: agent.pubkey,
+    channel: channel.cached ? undefined : channel.id,
+    welcome: provider,
+  });
   const settingsTrigger = useRef<HTMLButtonElement>(null);
   const membersTrigger = useRef<HTMLElement | null>(null);
   const [membersOpen, setMembersOpen] = useState(false);
@@ -755,7 +775,7 @@ export function BestieConversation({
                                 <MessageManagementStatus />
                                 <ChannelBody
                                   intro={
-                                    welcome ? (
+                                    welcome && !provider ? (
                                       <FirstAgentWelcome
                                         name={bestie}
                                         picture={agent.picture}

@@ -48,6 +48,7 @@ import type {
   AgentUpdateRequest,
 } from "../../features/agents/service";
 import { compactAt } from "../../features/agents/compact-at";
+import { AdoptExistingAgent } from "../../features/agents/adopt-existing-agent";
 import { AgentSaveFooter } from "../../features/agents/AgentSaveButton";
 import {
   applySettingsProposal,
@@ -293,6 +294,11 @@ export function AgentCreateDialog({
   onCreate,
   update,
   openSettings,
+  hostedInstructions,
+  hostedName,
+  firstAgent,
+  onAdopted,
+  onCreating,
 }: {
   agents: Agents;
   types: readonly RegisteredAgentType[];
@@ -305,6 +311,21 @@ export function AgentCreateDialog({
   onCreate?(input: NewAgent): Promise<Agent>;
   /** Opens a Settings section, such as Agent setup. */
   openSettings?: ((section: string) => void) | undefined;
+  /** Instructions a new agent starts with on a remote (hosted) harness when
+   * nothing else supplies them. */
+  hostedInstructions?: string | undefined;
+  /** A name a new agent starts with when the form opens on a remote (hosted)
+   * harness and nothing else supplies one. */
+  hostedName?: string | undefined;
+  /** Makes this the owner's first agent, which a hosted provider may reserve
+   * per owner and community; a local harness ignores it. */
+  firstAgent?: true | undefined;
+  /** Called, instead of showing an error, when the provider already has an
+   * agent for this first one, with its key. The dialog is then done, unless
+   * this rejects, which keeps it open to try again. */
+  onAdopted?(adopted: AdoptExistingAgent): void | Promise<void>;
+  /** Called as creation starts, before anything is sent. */
+  onCreating?(): void;
   /** Edits `agent` instead, starting from its settings with the request's
    * changes. */
   update?: Readonly<{
@@ -318,11 +339,6 @@ export function AgentCreateDialog({
   const [open, setOpen] = useState(true);
   const [settingsActions, setSettingsActions] = useState<HTMLDivElement | null>(
     null,
-  );
-  const [name, setName] = useState(
-    update
-      ? (update.request.name ?? update.agent.name)
-      : (request?.name ?? draft?.name ?? ""),
   );
   const [avatar, setAvatar] = useState<AvatarSelection>(() => {
     const picture = update
@@ -352,6 +368,22 @@ export function AgentCreateDialog({
   const type =
     choices.find((item) => item.key === typeKey) ??
     (reviewingSettings ? undefined : types[0]);
+  const [name, setName] = useState(
+    update
+      ? (update.request.name ?? update.agent.name)
+      : (request?.name ??
+          draft?.name ??
+          (type?.remote ? hostedName : undefined) ??
+          ""),
+  );
+  const nameTyped = useRef(false);
+  /** The agent the provider named in place of a new one, kept while adopting it
+   * fails, so the next try of the same request adopts it again instead of
+   * creating another. An edited form is another request, and leaves it to the
+   * pending adoption that recovers it. */
+  const adopted = useRef<{ agent: AdoptExistingAgent; request: string }>(
+    undefined,
+  );
   const migration = (item: RegisteredAgentType | undefined) => {
     if (!edited || !item || item.key === edited.type) return undefined;
     try {
@@ -362,11 +394,16 @@ export function AgentCreateDialog({
   };
   /** The agent's settings in `item`, or a new agent's defaults, with the
    * requested instructions. */
+  const hostedEdited = useRef(false);
   const seed = (item: RegisteredAgentType | undefined, initial = true) => {
     if (!update) {
       const config = startingConfig(item);
       const instructions =
-        (initial ? request?.instructions : undefined) ?? draft?.instructions;
+        (initial ? request?.instructions : undefined) ??
+        draft?.instructions ??
+        (item?.remote && !hostedEdited.current
+          ? hostedInstructions
+          : undefined);
       return instructions && item?.adopt
         ? item.adopt({ instructions }, config)
         : config;
@@ -463,6 +500,16 @@ export function AgentCreateDialog({
       // Keeping the text keeps what was thrown with it.
       return text === shown.text ? shown : { text };
     });
+  // The provider named an agent from another device and no one took it on, so
+  // creating again would only make a second agent.
+  const [existing, setExisting] = useState(false);
+  // What a first agent's creation checks before it sends a request late.
+  const wanted = useRef<AbortController>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    wanted.current = controller;
+    return () => controller.abort();
+  }, []);
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [configurationReady, setConfigurationReady] = useState(false);
   const avatarRef = useRef<AvatarPrepare>(null);
@@ -516,6 +563,7 @@ export function AgentCreateDialog({
   const [settingUp, setSettingUp] = useState(false);
   const setUpButton = useRef<HTMLButtonElement>(null);
   const canCreate =
+    !existing &&
     admission.state === "open" &&
     (!Configuration || configurationReady || picked);
   const close = () => setOpen(false);
@@ -533,12 +581,26 @@ export function AgentCreateDialog({
   /** `item`'s config for the agent, carrying the owner's edits, including an
    * explicit clear, across harnesses. */
   const carried = (item: RegisteredAgentType) => {
-    // A creation request seeds only the first harness, not later choices.
-    const next = seed(item, false);
     const kept =
       update || !type?.carry ? undefined : type.carry(config).instructions;
+    // An owner's edit or clear of hosted instructions outlasts harness
+    // choices. A type that carries nothing shows no edit.
+    if (
+      hostedInstructions &&
+      type?.remote &&
+      type.carry &&
+      kept !== hostedInstructions
+    )
+      hostedEdited.current = true;
+    // A creation request seeds only the first harness, not later choices.
+    const next = seed(item, false);
+    // Unedited hosted instructions stay with hosted harnesses.
+    if (hostedInstructions && kept === hostedInstructions) return next;
     const instructions =
-      kept || ((draft || request) && type?.carry ? "" : undefined);
+      kept ||
+      ((draft || request || hostedEdited.current) && type?.carry
+        ? ""
+        : undefined);
     return instructions !== undefined && item.adopt
       ? item.adopt({ instructions }, next)
       : next;
@@ -558,6 +620,8 @@ export function AgentCreateDialog({
     restoreHarnessFocus.current = item.key;
     setConfigurationReady(false);
     chooseModel(item, carried(item));
+    if (item.remote && hostedName && !name && !nameTyped.current)
+      setName(hostedName);
   };
   /** Automatic, or the harness and model chosen manually. */
   const chooseAutomatic = (on: boolean) => {
@@ -599,6 +663,26 @@ export function AgentCreateDialog({
     }
     if (!update && type.remote && !introduced) {
       setShowRemoteIntro(true);
+      return;
+    }
+    const request = JSON.stringify([
+      type.key,
+      name.trim(),
+      liveCommunity.current ?? null,
+      (settings ? settings.config : config) ?? null,
+    ]);
+    if (adopted.current?.request !== request) adopted.current = undefined;
+    if (adopted.current && onAdopted) {
+      setPending(true);
+      setError("");
+      try {
+        await onAdopted(adopted.current.agent);
+        adopted.current = undefined;
+      } catch (adopting) {
+        setFailure({ text: message(adopting), thrown: adopting });
+      } finally {
+        setPending(false);
+      }
       return;
     }
     setPending(true);
@@ -659,6 +743,10 @@ export function AgentCreateDialog({
         type: type.key,
         name: name.trim(),
         ...(picture ? { picture } : {}),
+        ...(firstAgent && type.remote ? { firstAgent } : {}),
+        ...(firstAgent && type.remote && wanted.current
+          ? { signal: wanted.current.signal }
+          : {}),
         ...(settings
           ? { config: settings.config }
           : config !== undefined
@@ -671,7 +759,8 @@ export function AgentCreateDialog({
             : {}),
       };
       if (update) await update.onSave(input);
-      else
+      else {
+        onCreating?.();
         onCreated(
           await (onCreate
             ? onCreate(input)
@@ -680,8 +769,22 @@ export function AgentCreateDialog({
                 ...(scope ? { community: scope } : {}),
               })),
         );
+      }
     } catch (reason) {
+      if (reason instanceof AdoptExistingAgent && onAdopted) {
+        adopted.current = { agent: reason, request };
+        try {
+          await onAdopted(reason);
+          adopted.current = undefined;
+        } catch (adopting) {
+          setFailure({ text: message(adopting), thrown: adopting });
+        } finally {
+          setPending(false);
+        }
+        return;
+      }
       setPending(false);
+      if (reason instanceof AdoptExistingAgent) setExisting(true);
       if (settings) throw reason;
       setFailure({ text: message(reason), thrown: reason });
     }
@@ -957,6 +1060,7 @@ export function AgentCreateDialog({
                       : undefined
                   }
                   onChange={(event) => {
+                    nameTyped.current = true;
                     setName(event.target.value);
                     namePrompt.named(event.target.value);
                     setDirty(true);

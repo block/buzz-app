@@ -11,20 +11,60 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AgentChoicesSnapshot } from "../../features/agents/choices";
+import {
+  AdoptExistingAgent,
+  adoptionOpened,
+  pendingAdoption,
+  rememberAdoption,
+} from "../../features/agents/adopt-existing-agent";
 import type { Agent, Agents } from "../../features/agents/service";
 import type { RelaySession } from "../../features/relay/session";
+import {
+  chooseDefaultAgent,
+  clearDefaultAgent,
+} from "../../features/solo/default-agent";
 import { useFirstAgentWelcome } from "./FirstAgentWelcome";
 import { BestieChooser } from "./BestieChooser";
+import { readView } from "../../shared/view-state";
+import { welcomedChat } from "./chat";
+import { FIRST_AGENT_NAME, ONBOARDING_INSTRUCTIONS } from "./onboarding";
 
 vi.mock("../agents/AgentCreateDialog", () => ({
   AgentCreateDialog: ({
     onCreated,
+    onAdopted,
+    onCreating,
+    hostedInstructions,
+    hostedName,
+    firstAgent,
   }: {
     onCreated(agent: { pubkey: string }): void;
+    onAdopted?(adopted: AdoptExistingAgent): void;
+    onCreating?(): void;
+    hostedInstructions?: string;
+    hostedName?: string;
+    firstAgent?: true;
   }) => (
-    <button type="button" onClick={() => onCreated({ pubkey: pollen })}>
-      Finish creation
-    </button>
+    <>
+      <button
+        type="button"
+        data-hosted-instructions={hostedInstructions}
+        data-hosted-name={hostedName}
+        data-first-agent={firstAgent}
+        onClick={() => onCreated({ pubkey: pollen })}
+      >
+        Finish creation
+      </button>
+      <button type="button" onClick={() => onCreating?.()}>
+        Start creation
+      </button>
+      <button
+        type="button"
+        onClick={() => onAdopted?.(new AdoptExistingAgent(pollen, "request-1"))}
+      >
+        Adopt existing
+      </button>
+    </>
   ),
 }));
 
@@ -35,6 +75,7 @@ afterEach(() => {
 
 const pollen = "b".repeat(64);
 const instruction = "Choose an eligible agent or create a new one:";
+const scope = "community:viewer";
 
 function deferred() {
   let resolve!: () => void;
@@ -44,10 +85,17 @@ function deferred() {
   return { promise, resolve };
 }
 
+const claim = { agent: pollen, channel: "dm", state: "pending" };
+const welcomeType = (read: () => Promise<typeof claim | undefined>) => ({
+  key: "test/hosted",
+  remote: { welcome: { claim: vi.fn(read), enqueue: vi.fn() } },
+});
+
 function fixture(
   write: (agent: string | null) => Promise<void>,
   initial = [{ pubkey: pollen, name: "Pollen", managed: true }],
   place: Agent["place"] = "here",
+  types: readonly unknown[] = empty,
 ) {
   let selectable = initial;
   const listeners = new Set<() => void>();
@@ -85,8 +133,8 @@ function fixture(
   const agents = {
     subscribe: () => () => {},
     snapshot: () => undefined,
-    types: () => empty,
-    find: (pubkey: string) => ({ pubkey, place }),
+    types: () => types,
+    find: (pubkey: string) => ({ pubkey, place, type: "test/hosted" }),
   } as unknown as Agents;
   return {
     session,
@@ -102,7 +150,8 @@ function fixture(
       render(
         <BestieChooser
           session={session}
-          scope="community:viewer"
+          scope={scope}
+          community="https://community.example"
           agents={agents}
         />,
       ),
@@ -279,11 +328,18 @@ it("keeps a remote choice open for retry after a save fails", async () => {
 });
 
 it("warns after creating a hosted agent without automatically saving it as Bestie", async () => {
-  const f = fixture(async () => {}, undefined, "hosted");
+  const type = welcomeType(async () => claim);
+  const f = fixture(async () => {}, undefined, "hosted", [type]);
   f.mount();
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: "Create agent" }));
-  await user.click(screen.getByRole("button", { name: "Finish creation" }));
+  const finish = screen.getByRole("button", { name: "Finish creation" });
+  // Only a first agent starts with onboarding instructions and a name.
+  expect(finish).not.toHaveAttribute("data-hosted-instructions");
+  expect(finish).not.toHaveAttribute("data-hosted-name");
+  expect(finish).not.toHaveAttribute("data-first-agent");
+  expect(type.remote.welcome.claim).not.toHaveBeenCalled();
+  await user.click(finish);
   await screen.findByRole("alertdialog", {
     name: "Use Pollen as your bestie?",
   });
@@ -359,7 +415,569 @@ it("offers first-agent setup only after a complete successful inventory read", a
   ).not.toBeInTheDocument();
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: "Create an agent" }));
-  expect(screen.getByRole("button", { name: "Finish creation" })).toBeVisible();
+  const finish = screen.getByRole("button", { name: "Finish creation" });
+  expect(finish).toBeVisible();
+  expect(finish).toHaveAttribute(
+    "data-hosted-instructions",
+    ONBOARDING_INSTRUCTIONS,
+  );
+  expect(finish).toHaveAttribute("data-hosted-name", FIRST_AGENT_NAME);
+  expect(finish).toHaveAttribute("data-first-agent", "true");
+  expect(f.session.mainAgent?.write).not.toHaveBeenCalled();
+});
+
+const appearsOnRead = (f: ReturnType<typeof fixture>, read: number) => {
+  let reads = 0;
+  vi.mocked(f.session.agentChoices.refresh).mockImplementation(async () => {
+    if (++reads < read) return;
+    const pollenChoice = [{ pubkey: pollen, name: "Pollen", managed: true }];
+    act(() => f.update({ selectable: pollenChoice, identities: pollenChoice }));
+  });
+  return () => reads;
+};
+const slow = { timeout: 5_000 };
+
+it("opens the agent another device claimed, even if it appears only on a later read, instead of creating a second", async () => {
+  const type = welcomeType(async () => claim);
+  const f = fixture(async () => {}, [], "hosted", [type]);
+  const reads = appearsOnRead(f, 2);
+  f.mount();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Create an agent" }));
+  await screen.findByRole(
+    "alertdialog",
+    { name: "Use Pollen as your bestie?" },
+    slow,
+  );
+  expect(reads()).toBe(2);
+  expect(type.remote.welcome.claim).toHaveBeenCalledWith(
+    expect.objectContaining({ community: "wss://community.example" }),
+  );
+  expect(
+    screen.queryByRole("button", { name: "Finish creation" }),
+  ).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Use as bestie" }));
+  await waitFor(() =>
+    expect(f.session.mainAgent?.write).toHaveBeenCalledWith(pollen),
+  );
+  // Its greeting is in the claimed DM, which Bestie prefers once it verifies.
+  expect(welcomedChat(scope, pollen)).toBe(claim.channel);
+});
+
+it("saves the claimed agent's greeted DM before a manual choice of it is kept", async () => {
+  const type = welcomeType(async () => claim);
+  const retire = vi.fn();
+  Object.assign(type.remote, { retire });
+  const f = fixture(async () => {}, [], "hosted", [type]);
+  appearsOnRead(f, 2);
+  const set = Storage.prototype.setItem;
+  const full = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key, value) {
+      if (key.includes("bestie-owner-welcome")) throw new Error("full");
+      return set.call(this, key, value);
+    });
+  f.mount();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Create an agent" }));
+  expect(await screen.findByRole("alert", {}, slow)).toHaveTextContent(
+    "couldn’t be saved",
+  );
+  const confirm = () =>
+    user.click(
+      within(
+        screen.getByRole("alertdialog", { name: "Use Pollen as your bestie?" }),
+      ).getByRole("button", { name: "Use as bestie" }),
+    );
+  await user.click(screen.getByRole("combobox", { name: instruction }));
+  await user.click(await screen.findByRole("option", { name: /^Pollen / }));
+  await confirm();
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "couldn’t be saved",
+  );
+  expect(f.session.mainAgent?.write).not.toHaveBeenCalledWith(pollen);
+  expect(retire).not.toHaveBeenCalled();
+
+  full.mockRestore();
+  await confirm();
+  await waitFor(() =>
+    expect(f.session.mainAgent?.write).toHaveBeenCalledWith(pollen),
+  );
+  expect(welcomedChat(scope, pollen)).toBe(claim.channel);
+});
+
+it("ends the active account's saved adoption, and only it, once a chooser opened after a restart picks its winner", async () => {
+  const community = "wss://community.example";
+  const mine = ["target", "owner", "Pollen", community] as const;
+  const theirs = ["target", "other", "Pollen", community] as const;
+  rememberAdoption(mine, pollen, "request-1");
+  rememberAdoption(theirs, pollen, "request-2");
+  // As the Builderlab adapter does, for its signed-in account.
+  const opened = vi.fn(
+    ({ pubkey, community }: { pubkey: string; community: string }) =>
+      adoptionOpened(["target", "owner"], pubkey, community),
+  );
+  const type = { key: "test/hosted", remote: { opened } };
+  const f = fixture(async () => {}, undefined, "hosted", [type]);
+  f.mount();
+  const user = await selectPollen();
+  const confirm = screen.queryByRole("alertdialog", {
+    name: "Use Pollen as your bestie?",
+  });
+  if (confirm)
+    await user.click(
+      within(confirm).getByRole("button", { name: "Use as bestie" }),
+    );
+  await waitFor(() =>
+    expect(f.session.mainAgent?.write).toHaveBeenCalledWith(pollen),
+  );
+  expect(opened).toHaveBeenCalledWith({ pubkey: pollen, community });
+  expect(pendingAdoption(mine)).toBeUndefined();
+  expect(pendingAdoption(theirs)).toMatchObject({ pubkey: pollen });
+});
+
+it("retires the lost first-agent request once the claim of another device is chosen", async () => {
+  const type = welcomeType(async () => claim);
+  const retire = vi.fn();
+  Object.assign(type.remote, { retire });
+  const f = fixture(async () => {}, [], "hosted", [type]);
+  appearsOnRead(f, 1);
+  f.mount();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Create an agent" }));
+  await screen.findByRole(
+    "alertdialog",
+    { name: "Use Pollen as your bestie?" },
+    slow,
+  );
+  expect(retire).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Use as bestie" }));
+  await waitFor(() =>
+    expect(retire).toHaveBeenCalledWith({
+      community: "wss://community.example",
+    }),
+  );
+});
+
+it("doesn't report an adopted claim as remembered when its greeted DM can't be saved, and a retry reuses the claim without creating anything", async () => {
+  const type = welcomeType(async () => claim);
+  const f = fixture(async () => {}, [], "hosted", [type]);
+  appearsOnRead(f, 2);
+  const set = Storage.prototype.setItem;
+  const full = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key, value) {
+      if (key.includes("bestie-owner-welcome")) throw new Error("full");
+      return set.call(this, key, value);
+    });
+  f.mount();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Create an agent" }));
+  expect(await screen.findByRole("alert", {}, slow)).toHaveTextContent(
+    "couldn’t be saved",
+  );
+  expect(welcomedChat(scope, pollen)).toBeUndefined();
+  expect(f.session.mainAgent?.write).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Try again" })).toBeVisible();
+  expect(
+    screen.queryByRole("button", { name: "Create an agent" }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Finish creation" }),
+  ).not.toBeInTheDocument();
+  expect(type.remote.welcome.enqueue).not.toHaveBeenCalled();
+
+  full.mockRestore();
+  await user.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByRole(
+    "alertdialog",
+    { name: "Use Pollen as your bestie?" },
+    slow,
+  );
+  expect(welcomedChat(scope, pollen)).toBe(claim.channel);
+  await user.click(screen.getByRole("button", { name: "Use as bestie" }));
+  await waitFor(() =>
+    expect(f.session.mainAgent?.write).toHaveBeenCalledWith(pollen),
+  );
+  expect(
+    screen.queryByRole("button", { name: "Finish creation" }),
+  ).not.toBeInTheDocument();
+  expect(type.remote.welcome.enqueue).not.toHaveBeenCalled();
+  expect(type.remote.welcome.claim).toHaveBeenCalledTimes(1);
+});
+
+it("saves the agent another device won the first-agent reservation with, once it appears, without asking again", async () => {
+  const f = fixture(async () => {}, [], "hosted");
+  const reads = appearsOnRead(f, 2);
+  f.mount();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Create an agent" }));
+  await user.click(screen.getByRole("button", { name: "Adopt existing" }));
+  await waitFor(
+    () => expect(f.session.mainAgent?.write).toHaveBeenCalledWith(pollen),
+    slow,
+  );
+  expect(reads()).toBe(2);
+  expect(
+    screen.queryByRole("button", { name: "Adopt existing" }),
+  ).not.toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  // The winning device may never have asked for its greeting.
+  cleanup();
+  render(<WelcomeEvidence />);
+  expect(await screen.findByLabelText("creation welcome")).toHaveTextContent(
+    "welcome",
+  );
+});
+
+it("keeps an adopted winner retryable while its greeting marker can't be saved, and saves it on Try again", async () => {
+  const f = fixture(async () => {}, [], "hosted");
+  appearsOnRead(f, 1);
+  const set = Storage.prototype.setItem;
+  const full = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key, value) {
+      if (key.includes("bestie-provider-welcome")) throw new Error("full");
+      return set.call(this, key, value);
+    });
+  f.mount();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Create an agent" }));
+  await user.click(screen.getByRole("button", { name: "Adopt existing" }));
+  expect(await screen.findByRole("alert", undefined, slow)).toHaveTextContent(
+    "greeting",
+  );
+  expect(f.session.mainAgent?.write).not.toHaveBeenCalled();
+  full.mockRestore();
+  await user.click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(
+    () => expect(f.session.mainAgent?.write).toHaveBeenCalledWith(pollen),
+    slow,
+  );
+  expect(readView(scope, `bestie-provider-welcome.v1:${pollen}`, false)).toBe(
+    true,
+  );
+});
+
+const pendingFor = [
+  "builderlab",
+  "user",
+  "Pollen",
+  "wss://community.example",
+] as const;
+it("keeps an adopted winner pending while it is unavailable, and completes its adoption once it is chosen", async () => {
+  expect(rememberAdoption(pendingFor, pollen, "request-1")).toBe(true);
+  const f = fixture(async () => {}, [], "hosted");
+  const reads = appearsOnRead(f, 4);
+  f.mount();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Create an agent" }));
+  await user.click(screen.getByRole("button", { name: "Adopt existing" }));
+  await screen.findByRole("alert", undefined, slow);
+  expect(f.session.mainAgent?.write).not.toHaveBeenCalled();
+  expect(pendingAdoption(pendingFor)).toMatchObject({ pubkey: pollen });
+  await user.click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(
+    () => expect(f.session.mainAgent?.write).toHaveBeenCalledWith(pollen),
+    slow,
+  );
+  expect(reads()).toBeGreaterThanOrEqual(4);
+  await waitFor(() => expect(pendingAdoption(pendingFor)).toBeUndefined());
+});
+
+// Its Bestie is gone from this community, so the chooser offers another.
+const gone = "c".repeat(64);
+it.each([
+  {
+    newer: "chosen and still saving",
+    start: gone,
+    change: (session: RelaySession) =>
+      chooseDefaultAgent(session, scope, "d".repeat(64)),
+    settles: false,
+  },
+  {
+    newer: "removed",
+    start: gone,
+    change: (session: RelaySession) => clearDefaultAgent(session, scope),
+    settles: true,
+  },
+  {
+    newer: "changed, then chosen back",
+    start: gone,
+    change: async (session: RelaySession) => {
+      await chooseDefaultAgent(session, scope, "d".repeat(64));
+      await chooseDefaultAgent(session, scope, gone);
+    },
+    settles: true,
+  },
+  {
+    newer: "chosen, then removed again",
+    start: undefined,
+    change: async (session: RelaySession) => {
+      await chooseDefaultAgent(session, scope, "d".repeat(64));
+      await clearDefaultAgent(session, scope);
+    },
+    settles: true,
+  },
+])(
+  "keeps a Bestie $newer while the adopted agent's inventory is read, and the adoption pending",
+  async ({ start, change, settles }) => {
+    expect(rememberAdoption(pendingFor, pollen, "request-1")).toBe(true);
+    const held = deferred();
+    let writes = 0;
+    const f = fixture(
+      async () => {
+        if (++writes === 2 && !settles) await held.promise;
+      },
+      [],
+      "hosted",
+    );
+    if (start) await chooseDefaultAgent(f.session, scope, start);
+    const inventory = deferred();
+    vi.mocked(f.session.agentChoices.refresh).mockImplementation(async () => {
+      await inventory.promise;
+      const pollenChoice = [{ pubkey: pollen, name: "Pollen", managed: true }];
+      act(() =>
+        f.update({ selectable: pollenChoice, identities: pollenChoice }),
+      );
+    });
+    f.mount();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Create an agent" }));
+    await user.click(screen.getByRole("button", { name: "Adopt existing" }));
+    await waitFor(() =>
+      expect(f.session.agentChoices.refresh).toHaveBeenCalled(),
+    );
+    const changed = change(f.session);
+    if (settles) await changed;
+    const made = vi.mocked(f.session.mainAgent?.write)?.mock.calls.length ?? 0;
+    inventory.resolve();
+    await waitFor(() =>
+      expect(document.querySelector('[aria-busy="true"]')).toBeNull(),
+    );
+    held.resolve();
+    await changed;
+    expect(f.session.mainAgent?.write).not.toHaveBeenCalledWith(pollen);
+    expect(f.session.mainAgent?.write).toHaveBeenCalledTimes(made);
+    expect(pendingAdoption(pendingFor)).toMatchObject({ pubkey: pollen });
+  },
+);
+
+it("finishes an adoption the owner left the chooser during", async () => {
+  const f = fixture(async () => {}, [], "hosted");
+  appearsOnRead(f, 2);
+  f.mount();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Create an agent" }));
+  await user.click(screen.getByRole("button", { name: "Adopt existing" }));
+  cleanup();
+  await waitFor(
+    () => expect(f.session.mainAgent?.write).toHaveBeenCalledWith(pollen),
+    slow,
+  );
+});
+
+it("offers Try again, never a second creation, while the adopted agent is missing", async () => {
+  const f = fixture(async () => {}, [], "hosted");
+  const reads = appearsOnRead(f, 4);
+  f.mount();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Create an agent" }));
+  await user.click(screen.getByRole("button", { name: "Adopt existing" }));
+  expect(await screen.findByRole("alert", {}, slow)).toHaveTextContent(
+    "isn’t available yet",
+  );
+  expect(reads()).toBe(3);
+  expect(
+    screen.queryByRole("button", { name: "Finish creation" }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: /^Create/ }),
+  ).not.toBeInTheDocument();
+  expect(f.session.mainAgent?.write).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(() =>
+    expect(f.session.mainAgent?.write).toHaveBeenCalledWith(pollen),
+  );
+});
+
+it("adopts the agent the provider names now when the adopted agent stays missing on Try again", async () => {
+  const sea = "e".repeat(64);
+  let named: typeof claim | undefined;
+  const f = fixture(async () => {}, [], "hosted", [
+    welcomeType(async () => named),
+  ]);
+  f.mount();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Create an agent" }));
+  await user.click(
+    await screen.findByRole("button", { name: "Adopt existing" }),
+  );
+  expect(await screen.findByRole("alert", {}, slow)).toHaveTextContent(
+    "isn’t available yet",
+  );
+  named = { ...claim, agent: sea };
+  const seaChoice = [{ pubkey: sea, name: "Sea", managed: true }];
+  vi.mocked(f.session.agentChoices.refresh).mockImplementation(async () =>
+    act(() => f.update({ selectable: seaChoice, identities: seaChoice })),
+  );
+  await user.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByRole("alertdialog", { name: "Use Sea as your bestie?" });
+  expect(f.session.mainAgent?.write).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["names no claim yet", async () => undefined],
+  [
+    "can't be read",
+    async (): Promise<typeof claim | undefined> => {
+      throw new Error("provider unreachable");
+    },
+  ],
+])(
+  "keeps the confirmed winner, and adopts it once it appears, when the provider's claim lookup %s",
+  async (_, lookup) => {
+    const f = fixture(async () => {}, [], "hosted", [welcomeType(lookup)]);
+    f.mount();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Create an agent" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Adopt existing" }),
+    );
+    expect(await screen.findByRole("alert", {}, slow)).toHaveTextContent(
+      "isn’t available yet",
+    );
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled(),
+    );
+    expect(
+      screen.queryByRole("button", { name: /^Create/ }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Finish creation" }),
+    ).not.toBeInTheDocument();
+    expect(f.session.mainAgent?.write).not.toHaveBeenCalled();
+
+    const pollenChoice = [{ pubkey: pollen, name: "Pollen", managed: true }];
+    vi.mocked(f.session.agentChoices.refresh).mockImplementation(async () =>
+      act(() =>
+        f.update({ selectable: pollenChoice, identities: pollenChoice }),
+      ),
+    );
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() =>
+      expect(f.session.mainAgent?.write).toHaveBeenCalledWith(pollen),
+    );
+  },
+);
+
+it.each([
+  {
+    newer: "chosen",
+    branch: "the adopted agent appears",
+    agent: pollen,
+    held: "inventory",
+    change: (session: RelaySession) =>
+      chooseDefaultAgent(session, scope, "d".repeat(64)),
+  },
+  {
+    newer: "removed",
+    branch: "the provider's held claim names another",
+    agent: "e".repeat(64),
+    held: "claim",
+    change: (session: RelaySession) => clearDefaultAgent(session, scope),
+  },
+])(
+  "keeps a Bestie $newer while Try again reads, once $branch",
+  async ({ agent, held, change }) => {
+    let read = async (): Promise<typeof claim | undefined> => undefined;
+    const f = fixture(async () => {}, [], "here", [welcomeType(() => read())]);
+    await chooseDefaultAgent(f.session, scope, gone);
+    f.mount();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Create an agent" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Adopt existing" }),
+    );
+    expect(await screen.findByRole("alert", {}, slow)).toHaveTextContent(
+      "isn’t available yet",
+    );
+    const reached = deferred();
+    const released = deferred();
+    const hold = async () => {
+      reached.resolve();
+      await released.promise;
+    };
+    let named = false;
+    read = async () => {
+      if (held === "claim") await hold();
+      named = true;
+      return { ...claim, agent };
+    };
+    const appears = [{ pubkey: agent, name: "Agent", managed: true }];
+    vi.mocked(f.session.agentChoices.refresh).mockImplementation(async () => {
+      if (held === "inventory") await hold();
+      else if (!named) return;
+      act(() => f.update({ selectable: appears, identities: appears }));
+    });
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await reached.promise;
+    await change(f.session);
+    const made = vi.mocked(f.session.mainAgent?.write)?.mock.calls.length ?? 0;
+    released.resolve();
+    await waitFor(() =>
+      expect(document.querySelector('[aria-busy="true"]')).toBeNull(),
+    );
+    expect(f.session.mainAgent?.write).not.toHaveBeenCalledWith(agent);
+    expect(f.session.mainAgent?.write).toHaveBeenCalledTimes(made);
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  },
+);
+
+it("offers Try again, not a second agent, while a claimed agent is missing", async () => {
+  const f = fixture(async () => {}, [], "hosted", [
+    welcomeType(async () => claim),
+  ]);
+  const reads = appearsOnRead(f, 4);
+  f.mount();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Create an agent" }));
+  expect(await screen.findByRole("alert", {}, slow)).toHaveTextContent(
+    "isn’t available yet",
+  );
+  expect(reads()).toBe(3);
+  expect(
+    screen.queryByRole("button", { name: "Finish creation" }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: /^Create/ }),
+  ).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByRole("alertdialog", {
+    name: "Use Pollen as your bestie?",
+  });
+  expect(f.session.mainAgent?.write).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["no claim", async () => undefined],
+  [
+    "a provider without the route",
+    async (): Promise<undefined> => {
+      throw new Error("HTTP 404");
+    },
+  ],
+])("creates the first agent when there is %s", async (_, read) => {
+  const f = fixture(async () => {}, [], "here", [welcomeType(read)]);
+  f.mount();
+  await userEvent
+    .setup()
+    .click(screen.getByRole("button", { name: "Create an agent" }));
+  expect(
+    await screen.findByRole("button", { name: "Finish creation" }),
+  ).toHaveAttribute("data-hosted-name", FIRST_AGENT_NAME);
   expect(f.session.mainAgent?.write).not.toHaveBeenCalled();
 });
 
@@ -434,4 +1052,20 @@ it("does not welcome a new agent as the first when an existing identity is archi
   cleanup();
   render(<WelcomeEvidence />);
   expect(screen.getByLabelText("creation welcome")).toHaveTextContent("none");
+});
+
+it("keeps a Bestie chosen after creation started, even when the adopted agent arrives later", async () => {
+  const f = fixture(async () => {}, [], "hosted");
+  appearsOnRead(f, 1);
+  f.mount();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Create an agent" }));
+  await user.click(screen.getByRole("button", { name: "Start creation" }));
+  await chooseDefaultAgent(f.session, scope, "d".repeat(64));
+  vi.mocked(f.session.mainAgent?.write)?.mockClear();
+  await user.click(screen.getByRole("button", { name: "Adopt existing" }));
+  await waitFor(() =>
+    expect(document.querySelector('[aria-busy="true"]')).toBeNull(),
+  );
+  expect(f.session.mainAgent?.write).not.toHaveBeenCalledWith(pollen);
 });

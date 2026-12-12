@@ -133,9 +133,16 @@ export function fakeRelay(origin = "https://relay.example.test") {
   const history: RelayEvent[] = [];
   /** Each agent's `core` memory as the community holds it. */
   const memories = new Map<string, string>();
+  /** The agents the viewer can choose here, by key. */
+  const choosable: string[] = [];
   const session = {
     archives,
-    agentChoices: { refresh: vi.fn(async () => {}) },
+    agentChoices: {
+      refresh: vi.fn(async () => {}),
+      snapshot: () => ({
+        selectable: choosable.map((pubkey) => ({ pubkey })),
+      }),
+    },
     agentMemories: {
       read: vi.fn(async (pubkey: string) => {
         const body = memories.get(pubkey);
@@ -352,6 +359,7 @@ export function fakeRelay(origin = "https://relay.example.test") {
     archives,
     attended,
     listed,
+    choosable,
     unrouted,
     pending,
     learned,

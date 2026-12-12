@@ -45,26 +45,38 @@ export async function bestieFixture(
       read(signal: AbortSignal): Promise<string | undefined>;
       write(agent: string | null, signal: AbortSignal): Promise<void>;
     };
+    /** Answers Builderlab agent endpoints, such as `register-agent`, by name,
+     * given the request's JSON body. */
+    builderlab?: (path: string, body: unknown) => unknown;
+    /** The owner's key, kept across a restart. */
+    identity?: ReturnType<typeof keypair>;
   } = {},
 ) {
-  const identity = keypair();
+  const identity = options.identity ?? keypair();
   const authority = keypair();
   const remote = keypair();
   invoke.mockImplementation(async (command: string) => {
     if (command === "identity_restore") return identity.pubkey;
     if (command === "nsec_backup_session" || command === "nsec_backup_retry")
       return;
+    if (command === "identity_prepare_remote_agent_authorization")
+      return ["auth", identity.pubkey, "", "f".repeat(128)];
     throw new Error(`Unexpected command ${command}`);
   });
   // An FI build: Builderlab signs in with the native NIP-FI session.
   vi.stubEnv("VITE_BUZZ_FEDERATED_IDENTITY", "1");
   vi.stubEnv("VITE_BUZZ_LIVE", "0");
   const federated = federatedFixture("owner", "owner@example.com");
-  federated.request.mockImplementation(async ({ path: route }) => {
+  federated.request.mockImplementation(async ({ path: route, body }) => {
     const url = `https://builderlab.example${route}`;
     const path = route.split("/").at(-1) ?? "";
+    const answered = options.builderlab?.(
+      path,
+      typeof body === "string" ? JSON.parse(body) : body,
+    );
     let result: unknown;
-    if (path === "me")
+    if (answered !== undefined) result = answered;
+    else if (path === "me")
       result = {
         subject: "owner",
         email: "owner@example.com",
@@ -238,6 +250,7 @@ export async function bestieFixture(
   return {
     agents,
     pages,
+    identity,
     viewer: identity.pubkey,
     agent: remote.pubkey,
     session: () => owner.session,

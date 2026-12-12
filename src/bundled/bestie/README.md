@@ -246,6 +246,47 @@ the first verified DM; a replacement DM does not inherit it. It remains at the
 known beginning of history on the pinned page after sending or reopening. It is
 hidden while older history remains. Ordinary DM entry points do not add it.
 Unavailable local storage omits this optional decoration without blocking creation.
+
+**Getting started.** A first agent created here on a hosted (remote) harness
+starts with a **Getting started** section in its instructions
+(`onboarding.ts`) and the temporary name “My agent” (filled when the form
+opens on, or switches to, a hosted harness while the name is empty and
+untouched), both visible and editable in the creation form; local harnesses
+get neither, and clearing the
+instructions survives switching harnesses and back. The section only guides
+what the agent does once its owner picks a setup step (invite a teammate,
+connect an app or a check-in): show what it will do, get a clear yes first, and
+hand off to Buzz when it lacks a tool. The greeting is the provider's. When the
+first verified DM is open and the type offers `remote.welcome`, this device
+asks the provider, until a claim is stored for that agent and DM, to send the agent's first message,
+which asks for a name; the owner replies “Call yourself <name>” and the
+provider renames the agent and offers one setup step. Buzz sends no hello and
+parses no name, and shows no local welcome for such an agent. This needs
+provider support: without it, or if the call fails, nothing is shown and the
+DM simply opens. Only a first agent this setup made, or adopted from another
+device, is greeted so: one an older build made keeps its local welcome and is
+never sent to the provider. Before creating a first hosted agent, the chooser reads the
+owner's existing claim. If its agent is available it is offered as Bestie
+(with the usual remote-agent confirmation) instead of creating a new one; if
+it isn't in the inventory yet, the chooser reads again a few times, then shows
+its inline error with **Try again** rather than the create form. If the
+provider keeps a claim for another agent after this device enqueued, recovery
+only records that agent's greeting, once it is available here, and keeps the
+saved Bestie: nothing proves the owner chose no other Bestie meanwhile, so
+Buzz never replaces it. The owner chooses that agent explicitly, in the
+chooser or Agents, to open its greeted DM; if it never appears, this device
+asks again on a later visit. First-agent registration is
+reserved per owner and community when the provider supports it, so a second
+device adopts the first device's agent (shown as Bestie once available, else
+the inline error with **Try again**) instead of creating one; without provider
+support two devices that both read before either claims can still each create
+an agent. The one that lost the race is left as it is, and the owner can delete
+it.
+The agent the claim names is then shown, here and in Agents, under the name its
+provider publishes in its verified profile, so a rename by reply or later
+follows; this is its name only, kept on this device, nothing is written to its
+listing, and the listing's name shows while no valid profile is read. Other
+agents are unaffected.
 Otherwise **Choose your bestie agent** lets the owner search eligible existing
 agents with avatars, names and short public-key labels, or open the same form.
 Known hosted agents and agents on another device remain eligible, but require

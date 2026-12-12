@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { deferred } from "../builderlab/test-helpers";
 import "@testing-library/jest-dom/vitest";
 import {
   noAvatarSources,
@@ -50,7 +51,12 @@ import {
   resetModelRoutesForTests,
   setModelRouters,
 } from "../../features/agents/model-routes";
+import type { RelayData } from "../../features/relay/service";
+import { builderlabType } from "../builderlab/adapter-type";
+import { createAgentClient } from "../builderlab/agents/client";
+import { createTestSession } from "../builderlab/test-helpers";
 import { AgentCreateDialog } from "./AgentCreateDialog";
+import { AdoptExistingAgent } from "../../features/agents/adopt-existing-agent";
 import { Select } from "../../shared/design-system/ui/Select";
 
 vi.mock("../../features/profiles/avatar-upload", async (actual) => ({
@@ -113,6 +119,7 @@ afterEach(() => {
   Reflect.deleteProperty(Element.prototype, "scrollIntoView");
   Reflect.deleteProperty(Element.prototype, "animate");
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   motion.reduced = false;
 });
 
@@ -196,6 +203,8 @@ function setup(
   create: (input: NewAgent) => Promise<Agent> = async () => made,
   community?: string,
   request?: AgentCreationRequest,
+  hosted?: { instructions: string; name: string },
+  first?: { onAdopted(adopted: { pubkey: string }): void },
 ) {
   const agents = {
     ...noAvatarSources,
@@ -213,6 +222,9 @@ function setup(
       onCreated={onCreated}
       onClose={onClose}
       {...(request && { request })}
+      hostedInstructions={hosted?.instructions}
+      hostedName={hosted?.name}
+      {...(first && { firstAgent: true as const, onAdopted: first.onAdopted })}
     />,
   );
   const dialog = screen.getByRole("dialog", { name: "Create agent" });
@@ -2217,6 +2229,200 @@ it("keeps requested instructions the owner cleared when choosing a harness", asy
   );
 });
 
+const carrying = (
+  key: string,
+  title: string,
+  remote: boolean,
+): RegisteredAgentType => ({
+  ...notes,
+  key,
+  title,
+  ...(remote && { remote: {} as NonNullable<RegisteredAgentType["remote"]> }),
+  defaults: () => ({ config: { notes: "start", instructions: "" } }),
+  carry: (config) => {
+    const { instructions } = config as Notes;
+    return instructions.trim() ? { instructions } : {};
+  },
+  adopt: (carry, config) => ({
+    ...(config as Notes),
+    instructions: carry.instructions ?? (config as Notes).instructions,
+  }),
+});
+
+it("starts a hosted agent with a temporary name and instructions, keeping an owner’s clear across harness switches", async () => {
+  const { agents, dialog, user } = setup(
+    [
+      carrying("test/hosted", "Hosted", true),
+      carrying("test/local", "Local", false),
+    ],
+    undefined,
+    undefined,
+    undefined,
+    { instructions: "Greet once.", name: "My agent" },
+  );
+  const pick = async (name: string) => {
+    await user.click(within(dialog).getByRole("combobox", { name: "Harness" }));
+    await user.click(await screen.findByRole("option", { name }));
+  };
+  expect(within(dialog).getByLabelText("Name")).toHaveValue("My agent");
+  expect(within(dialog).getByLabelText("Instructions")).toHaveValue(
+    "Greet once.",
+  );
+  await pick("Local");
+  expect(within(dialog).getByLabelText("Instructions")).toHaveValue("");
+  await pick("Hosted");
+  const instructions = within(dialog).getByLabelText("Instructions");
+  expect(instructions).toHaveValue("Greet once.");
+  await user.clear(instructions);
+  await pick("Local");
+  await pick("Hosted");
+  expect(within(dialog).getByLabelText("Instructions")).toHaveValue("");
+  await user.click(createButton());
+  await user.click(screen.getByRole("button", { name: "Let’s go" }));
+  expect(agents.create).toHaveBeenCalledWith(
+    expect.objectContaining({
+      name: "My agent",
+      type: "test/hosted",
+      config: { notes: "start", instructions: "" },
+    }),
+  );
+});
+
+it("keeps Builderlab's instructions untouched, edited or cleared across a switch to a local harness and back", async () => {
+  vi.stubEnv("VITE_BUZZ_BUILDERLAB_URL", "https://builderlab.example");
+  const session = createTestSession(async () => {
+    throw new Error("Not signed in");
+  });
+  const relay = {
+    snapshot: () => ({ status: "disconnected", generation: 0 }),
+    subscribe: () => () => {},
+  } as unknown as RelayData;
+  const builderlab: RegisteredAgentType = {
+    ...builderlabType(createAgentClient(session), session, relay),
+    key: "builderlab/builderlab",
+    pluginId: "builderlab",
+    revision: "test",
+  };
+  const { dialog, user } = setup(
+    [builderlab, carrying("test/local", "Local", false)],
+    undefined,
+    undefined,
+    undefined,
+    { instructions: "Greet once.", name: "My agent" },
+  );
+  const instructions = () =>
+    within(dialog).getByRole("textbox", { name: /^Instructions/ });
+  const roundTrip = async () => {
+    for (const name of ["Local", "Builderlab"]) {
+      await user.click(
+        within(dialog).getByRole("combobox", { name: "Harness" }),
+      );
+      await user.click(await screen.findByRole("option", { name }));
+    }
+  };
+  await roundTrip();
+  expect(instructions()).toHaveValue("Greet once.");
+  await user.clear(instructions());
+  await user.type(instructions(), "Be brief.");
+  await roundTrip();
+  expect(instructions()).toHaveValue("Be brief.");
+  await user.clear(instructions());
+  await roundTrip();
+  expect(instructions()).toHaveValue("");
+});
+
+it("fills an empty, untouched name when switching to a hosted harness, and keeps a typed one", async () => {
+  const harnesses = [
+    carrying("test/local", "Local", false),
+    carrying("test/hosted", "Hosted", true),
+  ];
+  const hosted = { instructions: "Greet once.", name: "My agent" };
+  const pick = async (
+    user: ReturnType<typeof setup>["user"],
+    dialog: HTMLElement,
+    name: string,
+  ) => {
+    await user.click(within(dialog).getByRole("combobox", { name: "Harness" }));
+    await user.click(await screen.findByRole("option", { name }));
+  };
+  const first = setup(harnesses, undefined, undefined, undefined, hosted);
+  expect(within(first.dialog).getByLabelText("Name")).toHaveValue("");
+  await pick(first.user, first.dialog, "Hosted");
+  expect(within(first.dialog).getByLabelText("Name")).toHaveValue("My agent");
+  cleanup();
+  const second = setup(harnesses, undefined, undefined, undefined, hosted);
+  await second.user.type(within(second.dialog).getByLabelText("Name"), "Nova");
+  await pick(second.user, second.dialog, "Hosted");
+  expect(within(second.dialog).getByLabelText("Name")).toHaveValue("Nova");
+  await pick(second.user, second.dialog, "Local");
+  expect(within(second.dialog).getByLabelText("Name")).toHaveValue("Nova");
+  cleanup();
+  const third = setup(harnesses, undefined, undefined, undefined, hosted);
+  const field = within(third.dialog).getByLabelText("Name");
+  await third.user.type(field, "x");
+  await third.user.clear(field);
+  await pick(third.user, third.dialog, "Hosted");
+  expect(field).toHaveValue("");
+});
+
+it("marks only a hosted creation as the first agent, and hands an adopted agent on without an error", async () => {
+  const onAdopted = vi.fn();
+  const winner = "9".repeat(64);
+  const hostedType = carrying("test/hosted", "Hosted", true);
+  const localType = carrying("test/local", "Local", false);
+  const hosted = { instructions: "Greet once.", name: "My agent" };
+  const adopted = setup(
+    [hostedType, localType],
+    async () => {
+      throw new AdoptExistingAgent(winner);
+    },
+    undefined,
+    undefined,
+    hosted,
+    { onAdopted },
+  );
+  await adopted.user.click(createButton());
+  await adopted.user.click(screen.getByRole("button", { name: "Let’s go" }));
+  await waitFor(() =>
+    expect(onAdopted).toHaveBeenCalledWith(
+      expect.objectContaining({ pubkey: winner }),
+    ),
+  );
+  expect(adopted.agents.create).toHaveBeenCalledWith(
+    expect.objectContaining({ type: "test/hosted", firstAgent: true }),
+  );
+  expect(adopted.onCreated).not.toHaveBeenCalled();
+  expect(within(adopted.dialog).queryByRole("alert")).not.toBeInTheDocument();
+  const wanted = adopted.agents.create.mock.calls[0]?.[0].signal;
+  expect(wanted.aborted).toBe(false);
+  cleanup();
+  expect(wanted.aborted).toBe(true);
+  const local = setup([localType], undefined, undefined, undefined, undefined, {
+    onAdopted,
+  });
+  await local.user.type(within(local.dialog).getByLabelText("Name"), "Nova");
+  await local.user.click(createButton());
+  await waitFor(() => expect(local.onCreated).toHaveBeenCalled());
+  expect(local.agents.create.mock.calls[0]?.[0]).not.toHaveProperty(
+    "firstAgent",
+  );
+});
+
+it("won't make another agent when an ordinary creation is told another device's agent exists", async () => {
+  const localType = carrying("test/local", "Local", false);
+  const { agents, onCreated, dialog, user } = setup([localType], async () => {
+    throw new AdoptExistingAgent("9".repeat(64));
+  });
+  await user.type(within(dialog).getByLabelText("Name"), "Nova");
+  await user.click(createButton());
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+    "another device",
+  );
+  await user.click(createButton());
+  expect(agents.create).toHaveBeenCalledTimes(1);
+  expect(onCreated).not.toHaveBeenCalled();
+});
+
 it("preserves the existing avatar and requested name when saving a proposed update", async () => {
   const agents = { ...noAvatarSources, create: vi.fn() } as unknown as Agents;
   const onSave = vi.fn().mockResolvedValue(undefined);
@@ -3473,4 +3679,122 @@ describe("Recommended setup", () => {
       expect.objectContaining({ type: "test/echo", config: { reply: "" } }),
     );
   });
+});
+
+it.each([
+  {
+    edited: "name",
+    edit: async (
+      dialog: HTMLElement,
+      user: ReturnType<typeof userEvent.setup>,
+    ) => {
+      const name = within(dialog).getByLabelText("Name");
+      await user.clear(name);
+      await user.type(name, "Vega");
+    },
+    asked: { type: "test/local", name: "Vega" },
+  },
+  {
+    edited: "harness",
+    edit: async (
+      dialog: HTMLElement,
+      user: ReturnType<typeof userEvent.setup>,
+    ) => {
+      await user.click(
+        within(dialog).getByRole("combobox", { name: "Harness" }),
+      );
+      await user.click(await screen.findByRole("option", { name: "Other" }));
+    },
+    asked: { type: "test/other", name: "Nova" },
+  },
+])(
+  "creates what a form with an edited $edited asks for instead of retrying the agent adopted for the earlier request",
+  async ({ edit, asked }) => {
+    const onAdopted = vi
+      .fn<(adopted: { pubkey: string }) => Promise<void>>()
+      .mockRejectedValueOnce(new Error("Not available here yet."));
+    const { agents, dialog, user } = setup(
+      [
+        carrying("test/local", "Local", false),
+        carrying("test/other", "Other", false),
+      ],
+      async (input) => {
+        if (input.type === "test/local" && input.name === "Nova")
+          throw new AdoptExistingAgent("9".repeat(64));
+        return made;
+      },
+      undefined,
+      undefined,
+      undefined,
+      { onAdopted },
+    );
+    await user.type(within(dialog).getByLabelText("Name"), "Nova");
+    await user.click(createButton());
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "Not available here yet.",
+    );
+    await edit(dialog, user);
+    await user.click(createButton());
+    await waitFor(() => expect(agents.create).toHaveBeenCalledTimes(2));
+    expect(agents.create).toHaveBeenLastCalledWith(
+      expect.objectContaining(asked),
+    );
+    expect(onAdopted).toHaveBeenCalledOnce();
+  },
+);
+
+it("keeps the form locked while the agent the provider named is being adopted", async () => {
+  const handed = deferred<void>();
+  const onAdopted = vi
+    .fn<(adopted: { pubkey: string }) => Promise<void>>()
+    .mockReturnValueOnce(handed.promise);
+  const { agents, dialog, user } = setup(
+    [carrying("test/local", "Local", false)],
+    async () => {
+      throw new AdoptExistingAgent("9".repeat(64));
+    },
+    undefined,
+    undefined,
+    undefined,
+    { onAdopted },
+  );
+  await user.type(within(dialog).getByLabelText("Name"), "Nova");
+  await user.click(createButton());
+  await waitFor(() => expect(onAdopted).toHaveBeenCalledOnce());
+  expect(within(dialog).getByLabelText("Name")).toBeDisabled();
+  submitForm(dialog);
+  expect(agents.create).toHaveBeenCalledOnce();
+  handed.resolve();
+  await waitFor(() =>
+    expect(within(dialog).getByLabelText("Name")).toBeEnabled(),
+  );
+});
+
+it("stays open with the error and tries again when the adopted agent is not available yet", async () => {
+  const localType = carrying("test/local", "Local", false);
+  const onAdopted = vi
+    .fn<(adopted: { pubkey: string }) => Promise<void>>()
+    .mockRejectedValueOnce(new Error("Not available here yet."))
+    .mockResolvedValueOnce(undefined);
+  const { agents, dialog, user } = setup(
+    [localType],
+    async () => {
+      throw new AdoptExistingAgent("9".repeat(64));
+    },
+    undefined,
+    undefined,
+    undefined,
+    { onAdopted },
+  );
+  await user.type(within(dialog).getByLabelText("Name"), "Nova");
+  await user.click(createButton());
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+    "Not available here yet.",
+  );
+  await user.click(createButton());
+  await waitFor(() => expect(onAdopted).toHaveBeenCalledTimes(2));
+  expect(onAdopted).toHaveBeenLastCalledWith(
+    expect.objectContaining({ pubkey: "9".repeat(64) }),
+  );
+  expect(agents.create).toHaveBeenCalledTimes(1);
 });

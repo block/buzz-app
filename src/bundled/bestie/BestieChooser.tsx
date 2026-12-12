@@ -1,7 +1,9 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { Agents } from "../../features/agents/service";
 import { useAgentChoices } from "../../features/agents/use-choices";
 import { useAgents } from "../../features/agents/react";
+import { followProviderName } from "../../features/agents/provider-name";
+import { wssOrigin } from "../../features/communities/destination";
 import { useNamesRevision } from "../../features/identity-names/react";
 import { matchPerson, peopleSearch } from "../../features/search/person-match";
 import { avatarMedia } from "../../shared/avatar-source";
@@ -16,11 +18,24 @@ import { ChoiceRow } from "../../shared/design-system/ui/ChoiceRow";
 import { Combobox } from "../../shared/design-system/ui/Combobox";
 import { AgentCreateDialog } from "../agents/AgentCreateDialog";
 import { RemoteBestieConfirm, remoteAgent } from "../agents/BestieChoice";
+import {
+  type AdoptExistingAgent,
+  completeAdoption,
+} from "../../features/agents/adopt-existing-agent";
 import { rememberFirstAgent } from "./FirstAgentWelcome";
+import { FIRST_AGENT_NAME, ONBOARDING_INSTRUCTIONS } from "./onboarding";
+import {
+  holdBestie,
+  selectableAfterRefresh,
+  WELCOME_TIMEOUT_MS,
+} from "./owner-welcome";
+import { rememberWelcomedChat } from "./chat";
 import { EmptyBestieAvatar } from "./EmptyBestieAvatar";
 
 const message = (reason: unknown) =>
   reason instanceof Error ? reason.message : String(reason);
+const anotherDevice =
+  "Your agent from another device isn’t available yet. Try again.";
 const chooseInstruction = "Choose an eligible agent or create a new one:";
 
 /** The one Bestie selection owner, shared by first setup and stale-choice recovery. */
@@ -47,8 +62,17 @@ export function BestieChooser({
   const [firstCreation, setFirstCreation] = useState(false);
   const [selected, setSelected] = useState("");
   const [created, setCreated] = useState("");
+  const reservation = useRef<{
+    agent: string;
+    confirmed: boolean;
+    channel?: string | undefined;
+    ungreeted?: boolean;
+  }>({ agent: "", confirmed: false });
+  const beforeCreating = useRef<(() => boolean) | undefined>(undefined);
+  const adopting = useRef<AdoptExistingAgent | undefined>(undefined);
   const [saving, setSaving] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [claiming, setClaiming] = useState(false);
   const [error, setError] = useState("");
   const [remote, setRemote] = useState<{
     pubkey: string;
@@ -60,6 +84,10 @@ export function BestieChooser({
     setCreated("");
     setError("");
   };
+  const selectable = (pubkey: string) =>
+    session.agentChoices
+      .snapshot()
+      .selectable.some((agent) => agent.pubkey === pubkey);
   const choose = async (
     pubkey: string,
     keepsCreated = false,
@@ -67,11 +95,7 @@ export function BestieChooser({
   ) => {
     if (saving) return;
     if (!keepsCreated) setCreated("");
-    if (
-      !session.agentChoices
-        .snapshot()
-        .selectable.some((agent) => agent.pubkey === pubkey)
-    ) {
+    if (!selectable(pubkey)) {
       setSelected("");
       setError("That agent is no longer available. Choose another.");
       return;
@@ -85,7 +109,19 @@ export function BestieChooser({
     setSaving(true);
     setError("");
     try {
+      // The claimed agent's greeted DM is kept before it is chosen, as the
+      // claim it came from goes once it is.
+      if (reservation.current.agent === pubkey)
+        rememberGreeted(pubkey, reservation.current.channel);
       await chooseDefaultAgent(session, scope, pubkey);
+      if (adopting.current?.pubkey === pubkey)
+        completeAdoption(adopting.current);
+      // Opened as Bestie, it ends any adoption of it saved before a restart.
+      if (community)
+        types
+          .find((type) => type.key === agents.find(pubkey)?.type)
+          ?.remote?.opened?.({ pubkey, community: wssOrigin(community) });
+      if (reservation.current.agent === pubkey) retireLostRequest();
       setCreated("");
       setRemote(undefined);
     } catch (reason) {
@@ -99,9 +135,123 @@ export function BestieChooser({
     if (refreshing) return;
     setRefreshing(true);
     setError("");
+    const unchanged = holdBestie(session, scope);
     try {
       await session.agentChoices.refresh(true, { fresh: true });
-      if (created) await choose(created, true);
+      const { agent, confirmed } = reservation.current;
+      if (created && created === agent && !selectable(agent)) {
+        // The provider may name another agent by now. With no claim yet, or
+        // none that can be read, the confirmed winner stays and is tried again.
+        const claimed = await claimedAgent();
+        if (
+          !(await continueWith(
+            claimed,
+            claimed?.agent === agent && confirmed,
+            unchanged,
+          ))
+        )
+          setError(anotherDevice);
+      } else if (created && unchanged()) {
+        rememberGreeted(created, reservation.current.channel);
+        await choose(created, true, created === agent && confirmed);
+      }
+    } catch (reason) {
+      setError(message(reason));
+    } finally {
+      setRefreshing(false);
+    }
+  };
+  /** Its agent adopted, the first agent's request this device may have lost
+   * for the same community no longer waits on anything. */
+  const retireLostRequest = () => {
+    if (!community) return;
+    for (const { remote } of types)
+      remote?.retire?.({ community: wssOrigin(community) });
+  };
+  /** The agent another device already started onboarding, and whether it is
+   * available here yet. */
+  const claimedAgent = async () => {
+    if (!community) return undefined;
+    const signal = AbortSignal.timeout(WELCOME_TIMEOUT_MS);
+    for (const { remote } of types) {
+      const claim = await remote?.welcome
+        ?.claim({ community: wssOrigin(community), signal })
+        .catch(() => undefined);
+      if (claim)
+        return {
+          agent: claim.agent,
+          channel: claim.channel,
+          here: await selectableAfterRefresh(session, claim.agent).catch(
+            () => false,
+          ),
+        };
+    }
+    return undefined;
+  };
+  /** Holds the chooser for the owner's first agent from another device, so
+   * it offers only Try again until that agent is saved. */
+  const reserve = (
+    agent: string,
+    confirmed: boolean,
+    channel?: string,
+    ungreeted = false,
+  ) => {
+    reservation.current = { agent, confirmed, channel, ungreeted };
+    setCreated(agent);
+  };
+  /** Saves the DM the provider greeted the owner in, which a failed write
+   * leaves for Try again to save. */
+  const rememberGreeted = (agent: string, channel: string | undefined) => {
+    const { ungreeted, agent: held } = reservation.current;
+    // Its DM asks for the greeting, which the winning device may never have.
+    if (ungreeted && held === agent && !rememberFirstAgent(scope, agent))
+      throw new Error(
+        "Your agent's greeting couldn’t be saved on this device. Try again.",
+      );
+    if (channel && !rememberWelcomedChat(scope, agent, channel))
+      throw new Error(
+        "Your chat with this agent couldn’t be saved on this device. Try again.",
+      );
+  };
+  /** Continues with the agent the provider claimed for the owner, if any. */
+  const continueWith = async (
+    claimed: Awaited<ReturnType<typeof claimedAgent>>,
+    confirmed = false,
+    unchanged = () => true,
+  ) => {
+    if (!claimed) return false;
+    followProviderName(scope, claimed.agent);
+    reserve(claimed.agent, confirmed, claimed.channel);
+    try {
+      rememberGreeted(claimed.agent, claimed.channel);
+    } catch (reason) {
+      setError(message(reason));
+      return true;
+    }
+    if (!claimed.here) setError(anotherDevice);
+    // A Bestie chosen or removed meanwhile is newer, and stays.
+    else if (unchanged()) await choose(claimed.agent, true, confirmed);
+    return true;
+  };
+  /** Continues with the agent another device won the first-agent
+   * reservation with, once it is available here, as it is the owner's
+   * already-authorized first agent. */
+  const adopt = async (adopted: AdoptExistingAgent) => {
+    const winner = adopted.pubkey;
+    adopting.current = adopted;
+    setCreating(false);
+    followProviderName(scope, winner);
+    reserve(winner, true, adopted.channel, true);
+    setRefreshing(true);
+    setError("");
+    const unchanged = beforeCreating.current ?? holdBestie(session, scope);
+    try {
+      rememberGreeted(winner, adopted.channel);
+      if (!(await selectableAfterRefresh(session, winner)))
+        setError(anotherDevice);
+      // A Bestie chosen or removed meanwhile is newer, and stays, leaving the
+      // adoption pending until the winner opens.
+      else if (unchanged()) await choose(winner, true, true);
     } catch (reason) {
       setError(message(reason));
     } finally {
@@ -121,6 +271,7 @@ export function BestieChooser({
     choices.pending ||
     choices.archives.status === "idle" ||
     choices.archives.status === "loading";
+  const reserved = !!created && created === reservation.current.agent;
   const shownError = error || choices.error || choices.archives.error;
   const firstAgent =
     choices.complete &&
@@ -235,19 +386,29 @@ export function BestieChooser({
               </p>
             )}
             <div className="flex flex-wrap justify-center gap-2">
-              <Button
-                variant={available.length ? "outline" : "prominent"}
-                size={available.length ? "sm" : "md"}
-                disabled={saving || refreshing}
-                onClick={() => {
-                  setFirstCreation(
-                    firstAgent && !choices.identities.length && !title,
-                  );
-                  setCreating(true);
-                }}
-              >
-                {firstAgent ? "Create an agent" : "Create agent"}
-              </Button>
+              {!reserved && (
+                <Button
+                  variant={available.length ? "outline" : "prominent"}
+                  size={available.length ? "sm" : "md"}
+                  loading={claiming}
+                  disabled={saving || refreshing || claiming}
+                  onClick={async () => {
+                    const first =
+                      firstAgent && !choices.identities.length && !title;
+                    if (first) {
+                      setClaiming(true);
+                      const claimed = await claimedAgent().finally(() =>
+                        setClaiming(false),
+                      );
+                      if (await continueWith(claimed)) return;
+                    }
+                    setFirstCreation(first);
+                    setCreating(true);
+                  }}
+                >
+                  {firstAgent ? "Create an agent" : "Create agent"}
+                </Button>
+              )}
               {(choices.error || choices.archives.error || created) && (
                 <Button
                   variant="outline"
@@ -282,6 +443,15 @@ export function BestieChooser({
           agents={agents}
           types={types}
           community={community}
+          hostedInstructions={
+            firstCreation ? ONBOARDING_INSTRUCTIONS : undefined
+          }
+          hostedName={firstCreation ? FIRST_AGENT_NAME : undefined}
+          firstAgent={firstCreation ? true : undefined}
+          onCreating={() => {
+            beforeCreating.current = holdBestie(session, scope);
+          }}
+          onAdopted={(winner) => void adopt(winner)}
           onClose={() => setCreating(false)}
           onCreated={(agent) => {
             if (firstCreation) rememberFirstAgent(scope, agent.pubkey);

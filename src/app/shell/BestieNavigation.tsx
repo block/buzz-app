@@ -6,7 +6,7 @@ import {
 } from "react";
 import { agentAvatars } from "../../features/agents/avatar-packs";
 import { identityPicture } from "../../shared/avatar-source";
-import { bestieChat } from "../../bundled/bestie/chat";
+import { bestieChat, useWelcomedChat } from "../../bundled/bestie/chat";
 import { UnreadBadge } from "../../bundled/channels/UnreadBadge";
 import channelStyles from "../../bundled/channels/Channels.module.css";
 import { useAgentChoices } from "../../features/agents/use-choices";
@@ -60,9 +60,12 @@ export function BestieNavigationProvider({
     (agent || choices.status !== "ready" || !choices.complete)
       ? saved
       : undefined;
+  const welcomed = useWelcomedChat(scope, promoted);
   const channelId = useSyncExternalStore(
     session.channels.subscribeList,
-    () => bestieChat(session.channels.list().channels, viewer, promoted)?.id,
+    () =>
+      bestieChat(session.channels.list().channels, viewer, promoted, welcomed)
+        ?.id,
   );
   const bestie = agent?.pubkey;
   const generation = useProfileGeneration(session.profiles);

@@ -2,6 +2,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Host, HostResponse } from "../../../features/host/service";
 import { deferred, createTestSession } from "../test-helpers";
 import { createAgentClient } from "./client";
+import { clearRegistration } from "./registration";
+import {
+  AgentNotFound,
+  completeAdoption,
+} from "../../../features/agents/adopt-existing-agent";
 
 beforeEach(() => {
   vi.stubEnv("VITE_BUZZ_BUILDERLAB_URL", "https://builderlab.example");
@@ -10,6 +15,10 @@ beforeEach(() => {
     getItem: (key: string) => storage.get(key) ?? null,
     setItem: (key: string, value: string) => storage.set(key, value),
     removeItem: (key: string) => storage.delete(key),
+    get length() {
+      return storage.size;
+    },
+    key: (index: number) => [...storage.keys()][index] ?? null,
   });
 });
 afterEach(() => {
@@ -713,6 +722,399 @@ it("registers with a picture and replays it unchanged", async () => {
   // Beekeeper refuses a replay whose picture differs from the first request.
   expect(bodies[1]).toEqual(bodies[0]);
 });
+const community = "wss://community.example";
+const body = (h: Awaited<ReturnType<typeof fixture>>, call: number) =>
+  JSON.parse(vi.mocked(h.host.request).mock.calls[call]?.[0].body ?? "{}");
+it("asks for a first agent's reservation only when onboarding one", async () => {
+  const h = await fixture();
+  vi.mocked(h.host.request).mockResolvedValue(
+    response({
+      status: 1,
+      agent_id: row.agent_id,
+      agent_pubkey: row.agent_pubkey,
+    }),
+  );
+  await h.client.register("Helper", h.signal, h.retain);
+  await h.client.register("Second", h.signal, h.retain, undefined, {
+    community,
+  });
+  expect(body(h, 0)).not.toHaveProperty("first_agent");
+  expect(body(h, 0)).not.toHaveProperty("community_url");
+  expect(body(h, 1)).toMatchObject({
+    first_agent: true,
+    community_url: community,
+  });
+});
+it("recovers a first agent whose response was lost when the same name is created ordinarily", async () => {
+  const h = await fixture();
+  vi.mocked(h.host.request).mockRejectedValueOnce(new Error("offline"));
+  await expect(
+    h.client.register("Helper", h.signal, h.retain, undefined, { community }),
+  ).rejects.toThrow("Retry the same name");
+  vi.mocked(h.host.request).mockResolvedValue(
+    response({
+      status: 1,
+      agent_id: row.agent_id,
+      agent_pubkey: row.agent_pubkey,
+    }),
+  );
+  const agent = await h.client.register(
+    "Helper",
+    h.signal,
+    h.retain,
+    undefined,
+    undefined,
+    undefined,
+    community,
+  );
+  expect(agent.id).toBe(row.agent_id);
+  expect(agent.first).toEqual({ community });
+  expect(body(h, 1)).toEqual(body(h, 0));
+  expect(h.retain).toHaveBeenCalledOnce();
+});
+it("sends a first agent's request only once the ordinary one pending for the name has completed, clearing each on its own completion", async () => {
+  const h = await fixture();
+  const requests = () => vi.mocked(h.host.request).mock.calls.length;
+  vi.mocked(h.host.request).mockRejectedValueOnce(new Error("offline"));
+  await expect(h.client.register("Helper", h.signal, h.retain)).rejects.toThrow(
+    "Retry the same name",
+  );
+  const sent = requests();
+  await expect(
+    h.client.register("Helper", h.signal, h.retain, undefined, { community }),
+  ).rejects.toThrow("still pending");
+  expect(requests()).toBe(sent);
+  vi.mocked(h.host.request).mockResolvedValue(
+    response({
+      status: 1,
+      agent_id: row.agent_id,
+      agent_pubkey: row.agent_pubkey,
+    }),
+  );
+  h.retain.mockImplementation((_agent, intent) => clearRegistration(intent));
+  await h.client.register(
+    "Helper",
+    h.signal,
+    h.retain,
+    undefined,
+    undefined,
+    undefined,
+    community,
+  );
+  expect(body(h, 1)).toEqual(body(h, 0));
+  await h.client.register("Helper", h.signal, h.retain, undefined, {
+    community,
+  });
+  const copy = localStorage.getItem(
+    `buzz.builderlab.registration.v1:${JSON.stringify(["https://builderlab.example/api/goose", "user", "Helper"])}`,
+  );
+  expect(body(h, 2)).toMatchObject({ first_agent: true });
+  expect(body(h, 2).idempotency_key).not.toBe(body(h, 0).idempotency_key);
+  expect(copy).toBeNull();
+  expect(localStorage.length).toBe(0);
+});
+it.each([
+  ["number", 7],
+  ["name", "REGISTER_AGENT_STATUS_USE_EXISTING"],
+])(
+  "adopts the winner's agent when registration answers USE_EXISTING as a %s",
+  async (_, status) => {
+    const h = await fixture();
+    vi.mocked(h.host.request)
+      .mockResolvedValueOnce(
+        response({ status, agent_id: "other", agent_pubkey: viewer }),
+      )
+      .mockResolvedValue(
+        response({
+          status: 1,
+          agent_id: row.agent_id,
+          agent_pubkey: row.agent_pubkey,
+        }),
+      );
+    await expect(
+      h.client.register("Helper", h.signal, h.retain, undefined, { community }),
+    ).rejects.toMatchObject({ pubkey: viewer });
+    expect(h.retain).not.toHaveBeenCalled();
+    // Nothing was made, so the same name registers afresh.
+    await h.client.register("Helper", h.signal, h.retain, undefined, {
+      community,
+    });
+    expect(body(h, 1).idempotency_key).not.toBe(body(h, 0).idempotency_key);
+  },
+);
+it("keeps the winner of a recovered first-agent request pending, across a reopened dialog and a restart, until its adoption completes", async () => {
+  const h = await fixture();
+  const requests = () => vi.mocked(h.host.request).mock.calls.length;
+  const ordinary = () =>
+    h.client.register(
+      "Helper",
+      h.signal,
+      h.retain,
+      undefined,
+      undefined,
+      undefined,
+      community,
+    );
+  vi.mocked(h.host.request).mockRejectedValueOnce(new Error("offline"));
+  await expect(
+    h.client.register("Helper", h.signal, h.retain, undefined, { community }),
+  ).rejects.toThrow("Retry the same name");
+  vi.mocked(h.host.request).mockResolvedValue(
+    response({ status: 7, agent_id: "other", agent_pubkey: viewer }),
+  );
+  const adopted = await ordinary().catch((error) => error);
+  expect(adopted).toMatchObject({ pubkey: viewer });
+  const sent = requests();
+
+  // The dialog is closed and reopened, and the app restarted: the same name
+  // again, with the winner still unavailable here.
+  const restarted = createAgentClient(h.session, h.owner);
+  await expect(
+    restarted.register(
+      "Helper",
+      h.signal,
+      h.retain,
+      undefined,
+      undefined,
+      undefined,
+      community,
+    ),
+  ).rejects.toMatchObject({ pubkey: viewer });
+  expect(requests()).toBe(sent);
+  expect(h.retain).not.toHaveBeenCalled();
+
+  // Once the winner is adopted, the name is free again.
+  completeAdoption(adopted);
+  vi.mocked(h.host.request).mockResolvedValue(
+    response({
+      status: 1,
+      agent_id: row.agent_id,
+      agent_pubkey: row.agent_pubkey,
+    }),
+  );
+  await ordinary();
+  expect(requests()).toBe(sent + 1);
+  expect(body(h, sent)).not.toHaveProperty("first_agent");
+});
+const recoveredWinner = async (
+  h: Awaited<ReturnType<typeof fixture>>,
+  name: string,
+  winner = viewer,
+) => {
+  vi.mocked(h.host.request).mockRejectedValueOnce(new Error("offline"));
+  await expect(
+    h.client.register(name, h.signal, h.retain, undefined, { community }),
+  ).rejects.toThrow("Retry the same name");
+  vi.mocked(h.host.request).mockResolvedValueOnce(
+    response({ status: 7, agent_id: "other", agent_pubkey: winner }),
+  );
+  return ordinaryRegister(h, name).catch((error) => error);
+};
+const ordinaryRegister = (
+  h: Awaited<ReturnType<typeof fixture>>,
+  name: string,
+) =>
+  h.client.register(
+    name,
+    h.signal,
+    h.retain,
+    undefined,
+    undefined,
+    undefined,
+    community,
+  );
+const sentRequests = (h: Awaited<ReturnType<typeof fixture>>) =>
+  vi.mocked(h.host.request).mock.calls.length;
+
+it("sends no registration while a pending adoption can't be read, and says to retry", async () => {
+  const h = await fixture();
+  await recoveredWinner(h, "Helper");
+  const sent = sentRequests(h);
+  const read = localStorage.getItem.bind(localStorage);
+  vi.spyOn(localStorage, "getItem").mockImplementation((key: string) => {
+    if (key.startsWith("buzz.agents.pending-adoption"))
+      throw new Error("denied");
+    return read(key);
+  });
+  await expect(ordinaryRegister(h, "Helper")).rejects.toThrow(
+    "No new agent was registered",
+  );
+  expect(sentRequests(h)).toBe(sent);
+});
+
+it("keeps a pending adoption however long it waits, until its adoption completes", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const h = await fixture();
+    const adopted = await recoveredWinner(h, "Helper");
+    const sent = sentRequests(h);
+    vi.setSystemTime(Date.now() + 30 * 24 * 60 * 60 * 1000);
+    await expect(ordinaryRegister(h, "Helper")).rejects.toMatchObject({
+      pubkey: viewer,
+    });
+    expect(sentRequests(h)).toBe(sent);
+    completeAdoption(adopted);
+    vi.mocked(h.host.request).mockResolvedValue(
+      response({
+        status: 1,
+        agent_id: row.agent_id,
+        agent_pubkey: row.agent_pubkey,
+      }),
+    );
+    await ordinaryRegister(h, "Helper");
+    expect(sentRequests(h)).toBe(sent + 1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("completes only the pending adoption of its own request", async () => {
+  const h = await fixture();
+  const first = await recoveredWinner(h, "Helper");
+  const other = await recoveredWinner(h, "Second");
+  expect(other.pubkey).toBe(first.pubkey);
+  completeAdoption(first);
+  const sent = sentRequests(h);
+  await expect(ordinaryRegister(h, "Second")).rejects.toMatchObject({
+    pubkey: viewer,
+  });
+  expect(sentRequests(h)).toBe(sent);
+  vi.mocked(h.host.request).mockResolvedValue(
+    response({
+      status: 1,
+      agent_id: row.agent_id,
+      agent_pubkey: row.agent_pubkey,
+    }),
+  );
+  await ordinaryRegister(h, "Helper");
+  expect(sentRequests(h)).toBe(sent + 1);
+});
+
+it("doesn't let a completed request clear a newer pending adoption for the same name", async () => {
+  const h = await fixture();
+  const older = await recoveredWinner(h, "Helper");
+  completeAdoption(older);
+  const newer = await recoveredWinner(h, "Helper");
+  expect(newer.request).not.toBe(older.request);
+  completeAdoption(older);
+  await expect(ordinaryRegister(h, "Helper")).rejects.toMatchObject({
+    pubkey: viewer,
+  });
+});
+it.each([
+  [
+    "is missing from the provider's list, as a lagging replica would show",
+    () => response({ status: "LIST_AGENTS_STATUS_SUCCESS", agents: [] }),
+  ],
+  ["can't be looked up", () => Promise.reject(new Error("offline")) as never],
+])("keeps blocking the name while its pending winner %s", async (_, answer) => {
+  const h = await fixture();
+  await recoveredWinner(h, "Helper");
+  const registers = () =>
+    vi
+      .mocked(h.host.request)
+      .mock.calls.filter(([input]) => input.url.endsWith("/register-agent"))
+      .length;
+  const before = registers();
+  vi.mocked(h.host.request).mockImplementation(async () => answer());
+  await expect(ordinaryRegister(h, "Helper")).rejects.toMatchObject({
+    pubkey: viewer,
+  });
+  expect(registers()).toBe(before);
+});
+
+it("keeps the winner of an explicit first-agent request pending, across a reopened dialog and a restart, until its adoption completes", async () => {
+  const h = await fixture();
+  vi.mocked(h.host.request).mockResolvedValue(
+    response({ status: 7, agent_id: "other", agent_pubkey: viewer }),
+  );
+  const adopted = await h.client
+    .register("Helper", h.signal, h.retain, undefined, { community })
+    .catch((error) => error);
+  expect(adopted).toMatchObject({ pubkey: viewer });
+  expect(adopted.request).toBeDefined();
+  const sent = sentRequests(h);
+  const restarted = createAgentClient(h.session, h.owner);
+  await expect(
+    restarted.register(
+      "Helper",
+      h.signal,
+      h.retain,
+      undefined,
+      undefined,
+      undefined,
+      community,
+    ),
+  ).rejects.toMatchObject({ pubkey: viewer, request: adopted.request });
+  expect(sentRequests(h)).toBe(sent);
+  completeAdoption(adopted);
+  vi.mocked(h.host.request).mockResolvedValue(
+    response({
+      status: 1,
+      agent_id: row.agent_id,
+      agent_pubkey: row.agent_pubkey,
+    }),
+  );
+  await ordinaryRegister(h, "Helper");
+  expect(sentRequests(h)).toBe(sent + 1);
+});
+
+it("rejects an adopted agent without a valid key", async () => {
+  const h = await fixture();
+  vi.mocked(h.host.request).mockResolvedValue(
+    response({ status: 7, agent_id: "other", agent_pubkey: "short" }),
+  );
+  await expect(
+    h.client.register("Helper", h.signal, h.retain, undefined, { community }),
+  ).rejects.toThrow("invalid existing agent");
+  vi.mocked(h.host.request)
+    .mockResolvedValueOnce(bound())
+    .mockResolvedValueOnce(response({ status: 12, agent_id: "other" }));
+  await expect(
+    h.client.activate(row.agent_pubkey, proof, community, h.signal),
+  ).rejects.toThrow("invalid existing agent");
+});
+it("does not adopt an agent for an ordinary creation", async () => {
+  const h = await fixture();
+  vi.mocked(h.host.request).mockResolvedValue(
+    response({ status: 7, agent_id: "other", agent_pubkey: viewer }),
+  );
+  await expect(h.client.register("Helper", h.signal, h.retain)).rejects.toThrow(
+    "Creation was not confirmed",
+  );
+});
+it.each([
+  ["number", 12],
+  ["name", "ATTEST_AGENT_STATUS_FIRST_AGENT_TAKEN"],
+])(
+  "adopts the winner's agent when attestation answers FIRST_AGENT_TAKEN as a %s",
+  async (_, status) => {
+    const h = await fixture();
+    vi.mocked(h.host.request)
+      .mockResolvedValueOnce(bound())
+      .mockResolvedValueOnce(
+        response({ status, agent_id: "other", agent_pubkey: viewer }),
+      );
+    await expect(
+      h.client.activate(row.agent_pubkey, proof, community, h.signal),
+    ).rejects.toMatchObject({ pubkey: viewer });
+  },
+);
+it.each([
+  ["number", 3],
+  ["name", "ATTEST_AGENT_STATUS_AGENT_NOT_FOUND"],
+])(
+  "reports a missing agent when attestation answers AGENT_NOT_FOUND as a %s",
+  async (_, status) => {
+    const h = await fixture();
+    vi.mocked(h.host.request)
+      .mockResolvedValueOnce(bound())
+      .mockResolvedValueOnce(response({ status }));
+    await expect(
+      h.client.activate(row.agent_pubkey, proof, community, h.signal),
+    ).rejects.toBeInstanceOf(AgentNotFound);
+  },
+);
 it.each([
   ["https://a.example/1.png", "https://a.example/1.png"],
   [undefined, ""],
@@ -739,6 +1141,154 @@ it.each([
       }),
     }),
   );
+});
+const claimed = {
+  agent_pubkey: row.agent_pubkey,
+  channel_id: "dm-1",
+  state: "pending",
+};
+it("reads the owner's welcome claim for a community, and none as an empty answer", async () => {
+  const h = await fixture();
+  vi.mocked(h.host.request).mockResolvedValueOnce(response(claimed));
+  expect(await h.client.ownerWelcome("wss://agent.example", h.signal)).toEqual({
+    agent: row.agent_pubkey,
+    channel: "dm-1",
+    state: "pending",
+  });
+  expect(h.host.request).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      url: "https://builderlab.example/api/goose/v3/beekeeper/get-owner-welcome",
+      body: JSON.stringify({ community_url: "wss://agent.example" }),
+    }),
+  );
+  vi.mocked(h.host.request).mockResolvedValueOnce(response({}));
+  expect(
+    await h.client.ownerWelcome("wss://agent.example", h.signal),
+  ).toBeUndefined();
+});
+it("gives up a welcome lookup the provider never answers once its signal aborts", async () => {
+  const h = await fixture();
+  vi.mocked(h.host.request).mockReturnValue(new Promise(() => {}));
+  const controller = new AbortController();
+  const lookup = h.client.ownerWelcome(
+    "wss://agent.example",
+    controller.signal,
+  );
+  const enqueue = h.client.enqueueOwnerWelcome(
+    {
+      pubkey: row.agent_pubkey,
+      community: "wss://agent.example",
+      channel: "dm-1",
+    },
+    controller.signal,
+  );
+  await vi.waitFor(() => expect(h.host.request).toHaveBeenCalledTimes(2));
+  controller.abort(new DOMException("Timed out", "TimeoutError"));
+  const outcome = (call: Promise<unknown>) =>
+    Promise.race([
+      call.then(
+        () => "answered",
+        (error: unknown) => (error as Error).name,
+      ),
+      new Promise((resolve) => setTimeout(resolve, 100, "still waiting")),
+    ]);
+  expect(await outcome(lookup)).toBe("TimeoutError");
+  expect(await outcome(enqueue)).toBe("TimeoutError");
+});
+it("keeps an aborted profile save pending until its HTTP write settles", async () => {
+  const h = await fixture();
+  let answer!: (value: HostResponse) => void;
+  vi.mocked(h.host.request).mockReturnValue(
+    new Promise((resolve) => {
+      answer = resolve;
+    }),
+  );
+  const controller = new AbortController();
+  let settled = false;
+  const save = h.client
+    .updateProfile(
+      { pubkey: row.agent_pubkey, community: "wss://a", name: "Juniper" },
+      controller.signal,
+    )
+    .finally(() => {
+      settled = true;
+    });
+  await vi.waitFor(() => expect(h.host.request).toHaveBeenCalledOnce());
+  controller.abort();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(settled).toBe(false);
+  answer(response({}));
+  await expect(save).rejects.toThrow();
+});
+it("enqueues the owner's welcome and returns the claim the provider kept", async () => {
+  const h = await fixture();
+  const kept = {
+    ...claimed,
+    agent_pubkey: "ef".repeat(32),
+    channel_id: "dm-2",
+  };
+  vi.mocked(h.host.request).mockResolvedValueOnce(response(kept));
+  expect(
+    await h.client.enqueueOwnerWelcome(
+      {
+        pubkey: row.agent_pubkey,
+        community: "wss://agent.example",
+        channel: "dm-1",
+      },
+      h.signal,
+    ),
+  ).toEqual({ agent: "ef".repeat(32), channel: "dm-2", state: "pending" });
+  expect(h.host.request).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      url: "https://builderlab.example/api/goose/v3/beekeeper/enqueue-owner-welcome",
+      body: JSON.stringify({
+        agent_pubkey: row.agent_pubkey,
+        community_url: "wss://agent.example",
+        channel_id: "dm-1",
+      }),
+    }),
+  );
+});
+it("names the owner's first agent when the provider answers use_existing without a claim", async () => {
+  const h = await fixture();
+  const welcome = {
+    pubkey: row.agent_pubkey,
+    community: "wss://agent.example",
+    channel: "dm-1",
+  };
+  vi.mocked(h.host.request).mockResolvedValueOnce(
+    response({ use_existing: true, agent_pubkey: viewer }),
+  );
+  await expect(
+    h.client.enqueueOwnerWelcome(welcome, h.signal),
+  ).rejects.toMatchObject({ name: "AdoptExistingAgent", pubkey: viewer });
+  vi.mocked(h.host.request).mockResolvedValueOnce(
+    response({ use_existing: true, agent_pubkey: "B" }),
+  );
+  await expect(h.client.enqueueOwnerWelcome(welcome, h.signal)).rejects.toThrow(
+    "invalid existing agent",
+  );
+});
+it("rejects an invalid welcome and a provider without the route", async () => {
+  const h = await fixture();
+  const welcome = {
+    pubkey: row.agent_pubkey,
+    community: "wss://agent.example",
+    channel: "dm-1",
+  };
+  vi.mocked(h.host.request).mockResolvedValueOnce(
+    response({ channel_id: "dm-1" }),
+  );
+  await expect(h.client.enqueueOwnerWelcome(welcome, h.signal)).rejects.toThrow(
+    "invalid welcome",
+  );
+  vi.mocked(h.host.request).mockResolvedValue(response({}, 404));
+  await expect(h.client.enqueueOwnerWelcome(welcome, h.signal)).rejects.toThrow(
+    "HTTP 404",
+  );
+  await expect(
+    h.client.ownerWelcome("wss://agent.example", h.signal),
+  ).rejects.toThrow("HTTP 404");
 });
 it("does not update the profile to an invalid name", async () => {
   const h = await fixture();
@@ -1154,4 +1704,118 @@ it("exhausts Builderlab reads once and cancels the same backoff on account chang
   } finally {
     vi.useRealTimers();
   }
+});
+it("never takes a first agent's lost request in one community for an ordinary creation in another", async () => {
+  const h = await fixture();
+  vi.mocked(h.host.request).mockRejectedValueOnce(new Error("offline"));
+  await expect(
+    h.client.register("Helper", h.signal, h.retain, undefined, { community }),
+  ).rejects.toThrow("Retry the same name");
+  vi.mocked(h.host.request).mockResolvedValue(
+    response({
+      status: 1,
+      agent_id: row.agent_id,
+      agent_pubkey: row.agent_pubkey,
+    }),
+  );
+  const callsBefore = vi.mocked(h.host.request).mock.calls.length;
+  await expect(
+    h.client.register(
+      "Helper",
+      h.signal,
+      h.retain,
+      undefined,
+      undefined,
+      undefined,
+      "wss://other.example",
+    ),
+  ).rejects.toThrow("another community");
+  expect(vi.mocked(h.host.request).mock.calls).toHaveLength(callsBefore);
+  const back = await h.client.register(
+    "Helper",
+    h.signal,
+    h.retain,
+    undefined,
+    undefined,
+    undefined,
+    community,
+  );
+  expect(back.first).toEqual({ community });
+  expect(body(h, 1)).toEqual(body(h, 0));
+});
+it("sends no registration while the first agent's copy for the older version can't be saved, and the retry replays the original key", async () => {
+  const h = await fixture();
+  const set = localStorage.setItem.bind(localStorage);
+  let broken = true;
+  vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
+    if (
+      broken &&
+      key ===
+        `buzz.builderlab.registration.v1:${JSON.stringify(["https://builderlab.example/api/goose", "user", "Helper"])}`
+    )
+      throw new Error("quota");
+    set(key, value);
+  });
+  await expect(
+    h.client.register("Helper", h.signal, h.retain, undefined, { community }),
+  ).rejects.toThrow("older version");
+  expect(h.host.request).not.toHaveBeenCalledWith(
+    expect.objectContaining({ url: expect.stringContaining("register-agent") }),
+  );
+  broken = false;
+  vi.mocked(h.host.request).mockResolvedValue(
+    response({
+      status: 1,
+      agent_id: row.agent_id,
+      agent_pubkey: row.agent_pubkey,
+    }),
+  );
+  await h.client.register("Helper", h.signal, h.retain, undefined, {
+    community,
+  });
+  const requests = vi
+    .mocked(h.host.request)
+    .mock.calls.filter(([input]) => input.url.endsWith("register-agent"));
+  expect(requests).toHaveLength(1);
+  const key = JSON.parse(requests[0]?.[0].body ?? "{}").idempotency_key;
+  const copy = localStorage.getItem(
+    `buzz.builderlab.registration.v1:${JSON.stringify(["https://builderlab.example/api/goose", "user", "Helper"])}`,
+  );
+  expect(JSON.parse(copy ?? "{}").key).toBe(key);
+});
+it("sends no registration while the copy's tracking can't be saved, and the retry replays the original key", async () => {
+  const h = await fixture();
+  const set = localStorage.setItem.bind(localStorage);
+  let broken = true;
+  vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
+    if (broken && value.includes('"mirrored":true')) throw new Error("quota");
+    set(key, value);
+  });
+  await expect(
+    h.client.register("Helper", h.signal, h.retain, undefined, { community }),
+  ).rejects.toThrow("older version");
+  expect(h.host.request).not.toHaveBeenCalledWith(
+    expect.objectContaining({ url: expect.stringContaining("register-agent") }),
+  );
+  broken = false;
+  vi.mocked(h.host.request).mockResolvedValue(
+    response({
+      status: 1,
+      agent_id: row.agent_id,
+      agent_pubkey: row.agent_pubkey,
+    }),
+  );
+  await h.client.register("Helper", h.signal, h.retain, undefined, {
+    community,
+  });
+  const requests = vi
+    .mocked(h.host.request)
+    .mock.calls.filter(([input]) => input.url.endsWith("register-agent"));
+  expect(requests).toHaveLength(1);
+  const copy = localStorage.getItem(
+    `buzz.builderlab.registration.v1:${JSON.stringify(["https://builderlab.example/api/goose", "user", "Helper"])}`,
+  );
+  expect(JSON.parse(copy ?? "{}").key).toBe(
+    JSON.parse(requests[0]?.[0].body ?? "{}").idempotency_key,
+  );
 });

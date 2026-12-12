@@ -21,6 +21,7 @@ import {
 } from "./environment";
 
 import { Login } from "../login/Login";
+import { openBuilderlabAppsInBuzz } from "./link-preference";
 
 type Ctx = Parameters<PluginModule["apply"]>[0];
 /** How long `apps_deploy` waits for the new version to serve. */
@@ -100,7 +101,8 @@ export function applyApps(
     // A running app: it stays a tab until it survives a dialog closing.
     inline: false,
     keepOpen: true,
-    matches: (target) => ctx.browser.available && isAppUrl(target),
+    matches: (target) =>
+      ctx.browser.available && openBuilderlabAppsInBuzz() && isAppUrl(target),
     component: AppView,
   });
   const base = controlPlane();
@@ -409,7 +411,7 @@ export function applyApps(
       });
       return opened
         ? "Opened beside the conversation."
-        : "Not opened: your owner is not viewing this conversation in the desktop app now. Post the URL; clicking it opens the app beside the conversation.";
+        : "Not opened in Buzz. Post the URL so your owner can open it.";
     },
   });
 }

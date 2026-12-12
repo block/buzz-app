@@ -138,6 +138,8 @@ between arms (ABBA) over one Rust build.
 Before you start:
 - It needs a logged-in macOS session, Screen Recording and Accessibility
   permission for the terminal, an idle machine and the main display at 60 Hz.
+  Its app identifier keeps **Match display refresh rate** at its default, off,
+  so WebKit holds rendering near 60 fps.
 - It places the window at the `1504×916` reference size when the main display's
   usable area holds it, and otherwise fits it to the display (minimum
   `1280×700` usable) for within-run ABBA comparisons.

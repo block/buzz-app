@@ -14,6 +14,7 @@ import { AppearancePreview } from "./AppearancePreview";
 import { AppearanceAvatarPreview } from "./AppearanceAvatarPreview";
 import { Slider } from "../shared/design-system/ui/Slider";
 import { avatarMedia, avatarSource } from "../shared/avatar-source";
+import { RefreshRateSetting } from "./RefreshRateSetting";
 import { Button } from "../shared/design-system/ui/Button";
 import {
   useCallback,
@@ -370,6 +371,7 @@ export function AppearanceSettings({
               onCheckedChange={smoothWheelPreference.set}
             />
           )}
+          <RefreshRateSetting active={active} />
         </SettingsGroup>
       </div>
       <div className="mt-section-gap">

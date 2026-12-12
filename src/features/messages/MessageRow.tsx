@@ -178,6 +178,9 @@ export type MessageLinkOrigin = Readonly<{
 }>;
 export type MessageRowProps = {
   row: ChannelMessage;
+  /** Floating actions stay below this header while it is mounted. The caller
+   * owns the ref and sticky layout; omitted or detached refs use normal bounds. */
+  actionHeaderRef?: RefObject<HTMLElement | null> | undefined;
   /** Read-only presentations can retain their own prose highlighting. */
   bodyContent?: ReactNode;
   /** Narrow previews use the available width without opposite-avatar clearance. */
@@ -346,6 +349,7 @@ const FullMessageRow = memo(function MessageRow(props: MessageContentProps) {
 });
 function MessageRowContent({
   row,
+  actionHeaderRef,
   bodyContent,
   fullWidth = false,
   shownRow,
@@ -1309,6 +1313,7 @@ function MessageRowContent({
     <MessageActionBar
       withToolbar={withToolbar}
       rowRef={rowRef}
+      actionHeaderRef={actionHeaderRef}
       menuTriggerRef={menuTrigger}
       messageId={row.id}
       onForward={forward ? () => forward(row) : undefined}

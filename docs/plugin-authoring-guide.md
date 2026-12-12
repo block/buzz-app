@@ -659,6 +659,25 @@ items: [
 ]
 ```
 
+## Messages below a pinned heading
+
+A page that renders `conversation.ui.Message` below its own sticky heading can
+pass `actionHeaderRef?: React.RefObject<HTMLElement | null>` to each message in
+that group. Point it at the heading element in the same scroll container. The
+host keeps floating message actions below the heading's current bottom edge,
+including when it resizes, is replaced, or is pushed away by the next group.
+The caller owns the heading's layout and ref; the host owns action placement,
+focus and menus. For example, a grouped search reader can reserve its filter
+heading, and a message review page can reserve its section controls.
+
+Check `ctx.conversation.ui.Message.supportsActionHeaderRef === true` before
+relying on host-managed action bounds. Older hosts omit
+`supportsActionHeaderRef`, ignore `actionHeaderRef`, and retain their existing
+floating-action placement, so a grouped reader should keep its fallback on
+hosts without the marker. Omitted, null and detached refs use the normal action
+bounds. Wheel input over floating actions follows their nearest scroll
+container, independently of this prop.
+
 ## Message cards
 
 A link preview renderer that sets `rail: true` opts its cards into the

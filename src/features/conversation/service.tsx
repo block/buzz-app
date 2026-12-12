@@ -176,7 +176,12 @@ export type Conversation = {
      * own `Message` rows and `Composer`, without visiting the channel. */
     Conversation: (props: EmbeddedConversationProps) => ReactNode;
     Composer: (props: Omit<MessageComposerProps, "extensions">) => ReactNode;
-    Message: (props: Omit<MessageRowProps, "extensions">) => ReactNode;
+    Message: ((props: Omit<MessageRowProps, "extensions">) => ReactNode) & {
+      /** `actionHeaderRef` keeps floating message actions below a caller-owned
+       * pinned heading in the same scroll container. Absent on older hosts,
+       * which ignore the prop and retain their existing placement. */
+      readonly supportsActionHeaderRef?: true;
+    };
     /** A message's body without its row: the plugin renderer that claims it,
      * or host Markdown with inline, link and code block renderers. */
     MessageBody: (props: MessageBodyProps) => ReactNode;
@@ -453,6 +458,12 @@ export class ConversationService extends Service implements Conversation {
       const Provided = workspaces.snapshot()[0]?.component;
       return Provided ? <Provided {...props} /> : null;
     };
+    const Message: Conversation["ui"]["Message"] = Object.assign(
+      (props: Omit<MessageRowProps, "extensions">) => (
+        <MessageRow {...props} extensions={this} />
+      ),
+      { supportsActionHeaderRef: true as const },
+    );
     this.ui = {
       SubtaskIcon,
       MembersDialog: ChannelMembersDialog,
@@ -476,9 +487,7 @@ export class ConversationService extends Service implements Conversation {
       Composer: (props: Omit<MessageComposerProps, "extensions">) => (
         <MessageComposer {...props} extensions={this} />
       ),
-      Message: (props: Omit<MessageRowProps, "extensions">) => (
-        <MessageRow {...props} extensions={this} />
-      ),
+      Message,
       MessageBody: (props: MessageBodyProps) => (
         <PluginMessageBody {...props} extensions={this} />
       ),

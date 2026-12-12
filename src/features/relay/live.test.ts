@@ -506,11 +506,12 @@ it("uses independent explicit channel routes and self-p globals; equal interests
       limit: 500,
     },
   ]);
-  // NIP-CL: system channel notices reach only a filter with #t:["system"].
+  // NIP-CL: system channel and group notices reach only a filter naming
+  // their type in #t.
   expect(h.first.requests()[1]?.[3]).toEqual({
     kinds: [44100, 44101],
     "#p": [h.key.pubkey],
-    "#t": ["system"],
+    "#t": ["system", "group"],
     since: expect.any(Number),
     limit: 500,
   });

@@ -1531,9 +1531,13 @@ export function subscribeRelayTraffic(
                   )
                 : [
                     { kinds: [44100, 44101], "#p": [viewer] },
-                    // NIP-CL: the relay sends a system channel's notices only
-                    // to a filter that asks for them with #t.
-                    { kinds: [44100, 44101], "#p": [viewer], "#t": ["system"] },
+                    // NIP-CL: the relay sends a system channel's or a group's
+                    // notices only to a filter that asks for them with #t.
+                    {
+                      kinds: [44100, 44101],
+                      "#p": [viewer],
+                      "#t": ["system", "group"],
+                    },
                   ];
       send([
         "REQ",

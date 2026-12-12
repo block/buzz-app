@@ -1,4 +1,5 @@
 import { pauseClock } from "./clock.mjs";
+import { selectCommunity } from "./navigation.mjs";
 import { pluginAction } from "./plugin-settings.mjs";
 import { test, expect } from "./fixture.mjs";
 import { end, open, settle } from "./timeline.mjs";
@@ -82,6 +83,7 @@ function liveMessage(
     createdAt = Math.floor(Date.now() / 1000) - age,
     replyTo,
     mentioned = true,
+    community = "primary",
   } = {},
 ) {
   const event = finalizeEvent(
@@ -97,8 +99,8 @@ function liveMessage(
     },
     generateSecretKey(),
   );
-  app.histories.get("primary/beta").push(event);
-  app.relay.publish("primary", event);
+  app.histories.get(`${community}/beta`).push(event);
+  app.relay.publish(community, event);
   return event;
 }
 
@@ -409,6 +411,86 @@ test("a fully visible incoming row stays quiet without publishing read intent", 
     createdAt: row.created_at + 1,
   });
   await expect.poll(() => systemCount(page)).toBe(1);
+});
+
+// Only the real shell shows what stays on screen after a switch: a view left
+// registered for the old community would keep its open conversation quiet.
+test("a community that is not selected still alerts, even for the conversation last open there", async ({
+  page,
+  app,
+}) => {
+  await page.clock.install();
+  const following = finalizeEvent(
+    {
+      kind: 9,
+      content: "Following row",
+      created_at: Math.floor(Date.now() / 1000) + 20,
+      tags: [["h", "beta"]],
+    },
+    generateSecretKey(),
+  );
+  app.histories.set("primary/beta", [following]);
+  await ready(page, app);
+  await page.evaluate(
+    (viewer) =>
+      window.fixtureNavigation.open({
+        version: 1,
+        kind: "conversation",
+        channelId: "beta",
+        scope: { viewer, communityOrigin: "https://primary.example" },
+      }),
+    app.viewer,
+  );
+  const history = page.getByRole("region", {
+    name: "Channel message history",
+    exact: true,
+  });
+  await settle(page);
+  await page.bringToFront();
+  await history.focus();
+  // The conversation is being viewed, which is what keeps an alert quiet.
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (id) =>
+          window.fixtureRelay.snapshot().session.unread.attention("beta", id)
+            .viewing,
+        following.id,
+      ),
+    )
+    .toBe(true);
+  await selectCommunity(page, "Secondary");
+  await expect(page.getByText(/secondary alpha message/).first()).toBeVisible();
+  liveMessage(app, "Mention after switching away", {
+    createdAt: following.created_at + 1,
+  });
+  await expect.poll(() => systemCount(page)).toBe(1);
+  expect(
+    await page.evaluate(() => window.notificationEvents[0].options.body),
+  ).toBe("Mention after switching away");
+});
+
+// The journey above alerts from a community that was selected earlier in the
+// run. Here the alerting community is never selected, so only the connection
+// the host opens in the background can deliver the message.
+test("a community never selected in the run alerts", async ({ page, app }) => {
+  await ready(page, app);
+  // Secondary's own session has asked the relay for Beta's live messages.
+  await expect
+    .poll(() =>
+      app.report.liveRequests.some(
+        (request) =>
+          request.community === "secondary" && request.routes.includes("beta"),
+      ),
+    )
+    .toBe(true);
+  liveMessage(app, "Mention in a community never opened", {
+    community: "secondary",
+  });
+  await expect.poll(() => systemCount(page)).toBe(1);
+  expect(
+    await page.evaluate(() => window.notificationEvents[0].options.body),
+  ).toBe("Mention in a community never opened");
 });
 
 for (const kind of ["mention", "thread reply"]) {

@@ -4073,7 +4073,9 @@ it("reads no message search until the last word has three characters", async () 
     await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
     expect(searches).toHaveLength(0);
     expect(
-      screen.getByText("Type at least 3 characters to search messages."),
+      screen.getByText(
+        'Type at least 3 characters to search messages, or put a short word in quotes: "ab".',
+      ),
     ).toBeVisible();
     expect(
       screen.queryByText("No matching messages in accessible conversations."),
@@ -4086,7 +4088,7 @@ it("reads no message search until the last word has three characters", async () 
     expect(searches).toHaveLength(0);
     expect(
       screen.getByText(
-        "Type at least 3 characters in the last word to search messages.",
+        'Type at least 3 characters in the last word to search messages, or put a short word in quotes: "pl".',
       ),
     ).toBeVisible();
 
@@ -4154,7 +4156,7 @@ it("keeps a chosen Messages group, with its reason, while the text as typed isn'
     expect(shown()).toMatch(/^Messages/);
     expect(
       screen.getByText(
-        "Type at least 3 characters in the last word to search messages.",
+        'Type at least 3 characters in the last word to search messages, or put a short word in quotes: "c".',
       ),
     ).toBeVisible();
 
@@ -4214,8 +4216,26 @@ it("an in: operator does not lower the message search minimum", async () => {
     await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
     expect(searches).toHaveLength(0);
     expect(
-      screen.getByText("Type at least 3 characters to search messages."),
+      screen.getByText(
+        'Type at least 3 characters to search messages, or put a short word in quotes: "ab".',
+      ),
     ).toBeVisible();
+
+    // The hint's example, typed as shown, searches the word as a whole word.
+    const example = screen
+      .getByText(/in quotes:/)
+      .textContent?.match(/in quotes: (.+)\.$/)?.[1];
+    view.rerender(<SearchResults {...props} query={`in:#crew ${example}`} />);
+    await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
+    expect(searches.splice(0)).toEqual([
+      [
+        expect.objectContaining({
+          search: '"ab"',
+          search_mode: "fulltext",
+          "#h": ["crew"],
+        }),
+      ],
+    ]);
 
     view.rerender(<SearchResults {...props} query="in:#crew abc" />);
     await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
@@ -4230,9 +4250,7 @@ it("an in: operator does not lower the message search minimum", async () => {
         },
       ],
     ]);
-    expect(
-      screen.queryByText("Type at least 3 characters to search messages."),
-    ).toBeNull();
+    expect(screen.queryByText(/Type at least 3 characters/)).toBeNull();
   } finally {
     cleanup();
     owner.dispose();

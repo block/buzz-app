@@ -100,6 +100,7 @@ function fixture({
   voicesError = () => false,
   modelAReasoningEfforts = ["low", "high"],
   modelBReasoningEfforts = ["medium"],
+  showModelB = () => true,
   storage = localStore(),
   channels = [{ id: "channel", name: "general" }],
   binding,
@@ -137,6 +138,7 @@ function fixture({
   voicesError?: () => boolean;
   modelAReasoningEfforts?: string[];
   modelBReasoningEfforts?: string[];
+  showModelB?: () => boolean;
 } = {}) {
   const processes: { end: ReturnType<typeof vi.fn> }[] = [];
   const items = new Map<string, unknown[]>();
@@ -286,7 +288,7 @@ function fixture({
                   (reasoningEffort) => ({ reasoningEffort }),
                 ),
               },
-            ],
+            ].filter((model) => model.model !== "model-b" || showModelB()),
             nextCursor: null,
           };
         options?.onStdout?.(`${JSON.stringify({ id: wire.id, result })}\n`);
@@ -1643,23 +1645,32 @@ it("preserves unavailable saved choices and closes a late provider check on disp
   await pending;
 });
 
-it("can pin the current default Codex model when creating an agent", async () => {
-  const f = fixture();
+it("refreshes the create picker and still lets new agents pin Codex's default model", async () => {
+  let showModelB = false;
+  const f = fixture({ showModelB: () => showModelB });
+  await f.provider.check();
+  expect(
+    f.provider.snapshot().data?.models.map((model) => model.model),
+  ).toEqual(["model-a"]);
+
+  showModelB = true;
   const onChange = vi.fn();
   render(
     <f.tabs.CreateModel
       config={defaults}
-      onChange={onChange}
       disabled={false}
+      onChange={onChange}
     />,
   );
-  const picker = await screen.findByRole("combobox", { name: "Model" });
+  const picker = screen.getByRole("combobox", { name: "Model" });
   await waitFor(() => expect(picker).toBeEnabled());
   const user = userEvent.setup();
   await user.click(picker);
-  expect(
-    await screen.findByRole("option", { name: "Default" }),
-  ).toHaveAttribute("aria-selected", "true");
+  expect(await screen.findByRole("option", { name: "Model B" })).toBeVisible();
+  expect(screen.getByRole("option", { name: "Default" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
   const pinned = screen.getByRole("option", { name: "Model A" });
   expect(pinned).toHaveAttribute("aria-selected", "false");
   await user.click(pinned);
@@ -1668,6 +1679,44 @@ it("can pin the current default Codex model when creating an agent", async () =>
     model: "model-a",
     effort: "low",
   });
+});
+
+it("keeps saved-card model choices when a new draft cannot refresh the catalog", async () => {
+  const f = fixture();
+  await f.provider.check();
+  const agent = f.props().agent;
+  const props = { config: defaults, disabled: false, onChange: vi.fn() };
+  const view = render(<f.tabs.CreateModel {...props} agent={agent} />);
+  const cardModel = screen.getByRole("combobox", { name: "Model" });
+  await waitFor(() => expect(cardModel).toBeEnabled());
+
+  f.disk.startupError = "Could not load the model list";
+  const held = await holdSpawn(f);
+  view.rerender(
+    <>
+      <f.tabs.CreateModel {...props} agent={agent} />
+      <f.tabs.CreateModel {...props} />
+    </>,
+  );
+  try {
+    await held.started;
+    expect(cardModel).toBeInTheDocument();
+    expect(cardModel).toBeEnabled();
+  } finally {
+    held.release();
+  }
+  const retry = await screen.findByRole("button", { name: "Try again" });
+  expect(cardModel).toBeInTheDocument();
+  expect(cardModel).toBeEnabled();
+  const user = userEvent.setup();
+  await user.click(cardModel);
+  expect(await screen.findByRole("option", { name: "Model B" })).toBeVisible();
+  await user.keyboard("{Escape}");
+  f.disk.startupError = undefined;
+  await user.click(retry);
+  await waitFor(() => expect(f.processes[2]?.end).toHaveBeenCalled());
+  expect(cardModel).toBeEnabled();
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
 });
 
 it("starts a new agent from a model and instructions, keeping the rest", async () => {
@@ -2180,11 +2229,16 @@ it("shows the default workspace and restores it when the field is cleared", asyn
 
 it("shares discovery across cards, strict effects, workspace changes and remounts", async () => {
   const f = fixture();
+  const agents = [1, 2, 3].map((id) => ({
+    ...f.props().agent,
+    key: String(id).repeat(64),
+  }));
   const cards = (workspace: string) => (
     <StrictMode>
-      {[1, 2, 3].map((id) => (
+      {agents.map((agent) => (
         <f.tabs.CreateModel
-          key={id}
+          key={agent.key}
+          agent={agent}
           config={{ ...defaults, workspace }}
           onChange={vi.fn()}
           disabled={false}
@@ -2201,7 +2255,10 @@ it("shares discovery across cards, strict effects, workspace changes and remount
   view.rerender(cards("/second"));
   view.unmount();
   render(cards("/third"));
-  await screen.findAllByRole("combobox", { name: "Model" });
+  await waitFor(() => {
+    for (const picker of screen.getAllByRole("combobox", { name: "Model" }))
+      expect(picker).toBeEnabled();
+  });
   expect(f.processes).toHaveLength(1);
 });
 

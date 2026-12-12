@@ -271,6 +271,7 @@ export function MessageAttachments({
                 session={session}
                 attachment={{ ...attachment, url }}
                 source={source}
+                preview={attachmentMedia(url, "medium")}
                 thumbnail={thumbnail}
                 cached={cached}
                 compact={group.length >= 4}

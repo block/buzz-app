@@ -4074,8 +4074,18 @@ it.each(["mention", "attention", "plugin"] as const)(
       ],
     }));
     try {
+      // At the Solo chat's top level, its conversation as a whole.
       const first = f.deliver(
-        { type: "mention", event: reply("2", "first") },
+        {
+          type: "mention",
+          event: message("2", "first", {
+            created_at: 110,
+            tags: [
+              ["h", channel],
+              ["p", self],
+            ],
+          }),
+        },
         { config },
       );
       await first.run;

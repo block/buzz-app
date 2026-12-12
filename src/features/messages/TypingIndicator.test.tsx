@@ -948,7 +948,7 @@ it("groups an in-flow typing preview without repeating the preceding agent's byl
   ).toHaveAttribute("data-stack-previous", "true");
 });
 
-it("keeps a compact in-flow continuation's avatar as its name only, not a second group avatar", async () => {
+it("keeps an in-flow continuation's avatar as its name only in both densities", async () => {
   const f = fixture();
   f.update([{ pubkey: agent, channelId: "channel" }]);
   const root = document.documentElement;
@@ -971,7 +971,7 @@ it("keeps a compact in-flow continuation's avatar as its name only, not a second
     await waitFor(() =>
       expect(
         screen.getByRole("img", { name: "Agent" }).parentElement,
-      ).not.toHaveClass("sr-only"),
+      ).toHaveClass("sr-only"),
     );
   } finally {
     delete root.dataset.messageDensity;

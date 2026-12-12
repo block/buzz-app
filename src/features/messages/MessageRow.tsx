@@ -1775,24 +1775,21 @@ function MessageRowContent({
             }
           >
             {/* A live append must not remove the reader's current focus target. */}
-            {/* Bubbles end a group with its avatar; a flat list starts with it. */}
-            {!renderMessage &&
-              (!(flat ? stackPrevious : stackNext) ||
-                avatarFocused ||
-                (avatarReturns && !continued)) && (
-                // biome-ignore lint/a11y/noStaticElementInteractions: observes focus in the avatar and its preview; the avatar's button is the control.
-                <div
-                  ref={ownAvatar}
-                  className={styles.messageAvatar}
-                  data-message-avatar=""
-                  onFocus={(event) => {
-                    ownAvatarFocus.current = event.target;
-                    setAvatarFocused(true);
-                  }}
-                >
-                  {avatar}
-                </div>
-              )}
+            {/* Every group starts with its avatar beside the byline. */}
+            {!renderMessage && (!stackPrevious || avatarFocused) && (
+              // biome-ignore lint/a11y/noStaticElementInteractions: observes focus in the avatar and its preview; the avatar's button is the control.
+              <div
+                ref={ownAvatar}
+                className={styles.messageAvatar}
+                data-message-avatar=""
+                onFocus={(event) => {
+                  ownAvatarFocus.current = event.target;
+                  setAvatarFocused(true);
+                }}
+              >
+                {avatar}
+              </div>
+            )}
             {!renderMessage && flat && stackPrevious && (
               <span className={styles.continuationTime}>
                 <MessageTimestamp

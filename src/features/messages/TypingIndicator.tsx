@@ -797,7 +797,9 @@ export const TypingIndicator = memo(function TypingIndicator({
         >
           {firstAgent && (
             <AgentResponsePreview
-              stackPrevious={previousAuthor === firstAgent}
+              stackPrevious={
+                agents.length === 1 && previousAuthor === firstAgent
+              }
               name={name(firstAgent)}
               pubkey={firstAgent}
               canOpenProfile={canOpenActivity}

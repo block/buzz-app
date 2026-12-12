@@ -10901,6 +10901,8 @@ it("seeds once the agent inventory classifies the agent, and never after the com
   await waitFor(() => expect(h.input()).toHaveValue("@Honey "));
   expect(viewRevision("scope", "draft:channel:thread:root")).toBeNull();
   removeHoney();
+  // Focus returns to the draft, so typing and undo reach it.
+  expect(h.input()).toHaveFocus();
   expect(screen.queryByRole("button", { name: /^Remove mention/ })).toBeNull();
   h.setLibrary([], "idle");
   h.setLibrary([{ pubkey: first.pubkey, name: "Honey" }]);

@@ -1480,6 +1480,8 @@ export function EditableInput({
           tr.selection.$from.parent.type.allowedMarks(editor.state.storedMarks),
         );
       editor.dispatch(tr);
+      // Typing after the removal is its own undo step, as after a quote.
+      separateHistory = true;
     };
     const replaceRecipients = (recipients: readonly MentionRecipient[]) => {
       if (!editable() || composing.current || editor.composing) return false;

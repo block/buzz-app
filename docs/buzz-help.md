@@ -695,6 +695,11 @@ Choose **Open settings** in the confirmation toast or go to **Settings →
 Plugins → Docs** to switch off **Load external images automatically**. Buzz-hosted
 images load automatically.
 Use Markdown source to edit image URLs, alt text, and table cells.
+Choose **Doc actions → Start Solo chat** to open a new chat draft that begins
+with the doc's link. Agents open docs as themselves. If an agent you're sending
+to can't open the doc yet, a line above the composer says so. Turn on **Share
+when I send** to give it read access when you send. If someone else manages the
+doc, ask them to share it.
 Agents can call `doc_help`, create and verify a Doc,
 post its returned reference, then update the same document on follow-ups. The execution
 host must have Docs enabled. Saving requires relay support for NIP-AR doc

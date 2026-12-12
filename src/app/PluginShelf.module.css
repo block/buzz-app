@@ -126,11 +126,11 @@
 .bookmark {
   position: absolute;
   inset-block-start: 0;
-  inset-inline-start: var(--space-4);
+  inset-inline-end: var(--space-4);
   display: grid;
   place-items: center;
-  width: var(--size-control);
-  height: calc(var(--size-control) + var(--space-2));
+  width: calc(var(--space-8) - var(--space-1));
+  height: calc(var(--space-8) + var(--space-1));
   padding-block-end: var(--space-2);
   color: var(--text-corner-count);
   background: var(--surface-corner-count);

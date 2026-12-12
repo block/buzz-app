@@ -793,6 +793,7 @@ it("plays an uploaded Gloopie behind the portrait as well as in it", async () =>
       snapshot: () => ({ agents: [agent] }),
       configHistory: () => undefined,
       agentSync: () => undefined,
+      memoryEditable: () => false,
       addedTabs: () => [],
       memberships: () => [],
     } as unknown as Agents;

@@ -337,6 +337,11 @@ if that desktop app is up and running.
   another replaces it.
 - **A PR's conversation.** A PR's GitHub panel shows its conversation below
   the description, and you can post a top-level comment from it.
+- **Auto-fix a PR.** In a Solo chat, turn on **Auto-fix** in your own PR's
+  GitHub panel to have a local agent in the chat fix failing checks, conflicts
+  and review feedback as they come in, until it merges. It needs Attention on
+  and `gh` signed in. The agent's **Attention** tab shows the watch, and
+  turning the switch off stops it.
 - **Review a PR’s files.** In the GitHub panel’s **Changes** tab, use a file’s
   chevron to collapse or expand it. **Viewed** saves your review progress to
   GitHub and collapses the file. If a push changes the file, it opens for

@@ -76,7 +76,8 @@ const save = (watches: Map<string, Watch>) => {
   }
 };
 
-async function slug(url: string) {
+/** The id of the watch an agent keeps for the pull request at `url`. */
+export async function slug(url: string) {
   const hash = await crypto.subtle.digest(
     "SHA-256",
     new TextEncoder().encode(url),
@@ -89,7 +90,7 @@ async function slug(url: string) {
 }
 
 /** The source fields `watch_add` and `watch_update` take to follow `watch`. */
-const subscription = (watch: Watch) => ({
+export const subscription = (watch: Watch) => ({
   enabled: true,
   provider: PROVIDER,
   config: { pr: watch.url, initial: watch, revision: crypto.randomUUID() },

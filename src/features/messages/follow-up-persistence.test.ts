@@ -1,11 +1,19 @@
 // @vitest-environment jsdom
-import { cleanup as cleanupUI, render, screen } from "@testing-library/react";
+import {
+  cleanup as cleanupUI,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { QueuedFollowUps } from "./QueuedFollowUps";
 import { createElement } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { finalizeEvent, getPublicKey } from "nostr-tools";
 import type { LocalWork } from "../agents/local-activity";
 import type { RelaySession } from "../relay/session";
+import { createChannelWrites } from "../relay/channel-writes";
+import type { RelayEvent } from "../relay/events";
+import { keypair, metadata, roster } from "../relay/testing";
 import {
   createOutbox,
   PublishRejected,
@@ -170,7 +178,7 @@ function fixture(
         return () => channelListeners.delete(listener);
       },
     },
-    channelWrites: { refreshMembership: refresh },
+    channelWrites: { refreshMembership: refresh, prioritizeRosterRead() {} },
     agentChoices: {
       subscribe: (listener: () => void) => {
         listeners.add(listener);
@@ -330,6 +338,169 @@ it("restores ordered payloads in the same account/community without automaticall
       .map((row) => row.text),
   ).toEqual(["Second"]);
 });
+
+it.each([
+  "restored",
+  "already releasing",
+  "second row",
+  "second row in another window",
+  "direct send",
+  "second row after removal",
+  "direct send after removal",
+  "direct send after removal before the roster read",
+])(
+  "publishes on Send while bulk roster checks are waiting (%s)",
+  async (state) => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const direct = state.startsWith("direct send");
+    const second = state.startsWith("second row");
+    const removed = state.includes("after removal");
+    const beforeRosterRead = state.endsWith("before the roster read");
+    const anotherWindow = state.endsWith("in another window");
+    const initial = fixture();
+    const first = !direct || removed ? initial.enqueue() : undefined;
+    const nextText = "Second follow-up";
+    if (second) initial.enqueue({ ...message, text: nextText });
+    const h = state === "restored" ? fixture() : initial;
+    const sender = anotherWindow ? fixture() : h;
+    await h.owner.ready;
+    const relay = keypair();
+    const reads: {
+      channelId: string;
+      respond: (events: RelayEvent[]) => void;
+    }[] = [];
+    const controller = new AbortController();
+    const writes = createChannelWrites(
+      h.owner.outbox,
+      h.session.channels,
+      {
+        read(filters) {
+          const channelId = filters[0]?.["#d"]?.[0] ?? "";
+          return new Promise((respond) => reads.push({ channelId, respond }));
+        },
+      },
+      controller.signal,
+      undefined,
+      undefined,
+      undefined,
+      relay.pubkey,
+    );
+    let validations = 0;
+    let allowRosterRead!: () => void;
+    const rosterGate = new Promise<void>((resolve) => {
+      allowRosterRead = resolve;
+    });
+    const promoteInHolder = vi
+      .spyOn(h.session.channelWrites, "prioritizeRosterRead")
+      .mockImplementation(writes.prioritizeRosterRead);
+    vi.spyOn(h.session.channelWrites, "refreshMembership").mockImplementation(
+      async (channelId, options) => {
+        validations++;
+        if (beforeRosterRead && validations === 1) await rosterGate;
+        return writes.refreshMembership(channelId, options);
+      },
+    );
+    const bulk = Promise.allSettled(
+      Array.from({ length: 7 }, (_, n) =>
+        writes.refreshMembership(`bulk-${n}`),
+      ),
+    );
+    try {
+      await vi.waitFor(() => expect(reads).toHaveLength(4));
+      let slot = 0;
+      if (state === "already releasing" || second || removed) {
+        h.finish();
+        await vi.waitFor(() => expect(validations).toBe(1));
+        // Automatic release leaves the earlier bulk check first.
+        reads[slot++]?.respond([]);
+        await vi.waitFor(() => expect(reads[4]?.channelId).toBe("bulk-4"));
+      }
+      if (removed) {
+        if (!first) throw new Error("Queued message is missing");
+        h.queue.remove(first);
+      }
+      if (direct) {
+        h.finish();
+        h.enqueue(removed ? { ...message, text: nextText } : message);
+      } else {
+        render(
+          createElement(QueuedFollowUps, {
+            session: sender.session,
+            channelId: message.channelId,
+            disabled: false,
+            focusComposer() {},
+          }),
+        );
+        const button = screen.getAllByRole("button", { name: "Send" })[
+          second && !removed ? 1 : 0
+        ];
+        if (!button) throw new Error("Send button is missing");
+        fireEvent.click(button);
+      }
+      allowRosterRead();
+      if (anotherWindow)
+        await vi.waitFor(() =>
+          expect(promoteInHolder).toHaveBeenCalledWith(message.channelId),
+        );
+      const events = [
+        metadata(relay, message.channelId, "Chat"),
+        roster(relay, message.channelId, [viewer, agent]),
+      ];
+      await vi.waitFor(() => expect(validations).toBe(1));
+      reads[slot]?.respond([]);
+      await vi.waitFor(() =>
+        expect(reads[4 + slot]?.channelId).toBe(message.channelId),
+      );
+      reads[4 + slot]?.respond(events);
+      if (anotherWindow) {
+        await vi.waitFor(() => {
+          expect(h.publish).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ kind: 9, content: message.text }),
+            expect.any(AbortSignal),
+          );
+          expect(sender.publish).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ kind: 9, content: nextText }),
+            expect.any(AbortSignal),
+          );
+        });
+        return;
+      }
+      if (second || removed) {
+        await vi.waitFor(() => expect(validations).toBe(2));
+        reads[2]?.respond([]);
+        await vi.waitFor(() =>
+          expect(reads[7]?.channelId).toBe(message.channelId),
+        );
+        reads[7]?.respond(events);
+      }
+      const sent = removed ? [nextText] : [message.text];
+      if (second && !removed) sent.push(nextText);
+      await vi.waitFor(() => {
+        expect(h.publish).toHaveBeenCalledTimes(sent.length);
+        sent.forEach((content, index) => {
+          expect(h.publish).toHaveBeenNthCalledWith(
+            index + 1,
+            expect.objectContaining({ kind: 9, content }),
+            expect.any(AbortSignal),
+          );
+        });
+      });
+      await vi.waitFor(() => expect(h.queue.snapshot()).toEqual([]));
+    } finally {
+      controller.abort();
+      allowRosterRead();
+      writes.cancelPendingRosterReads();
+      for (const read of reads) read.respond([]);
+      await bulk;
+    }
+  },
+);
 
 it("restores a queued message's chips and signs them on the recovered send", async () => {
   const token = {

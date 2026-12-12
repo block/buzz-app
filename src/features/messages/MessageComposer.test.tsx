@@ -9992,10 +9992,11 @@ it.each(["ready", "failed", "unmounted"])(
     await view.user.click(screen.getByRole("button", { name: "First Honey" }));
     view.submit();
     await waitFor(() =>
-      expect(refreshMembership).toHaveBeenCalledWith("channel"),
+      expect(
+        screen.getByRole("button", { name: "Send message" }),
+      ).toBeDisabled(),
     );
     expect(view.messages.send).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
     if (outcome === "unmounted") view.unmount();
     await act(async () => release());
     expect(addAgents).not.toHaveBeenCalled();
@@ -17964,6 +17965,7 @@ it.each([
             id: "channel",
             members,
           }),
+          prioritizeRosterRead() {},
           addAgents: vi.fn(),
         },
         agentActivity: {

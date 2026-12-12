@@ -28,7 +28,8 @@ type Entry = {
   predecessorRemoved?: boolean;
   sending?: boolean;
   ready?(): boolean;
-  beforeRelease?(): Promise<void>;
+  beforeRelease?(interactive: () => boolean): Promise<void>;
+  prioritizeRelease?(): void;
   beforePublish?(): void;
   onSend?(id: string): void;
   error?: string;
@@ -446,11 +447,26 @@ function createQueue(session: RelaySession) {
       emit();
     }
   }
-  async function release(entry: Entry, locked = false): Promise<void> {
+  function prioritizeRelease(entry: Omit<Entry, "id">) {
+    entry.prioritizeRelease?.();
+    if (entry.message) storage?.requestRosterPriority(entry.channelId);
+  }
+  async function release(
+    entry: Entry,
+    locked = false,
+    remotePriority?: () => boolean,
+  ): Promise<void> {
     if (storage && entry.message && !locked) {
+      let interactive = false;
+      // Listen before asking for the shared lock so a Send can arrive while
+      // this window is waiting for the lock or preparing its roster read.
+      const stopPriority = storage.onRosterPriority(entry.channelId, () => {
+        interactive = true;
+        entry.prioritizeRelease?.();
+      });
       try {
         await storage.lockChat(entry.channelId, () =>
-          storage.lock(entry.id, () => release(entry, true)),
+          storage.lock(entry.id, () => release(entry, true, () => interactive)),
         );
       } catch (error) {
         entries = entries.map((item) =>
@@ -462,6 +478,8 @@ function createQueue(session: RelaySession) {
             : item,
         );
         emit();
+      } finally {
+        stopPriority();
       }
       return;
     }
@@ -538,7 +556,16 @@ function createQueue(session: RelaySession) {
       // This window owns the lock, but has not started an Outbox handoff.
       // Remove may cancel its own validation; other windows still need the lock.
       validating.add(entry.id);
-      if (entry.beforeRelease) await entry.beforeRelease();
+      if (entry.beforeRelease)
+        await entry.beforeRelease(
+          () =>
+            remotePriority?.() === true ||
+            entries.some(
+              (item) =>
+                item.channelId === entry.channelId &&
+                (passing.has(item.id) || requested.has(item.id)),
+            ),
+        );
       validating.delete(entry.id);
       const owner =
         storage && entry.message ? await storage.owner() : undefined;
@@ -923,7 +950,11 @@ function createQueue(session: RelaySession) {
       }
       entries = [...entries, { ...entry, id, createdAt, admitted: true }];
       // It only revalidates first, so a hold does not keep it.
-      if (clear) passing.add(id);
+      if (clear) {
+        passing.add(id);
+        // A removed row can still hold the chat lock during validation.
+        prioritizeRelease(entry);
+      }
       watch();
       emit();
       pump();
@@ -1138,6 +1169,7 @@ function createQueue(session: RelaySession) {
       const entry = entries.find((item) => item.id === id);
       if (entry) {
         requested.set(id, beforePublish);
+        prioritizeRelease(entry);
         void release(entry);
       }
     },

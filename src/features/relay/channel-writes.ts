@@ -39,6 +39,9 @@ function pause(ms: number, signal: AbortSignal) {
   });
 }
 
+// Keep bulk roster checks from filling the shared relay reader.
+const ROSTER_READS = 4;
+
 /** Channel write commands use the same durable outbox and connection lifetime. */
 export function createChannelWrites(
   outbox: Outbox | undefined,
@@ -323,42 +326,79 @@ export function createChannelWrites(
   }
   type Roster = readonly RelayEvent[];
   type RosterRead = {
-    next?: {
-      promise: Promise<Roster>;
-      settle: (read: Promise<Roster>) => void;
-      reject: (error: DOMException) => void;
-    };
+    promise: Promise<Roster>;
+    start: () => void;
+    reject: (error: DOMException) => void;
+    interactive: boolean;
   };
-  /** Channels with a strong roster read in flight, each with the one read
-   * that the callers who arrived during it share once it ends. */
-  const rosterReads = new Map<string, RosterRead>();
-  /** A strong roster read that starts after this call. A read already in
-   * flight started too early to count, so callers that arrive during it
-   * share the next read instead of each starting their own. */
-  function strongRoster(id: string, author: string): Promise<Roster> {
-    const held = rosterReads.get(id);
-    if (!held) return startRoster(id, author);
-    if (!held.next) {
-      let settle!: (read: Promise<Roster>) => void;
-      let reject!: (error: DOMException) => void;
-      const promise = new Promise<Roster>((resolve, fail) => {
-        settle = resolve;
-        reject = fail;
-      });
-      held.next = { promise, settle, reject };
-    }
-    return held.next.promise;
+  type ChannelRosterReads = { running: boolean; pending?: RosterRead };
+  const rosterReads = new Map<string, ChannelRosterReads>();
+  const waitingRosters: RosterRead[] = [];
+  const interactiveRosters: RosterRead[] = [];
+  let rosterReadsInFlight = 0;
+
+  function admitRoster() {
+    if (rosterReadsInFlight < ROSTER_READS)
+      (interactiveRosters.shift() ?? waitingRosters.shift())?.start();
   }
-  function startRoster(id: string, author: string) {
-    const held: RosterRead = {};
-    rosterReads.set(id, held);
-    const running = readRoster(id, author, signal);
-    const ended = () => {
-      if (held.next) held.next.settle(startRoster(id, author));
-      else rosterReads.delete(id);
-    };
-    running.then(ended, ended);
-    return running;
+  function enqueueRoster(read: RosterRead) {
+    (read.interactive ? interactiveRosters : waitingRosters).push(read);
+    admitRoster();
+  }
+  function prioritizeRosterRead(id: string) {
+    const held = rosterReads.get(id);
+    const pending = held?.pending;
+    if (!held || !pending || pending.interactive) return;
+    pending.interactive = true;
+    if (!held.running) {
+      waitingRosters.splice(waitingRosters.indexOf(pending), 1);
+      enqueueRoster(pending);
+    }
+  }
+  /** Callers can share the next read, since it starts after all of them ask.
+   * Keep reads for one channel serial so replies cannot arrive out of order. */
+  function strongRoster(
+    id: string,
+    author: string,
+    interactive: boolean,
+  ): Promise<Roster> {
+    let channel = rosterReads.get(id);
+    if (!channel) {
+      channel = { running: false };
+      rosterReads.set(id, channel);
+    }
+    const held = channel;
+    if (held.pending) {
+      const pending = held.pending;
+      if (interactive) prioritizeRosterRead(id);
+      return pending.promise;
+    }
+    let start!: () => void;
+    let reject!: (error: DOMException) => void;
+    const promise = new Promise<Roster>((resolve, fail) => {
+      reject = fail;
+      start = () => {
+        delete held.pending;
+        held.running = true;
+        rosterReadsInFlight++;
+        const running = readRoster(id, author, signal);
+        const ended = () => {
+          rosterReadsInFlight--;
+          held.running = false;
+          if (held.pending) enqueueRoster(held.pending);
+          else {
+            rosterReads.delete(id);
+            admitRoster();
+          }
+        };
+        running.then(ended, ended);
+        resolve(running);
+      };
+    });
+    const pending = { promise, start, reject, interactive };
+    held.pending = pending;
+    if (!held.running) enqueueRoster(pending);
+    return promise;
   }
   async function readRoster(id: string, author: string, signal: AbortSignal) {
     // Read metadata alongside the roster to catch missed archive or unarchive
@@ -377,12 +417,26 @@ export function createChannelWrites(
   // These callers have not entered the relay reader, so its invalidation
   // cannot reach them. Retire them with the reads already in the reader.
   function cancelPendingRosterReads() {
-    for (const held of rosterReads.values()) {
-      held.next?.reject(new DOMException("Relay read cancelled", "AbortError"));
-      delete held.next;
+    waitingRosters.length = 0;
+    interactiveRosters.length = 0;
+    for (const [id, held] of rosterReads) {
+      held.pending?.reject(
+        new DOMException("Relay read cancelled", "AbortError"),
+      );
+      delete held.pending;
+      if (!held.running) rosterReads.delete(id);
     }
   }
-  async function refreshMembership(id: string, writeSignal?: AbortSignal) {
+  async function refreshMembership(
+    id: string,
+    {
+      interactive = false,
+      writeSignal,
+    }: {
+      interactive?: boolean | (() => boolean);
+      writeSignal?: AbortSignal;
+    } = {},
+  ) {
     if (signal.aborted || (!outbox?.supports(9007) && !outbox?.supports(9000)))
       throw new Error("Channel membership is unavailable.");
     if (!relayAuthor) throw new Error("Channel membership is unavailable.");
@@ -392,7 +446,11 @@ export function createChannelWrites(
     // immediately so it cannot spend that deadline waiting for a prior read.
     const events = await (writeSignal
       ? readRoster(id, relayAuthor, AbortSignal.any([signal, writeSignal]))
-      : strongRoster(id, relayAuthor));
+      : strongRoster(
+          id,
+          relayAuthor,
+          typeof interactive === "function" ? interactive() : interactive,
+        ));
     const channel =
       channels.list().channels.find((item) => item.id === id) ??
       channels.get?.(id);
@@ -536,7 +594,7 @@ export function createChannelWrites(
   ) {
     if (active?.() === false)
       throw new DOMException("Channel addition cancelled", "AbortError");
-    const original = await refreshMembership(id);
+    const original = await refreshMembership(id, { interactive: true });
     if (active?.() === false)
       throw new DOMException("Channel addition cancelled", "AbortError");
     const unique = [...new Set(keys)].filter(
@@ -602,7 +660,8 @@ export function createChannelWrites(
         // The relay refuses an expired event, so a new Add replaces it and
         // repeats every admission check from a fresh roster. Only the roster
         // shows whether an unconfirmed one applied.
-        if (previous.delivery === "unknown") await refreshMembership(id);
+        if (previous.delivery === "unknown")
+          await refreshMembership(id, { interactive: true });
         await writer(true).dismiss(previous.event.id);
         if (
           (receipts ?? outbox)
@@ -808,6 +867,7 @@ export function createChannelWrites(
     available,
     addAgents,
     refreshMembership,
+    prioritizeRosterRead,
     cancelPendingRosterReads,
     memberChannels,
     listsMember,

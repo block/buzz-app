@@ -1,3 +1,4 @@
+import { ReadError } from "../relay/errors";
 import { createAgentWorkspaces } from "./agent-workspaces";
 import { connectExternalAgent } from "./external-bridge";
 import { MODEL_FIELDS, resolveModelRoute, routable } from "./model-routing";
@@ -190,10 +191,12 @@ import { moveHome, TeamMoves, type SyncState } from "./team-migration";
 import { NoTeamChannel, teamResultOf } from "./team-ops";
 import type { LocalAgentsSnapshot } from "./local";
 import { unshare } from "./agent-share";
+import type { AddedAgent } from "../pairing/client";
 import {
   deleteAgentRecord,
   publishAgentRecord,
   type AgentRecordBody,
+  leaveAgentChannels,
   removeAgentFromChannels,
   removeRelayAgent,
   archiveAgent,
@@ -393,6 +396,9 @@ export class CommunityChanged extends Error {
 }
 
 /** Whether `value` can be sent as JSON, as every session's tool list is. */
+/** Equal as their JSON: a listed agent's config is rebuilt each update. */
+const sameJson = (a: unknown, b: unknown) =>
+  JSON.stringify(a) === JSON.stringify(b);
 const serializable = (value: unknown) => {
   try {
     JSON.stringify(value);
@@ -646,7 +652,41 @@ type Listing = Readonly<{
   runtime?: string;
   /** The record as read or written, kept by the next one written. */
   prior?: AgentRecordBody | undefined;
+  selfHosted?: true;
 }>;
+/** The tag that lists an agent as running on its owner's own server. */
+const SELF_HOSTED = ["remote", "self-hosted"] as const;
+/** Remote agents whose config channels start at once, and how many times a
+ * rate-limited start is tried again. */
+const REMOTE_BATCH = 3;
+const REMOTE_RETRIES = 4;
+/** A relay refusal that a later try can pass: its rate limit or quota. */
+const rateLimited = (error: unknown) =>
+  error instanceof ReadError
+    ? error.status === 429
+    : /\b429\b|quota_exceeded|rate-limited|relay requests paused/i.test(
+        message(error),
+      );
+/** The relay's stated wait: a read's Retry-After, or a write's "retry in Ns". */
+const retryAfter = (error: unknown) => {
+  if (error instanceof ReadError) return error.retryAfterMs;
+  const seconds = /retry in (\d+(?:\.\d+)?)\s*s/i.exec(message(error))?.[1];
+  return seconds === undefined ? undefined : Number(seconds) * 1000;
+};
+const pause = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    signal.throwIfAborted();
+    // The community's signal outlives every retry: drop the listener after.
+    const aborted = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", aborted);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", aborted, { once: true });
+  });
 const RUNTIME = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
 /** The newest record of each agent, read as listings. */
 function listingsOf(events: readonly EventData[], viewer: string) {
@@ -670,12 +710,16 @@ function listingsOf(events: readonly EventData[], viewer: string) {
         : {};
     const name = typeof content.name === "string" ? content.name.trim() : "";
     const picture = recordPicture(content.picture);
+    const selfHosted = event.tags.some(
+      ([tag, value]) => tag === SELF_HOSTED[0] && value === SELF_HOSTED[1],
+    );
     listings.push(
       Object.freeze({
         pubkey,
         name,
         ...(picture ? { picture } : {}),
         ...(RUNTIME.test(runtime) ? { runtime } : {}),
+        ...(selfHosted ? { selfHosted: true as const } : {}),
         prior: { content, tags: event.tags },
       }),
     );
@@ -4417,7 +4461,8 @@ export class AgentsService extends Service implements Agents {
   }
 
   configHistory = (key: AgentKey): ConfigHistory | undefined => {
-    const agent = this.liveMember(key);
+    const agent =
+      this.liveMember(key) ?? this.selfHostedIdentity(pubkeyOf(key));
     const pubkey = pubkeyOf(key);
     const config = agent && this.communityConfigs.get(this.configHome(agent));
     const sides = config?.history(pubkey);
@@ -4540,12 +4585,65 @@ export class AgentsService extends Service implements Agents {
     const { agents, running } = this.snapshot();
     return [...agents, ...running].find((item) => item.key === key);
   }
+  private renameSelfHosted(identity: AgentIdentity, change: AgentChange) {
+    return this.exclusive(identity.pubkey, async () => {
+      const origin = originOf(identity.relay);
+      const binding = this.bindingOf(identity);
+      const listing = origin && this.rowOf(origin, identity.pubkey);
+      if (!origin || !binding || !listing)
+        throw new Error("Its community isn't connected");
+      const name =
+        change.name === undefined ? listing.name : change.name.trim();
+      if (!name) throw new Error("Name the agent");
+      const picture =
+        change.picture === undefined
+          ? listing.picture
+          : recordPicture(change.picture ?? undefined);
+      if (change.picture && !picture)
+        throw new Error("An agent's picture is an HTTPS image URL");
+      await this.writeListing(origin, binding, {
+        pubkey: identity.pubkey,
+        name,
+        ...(picture ? { picture } : {}),
+        runtime: listing.runtime ?? identity.type,
+        selfHosted: true,
+        prior: listing.prior,
+      });
+    });
+  }
   private async saveAs(
     key: AgentKey,
     change: AgentChange,
     onRevision?: (side: Side, revision: string) => void,
   ) {
     const identity = this.liveMember(key);
+    const selfHosted = !identity && this.selfHostedIdentity(pubkeyOf(key));
+    if (selfHosted) {
+      // Its listing is its profile's source: its server mirrors it.
+      if (change.name !== undefined || change.picture !== undefined)
+        await this.renameSelfHosted(selfHosted, change);
+      if (change.config !== undefined) {
+        // Its config lives only on the relay: an edit to a side not yet
+        // synced here has nothing to revise, so it fails rather than drops.
+        const base = this.editorConfig(selfHosted, {})?.base;
+        const schema = this.configAgent(selfHosted, {}).schema;
+        if (
+          base?.instructions === undefined ||
+          (schema && base.settings === undefined)
+        )
+          throw new Error(
+            "Its config hasn't arrived from the relay yet. Try again in a moment.",
+          );
+        await this.saveSynced(
+          selfHosted,
+          change.config as object,
+          change.base,
+          onRevision,
+        );
+      }
+      this.update();
+      return;
+    }
     // A hosted agent's key is its pubkey.
     if (!identity)
       return this.exclusive(key, () => this.saveHosted(key, change));
@@ -6162,10 +6260,135 @@ export class AgentsService extends Service implements Agents {
     return done ? undefined : stillArchived(identity.name);
   }
 
+  /** Lists agents a server took over pairing as self-hosted. Its server
+   * published each one's profile, with the owner's auth tag, before reporting
+   * success, so its config coordinator can make it a member of its config
+   * channel as soon as the listing names it. */
+  async addRemoteAgents(added: readonly AddedAgent[]) {
+    const binding = this.selectedBinding();
+    const config = this.communityConfigs.get(binding.origin);
+    if (!config)
+      throw new Error(
+        binding.support === "unsupported"
+          ? "This community's relay can't hold agent config, so it can't add remote agents."
+          : "This community's agent config isn't ready yet. Try again in a moment.",
+      );
+    const { signal } = binding.controller;
+    const unbound: AddedAgent[] = [];
+    // A few at a time: each listing starts its agent's config channel, and a
+    // whole batch at once trips the relay's rate limit.
+    for (let at = 0; at < added.length; at += REMOTE_BATCH) {
+      let left = added.slice(at, at + REMOTE_BATCH);
+      // A start's rate limit pauses the relay lane, so a write may wait too.
+      for (const { pubkey, name, tool } of left)
+        for (let attempt = 0; ; attempt++) {
+          try {
+            await this.writeListing(binding.origin, binding, {
+              pubkey,
+              name,
+              runtime: tool,
+              selfHosted: true,
+              prior: { content: {}, tags: [[...SELF_HOSTED]] },
+            });
+            break;
+          } catch (error) {
+            if (!rateLimited(error) || attempt >= REMOTE_RETRIES) throw error;
+            await pause(
+              Math.max(1000 * 2 ** attempt, retryAfter(error) ?? 0),
+              signal,
+            );
+          }
+        }
+      // Its config channel is made and joined before this returns, so a
+      // failure there comes back for Retry.
+      for (let attempt = 0; ; attempt++) {
+        await config.attach(
+          left.flatMap(({ pubkey }) => {
+            const identity = this.selfHostedIdentity(pubkey);
+            return identity ? [this.configAgent(identity, {})] : [];
+          }),
+        );
+        left = left.filter(({ pubkey }) => !config.binding(pubkey));
+        const limited = left
+          .map(({ pubkey }) => config.failure(pubkey))
+          .filter(rateLimited);
+        if (!limited.length || attempt >= REMOTE_RETRIES) break;
+        await pause(
+          Math.max(
+            1000 * 2 ** attempt,
+            ...limited.map((error) => retryAfter(error) ?? 0),
+          ),
+          signal,
+        );
+      }
+      unbound.push(...left);
+    }
+    if (unbound.length)
+      throw new Error(
+        `${unbound.map(({ name }) => name).join(", ")} couldn't get a config channel.`,
+      );
+  }
+  /** Takes a self-hosted agent out of Buzz: archives it, deletes its record
+   * and leaves its channels, then archives its config channel. Its server
+   * stops it on seeing the archive. A failure keeps it listed, so Remove can
+   * run again. */
+  private removeSelfHosted(agent: Agent) {
+    return this.exclusive(agent.pubkey, async () => {
+      const origin = originOf(agent.relay);
+      const binding = this.bindingOf(agent);
+      const listing = origin && this.rowOf(origin, agent.pubkey);
+      if (!origin || !binding || !listing)
+        throw new Error("Its community isn't connected");
+      const config = this.communityConfigs.get(origin);
+      if (!config && binding.support !== "unsupported")
+        throw new Error("Its home's config coordinator isn't up");
+      const { signal } = binding.controller;
+      await archiveAgent(
+        binding.session,
+        agent.pubkey,
+        signal,
+        this.consent(agent, binding),
+        true,
+      );
+      // Unlisted first, so no attach makes it a member again meanwhile. Its
+      // record stays on the relay until its config is archived, so Remove
+      // can run again after a restart.
+      this.unlist(origin, agent.pubkey);
+      this.update();
+      try {
+        await config?.remove(agent.pubkey, signal);
+      } catch (error) {
+        this.setRow(origin, agent.pubkey, listing);
+        this.update();
+        throw new Error(
+          `${agent.name} was removed, but its config wasn't archived: ${message(error).replace(/\.$/, "")}. Try again.`,
+        );
+      }
+      try {
+        await deleteAgentRecord(
+          binding.session,
+          binding.viewer,
+          agent.pubkey,
+          signal,
+        );
+      } catch (error) {
+        // Still listed on the relay: it stays here for Remove to finish.
+        this.setRow(origin, agent.pubkey, listing);
+        this.update();
+        throw error;
+      }
+      await leaveAgentChannels(binding.session, agent.pubkey, signal);
+      await this.handOnHosted(agent, binding);
+    });
+  }
   /** Has a hosted agent's provider remove it, then takes it out of the
    * community as Delete does for one here. Its record goes last, so a failure
    * leaves it listed for Delete to be tried again. */
   private removeHosted(pubkey: string) {
+    const selfHosted = this.state.agents.find(
+      (agent) => agent.pubkey === pubkey && agent.selfHosted,
+    );
+    if (selfHosted) return this.removeSelfHosted(selfHosted);
     if (
       this.state.agents.some(
         (agent) => agent.pubkey === pubkey && agent.place === "elsewhere",
@@ -6945,7 +7168,17 @@ export class AgentsService extends Service implements Agents {
             type: row.runtime,
             owner: binding.viewer,
             relay,
-            place: types.get(row.runtime)?.remote ? "hosted" : "elsewhere",
+            ...(row.selfHosted
+              ? {
+                  place: "elsewhere" as const,
+                  selfHosted: true as const,
+                  ...this.selfHostedConfig(row.pubkey),
+                }
+              : {
+                  place: types.get(row.runtime)?.remote
+                    ? ("hosted" as const)
+                    : ("elsewhere" as const),
+                }),
           }),
         );
     for (const setup of this.unfinished)
@@ -6981,9 +7214,11 @@ export class AgentsService extends Service implements Agents {
       | "relay"
       | "place"
       | "unfinished"
+      | "selfHosted"
       | "protection"
       | "protectionRevision"
-    >,
+    > &
+      Partial<Pick<Agent, "config" | "configBase" | "configProblem">>,
   ): Agent {
     const origin = originOf(fields.relay);
     const scope = origin && this.bound.get(origin)?.binding?.scope;
@@ -7001,9 +7236,13 @@ export class AgentsService extends Service implements Agents {
       prior.relay === fields.relay &&
       prior.place === fields.place &&
       prior.unfinished === fields.unfinished &&
+      prior.selfHosted === fields.selfHosted &&
       prior.protectionRevision === fields.protectionRevision &&
       prior.protection === fields.protection &&
-      prior.strandedError === strandedError
+      prior.strandedError === strandedError &&
+      sameJson(prior.config, fields.config) &&
+      sameJson(prior.configBase, fields.configBase) &&
+      prior.configProblem === fields.configProblem
     )
       return prior;
     const agent: Agent = Object.freeze({
@@ -7015,7 +7254,7 @@ export class AgentsService extends Service implements Agents {
       skipped: EMPTY,
       timers: EMPTY,
       attentionEnabled: false,
-      config: undefined,
+      config: fields.config,
     });
     this.shown.set(fields.pubkey, agent);
     return agent;
@@ -7254,7 +7493,8 @@ export class AgentsService extends Service implements Agents {
         (identity) => originOf(identity.relay) === origin,
       ),
       ...this.listedAgents(origin).filter(
-        (agent) => agent.place === "hosted" && !agent.unfinished,
+        (agent) =>
+          (agent.place === "hosted" || agent.selfHosted) && !agent.unfinished,
       ),
     ];
   }
@@ -7648,7 +7888,39 @@ export class AgentsService extends Service implements Agents {
   }
   /** Whether the agent is still a member of its home community. */
   private homeRemains(pubkey: string) {
-    return this.liveRows(pubkey).some((row) => row.key === pubkey);
+    return (
+      this.liveRows(pubkey).some((row) => row.key === pubkey) ||
+      !!this.selfHostedIdentity(pubkey)
+    );
+  }
+  /** A listed self-hosted agent as the identity its config syncs under: it
+   * has no local row, and its home is the community that lists it. */
+  private selfHostedIdentity(pubkey: string): AgentIdentity | undefined {
+    for (const [origin, { binding }] of this.bound) {
+      const row = binding && this.rowOf(origin, pubkey);
+      if (binding && row?.selfHosted && row.runtime)
+        return {
+          pubkey,
+          relay: wssOf(binding.origin),
+          owner: binding.viewer,
+          type: row.runtime,
+          name: row.name,
+          deleted: false,
+        };
+    }
+    return undefined;
+  }
+  /** A self-hosted agent's synced config, as its tabs show and save it. */
+  private selfHostedConfig(pubkey: string) {
+    const identity = this.selfHostedIdentity(pubkey);
+    const editor = identity && this.editorConfig(identity, {});
+    return editor
+      ? {
+          config: editor.config,
+          configBase: editor.base,
+          ...(editor.problem && { configProblem: editor.problem }),
+        }
+      : {};
   }
   /** Which config sides the agent has synced: its home community's binding. */
   private configBinding(
@@ -8519,6 +8791,14 @@ export class AgentsService extends Service implements Agents {
               agent,
               (this.records[agent.pubkey] ?? agent).config as object,
             ),
+          )
+          .concat(
+            this.rowsOf(origin)
+              .filter((row) => row.selfHosted && row.runtime)
+              .flatMap((row) => {
+                const identity = this.selfHostedIdentity(row.pubkey);
+                return identity ? [this.configAgent(identity, {})] : [];
+              }),
           ),
       );
 

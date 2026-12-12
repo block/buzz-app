@@ -380,6 +380,7 @@ for (const density of ["default", "compact"]) {
       }
     });
   }
+}
 
 for (const density of ["default", "compact"]) {
   test(`a tray opened at the end of the chat stays in view only when the reader followed the end, in ${density} density`, async ({

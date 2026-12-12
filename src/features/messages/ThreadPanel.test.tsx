@@ -527,6 +527,43 @@ it("measures a first older window that has no root yet", () => {
   expect(h.view.loadMore).toHaveBeenCalledOnce();
   h.unmount();
 });
+it("resumes a failed Jump to start from its retry, back at the original", () => {
+  const h = messagesHarness();
+  h.snapshot.direction = "older";
+  h.snapshot.canLoadMore = true;
+  h.snapshot.replies = [
+    {
+      ...row,
+      id: "recent",
+      content: "recent",
+      createdAt: 50,
+      createdAtMs: 50_000,
+      threadRootId: row.id,
+      replyParentId: row.id,
+    },
+  ];
+  const section = h.render();
+  h.scroll(3000);
+  fireEvent.click(
+    within(section).getByRole("button", { name: "Jump to start" }),
+  );
+  expect(h.element.scrollTop).toBe(0);
+  expect(h.view.loadMore).toHaveBeenCalledOnce();
+  h.snapshot.status = "loading";
+  h.snapshot.readKind = "older";
+  h.render();
+
+  h.snapshot.status = "error";
+  h.snapshot.error = "Older page failed";
+  h.render();
+  h.scroll(1200);
+  fireEvent.click(
+    within(section).getByRole("button", { name: "Retry older replies" }),
+  );
+  expect(h.element.scrollTop).toBe(0);
+  expect(h.view.loadMore).toHaveBeenCalledTimes(2);
+  h.unmount();
+});
 it("counts live arrivals on Jump to latest for strict threads while older pages remain unloaded, after resumed rows settle", () => {
   const h = messagesHarness();
   const initial = {

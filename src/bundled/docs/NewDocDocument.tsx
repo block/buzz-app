@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useToastNotification } from "../../shared/design-system/ui/Toast";
+import { useDocsUi } from "./ui";
 import { docKey, docTextBytes, MAX_DOC_BYTES, type Doc } from "./model";
 import { DocCreationUnconfirmed, type DocsWorkspace } from "./workspace";
 import { DotsThreeIcon } from "../../shared/design-system/icons";
@@ -57,6 +59,8 @@ export function NewDocDocument({
     channel: accepted?.doc.channel,
     active,
   });
+  const { agentAccess } = useDocsUi();
+  const notify = useToastNotification();
   const pending = useRef(false);
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
@@ -173,6 +177,25 @@ export function NewDocDocument({
       const doc = await workspace.create(proposed, controller.signal);
       controller.signal.throwIfAborted();
       setAccepted({ doc, editAtStart });
+      // The editor hands off at once, so the grant outlives it. It reads the
+      // switch when it runs, and a doc it can't share stays private.
+      if (agentAccess.snapshot().on)
+        void workspace
+          .shareWithBestie(doc, () => agentAccess.snapshot().on)
+          .then((result) => {
+            if (result.status === "unknown")
+              notify(
+                "Your Bestie wasn’t given access to this doc. You can add it with the Share button.",
+                "error",
+              );
+            else if (result.status === "failed")
+              notify(
+                result.confirmed
+                  ? `${result.name} couldn’t be given access to this doc. You can add it with the Share button.`
+                  : `Couldn’t confirm that ${result.name} can read this doc. Check the Share button before trying again.`,
+                "error",
+              );
+          });
     } catch (error) {
       if (controller.signal.aborted) return;
       // Keep the original payload only while its receipt is uncertain.

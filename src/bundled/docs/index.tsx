@@ -8,7 +8,10 @@ import { DocsUiProvider } from "./ui";
 import { workingRoute } from "./working-route";
 import { DocLink } from "./DocLink";
 import { DocsSettings } from "./DocsSettings";
-import { createImagePreference } from "./image-preference";
+import {
+  createAgentAccessPreference,
+  createImagePreference,
+} from "./image-preference";
 import { NoteIcon } from "../../shared/design-system/icons";
 import styles from "../../shared/InlineReference.module.css";
 
@@ -25,12 +28,14 @@ export const inject = [
 export const apply: PluginModule["apply"] = (ctx) => {
   const relay = ctx.relay;
   const imagePreference = createImagePreference();
+  const agentAccess = createAgentAccessPreference();
   const lifetime = new AbortController();
   const settingsId = "settings";
   const ui = {
     conversation: ctx.conversation.ui,
     panels: ctx.panels,
     imagePreference,
+    agentAccess,
     openImageSettings() {
       if (lifetime.signal.aborted) return;
       void ctx.navigation.open({
@@ -66,6 +71,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
   ctx.effect(() => () => {
     lifetime.abort();
     imagePreference.dispose();
+    agentAccess.dispose();
     for (const workspace of workspaces.values()) workspace.dispose();
     workspaces.clear();
   });
@@ -75,7 +81,11 @@ export const apply: PluginModule["apply"] = (ctx) => {
     group: "Plugins",
     icon: NoteIcon,
     component: ({ active }) => (
-      <DocsSettings preference={imagePreference} active={active} />
+      <DocsSettings
+        preference={imagePreference}
+        agentAccess={agentAccess}
+        active={active}
+      />
     ),
   });
   for (const tool of docTools((client) => {
@@ -93,6 +103,21 @@ export const apply: PluginModule["apply"] = (ctx) => {
     order: -10,
     className: styles.link,
     component: ({ url }) => <DocLink url={url} getWorkspace={getWorkspace} />,
+  });
+  const sourceDoc = (source: { channelId: string; link: string }) => {
+    const address = parseDocUrl(source.link);
+    if (!address || address.channel !== source.channelId)
+      throw new Error("This doc link is unavailable.");
+    return address;
+  };
+  ctx.conversation.registerLinkedSource({
+    id: "doc",
+    label: "this doc",
+    matches: (source) => parseDocUrl(source.link)?.channel === source.channelId,
+    access: (session, source, agent, signal) =>
+      getWorkspace(session).agentAccess(sourceDoc(source), agent, signal),
+    share: (session, source, agent, proceed) =>
+      getWorkspace(session).shareWithAgent(sourceDoc(source), agent, proceed),
   });
   ctx.panels.register({
     id: "doc",

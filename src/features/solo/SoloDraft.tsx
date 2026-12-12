@@ -2,6 +2,14 @@ import { hostComposerProvenance } from "../messages/mention-draft";
 import { sendWithOwnerMentions } from "../relay/owner-mentions";
 import { linkedDraftKey, readLinkedChat, type LinkedChat } from "./linked-chat";
 import {
+  LinkedSourceNotice,
+  linkedSourceIdentity,
+  linksTo,
+  type LinkedShares,
+} from "./LinkedSourceNotice";
+import type { LinkedSource } from "../conversation/contracts";
+import type { Contribution } from "../../plugins/contributions";
+import {
   canonicalDetailsName,
   detailsDraftErrors,
 } from "../relay/channel-details-protocol";
@@ -187,6 +195,9 @@ function firstChatPicks(
  * state does not show: a draft that couldn't be saved, or Settings being
  * edited. Told when a refused start gives their draft back, since their
  * composer reads it only as it mounts. */
+const noSubscription = () => () => {};
+const noLinkedSources = (): readonly Contribution<LinkedSource>[] => none;
+const none: readonly Contribution<LinkedSource>[] = [];
 const openNewChats = new Set<{
   scope: string;
   key: string;
@@ -400,6 +411,21 @@ function SoloDraftEditor({
   }, [session, channelId]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const linkedSources = useSyncExternalStore(
+    extensions?.linkedSources?.subscribe ?? noSubscription,
+    extensions?.linkedSources?.snapshot ?? noLinkedSources,
+  );
+  const linkedProvider = source
+    ? linkedSources.find((provider) => {
+        try {
+          return provider.matches(source);
+        } catch {
+          return false;
+        }
+      })
+    : undefined;
+  // The agents switched on to share the linked source with when this starts.
+  const linkedShares = useRef<LinkedShares | undefined>(undefined);
   const submitting = useRef(false);
   const admitted = useRef(false);
   // A workspace's defaults load as soon as it is picked, so starting a chat
@@ -469,6 +495,17 @@ function SoloDraftEditor({
       `${draftKey}:new-draft:agents`,
       null,
     );
+    // Agents the start shared the linked source with: it stays shared if the
+    // start then fails, and the error says so.
+    const shared: string[] = [];
+    const keptAccess = () =>
+      shared.length
+        ? ` ${shared.map(agentName).join(", ")} can already open ${linkedProvider?.label}.`
+        : "";
+    const agentName = (key: string) =>
+      session.agentChoices
+        .snapshot()
+        .selectable.find((agent) => agent.pubkey === key)?.name ?? "An agent";
     try {
       if (typeof name !== "string")
         throw new Error("The chat name could not be verified.");
@@ -569,6 +606,43 @@ function SoloDraftEditor({
       if (!mounted.current) return;
       regionOwner();
       if (canStart?.() === false) return;
+      // Before the chat exists, so its agents can open the source when its
+      // first message reaches them; a refused share keeps the draft.
+      const identity =
+        linkedProvider && source
+          ? linkedSourceIdentity(linkedProvider, source)
+          : undefined;
+      const agreed = () =>
+        identity && linkedShares.current?.identity === identity
+          ? linkedShares.current.agents
+          : [];
+      const sharing =
+        linkedProvider && source && linksTo(text, source)
+          ? recipients.filter((key) => agreed().includes(key))
+          : [];
+      for (const key of sharing) {
+        const still = () => mounted.current && agreed().includes(key);
+        try {
+          await linkedProvider?.share(
+            session,
+            source as LinkedChat,
+            key,
+            still,
+          );
+        } catch (reason) {
+          // Switched off before the write: nothing was shared, nothing to say.
+          if (!still()) {
+            if (!mounted.current) return;
+            continue;
+          }
+          throw new Error(
+            `Couldn't confirm that ${agentName(key)} can open ${linkedProvider?.label}. Check the Share button on it before trying again. Your draft is kept.`,
+            { cause: reason },
+          );
+        }
+        if (!mounted.current) return;
+        shared.push(key);
+      }
       // The region's source finds how its chat started, even after a restart.
       const startKey = region ? regionStartKey(channelId) : undefined;
       const startRecord = {
@@ -914,7 +988,7 @@ function SoloDraftEditor({
               restored = true;
               onFailed?.(
                 channelId,
-                `Couldn't start "${name}": ${why} ${outcome}`,
+                `Couldn't start "${name}": ${why} ${outcome}${keptAccess()}`,
               );
             });
           } catch {
@@ -923,7 +997,7 @@ function SoloDraftEditor({
               : "Window ownership or saved choices are unavailable.";
             onFailed?.(
               channelId,
-              `Couldn't start "${name}": ${reason.message}. ${unavailable} Retry to restore your message.`,
+              `Couldn't start "${name}": ${reason.message}. ${unavailable} Retry to restore your message.${keptAccess()}`,
               restore,
             );
           } finally {
@@ -933,8 +1007,8 @@ function SoloDraftEditor({
         void restore();
       });
     } catch (reason) {
-      if (mounted.current)
-        setError(reason instanceof Error ? reason.message : String(reason));
+      const message = reason instanceof Error ? reason.message : String(reason);
+      if (mounted.current) setError(`${message}${keptAccess()}`);
     } finally {
       submitting.current = false;
       if (mounted.current && !(holdAfterStart && admitted.current))
@@ -974,6 +1048,22 @@ function SoloDraftEditor({
         inviteAgents
         agentFilter={draftAgent ? agentFilter : undefined}
         defaultMention={defaultAgent}
+        addressedNotice={
+          linkedProvider && source
+            ? (addressed, text) => (
+                <LinkedSourceNotice
+                  key={linkedSourceIdentity(linkedProvider, source)}
+                  session={session}
+                  source={source}
+                  provider={linkedProvider}
+                  addressed={addressed}
+                  text={text}
+                  sending={busy}
+                  shares={linkedShares}
+                />
+              )
+            : undefined
+        }
         requireMention
         trailingTool={
           session.sidebarPreferences ? (

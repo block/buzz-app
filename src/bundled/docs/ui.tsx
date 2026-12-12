@@ -1,11 +1,15 @@
 import { createContext, useContext } from "react";
 import type { Context } from "../../plugins/author";
-import type { ImagePreference } from "./image-preference";
+import type {
+  AgentAccessPreference,
+  ImagePreference,
+} from "./image-preference";
 
 type PagesUi = {
   conversation: Context["conversation"]["ui"];
   panels: Pick<Context["panels"], "useTabTitle">;
   imagePreference: ImagePreference;
+  agentAccess: AgentAccessPreference;
   openImageSettings(): void;
 };
 

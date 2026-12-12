@@ -5120,3 +5120,169 @@ it("drops a confirmation held behind Settings when a different visit opens", asy
   expect(created).not.toHaveBeenCalled();
   expect(screen.queryByText("Starting chat…")).toBeNull();
 });
+
+function linkedSourceDraft(
+  access: "member" | "grantable" | "blocked" | "unreadable",
+  savedText?: string,
+) {
+  const test = setup();
+  const share = vi.fn(async () => {});
+  const provider = {
+    id: "doc",
+    key: "doc",
+    pluginId: "test",
+    revision: "1",
+    label: "this doc",
+    matches: () => true,
+    access: vi.fn(async () => {
+      if (access === "unreadable") throw new Error("Relay unreachable");
+      return access;
+    }),
+    share,
+  };
+  const providers = [provider];
+  const extensions = {
+    ...withPill,
+    linkedSources: { snapshot: () => providers, subscribe: () => () => {} },
+  } as unknown as ConversationExtensions;
+  const linkedId = "33333333-3333-4333-8333-333333333333";
+  const source: LinkedChat = {
+    channelId: "design",
+    link: "buzz://channel/design",
+  };
+  writeView("test", linkedDraftKey(linkedId), source);
+  if (savedText !== undefined)
+    writeView("test", `${linkedDraftKey(linkedId)}:new-draft`, savedText);
+  const onStarted = vi.fn();
+  render(
+    <SoloDraft
+      session={test.session}
+      scope="test"
+      linkedId={linkedId}
+      source={source}
+      focusRequest={1}
+      extensions={extensions}
+      onStarted={onStarted}
+    />,
+  );
+  return { ...test, share, provider, source, onStarted };
+}
+
+it("shares a linked source only with the agents switched on, before the chat is created", async () => {
+  const test = linkedSourceDraft("grantable"),
+    user = userEvent.setup();
+  await waitFor(() => expect(sendingTo("Member agent")).toBeInTheDocument());
+  const notice = await screen.findByRole("group", {
+    name: "Agents who can't open this source",
+  });
+  expect(notice).toHaveTextContent("Member agent can't open this doc yet.");
+  const toggle = screen.getByRole("switch", {
+    name: "Share with Member agent when I send",
+  });
+  expect(toggle).not.toBeChecked();
+  await user.click(toggle);
+  expect(notice).toHaveTextContent(
+    "Member agent will be able to read this doc when you send.",
+  );
+  await user.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() => expect(test.onStarted).toHaveBeenCalledOnce());
+  expect(test.share).toHaveBeenCalledExactlyOnceWith(
+    test.session,
+    test.source,
+    "a".repeat(64),
+    expect.any(Function),
+  );
+  expect(test.share.mock.invocationCallOrder[0]).toBeLessThan(
+    test.channelWrites.start.mock.invocationCallOrder[0] ?? 0,
+  );
+});
+
+it("sends a linked draft without sharing while its switch is off, and keeps the draft when a share fails", async () => {
+  const test = linkedSourceDraft("grantable"),
+    user = userEvent.setup();
+  await screen.findByRole("switch", {
+    name: "Share with Member agent when I send",
+  });
+  test.share.mockRejectedValueOnce(new Error("refused"));
+  await user.click(
+    screen.getByRole("switch", { name: "Share with Member agent when I send" }),
+  );
+  await user.click(screen.getByRole("button", { name: "Send message" }));
+  expect(
+    await screen.findByText(
+      "Couldn't confirm that Member agent can open this doc. Check the Share button on it before trying again. Your draft is kept.",
+    ),
+  ).toBeInTheDocument();
+  expect(test.channelWrites.start).not.toHaveBeenCalled();
+  await user.click(
+    screen.getByRole("switch", { name: "Share with Member agent when I send" }),
+  );
+  await user.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() => expect(test.onStarted).toHaveBeenCalledOnce());
+  expect(test.share).toHaveBeenCalledOnce();
+});
+
+it.each(["member", "blocked"] as const)(
+  "offers no share for an agent whose access is %s",
+  async (access) => {
+    const test = linkedSourceDraft(access);
+    await waitFor(() => expect(test.provider.access).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByRole("switch")).toBeNull();
+    if (access === "blocked")
+      expect(
+        screen.getByText(/can't open this doc\. Ask its owner to share it\./),
+      ).toBeInTheDocument();
+    else
+      expect(
+        screen.queryByRole("group", {
+          name: "Agents who can't open this source",
+        }),
+      ).toBeNull();
+  },
+);
+
+it.each([
+  ["has no link", "Just this question"],
+  ["holds the URL only as code", "`buzz://channel/design` is the doc"],
+  [
+    "holds the URL only as another link's label",
+    "[buzz://channel/design](buzz://channel/other)",
+  ],
+])(
+  "drops the notice and shares nothing once the draft %s",
+  async (_label, text) => {
+    const test = linkedSourceDraft("grantable", text),
+      user = userEvent.setup();
+    await waitFor(() => expect(sendingTo("Member agent")).toBeInTheDocument());
+    expect(screen.queryByRole("switch")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(test.onStarted).toHaveBeenCalledOnce());
+    expect(test.share).not.toHaveBeenCalled();
+  },
+);
+
+it("still shares a linked source when the draft also holds a spoiler", async () => {
+  const test = linkedSourceDraft(
+      "grantable",
+      "See buzz://channel/design, but ||not the ending||",
+    ),
+    user = userEvent.setup();
+  await user.click(
+    await screen.findByRole("switch", {
+      name: "Share with Member agent when I send",
+    }),
+  );
+  await user.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() => expect(test.onStarted).toHaveBeenCalledOnce());
+  expect(test.share).toHaveBeenCalledOnce();
+});
+
+it("says it couldn't check an agent's access, offering no share, when the read fails", async () => {
+  linkedSourceDraft("unreadable");
+  expect(await screen.findByText(/Couldn't check whether/)).toHaveTextContent(
+    "Couldn't check whether Member agent can open this doc.",
+  );
+  expect(screen.queryByRole("switch")).toBeNull();
+  expect(screen.queryByText(/Ask its owner/)).toBeNull();
+});

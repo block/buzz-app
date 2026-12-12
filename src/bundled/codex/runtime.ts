@@ -240,7 +240,7 @@ type Request = {
   finalDelivery?: Error | true;
   step?: (tool: string, target?: string, origin?: "buzz") => void;
   action?: Delivery["action"];
-  acknowledged?: (input?: Readonly<{ steering?: true }>) => void;
+  acknowledged?: Delivery["acknowledged"];
   accepted?: () => void;
   superseded?: () => void;
   /** Takes a title for a new Solo chat; see `Delivery.named`. */
@@ -3661,7 +3661,18 @@ export class CodexRuntime {
       prior?.superseded?.();
       active.activity.set(scope, request);
     }
-    request.acknowledged?.(steering ? { steering: true } : undefined);
+    if (
+      !steering &&
+      request.wake?.type === "attention" &&
+      active.threadId &&
+      active.turnId
+    ) {
+      request.acknowledged?.({
+        startedTurn: { sessionId: active.threadId, turnId: active.turnId },
+      });
+    } else {
+      request.acknowledged?.(steering ? { steering: true } : undefined);
+    }
   }
 
   private async drainRejectedSpeech(

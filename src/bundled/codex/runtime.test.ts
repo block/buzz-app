@@ -4847,6 +4847,34 @@ it("answers a placed mention where the matching wake goes, framed as the owner's
     }
   }
 });
+it("identifies the Codex turn a conversation wake starts and distinguishes a later steer", async () => {
+  const f = fixture();
+  const wake = pluginWake(f, root);
+  if (wake.trigger.type !== "plugin") throw new Error("Expected a wake");
+  const trigger = { ...wake.trigger, type: "attention" as const };
+  const first = vi.fn();
+  const second = vi.fn();
+  try {
+    await f.runtime.run({ ...wake, trigger, acknowledged: first });
+    await vi.waitFor(() => expect(first).toHaveBeenCalledOnce());
+    const start = f.starts()[0]?.params as { threadId: string };
+    expect(first).toHaveBeenCalledWith({
+      startedTurn: { sessionId: start.threadId, turnId: "turn-1" },
+    });
+    await f.runtime.run({
+      ...wake,
+      trigger: { ...trigger, id: "b".repeat(64) },
+      acknowledged: second,
+    });
+    await vi.waitFor(() =>
+      expect(second).toHaveBeenCalledWith({ steering: true }),
+    );
+    expect(f.starts()).toHaveLength(1);
+    await f.complete(0);
+  } finally {
+    f.runtime.dispose();
+  }
+});
 it("keeps a wake's text from posing as the turn's event", async () => {
   const f = fixture();
   const delivery = pluginWake(f, root);

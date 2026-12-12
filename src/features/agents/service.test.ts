@@ -23561,6 +23561,13 @@ it("delivers matched events to their configured address rather than the listenin
       state: "working",
     });
     expect(activity.reader.work()[0]?.attentionTimerId).toBeUndefined();
+    expect(activity.reader.work()[0]?.attentionTurn).toBeUndefined();
+    const startedTurn = { sessionId: "shared-chat", turnId: "turn-2" };
+    run.mock.calls[0]?.[0].acknowledged?.({ startedTurn });
+    expect(activity.reader.work()[0]?.attentionTurn).toEqual({
+      watchId: "watch/channel",
+      ...startedTurn,
+    });
     await service.save(bot, {
       attention: {
         "interest/default": {

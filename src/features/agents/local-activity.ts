@@ -31,6 +31,12 @@ export type WorkStep = Readonly<{
   target?: string;
   origin?: StepOrigin;
 }>;
+/** The harness's own identifiers for a newly accepted conversation turn. */
+type HarnessTurn = Readonly<{ sessionId: string; turnId: string }>;
+export type TurnAcknowledgement = Readonly<{
+  steering?: true;
+  startedTurn?: HarnessTurn;
+}>;
 export type LocalVisibleMessage = Readonly<{
   id: string;
   author: string;
@@ -65,6 +71,8 @@ export type LocalWork = Readonly<{
   syntheticMessage?: true;
   /** The host scheduler's timer ID, present only on a scheduled timer wake. */
   attentionTimerId?: string;
+  /** The scheduler's watch and the harness turn it started in this conversation. */
+  attentionTurn?: HarnessTurn & Readonly<{ watchId: string }>;
   /** The synthetic request text supplied to the harness, without truncation. */
   requestText?: string;
   threadRootId: string;
@@ -290,6 +298,7 @@ export function createLocalAgentActivity() {
         | "state"
         | "startedAt"
         | "lastAction"
+        | "attentionTurn"
         | "publishing"
         | "replyMessages"
         | "publishedMessageIds"
@@ -353,6 +362,7 @@ export function createLocalAgentActivity() {
       };
       const capture = (
         phase: LocalConversationEvidence["lifecycle"]["phase"],
+        attentionTurn?: LocalWork["attentionTurn"],
       ) => {
         const current = entries.get(id);
         if (!current || settled(current.state)) return;
@@ -377,6 +387,9 @@ export function createLocalAgentActivity() {
           id,
           Object.freeze({
             ...current,
+            ...(attentionTurn && {
+              attentionTurn: Object.freeze(attentionTurn),
+            }),
             evidence: Object.freeze({
               lifecycle: Object.freeze({
                 id: lifecycleId,
@@ -564,7 +577,7 @@ export function createLocalAgentActivity() {
           );
           publish();
         },
-        acknowledged: (input?: Readonly<{ steering?: true }>) => {
+        acknowledged: (input?: TurnAcknowledgement, watchId?: string) => {
           const current = entries.get(id);
           if (!current || settled(current.state) || accepted) return;
           accepted = true;
@@ -581,7 +594,13 @@ export function createLocalAgentActivity() {
               observedAt: Date.now(),
               ...(current.syntheticMessage ? { synthetic: true } : {}),
             });
-          capture(input?.steering ? "steer" : "wake");
+          const turn = input?.startedTurn;
+          capture(
+            input?.steering ? "steer" : "wake",
+            !input?.steering && watchId && turn?.sessionId && turn.turnId
+              ? { watchId, sessionId: turn.sessionId, turnId: turn.turnId }
+              : undefined,
+          );
           publish();
         },
         confirmSolo: (conversationName?: string) => {

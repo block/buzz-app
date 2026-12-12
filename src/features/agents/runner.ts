@@ -39,6 +39,7 @@ import type { RoutedPick, TurnPick } from "./model-routes";
 import type {
   LocalAgentActivity,
   StepOrigin,
+  TurnAcknowledgement,
   WorkOutcome,
 } from "./local-activity";
 import { mayDirect, type MentionRefusal } from "./owner-attestation";
@@ -4517,9 +4518,12 @@ export class AgentRunners {
         ...(job.work
           ? {
               ignored: (refusal?: MentionRefusal) => job.work?.remove(refusal),
-              acknowledged: (input?: Readonly<{ steering?: true }>) => {
+              acknowledged: (input?: TurnAcknowledgement) => {
                 job.work?.started();
-                job.work?.acknowledged(input);
+                job.work?.acknowledged(
+                  input,
+                  "slug" in trigger ? trigger.slug : undefined,
+                );
                 void admission?.then((admitted) => admitted?.acknowledged());
               },
               superseded: () => job.work?.supersede(),

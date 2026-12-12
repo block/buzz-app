@@ -1887,7 +1887,7 @@ export function EditableInput({
       })(editor.state, (tr) => editor.dispatch(closeHistory(tr)));
       editor.focus();
     };
-    const editLink = (): ComposerLinkEdit | null => {
+    const editLink = (at?: Node): ComposerLinkEdit | null => {
       if (
         !editable() ||
         composing.current ||
@@ -1903,6 +1903,21 @@ export function EditableInput({
       if (editor.state.selection instanceof AllSelection) {
         from = Selection.atStart(doc).from;
         to = Selection.atEnd(doc).to;
+      }
+      if (at) {
+        // The node's whole range, so a link right after another isn't read
+        // as the earlier link at their shared edge.
+        if (!editor.dom.contains(at)) return null;
+        try {
+          from = editor.posAtDOM(at, 0);
+          const node = doc.nodeAt(from);
+          to =
+            node?.isInline && node.isAtom
+              ? from + node.nodeSize
+              : Math.max(from, editor.posAtDOM(at, at.childNodes.length));
+        } catch {
+          return null;
+        }
       }
       if (doc.resolve(from).parent.type.spec.code) return null;
       const link = composerSchema.marks.link;

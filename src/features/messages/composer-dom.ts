@@ -154,7 +154,9 @@ export type ComposerInputElement = HTMLDivElement & {
   /** Turn an emoticon such as `:D` that ends right at the caret into its
    * emoji, as typing Space after it does; one undo step. */
   convertEmoticon(): boolean;
-  editLink(): ComposerLinkEdit | null;
+  /** The link edit for the selection, or for the link at a node of the
+   * editor, such as one a context menu was opened on. */
+  editLink(at?: Node): ComposerLinkEdit | null;
   /** Append source links and this app's copied `text/html` as a quote. Leave
    * the caret on a new line after it; false when the draft cannot take it. */
   insertQuote(html: string, sourceLinks?: readonly string[]): boolean;

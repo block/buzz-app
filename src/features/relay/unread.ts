@@ -121,6 +121,10 @@ export type MessageAttention = Readonly<{
   category?: "mention" | "direct" | "thread";
   /** The event mentions the viewer, excluding trusted workflow-owner attribution. */
   mentioned?: boolean;
+  /** Someone else's top-level message in a channel, not a DM. It earns no
+   * attention category, so its status stays "ineligible"; only Favorites
+   * post alerts read it. */
+  post?: true;
   rootId?: string;
   /** The reply's conversation is still being looked up; it may become thread
    * attention when the lookup finishes. */
@@ -1395,6 +1399,7 @@ export function createUnread({
       ...(kind ? { category: kind } : {}),
       ...(pending ? { pending: true } : {}),
       ...(entry.mentioned ? { mentioned: true } : {}),
+      ...(!dm && !entry.parentId ? { post: true as const } : {}),
       ...(entry.rootId ? { rootId: entry.rootId } : {}),
       unread: isUnread(entry, state, dm, -1, threadReadThrough),
       viewing,

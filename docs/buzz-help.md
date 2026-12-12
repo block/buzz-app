@@ -345,8 +345,12 @@ if that desktop app is up and running.
   Each conversation shows its latest message and who sent its other unread
   messages.
   **Mute** on a conversation silences everything but mentions.
-- **Message alerts.** Clicking a mention, DM, thread reply or Solo chat alert
-  opens the message with the cursor in its composer, or in the thread's reply
+- **New posts in Favorites.** To get an alert for every new top-level post in
+  a channel, star it into **Favorites** and turn on **Settings →
+  Notifications → New posts in Favorites**. It's off until you turn it on.
+  Replies follow the thread reply rules, and Mute still wins.
+- **Message alerts.** Clicking a mention, DM, thread reply, Favorites post or
+  Solo chat alert opens the message with the cursor in its composer, or in the thread's reply
   box for a thread reply.
 - **Search** supports `from:people` (messages people wrote, leaving out agents
   and workflows; `from:agents` for the reverse), `from:`, `in:#channel`, `in:@person`, `after:`, `before:`,

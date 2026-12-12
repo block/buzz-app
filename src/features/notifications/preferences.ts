@@ -10,6 +10,7 @@ export const NOTIFICATION_CATEGORIES = [
   "mention",
   "direct",
   "thread",
+  "favorite",
   "agent",
 ] as const;
 export type NotificationCategory = (typeof NOTIFICATION_CATEGORIES)[number];
@@ -34,6 +35,7 @@ export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences =
       mention: true,
       direct: true,
       thread: true,
+      favorite: false,
       agent: true,
     }),
   });
@@ -86,7 +88,11 @@ export function parsePreferences(raw: unknown): NotificationPreferences {
     notifyWhileViewing: value.notifyWhileViewing,
     sound: value.sound as boolean,
     sounds: parseSounds(value.sounds),
-    categories: Object.freeze(Object.fromEntries(categories)),
+    // Values saved before Favorites posts existed keep it off.
+    categories: Object.freeze({
+      favorite: false,
+      ...Object.fromEntries(categories),
+    }),
   });
 }
 export function createNotificationPreferences(

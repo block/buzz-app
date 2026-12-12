@@ -1080,6 +1080,20 @@ it("files a message begun from Favorites in Favorites once it is delivered", asy
   );
 });
 
+it("shows the opened-from person's current picture, not their initial", async () => {
+  const t = setup();
+  const [person] = people;
+  if (!person) throw new Error("No person");
+  const picture = `https://relay.example/media/${"a".repeat(64)}.png`;
+  t.profiles.set(person.pubkey, { name: person.name, picture });
+  const view = t.mount(undefined, person.pubkey);
+  const chip = await screen.findByRole("button", { name: "Remove Person 1" });
+  expect(chip.querySelector("img")).toHaveAttribute("src", picture);
+  const body = view.container.querySelector("[data-new-message-body]");
+  expect(body?.querySelector("img")).toHaveAttribute("src", picture);
+  expect(body?.querySelector("[data-avatar-fallback]")).toBeNull();
+});
+
 it("takes each choice of a person once, so returning keeps later recipients", async () => {
   const t = setup();
   const [first] = people;

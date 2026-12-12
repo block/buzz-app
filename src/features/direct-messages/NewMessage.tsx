@@ -57,7 +57,7 @@ import {
 } from "../profiles/useVerifiedNames";
 import { abbreviatedPublicKey } from "../../shared/identity/public-key";
 import { RecipientPicker } from "./RecipientPicker";
-import { recipientView, type Recipient } from "./usePeople";
+import { recipientView, withCurrentProfile, type Recipient } from "./usePeople";
 import { usePassThroughUntilDrafted } from "../messages/draft-visit";
 import type { PageNavigation } from "../navigation/service";
 import styles from "./NewMessage.module.css";
@@ -232,8 +232,8 @@ export function NewMessage({
     { held: holds },
   );
   // Recipients keep the facts they were chosen with; their labels follow the
-  // current verification and otherwise the current profile name, falling back
-  // to those facts.
+  // current verification and otherwise the current profile name, and their
+  // avatars the current profile picture, falling back to those facts.
   const verified = useVerifiedNames(session, recipients);
   const profiles = useSyncExternalStore(
     session.profiles.subscribe,
@@ -242,12 +242,9 @@ export function NewMessage({
   const named = useMemo(
     () =>
       withVerifiedNames(
-        recipients.map((person) => {
-          const current = profiles.get(person.pubkey);
-          return current && !current.verified
-            ? { ...person, name: current.name }
-            : person;
-        }),
+        recipients.map((person) =>
+          withCurrentProfile(person, profiles.get(person.pubkey)),
+        ),
         verified,
         profiles,
       ),

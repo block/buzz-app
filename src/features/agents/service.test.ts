@@ -30268,6 +30268,7 @@ describe("agent gateway gate", () => {
       channel_id: channel,
       message_id: mention.id,
       thread_id: mention.id,
+      trigger: "mention",
     });
     expect(Object.isFrozen(delivery)).toBe(true);
     expect(Object.isFrozen(delivery?.gateway)).toBe(true);
@@ -30309,6 +30310,7 @@ describe("agent gateway gate", () => {
       channel_id: null,
       message_id: asked.id,
       thread_id: null,
+      trigger: "mention",
     });
   });
 
@@ -30334,6 +30336,7 @@ describe("agent gateway gate", () => {
       channel_id: solo,
       message_id: event("b3").id,
       thread_id: null,
+      trigger: "mention",
     });
   });
 
@@ -30379,7 +30382,8 @@ describe("agent gateway gate", () => {
       await vi.advanceTimersByTimeAsync(60_000);
       await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
       const delivery = f.run.mock.calls[0]?.[0];
-      // Delivered as its conversation's wake; the context is the timer's.
+      // Delivered as its conversation's wake; the context, trigger
+      // included, is the timer's.
       expect(delivery?.trigger).toMatchObject({
         type: "attention",
         channel,
@@ -30390,6 +30394,7 @@ describe("agent gateway gate", () => {
         channel_id: channel,
         message_id: null,
         thread_id: null,
+        trigger: "timer",
       });
       expect(Object.isFrozen(delivery?.gateway?.turn)).toBe(true);
     } finally {
@@ -30414,6 +30419,7 @@ describe("agent gateway gate", () => {
         channel_id: null,
         message_id: null,
         thread_id: null,
+        trigger: "timer",
       });
       expect(f.run).not.toHaveBeenCalled();
     } finally {
@@ -30450,6 +30456,7 @@ describe("agent gateway gate", () => {
       channel_id: channel,
       message_id: watched.id,
       thread_id: null,
+      trigger: "watch",
     });
     expect(f.run).not.toHaveBeenCalled();
   });

@@ -1,4 +1,6 @@
 import { focusWithKeyboard } from "../shared/design-system/useKeyboardFocusVisibility";
+import { behindActiveOverlay } from "../shared/design-system/overlayLayer";
+import { inEditable } from "../features/shortcuts/bindings";
 
 const PRIMARY = "[data-main-workspace], [data-solo-focus-pane]";
 const WORKSPACE = `${PRIMARY}, [data-panel-workspace]`;
@@ -54,6 +56,34 @@ function composerIn(root: HTMLElement | null | undefined) {
         '[aria-disabled="true"], [disabled], [readonly], [contenteditable="false"]',
       ),
   );
+}
+
+/** Runs after shortcuts: native editing delivers the first key to the newly
+ * focused editor, preserving its selection, input rules and undo history. */
+export function focusComposerOnTyping(event: KeyboardEvent) {
+  if (
+    event.defaultPrevented ||
+    event.isComposing ||
+    event.keyCode === 229 ||
+    event.metaKey ||
+    event.ctrlKey ||
+    event.altKey ||
+    event.getModifierState("AltGraph") ||
+    event.key.length !== 1 ||
+    event.key === " " ||
+    inEditable(event) ||
+    event
+      .composedPath()
+      .some((target) =>
+        (target as Element).closest?.(
+          '.xterm, [role="combobox"], [role="slider"], [role="spinbutton"], [role="grid"], [role="tree"]',
+        ),
+      )
+  )
+    return;
+  const target = composerFocusTarget();
+  if (target?.matches("[data-composer-input]") && !behindActiveOverlay(target))
+    focusKeyboardTarget(target);
 }
 
 /** Search selects a conversation in main, regardless of its previous focus. */

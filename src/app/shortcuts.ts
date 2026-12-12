@@ -22,6 +22,7 @@ import {
 } from "../features/messages/selection-quote";
 import {
   composerFocusTarget,
+  focusComposerOnTyping,
   focusKeyboardTarget,
   paneFocusTarget,
 } from "./focus-navigation";
@@ -244,6 +245,11 @@ export function registerAppShortcuts(
   };
   window.addEventListener("buzz:open-settings", settings);
   remove.push(() => window.removeEventListener("buzz:open-settings", settings));
+  // The shortcut service's earlier bubble listener gets first refusal.
+  window.addEventListener("keydown", focusComposerOnTyping);
+  remove.push(() =>
+    window.removeEventListener("keydown", focusComposerOnTyping),
+  );
   return () => {
     for (const dispose of remove) dispose();
   };

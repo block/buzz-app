@@ -127,6 +127,10 @@ if that desktop app is up and running.
   once: choosing them opens your DM, or a new message to them. People you
   already message come first, showing when the last message was, or an unread
   one.
+- **Resume typing.** With a conversation open, ordinary typing focuses its
+  message box and keeps the first character. Other text fields, open dialogs,
+  menus, and keyboard shortcuts keep their own keys. Space alone keeps its
+  normal action. ⌘L (Ctrl+L elsewhere) explicitly focuses the message box.
 - **History shortcuts.** On macOS, ⌘← and ⌘→ go back and forward when the
   message composer is empty. A mention Buzz filled in for you still counts as
   empty. Once you’ve typed, they move to the start or end of the line. ⌘[ and ⌘]

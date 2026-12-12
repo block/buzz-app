@@ -17,7 +17,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useEffect, type ReactNode } from "react";
+import { createRef, useEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type {
   PageSidebarProps,
@@ -32,6 +32,9 @@ import { Context } from "@deepseek-ai/cordis";
 import { BackdropsService } from "../../features/backdrops/service";
 import { ShellBackdrops } from "../../features/backdrops/ShellBackdrops";
 import { ChannelsPage } from "../../bundled/channels/ChannelsPage";
+import { EditableInput } from "../../features/messages/EditableInput";
+import type { ComposerInputElement } from "../../features/messages/composer-dom";
+import { mentionDraft } from "../../features/messages/mention-draft";
 
 const testAppearance = createAppearance(window);
 
@@ -141,6 +144,132 @@ it("hides and shows the channel sidebar without re-rendering its content", async
   expect(screen.queryByRole("button", { name: "Hide sidebar" })).toBeNull();
   rerender(shell("buzz.channels/channels"));
   expect(screen.getByRole("complementary", { name: "Sidebar" })).toBeVisible();
+});
+
+it("toggles the sidebar with Mod+Shift+D, works while editing, moves focus out of the hidden sidebar, and follows shortcut rebinds", async () => {
+  const user = userEvent.setup();
+  const current = createServices();
+  services = current;
+  const pages: RegisteredPage[] = [
+    {
+      id: "channels",
+      pluginId: "buzz.channels",
+      key: "buzz.channels/channels",
+      title: "Channels",
+      revision: "one",
+      primary: true,
+      component: () => null,
+    },
+  ];
+  const shell = (sidebarAvailable = true, children: ReactNode = "content") => (
+    <ToastProvider>
+      <AppShell
+        pages={pages}
+        selected="buzz.channels/channels"
+        navigationAttempt=""
+        onSelect={() => {}}
+        tone="default"
+        sidebarAvailable={sidebarAvailable}
+        sidebar={() => (
+          <aside aria-label="Sidebar">
+            <button type="button">Channel row</button>
+          </aside>
+        )}
+        communities={current.communities}
+        accountActions={current.accountActions}
+        appearance={testAppearance}
+        searchServices={current}
+      >
+        {children}
+      </AppShell>
+    </ToastProvider>
+  );
+  const { rerender } = render(
+    shell(
+      true,
+      <EditableInput
+        ref={createRef<ComposerInputElement>()}
+        aria-label="Message"
+        value=""
+        disabled={false}
+        placeholder="Write a message"
+        maxLength={1000}
+        draft={mentionDraft("")}
+        decorationsFor={() => []}
+        onDraftChange={() => {}}
+        onFormatsChange={() => {}}
+      />,
+    ),
+  );
+  const navigation = document.getElementById("shell-navigation");
+  const toggle = screen.getByRole("button", { name: "Hide sidebar" });
+
+  await user.hover(toggle);
+  expect(await screen.findByRole("tooltip")).toHaveTextContent(
+    "Hide sidebar (Ctrl+Shift+D)",
+  );
+  await user.unhover(toggle);
+
+  // Hiding with focus inside the sidebar hands focus to the toggle button.
+  act(() => screen.getByRole("button", { name: "Channel row" }).focus());
+  expect(
+    fireEvent.keyDown(window, { key: "d", ctrlKey: true, shiftKey: true }),
+  ).toBe(false);
+  expect(navigation).toHaveAttribute("aria-hidden", "true");
+  expect(screen.getByRole("button", { name: "Show sidebar" })).toHaveFocus();
+
+  // Works while focused inside the message editor too.
+  const editor = screen.getByRole("textbox", { name: "Message" });
+  act(() => editor.focus());
+  await waitFor(() =>
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument(),
+  );
+  expect(
+    fireEvent.keyDown(editor, { key: "d", ctrlKey: true, shiftKey: true }),
+  ).toBe(false);
+  expect(navigation).toHaveAttribute("aria-hidden", "false");
+
+  // Rebinding updates the tooltip and switches the active chord.
+  act(() => {
+    current.shortcutBindings.set("toggle-sidebar", {
+      key: "\\",
+      mod: true,
+    });
+  });
+  await user.hover(screen.getByRole("button", { name: "Hide sidebar" }));
+  expect(await screen.findByRole("tooltip")).toHaveTextContent(
+    "Hide sidebar (Ctrl+\\)",
+  );
+  await user.unhover(screen.getByRole("button", { name: "Hide sidebar" }));
+
+  expect(
+    fireEvent.keyDown(window, { key: "d", ctrlKey: true, shiftKey: true }),
+  ).toBe(true);
+  expect(navigation).toHaveAttribute("aria-hidden", "false");
+  expect(fireEvent.keyDown(window, { key: "\\", ctrlKey: true })).toBe(false);
+  expect(navigation).toHaveAttribute("aria-hidden", "true");
+  expect(fireEvent.keyDown(window, { key: "\\", ctrlKey: true })).toBe(false);
+  expect(navigation).toHaveAttribute("aria-hidden", "false");
+
+  // Reset to default and verify modal and no-sidebar guards.
+  act(() => current.shortcutBindings.set("toggle-sidebar", null));
+  rerender(
+    shell(
+      true,
+      <dialog open aria-label="Example modal">
+        Modal body
+      </dialog>,
+    ),
+  );
+  expect(
+    fireEvent.keyDown(window, { key: "d", ctrlKey: true, shiftKey: true }),
+  ).toBe(true);
+  expect(navigation).toHaveAttribute("aria-hidden", "false");
+
+  rerender(shell(false));
+  expect(
+    fireEvent.keyDown(window, { key: "d", ctrlKey: true, shiftKey: true }),
+  ).toBe(true);
 });
 
 it.each([true, false])(

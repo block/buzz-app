@@ -105,15 +105,29 @@ jobs:
       - name: Upload JUnit reports
         env:
           DATADOG_API_KEY: ${{ steps.datadog.outputs.api_key }}
-        # The container receives public run metadata and the intake key. OIDC stays on the runner.
+          DD_GIT_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+          DD_GIT_COMMIT_AUTHOR_NAME: ${{ github.event.head_commit.author.name }}
+          DD_GIT_COMMIT_AUTHOR_EMAIL: ${{ github.event.head_commit.author.email }}
+          DD_GIT_COMMIT_AUTHOR_DATE: ${{ github.event.head_commit.timestamp }}
+          DD_GIT_COMMIT_COMMITTER_NAME: ${{ github.event.head_commit.committer.name }}
+          DD_GIT_COMMIT_COMMITTER_EMAIL: ${{ github.event.head_commit.committer.email }}
+          DD_GIT_COMMIT_COMMITTER_DATE: ${{ github.event.head_commit.timestamp }}
+          DD_GITHUB_JOB_NAME: Report Vitest results to Datadog
+          JOB_CHECK_RUN_ID: ${{ job.check_run_id }}
+        # The container receives public run/commit metadata and the intake key. OIDC stays on the runner.
         run: |
           docker run --rm --cap-drop=ALL --security-opt=no-new-privileges \
             --mount "type=bind,src=$GITHUB_WORKSPACE/reports,dst=/reports,readonly" \
             -e DATADOG_API_KEY -e DD_ENV=ci \
             -e GITHUB_ACTIONS -e GITHUB_SERVER_URL -e GITHUB_REPOSITORY -e GITHUB_REF -e GITHUB_SHA \
             -e GITHUB_WORKFLOW -e GITHUB_JOB -e GITHUB_RUN_ID -e GITHUB_RUN_NUMBER -e GITHUB_RUN_ATTEMPT \
+            -e GITHUB_WORKSPACE -e DD_GITHUB_JOB_NAME -e JOB_CHECK_RUN_ID \
+            -e DD_GIT_COMMIT_MESSAGE \
+            -e DD_GIT_COMMIT_AUTHOR_NAME -e DD_GIT_COMMIT_AUTHOR_EMAIL -e DD_GIT_COMMIT_AUTHOR_DATE \
+            -e DD_GIT_COMMIT_COMMITTER_NAME -e DD_GIT_COMMIT_COMMITTER_EMAIL -e DD_GIT_COMMIT_COMMITTER_DATE \
             datadog/ci:v5.27.0@sha256:180e7683402a1faabdb134b5132cc46d60e101d619c7ed7df55296345f5cc5e2 \
-            junit upload --auto-discovery --service buzz-app --skip-git-metadata-upload /reports
+            junit upload --auto-discovery --service buzz-app --skip-git-metadata-upload \
+            --xpath-tag test.source.file=/testcase/@classname /reports
 
   agent_protection:
     if: github.event_name != 'workflow_dispatch'

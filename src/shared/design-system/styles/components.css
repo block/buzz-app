@@ -2038,7 +2038,7 @@
   .navigation-section-heading-actions[data-has-metadata]
     .navigation-section-heading-buttons {
     z-index: 1;
-    background: var(--surface-sidebar, var(--surface-popover));
+    background: var(--surface-sidebar, var(--surface-panel));
     border-radius: var(--radius-control);
   }
 
@@ -2255,7 +2255,7 @@
       flex-wrap: nowrap;
       inset-block: 0;
       inset-inline-end: 0;
-      background: var(--surface-sidebar, var(--surface-popover));
+      background: var(--surface-sidebar, var(--surface-panel));
     }
 
     /* The caret stays after the title on every card; at large text sizes

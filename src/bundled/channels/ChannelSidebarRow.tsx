@@ -278,7 +278,6 @@ export function ChannelSidebarRow({
       <div
         className={styles.tileRow}
         data-channel-sidebar-row=""
-        data-ordinary={ordinary || undefined}
         data-selected={selected === channel.id || undefined}
       >
         {/* The activity popover owns the button, so the name hint sits around it. */}

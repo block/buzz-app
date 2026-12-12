@@ -3,6 +3,13 @@ use std::cell::Cell;
 use std::future::Future;
 
 fn paths_for(root: &Path, service: &str) -> Paths {
+    // Each key store in these tests stands for its own build.
+    let build = if service == "identity" {
+        secret_vault::Build::Release
+    } else {
+        secret_vault::Build::Debug
+    };
+    let domain = secret_vault::Domain::at(root.join("os-home"), build);
     Paths {
         marker: root.join(marker_name("app", service)),
         finished: root.join(finished_name(service)),
@@ -10,16 +17,30 @@ fn paths_for(root: &Path, service: &str) -> Paths {
         key_lock: root.join(key_lock_name(service)),
         ownership: root.join(AGENT_OWNERSHIP),
         app_data: root.join("app"),
-        backups: root.join("nsec-backups").join(service),
-        others: vec![root.join("webkit")],
-        media: root.join("cache").join("media"),
+        backups: root.join(".buzz-foundation/nsec-backups").join(service),
+        others: vec![root.join("webkit/app")],
+        media: root.join("cache/app").join(crate::relay::MEDIA_CACHE_DIR),
         moves: Vec::new(),
         seeds: Vec::new(),
+        identifier: "app".into(),
+        service: service.into(),
+        pairing: crate::host_mcp::pairing::account_id(&root.join("app")),
+        federated: crate::federated_identity::store::root_in(root),
+        domain: Ok(domain.clone()),
+        // Each launch's plugins keep their home in its app data, as by default.
+        home: domain.home(&root.join("app")),
+        custodian: secret_vault::Custodian::new(root, service, build),
+        vault_keys: Arc::new(MemoryKeys::default()),
+        release: secret_vault::Custodian::new(root, "identity", secret_vault::Build::Release),
     }
 }
 fn fixture() -> (tempfile::TempDir, Paths) {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
+    let paths = seeded(dir.path());
+    (dir, paths)
+}
+/// Storage at `root` with a file in each place a sign-out removes or keeps.
+fn seeded(root: &Path) -> Paths {
     let paths = paths_for(root, "identity");
     fs::create_dir_all(paths.app_data.join(OLD_AGENTS)).unwrap();
     fs::write(
@@ -36,13 +57,13 @@ fn fixture() -> (tempfile::TempDir, Paths) {
     fs::write(paths.app_data.join("archive.sqlite3"), "archive").unwrap();
     fs::create_dir_all(&paths.others[0]).unwrap();
     fs::write(paths.others[0].join("localstorage"), "prefs").unwrap();
-    (dir, paths)
+    paths
 }
 /// What a launch runs once it owns the locks: the pending sign-out, if any.
 fn finish_pending(
     paths: &Paths,
     remove_agent_keys: impl FnOnce(&Path) -> Result<(), String>,
-    remove_key: impl FnOnce() -> Result<(), String>,
+    remove_key: impl FnOnce(&Paths) -> Result<(), String>,
 ) -> Result<(), String> {
     let Some(choices) = pending(&paths.marker)? else {
         return Ok(());
@@ -54,6 +75,21 @@ fn finish_pending(
 }
 fn no_agents(_: &Path) -> Result<(), String> {
     panic!("agent keys must not be touched")
+}
+fn nobody() -> Result<(Option<String>, ()), String> {
+    Ok((None, ()))
+}
+fn intent(paths: &Paths) -> Option<Option<secret_vault::Intent>> {
+    paths.custodian().unwrap().pending().unwrap()
+}
+fn home(paths: &Paths) -> &secret_vault::Root {
+    paths.home.as_ref().unwrap()
+}
+/// A pending sign-out as Buzz before saved plugin credentials recorded it.
+fn write_marker(path: &Path, choices: Choices) -> std::io::Result<()> {
+    let staged = path.with_extension("staged");
+    fs::write(&staged, serde_json::to_vec(&choices)?)?;
+    fs::rename(&staged, path)
 }
 fn mark(paths: &Paths, wipe: bool, remove_agents: bool) {
     write_marker(
@@ -72,10 +108,14 @@ fn data(root: &Path) -> Vec<String> {
         .filter(|path| !path.ends_with("instance.lock"))
         .collect()
 }
-/// Everything under `root` but the finished record, which is never removed.
+/// Everything under `root` but the finished record, which is never removed,
+/// and the saved plugin credentials' home, which every launch locks.
 fn listing(root: &Path) -> Vec<String> {
     let mut found: Vec<String> = walk(root, root);
-    found.retain(|path| !path.ends_with("sign-outs-finished"));
+    // The OS folder holding WebKit storage outlives each app's.
+    found.retain(|path| {
+        !path.ends_with("sign-outs-finished") && !path.starts_with("os-home/") && path != "webkit/"
+    });
     found.sort();
     found
 }
@@ -109,7 +149,7 @@ fn no_marker_leaves_everything_alone() {
     let (dir, paths) = fixture();
     let before = listing(dir.path());
     assert_eq!(
-        finish_pending(&paths, |_| Ok(()), || panic!("key must not be touched")),
+        finish_pending(&paths, |_| Ok(()), |_| panic!("key must not be touched")),
         Ok(())
     );
     assert_eq!(listing(dir.path()), before);
@@ -125,7 +165,7 @@ fn sign_out_without_wipe_removes_only_the_key_and_marker() {
         finish_pending(
             &paths,
             |_| Ok(()),
-            || {
+            |_| {
                 removed.set(true);
                 Ok(())
             }
@@ -140,7 +180,9 @@ fn sign_out_without_wipe_removes_only_the_key_and_marker() {
 fn backup_choice_is_kept_on_plain_signout_and_erased_only_in_its_key_store_scope() {
     for wipe in [false, true] {
         let (dir, paths) = fixture();
-        let other = dir.path().join("nsec-backups/identity.debug");
+        let other = dir
+            .path()
+            .join(".buzz-foundation/nsec-backups/identity.debug");
         for root in [&paths.backups, &other] {
             fs::create_dir_all(root).unwrap();
             for name in ["choice.json", "pending.json", "complete.json"] {
@@ -148,7 +190,7 @@ fn backup_choice_is_kept_on_plain_signout_and_erased_only_in_its_key_store_scope
             }
         }
         mark(&paths, wipe, false);
-        assert!(boot(&paths, no_agents, || Ok(())).is_ok());
+        assert!(boot(&paths, no_agents, |_| Ok(())).is_ok());
         assert!(!paths.marker.exists());
         for name in ["choice.json", "pending.json", "complete.json"] {
             assert_eq!(paths.backups.join(name).exists(), !wipe);
@@ -164,11 +206,11 @@ fn backup_erase_finishes_before_marker_removal_and_a_failure_remains_retryable()
     fs::write(paths.backups.join("pending.json"), b"synthetic ciphertext").unwrap();
     fs::create_dir(&paths.finished).unwrap();
     mark(&paths, true, false);
-    assert!(boot(&paths, no_agents, || Ok(())).is_err());
+    assert!(boot(&paths, no_agents, |_| Ok(())).is_err());
     assert!(paths.marker.exists());
     assert!(!paths.backups.exists());
     fs::remove_dir(&paths.finished).unwrap();
-    assert!(boot(&paths, no_agents, || Ok(())).is_ok());
+    assert!(boot(&paths, no_agents, |_| Ok(())).is_ok());
     assert!(!paths.marker.exists());
 }
 
@@ -182,12 +224,25 @@ fn backup_choice_erase_refuses_a_linked_parent_without_touching_its_destination(
     let pending_backup = outside.path().join("identity/pending.json");
     fs::write(&retained, b"synthetic public consent").unwrap();
     fs::write(&pending_backup, b"synthetic ciphertext").unwrap();
-    std::os::unix::fs::symlink(outside.path(), dir.path().join("nsec-backups")).unwrap();
+    fs::create_dir(dir.path().join(".buzz-foundation")).unwrap();
+    std::os::unix::fs::symlink(
+        outside.path(),
+        dir.path().join(".buzz-foundation/nsec-backups"),
+    )
+    .unwrap();
     mark(&paths, true, false);
-    assert!(boot(&paths, no_agents, || panic!("key must not be touched")).is_err());
+    assert!(boot(&paths, no_agents, |_| panic!("key must not be touched")).is_err());
     assert!(paths.marker.exists());
-    assert_eq!(fs::read(retained).unwrap(), b"synthetic public consent");
-    assert_eq!(fs::read(pending_backup).unwrap(), b"synthetic ciphertext");
+    assert_eq!(fs::read(&retained).unwrap(), b"synthetic public consent");
+    assert_eq!(fs::read(&pending_backup).unwrap(), b"synthetic ciphertext");
+    // A plain sign-out never touches backups, so the link doesn't stop one.
+    mark(&paths, false, false);
+    let _instance = boot(&paths, no_agents, |_| Ok(())).unwrap();
+    assert!(!paths.marker.exists());
+    sign_out_as(&paths, PLAIN, None);
+    assert!(intent(&paths).is_some());
+    assert_eq!(fs::read(&retained).unwrap(), b"synthetic public consent");
+    assert_eq!(fs::read(&pending_backup).unwrap(), b"synthetic ciphertext");
 }
 
 #[test]
@@ -209,7 +264,7 @@ fn wipe_with_kept_agents_preserves_protection_defaults_and_revision() {
             .unwrap();
         let saved = agents.protection_defaults(&owner).unwrap();
         mark(&paths, true, remove_agents);
-        finish_pending(&paths, |_| Ok(()), || Ok(())).unwrap();
+        finish_pending(&paths, |_| Ok(()), |_| Ok(())).unwrap();
         if remove_agents {
             assert!(!identities.with_file_name("protection.json").exists());
         } else {
@@ -224,7 +279,7 @@ fn wipe_keeps_agents_unless_they_are_removed_too() {
     for remove_agents in [false, true] {
         let (dir, paths) = fixture();
         mark(&paths, true, remove_agents);
-        assert_eq!(finish_pending(&paths, |_| Ok(()), || Ok(())), Ok(()));
+        assert_eq!(finish_pending(&paths, |_| Ok(()), |_| Ok(())), Ok(()));
         let expected: &[&str] = if remove_agents {
             &[]
         } else {
@@ -247,14 +302,14 @@ fn key_removal_failure_restores_data_keeps_marker_and_the_retry_succeeds() {
         mark(&paths, true, remove_agents);
         let mut before = listing(dir.path());
         assert_eq!(
-            finish_pending(&paths, |_| Ok(()), || Err("keychain denied".into())),
+            finish_pending(&paths, |_| Ok(()), |_| Err("keychain denied".into())),
             Err(FAILED.into())
         );
         // Everything, including the marker, is exactly where it was.
         assert_eq!(listing(dir.path()), before);
         assert!(paths.marker.exists());
 
-        assert_eq!(finish_pending(&paths, |_| Ok(()), || Ok(())), Ok(()));
+        assert_eq!(finish_pending(&paths, |_| Ok(()), |_| Ok(())), Ok(()));
         before = listing(dir.path());
         assert!(!before.iter().any(|path| path.contains("archive")));
         assert!(!paths.marker.exists());
@@ -267,7 +322,7 @@ fn a_wipe_interrupted_part_way_resumes_on_the_next_launch() {
     mark(&paths, true, false);
     // Crash after moving app data aside, before returning the agent registry.
     fs::rename(&paths.app_data, trash(&paths.app_data)).unwrap();
-    assert_eq!(finish_pending(&paths, |_| Ok(()), || Ok(())), Ok(()));
+    assert_eq!(finish_pending(&paths, |_| Ok(()), |_| Ok(())), Ok(()));
     assert_eq!(
         listing(dir.path()),
         [
@@ -286,7 +341,7 @@ fn an_interrupted_wipe_rolls_back_fully_when_the_key_cannot_be_removed() {
     mark(&paths, true, false);
     let before = listing(dir.path());
     fs::rename(&paths.app_data, trash(&paths.app_data)).unwrap();
-    assert!(finish_pending(&paths, |_| Ok(()), || Err("locked".into())).is_err());
+    assert!(finish_pending(&paths, |_| Ok(()), |_| Err("locked".into())).is_err());
     assert_eq!(listing(dir.path()), before);
 }
 
@@ -295,7 +350,7 @@ fn an_unreadable_marker_blocks_without_touching_the_key_or_data() {
     let (dir, paths) = fixture();
     fs::write(&paths.marker, "{\"wipe\":true}").unwrap();
     let before = listing(dir.path());
-    assert!(finish_pending(&paths, |_| Ok(()), || panic!("key must not be touched")).is_err());
+    assert!(finish_pending(&paths, |_| Ok(()), |_| panic!("key must not be touched")).is_err());
     assert_eq!(listing(dir.path()), before);
 }
 
@@ -311,7 +366,7 @@ fn a_debug_sign_out_never_touches_the_release_key_or_data() {
     mark(&debug, true, true);
     let before = data(dir.path());
     // The release build launches first: its key and the shared folders stay put.
-    assert!(boot(&release, no_agents, || panic!(
+    assert!(boot(&release, no_agents, |_| panic!(
         "release key must not be touched"
     ))
     .is_ok());
@@ -325,7 +380,7 @@ fn a_retry_clears_storage_recreated_after_the_key_was_removed() {
     mark(&paths, true, false);
     // Trash cleanup fails once (a file where its folder should be).
     fs::write(trash(&paths.others[0]), "stuck").unwrap();
-    assert!(finish_pending(&paths, |_| Ok(()), || Ok(())).is_err());
+    assert!(finish_pending(&paths, |_| Ok(()), |_| Ok(())).is_err());
     assert!(paths.marker.exists());
     // Something recreates storage before the next launch.
     fs::create_dir_all(&paths.others[0]).unwrap();
@@ -333,7 +388,7 @@ fn a_retry_clears_storage_recreated_after_the_key_was_removed() {
     fs::write(paths.app_data.join("recreated.sqlite3"), "new").unwrap();
     fs::remove_file(trash(&paths.others[0])).unwrap();
     // The key is already gone; the retry must still succeed and leave nothing.
-    assert_eq!(finish_pending(&paths, |_| Ok(()), || Ok(())), Ok(()));
+    assert_eq!(finish_pending(&paths, |_| Ok(()), |_| Ok(())), Ok(()));
     assert_eq!(
         listing(dir.path()),
         [
@@ -362,10 +417,10 @@ const WIPE: Choices = Choices {
 #[test]
 fn instances_share_the_lock_and_sign_out_needs_it_alone() {
     let (_dir, paths) = fixture();
-    let first = boot(&paths, no_agents, || panic!("no marker"))
+    let first = boot(&paths, no_agents, |_| panic!("no marker"))
         .ok()
         .unwrap();
-    let second = boot(&paths, no_agents, || panic!("no marker"))
+    let second = boot(&paths, no_agents, |_| panic!("no marker"))
         .ok()
         .unwrap();
     assert!(first.begin(WIPE).is_err());
@@ -373,17 +428,17 @@ fn instances_share_the_lock_and_sign_out_needs_it_alone() {
     assert!(admitted_once_free(&first, WIPE));
     // While one instance signs out, a new launch neither runs nor waits forever.
     assert_eq!(
-        boot(&paths, no_agents, || panic!("no marker")).err(),
+        boot(&paths, no_agents, |_| panic!("no marker")).err(),
         Some(SIGNING_OUT.into())
     );
     assert_eq!(first.abort(WIPE, refuse("withdrawn")), refuse("withdrawn"));
-    assert!(boot(&paths, no_agents, || panic!("no marker")).is_ok());
+    assert!(boot(&paths, no_agents, |_| panic!("no marker")).is_ok());
 }
 
 #[test]
 fn a_second_sign_out_in_the_same_instance_is_refused() {
     let (_dir, paths) = fixture();
-    let instance = boot(&paths, no_agents, || panic!("no marker"))
+    let instance = boot(&paths, no_agents, |_| panic!("no marker"))
         .ok()
         .unwrap();
     instance.begin(WIPE).unwrap();
@@ -406,7 +461,7 @@ fn a_second_sign_out_in_the_same_instance_is_refused() {
 #[test]
 fn a_pending_sign_out_waits_for_the_restarting_instance_to_exit() {
     let (dir, paths) = fixture();
-    let exiting = boot(&paths, no_agents, || panic!("no marker"))
+    let exiting = boot(&paths, no_agents, |_| panic!("no marker"))
         .ok()
         .unwrap();
     exiting.begin(WIPE).unwrap();
@@ -416,7 +471,7 @@ fn a_pending_sign_out_waits_for_the_restarting_instance_to_exit() {
         drop(exiting);
     });
     let before = data(dir.path());
-    assert!(boot(&paths, no_agents, || Ok(())).is_ok());
+    assert!(boot(&paths, no_agents, |_| Ok(())).is_ok());
     release.join().unwrap();
     assert!(!paths.marker.exists());
     assert_eq!(
@@ -443,7 +498,7 @@ fn child_instance() {
     };
     let service = std::env::var(CHILD_SERVICE).unwrap_or_else(|_| "identity".into());
     let paths = paths_for(Path::new(&root), &service);
-    let instance = boot(&paths, no_agents, || panic!("no marker"))
+    let instance = boot(&paths, no_agents, |_| panic!("no marker"))
         .ok()
         .unwrap();
     println!("child: booted");
@@ -530,7 +585,7 @@ impl Child {
 fn across_processes_a_running_instance_blocks_sign_out_and_a_later_launch_finishes_it() {
     let (dir, paths) = fixture();
     // A launch that is already running refuses the other process's sign-out.
-    let running = boot(&paths, no_agents, || panic!("no marker"))
+    let running = boot(&paths, no_agents, |_| panic!("no marker"))
         .ok()
         .unwrap();
     let mut child = Child::spawn(dir.path());
@@ -551,7 +606,7 @@ fn across_processes_a_running_instance_blocks_sign_out_and_a_later_launch_finish
         flag.set(true);
     })));
     let removed = Cell::new(false);
-    assert!(boot(&paths, no_agents, || {
+    assert!(boot(&paths, no_agents, |_| {
         assert!(released.get(), "finished only after the child let go");
         removed.set(true);
         Ok(())
@@ -585,7 +640,7 @@ fn a_sign_out_committed_while_recovery_hands_the_lock_back_is_finished_too() {
         child.finish();
     })));
     let removed = Cell::new(0);
-    assert!(boot(&paths, no_agents, || {
+    assert!(boot(&paths, no_agents, |_| {
         removed.set(removed.get() + 1);
         Ok(())
     })
@@ -597,7 +652,7 @@ fn a_sign_out_committed_while_recovery_hands_the_lock_back_is_finished_too() {
 #[test]
 fn a_sign_out_committed_while_a_refused_one_lets_go_exits_natively() {
     let (dir, paths) = fixture();
-    let instance = boot(&paths, no_agents, || panic!("no marker"))
+    let instance = boot(&paths, no_agents, |_| panic!("no marker"))
         .ok()
         .unwrap();
     let mut child = Child::spawn_with(dir.path(), PLAIN);
@@ -611,6 +666,7 @@ fn a_sign_out_committed_while_a_refused_one_lets_go_exits_natively() {
         &instance,
         &paths,
         PLAIN,
+        nobody,
         || async { Ok(()) },
         || closes.set(closes.get() + 1),
         || -> std::future::Ready<Result<(), String>> { panic!("agents must not stop") },
@@ -646,13 +702,13 @@ fn an_uninspectable_kept_registry_stops_the_wipe_and_the_retry_keeps_it() {
     };
     chmod(&["+a", "everyone deny readattr"]);
     assert!(registry.try_exists().is_err());
-    let result = finish_pending(&paths, no_agents, || panic!("the human key stays"));
+    let result = finish_pending(&paths, no_agents, |_| panic!("the human key stays"));
     // Removing every ACL entry needs no attribute read, unlike `-a`.
     chmod(&["-N"]);
     assert_eq!(result, Err(FAILED.into()));
     assert_eq!(listing(dir.path()), before);
 
-    assert_eq!(finish_pending(&paths, no_agents, || Ok(())), Ok(()));
+    assert_eq!(finish_pending(&paths, no_agents, |_| Ok(())), Ok(()));
     assert_eq!(
         listing(dir.path()),
         [
@@ -669,7 +725,7 @@ fn an_uninspectable_kept_registry_stops_the_wipe_and_the_retry_keeps_it() {
 fn a_first_launch_creates_a_missing_user_data_folder() {
     let dir = tempfile::tempdir().unwrap();
     let paths = paths_for(&dir.path().join("missing/share"), "identity");
-    assert!(boot(&paths, no_agents, || panic!("no marker")).is_ok());
+    assert!(boot(&paths, no_agents, |_| panic!("no marker")).is_ok());
     assert!(paths.lock.is_file() && paths.key_lock.is_file());
 }
 
@@ -692,7 +748,7 @@ const OTHER_KEY: &str = "identity.debug";
 fn plain_sign_out_needs_only_copies_using_the_same_key_closed() {
     let (dir, paths) = fixture();
     let other = Child::running(dir.path(), OTHER_KEY);
-    let signing_out = boot(&paths, no_agents, || panic!("no marker"))
+    let signing_out = boot(&paths, no_agents, |_| panic!("no marker"))
         .ok()
         .unwrap();
     assert_eq!(signing_out.begin(PLAIN), Ok(()));
@@ -703,7 +759,7 @@ fn plain_sign_out_needs_only_copies_using_the_same_key_closed() {
 fn plain_sign_out_is_refused_while_a_copy_using_the_same_key_runs() {
     let (dir, paths) = fixture();
     let same = Child::running(dir.path(), "identity");
-    let signing_out = boot(&paths, no_agents, || panic!("no marker"))
+    let signing_out = boot(&paths, no_agents, |_| panic!("no marker"))
         .ok()
         .unwrap();
     assert_eq!(signing_out.begin(PLAIN), Err(refuse(OTHERS)));
@@ -711,11 +767,11 @@ fn plain_sign_out_is_refused_while_a_copy_using_the_same_key_runs() {
     // A pending plain sign-out waits for that copy too.
     mark(&paths, false, false);
     assert_eq!(
-        boot(&paths, no_agents, || panic!("the key stays")).err(),
+        boot(&paths, no_agents, |_| panic!("the key stays")).err(),
         Some(BUSY.into())
     );
     same.finish();
-    assert!(boot(&paths, no_agents, || Ok(())).is_ok());
+    assert!(boot(&paths, no_agents, |_| Ok(())).is_ok());
     assert!(!paths.marker.exists());
 }
 
@@ -723,7 +779,7 @@ fn plain_sign_out_is_refused_while_a_copy_using_the_same_key_runs() {
 fn wipe_is_refused_while_any_copy_runs() {
     let (dir, paths) = fixture();
     let other = Child::running(dir.path(), OTHER_KEY);
-    let signing_out = boot(&paths, no_agents, || panic!("no marker"))
+    let signing_out = boot(&paths, no_agents, |_| panic!("no marker"))
         .ok()
         .unwrap();
     assert_eq!(signing_out.begin(WIPE), Err(refuse(OTHERS_ALL)));
@@ -731,11 +787,11 @@ fn wipe_is_refused_while_any_copy_runs() {
     // A pending wipe waits for every copy; a pending plain sign-out doesn't.
     mark(&paths, true, false);
     assert_eq!(
-        boot(&paths, no_agents, || panic!("the key stays")).err(),
+        boot(&paths, no_agents, |_| panic!("the key stays")).err(),
         Some(BUSY_ALL.into())
     );
     mark(&paths, false, false);
-    assert!(boot(&paths, no_agents, || Ok(())).is_ok());
+    assert!(boot(&paths, no_agents, |_| Ok(())).is_ok());
     assert!(!paths.marker.exists());
     other.finish();
 }
@@ -759,13 +815,13 @@ fn a_sign_out_escalated_to_a_wipe_during_recovery_waits_for_every_copy() {
         started.set(Some(Child::running(&root, OTHER_KEY)));
     })));
     assert_eq!(
-        boot(&paths, no_agents, || panic!("the key stays")).err(),
+        boot(&paths, no_agents, |_| panic!("the key stays")).err(),
         Some(BUSY_ALL.into())
     );
     assert_eq!(data(dir.path()), before);
     assert_eq!(pending(&paths.marker), Ok(Some(WIPE)));
     other.take().unwrap().finish();
-    assert!(boot(&paths, no_agents, || Ok(())).is_ok());
+    assert!(boot(&paths, no_agents, |_| Ok(())).is_ok());
     assert!(!paths.marker.exists());
     assert_eq!(
         data(dir.path()),
@@ -789,7 +845,7 @@ fn an_unreadable_registry_moves_nothing_and_the_retry_removes_agent_keys() {
     let mode =
         |mode| fs::set_permissions(&paths.app_data, fs::Permissions::from_mode(mode)).unwrap();
     mode(0o000);
-    let result = finish_pending(&paths, no_agents, || panic!("the human key stays"));
+    let result = finish_pending(&paths, no_agents, |_| panic!("the human key stays"));
     mode(0o755);
     assert_eq!(result, Err(FAILED.into()));
     assert_eq!(listing(dir.path()), before);
@@ -802,7 +858,7 @@ fn an_unreadable_registry_moves_nothing_and_the_retry_removes_agent_keys() {
                 removed.set(true);
                 Ok(())
             },
-            || Ok(())
+            |_| Ok(())
         ),
         Ok(())
     );
@@ -823,7 +879,7 @@ fn agent_keys_go_first_and_an_interruption_retries_without_moving_anything() {
                 assert!(app_data.join(AGENTS).join("identities.json").exists());
                 Err("keychain interrupted".into())
             },
-            || panic!("the human key waits for the agent keys")
+            |_| panic!("the human key waits for the agent keys")
         ),
         Err(FAILED.into())
     );
@@ -836,7 +892,7 @@ fn agent_keys_go_first_and_an_interruption_retries_without_moving_anything() {
                 removed.set(true);
                 Ok(())
             },
-            || Ok(())
+            |_| Ok(())
         ),
         Ok(())
     );
@@ -869,7 +925,7 @@ fn kept_agents_keep_only_their_list_settings_and_keys() {
         fs::write(path, "x").unwrap();
     }
     mark(&paths, true, false);
-    assert_eq!(finish_pending(&paths, no_agents, || Ok(())), Ok(()));
+    assert_eq!(finish_pending(&paths, no_agents, |_| Ok(())), Ok(()));
     assert_eq!(
         listing(dir.path()),
         [
@@ -907,7 +963,7 @@ fn a_linked_kept_registry_stops_the_wipe_and_deletes_nothing_through_it() {
     fs::remove_dir_all(&controller).unwrap();
     std::os::unix::fs::symlink(&outside, &controller).unwrap();
     mark(&paths, true, false);
-    let result = finish_pending(&paths, no_agents, || panic!("the human key stays"));
+    let result = finish_pending(&paths, no_agents, |_| panic!("the human key stays"));
     assert_eq!(result, Err(FAILED.to_owned()));
     assert!(paths.marker.exists());
     for (name, body) in files {
@@ -917,7 +973,7 @@ fn a_linked_kept_registry_stops_the_wipe_and_deletes_nothing_through_it() {
     fs::remove_file(&controller).unwrap();
     fs::create_dir(&controller).unwrap();
     fs::write(controller.join("agents.json"), "agents").unwrap();
-    assert_eq!(finish_pending(&paths, no_agents, || Ok(())), Ok(()));
+    assert_eq!(finish_pending(&paths, no_agents, |_| Ok(())), Ok(()));
     assert!(!paths.marker.exists());
     assert_eq!(fs::read(controller.join("agents.json")).unwrap(), b"agents");
     assert_eq!(fs::read(outside.join("sentinel")).unwrap(), b"s");
@@ -926,7 +982,11 @@ fn a_linked_kept_registry_stops_the_wipe_and_deletes_nothing_through_it() {
 #[cfg(unix)]
 #[test]
 fn a_linked_wipe_folder_or_trash_stops_the_wipe() {
-    for linked in ["webkit", "webkit.sign-out-trash", "app.sign-out-trash"] {
+    for linked in [
+        "webkit/app",
+        "webkit/app.sign-out-trash",
+        "app.sign-out-trash",
+    ] {
         let (dir, paths) = fixture();
         let outside = dir.path().join("outside");
         fs::create_dir(&outside).unwrap();
@@ -935,7 +995,7 @@ fn a_linked_wipe_folder_or_trash_stops_the_wipe() {
         let _ = fs::remove_dir_all(&link);
         std::os::unix::fs::symlink(&outside, &link).unwrap();
         mark(&paths, true, false);
-        let result = finish_pending(&paths, no_agents, || panic!("the human key stays"));
+        let result = finish_pending(&paths, no_agents, |_| panic!("the human key stays"));
         assert_eq!(result, Err(FAILED.to_owned()), "{linked}");
         assert!(paths.marker.exists());
         assert_eq!(fs::read(outside.join("sentinel")).unwrap(), b"s");
@@ -946,7 +1006,7 @@ fn a_linked_wipe_folder_or_trash_stops_the_wipe() {
 fn kept_agents_keep_their_keys() {
     let (_dir, paths) = fixture();
     mark(&paths, true, false);
-    assert_eq!(finish_pending(&paths, no_agents, || Ok(())), Ok(()));
+    assert_eq!(finish_pending(&paths, no_agents, |_| Ok(())), Ok(()));
 }
 
 #[test]
@@ -975,18 +1035,20 @@ fn run<F: Future>(future: F) -> F::Output {
 }
 
 #[test]
-fn preparation_commits_the_marker_before_stopping_agents() {
+fn preparation_commits_the_intent_before_stopping_agents() {
     let (_dir, paths) = fixture();
-    let marker = paths.marker.clone();
     let stopped = Cell::new(false);
     let closed = Cell::new(false);
     run(prepare(
         &paths,
         choices(true),
+        nobody,
         || async { Ok(()) },
         || closed.set(true),
         || {
-            assert!(marker.exists());
+            assert!(intent(&paths).is_some());
+            // An older Buzz opened next finishes the local cleanup too.
+            assert_eq!(pending(&paths.marker).unwrap(), Some(choices(true)));
             assert!(closed.get(), "signing closes before agents stop");
             stopped.set(true);
             async { Ok(()) }
@@ -997,12 +1059,19 @@ fn preparation_commits_the_marker_before_stopping_agents() {
 }
 
 #[test]
-fn a_marker_write_failure_stops_nothing() {
+fn an_intent_write_failure_stops_nothing() {
     let (dir, mut paths) = fixture();
-    paths.marker = dir.path().join("missing-folder/marker");
+    // The record's folder is a file, so it can't be written there.
+    fs::write(dir.path().join("not-a-folder"), "").unwrap();
+    paths.custodian = secret_vault::Custodian::new(
+        &dir.path().join("not-a-folder"),
+        "identity",
+        secret_vault::Build::Release,
+    );
     let failure = run(prepare(
         &paths,
         choices(true),
+        nobody,
         || async { Ok(()) },
         || panic!("nothing was committed"),
         || -> std::future::Ready<Result<(), String>> { panic!("agents must not stop") },
@@ -1011,10 +1080,49 @@ fn a_marker_write_failure_stops_nothing() {
     assert_eq!(failure, refuse(NOT_PREPARED));
 }
 
+/// The marker can't be written once the intent is: the intent stays, signing
+/// closes and Buzz exits, and the next launch finishes it from the intent.
+#[cfg(unix)]
 #[test]
-fn a_shutdown_failure_keeps_the_marker_and_exits_natively() {
+fn a_marker_failure_after_the_intent_keeps_it_and_exits_natively() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, mut paths, keys) = with_credentials();
+    // The marker's folder takes no new file; the record's still does.
+    let markers = dir.path().join("markers");
+    fs::create_dir(&markers).unwrap();
+    paths.marker = markers.join(paths.marker.file_name().unwrap());
+    let instance = boot(&paths, no_agents, |_| panic!("no sign-out")).unwrap();
+    let set = |mode| fs::set_permissions(&markers, fs::Permissions::from_mode(mode)).unwrap();
+    set(0o500);
+    let (closes, exited) = (Cell::new(0), Cell::new(false));
+    let result = run(attempt(
+        &instance,
+        &paths,
+        PLAIN,
+        || Ok((Some(OWNER_A.to_owned()), ())),
+        || async { Ok(()) },
+        || closes.set(closes.get() + 1),
+        || -> std::future::Ready<Result<(), String>> { panic!("agents must not stop") },
+        || {
+            // Once on commit, and again on the fenced path before the exit.
+            assert_eq!(closes.get(), 2, "signing closes before the exit");
+            exited.set(true);
+            async { Err(refuse("exited")) }
+        },
+    ));
+    set(0o700);
+    assert_eq!(result, Err(refuse("exited")));
+    assert!(exited.get());
+    assert!(intent(&paths).is_some() && !paths.marker.exists());
+    drop(instance);
+    let _instance = boot(&paths, no_agents, |_| Ok(())).unwrap();
+    assert!(intent(&paths).is_none() && !keys.has(OWNER_A) && keys.has(OWNER_B));
+}
+
+#[test]
+fn a_shutdown_failure_keeps_the_intent_and_exits_natively() {
     let (_dir, paths) = fixture();
-    let instance = boot(&paths, no_agents, || panic!("no marker"))
+    let instance = boot(&paths, no_agents, |_| panic!("no marker"))
         .ok()
         .unwrap();
     let (closes, exited) = (Cell::new(0), Cell::new(false));
@@ -1022,6 +1130,7 @@ fn a_shutdown_failure_keeps_the_marker_and_exits_natively() {
         &instance,
         &paths,
         choices(false),
+        nobody,
         || async { Ok(()) },
         || closes.set(closes.get() + 1),
         || async { Err("controller stuck".to_owned()) },
@@ -1034,7 +1143,78 @@ fn a_shutdown_failure_keeps_the_marker_and_exits_natively() {
     ));
     assert!(exited.get());
     assert_eq!(result, Err(refuse("exited")));
-    assert!(paths.marker.exists());
+    assert!(intent(&paths).is_some());
+}
+
+/// An intent write that fails before or after its rename, with the real
+/// identity host. Its key is already in memory, so its OS store is never read.
+#[cfg(unix)]
+#[test]
+fn an_uncertain_intent_closes_signing_before_identity_runs_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let set = |folder: &Path, mode| {
+        fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let (_dir, paths) = fixture();
+    let instance = boot(&paths, no_agents, |_| panic!("no sign-out")).unwrap();
+    let identity = crate::identity::IdentityHost::fixture();
+    let viewer = identity.current_viewer().unwrap().unwrap();
+    let admitted = || {
+        identity
+            .try_commit_managed_consent(&viewer, || Ok(()))
+            .is_ok()
+    };
+    let owner = || {
+        identity
+            .prepare_sign_out()
+            .map(|fence| (fence.owner().clone(), fence))
+    };
+    let folder = paths.app_data.parent().unwrap().to_owned();
+    // Refused before the rename: nothing was recorded, so identity runs again.
+    set(&folder, 0o500);
+    let refused = run(attempt(
+        &instance,
+        &paths,
+        PLAIN,
+        owner,
+        || async { Ok(()) },
+        || panic!("nothing was committed"),
+        || -> std::future::Ready<Result<(), String>> { panic!("agents must not stop") },
+        || -> std::future::Ready<Result<(), Failure>> { panic!("no exit") },
+    ));
+    set(&folder, 0o700);
+    assert_eq!(refused, Err(refuse(NOT_PREPARED)));
+    assert_eq!(intent(&paths), None);
+    assert!(admitted());
+    // Renamed into place, then its unreadable folder can't be flushed: it may
+    // be recorded, so nothing is admitted until signing closes, and after.
+    set(&folder, 0o300);
+    let (closes, exited) = (Cell::new(0), Cell::new(false));
+    let result = run(attempt(
+        &instance,
+        &paths,
+        PLAIN,
+        owner,
+        || async { Ok(()) },
+        || {
+            if closes.get() == 0 {
+                assert!(!admitted(), "admitted before signing closed");
+                assert!(identity.prepare_sign_out().is_err());
+            }
+            identity.close();
+            closes.set(closes.get() + 1);
+        },
+        || -> std::future::Ready<Result<(), String>> { panic!("agents must not stop") },
+        || {
+            exited.set(true);
+            async { Err(refuse("exited")) }
+        },
+    ));
+    set(&folder, 0o700);
+    assert_eq!(result, Err(refuse("exited")));
+    assert!(exited.get() && closes.get() > 0);
+    assert!(intent(&paths).is_some());
+    assert!(!admitted() && identity.current_viewer().is_err());
 }
 
 #[test]
@@ -1049,7 +1229,7 @@ fn a_pending_erase_waits_for_every_agent_supervisor_to_let_go() {
     let refused = boot(
         &paths,
         |_| panic!("agent keys must stay"),
-        || panic!("the key must stay"),
+        |_| panic!("the key must stay"),
     );
     assert_eq!(refused.err(), Some(AGENT_STOPPING.to_owned()));
     assert_eq!(data(paths.app_data.parent().unwrap()), before);
@@ -1061,7 +1241,7 @@ fn a_pending_erase_waits_for_every_agent_supervisor_to_let_go() {
             removed.set(removed.get() + 1);
             Ok(())
         },
-        || {
+        |_| {
             removed.set(removed.get() + 1);
             Ok(())
         },
@@ -1078,10 +1258,10 @@ fn a_plain_sign_out_forgets_saved_images_and_keeps_the_rest() {
     fs::create_dir_all(paths.media.join("community")).unwrap();
     fs::write(paths.media.join("community").join("entry"), "image").unwrap();
     mark(&paths, false, false);
-    assert_eq!(finish_pending(&paths, |_| Ok(()), || Ok(())), Ok(()));
+    assert_eq!(finish_pending(&paths, |_| Ok(()), |_| Ok(())), Ok(()));
     assert!(!paths.media.exists());
     let mut after = listing(dir.path());
-    after.retain(|path| path != "cache/");
+    after.retain(|path| path != "cache/" && path != "cache/app/");
     assert_eq!(after, before);
 }
 
@@ -1093,7 +1273,7 @@ fn a_plain_sign_out_does_not_wait_for_agent_supervisors() {
     let held = File::create(paths.ownership.join("agent-community.lock")).unwrap();
     #[allow(clippy::incompatible_msrv)]
     held.lock().unwrap();
-    assert!(boot(&paths, no_agents, || Ok(())).is_ok());
+    assert!(boot(&paths, no_agents, |_| Ok(())).is_ok());
     assert!(!paths.marker.exists());
 }
 
@@ -1125,7 +1305,7 @@ fn a_linked_storage_parent_is_trusted_and_only_buzz_folder_under_it_goes() {
     std::os::unix::fs::symlink(&outside, &parent).unwrap();
     paths.others = vec![parent.join("app")];
     mark(&paths, true, false);
-    assert_eq!(finish_pending(&paths, no_agents, || Ok(())), Ok(()));
+    assert_eq!(finish_pending(&paths, no_agents, |_| Ok(())), Ok(()));
     assert!(fs::symlink_metadata(&parent).unwrap().is_symlink());
     assert!(!outside.join("app").exists());
     unchanged(&outside, &["sentinel"]);
@@ -1138,7 +1318,7 @@ fn rollback_never_moves_through_an_app_data_swapped_for_a_link() {
     let files = ["agent-controller/sentinel"];
     let outside = outside(dir.path(), &files);
     mark(&paths, true, false);
-    let result = finish_pending(&paths, no_agents, || {
+    let result = finish_pending(&paths, no_agents, |_| {
         fs::rename(&paths.app_data, dir.path().join("displaced")).unwrap();
         std::os::unix::fs::symlink(&outside, &paths.app_data).unwrap();
         Err("keychain busy".into())
@@ -1153,7 +1333,7 @@ fn rollback_never_moves_through_an_app_data_swapped_for_a_link() {
     // With the real app data back, the retry finishes and leaves outside alone.
     fs::remove_file(&paths.app_data).unwrap();
     fs::rename(dir.path().join("displaced"), &paths.app_data).unwrap();
-    assert_eq!(finish_pending(&paths, no_agents, || Ok(())), Ok(()));
+    assert_eq!(finish_pending(&paths, no_agents, |_| Ok(())), Ok(()));
     assert!(!paths.marker.exists());
     unchanged(&outside, &files);
 }
@@ -1166,7 +1346,7 @@ fn a_kept_registry_recreated_as_a_link_in_trash_fails_and_the_retry_finishes() {
     let outside = outside(dir.path(), &files);
     let link = trash(&paths.app_data).join(OLD_AGENTS);
     mark(&paths, true, false);
-    let result = finish_pending(&paths, no_agents, || {
+    let result = finish_pending(&paths, no_agents, |_| {
         std::os::unix::fs::symlink(&outside, &link).unwrap();
         Ok(())
     });
@@ -1175,7 +1355,7 @@ fn a_kept_registry_recreated_as_a_link_in_trash_fails_and_the_retry_finishes() {
     assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
     unchanged(&outside, &files);
     fs::remove_file(&link).unwrap();
-    assert_eq!(finish_pending(&paths, no_agents, || Ok(())), Ok(()));
+    assert_eq!(finish_pending(&paths, no_agents, |_| Ok(())), Ok(()));
     assert!(!paths.marker.exists());
     assert_eq!(
         fs::read(paths.app_data.join(OLD_AGENTS).join("agents.json")).unwrap(),
@@ -1187,13 +1367,13 @@ fn a_kept_registry_recreated_as_a_link_in_trash_fails_and_the_retry_finishes() {
 #[cfg(unix)]
 #[test]
 fn a_wipe_folder_or_trash_recreated_as_a_link_fails_and_the_retry_finishes() {
-    for linked in ["webkit", "webkit.sign-out-trash"] {
+    for linked in ["webkit/app", "webkit/app.sign-out-trash"] {
         let (dir, paths) = fixture();
         let files = ["sentinel"];
         let outside = outside(dir.path(), &files);
         let link = dir.path().join(linked);
         mark(&paths, true, false);
-        let result = finish_pending(&paths, no_agents, || {
+        let result = finish_pending(&paths, no_agents, |_| {
             let _ = fs::rename(&link, dir.path().join("displaced"));
             std::os::unix::fs::symlink(&outside, &link).unwrap();
             Ok(())
@@ -1203,7 +1383,7 @@ fn a_wipe_folder_or_trash_recreated_as_a_link_fails_and_the_retry_finishes() {
         unchanged(&outside, &files);
         fs::remove_file(&link).unwrap();
         fs::create_dir(&link).unwrap();
-        assert_eq!(finish_pending(&paths, no_agents, || Ok(())), Ok(()));
+        assert_eq!(finish_pending(&paths, no_agents, |_| Ok(())), Ok(()));
         assert!(!paths.marker.exists());
         assert!(!link.exists());
         unchanged(&outside, &files);
@@ -1220,13 +1400,14 @@ fn a_linked_wipe_folder_refuses_before_any_marker() {
     let failure = run(prepare(
         &paths,
         choices(false),
+        nobody,
         || -> std::future::Ready<Result<(), Failure>> { panic!("paired tools stay") },
         || panic!("nothing was committed"),
         || -> std::future::Ready<Result<(), String>> { panic!("agents must not stop") },
     ))
     .unwrap_err();
     assert_eq!(failure, refuse(LINKED));
-    assert!(!paths.marker.exists());
+    assert_eq!(intent(&paths), None);
 }
 
 /// Paired tools that can't be revoked refuse the sign-out before its commit.
@@ -1236,13 +1417,14 @@ fn unrevoked_paired_tools_refuse_before_any_marker() {
     let failure = run(prepare(
         &paths,
         choices(false),
+        nobody,
         || async { Err(refuse("unrevoked")) },
         || panic!("nothing was committed"),
         || -> std::future::Ready<Result<(), String>> { panic!("agents must not stop") },
     ))
     .unwrap_err();
     assert_eq!(failure, refuse("unrevoked"));
-    assert!(!paths.marker.exists());
+    assert_eq!(intent(&paths), None);
 }
 
 /// The real command handler and generated ACL behind a main webview.
@@ -1316,7 +1498,9 @@ fn finished_in_the_gap(
     choices: Choices,
     identifier: &str,
 ) -> Result<(), Failure> {
-    let instance = boot(paths, no_agents, || panic!("no marker")).ok().unwrap();
+    let instance = boot(paths, no_agents, |_| panic!("no marker"))
+        .ok()
+        .unwrap();
     // Plain: a copy sharing the key refuses the upgrade. Wipe: a copy with
     // another key refuses the all-Buzz lock.
     let running = if choices.wipe {
@@ -1329,7 +1513,7 @@ fn finished_in_the_gap(
     HANDOFF.set(Some(Box::new(move || {
         running.finish();
         mark(&gap, choices.wipe, false);
-        drop(boot(&gap, no_agents, || Ok(())).ok().unwrap());
+        drop(boot(&gap, no_agents, |_| Ok(())).ok().unwrap());
         assert!(!gap.marker.exists(), "the sign-out finished");
     })));
     let closes = Cell::new(0);
@@ -1337,6 +1521,7 @@ fn finished_in_the_gap(
         &instance,
         paths,
         choices,
+        nobody,
         || async { Ok(()) },
         || closes.set(closes.get() + 1),
         || -> std::future::Ready<Result<(), String>> { panic!("agents must not stop") },
@@ -1380,7 +1565,7 @@ fn a_sign_out_finished_by_another_identifier_using_the_key_exits_natively() {
 fn a_sign_out_finished_before_launch_does_not_fence_a_later_refusal() {
     let (dir, paths) = fixture();
     mark(&paths, false, false);
-    let instance = boot(&paths, no_agents, || Ok(())).ok().unwrap();
+    let instance = boot(&paths, no_agents, |_| Ok(())).ok().unwrap();
     assert!(paths.finished.exists());
     let running = Child::running(dir.path(), "identity");
     assert_eq!(instance.begin(PLAIN), Err(refuse(OTHERS)));
@@ -1393,7 +1578,7 @@ fn agents_rename_moves_once_and_retains_exact_identity_bytes() {
     let old = paths.app_data.join(migrate_agents::LEGACY);
     let new = paths.app_data.join(AGENTS);
     fs::rename(&new, &old).unwrap();
-    let instance = boot(&paths, no_agents, || panic!("no sign-out")).unwrap();
+    let instance = boot(&paths, no_agents, |_| panic!("no sign-out")).unwrap();
     assert!(!old.exists());
     assert_eq!(
         fs::read(new.join("identities.json")).unwrap(),
@@ -1401,7 +1586,7 @@ fn agents_rename_moves_once_and_retains_exact_identity_bytes() {
     );
     drop(instance);
     fs::write(new.join("identities.json"), "updated").unwrap();
-    let _reopened = boot(&paths, no_agents, || panic!("no sign-out")).unwrap();
+    let _reopened = boot(&paths, no_agents, |_| panic!("no sign-out")).unwrap();
     assert_eq!(fs::read(new.join("identities.json")).unwrap(), b"updated");
 }
 
@@ -1412,23 +1597,23 @@ fn agents_rename_refuses_conflicts_and_a_running_old_copy() {
     let new = paths.app_data.join(AGENTS);
     fs::create_dir(&old).unwrap();
     fs::write(old.join("identities.json"), "old").unwrap();
-    assert!(boot(&paths, no_agents, || Ok(())).is_err());
+    assert!(boot(&paths, no_agents, |_| Ok(())).is_err());
     assert_eq!(
         fs::read(new.join("identities.json")).unwrap(),
         b"identities"
     );
     assert_eq!(fs::read(old.join("identities.json")).unwrap(), b"old");
     fs::remove_dir_all(&old).unwrap();
-    let running = boot(&paths, no_agents, || Ok(())).unwrap();
+    let running = boot(&paths, no_agents, |_| Ok(())).unwrap();
     fs::rename(&new, &old).unwrap();
-    assert!(boot(&paths, no_agents, || Ok(())).is_err());
+    assert!(boot(&paths, no_agents, |_| Ok(())).is_err());
     assert!(!new.exists());
     assert_eq!(
         fs::read(old.join("identities.json")).unwrap(),
         b"identities"
     );
     drop(running);
-    assert!(boot(&paths, no_agents, || Ok(())).is_ok());
+    assert!(boot(&paths, no_agents, |_| Ok(())).is_ok());
 }
 
 #[cfg(unix)]
@@ -1439,7 +1624,7 @@ fn agents_rename_rejects_symlinks_without_touching_the_target() {
     fs::create_dir(&outside).unwrap();
     fs::write(outside.join("identities.json"), "outside").unwrap();
     std::os::unix::fs::symlink(&outside, paths.app_data.join(migrate_agents::LEGACY)).unwrap();
-    assert!(boot(&paths, no_agents, || Ok(())).is_err());
+    assert!(boot(&paths, no_agents, |_| Ok(())).is_err());
     assert_eq!(
         fs::read(outside.join("identities.json")).unwrap(),
         b"outside"
@@ -1453,7 +1638,7 @@ fn agents_rename_runs_after_pending_erase_keeps_legacy_identities() {
     let new = paths.app_data.join(AGENTS);
     fs::rename(&new, &old).unwrap();
     mark(&paths, true, false);
-    let _instance = boot(&paths, no_agents, || Ok(())).unwrap();
+    let _instance = boot(&paths, no_agents, |_| Ok(())).unwrap();
     assert!(!old.exists());
     assert_eq!(
         fs::read(new.join("identities.json")).unwrap(),
@@ -1490,11 +1675,11 @@ fn legacy_storage_moves_once_at_launch() {
     let before = data(dir.path());
     let paths = legacy(paths);
     assert_ne!(data(dir.path()), before);
-    let instance = boot(&paths, no_agents, || panic!("no sign-out")).unwrap();
+    let instance = boot(&paths, no_agents, |_| panic!("no sign-out")).unwrap();
     assert_eq!(data(dir.path()), before);
     drop(instance);
     fs::write(paths.app_data.join("archive.sqlite3"), "updated").unwrap();
-    let _again = boot(&paths, no_agents, || panic!("no sign-out")).unwrap();
+    let _again = boot(&paths, no_agents, |_| panic!("no sign-out")).unwrap();
     assert_eq!(
         fs::read(paths.app_data.join("archive.sqlite3")).unwrap(),
         b"updated"
@@ -1510,7 +1695,7 @@ fn a_sign_out_the_legacy_build_committed_finishes_after_the_move() {
     fs::create_dir_all(&paths.moves[2].0).unwrap();
     fs::write(paths.moves[2].0.join("localstorage"), "prefs").unwrap();
     let removed = Cell::new(false);
-    let _instance = boot(&paths, no_agents, || {
+    let _instance = boot(&paths, no_agents, |_| {
         removed.set(true);
         Ok(())
     })
@@ -1543,7 +1728,7 @@ fn legacy_storage_beside_current_storage_moves_nothing_and_signs_nothing_out() {
     #[allow(clippy::incompatible_msrv)]
     held.lock().unwrap();
     let before = data(dir.path());
-    let refused = boot(&paths, no_agents, || panic!("the key must stay"))
+    let refused = boot(&paths, no_agents, |_| panic!("the key must stay"))
         .err()
         .unwrap();
     // Every conflicting pair is named at once.
@@ -1555,7 +1740,7 @@ fn legacy_storage_beside_current_storage_moves_nothing_and_signs_nothing_out() {
     drop(held);
     fs::remove_file(&paths.moves[4].0).unwrap();
     let before = data(dir.path());
-    assert!(boot(&paths, no_agents, || panic!("the key must stay")).is_err());
+    assert!(boot(&paths, no_agents, |_| panic!("the key must stay")).is_err());
     assert_eq!(data(dir.path()), before);
 }
 
@@ -1572,7 +1757,7 @@ fn a_move_interrupted_part_way_finishes_with_the_pending_legacy_sign_out() {
             fs::rename(old, new).unwrap();
         }
         let removed = Cell::new(false);
-        let _instance = boot(&paths, no_agents, || {
+        let _instance = boot(&paths, no_agents, |_| {
             removed.set(true);
             Ok(())
         })
@@ -1596,12 +1781,12 @@ fn a_move_interrupted_part_way_finishes_with_the_pending_legacy_sign_out() {
 fn legacy_storage_waits_for_other_copies_and_stopping_agents() {
     let (dir, paths) = fixture();
     let paths = legacy(paths);
-    let running = boot(&paths_for(dir.path(), OTHER_KEY), no_agents, || {
+    let running = boot(&paths_for(dir.path(), OTHER_KEY), no_agents, |_| {
         panic!("no sign-out")
     })
     .unwrap();
     let before = data(dir.path());
-    assert!(boot(&paths, no_agents, || panic!("no sign-out")).is_err());
+    assert!(boot(&paths, no_agents, |_| panic!("no sign-out")).is_err());
     assert_eq!(data(dir.path()), before);
     drop(running);
     fs::create_dir_all(&paths.ownership).unwrap();
@@ -1609,10 +1794,10 @@ fn legacy_storage_waits_for_other_copies_and_stopping_agents() {
     #[allow(clippy::incompatible_msrv)]
     held.lock().unwrap();
     let before = data(dir.path());
-    assert!(boot(&paths, no_agents, || panic!("no sign-out")).is_err());
+    assert!(boot(&paths, no_agents, |_| panic!("no sign-out")).is_err());
     assert_eq!(data(dir.path()), before);
     drop(held);
-    let _instance = boot(&paths, no_agents, || panic!("no sign-out")).unwrap();
+    let _instance = boot(&paths, no_agents, |_| panic!("no sign-out")).unwrap();
     assert!(paths.app_data.join("archive.sqlite3").exists());
     assert!(!paths.moves[1].0.exists());
 }
@@ -1622,7 +1807,7 @@ fn a_launch_waiting_on_a_copy_that_finished_the_move_carries_on() {
     let (dir, paths) = fixture();
     let before = data(dir.path());
     let paths = legacy(paths);
-    let running = boot(&paths_for(dir.path(), OTHER_KEY), no_agents, || {
+    let running = boot(&paths_for(dir.path(), OTHER_KEY), no_agents, |_| {
         panic!("no sign-out")
     })
     .unwrap();
@@ -1633,7 +1818,7 @@ fn a_launch_waiting_on_a_copy_that_finished_the_move_carries_on() {
             fs::rename(old, new).unwrap();
         }
     })));
-    let _instance = boot(&paths, no_agents, || panic!("no sign-out")).unwrap();
+    let _instance = boot(&paths, no_agents, |_| panic!("no sign-out")).unwrap();
     assert_eq!(data(dir.path()), before);
     drop(running);
 }
@@ -1643,7 +1828,7 @@ fn a_conflict_seen_without_the_lock_is_confirmed_under_it() {
     let (dir, paths) = fixture();
     let before = data(dir.path());
     let paths = legacy(paths);
-    let running = boot(&paths_for(dir.path(), OTHER_KEY), no_agents, || {
+    let running = boot(&paths_for(dir.path(), OTHER_KEY), no_agents, |_| {
         panic!("no sign-out")
     })
     .unwrap();
@@ -1659,7 +1844,7 @@ fn a_conflict_seen_without_the_lock_is_confirmed_under_it() {
     HANDOFF.set(Some(Box::new(move || {
         let _ = fs::remove_dir(&stray);
     })));
-    let _instance = boot(&paths, no_agents, || panic!("no sign-out")).unwrap();
+    let _instance = boot(&paths, no_agents, |_| panic!("no sign-out")).unwrap();
     assert_eq!(data(dir.path()), before);
     drop(running);
 }
@@ -1672,7 +1857,7 @@ fn a_linked_legacy_folder_moves_as_the_link() {
     let outside = outside(dir.path(), &["localstorage"]);
     fs::remove_dir_all(&paths.moves[3].0).unwrap();
     std::os::unix::fs::symlink(&outside, &paths.moves[3].0).unwrap();
-    let _instance = boot(&paths, no_agents, || panic!("no sign-out")).unwrap();
+    let _instance = boot(&paths, no_agents, |_| panic!("no sign-out")).unwrap();
     assert_eq!(fs::read_link(&paths.others[0]).unwrap(), outside);
     unchanged(&outside, &["localstorage"]);
 }
@@ -1731,7 +1916,7 @@ fn a_first_development_launch_copies_the_installed_storage_once() {
         seeds: seeds.clone(),
         ..paths
     };
-    let instance = boot(&paths, no_agents, || panic!("no sign-out")).unwrap();
+    let instance = boot(&paths, no_agents, |_| panic!("no sign-out")).unwrap();
     drop(instance);
     for (base, file) in seeds.iter().zip(["localstorage", "archive.sqlite3"]) {
         // The 1.0 folders win over the legacy ones, and stay in place.
@@ -1749,7 +1934,7 @@ fn a_first_development_launch_copies_the_installed_storage_once() {
     let archive = seeds[1].join(DEV).join("nested/archive.sqlite3");
     fs::write(&archive, "updated").unwrap();
     fs::remove_dir_all(seeds[0].join(DEV)).unwrap();
-    let _again = boot(&paths, no_agents, || panic!("no sign-out")).unwrap();
+    let _again = boot(&paths, no_agents, |_| panic!("no sign-out")).unwrap();
     assert_eq!(fs::read(&archive).unwrap(), b"updated");
     assert!(!seeds[0].join(DEV).exists());
 }
@@ -1767,7 +1952,7 @@ fn an_interrupted_development_seed_finishes_at_the_next_launch() {
         seeds: seeds.clone(),
         ..paths
     };
-    let _instance = boot(&paths, no_agents, || panic!("no sign-out")).unwrap();
+    let _instance = boot(&paths, no_agents, |_| panic!("no sign-out")).unwrap();
     assert_eq!(fs::read_dir(seeds[0].join(DEV)).unwrap().count(), 0);
     assert_eq!(
         fs::read(seeds[1].join(DEV).join("nested/archive.sqlite3")).unwrap(),
@@ -1834,7 +2019,7 @@ fn a_split_release_move_seeds_each_folder_from_where_it_is() {
         seeds: seeds.clone(),
         ..paths
     };
-    let _instance = boot(&paths, no_agents, || panic!("no sign-out")).unwrap();
+    let _instance = boot(&paths, no_agents, |_| panic!("no sign-out")).unwrap();
     assert!(seeds[0].join(DEV).join("nested/localstorage").exists());
     assert!(seeds[1].join(DEV).join("nested/archive.sqlite3").exists());
 }
@@ -1853,13 +2038,41 @@ fn a_development_seed_waits_for_the_installed_app_to_finish_signing_out() {
         seeds: seeds.clone(),
         ..paths
     };
-    let error = boot(&paths, no_agents, || panic!("no sign-out"))
+    let error = boot(&paths, no_agents, |_| panic!("no sign-out"))
         .err()
         .unwrap();
     assert!(error.contains("finish signing out"), "{error}");
     assert!(!seeds[0].join(DEV).exists() && !seeds[1].join(DEV).exists());
     fs::remove_file(&marker).unwrap();
-    let _instance = boot(&paths, no_agents, || panic!("no sign-out")).unwrap();
+    // Recorded by its sign-out record too, even unreadably, or where that
+    // can't be found.
+    let installed_data = dir.path().join("installed-data");
+    fs::create_dir(&installed_data).unwrap();
+    let installed =
+        secret_vault::Custodian::new(&installed_data, "identity", secret_vault::Build::Release)
+            .unwrap();
+    let cleanup = secret_vault::Cleanup::new(&serde_json::json!({})).unwrap();
+    let erase = secret_vault::Intent::new(true, false, None, LEGACY.into(), None, cleanup);
+    assert!(installed.commit(&erase).unwrap());
+    let record = installed.slot();
+    let mut paths = Paths {
+        release: Ok(installed.clone()),
+        ..paths
+    };
+    for _ in ["valid", "unreadable"] {
+        let error = boot(&paths, no_agents, |_| panic!("no sign-out"))
+            .err()
+            .unwrap();
+        assert!(error.contains("finish signing out"), "{error}");
+        assert!(!seeds[0].join(DEV).exists() && !seeds[1].join(DEV).exists());
+        fs::write(&record, "{").unwrap();
+    }
+    fs::remove_file(&record).unwrap();
+    paths.release = Err(secret_vault::Error::Unavailable);
+    assert!(boot(&paths, no_agents, |_| panic!("no sign-out")).is_err());
+    assert!(!seeds[1].join(DEV).exists());
+    paths.release = Ok(installed);
+    let _instance = boot(&paths, no_agents, |_| panic!("no sign-out")).unwrap();
     assert!(seeds[1].join(DEV).join("nested/archive.sqlite3").exists());
 }
 
@@ -1879,7 +2092,7 @@ fn a_development_seed_never_links_into_the_installed_storage() {
         seeds: seeds.clone(),
         ..paths
     };
-    let _instance = boot(&paths, no_agents, || panic!("no sign-out")).unwrap();
+    let _instance = boot(&paths, no_agents, |_| panic!("no sign-out")).unwrap();
     let copy = seeds[1].join(DEV);
     assert!(fs::symlink_metadata(&copy).unwrap().is_dir());
     assert!(copy.join("nested/archive.sqlite3").exists());
@@ -1901,12 +2114,12 @@ fn a_development_seed_keeps_folder_access_and_retries_past_read_only_ones() {
         seeds: seeds.clone(),
         ..paths
     };
-    drop(boot(&paths, no_agents, || panic!("no sign-out")).unwrap());
+    drop(boot(&paths, no_agents, |_| panic!("no sign-out")).unwrap());
     let copy = seeds[1].join(DEV);
     assert_eq!((mode(&copy), mode(&copy.join("nested"))), (0o700, 0o755));
     // A copy cut short leaves the same tree staged; the retry clears and redoes it.
     fs::rename(&copy, seeds[1].join(format!("{DEV}.seeding"))).unwrap();
-    let _instance = boot(&paths, no_agents, || panic!("no sign-out")).unwrap();
+    let _instance = boot(&paths, no_agents, |_| panic!("no sign-out")).unwrap();
     assert!(copy.join("nested/archive.sqlite3").exists());
     assert!(!seeds[1].join(format!("{DEV}.seeding")).exists());
     assert_eq!((mode(&private), mode(&sealed)), (0o700, 0o555));
@@ -1920,7 +2133,7 @@ fn a_development_seed_keeps_folder_access_and_retries_past_read_only_ones() {
 fn a_sign_out_another_copy_finished_forgets_saved_images() {
     let (_dir, paths) = fixture();
     let launch = || {
-        let instance = boot(&paths, no_agents, || Ok(())).unwrap();
+        let instance = boot(&paths, no_agents, |_| Ok(())).unwrap();
         forget_signed_out_key(&instance, &paths, || Ok(()))
     };
     launch().unwrap();
@@ -1943,7 +2156,7 @@ fn a_sign_out_an_older_build_finished_removes_the_current_key_once() {
         buzz_credential_store::HUMAN_STORE
     ));
     let launch = || {
-        let instance = boot(&paths, no_agents, || Ok(())).unwrap();
+        let instance = boot(&paths, no_agents, |_| Ok(())).unwrap();
         forget_signed_out_key(&instance, &paths, || {
             // Decided and removed holding the record alone: another launch
             // reads it only once this one has recorded the count.
@@ -1972,7 +2185,7 @@ fn a_sign_out_an_older_build_finished_removes_the_current_key_once() {
     assert_eq!(removed.get(), 1);
     // A failed removal records nothing, so the next launch retries.
     fs::write(&paths.finished, "..").unwrap();
-    let instance = boot(&paths, no_agents, || Ok(())).unwrap();
+    let instance = boot(&paths, no_agents, |_| Ok(())).unwrap();
     assert_eq!(
         forget_signed_out_key(&instance, &paths, || Err("denied".into())),
         Err(FAILED.into())
@@ -1988,7 +2201,7 @@ fn a_sign_out_an_older_build_finished_removes_the_current_key_once() {
     // A failed folder sync fails every launch until one succeeds, even once
     // the count reads back as recorded.
     fs::write(&paths.finished, "...").unwrap();
-    let instance = boot(&paths, no_agents, || Ok(())).unwrap();
+    let instance = boot(&paths, no_agents, |_| Ok(())).unwrap();
     let unsynced = |_: &Path| Err(std::io::Error::other("sync"));
     let remove = || {
         removed.set(removed.get() + 1);
@@ -2113,7 +2326,7 @@ fn a_pending_erase_deletes_every_agents_own_list_and_retries_after_a_failure() {
         finish_pending(
             &paths,
             |app_data| remove_local_agents(app_data, &NoKeys, &open),
-            || Ok(()),
+            |_| Ok(()),
         )
     };
     let bo_mcp = format!("mcp:{BO}:{SLOT}");
@@ -2133,4 +2346,834 @@ fn a_pending_erase_deletes_every_agents_own_list_and_retries_after_a_failure() {
     erase().unwrap();
     assert!(keys.iter().all(|key| !saved(key)));
     assert!(pending(&paths.marker).unwrap().is_none());
+}
+
+/// A key store in memory, standing in for the OS one behind saved plugin credentials.
+#[derive(Default)]
+struct MemoryKeys {
+    items: Mutex<std::collections::BTreeMap<String, Vec<u8>>>,
+    refuse_delete: AtomicBool,
+}
+impl secret_vault::Keys for MemoryKeys {
+    fn read(
+        &self,
+        account: &str,
+    ) -> Result<zeroize::Zeroizing<Vec<u8>>, buzz_credential_store::Error> {
+        let items = self.items.lock().unwrap();
+        let item = items
+            .get(account)
+            .ok_or(buzz_credential_store::Error::Absent);
+        item.map(|value| zeroize::Zeroizing::new(value.clone()))
+    }
+    fn add(&self, account: &str, value: &[u8]) -> Result<(), buzz_credential_store::Error> {
+        let mut items = self.items.lock().unwrap();
+        if items.contains_key(account) {
+            return Err(buzz_credential_store::Error::Occupied);
+        }
+        items.insert(account.into(), value.into());
+        Ok(())
+    }
+    fn delete(&self, account: &str) -> Result<(), buzz_credential_store::Error> {
+        if self.refuse_delete.load(Ordering::SeqCst) {
+            return Err(buzz_credential_store::Error::Denied);
+        }
+        let removed = self.items.lock().unwrap().remove(account);
+        removed
+            .map(drop)
+            .ok_or(buzz_credential_store::Error::Absent)
+    }
+}
+impl MemoryKeys {
+    fn has(&self, viewer: &str) -> bool {
+        let items = self.items.lock().unwrap();
+        // Each test saves in one plugin home.
+        let suffix = format!(".{viewer}");
+        items.keys().any(|account| account.ends_with(&suffix))
+    }
+}
+const OWNER_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const OWNER_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+/// A fixture whose saved plugin credentials have a row for each of A and B.
+fn with_credentials() -> (tempfile::TempDir, Paths, Arc<MemoryKeys>) {
+    let (dir, mut paths) = fixture();
+    let keys = Arc::new(MemoryKeys::default());
+    paths.vault_keys = keys.clone();
+    save_credentials(&paths);
+    (dir, paths, keys)
+}
+const SAVED_PLUGIN: &str = "example.plugin";
+const SAVED_VALUE: &[u8] = b"sk-test-DUMMY-not-a-real-credential";
+fn saved_slot() -> buzzodz_plugins::secret_slots::SecretSlot {
+    buzzodz_plugins::secret_slots::SecretSlot {
+        id: "api".into(),
+        label: "API key".into(),
+        origins: vec!["https://api.example.com".into()],
+        header: "authorization".into(),
+        scheme: "Bearer".into(),
+        methods: Vec::new(),
+        path_prefixes: Vec::new(),
+    }
+}
+/// This launch's credentials, as its native app issues them.
+fn credentials(paths: &Paths) -> secret_vault::Vault {
+    let custody = home(paths).custody().unwrap();
+    secret_vault::Vault::open(
+        home(paths).clone(),
+        paths.custodian().unwrap().clone(),
+        paths.vault_keys.clone(),
+        custody,
+    )
+}
+/// Saves a credential for each of A and B through this build's vault.
+fn save_credentials(paths: &Paths) {
+    let vault = credentials(paths);
+    for owner in [OWNER_A, OWNER_B] {
+        vault
+            .save(
+                owner,
+                &"c".repeat(64),
+                SAVED_PLUGIN,
+                &saved_slot(),
+                SAVED_VALUE,
+            )
+            .unwrap();
+    }
+}
+fn read_saved(paths: &Paths, owner: &str) -> Result<Vec<u8>, secret_vault::Error> {
+    let value = credentials(paths).read(owner, &"c".repeat(64), SAVED_PLUGIN, &saved_slot())?;
+    Ok(value.to_vec())
+}
+/// Each saved plugin credential file in this launch's plugin home, with its contents.
+fn vault_files(paths: &Paths) -> Vec<(String, Vec<u8>)> {
+    let owners = home(paths).folder().join("owners");
+    let mut files: Vec<_> = match fs::read_dir(owners) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Vec::new(),
+        entries => entries.unwrap().map(Result::unwrap).collect(),
+    };
+    files.sort_by_key(fs::DirEntry::file_name);
+    files
+        .into_iter()
+        .map(|file| {
+            let name = file.file_name().into_string().unwrap();
+            (name, fs::read(file.path()).unwrap())
+        })
+        .collect()
+}
+fn of(files: &[(String, Vec<u8>)], owner: &str) -> Vec<(String, Vec<u8>)> {
+    files
+        .iter()
+        .filter(|(name, _)| name.starts_with(owner))
+        .cloned()
+        .collect()
+}
+fn sign_out_as(paths: &Paths, choices: Choices, owner: Option<&str>) {
+    run(prepare(
+        paths,
+        choices,
+        || Ok((owner.map(str::to_owned), ())),
+        || async { Ok(()) },
+        || {},
+        || async { Ok(()) },
+    ))
+    .unwrap();
+}
+
+#[test]
+fn a_sign_out_erases_only_the_departing_identitys_saved_credentials() {
+    let (_dir, paths, keys) = with_credentials();
+    let before = vault_files(&paths);
+    sign_out_as(&paths, PLAIN, Some(OWNER_A));
+    // Recorded beside the credentials and in the marker; nothing is removed
+    // until the next launch.
+    assert_eq!(pending(&paths.marker).unwrap(), Some(PLAIN));
+    assert_eq!(vault_files(&paths), before);
+    let removed = Cell::new(0);
+    let instance = boot(&paths, no_agents, |_| {
+        removed.set(removed.get() + 1);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(removed.get(), 1, "the human key goes as before");
+    assert_eq!(finished(&paths.finished).unwrap(), 1);
+    assert!(!paths.marker.exists());
+    assert!(!keys.has(OWNER_A));
+    assert!(keys.has(OWNER_B));
+    assert_eq!(of(&vault_files(&paths), OWNER_A), Vec::new());
+    assert_eq!(vault_files(&paths), of(&before, OWNER_B));
+    assert_eq!(intent(&paths), None);
+    assert_eq!(home(&paths).custody().unwrap(), 1);
+    // The departed identity's files, put back, never read: its key stays
+    // deleted and the other identity's is untouched.
+    let owners = home(&paths).folder().join("owners");
+    for (name, bytes) in of(&before, OWNER_A) {
+        fs::write(owners.join(name), bytes).unwrap();
+    }
+    let kept = keys.items.lock().unwrap().clone();
+    assert_eq!(
+        read_saved(&paths, OWNER_A),
+        Err(secret_vault::Error::Unreadable)
+    );
+    assert_eq!(*keys.items.lock().unwrap(), kept, "a read creates no key");
+    assert_eq!(read_saved(&paths, OWNER_B).unwrap(), SAVED_VALUE);
+    // The next identity here may save again.
+    assert_eq!(instance.begin(PLAIN), Ok(()));
+}
+
+#[test]
+fn a_finished_sign_out_never_removes_what_is_saved_after_it() {
+    let (_dir, paths, keys) = with_credentials();
+    // The record names the plugin home whose credentials go.
+    sign_out_as(&paths, PLAIN, Some(OWNER_A));
+    assert!(
+        matches!(intent(&paths), Some(Some(owed)) if owed.home.as_deref() == Some(home(&paths).home()))
+    );
+    drop(boot(&paths, no_agents, |_| Ok(())).unwrap());
+    assert!(!keys.has(OWNER_A));
+    // The same identity saves again here, and later launches keep it.
+    save_credentials(&paths);
+    drop(boot(&paths, no_agents, |_| panic!("no sign-out")).unwrap());
+    assert!(keys.has(OWNER_A));
+    assert_eq!(read_saved(&paths, OWNER_A).unwrap(), SAVED_VALUE);
+}
+
+#[test]
+fn an_erase_removes_every_identitys_saved_credentials_by_file_name() {
+    let (_dir, paths, keys) = with_credentials();
+    // A malformed vault still names its key.
+    let owners = home(&paths).folder().join("owners");
+    fs::write(owners.join(format!("{OWNER_B}.vault")), "{").unwrap();
+    sign_out_as(&paths, WIPE, Some(OWNER_A));
+    let _instance = boot(&paths, no_agents, |_| Ok(())).unwrap();
+    assert!(!keys.has(OWNER_A) && !keys.has(OWNER_B));
+    assert_eq!(vault_files(&paths), Vec::new());
+    assert!(!paths.app_data.join("archive.sqlite3").exists());
+    assert_eq!(intent(&paths), None);
+}
+
+#[test]
+fn a_failed_local_step_keeps_the_intent_and_the_retry_finishes_every_step() {
+    let (_dir, paths, keys) = with_credentials();
+    sign_out_as(&paths, PLAIN, Some(OWNER_A));
+    // The local cleanup fails after the credentials went: still owed, not
+    // counted, and still marked for an older Buzz.
+    assert_eq!(
+        boot(&paths, no_agents, |_| Err("denied".into())).err(),
+        Some(FAILED.into())
+    );
+    assert!(!keys.has(OWNER_A));
+    assert!(intent(&paths).is_some() && paths.marker.exists());
+    assert_eq!(home(&paths).custody().unwrap(), 0);
+    assert_eq!(finished(&paths.finished).unwrap(), 0);
+    let instance = boot(&paths, no_agents, |_| Ok(())).unwrap();
+    assert_eq!(instance.warning(), None);
+    assert_eq!(intent(&paths), None);
+    assert!(!paths.marker.exists());
+    assert_eq!(home(&paths).custody().unwrap(), 1);
+    assert_eq!(finished(&paths.finished).unwrap(), 1);
+    assert!(keys.has(OWNER_B));
+    assert_eq!(of(&vault_files(&paths), OWNER_A), Vec::new());
+}
+
+#[test]
+fn credentials_that_cant_be_removed_are_left_and_the_sign_out_still_finishes() {
+    let (_dir, paths, keys) = with_credentials();
+    sign_out_as(&paths, PLAIN, Some(OWNER_A));
+    // The key store refuses: the rest finishes, and says what may remain.
+    keys.refuse_delete.store(true, Ordering::SeqCst);
+    let instance = boot(&paths, no_agents, |_| Ok(())).unwrap();
+    keys.refuse_delete.store(false, Ordering::SeqCst);
+    assert_eq!(instance.warning(), Some(LEFT));
+    assert!(keys.has(OWNER_A));
+    assert_eq!(intent(&paths), None);
+    assert!(!paths.marker.exists());
+    assert_eq!(finished(&paths.finished).unwrap(), 1);
+    drop(instance);
+    // Never retried, and only that launch says so.
+    let instance = boot(&paths, no_agents, |_| panic!("signed out once")).unwrap();
+    assert_eq!(instance.warning(), None);
+    assert!(keys.has(OWNER_A));
+    drop(instance);
+    // Custody can't advance once the credentials went: the same.
+    sign_out_as(&paths, PLAIN, Some(OWNER_B));
+    let custody = home(&paths).folder().join("custody-finished");
+    fs::remove_file(&custody).unwrap();
+    fs::create_dir(&custody).unwrap();
+    let instance = boot(&paths, no_agents, |_| Ok(())).unwrap();
+    assert_eq!(instance.warning(), Some(LEFT));
+    assert!(!keys.has(OWNER_B));
+    assert_eq!(intent(&paths), None);
+    assert_eq!(finished(&paths.finished).unwrap(), 2);
+}
+
+#[test]
+fn credentials_in_use_are_never_removed_under_their_lock() {
+    let (_dir, paths, keys) = with_credentials();
+    let before = vault_files(&paths);
+    let managing = home(&paths).manage().unwrap();
+    sign_out_as(&paths, PLAIN, Some(OWNER_A));
+    let instance = boot(&paths, no_agents, |_| Ok(())).unwrap();
+    drop(managing);
+    assert_eq!(instance.warning(), Some(LEFT));
+    assert_eq!(intent(&paths), None);
+    assert!(keys.has(OWNER_A));
+    assert_eq!(vault_files(&paths), before);
+    assert_eq!(home(&paths).custody().unwrap(), 0);
+}
+
+#[test]
+fn an_erase_that_left_credentials_never_repeats_on_what_comes_after() {
+    let (_dir, paths, keys) = with_credentials();
+    sign_out_as(&paths, WIPE, Some(OWNER_A));
+    keys.refuse_delete.store(true, Ordering::SeqCst);
+    let instance = boot(&paths, no_agents, |_| Ok(())).unwrap();
+    keys.refuse_delete.store(false, Ordering::SeqCst);
+    assert_eq!(instance.warning(), Some(LEFT));
+    assert!(!paths.app_data.join("archive.sqlite3").exists());
+    drop(instance);
+    // A new identity's data, and its key, outlast every later launch.
+    fs::create_dir_all(&paths.app_data).unwrap();
+    fs::write(paths.app_data.join("archive.sqlite3"), "new").unwrap();
+    for _ in 0..2 {
+        let instance = boot(&paths, no_agents, |_| panic!("the new key stays")).unwrap();
+        assert_eq!(instance.warning(), None);
+        drop(instance);
+    }
+    assert_eq!(
+        fs::read(paths.app_data.join("archive.sqlite3")).unwrap(),
+        b"new"
+    );
+    assert!(keys.has(OWNER_A) && keys.has(OWNER_B));
+}
+
+#[test]
+fn a_sign_out_of_a_home_missing_a_control_finishes_and_leaves_its_credentials() {
+    let (dir, paths, keys) = with_credentials();
+    let folder = home(&paths).folder().to_owned();
+    let before = vault_files(&paths);
+    let lose = |control: &str| fs::rename(folder.join(control), dir.path().join(control)).unwrap();
+    let restore =
+        |control: &str| fs::rename(dir.path().join(control), folder.join(control)).unwrap();
+    let left = |paths: &Paths| {
+        let instance = boot(paths, no_agents, |_| Ok(())).unwrap();
+        assert_eq!(instance.warning(), Some(LEFT));
+        assert_eq!(intent(paths), None);
+        assert!(keys.has(OWNER_A));
+    };
+    // Without its binding, a home with saved credentials isn't one with
+    // nothing saved, so the sign-out names it.
+    lose("native-owner.json");
+    sign_out_as(&paths, PLAIN, Some(OWNER_A));
+    assert!(matches!(
+        intent(&paths),
+        Some(Some(owed)) if owed.home.as_deref() == Some(home(&paths).home())
+    ));
+    left(&paths);
+    assert!(!folder.join("native-owner.json").exists());
+    restore("native-owner.json");
+    assert_eq!(vault_files(&paths), before);
+    // A control lost once the sign-out is recorded is never recreated.
+    for control in ["native.lock", "native-owner.json"] {
+        sign_out_as(&paths, PLAIN, Some(OWNER_A));
+        lose(control);
+        left(&paths);
+        assert!(!folder.join(control).exists());
+        restore(control);
+        assert_eq!(vault_files(&paths), before);
+    }
+    // Nor is a home that went entirely, or left only its first save's controls.
+    let away = dir.path().join("away");
+    sign_out_as(&paths, PLAIN, Some(OWNER_A));
+    fs::rename(&folder, &away).unwrap();
+    left(&paths);
+    assert!(!folder.exists());
+    fs::rename(&away, &folder).unwrap();
+    sign_out_as(&paths, PLAIN, Some(OWNER_A));
+    fs::rename(&folder, &away).unwrap();
+    fs::create_dir(&folder).unwrap();
+    fs::copy(away.join("native.lock"), folder.join("native.lock")).unwrap();
+    left(&paths);
+    assert!(!folder.join("native-owner.json").exists());
+    fs::remove_dir_all(&folder).unwrap();
+    fs::rename(&away, &folder).unwrap();
+    assert_eq!(vault_files(&paths), before);
+    // Restored, they are removed by the next sign-out.
+    sign_out_as(&paths, PLAIN, Some(OWNER_A));
+    let instance = boot(&paths, no_agents, |_| Ok(())).unwrap();
+    assert_eq!(instance.warning(), None);
+    assert!(!keys.has(OWNER_A) && keys.has(OWNER_B));
+}
+
+#[test]
+fn a_plugin_home_that_cant_be_found_is_left_out_of_a_sign_out() {
+    let (_dir, mut paths, keys) = with_credentials();
+    let found = std::mem::replace(&mut paths.home, Err(secret_vault::Error::Unavailable));
+    sign_out_as(&paths, PLAIN, Some(OWNER_A));
+    assert!(matches!(intent(&paths), Some(Some(owed)) if owed.home.is_none()));
+    // A launch that still can't find it can't tell what remains.
+    let instance = boot(&paths, no_agents, |_| Ok(())).unwrap();
+    assert_eq!(instance.warning(), Some(LEFT));
+    assert_eq!(intent(&paths), None);
+    drop(instance);
+    paths.home = found;
+    assert!(keys.has(OWNER_A));
+    assert_eq!(read_saved(&paths, OWNER_A).unwrap(), SAVED_VALUE);
+}
+
+/// Storage another launch keeps in another data folder, with the same
+/// plugin home, bound there: the credentials of A and B are saved from it.
+fn elsewhere(dir: &Path, paths: &Paths, keys: &Arc<MemoryKeys>) -> Paths {
+    let mut elsewhere = paths_for(&dir.join("elsewhere"), "identity");
+    elsewhere.domain = paths.domain.clone();
+    elsewhere.home = paths.home.clone();
+    elsewhere.vault_keys = keys.clone();
+    for (folder, file) in [
+        (&elsewhere.app_data, "archive.sqlite3"),
+        (&elsewhere.others[0], "localstorage"),
+        (&elsewhere.backups, "choice.json"),
+    ] {
+        fs::create_dir_all(folder).unwrap();
+        fs::write(folder.join(file), "elsewhere").unwrap();
+    }
+    save_credentials(&elsewhere);
+    elsewhere
+}
+fn with_keys() -> (tempfile::TempDir, Paths, Arc<MemoryKeys>) {
+    let (dir, mut paths) = fixture();
+    let keys = Arc::new(MemoryKeys::default());
+    paths.vault_keys = keys.clone();
+    (dir, paths, keys)
+}
+
+#[test]
+fn a_sign_out_where_this_plugin_home_is_bound_finishes_from_this_launch_before_its_migrations() {
+    let (dir, mut paths, keys) = with_keys();
+    let elsewhere = elsewhere(dir.path(), &paths, &keys);
+    sign_out_as(&elsewhere, WIPE, Some(OWNER_A));
+    // This launch's storage moved, and a migration would refuse: the sign-out
+    // still finishes first, from its record alone.
+    let legacy = dir.path().join("legacy");
+    fs::create_dir_all(&legacy).unwrap();
+    paths.moves = vec![(legacy, paths.app_data.clone())];
+    let signed_out = std::cell::RefCell::new(Vec::new());
+    let migrating = boot(&paths, no_agents, |recorded| {
+        signed_out.borrow_mut().push((
+            recorded.app_data.clone(),
+            recorded.pairing.clone(),
+            recorded.federated.clone(),
+        ));
+        Ok(())
+    });
+    assert!(migrating.err().unwrap().contains("beside this version"));
+    assert_eq!(
+        *signed_out.borrow(),
+        [(
+            elsewhere.app_data.clone(),
+            crate::host_mcp::pairing::account_id(&elsewhere.app_data),
+            elsewhere.federated.clone(),
+        )]
+    );
+    assert_eq!(intent(&elsewhere), None);
+    assert!(!keys.has(OWNER_A) && !keys.has(OWNER_B));
+    assert_eq!(vault_files(&paths), Vec::new());
+    assert_eq!(home(&paths).custody().unwrap(), 1);
+    assert!(!elsewhere.app_data.exists() && !elsewhere.others[0].exists());
+    assert!(!elsewhere.backups.exists());
+    assert_eq!(finished(&elsewhere.finished).unwrap(), 1);
+    assert!(!elsewhere.marker.exists());
+    // Only what it recorded: this launch's own storage stays.
+    assert!(paths.app_data.join("archive.sqlite3").exists());
+    assert!(paths.others[0].join("localstorage").exists());
+    assert_eq!(finished(&paths.finished).unwrap(), 0);
+    // Finishing it takes nothing over: the home stays bound elsewhere.
+    let refused = credentials(&paths).save(
+        OWNER_A,
+        &"c".repeat(64),
+        SAVED_PLUGIN,
+        &saved_slot(),
+        SAVED_VALUE,
+    );
+    assert!(matches!(refused, Err(secret_vault::Error::Foreign)));
+    save_credentials(&elsewhere);
+}
+
+#[test]
+fn a_sign_out_from_another_data_folder_that_cant_finish_still_says_what_may_remain() {
+    let (dir, paths, keys) = with_keys();
+    let elsewhere = elsewhere(dir.path(), &paths, &keys);
+    sign_out_as(&elsewhere, PLAIN, Some(OWNER_A));
+    // Its credentials can't be removed, then neither can its key: this
+    // launch still opens, and says some may remain without claiming it finished.
+    keys.refuse_delete.store(true, Ordering::SeqCst);
+    let instance = boot(&paths, no_agents, |_| Err("denied".into())).unwrap();
+    keys.refuse_delete.store(false, Ordering::SeqCst);
+    assert_eq!(instance.warning(), Some(UNFINISHED));
+    assert!(intent(&elsewhere).is_some() && elsewhere.marker.exists());
+    assert!(keys.has(OWNER_A));
+    assert_eq!(home(&paths).custody().unwrap(), 0);
+    let refused = credentials(&paths).read(OWNER_B, &"c".repeat(64), SAVED_PLUGIN, &saved_slot());
+    assert!(matches!(refused, Err(secret_vault::Error::Foreign)));
+    drop(instance);
+    // Still recorded, so the next launch finishes it.
+    let instance = boot(&paths, no_agents, |_| Ok(())).unwrap();
+    assert_eq!(instance.warning(), None);
+    assert_eq!(intent(&elsewhere), None);
+    assert!(!keys.has(OWNER_A) && keys.has(OWNER_B));
+}
+
+#[test]
+fn a_running_copy_of_the_recorded_storage_holds_its_replay() {
+    let (dir, paths, keys) = with_keys();
+    let elsewhere = elsewhere(dir.path(), &paths, &keys);
+    sign_out_as(&elsewhere, PLAIN, Some(OWNER_A));
+    // An older Buzz there holds only its own key lock: this launch opens,
+    // leaving that sign-out and its home's credentials for later.
+    let running = File::create(&elsewhere.key_lock).unwrap();
+    running.lock_shared().unwrap();
+    drop(boot(&paths, no_agents, |_| panic!("the key stays")).unwrap());
+    assert!(intent(&elsewhere).is_some() && keys.has(OWNER_A));
+    assert!(elsewhere.marker.exists());
+    drop(running);
+    let _instance = boot(&paths, no_agents, |_| Ok(())).unwrap();
+    assert!(intent(&elsewhere).is_none() && !keys.has(OWNER_A) && keys.has(OWNER_B));
+    assert!(elsewhere.app_data.join("archive.sqlite3").exists());
+}
+
+#[test]
+fn a_sign_out_from_a_data_folder_this_home_isnt_bound_to_keeps_its_credentials() {
+    let (dir, paths, keys) = with_credentials();
+    let mut other = paths_for(&dir.path().join("other-data"), "identity");
+    other.domain = paths.domain.clone();
+    other.home = paths.home.clone();
+    other.vault_keys = keys.clone();
+    let before = vault_files(&paths);
+    drop(boot(&other, no_agents, |_| panic!("no sign-out")).unwrap());
+    sign_out_as(&other, WIPE, Some(OWNER_A));
+    // That record names this home, but a path or ID alone is no authority.
+    assert!(
+        matches!(intent(&other), Some(Some(owed)) if owed.home.as_deref() == Some(home(&paths).home()))
+    );
+    // A launch where the home is bound doesn't finish it either: not its record.
+    drop(boot(&paths, no_agents, |_| panic!("not this sign-out")).unwrap());
+    assert!(intent(&other).is_some());
+    let _other = boot(&other, no_agents, |_| Ok(())).unwrap();
+    assert!(intent(&other).is_none());
+    assert!(keys.has(OWNER_A) && keys.has(OWNER_B));
+    assert_eq!(vault_files(&paths), before);
+    assert_eq!(home(&paths).custody().unwrap(), 0);
+    assert_eq!(read_saved(&paths, OWNER_A).unwrap(), SAVED_VALUE);
+}
+
+/// Replace the pending sign-out's record with `contents`, as only another
+/// principal or a fault could.
+fn overwrite_intent(paths: &Paths, contents: &[u8]) {
+    fs::write(paths.custodian().unwrap().slot(), contents).unwrap();
+}
+
+#[test]
+fn an_unreadable_or_unsupported_recorded_sign_out_stops_the_launch_and_removes_nothing() {
+    let (dir, paths, keys) = with_credentials();
+    sign_out_as(&paths, WIPE, Some(OWNER_A));
+    let committed = fs::read(paths.custodian().unwrap().slot()).unwrap();
+    let text = String::from_utf8(committed.clone()).unwrap();
+    let before = (data(dir.path()), vault_files(&paths));
+    let mut unsafe_root = serde_json::from_str::<serde_json::Value>(&text).unwrap();
+    // App data that isn't this app's folder.
+    unsafe_root["cleanup"]["appData"] = unsafe_root["cleanup"]["backups"].clone();
+    let mut newer = serde_json::from_str::<serde_json::Value>(&text).unwrap();
+    newer["cleanup"]["policy"] = 2.into();
+    // Recorded only by unreleased builds, before a sign-out named its cleanup.
+    let mut unreleased = serde_json::from_str::<serde_json::Value>(&text).unwrap();
+    unreleased["version"] = 1.into();
+    unreleased["context"] = "0".repeat(64).into();
+    unreleased.as_object_mut().unwrap().remove("cleanup");
+    #[allow(unused_mut)]
+    let mut records = vec![
+        b"{".to_vec(),
+        serde_json::to_vec(&unsafe_root).unwrap(),
+        serde_json::to_vec(&newer).unwrap(),
+        serde_json::to_vec(&unreleased).unwrap(),
+    ];
+    // App data in another data folder, which keeps its own record.
+    #[cfg(unix)]
+    {
+        use base64::Engine;
+        use std::os::unix::ffi::OsStrExt;
+        let mut moved = serde_json::from_str::<serde_json::Value>(&text).unwrap();
+        let app = dir.path().join("moved/app");
+        moved["cleanup"]["appData"] = base64::engine::general_purpose::STANDARD
+            .encode(app.as_os_str().as_bytes())
+            .into();
+        records.push(serde_json::to_vec(&moved).unwrap());
+    }
+    for record in records {
+        overwrite_intent(&paths, &record);
+        assert_eq!(
+            boot(&paths, no_agents, |_| panic!("the key stays")).err(),
+            Some(UNREADABLE.into())
+        );
+        assert_eq!((data(dir.path()), vault_files(&paths)), before);
+        assert!(keys.has(OWNER_A) && keys.has(OWNER_B));
+        assert!(intent(&paths).is_some());
+    }
+    overwrite_intent(&paths, &committed);
+    // Nor is a record another account could change.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let record = paths.custodian().unwrap().slot();
+        fs::set_permissions(&record, fs::Permissions::from_mode(0o666)).unwrap();
+        let refused = boot(&paths, no_agents, |_| panic!("the key stays")).err();
+        fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(refused, Some(UNREADABLE.into()));
+        assert_eq!((data(dir.path()), vault_files(&paths)), before);
+        assert!(keys.has(OWNER_A) && keys.has(OWNER_B));
+    }
+    let _instance = boot(&paths, no_agents, |_| Ok(())).unwrap();
+    assert!(intent(&paths).is_none() && !keys.has(OWNER_B));
+}
+
+#[test]
+fn an_older_buzz_marker_finishes_as_before_beside_saved_credentials() {
+    let (_dir, paths, keys) = with_credentials();
+    let before = vault_files(&paths);
+    mark(&paths, false, false);
+    let instance = boot(&paths, no_agents, |_| Ok(())).unwrap();
+    assert!(!paths.marker.exists());
+    assert_eq!(finished(&paths.finished).unwrap(), 1);
+    assert_eq!(vault_files(&paths), before);
+    assert!(keys.has(OWNER_A) && keys.has(OWNER_B));
+    assert_eq!(home(&paths).custody().unwrap(), 0);
+    drop(instance);
+    // A sign-out this build began, finished as an older Buzz would, by the
+    // marker steps the two share (its algorithm, not an older build): the
+    // local cleanup runs, but the intent stays and saved credentials refuse
+    // every use until a newer launch finishes it.
+    sign_out_as(&paths, PLAIN, Some(OWNER_A));
+    let removed = Cell::new(0);
+    finish_pending(&paths, no_agents, |_| {
+        removed.set(removed.get() + 1);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(removed.get(), 1);
+    assert!(!paths.marker.exists() && intent(&paths).is_some());
+    assert_eq!(
+        read_saved(&paths, OWNER_B),
+        Err(secret_vault::Error::SigningOut)
+    );
+    let _instance = boot(&paths, no_agents, |_| Ok(())).unwrap();
+    assert!(intent(&paths).is_none() && !keys.has(OWNER_A) && keys.has(OWNER_B));
+    // The newer launch repeats the local cleanup the older one did.
+    assert_eq!(finished(&paths.finished).unwrap(), 3);
+}
+
+#[test]
+fn an_unfound_sign_out_record_stops_the_launch_before_any_local_step() {
+    let (dir, paths, keys) = with_credentials();
+    let found = paths.custodian.clone();
+    let before = vault_files(&paths);
+    // An older Buzz's sign-out and a legacy move are both due, but whether a
+    // sign-out is recorded is unknown: neither runs.
+    mark(&paths, false, false);
+    let mut paths = legacy(paths);
+    let local = data(dir.path());
+    paths.custodian = Err(secret_vault::Error::Unavailable);
+    let unfound = boot(&paths, no_agents, |_| panic!("the key stays"));
+    assert_eq!(unfound.err(), Some(UNCHECKED.into()));
+    assert_eq!(data(dir.path()), local);
+    assert_eq!(finished(&paths.finished).unwrap(), 0);
+    // Nor can a sign-out begin without it.
+    let refused = run(prepare(
+        &paths,
+        PLAIN,
+        || -> Result<(Option<String>, ()), String> { panic!("no owner is read") },
+        || async { panic!("nothing is revoked") },
+        || panic!("signing stays open"),
+        || async { Ok(()) },
+    ));
+    assert_eq!(refused, Err(refuse(NOT_PREPARED)));
+    // Found again, the move and the older sign-out finish as before.
+    paths.custodian = found.clone();
+    let removed = Cell::new(0);
+    let instance = boot(&paths, no_agents, |_| {
+        removed.set(removed.get() + 1);
+        Ok(())
+    })
+    .unwrap();
+    assert!(paths.app_data.join("archive.sqlite3").exists());
+    assert!(!paths.marker.exists());
+    assert_eq!((removed.get(), finished(&paths.finished).unwrap()), (1, 1));
+    drop(instance);
+    // A pending sign-out there is neither finished nor mistaken for none.
+    sign_out_as(&paths, PLAIN, Some(OWNER_A));
+    paths.custodian = Err(secret_vault::Error::Unavailable);
+    let unfound = boot(&paths, no_agents, |_| panic!("the key stays"));
+    assert_eq!(unfound.err(), Some(UNCHECKED.into()));
+    assert_eq!(vault_files(&paths), before);
+    assert!(keys.has(OWNER_A));
+    assert!(found.as_ref().unwrap().pending().unwrap().is_some());
+    // Found again, the next launch finishes it.
+    paths.custodian = found;
+    let _instance = boot(&paths, no_agents, |_| Ok(())).unwrap();
+    assert!(intent(&paths).is_none() && !keys.has(OWNER_A) && keys.has(OWNER_B));
+    assert_eq!(finished(&paths.finished).unwrap(), 2);
+}
+
+#[test]
+fn different_pending_sign_outs_refuse_and_keep_both() {
+    let (_dir, paths, keys) = with_credentials();
+    // An older Buzz's marker, even an unreadable one, is never replaced.
+    fs::write(&paths.marker, "{").unwrap();
+    let refused = run(prepare(
+        &paths,
+        PLAIN,
+        nobody,
+        || -> std::future::Ready<Result<(), Failure>> { panic!("paired tools stay") },
+        || panic!("nothing was committed"),
+        || -> std::future::Ready<Result<(), String>> { panic!("agents must not stop") },
+    ));
+    assert_eq!(refused, Err(refuse(PENDING_ELSEWHERE)));
+    assert_eq!(fs::read(&paths.marker).unwrap(), b"{");
+    assert_eq!(intent(&paths), None);
+    fs::remove_file(&paths.marker).unwrap();
+    sign_out_as(&paths, PLAIN, Some(OWNER_A));
+    mark(&paths, true, false);
+    assert_eq!(
+        boot(&paths, no_agents, |_| panic!("the key stays")).err(),
+        Some(INCOMPATIBLE.into())
+    );
+    assert!(paths.marker.exists() && intent(&paths).is_some());
+    assert!(keys.has(OWNER_A));
+    // The same choices are one sign-out.
+    mark(&paths, false, false);
+    let _instance = boot(&paths, no_agents, |_| Ok(())).unwrap();
+    assert!(!paths.marker.exists() && intent(&paths).is_none());
+    assert!(!keys.has(OWNER_A));
+}
+
+#[test]
+fn a_copy_with_other_data_never_holds_a_sign_out_and_an_unknown_owner_only_erases() {
+    let (dir, paths, keys) = with_credentials();
+    let mut other = paths_for(&dir.path().join("other-data"), "identity");
+    other.domain = paths.domain.clone();
+    other.home = paths.home.clone();
+    let instance = boot(&paths, no_agents, |_| panic!("no sign-out")).unwrap();
+    let _running = boot(&other, no_agents, |_| panic!("no sign-out")).unwrap();
+    assert_eq!(instance.begin(PLAIN), Ok(()));
+    let refused = run(prepare(
+        &paths,
+        PLAIN,
+        || Err::<(Option<String>, ()), _>("Identity is busy".into()),
+        || -> std::future::Ready<Result<(), Failure>> { panic!("paired tools stay") },
+        || panic!("nothing was committed"),
+        || -> std::future::Ready<Result<(), String>> { panic!("agents must not stop") },
+    ));
+    assert_eq!(refused, Err(refuse(UNKNOWN_OWNER)));
+    assert_eq!(intent(&paths), None);
+    // An erase needs no owner: it removes every identity's credentials.
+    run(prepare(
+        &paths,
+        WIPE,
+        || Err::<(Option<String>, ()), _>("Identity is busy".into()),
+        || async { Ok(()) },
+        || {},
+        || async { Ok(()) },
+    ))
+    .unwrap();
+    assert!(matches!(intent(&paths), Some(Some(owed)) if owed.wipe && owed.owner.is_none()));
+    drop(instance);
+    let _instance = boot(&paths, no_agents, |_| Ok(())).unwrap();
+    assert!(!keys.has(OWNER_A) && !keys.has(OWNER_B));
+    assert_eq!(vault_files(&paths), Vec::new());
+    assert_eq!(intent(&paths), None);
+}
+
+#[test]
+fn a_copy_that_let_go_while_another_finished_a_sign_out_exits() {
+    let (_dir, paths, _keys) = with_credentials();
+    let instance = boot(&paths, no_agents, |_| panic!("no sign-out")).unwrap();
+    instance.begin(PLAIN).unwrap();
+    // A launch elsewhere finished one of this plugin home meanwhile.
+    home(&paths)
+        .complete_for(paths.custodian().unwrap())
+        .unwrap()
+        .unwrap()
+        .advance_custody()
+        .unwrap();
+    assert_eq!(instance.abort(PLAIN, refuse("withdrawn")), fenced());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_plugin_vault_folder_others_could_change_only_disables_saved_credentials() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, paths, keys) = with_credentials();
+    let folder = paths.domain.as_ref().unwrap().folder();
+    let set = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+    set(0o775);
+    // Nothing is owed, so the app still opens; only saved credentials refuse.
+    drop(boot(&paths, no_agents, |_| panic!("no sign-out")).unwrap());
+    assert!(matches!(
+        home(&paths).custody(),
+        Err(secret_vault::Error::Unreadable)
+    ));
+    // Signing out can't tell where this home is bound, so it finishes without
+    // removing them, and says so.
+    sign_out_as(&paths, PLAIN, Some(OWNER_A));
+    let instance = boot(&paths, no_agents, |_| Ok(())).unwrap();
+    assert_eq!(instance.warning(), Some(LEFT));
+    assert_eq!(intent(&paths), None);
+    // Fixed, they can be used again.
+    set(0o700);
+    assert!(keys.has(OWNER_A));
+    assert_eq!(read_saved(&paths, OWNER_A).unwrap(), SAVED_VALUE);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_shared_legacy_foundation_folder_is_never_checked_or_changed() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, mut paths) = fixture();
+    let keys = Arc::new(MemoryKeys::default());
+    paths.vault_keys = keys.clone();
+    // Released builds made this group-writable under umask 002.
+    let legacy = dir.path().join("os-home/.buzz-foundation");
+    fs::create_dir_all(&legacy).unwrap();
+    fs::set_permissions(&legacy, fs::Permissions::from_mode(0o775)).unwrap();
+    save_credentials(&paths);
+    drop(boot(&paths, no_agents, |_| panic!("no sign-out")).unwrap());
+    assert_eq!(read_saved(&paths, OWNER_A).unwrap(), SAVED_VALUE);
+    sign_out_as(&paths, PLAIN, Some(OWNER_A));
+    drop(boot(&paths, no_agents, |_| Ok(())).unwrap());
+    assert!(!keys.has(OWNER_A) && keys.has(OWNER_B));
+    let mode = fs::metadata(&legacy).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o775);
+    assert_eq!(fs::read_dir(&legacy).unwrap().count(), 0);
+}
+
+#[test]
+fn a_first_save_racing_a_sign_out_with_nothing_saved_is_kept() {
+    let (_dir, mut paths) = fixture();
+    let keys = Arc::new(MemoryKeys::default());
+    paths.vault_keys = keys.clone();
+    assert!(matches!(home(&paths).binding(), Ok(None)));
+    run(prepare(
+        &paths,
+        PLAIN,
+        || Ok((Some(OWNER_A.to_owned()), ())),
+        // The first save lands after the sign-out found nothing saved, before
+        // its record is committed.
+        || async {
+            save_credentials(&paths);
+            Ok(())
+        },
+        || {},
+        || async { Ok(()) },
+    ))
+    .unwrap();
+    assert!(matches!(intent(&paths), Some(Some(owed)) if owed.home.is_none()));
+    drop(boot(&paths, no_agents, |_| Ok(())).unwrap());
+    assert_eq!(intent(&paths), None);
+    assert!(keys.has(OWNER_A));
+    assert_eq!(read_saved(&paths, OWNER_A).unwrap(), SAVED_VALUE);
 }

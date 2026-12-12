@@ -513,35 +513,6 @@ it("signs the turn's triggering request separately from the flattened reply", as
   expect(published).toHaveLength(1);
 });
 
-it("claims a new top-level agents post as its thread's title only where the title row shows it", async () => {
-  const { client, published } = fake(community);
-  const context = { channel: "chan", root };
-  await callTool(client, context, "send", {
-    channel: "chan",
-    text: "Task 1: fix the flaky login test",
-    audience: "agents",
-    title: true,
-  });
-  expect(published[0]?.tags).toEqual([
-    ["h", "chan"],
-    ["audience", "agents"],
-    ["thread-title", "1"],
-  ]);
-  const top = { channel: "chan", text: "Task 2", audience: "agents" };
-  for (const [args, refusal] of [
-    [{ ...top, title: "yes" }, "title must be true or false."],
-    [{ ...top, channel: undefined }, "send it without reply"],
-    [{ ...top, audience: "everyone" }, "title needs audience agents."],
-    [{ ...top, audience: "details" }, "title needs audience agents."],
-    [{ ...top, text: "Task 2\nThe brief" }, "title needs one line of text"],
-    [{ ...top, path: "brief.md" }, "title takes no path or files."],
-  ] as const)
-    await expect(
-      callTool(client, context, "send", { title: true, ...args }),
-    ).rejects.toThrow(refusal);
-  expect(published).toHaveLength(1);
-});
-
 it("tags details for people to open, as written", async () => {
   const { client, published } = fake(community);
   const context = { channel: "chan", root };
@@ -594,6 +565,154 @@ it("refuses an everyone message over 128 words, or a brief over 50, on send but 
     text: Array.from({ length: 200 }, () => "word").join(" "),
   });
   expect(published).toHaveLength(3);
+});
+
+it("sends a thread title only as one top-level line, quiet for agents", async () => {
+  const { client, published } = fake(community);
+  const context = { channel: "chan", root };
+  const top = { channel: "chan", audience: "everyone", text: "Release notes" };
+  await callTool(client, context, "send", { ...top, title: true });
+  await callTool(client, context, "send", { ...top, title: false });
+  await callTool(client, context, "send", top);
+  await callTool(client, context, "send", {
+    ...top,
+    audience: "agents",
+    title: true,
+  });
+  expect(published.map((p) => p.tags)).toEqual([
+    [
+      ["h", "chan"],
+      ["thread-title", "1"],
+    ],
+    [["h", "chan"]],
+    [["h", "chan"]],
+    [
+      ["h", "chan"],
+      ["audience", "agents"],
+      ["thread-title", "1"],
+    ],
+  ]);
+  published.length = 0;
+  for (const [name, args] of [
+    // Without channel, send replies in the current thread.
+    ["send", { audience: "everyone", text: "Release notes" }],
+    ["send", { ...top, reply: root }],
+    ["reply_in_subthread", { parent: root, audience: "everyone", text: "x" }],
+    ["send", { ...top, text: "Release notes\nwith a second line" }],
+    ["send", { ...top, files: ["shot.png"] }],
+    ["send", { ...top, audience: "details" }],
+  ] as const)
+    await expect(
+      callTool(client, context, name, { ...args, title: true }),
+    ).rejects.toThrow("A thread title must be one line");
+  expect(published).toEqual([]);
+  expect(client.upload).not.toHaveBeenCalled();
+});
+
+it("makes the agent's own top-level message a thread title, or full again, in an edit", async () => {
+  const mine = "3".repeat(64);
+  const { client, published } = fake([
+    ...community,
+    event({
+      id: mine,
+      pubkey: me,
+      content: "Release notes :ship:\n",
+      tags: [
+        ["h", "chan"],
+        ["emoji", "ship", "https://relay/media/ship.png"],
+      ],
+    }),
+    // A newer community set must not remap the emoji the message shows.
+    event({
+      id: "d".repeat(64),
+      pubkey: me,
+      kind: 30030,
+      tags: [
+        ["d", "buzz:custom-emoji"],
+        ["emoji", "ship", "https://relay/media/other.png"],
+      ],
+    }),
+  ]);
+  const context = { channel: "chan", root };
+  await callTool(client, context, "edit", { id: mine, title: true });
+  await callTool(client, context, "edit", { id: mine, title: false });
+  await callTool(client, context, "edit", { id: mine, text: "Fixed notes" });
+  const ship = ["emoji", "ship", "https://relay/media/ship.png"];
+  expect(published.map(({ content, tags }) => [content, tags])).toEqual([
+    [
+      "Release notes :ship:",
+      [["h", "chan"], ["e", mine], ship, ["thread-title", "1"]],
+    ],
+    [
+      "Release notes :ship:",
+      [["h", "chan"], ["e", mine], ship, ["thread-title", "0"]],
+    ],
+    [
+      "Fixed notes",
+      [
+        ["h", "chan"],
+        ["e", mine],
+      ],
+    ],
+  ]);
+});
+
+it("refuses a thread-title edit the timeline could not show", async () => {
+  const mine = "3".repeat(64);
+  const reply = "4".repeat(64);
+  const attached = "5".repeat(64);
+  const data = "6".repeat(64);
+  const { client, published } = fake([
+    ...community,
+    event({ id: mine, pubkey: me, content: "Release notes" }),
+    event({
+      id: reply,
+      pubkey: me,
+      content: "A reply",
+      tags: [
+        ["h", "chan"],
+        ["e", root, "", "reply"],
+      ],
+    }),
+    event({
+      id: attached,
+      pubkey: me,
+      content: "Screenshot",
+      tags: [
+        ["h", "chan"],
+        ["imeta", "url https://relay/media/x.png", "m image/png"],
+      ],
+    }),
+    event({
+      id: data,
+      pubkey: me,
+      content: "Poll",
+      tags: [
+        ["h", "chan"],
+        ["message-data", "{}"],
+      ],
+    }),
+  ]);
+  const context = { channel: "chan", root };
+  for (const id of [root, reply])
+    for (const title of [true, false])
+      await expect(
+        callTool(client, context, "edit", { id, title }),
+      ).rejects.toThrow("Only your own top-level message");
+  await expect(
+    callTool(client, context, "edit", { id: attached, title: true }),
+  ).rejects.toThrow("can't show as a thread title");
+  for (const title of [true, false])
+    await expect(
+      callTool(client, context, "edit", { id: data, title }),
+    ).rejects.toThrow("structured data an edit can't keep");
+  await expect(
+    callTool(client, context, "edit", { id: mine, title: "yes" }),
+  ).rejects.toThrow("title must be true or false");
+  await expect(callTool(client, context, "edit", { id: mine })).rejects.toThrow(
+    "text is required",
+  );
+  expect(published).toEqual([]);
 });
 
 it("refuses invalid Mermaid diagrams before publishing and allows valid or quoted ones", async () => {

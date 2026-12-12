@@ -967,9 +967,14 @@ it.each([
   await waitFor(() => expect(sendingTo(next)).toBeInTheDocument());
   expect(session.mainAgent?.write).not.toHaveBeenCalled();
 });
-/** Another window or build writes the Bestie cache this window shares. */
-function otherWindowWrites(scope: string, value: string | null) {
-  const key = `buzz-view.v1:${JSON.stringify([scope, "solo:default-agent"])}`;
+/** Another window or build writes a key this window shares: the Bestie cache
+ * by default. */
+function otherWindowWrites(
+  scope: string,
+  value: unknown,
+  name = "solo:default-agent",
+) {
+  const key = `buzz-view.v1:${JSON.stringify([scope, name])}`;
   const oldValue = localStorage.getItem(key);
   const newValue = JSON.stringify(value);
   localStorage.setItem(key, newValue);
@@ -1012,9 +1017,15 @@ it("a Bestie saved in another window during this window's first account read win
   // Search opens a chat with Outside agent while the account is read.
   const first = render(view("b".repeat(64)));
   await waitFor(() => expect(sendingTo("Outside agent")).toBeInTheDocument());
+  // The other window saves Member agent and confirms it once saved.
   await act(async () => {
     record = "a".repeat(64);
     otherWindowWrites("test", "a".repeat(64));
+    otherWindowWrites(
+      "test",
+      { agent: "a".repeat(64), at: Date.now() + 1 },
+      "solo:bestie-confirmed",
+    );
   });
   await act(async () => finishFirst(null));
   await user.type(screen.getByRole("textbox"), "Hello");

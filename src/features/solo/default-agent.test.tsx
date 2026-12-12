@@ -452,9 +452,14 @@ it("a choice cached on this device waits for the account's, which replaces it", 
   expect(screen.getByRole("status").textContent).toBe("Second");
 });
 
-/** Another window or build writes the Bestie cache this window shares. */
-function otherWindowWrites(scope: string, value: string | null) {
-  const key = `buzz-view.v1:${JSON.stringify([scope, "solo:default-agent"])}`;
+/** Another window or build writes a key this window shares: the Bestie cache
+ * by default. */
+function otherWindowWrites(
+  scope: string,
+  value: unknown,
+  name = "solo:default-agent",
+) {
+  const key = `buzz-view.v1:${JSON.stringify([scope, name])}`;
   const oldValue = localStorage.getItem(key);
   const newValue = JSON.stringify(value);
   localStorage.setItem(key, newValue);
@@ -479,13 +484,62 @@ it("an older build's automatic pick in the Bestie cache never outranks the agent
   expect(screen.getByRole("status").textContent).toBe("Second");
   // Stable caches its first-agent pick where the Bestie is kept; the account
   // still has none.
-  await act(async () => {
-    otherWindowWrites("account", "a".repeat(64));
-    await Promise.resolve();
+  act(() => otherWindowWrites("account", "a".repeat(64)));
+  expect(screen.getByRole("status").textContent).toBe("Second");
+  expect(account.read).toHaveBeenCalledOnce();
+  expect(account.write).not.toHaveBeenCalled();
+});
+
+it("a Bestie another window confirms wins here, even one this device already cached", async () => {
+  const { account, Selection } = accountSession(null);
+  render(<Selection />);
+  await act(async () => account.resolve());
+  act(() => {
+    rememberStartedAgent("account", "b".repeat(64));
   });
+  expect(screen.getByRole("status").textContent).toBe("Second");
+  // An older build cached First before the other window chose it.
+  act(() => otherWindowWrites("account", "a".repeat(64)));
+  expect(screen.getByRole("status").textContent).toBe("Second");
+  act(() =>
+    otherWindowWrites(
+      "account",
+      { agent: "a".repeat(64), at: Date.now() + 1 },
+      "solo:bestie-confirmed",
+    ),
+  );
+  expect(screen.getByRole("status").textContent).toBe("First");
+  // Removing it there brings back the agent last started with.
+  act(() =>
+    otherWindowWrites(
+      "account",
+      { agent: null, at: Date.now() + 2 },
+      "solo:bestie-confirmed",
+    ),
+  );
+  expect(screen.getByRole("status").textContent).toBe("Second");
+});
+
+it("a choice confirmed here outlasts an older build's cache write and the late first read", async () => {
+  const { account, session, Selection } = accountSession(null);
+  render(<Selection />);
+  await act(() => chooseDefaultAgent(session, "account", "b".repeat(64)));
+  act(() => otherWindowWrites("account", "a".repeat(64)));
+  // The read begun before the choice answers none, after it was confirmed.
   await act(async () => account.resolve());
   expect(screen.getByRole("status").textContent).toBe("Second");
-  expect(account.write).not.toHaveBeenCalled();
+});
+
+it("a confirmation left by an earlier session doesn't override this one's account read", async () => {
+  otherWindowWrites(
+    "account",
+    { agent: "a".repeat(64), at: Date.now() - 1000 },
+    "solo:bestie-confirmed",
+  );
+  const { account, Selection } = accountSession("b".repeat(64));
+  render(<Selection />);
+  await act(async () => account.resolve());
+  expect(screen.getByRole("status").textContent).toBe("Second");
 });
 
 it("an unavailable Bestie falls through to the agent last started with, for new chats and chats with no history alike", async () => {

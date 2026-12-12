@@ -1,0 +1,409 @@
+import { pngChunks, webpChunks } from "../messages/image-metadata";
+import { imageType } from "../relay/attachment-limits";
+import { ANIMATION_MAX } from "../relay/video-preparation";
+
+/** The one playback budget: what an upload must meet to animate, and what an
+ * avatar's animation must meet before it plays. Frames may depend on earlier
+ * ones, so it budgets a full canvas per frame. */
+export function fitsAvatarAnimation(
+  width: number,
+  height: number,
+  frames: number,
+  bytes: number,
+) {
+  return (
+    width > 0 &&
+    height > 0 &&
+    width <= 512 &&
+    height <= 512 &&
+    width * height * frames <= 16_777_216 &&
+    bytes <= ANIMATION_MAX
+  );
+}
+
+const invalid = () =>
+  new Error("Avatar animation exceeds playback limits or is malformed.");
+const view = (b: Uint8Array) =>
+  new DataView(b.buffer, b.byteOffset, b.byteLength);
+const u24 = (b: Uint8Array, at: number) => {
+  if (at + 3 > b.length) throw invalid();
+  return view(b).getUint16(at, true) + (b[at + 2] ?? 0) * 65536;
+};
+
+/** Inspect compressed containers before handing any bytes to an image decoder.
+ * The frame-pixel budget estimates RGBA storage, not total decoder memory. */
+function inspectAvatarAnimation(bytes: Uint8Array) {
+  if (!bytes.length || bytes.length > ANIMATION_MAX) throw invalid();
+  const type = imageType(bytes);
+  const v = view(bytes);
+  let width = 0;
+  let height = 0;
+  let frames = 0;
+  let poster = 0;
+  function canvas(w: number, h: number) {
+    if (!fitsAvatarAnimation(w, h, 1, bytes.length)) throw invalid();
+    width = w;
+    height = h;
+  }
+  function frame(w: number, h: number, x = 0, y = 0, grow = false) {
+    if (!w || !h) throw invalid();
+    if (grow) {
+      // GIF decoders grow the canvas to fit a frame past the logical screen,
+      // as readGif does, so budget the grown canvas instead of rejecting it.
+      width = Math.max(width, x + w);
+      height = Math.max(height, y + h);
+    } else if (x + w > width || y + h > height) throw invalid();
+    frames++;
+    if (!fitsAvatarAnimation(width, height, frames + poster, bytes.length))
+      throw invalid();
+  }
+  if (type === "image/png") {
+    const chunks = pngChunks(bytes);
+    const head = chunks[0];
+    if (head?.kind !== "IHDR" || head.payload.length !== 13) throw invalid();
+    canvas(view(head.payload).getUint32(0), view(head.payload).getUint32(4));
+    const controls = chunks.filter((c) => c.kind === "acTL");
+    if (controls.length !== 1 || controls[0]?.payload.length !== 8)
+      throw invalid();
+    // Also budget a fallback poster, even when it is the first animation frame.
+    poster = 1;
+    for (const { kind, payload } of chunks) {
+      if (kind !== "fcTL") continue;
+      if (payload.length !== 26) throw invalid();
+      const f = view(payload);
+      frame(f.getUint32(4), f.getUint32(8), f.getUint32(12), f.getUint32(16));
+    }
+    if (view(controls[0].payload).getUint32(0) !== frames) throw invalid();
+  } else if (type === "image/webp") {
+    const chunks = webpChunks(bytes);
+    const head = chunks[0];
+    if (head?.kind !== "VP8X" || head.payload.length !== 10) throw invalid();
+    if (!((head.payload[0] ?? 0) & 2)) throw invalid();
+    canvas(u24(head.payload, 4) + 1, u24(head.payload, 7) + 1);
+    for (const { kind, payload } of chunks) {
+      if (kind !== "ANMF") continue;
+      if (payload.length < 16) throw invalid();
+      const w = u24(payload, 6) + 1;
+      const h = u24(payload, 9) + 1;
+      frame(w, h, u24(payload, 0) * 2, u24(payload, 3) * 2);
+      // Check the encoded frame too: a small ANMF rectangle must not disguise
+      // a larger VP8/VP8L image from the decoder.
+      let images = 0;
+      for (let at = 16; at < payload.length; ) {
+        if (at + 8 > payload.length) throw invalid();
+        const length = view(payload).getUint32(at + 4, true);
+        const end = at + 8 + length;
+        if (end + (length & 1) > payload.length) throw invalid();
+        const kind = String.fromCharCode(...payload.subarray(at, at + 4));
+        const data = payload.subarray(at + 8, end);
+        if (kind === "VP8L") {
+          if (data.length < 5 || data[0] !== 0x2f) throw invalid();
+          const bits = view(data).getUint32(1, true);
+          if ((bits & 0x3fff) + 1 !== w || ((bits >>> 14) & 0x3fff) + 1 !== h)
+            throw invalid();
+          images++;
+        } else if (kind === "VP8 ") {
+          if (
+            data.length < 10 ||
+            data[3] !== 0x9d ||
+            data[4] !== 1 ||
+            data[5] !== 0x2a
+          )
+            throw invalid();
+          if (
+            (view(data).getUint16(6, true) & 0x3fff) !== w ||
+            (view(data).getUint16(8, true) & 0x3fff) !== h
+          )
+            throw invalid();
+          images++;
+        }
+        at = end + (length & 1);
+      }
+      if (images !== 1) throw invalid();
+    }
+  } else if (type === "image/gif") {
+    if (bytes.length < 13) throw invalid();
+    canvas(v.getUint16(6, true), v.getUint16(8, true));
+    const table = (packed: number) =>
+      packed & 0x80 ? 3 << ((packed & 7) + 1) : 0;
+    let at = 13 + table(bytes[10] ?? 0);
+    let ended = false;
+    while (at < bytes.length) {
+      const block = bytes[at++];
+      if (block === 0x3b) {
+        ended = true;
+        break;
+      }
+      if (block === 0x2c) {
+        if (at + 9 > bytes.length) throw invalid();
+        frame(
+          v.getUint16(at + 4, true),
+          v.getUint16(at + 6, true),
+          v.getUint16(at, true),
+          v.getUint16(at + 2, true),
+          true,
+        );
+        at += 9 + table(bytes[at + 8] ?? 0);
+        // The LZW minimum code size precedes the image sub-blocks.
+        if (at >= bytes.length) throw invalid();
+        at++;
+      } else if (block === 0x21) {
+        if (at >= bytes.length) throw invalid();
+        at++;
+      } else throw invalid();
+      for (;;) {
+        if (at >= bytes.length) throw invalid();
+        const length = bytes[at++] ?? 0;
+        if (!length) break;
+        at += length;
+        if (at > bytes.length) throw invalid();
+      }
+    }
+    if (!ended) throw invalid();
+  } else throw invalid();
+  // One frame is a still: the thumbnail already shows it.
+  if (frames < 2) throw invalid();
+}
+
+/** Whether these bytes are a GIF, WebP or APNG animation within the playback
+ * budget, read from its container without decoding it. */
+export function playsAsAvatarAnimation(bytes: Uint8Array) {
+  try {
+    inspectAvatarAnimation(bytes);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Animations checked against the playback budget: settled verdicts by source
+// (the latest few), and checks in flight. A check nobody waits on any more is
+// cancelled.
+const VERDICTS_KEPT = 200;
+const verdicts = new Map<string, boolean>();
+const checking = new Map<
+  string,
+  { verdict: Promise<boolean>; waiting: number; cancel: AbortController }
+>();
+// Checks download at most this many files at once, so a page of animated
+// avatars doesn't fetch them all together.
+const CHECKS_AT_ONCE = 2;
+let checksRunning = 0;
+const checksQueued: (() => void)[] = [];
+
+function checkSlot(signal: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    const start = () => {
+      signal.removeEventListener("abort", leave);
+      checksRunning++;
+      resolve();
+    };
+    const leave = () => {
+      checksQueued.splice(checksQueued.indexOf(start), 1);
+      reject(signal.reason);
+    };
+    if (checksRunning < CHECKS_AT_ONCE) {
+      start();
+    } else {
+      checksQueued.push(start);
+      signal.addEventListener("abort", leave, { once: true });
+    }
+  });
+}
+
+function freeCheckSlot() {
+  checksRunning--;
+  checksQueued.shift()?.();
+}
+
+type SavedAnimationType = "image/gif" | "image/webp";
+// RIFF form header, VP8X chunk header and its 10-byte payload.
+const SAVED_ANIMATION_HEADER = 30;
+const CHECK_STALL_MS = 10_000;
+
+function couldBeSavedAnimation(header: Uint8Array, type: SavedAnimationType) {
+  if (imageType(header) !== type) return false;
+  if (type === "image/gif") {
+    const gif = view(header);
+    return fitsAvatarAnimation(
+      gif.getUint16(6, true),
+      gif.getUint16(8, true),
+      1,
+      0,
+    );
+  }
+  return (
+    String.fromCharCode(...header.subarray(12, 16)) === "VP8X" &&
+    view(header).getUint32(16, true) === 10 &&
+    Boolean((header[20] ?? 0) & 2) &&
+    fitsAvatarAnimation(u24(header, 24) + 1, u24(header, 27) + 1, 1, 0)
+  );
+}
+
+async function readAnimationRange(
+  source: string,
+  end: number,
+  type: SavedAnimationType | undefined,
+  signal: AbortSignal,
+  progress: () => void,
+) {
+  const response = await fetch(source, {
+    headers: { Range: `bytes=0-${end}` },
+    signal,
+  });
+  if ((response.status !== 200 && response.status !== 206) || !response.body)
+    throw new Error(`Avatar animation ${response.status}`);
+  progress();
+  const partial = response.status === 206;
+  const size = Number(
+    partial
+      ? response.headers.get("content-range")?.split("/")[1]
+      : response.headers.get("content-length"),
+  );
+  if (size > ANIMATION_MAX) {
+    void response.body.cancel().catch(() => {});
+    return;
+  }
+
+  // A server that ignores Range can still tell us it's a still image as
+  // soon as the header arrives, or supply the whole candidate in one read.
+  const header = type && new Uint8Array(SAVED_ANIMATION_HEADER);
+  const reader = response.body.getReader();
+  const parts: Uint8Array[] = [];
+  let length = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value.length) continue;
+    progress();
+    const next = length + value.length;
+    if (next > ANIMATION_MAX) {
+      void reader.cancel().catch(() => {});
+      return;
+    }
+    if (type && header && length < header.length) {
+      header.set(value.subarray(0, header.length - length), length);
+      if (next >= header.length && !couldBeSavedAnimation(header, type)) {
+        void reader.cancel().catch(() => {});
+        return;
+      }
+    }
+    parts.push(value);
+    length = next;
+  }
+  const bytes = new Uint8Array(length);
+  let offset = 0;
+  for (const part of parts) {
+    bytes.set(part, offset);
+    offset += part.length;
+  }
+  // Some hosts cannot expose Content-Range. In that case the probe only
+  // rules out stills, and the full bounded request is the playback check.
+  return { bytes, complete: !partial || length === size };
+}
+
+async function readAnimationFits(
+  source: string,
+  type: SavedAnimationType | undefined,
+  signal: AbortSignal,
+) {
+  await checkSlot(signal);
+  const timeout = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // Release stalled checks without penalizing a download that keeps moving.
+  const progress = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => timeout.abort(), CHECK_STALL_MS);
+  };
+  try {
+    const readSignal = AbortSignal.any([signal, timeout.signal]);
+    readSignal.throwIfAborted();
+    progress();
+    if (type) {
+      const head = await readAnimationRange(
+        source,
+        SAVED_ANIMATION_HEADER - 1,
+        type,
+        readSignal,
+        progress,
+      );
+      if (!head) return false;
+      if (head.complete)
+        return (
+          imageType(head.bytes) === type && playsAsAvatarAnimation(head.bytes)
+        );
+    }
+    // Include one byte over the budget so a large response can't pass as a
+    // truncated animation when the host does not expose the total size.
+    const full = await readAnimationRange(
+      source,
+      ANIMATION_MAX,
+      type,
+      readSignal,
+      progress,
+    );
+    return (
+      !!full &&
+      (!type || imageType(full.bytes) === type) &&
+      playsAsAvatarAnimation(full.bytes)
+    );
+  } finally {
+    clearTimeout(timer);
+    freeCheckSlot();
+  }
+}
+
+/** Whether an avatar's animation plays, with one shared check per source. It
+ * rejects if the check fails, or if `signal` aborts first. */
+export function avatarAnimationFits(
+  source: string,
+  type: SavedAnimationType | undefined,
+  signal: AbortSignal,
+): Promise<boolean> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  const known = verdicts.get(source);
+  if (known !== undefined) return Promise.resolve(known);
+  let check = checking.get(source);
+  if (!check) {
+    const cancel = new AbortController();
+    const verdict = readAnimationFits(source, type, cancel.signal);
+    const entry = { verdict, waiting: 0, cancel };
+    checking.set(source, entry);
+    void verdict
+      .then(
+        (fits) => {
+          verdicts.delete(source);
+          verdicts.set(source, fits);
+          for (const oldest of verdicts.keys()) {
+            if (verdicts.size <= VERDICTS_KEPT) break;
+            verdicts.delete(oldest);
+          }
+        },
+        () => {
+          // Not remembered: the next attempt asks again.
+        },
+      )
+      .then(() => {
+        if (checking.get(source) === entry) checking.delete(source);
+      });
+    check = entry;
+  }
+  const shared = check;
+  shared.waiting++;
+  return new Promise((resolve, reject) => {
+    let joined = true;
+    const leave = () => {
+      joined = false;
+      if (--shared.waiting === 0) {
+        shared.cancel.abort();
+        if (checking.get(source) === shared) checking.delete(source);
+      }
+      reject(signal.reason);
+    };
+    signal.addEventListener("abort", leave, { once: true });
+    void shared.verdict.then(resolve, reject).finally(() => {
+      signal.removeEventListener("abort", leave);
+      if (joined) shared.waiting--;
+    });
+  });
+}

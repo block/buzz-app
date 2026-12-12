@@ -585,6 +585,13 @@ const ACCENT_PAIRS = [
     "--text-standard",
     surface,
   ]),
+  // A highlighted unread row and every ink on it.
+  ...[
+    "--text-standard",
+    "--text-subtle",
+    "--text-metadata",
+    "--text-navigation-unread",
+  ].map((role) => [role, "--surface-row-unread"]),
 ];
 for (const family of accentFamilies) {
   for (const level of [BASELINE_LEVEL, ...LEVELS]) {

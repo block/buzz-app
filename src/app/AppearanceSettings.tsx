@@ -166,6 +166,8 @@ export function AppearanceSettings({
     densityError,
     avatarSize,
     avatarSizeError,
+    unreadActivity,
+    unreadActivityError,
   } = useSyncExternalStore(appearance.subscribe, appearance.snapshot);
   return (
     <section aria-labelledby="appearance-settings-title">
@@ -320,6 +322,30 @@ export function AppearanceSettings({
                 onValueChange={(value) => {
                   if (value === "low" || value === "high")
                     appearance.setContrast(value);
+                }}
+              />
+            }
+          />
+          <PreferenceRow
+            title="Unread in Activity"
+            subtitle="Highlight also tints unread rows in your accent color."
+            trailing={
+              <Select
+                variant="compact"
+                label="Unread in Activity"
+                value={unreadActivity}
+                groups={[
+                  {
+                    label: "Unread in Activity",
+                    options: [
+                      { value: "dot", label: "Dot" },
+                      { value: "highlight", label: "Highlight" },
+                    ],
+                  },
+                ]}
+                onValueChange={(value) => {
+                  if (value === "dot" || value === "highlight")
+                    appearance.setUnreadActivity(value);
                 }}
               />
             }
@@ -806,6 +832,19 @@ export function AppearanceSettings({
           >
             <Button size="sm" onClick={() => appearance.setContrast(contrast)}>
               Retry saving vibe level
+            </Button>
+          </ToastNotice>
+        )}
+        {active && unreadActivityError && (
+          <ToastNotice
+            title="Unread activity style wasn’t saved"
+            description={unreadActivityError}
+          >
+            <Button
+              size="sm"
+              onClick={() => appearance.setUnreadActivity(unreadActivity)}
+            >
+              Retry saving unread activity style
             </Button>
           </ToastNotice>
         )}

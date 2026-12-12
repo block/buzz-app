@@ -516,6 +516,13 @@ export const ROLE_GROUPS: RoleGroup[] = [
         status: "core",
       },
       {
+        token: "bg-surface-row-unread",
+        variable: "--surface-row-unread",
+        pointsAt: "accent step 3",
+        use: "Tint on an unread navigation row when the Highlight unread style is on; follows the accent color.",
+        status: "proposed",
+      },
+      {
         token: "bg-surface-inset",
         variable: "--surface-inset",
         pointsAt: "neutral-2 light / neutral-2 dark",

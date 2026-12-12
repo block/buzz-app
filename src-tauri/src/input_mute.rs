@@ -58,6 +58,7 @@ mod platform {
     use objc2_foundation::{
         NSError, NSNotification, NSNotificationCenter, NSObjectProtocol, NSString,
     };
+    use std::cell::Cell;
     use std::ffi::{c_char, c_void};
     use std::ptr::NonNull;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -79,6 +80,11 @@ mod platform {
     /// Never held across an engine start: commands run on the main thread.
     static HOLDER: Mutex<Option<Holder>> = Mutex::new(None);
     static CAPTURES: AtomicU64 = AtomicU64::new(0);
+    thread_local! {
+        /// AVFAudio reports a change before `setInputMuted` returns, so the
+        /// handler skips Buzz's own changes while this is set.
+        static SETTING: Cell<bool> = const { Cell::new(false) };
+    }
 
     #[repr(C)]
     struct Address {
@@ -145,13 +151,15 @@ mod platform {
             release(previous, &app);
         }
         let handler = RcBlock::new(move |muted: Bool| {
-            change(muted.as_bool());
+            if !SETTING.get() {
+                change(muted.as_bool());
+            }
             Bool::YES
         });
         // SAFETY: the block has the declared signature, and AVFAudio copies it.
         let started = unsafe { app.setInputMuteStateChangeHandler_error(Some(&handler)) }
             // macOS only accepts a mute once a handler is set. Calls start unmuted.
-            .and_then(|()| unsafe { app.setInputMuted_error(false) });
+            .and_then(|()| mute(&app, false));
         if let Err(error) = started.map_err(text) {
             let _ = unsafe { app.setInputMuteStateChangeHandler_error(None) };
             eprintln!("headset mute gestures are unavailable: {error}");
@@ -197,8 +205,15 @@ mod platform {
     }
 
     pub(super) fn set(muted: bool) -> Result<(), String> {
+        mute(&*application()?, muted).map_err(text)
+    }
+
+    fn mute(app: &AVAudioApplication, muted: bool) -> Result<(), Retained<NSError>> {
+        SETTING.set(true);
         // SAFETY: without a holder's handler macOS refuses the mute.
-        unsafe { application()?.setInputMuted_error(muted) }.map_err(text)
+        let result = unsafe { app.setInputMuted_error(muted) };
+        SETTING.set(false);
+        result
     }
 
     pub(super) fn device(token: u64, microphone: Option<String>) {
@@ -386,23 +401,22 @@ mod platform {
         /// Needs macOS 14; run with `--ignored`.
         #[test]
         #[ignore]
-        fn the_button_and_the_system_mute_report_through_one_handler() {
+        fn only_changes_buzz_did_not_make_reach_the_handler() {
             use std::sync::mpsc;
             let (sender, changes) = mpsc::channel();
             super::start(1, None, move |muted| {
                 let _ = sender.send(muted);
             })
             .unwrap();
-            // AVFAudio reports a change before `set` returns, which the app's
-            // echo filtering relies on. The OS may repeat a state it had.
-            let expect = |muted: bool| assert_eq!(changes.try_iter().last(), Some(muted));
-            super::set(true).unwrap();
-            expect(true);
+            // A change from elsewhere, like a headset gesture, reports before
+            // the call that made it returns, which the echo filter relies on.
+            let app = super::application().unwrap();
+            unsafe { app.setInputMuted_error(true) }.unwrap();
+            assert_eq!(changes.try_iter().last(), Some(true));
             super::set(false).unwrap();
-            expect(false);
+            assert_eq!(changes.try_iter().next(), None);
             super::stop(Some(2));
             super::set(true).expect("another call's token cannot release it");
-            expect(true);
             super::stop(Some(1));
             assert!(super::set(true).is_err());
         }

@@ -38,10 +38,6 @@ type Attempt = {
   stopAudioSettings?: () => void;
   /** Resolves to this call's hold on the OS input mute, if it got one. */
   inputMute?: Promise<number | null> | undefined;
-  /** OS mute calls in flight. Their echoes are not headset gestures. */
-  unsettled?: number;
-  /** The last OS change set aside while calls were in flight. */
-  dropped?: boolean | undefined;
   /** The chosen input's label, or null for the system default. */
   microphone?: string | null;
   sender: ReturnType<typeof createPcmSender>;
@@ -136,17 +132,6 @@ export function createHuddles(
   };
   const valid = (attempt: Attempt) =>
     !disposed && current === attempt && !attempt.abort.signal.aborted;
-  const settle = <T>(attempt: Attempt, call: Promise<T>) => {
-    attempt.unsettled = (attempt.unsettled ?? 0) + 1;
-    return call.finally(() => {
-      attempt.unsettled = (attempt.unsettled ?? 1) - 1;
-      // AVFAudio reports a change before the call that made it returns, so
-      // once all have returned, an OS change still set aside is a gesture.
-      if (!attempt.unsettled && attempt.dropped !== undefined && valid(attempt))
-        setMuted(attempt.dropped);
-      if (!attempt.unsettled) attempt.dropped = undefined;
-    });
-  };
   const setMuted = (muted: boolean) => {
     if (!current || snapshot.phase !== "connected" || snapshot.muted === muted)
       return;
@@ -436,20 +421,11 @@ export function createHuddles(
       if (event.type === "connected") {
         void inviteAgent(event.room);
         if (!attempt.inputMute && bridge.inputMute)
-          attempt.inputMute = settle(
-            attempt,
-            bridge.inputMute.start((muted) => {
-              if (!valid(attempt)) return;
-              // While Buzz's own change is in flight, a callback that
-              // disagrees with the button may be a stale echo, so set it
-              // aside until the calls return.
-              attempt.dropped =
-                attempt.unsettled && muted !== snapshot.muted
-                  ? muted
-                  : undefined;
-              if (attempt.dropped === undefined) setMuted(muted);
-            }, attempt.microphone ?? null),
-          ).catch(() => null);
+          attempt.inputMute = bridge.inputMute
+            .start((muted) => {
+              if (valid(attempt)) setMuted(muted);
+            }, attempt.microphone ?? null)
+            .catch(() => null);
       }
     };
     try {
@@ -588,15 +564,13 @@ export function createHuddles(
       if (!attempt || snapshot.phase !== "connected") return;
       const muted = !snapshot.muted;
       setMuted(muted);
-      if (attempt.inputMute)
-        void settle(
-          attempt,
-          attempt.inputMute.then((token) =>
-            token !== null && valid(attempt)
-              ? bridge.inputMute?.set(muted)
-              : undefined,
-          ),
-        ).catch(() => {});
+      void attempt.inputMute
+        ?.then((token) =>
+          token !== null && valid(attempt)
+            ? bridge.inputMute?.set(muted)
+            : undefined,
+        )
+        .catch(() => {});
     },
     refreshAudioSettings() {
       if (snapshot.phase === "connected")

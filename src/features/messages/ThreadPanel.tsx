@@ -2497,9 +2497,12 @@ function ThreadMessages({
         previousReply !== snapshot.root &&
         previousParent === parent &&
         continuesMessageGroup(previousRow, row);
+      // Only the directly rendered row above: an activity group drawn in
+      // between keeps its own gap.
       const previousOwnsSurface =
         continuation &&
         !!previousRow &&
+        previousRow === previousReply &&
         ownsSurface(
           previousRow,
           findMessageRenderer(messageRenderers, previousRow),

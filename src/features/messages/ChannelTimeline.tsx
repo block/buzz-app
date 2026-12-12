@@ -2961,8 +2961,11 @@ function Timeline({
                   )}
                   stackPrevious={inside || stacksUnderPrevious}
                   previousOwnsSurface={
+                    // Only a directly adjacent row: activity or a title line
+                    // drawn in between keeps its own gap.
                     !inside &&
                     stacksUnderPrevious &&
+                    previousRow === rows[index - 1] &&
                     ownsSurface(
                       previousRow,
                       findMessageRenderer(messageRenderers, previousRow),

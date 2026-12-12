@@ -4755,7 +4755,15 @@ it("keeps active Team drags out of the Solo row context", async () => {
   );
   expect(screen.getByText("Solo: idle")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Solo probe row" })).toBeVisible();
-  fireEvent.pointerUp(document);
+  vi.useFakeTimers();
+  try {
+    fireEvent.pointerUp(document);
+    // The drag sensor keeps a document-level click listener briefly after
+    // pointerup. Finish that teardown before the next test can click.
+    act(() => vi.advanceTimersByTime(50));
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("selects a channel row whose click drifts, and moves it only on a longer pull", async () => {

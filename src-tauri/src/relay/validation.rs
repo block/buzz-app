@@ -19,6 +19,8 @@ const FEEDBACK_TAGS_BYTES: usize = 64 * 1024;
 const AGENT_RECORD_FRAME_BYTES: usize = 64 * 1024;
 const PROFILE_CONTENT_BYTES: usize = 16_000;
 const STATUS_TEXT_LIMIT: usize = 100;
+/** Inline community icons stay inside the 64 KiB signing bound. */
+const COMMUNITY_ICON_BYTES: usize = 49_152;
 const EMOJI_SET_COORDINATE: &str = "buzz:custom-emoji";
 const FUTURE_SKEW_SECS: u64 = 300;
 const MIB: u64 = 1024 * 1024;
@@ -108,6 +110,11 @@ pub(super) fn validate_event_at(community: &str, event: &EventTemplate, now: u64
         9030..=9032 => {
             if !valid_member_command(event) {
                 return Err("Invalid member change".into());
+            }
+        }
+        9033 => {
+            if !valid_icon_command(event) {
+                return Err("Invalid community icon".into());
             }
         }
         20001 => {
@@ -928,6 +935,24 @@ fn valid_member_command(event: &EventTemplate) -> bool {
             (9030 | 9032, [p, r]) => target(p) && role(r),
             _ => false,
         }
+}
+
+/** Match `iconCommand` in `src/features/communities/admin-protocol.ts`; the
+ * relay validates the image itself. */
+fn valid_icon_command(event: &EventTemplate) -> bool {
+    let [tag] = event.tags.as_slice() else {
+        return false;
+    };
+    let [name, icon] = tag.as_slice() else {
+        return false;
+    };
+    event.content.is_empty()
+        && name == "icon"
+        && icon.len() <= COMMUNITY_ICON_BYTES
+        && (icon.is_empty()
+            || ["png", "jpeg", "gif", "webp"]
+                .iter()
+                .any(|kind| icon.starts_with(&format!("data:image/{kind};base64,"))))
 }
 
 // Match the broker's purpose-bound Canvas admission, including legacy untagged retries.

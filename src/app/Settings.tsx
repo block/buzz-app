@@ -749,9 +749,9 @@ export function Settings({
     () => adminAccess?.status("buzz.relay-staff") ?? "unavailable",
   );
   const pluginAccess = (plugin: PluginInfo) =>
-    plugin.manifest.id === "buzz.moderation"
-      ? membershipAccess
-      : moderationAccess;
+    plugin.manifest.id === "buzz.relay-staff"
+      ? moderationAccess
+      : membershipAccess;
   useEffect(() => communities.retainPresentation(), [communities]);
   const contributed = useSyncExternalStore(cards.subscribe, cards.snapshot);
   const decisionProviders = useSyncExternalStore(

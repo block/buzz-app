@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import { expect, it, vi } from "vitest";
+import { appClient } from "../../buzz-mcp/app-client";
+import { callSessionTool } from "../../buzz-mcp/session-tools";
 import type { AgentBinding } from "./agent-binding";
 import type { AgentReads, MemoryListing } from "./reads";
 import { readyAgentReads, readyOwnerReads } from "./reads";
 import { setup } from "./service-setup";
 import type { AgentsService } from "./service";
-import { bot, fakeRelay, sibling, viewer } from "./service-testing";
+import { bot, channel, fakeRelay, sibling, viewer } from "./service-testing";
 import { flatChannel, soloChat } from "./solo-chat";
 import type { RelayData } from "../relay/service";
 
@@ -33,7 +35,13 @@ function own(pubkey: string) {
   const fake = fakeRelay(origin);
   fake.signIn(pubkey);
   const { session, scope } = fake.relay.snapshot();
-  return { session, scope: scope ?? "", relay: fake.relay, origin };
+  return {
+    session,
+    scope: scope ?? "",
+    relay: fake.relay,
+    origin,
+    recover: fake.recover,
+  };
 }
 
 it("shares the owner's community session between its agents on the desktop", async () => {
@@ -127,4 +135,62 @@ it("reads a session signed in as the agent itself", async () => {
   expect(
     flatChannel(solo, { ...agent, pubkey: sibling }, "chat"),
   ).toBeUndefined();
+});
+
+it("keeps a tool operation through a reconnect inside the agent's own session", async () => {
+  const f = await setup({
+    identities: agents.slice(0, 1).map((a) => ({ ...a })),
+  });
+  await vi.waitFor(() => expect(f.service.snapshot().running).toHaveLength(1));
+  const mine = own(bot);
+  f.service.connectAgent({ key: bot, owner: viewer, pubkey: bot }, mine);
+  const handle = f.plugin.agents.handle(bot);
+  if (!handle) throw new Error("Expected running agent");
+  const provider = f.plugin.agents.createToolOperation("proposal");
+  const consumer = f.ctx
+    .extend({ pluginOwner: { id: "consumer", revision: "one" } })
+    .plugin(() => {});
+  await consumer.await();
+  const controller = new AbortController();
+  const client = appClient(handle, {
+    nativeCall: () => {},
+    signal: controller.signal,
+    callSignal: controller.signal,
+    read: vi.fn(),
+    memories: async () => ({ entries: [], partial: false }),
+  });
+  let entered = () => {};
+  const inside = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  let release = () => {};
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  consumer.ctx.agents.addTool({
+    name: "consumer_propose",
+    description: "Propose a question.",
+    inputSchema: { type: "object" },
+    operation: provider.operation,
+    async call(_client, _context, args, proof) {
+      if (!proof) throw new Error("Expected operation proof");
+      const authority = provider.resolve(proof, args);
+      entered();
+      await released;
+      authority.check();
+      return "accepted";
+    },
+  });
+  const call = callSessionTool(
+    client,
+    { channel },
+    "consumer_propose",
+    { question: "Question" },
+    f.service.tools(),
+  );
+  await inside;
+  // As a token redial does: the socket drops and comes back, same session.
+  mine.recover();
+  release();
+  await expect(call).resolves.toBe("accepted");
 });

@@ -415,6 +415,7 @@ export function createRelaySession(
   const incomingListeners = new Set<IncomingListener>();
   const liveEventListeners = new Set<LiveListener>();
   const replayListeners = new Set<LiveListener>();
+  const membershipListeners = new Set<(hints: readonly RelayEvent[]) => void>();
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const pendingConfirmation = new Set<string>();
   const refreshers = new Set<() => Promise<void>>();
@@ -3303,6 +3304,16 @@ export function createRelaySession(
       if (learnedForAgents.has(channelId)) return false;
       return !live || ![...attended].some((ids) => ids.includes(channelId));
     },
+    /** Relay-signed membership notices naming the viewer, heard before
+     * visibility filtering: one for a channel just granted reaches no
+     * `subscribeLive` listener. Hints, not roster authority. */
+    subscribeMembership(listener: (hints: readonly RelayEvent[]) => void) {
+      if (closed) return () => {};
+      membershipListeners.add(listener);
+      return () => {
+        membershipListeners.delete(listener);
+      };
+    },
     /** Verified, access-filtered live-phase events of any kind, after reconciliation.
      * Never finite reads or local intent, except the viewer's own messages in
      * a Solo chat this device is starting: those arrive here before the relay
@@ -4792,6 +4803,23 @@ export function createRelaySession(
           }
         }
       }
+      // After `granted` and `accept`, so a listener can't interrupt them.
+      if (
+        hints.length &&
+        membershipListeners.size &&
+        !closed &&
+        generation === liveGeneration
+      ) {
+        const notices = freezeArray([...hints]);
+        for (const listener of [...membershipListeners]) {
+          if (closed) break;
+          try {
+            listener(notices);
+          } catch (error) {
+            console.error("Membership listener failed", error);
+          }
+        }
+      }
       if (
         closed ||
         epoch !== accessEpoch ||
@@ -5130,6 +5158,7 @@ export function createRelaySession(
       incomingListeners.clear();
       liveEventListeners.clear();
       replayListeners.clear();
+      membershipListeners.clear();
       observations.clear();
       for (const timer of timers) clearTimeout(timer);
       for (const dispose of [...views.keys()]) dispose();

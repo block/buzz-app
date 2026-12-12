@@ -7,9 +7,9 @@ import { repositoriesContext } from "../../features/communities/repositories";
 import { isTauri } from "@tauri-apps/api/core";
 import { type ComponentType, createElement } from "react";
 import { pubkeyOf } from "../../features/agents/membership";
-import { ownerReads, readyOwnerReads } from "../../features/agents/reads";
+import { ownerReads, readyAgentReads } from "../../features/agents/reads";
 import { withProviderWords } from "../../features/agents/failure-words";
-import { PROTECTED_NEEDS, refusedByBuzz } from "./auth";
+import { ClaudeAuth, PROTECTED_NEEDS, refusedByBuzz } from "./auth";
 import type { PluginModule } from "../../plugins/api";
 import { ClaudeLogoIcon } from "../../shared/design-system/icons";
 import { claudeRun, TYPE_ID } from "./run";
@@ -91,8 +91,13 @@ export const inject = [
   "settingsCards",
 ];
 export const apply: PluginModule["apply"] = (ctx) => {
-  // Only the desktop app can start `claude`; no unusable type elsewhere.
-  if (!isTauri() || !/Mac|Linux|Win/i.test(navigator.platform)) return;
+  // Only the desktop app and buzz-agent-host can start `claude`; no
+  // unusable type elsewhere.
+  if (
+    !(isTauri() && /Mac|Linux|Win/i.test(navigator.platform)) &&
+    !ctx.host.headless
+  )
+    return;
   const { agents, host } = ctx;
   const typeKey = `${ctx.pluginOwner?.id ?? "buzz.claude-code"}/${TYPE_ID}`;
   const files = host.readFile?.bind(host);
@@ -109,7 +114,22 @@ export const apply: PluginModule["apply"] = (ctx) => {
   // and Usage.
   const native = calls && claudeNative(calls);
   const spawn = host.spawn && calls && withClaude(host.spawn.bind(host), calls);
-  const setup = new ClaudeSetup(spawn, (input) => host.request(input), native);
+  const setup = new ClaudeSetup(
+    spawn,
+    (input) => host.request(input),
+    native,
+    // buzz-agent-host's key is the operator's `ANTHROPIC_API_KEY`, which its
+    // host gives each `claude` that asks for the saved key.
+    host.headless && calls
+      ? new ClaudeAuth(spawn, native, {
+          status: () => calls.envPresent("claude", "ANTHROPIC_API_KEY"),
+          save: () =>
+            Promise.reject(new Error("Set ANTHROPIC_API_KEY on the host")),
+          clear: () =>
+            Promise.reject(new Error("Unset ANTHROPIC_API_KEY on the host")),
+        })
+      : undefined,
+  );
   // Older replacement auth implementations need not provide key management.
   const { Settings } = setup.auth as {
     Settings?: ComponentType<{
@@ -225,7 +245,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     undefined,
     undefined,
     (agent, signal, channelId) =>
-      readyOwnerReads(
+      readyAgentReads(
         agents.relay(agent.key),
         agent,
         signal,
@@ -258,7 +278,9 @@ export const apply: PluginModule["apply"] = (ctx) => {
     // up to date; that is also when a first copy is downloaded.
     const was = needed;
     needed = running.some((agent) => !agents.executionBinding(agent.key));
-    if (was === undefined || (needed && !was)) void setup.update(needed);
+    // buzz-agent-host's tools are pinned: it only looks for them.
+    if (was === undefined || (needed && !was))
+      void (host.headless ? setup.check() : setup.update(needed));
   };
   // One spare session waits for whichever running agent needs it next.
   if (spawn) {
@@ -266,12 +288,11 @@ export const apply: PluginModule["apply"] = (ctx) => {
     const unsubscribeDefaults = providerDefaults.subscribe(sync);
     const unsubscribeAuth = setup.auth.subscribe(() => runtime.restart());
     sync();
-    const timer = setInterval(
-      () => void setup.update(needed ?? false),
-      UPDATE_MS,
-    );
+    const timer =
+      !host.headless &&
+      setInterval(() => void setup.update(needed ?? false), UPDATE_MS);
     ctx.effect(() => () => {
-      clearInterval(timer);
+      if (timer) clearInterval(timer);
       unsubscribe();
       unsubscribeDefaults();
       unsubscribeAuth();

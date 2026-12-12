@@ -1160,12 +1160,12 @@ export function SearchResults({
   const messageableAgents = new Map(
     agents.identities.map((agent) => [agent.pubkey, agent]),
   );
+  const relationships = peopleRelationships(
+    list.channels,
+    new Set(messageableAgents.keys()),
+  );
   const people: (PersonCandidate & { picture?: string | undefined })[] = [];
   if (peopleActive || blankAuthorPicker) {
-    const relationships = peopleRelationships(
-      list.channels,
-      new Set(messageableAgents.keys()),
-    );
     const knownAgents = knownAgentPubkeys(profiles, {
       definitions: [],
       identities: agents.identities,
@@ -1427,7 +1427,11 @@ export function SearchResults({
           .filter(
             ({ pubkey }) =>
               !archiveHides(session.archives, pubkey, session.viewer) &&
-              (!knownAgents.has(pubkey) || selectableAgents.has(pubkey)),
+              (!knownAgents.has(pubkey) || selectableAgents.has(pubkey)) &&
+              (!blankAuthorPicker ||
+                !conversationPicker ||
+                closestAuthors.includes(pubkey) ||
+                !!relationships.dm(pubkey)),
           )
           // Exact names survive the cap when the resolver reports ambiguity.
           .sort(

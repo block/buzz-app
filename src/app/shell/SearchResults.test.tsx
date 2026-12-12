@@ -7649,7 +7649,8 @@ it("lists the viewer, then the people they're closest to, for an empty from:, ke
     viewer = keypair(),
     ada = keypair(),
     dana = keypair(),
-    gus = keypair();
+    gus = keypair(),
+    scout = keypair();
   const { owner } = operatorSession(viewer, relay, [
     metadata(relay, "crew", "crew"),
     roster(relay, "crew", [viewer.pubkey, ada.pubkey]),
@@ -7668,7 +7669,18 @@ it("lists the viewer, then the people they're closest to, for an empty from:, ke
   const dms = [
     dm("dm-dana", [dana.pubkey]),
     dm("dm-group", [dana.pubkey, gus.pubkey]),
+    dm("dm-scout", [scout.pubkey]),
   ];
+  const agents = [scout.pubkey, keypair().pubkey].map((pubkey, index) => ({
+    pubkey,
+    name: index ? "Pilot" : "Scout",
+    managed: true,
+  }));
+  const choices = {
+    ...owner.session.agentChoices.snapshot(),
+    identities: agents,
+    selectable: agents,
+  };
   const change = vi.fn();
   // The joined channels load after mount, so the DMs join each snapshot.
   const rows = async (query: string, extra = dms) => {
@@ -7686,6 +7698,7 @@ it("lists the viewer, then the people they're closest to, for an empty from:, ke
     const session = {
       ...owner.session,
       channels: { ...owner.session.channels, list },
+      agentChoices: { ...owner.session.agentChoices, snapshot: () => choices },
     } as typeof owner.session;
     render(
       <SearchResults
@@ -7706,6 +7719,8 @@ it("lists the viewer, then the people they're closest to, for an empty from:, ke
   };
   const labels = (people: Awaited<ReturnType<typeof rows>>) =>
     people.getAllByRole("option").map((row) => row.textContent);
+  const agentRows = () =>
+    labels(within(screen.getByRole("group", { name: "Agents" })));
   try {
     await act(async () => {
       await owner.session.profiles.ensure([
@@ -7723,6 +7738,7 @@ it("lists the viewer, then the people they're closest to, for an empty from:, ke
       expect.stringContaining("Gus"),
       expect.stringContaining("Ada"),
     ]);
+    expect(agentRows()).toHaveLength(2);
     // Choosing the viewer chips as a typed `from:me` does.
     fireEvent.click(
       people.getByRole("option", { name: /Morgan Reyes \(you\)/ }),
@@ -7732,6 +7748,7 @@ it("lists the viewer, then the people they're closest to, for an empty from:, ke
     expect(labels(await rows("in:@"))).toEqual([
       expect.stringContaining("Dana"),
     ]);
+    expect(agentRows()).toEqual([expect.stringContaining("Scout")]);
     expect(labels(await rows("in:@", [...dms, dm("dm-self", [])]))).toEqual([
       expect.stringContaining("Morgan Reyes (you)"),
       expect.stringContaining("Dana"),

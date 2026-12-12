@@ -1769,22 +1769,12 @@ export class AgentsService extends Service implements Agents {
       soloChat: (agent, channel, signal) =>
         soloChat(() => this.relay(agent.key), agent.owner, channel, signal),
       flatChannel: (agent, channel) => {
-        // Only a community that knows the channel's kind now: one
-        // reconnecting, or still listing its channels, leaves the turn's
-        // place to the harness, which waits for it.
-        const snapshot = this.relay(agent.key)?.snapshot();
-        if (
-          snapshot?.status !== "ready" ||
-          snapshot.cached ||
-          snapshot.viewer !== agent.owner
-        )
-          return undefined;
-        const { channels } = snapshot.session;
-        const kind = (
-          channels.get?.(channel) ??
-          channels.list().channels.find(({ id }) => id === channel)
-        )?.channelType;
+        const kind = this.liveChannelType(agent, channel);
         return kind ? kind === "solo" : undefined;
+      },
+      dmChannel: (agent, channel) => {
+        const kind = this.liveChannelType(agent, channel);
+        return kind ? kind === "dm" : undefined;
       },
       remembered: (key, slug, body) => this.coreMemory.wrote(key, slug, body),
       woke: (key, object, events) => {
@@ -8625,6 +8615,22 @@ export class AgentsService extends Service implements Agents {
       channels.get?.(channel) ??
       this.inbox(agent.key)?.channel(channel)
     );
+  }
+  /** The channel's live kind when the community knows it now; undefined while
+   * reconnecting or listing channels so the harness waits for it. */
+  private liveChannelType(agent: Agent, channel: string) {
+    const snapshot = this.relay(agent.key)?.snapshot();
+    if (
+      snapshot?.status !== "ready" ||
+      snapshot.cached ||
+      snapshot.viewer !== agent.owner
+    )
+      return undefined;
+    const { channels } = snapshot.session;
+    return (
+      channels.get?.(channel) ??
+      channels.list().channels.find(({ id }) => id === channel)
+    )?.channelType;
   }
   private contextForMention(agent: Agent, channel: string, event: RelayEvent) {
     if (

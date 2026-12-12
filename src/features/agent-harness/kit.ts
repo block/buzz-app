@@ -249,13 +249,13 @@ export function harnessKit(sources: Sources): HarnessKit {
         channel,
         signal,
       );
-      // Where the host placed it: a harness built on the kit needs no
-      // placement code of its own.
-      const turn = turnOf(trigger, delivery, channel, solo);
-      if (!turn) return undefined;
-      const { event, topLevel } = turn;
       const found = await reader(agent.key)?.channel(channel);
       const dm = found?.dm === true;
+      // Where the host placed it: a harness built on the kit needs no
+      // placement code of its own.
+      const turn = turnOf(trigger, delivery, channel, solo, dm);
+      if (!turn) return undefined;
+      const { event, topLevel } = turn;
       const nativeRoot = threadReference(event)?.rootId ?? event.id;
       const route =
         !topLevel && !dm

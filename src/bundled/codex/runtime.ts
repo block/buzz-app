@@ -2784,7 +2784,13 @@ export class CodexRuntime {
     const huddle = isHuddleRoom(channel?.about);
     // Where the host placed it. A Huddle room is Codex's own reason to
     // answer at the top level.
-    const turn = turnOf(trigger, delivery, channelId, solo || huddle);
+    const turn = turnOf(
+      trigger,
+      delivery,
+      channelId,
+      solo || huddle,
+      channel?.dm === true,
+    );
     if (!turn) return delivery.ignored?.();
     const { event } = turn;
     const topLevel = turn.topLevel || huddle;

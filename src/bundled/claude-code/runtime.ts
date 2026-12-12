@@ -1507,8 +1507,11 @@ export class ClaudeRuntime {
     const solo =
       (await this.reads(agent.key)?.soloChat(agent.owner, channel, signal)) ??
       false;
+    const dm =
+      delivery.place === undefined &&
+      (await this.reads(agent.key)?.channel(channel))?.dm === true;
     // Where the host placed it; this harness has no rules of its own.
-    const turn = turnOf(trigger, delivery, channel, solo);
+    const turn = turnOf(trigger, delivery, channel, solo, dm);
     if (!turn) return ignored?.();
     const { event, topLevel } = turn;
     // Frozen with the policy: a scope change while this waits must not move

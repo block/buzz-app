@@ -386,9 +386,45 @@ it("says earlier context is already in the session when none is new", () => {
   expect(prompt).toContain(
     "Earlier context is already available in this session.",
   );
-  // A DM's session spans its threads, so it names the one to reply in.
+  // A top-level DM stays at the top level unless a thread is asked for.
   expect(prompt).toContain(
-    `pass \`reply: "${event("3", "").id}"\` to \`send\``,
+    "omit `reply`, so the conversation stays at the top level",
+  );
+  expect(prompt).not.toContain(`pass \`reply: "${event("3", "").id}"\``);
+});
+
+it("keeps a threaded DM reply in its thread", () => {
+  const root = "1".repeat(64);
+  const prompt = turnPrompt({
+    agent,
+    event: event("3", "following up in thread"),
+    channel: { id: "dm", dm: true },
+    thread: { rootId: root, parentId: root },
+    scope: "thread",
+    context: [event("1", "hi")],
+    total: 2,
+  });
+  expect(prompt).toMatch(/^<thread-context>\n\{/);
+  expect(prompt).toContain("Scope: dm\nSession scope: dm conversation");
+  expect(prompt).toContain(`pass \`reply: "${root}"\` to \`send\``);
+});
+
+it("respects explicit topLevel: false for a plugin-placed DM thread", () => {
+  const mention = event("3", "placed in its own thread");
+  const prompt = turnPrompt({
+    agent,
+    event: mention,
+    channel: { id: "dm", dm: true },
+    scope: "thread",
+    topLevel: false,
+    channelLevel: false,
+    context: [event("1", "hi")],
+    total: 2,
+  });
+  expect(prompt).toMatch(/^<conversation-context>\n\{/);
+  expect(prompt).toContain(`pass \`reply: "${mention.id}"\` to \`send\``);
+  expect(prompt).not.toContain(
+    "omit `reply`, so the conversation stays at the top level",
   );
 });
 

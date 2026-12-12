@@ -13269,6 +13269,46 @@ describe("a turn closing or reloading the app stopped", () => {
     });
   });
 
+  it("places a top-level DM mention at top level and keeps a DM thread reply in its thread", async () => {
+    const app = await setup({ identities: [echo] });
+    const list = app.session.channels.list();
+    vi.spyOn(app.session.channels, "list").mockReturnValue({
+      ...list,
+      channels: list.channels.map((row) =>
+        row.id === channel ? { ...row, channelType: "dm" as const } : row,
+      ),
+    });
+    const top = { ...mention(), pubkey: viewer };
+    app.emit({ events: [top], channelId: channel });
+    await vi.waitFor(() => expect(app.run).toHaveBeenCalledOnce());
+    expect(app.run.mock.calls[0]?.[0].place).toEqual({
+      channel,
+      topLevel: true,
+    });
+    expect(
+      app.activity.reader.work().find((row) => row.messageId === top.id),
+    ).not.toHaveProperty("thread");
+
+    const reply = {
+      ...eventDto(
+        message(author, channel, "Echo, in this thread", nowSeconds() + 1, [
+          ["e", top.id, "", "reply"],
+          ["p", bot],
+        ]),
+      ),
+      pubkey: viewer,
+    };
+    app.emit({ events: [reply], channelId: channel });
+    await vi.waitFor(() => expect(app.run).toHaveBeenCalledTimes(2));
+    expect(app.run.mock.calls[1]?.[0].place).toEqual({
+      channel,
+      root: top.id,
+    });
+    expect(
+      app.activity.reader.work().find((row) => row.messageId === reply.id),
+    ).toMatchObject({ thread: true, threadRootId: top.id });
+  });
+
   it("delivers the owner's own message to an agent as a mention a plugin asked for, once, and placed like any other", async () => {
     const app = await setup({ identities: [echo] });
     // The plugin names a reply in an earlier thread; the turn goes to that

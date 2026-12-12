@@ -525,7 +525,17 @@ export class AcpRuntime {
       channel,
       signal,
     );
-    const topLevel = solo || wake?.topLevel === true;
+    const snapshot = this.relay(agent.key)?.snapshot();
+    const session = snapshot?.status === "ready" ? snapshot.session : undefined;
+    const dm =
+      (
+        session?.channels.list().channels.find((item) => item.id === channel) ??
+        session?.channels.get?.(channel)
+      )?.channelType === "dm";
+    const topLevel =
+      solo ||
+      wake?.topLevel === true ||
+      (trigger.type === "mention" && dm && !threadReference(trigger.event));
     if (wake && !wakeLands(wake, topLevel)) return ignored?.();
     const place = this.place(agent.key, event, channel, topLevel);
     // A live or opening session keeps the conversation it was opened for,
@@ -632,7 +642,7 @@ export class AcpRuntime {
       ...(effort ? { effort } : {}),
       // A pick runs on its own level; a synced one is checked.
       ...(synced?.effort && !model && !effort ? { kept: synced.effort } : {}),
-      ...(topLevel && named ? { named } : {}),
+      ...(solo && named ? { named } : {}),
       activityScope: topLevel ? channel : place.root,
       ...(step ? { step } : {}),
       ...(acknowledged ? { acknowledged } : {}),

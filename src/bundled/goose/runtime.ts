@@ -1034,8 +1034,11 @@ export class GooseRuntime {
       channel,
       signal,
     );
+    const dm =
+      delivery.place === undefined &&
+      (await this.reads(agent.key)?.channel(channel))?.dm === true;
     // Where the host placed it; this harness has no rules of its own.
-    const turn = turnOf(trigger, delivery, channel, solo);
+    const turn = turnOf(trigger, delivery, channel, solo, dm);
     if (!turn) return ignored?.();
     const { event, topLevel } = turn;
     const gateway = offered && (await this.routed(entry, offered));

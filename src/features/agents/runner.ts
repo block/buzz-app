@@ -818,6 +818,9 @@ export type RunnerHost = RunnerHandleHost & {
   /** Whether the channel's turns are at its top level (a Solo chat), when
    * its community knows the channel's kind now; undefined when it doesn't. */
   flatChannel?(agent: Agent, channel: string): boolean | undefined;
+  /** Whether the channel is a DM, when its community knows the channel's kind
+   * now; undefined when it doesn't. */
+  dmChannel?(agent: Agent, channel: string): boolean | undefined;
   woke?(
     key: AgentKey,
     object: AttentionObject,
@@ -1251,9 +1254,13 @@ export class AgentRunners {
     if (!channel) return undefined;
     signal.throwIfAborted();
     const flat = this.host.flatChannel?.(agent, channel);
-    return flat === undefined
+    if (flat === undefined) return undefined;
+    const dm = this.host.dmChannel
+      ? this.host.dmChannel(agent, channel)
+      : false;
+    return dm === undefined
       ? undefined
-      : placeOf(trigger, channel, flat, placement);
+      : placeOf(trigger, channel, flat, placement, dm);
   }
   wakeIn(key: AgentKey, trigger: PluginTrigger) {
     const runner = this.runners.get(key);
@@ -3911,14 +3918,16 @@ export class AgentRunners {
     // A mention's work is where its turn will be, by the turn's own rule:
     // a thread on a top-level mention, from the start, or where a resumed
     // turn was placed. `placed` moves it if a plugin places the turn
-    // elsewhere. A DM is answered at its top level, so its work stays there.
+    // elsewhere. A top-level DM is answered at its top level, while a reply
+    // in a DM thread stays in that thread.
     const place =
-      trigger.type === "mention" && channel?.channelType !== "dm"
+      trigger.type === "mention"
         ? placeOf(
             trigger,
             channelId,
             channel?.channelType === "solo",
             job.placed?.placement,
+            channel?.channelType === "dm",
           )
         : undefined;
     const threadRootId =

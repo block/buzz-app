@@ -40,6 +40,7 @@ import { HostedCommunities } from "./communities/HostedCommunities";
 import { brokerApi, createApi } from "./communities/api";
 import { createNativeBackend } from "./communities/native";
 import { hostedAgentSettings } from "./service";
+import { createGitHubLinks } from "./github-links";
 import { applyApps } from "./apps";
 import { createConnectionsClient } from "./connections/client";
 import { createConnectionsStore } from "./connections/store";
@@ -79,6 +80,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
   }
   const session = dev?.session ?? createNativeSession(ctx.federatedIdentity);
   ctx.effect(() => () => session.dispose());
+  ctx.provide("githubLinks", createGitHubLinks(session));
   // Remote agents, speech and hosted communities use the sign-in server of the
   // community in view; the rest of Builderlab stays with the build's.
   const agentSession = dev

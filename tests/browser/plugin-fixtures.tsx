@@ -548,6 +548,34 @@ export const fixturePlugins: readonly BundledPlugin[] = [
   },
   {
     manifest: {
+      id: "fixture.message-accessory",
+      name: "Message accessory fixture",
+      apiVersion: 1,
+    },
+    enabledByDefault: false,
+    module: {
+      inject: ["conversation"],
+      apply(ctx) {
+        // A full flex basis asks for the whole message body, as an
+        // accessory sized for a column of its own might.
+        ctx.conversation.registerAccessory({
+          id: "full-basis",
+          title: "Full basis accessory",
+          placement: "message",
+          component: () => (
+            <div
+              data-fixture-message-accessory=""
+              style={{ flexBasis: "100%" }}
+            >
+              Fixture accessory
+            </div>
+          ),
+        });
+      },
+    },
+  },
+  {
+    manifest: {
       id: "fixture.notifications",
       name: "Notification fixture",
       apiVersion: 1,

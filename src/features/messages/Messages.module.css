@@ -3682,8 +3682,12 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   --message-icon-success: initial;
   --message-icon-categorical-purple: initial;
 }
+/* Never shrinks in its column. Compact's avatar floor replaces the automatic
+   content-height minimum, so a sibling such as a plugin accessory with a large
+   flex basis would otherwise squeeze it under the summary and accessories. */
 .messageContent {
   position: relative;
+  flex-shrink: 0;
   min-width: 0;
 }
 .messageAttachments {

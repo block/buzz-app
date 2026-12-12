@@ -3,7 +3,7 @@ import { workflowOwner } from "./workflow-attribution";
 import type { CustomEmoji } from "./emoji";
 import { validatedBlurhash } from "./blurhash";
 import { threadReference } from "./thread-reference";
-import { messageAudience } from "./audience";
+import { agentAudience, messageAudience } from "./audience";
 import { relayedFromClaim, relayNotice } from "./relayed-from";
 import { threadTitleSource } from "./thread-title";
 import { pluginRequestId } from "./plugin-request";
@@ -191,23 +191,46 @@ function onlyPreviewsRemoved(before: string, after: string) {
   return plain(before) === plain(after);
 }
 
-function parseSummary(
-  event: EventData | undefined,
-): Pick<ChannelMessage, "replyCount" | "participants"> {
-  if (!event) return { replyCount: 0, participants: freezeArray([]) };
+// Pending agent replies are subtracted only when the relay counts agent
+// replies, so the label does not change when the summary lands.
+function agentReplyCount(
+  summary: ReturnType<typeof parseSummary>,
+  pending: readonly EventData[],
+): number {
+  const counted = summary.agentReplyCount ?? 0;
+  return summary.countsAgents
+    ? counted + pending.filter(agentAudience).length
+    : counted;
+}
+
+function parseSummary(event: EventData | undefined): Pick<
+  ChannelMessage,
+  "replyCount" | "agentReplyCount" | "participants"
+> & {
+  countsAgents: boolean;
+} {
+  const empty = {
+    replyCount: 0,
+    agentReplyCount: 0,
+    countsAgents: false,
+    participants: freezeArray([]),
+  };
+  if (!event) return empty;
   try {
     const body = objectBody(event.content);
-    if (!body) return { replyCount: 0, participants: freezeArray([]) };
-    const replyCount =
-      typeof body.descendant_count === "number" &&
-      Number.isInteger(body.descendant_count) &&
-      body.descendant_count >= 0
-        ? body.descendant_count
-        : typeof body.reply_count === "number" &&
-            Number.isInteger(body.reply_count) &&
-            body.reply_count >= 0
-          ? body.reply_count
-          : 0;
+    if (!body) return empty;
+    const count = (value: unknown) =>
+      typeof value === "number" && Number.isInteger(value) && value >= 0
+        ? value
+        : undefined;
+    const descendants = count(body.descendant_count);
+    const replyCount = descendants ?? count(body.reply_count) ?? 0;
+    // The agent total counts the whole subtree, so it applies only beside
+    // the descendant total, never the direct-reply fallback.
+    const agents = count(body.agent_descendant_count);
+    const countsAgents = descendants !== undefined && agents !== undefined;
+    const agentReplyCount =
+      descendants === undefined ? 0 : Math.min(agents ?? 0, descendants);
     const participants = Array.isArray(body.participants)
       ? body.participants.filter(
           (value): value is string =>
@@ -216,10 +239,12 @@ function parseSummary(
       : [];
     return {
       replyCount,
+      agentReplyCount,
+      countsAgents,
       participants: freezeArray([...new Set(participants)]),
     };
   } catch {
-    return { replyCount: 0, participants: freezeArray([]) };
+    return empty;
   }
 }
 
@@ -531,6 +556,7 @@ export function foldMessages(
     const pending = includeReplies
       ? []
       : (replies.get(event.id)?.filter((reply) => !deleted(reply)) ?? []);
+    const agentReplies = agentReplyCount(summary, pending);
     // The relay lists participants by signer, so a pending reply whose signer
     // it lists but not its author (a relay-signed workflow reply) leads as that
     // signer rather than adding a second identity.
@@ -697,6 +723,7 @@ export function foldMessages(
           deleted,
         ),
         replyCount: summary.replyCount + pending.length,
+        ...(agentReplies ? { agentReplyCount: agentReplies } : {}),
         // Pending repliers lead, returning ones included, so they stay within
         // the visible avatar stack.
         participants: freezeArray([

@@ -64,13 +64,36 @@ function mirror(source: Document, view: Window) {
   const styled = (node: Node): node is HTMLStyleElement | HTMLLinkElement =>
     node instanceof HTMLStyleElement ||
     (node instanceof HTMLLinkElement && node.rel === "stylesheet");
+  // Chromium leaves a linked stylesheet in a blank window unloaded, so a
+  // link's already-parsed rules are copied in as inline CSS instead.
+  const inline = (link: HTMLLinkElement) => {
+    const copy = target.createElement("style");
+    const fill = () => {
+      try {
+        copy.textContent = [...(link.sheet?.cssRules ?? [])]
+          .map((rule) => rule.cssText)
+          .join("\n");
+      } catch {
+        copy.textContent = `@import url(${JSON.stringify(link.href)});`;
+      }
+    };
+    if (link.sheet) fill();
+    else link.addEventListener("load", fill, { once: true });
+    return copy;
+  };
   const add = (node: Node) => {
     if (!styled(node) || copies.has(node)) return;
-    const copy = node.cloneNode(true) as HTMLElement;
-    if (node instanceof HTMLLinkElement) copy.setAttribute("href", node.href);
+    const copy =
+      node instanceof HTMLLinkElement
+        ? inline(node)
+        : (node.cloneNode(true) as HTMLElement);
     target.head.append(copy);
     copies.set(node, copy);
   };
+  // Relative URLs in the copied CSS (fonts, images) resolve against the app.
+  const base = target.createElement("base");
+  base.href = source.baseURI;
+  target.head.prepend(base);
   const attributes = (from: Element, to: Element) => {
     for (const { name } of [...to.attributes])
       if (!from.hasAttribute(name) && name !== WINDOW_ATTRIBUTE)

@@ -14,11 +14,7 @@ test.use({
 test("reading in a conversation window marks the conversation read", async ({
   page,
   app,
-  browserName,
 }) => {
-  // Headless Chromium reports both windows focused and lays the popup out
-  // outside its viewport, so reading dwell never starts there.
-  test.skip(browserName === "chromium", "headless Chromium popup geometry");
   await holdReadingFocus(page);
   await page.goto(app.origin);
   await openPage(page, "Messages");
@@ -44,4 +40,6 @@ test("reading in a conversation window marks the conversation read", async ({
   await expect(row).toBeVisible();
   await row.focus();
   await expect.poll(frontiers, { timeout: 15_000 }).not.toEqual([]);
+  // The window ends with its opener; close it first so teardown finds it gone.
+  await view.close();
 });

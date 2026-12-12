@@ -735,6 +735,73 @@ it("keeps archive filtering independent from manual hiding", async () => {
   expect(f.row("retired")).toBeNull();
 });
 
+it("disambiguates colliding sidebar DMs by unnamed agents and clears the suffix when the other DM is hidden", async () => {
+  const authority = keypair();
+  const alice = keypair().pubkey;
+  const oldBot = keypair().pubkey;
+  const f = fixture(undefined, "ready", [
+    { id: "dm-alice", name: "DM", channelType: "dm", participants: [alice] },
+    {
+      id: "dm-alice-bot",
+      name: "Group DM (3)",
+      channelType: "dm",
+      participants: [alice, oldBot],
+    },
+  ]);
+  const knownProfiles = new Map([
+    [alice, { pubkey: alice, name: "Alice" }],
+    [oldBot, { pubkey: oldBot, name: "OldBot", isAgent: true as const }],
+  ]);
+  f.session.profiles = {
+    ...f.session.profiles,
+    snapshot: () => knownProfiles,
+    ensure: async () => {},
+  };
+  const snapshot = signed(authority, {
+    kind: 13535,
+    created_at: 1,
+    content: "",
+    tags: [["-"], ["p", oldBot]],
+  });
+  const owner = createIdentityArchives(
+    { read: async () => [snapshot] },
+    authority.pubkey,
+  );
+  owners.push(owner);
+  f.session.archives = owner.queries;
+  const connected = {
+    ...f.session.live.snapshot(),
+    status: "connected" as const,
+  };
+  f.session.live = { ...f.session.live, snapshot: () => connected };
+
+  render(f.view("dm-alice"));
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: /Alice · OldBot \(archived\)/ }),
+    ).toBeInTheDocument(),
+  );
+  const plainRow = document.querySelector<HTMLElement>(
+    '[data-channel-id="dm-alice"]',
+  );
+  assert(plainRow);
+  expect(plainRow).toHaveAccessibleName("Alice");
+
+  // Hiding the 1:1 DM leaves only one visible Alice row, so the suffix clears.
+  fireEvent.keyDown(plainRow, { key: "ContextMenu" });
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Close conversation" }),
+  );
+  await waitFor(() =>
+    expect(document.querySelector('[data-channel-id="dm-alice"]')).toBeNull(),
+  );
+  const remaining = document.querySelector<HTMLElement>(
+    '[data-channel-id="dm-alice-bot"]',
+  );
+  assert(remaining);
+  expect(remaining).toHaveAccessibleName("Alice");
+});
+
 it("shows an archived DM while its conversation is unread and hides it when read", async () => {
   const f = archivedDmFixture(true);
   const original = f.session.unread;

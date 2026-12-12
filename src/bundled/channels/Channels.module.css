@@ -1123,6 +1123,10 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
   color: var(--text-row-selected-detail);
 }
 /* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector. */
+:global(.buzz-sidebar-navigation) [data-selected] [data-dm-agents] {
+  color: var(--text-row-selected-detail);
+}
+/* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector. */
 :global(.buzz-sidebar-navigation) [data-selected] .typing > span {
   background: currentColor;
 }

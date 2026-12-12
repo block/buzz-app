@@ -180,11 +180,14 @@ import {
   useNamePreference,
   verifiedLabel,
 } from "../../features/profiles/name-preference";
+import { DmAgentSuffix } from "../../features/identity-names/DmAgentSuffix";
 import {
+  dmDisambiguatingAgents,
   dmIdentity,
   dmNamedParticipants,
   sortParticipantNames,
 } from "../../features/identity-names/participant-order";
+import { MatchedLabel } from "../../features/search/MatchedLabel";
 import {
   directMessageWith,
   messagePerson,
@@ -940,11 +943,33 @@ export function SearchResults({
     settled: !personDirectory.loading,
   });
   // Blank suggestions label DMs with archived people too.
-  useMentionArchives(
+  const { archived: paletteArchived } = useMentionArchives(
     session,
     open !== false &&
       !offline &&
       (showAuthorPicker || peopleActive || (!scopedChannelId && !query.trim())),
+  );
+  const paletteArchivedKeys = useMemo(
+    () => new Set(paletteArchived),
+    [paletteArchived],
+  );
+  const dmDisambiguators = useMemo(
+    () =>
+      dmDisambiguatingAgents(
+        channels
+          .filter(
+            (channel) => channel.channelType === "dm" && !channel.archived,
+          )
+          .map((channel) => ({
+            id: channel.id,
+            name: names.get(channel.id) ?? channel.name,
+            participants: channel.participants,
+          })),
+        profiles,
+        (id) => paletteArchivedKeys.has(id),
+        resolveName,
+      ),
+    [channels, names, profiles, paletteArchivedKeys, resolveName],
   );
   // People labels come from one names scope built each render.
   useNamesRevision(session.names, peopleActive || showAuthorPicker);
@@ -1896,10 +1921,24 @@ export function SearchResults({
   ): SearchDestination => {
     const label = names.get(channel.id) ?? channel.name;
     const matches = needle ? matchName(label, needle)?.positions : undefined;
+    const dmAgents =
+      channel.channelType === "dm"
+        ? dmDisambiguators.get(channel.id)
+        : undefined;
     const key = `channel:${channel.id}`;
     return {
       key,
       label,
+      ...(dmAgents?.length
+        ? {
+            labelContent: (
+              <>
+                <MatchedLabel label={label} positions={matches} />{" "}
+                <DmAgentSuffix agents={dmAgents} />
+              </>
+            ),
+          }
+        : {}),
       ...(matches ? { matches } : {}),
       detail: channel.archived
         ? channel.channelType === "solo"

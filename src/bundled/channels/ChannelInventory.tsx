@@ -183,7 +183,12 @@ import {
 } from "../../features/channel-navigation/ChannelNavigationState";
 import { splitPartition } from "../../features/relay/partition";
 import styles from "./Channels.module.css";
-import { dmIdentity } from "../../features/identity-names/participant-order";
+import {
+  dmDisambiguatingAgents,
+  dmIdentity,
+  dmUnnamedAgents,
+} from "../../features/identity-names/participant-order";
+import { useIdentityNames } from "../../features/identity-names/react";
 import {
   setSidebarSortModifier,
   useSidebarSortModifiers,
@@ -618,16 +623,45 @@ export function ChannelInventory({
     queries.live.subscribe,
     () => queries.live.snapshot().status === "connected",
   );
-  const archiveDemand =
-    list.status === "ready" &&
-    channels.some(
+  const resolveDmName = useIdentityNames(queries.names);
+  const hiddenDmIds = useMemo(
+    () => new Set([...hiddenDms.hiddenIds, ...dmVisibility.hidden]),
+    [hiddenDms.hiddenIds, dmVisibility.hidden],
+  );
+  const hasCollidingAgentDms = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const channel of channels) {
+      if (
+        channel.channelType !== "dm" ||
+        channel.metadataPending ||
+        channel.huddle ||
+        hiddenDmIds.has(channel.id)
+      )
+        continue;
+      const key = channel.name.toLocaleLowerCase();
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return channels.some(
       (channel) =>
         channel.channelType === "dm" &&
-        channel.participants?.length === 1 &&
-        channel.participants[0] !== viewer &&
         !channel.metadataPending &&
-        !channel.huddle,
+        !channel.huddle &&
+        !hiddenDmIds.has(channel.id) &&
+        (counts.get(channel.name.toLocaleLowerCase()) ?? 0) > 1 &&
+        dmUnnamedAgents(channel.participants ?? [], dmProfiles).length > 0,
     );
+  }, [channels, dmProfiles, hiddenDmIds]);
+  const archiveDemand =
+    list.status === "ready" &&
+    (hasCollidingAgentDms ||
+      channels.some(
+        (channel) =>
+          channel.channelType === "dm" &&
+          channel.participants?.length === 1 &&
+          channel.participants[0] !== viewer &&
+          !channel.metadataPending &&
+          !channel.huddle,
+      ));
   const { archived } = useMentionArchives(
     queries,
     archiveDemand && archiveConnected && "background",
@@ -689,6 +723,19 @@ export function ChannelInventory({
       queries.unread,
     ],
   );
+  const dmDisambiguators = useMemo(
+    () =>
+      dmDisambiguatingAgents(
+        sidebarChannels.filter(
+          (channel) =>
+            channel.channelType === "dm" && !hiddenDmIds.has(channel.id),
+        ),
+        dmProfiles,
+        (id) => archivedKeys.has(id),
+        resolveDmName,
+      ),
+    [sidebarChannels, hiddenDmIds, dmProfiles, archivedKeys, resolveDmName],
+  );
   const currentDraft =
     target.kind === "page" && target.pluginId === "buzz.channels"
       ? soloDraft(target.route?.params)
@@ -740,7 +787,7 @@ export function ChannelInventory({
       sidebarSections(
         sidebarChannels,
         preferences.data,
-        new Set([...hiddenDms.hiddenIds, ...dmVisibility.hidden]),
+        hiddenDmIds,
         chatsOnly,
         new Set<string>(JSON.parse(activeDraftSections)),
         regions.managed,
@@ -750,8 +797,7 @@ export function ChannelInventory({
       hasPages,
       sidebarChannels,
       preferences.data,
-      hiddenDms.hiddenIds,
-      dmVisibility.hidden,
+      hiddenDmIds,
       chatsOnly,
       activeDraftSections,
       regions.managed,
@@ -2913,6 +2959,7 @@ export function ChannelInventory({
                                     }
                                     key={channel.id}
                                     channel={channel}
+                                    dmAgents={dmDisambiguators.get(channel.id)}
                                     chatIcon={
                                       channel.channelType === "solo"
                                         ? chatIcon

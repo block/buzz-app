@@ -3309,6 +3309,7 @@ function Composer({
       replaced ? [] : (history?.rows ?? []),
       (key) => admitted(key) && !referenced(key),
       firstAvailable(standingAgents, session.agentChoices.snapshot())?.pubkey,
+      standingAgents.settled,
     ).join(",");
   });
   const seededAgents: readonly MentionRecipient[] = !routing

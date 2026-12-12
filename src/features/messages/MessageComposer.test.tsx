@@ -148,7 +148,7 @@ import * as modelStorage from "./solo-model-picks-storage";
 import { forgetSoloModelPicks } from "./solo-model-picks";
 import { setSendWithModEnterPreference } from "./send-key-preference";
 import { setMarkdownAsTypedPreference } from "./markdown-input-preference";
-import { setDefaultAgent } from "../solo/default-agent";
+import { rememberStartedAgent, setDefaultAgent } from "../solo/default-agent";
 import { ResourcePicker } from "../../bundled/repos/ResourcePicker";
 import { entityHref } from "../repos/routes";
 import type { Entity, RepositoryHome } from "../repos/destinations";
@@ -9923,6 +9923,60 @@ it.each([
     expect(session.channelWrites.addAgents).not.toHaveBeenCalled();
   },
 );
+
+it("an empty Solo chat with two agents waits for the Bestie's read before seeding, then sends to the Bestie alone", async () => {
+  const view = mount();
+  const channel = {
+    id: "channel",
+    channelType: "solo" as const,
+    members: [first.pubkey, second.pubkey],
+  };
+  const list = { status: "ready" as const, channels: [channel] };
+  const library = {
+    status: "ready" as const,
+    definitions: [],
+    identities: [first, { ...second, name: "Bee" }],
+  };
+  let finishRead!: (agent: string) => void;
+  const session = {
+    ...view.session,
+    viewer: "viewer",
+    channels: {
+      ...view.session.channels,
+      list: () => list,
+      subscribeList: () => () => {},
+    },
+    agentLibrary: {
+      snapshot: () => library,
+      subscribe: () => () => {},
+      refresh: vi.fn(async () => {}),
+    },
+    channelWrites: {
+      refreshMembership: vi.fn(async () => channel),
+      addAgents: vi.fn(async () => {}),
+    },
+    mainAgent: {
+      read: () => new Promise<string>((resolve) => (finishRead = resolve)),
+      write: vi.fn(async () => {}),
+    },
+  } as unknown as RelaySession;
+  // The agent last started with is the other member.
+  rememberStartedAgent("scope", first.pubkey);
+  view.retarget({ session, soloConversation: true });
+  // Nothing seeds while the Bestie is being read: not the agent last started
+  // with, nor every member.
+  expect(
+    screen.queryByRole("status", { name: /^Sending to .+\. Change agents$/ }),
+  ).toBeNull();
+  await act(async () => finishRead(second.pubkey));
+  view.fill("Keep going ");
+  expect(
+    screen.getByRole("status", { name: "Sending to Bee. Change agents" }),
+  ).toBeInTheDocument();
+  view.submit();
+  await waitFor(() => expect(view.messages.send).toHaveBeenCalled());
+  expect(view.messages.send.mock.calls.at(-1)?.[2]).toEqual([second.pubkey]);
+});
 
 it("requires explicit recipients when an ordinary Solo chat has multiple agents", async () => {
   const view = mount();

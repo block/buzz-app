@@ -809,13 +809,14 @@ export type RunnerHost = RunnerHandleHost & {
   /** This device's view of each agent's work. */
   activity: LocalAgentActivity;
   /** Whether a mention in `channel` continues the agent's owner's Solo chat,
-   * so its turn answers, and shows typing, at channel top level. */
+   * so its turn answers, and shows typing, at channel top level unless the
+   * mention is in a thread. */
   soloChat(
     agent: Agent,
     channel: string,
     signal: AbortSignal,
   ): Promise<boolean>;
-  /** Whether the channel's turns are at its top level (a Solo chat), when
+  /** Whether the channel's turns default to its top level (a Solo chat), when
    * its community knows the channel's kind now; undefined when it doesn't. */
   flatChannel?(agent: Agent, channel: string): boolean | undefined;
   woke?(
@@ -3925,9 +3926,7 @@ export class AgentRunners {
       place && "root" in place ? place.root : threadReference(event)?.rootId;
     const thread = place
       ? "root" in place
-      : threadRootId &&
-        channel?.channelType !== "solo" &&
-        channel?.channelType !== "dm";
+      : !!threadRootId && channel?.channelType !== "dm";
     const soloChat =
       channel?.channelType === "solo" &&
       !channel.cached &&
@@ -3951,7 +3950,7 @@ export class AgentRunners {
           : {}),
         threadRootId: threadRootId ?? event.id,
         sourceRootId:
-          channel?.channelType === "solo" ||
+          (channel?.channelType === "solo" && !thread) ||
           channel?.channelType === "dm" ||
           (wake && !wake.root)
             ? null
@@ -4271,7 +4270,8 @@ export class AgentRunners {
       }
       // Asked while the turn starts; the harness reads it on delivery. A
       // resumed mention keeps what its first turn was given, and a Solo
-      // chat's turns are at its top level, wherever a plugin would put them.
+      // chat's turns stay where the human posted, wherever a plugin would put
+      // them.
       const mentionChannel =
         trigger.type === "mention" &&
         !trigger.resumed &&
@@ -4816,7 +4816,10 @@ export class AgentRunners {
               .then((flat) => {
                 if (wake && !wakeLands(wake, flat))
                   throw new Error("The wake has no conversation here");
-                return flat || wake?.topLevel === true;
+                const at =
+                  wake ?? (trigger.type === "mention" ? trigger : undefined);
+                const placed = at && placeOf(at, channel, flat);
+                return !!placed && "topLevel" in placed;
               }),
         placed,
         at?.channel ?? channel,

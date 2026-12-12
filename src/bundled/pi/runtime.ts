@@ -1957,10 +1957,14 @@ export class PiRuntime {
    * owner even when a sibling asked, as Claude does: tagging the sibling would
    * wake it, and two agents failing alike would wake each other without end. */
   private report(agent: AgentHandle, where: Where, error: string) {
+    const gateway = gatewayFailure(error);
+    if (gateway) console.warn("Pi turn failed at the model gateway", error);
     return agent
       .publish({
         kind: 9,
-        content: `⚠️ I couldn't finish that: ${error.slice(0, 500)}`,
+        content: gateway
+          ? "⚠️ Model gateway unavailable; turn dropped. Details are in the agent log."
+          : `⚠️ I couldn't finish that: ${error.slice(0, 500)}`,
         tags: [...replyTags(where), ["p", agent.owner]],
       })
       .catch((failure) =>
@@ -2179,6 +2183,12 @@ function unanswered({
   if (reason === "no_model") return "Pi has no model for this agent";
   if (reason === "aborted") return "The turn was stopped";
   return `Pi did not answer (${reason ?? "unknown"})`;
+}
+
+function gatewayFailure(error: string) {
+  return /\b(?:http\s*)?429\b|no deployments available|try again in\s+\d+(?:\.\d+)?\s*seconds?|cooldown|internalservererror|apiconnectionerror|litellm|error getting agent reply:\s*request failed/i.test(
+    error,
+  );
 }
 
 /** The activity scope a send posts to: its thread's root, or a channel. A

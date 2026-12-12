@@ -2618,6 +2618,32 @@ it("says so in the thread when a turn fails", async () => {
   ]);
 });
 
+it("posts one short notice without a raw gateway error", async () => {
+  const mention = message("2", "@Claude hi", {
+    tags: [
+      ["h", channel],
+      ["p", self],
+    ],
+  });
+  const f = setup([], { hold: true });
+  try {
+    f.runtime.sync([
+      { key: self, pubkey: self, config: DEFAULT_CONFIG } as Agent,
+    ]);
+    await flush(10);
+    await f.deliver({ type: "mention", event: mention });
+    await flush(10);
+    const process = f.claudes().find((candidate) => candidate.prompts.length);
+    if (!process) throw new Error("no Claude turn");
+    process.exit(1, "InternalServerError: upstream refused\n");
+    await flush(10);
+    expect(f.published).toHaveLength(1);
+    expect(f.published[0]?.content).not.toContain("InternalServerError");
+  } finally {
+    f.runtime.dispose();
+  }
+});
+
 /** A plugin's wake; its id is its own, which nothing may publish. */
 const WAKE_ID = "9".repeat(64);
 const pluginWake = (root?: string) => ({

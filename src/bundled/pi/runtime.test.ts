@@ -1464,6 +1464,25 @@ it("reports a turn Pi left unanswered to the owner, in its thread", async () => 
   });
 });
 
+it("posts one short notice without a raw gateway error", async () => {
+  const f = setup({
+    wait: () => ({
+      status: "unanswered",
+      reason: "model_error",
+      detail: "InternalServerError: upstream refused",
+    }),
+  });
+  try {
+    const turn = f.deliver({ type: "mention", event: reply("2", "@Pi look") });
+    await turn.run;
+    await expect(f.settled(turn)).resolves.toMatchObject({ ok: false });
+    expect(f.published).toHaveLength(1);
+    expect(f.published[0]?.content).not.toContain("InternalServerError");
+  } finally {
+    await f.runtime.dispose();
+  }
+});
+
 it("continues an owner's Solo chat at the top level, and reports its failures there", async () => {
   const { host, deliver, settled, published, solo } = setup({
     wait: ({ submission }) =>

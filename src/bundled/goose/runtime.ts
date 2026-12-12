@@ -1857,11 +1857,15 @@ export class GooseRuntime {
     error: string,
     topLevel: boolean,
   ) {
+    const gateway = gatewayFailure(error);
+    if (gateway) console.warn("Goose turn failed at the model gateway", error);
     return this.post(
       agent,
       channel,
       event,
-      `⚠️ I couldn't finish that: ${this.explain(error.slice(0, 500))}`,
+      gateway
+        ? "⚠️ Model gateway unavailable; turn dropped. Details are in the agent log."
+        : `⚠️ I couldn't finish that: ${this.explain(error.slice(0, 500))}`,
       topLevel,
       [["p", agent.owner]],
     );
@@ -2406,4 +2410,10 @@ const MALFORMED = Object.freeze({});
 
 function message(error: unknown) {
   return error instanceof Error ? error.message : String(error);
+}
+
+function gatewayFailure(error: string) {
+  return /\b(?:http\s*)?429\b|no deployments available|try again in\s+\d+(?:\.\d+)?\s*seconds?|cooldown|internalservererror|apiconnectionerror|litellm|error getting agent reply:\s*request failed/i.test(
+    error,
+  );
 }

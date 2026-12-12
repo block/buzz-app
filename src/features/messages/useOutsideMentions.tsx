@@ -486,6 +486,28 @@ export function useOutsideMentions({
     muted: outside
       .filter((person) => !canAdd || !chosen.includes(person.pubkey))
       .map((person) => person.pubkey),
+    /** Who `prepare` would add for these outside mentions, read without writing. */
+    joining(missing: readonly MentionRecipient[]) {
+      const channel = session.channels
+        .list()
+        .channels.find((item) => item.id === channelId);
+      if (channel?.channelType === "dm")
+        return directMessageAddsAgents(session, channel, fixed)
+          ? missing
+              .filter((person) => chosenRef.current.includes(person.pubkey))
+              .map((person) => person.pubkey)
+          : [];
+      if (!channel || !canAddMembers(session, channel)) return [];
+      const mine = ownAgents(session);
+      const picked = chosenRef.current;
+      return missing
+        .filter(
+          (person) =>
+            joinsOnSend(person, mine, undoable) ||
+            picked.includes(person.pubkey),
+        )
+        .map((person) => person.pubkey);
+    },
     prepare,
     strip,
     /** The draft was replaced (a saved or peer revision): its choices go. */

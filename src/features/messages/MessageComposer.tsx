@@ -80,9 +80,13 @@ import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { useBringAgents } from "./useBringAgents";
 import { useOutsideMentions } from "./useOutsideMentions";
+import { canAddMembers } from "../channel-members/members";
 import { OutsideReferenceNotice } from "./OutsideReferenceNotice";
 import { ComposerRecoveryNotice } from "./ComposerRecoveryNotice";
 import { useOldAgentMentions } from "./useOldAgentMentions";
+import { useInaccessibleLinks } from "./useInaccessibleLinks";
+import { conversationLinks } from "./conversation-links";
+import { inaccessibleLinks } from "./inaccessible-links";
 import { useKnownAgentPubkeys } from "../agents/use-known";
 import { knownAgentPubkeys } from "../agents/known";
 import {
@@ -1556,6 +1560,13 @@ function Composer({
       if (permitted.current) input.current?.focus();
     },
   });
+  const unreachable = useInaccessibleLinks(
+    session,
+    () => {
+      if (permitted.current) input.current?.focus();
+    },
+    onOpenLink && ((target) => onOpenLink(target)),
+  );
   const oldAgents = useOldAgentMentions(agents, () => {
     if (permitted.current) input.current?.focus();
   });
@@ -4070,6 +4081,71 @@ function Composer({
         );
         return;
       }
+      {
+        // A link only some readers here can open: say who, before anyone is added.
+        const here = session.channels
+          .list()
+          .channels.find((item) => item.id === channelId);
+        const lookup = (id: string) =>
+          session.channels.get?.(id) ??
+          session.channels.list().channels.find((item) => item.id === id);
+        const markdown = composerMarkdown(captured);
+        // Solo chats the sharing prompt below offers to open up are its own;
+        // other links are asked about first, before any chat is broadened.
+        const sharing = new Set(
+          linkSharing.handles(chatLinkIds(markdown, channels())),
+        );
+        // Those this send adds below read the link too: picked agents in a
+        // Solo chat, agents brought from elsewhere, people switched on.
+        const solo = soloConversation || ownSoloConversation;
+        const outsiders = (
+          solo ? capturedRecipients : captured.recipients
+        ).filter((person) => !here?.members?.includes(person.pubkey));
+        const keys = (list: readonly { pubkey: string }[] | undefined) =>
+          new Set((list ?? []).map(({ pubkey }) => pubkey));
+        const joining =
+          !here?.members || !outsiders.length
+            ? []
+            : solo
+              ? outsiders
+                  .filter((person) =>
+                    keys(session.agentChoices.snapshot().selectable).has(
+                      person.pubkey,
+                    ),
+                  )
+                  .map((person) => person.pubkey)
+              : [
+                  // Bring it here adds them to the conversation only where you can.
+                  ...(!(here.channelType === "dm"
+                    ? directMessageAddsAgents(session, here, fixedDm)
+                    : canAddMembers(session, here))
+                    ? []
+                    : outsiders
+                        .filter((person) =>
+                          keys(agents?.joinable()).has(person.pubkey),
+                        )
+                        .map((person) => person.pubkey)),
+                  ...(allowsOutsideMentions(here)
+                    ? outside.joining(outsiders)
+                    : []),
+                ];
+        const blocked =
+          here && session.viewer
+            ? inaccessibleLinks(
+                here,
+                conversationLinks(markdown).filter((id) => !sharing.has(id)),
+                lookup,
+                session.viewer,
+                joining,
+              )
+            : [];
+        if (blocked.length) {
+          setSending(true);
+          setError(undefined);
+          if (!(await unreachable.prepare(blocked, attempt.signal))) return;
+        }
+      }
+      attempt.signal.throwIfAborted();
       let references: readonly string[] = [];
       // Undo for the agents this send added, offered once the message is out.
       let announceAdded = (_id: string, _root: string) => {};
@@ -4974,6 +5050,7 @@ function Composer({
     <SelectedMentionContext.Provider value={selectedRecipients}>
       {context}
       {active && bringing.dialog}
+      {active && unreachable.dialog}
       {active && oldAgents.dialog}
       {active && linkSharing.dialog}
       {!submission && !threadRootId && host && (

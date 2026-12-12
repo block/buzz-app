@@ -36,6 +36,9 @@ import {
   type AttachmentDraft,
 } from "../messages/attachment-draft";
 import { MessageComposer } from "../messages/MessageComposer";
+import { conversationLinks } from "../messages/conversation-links";
+import { linksUnreachableBy } from "../messages/inaccessible-links";
+import { useInaccessibleLinks } from "../messages/useInaccessibleLinks";
 import {
   hasDraftContent,
   mentionDraft,
@@ -276,6 +279,7 @@ export function NewMessage({
   }, []);
   const retiring = useRef<string | undefined>(undefined);
   const [busy, setBusy] = useState<"uploading" | "sending" | undefined>();
+  const unreachable = useInaccessibleLinks(session, focusComposer);
   const [error, setError] = useState("");
   const [uploadFailed, setUploadFailed] = useState(false);
   const [draftChannel] = useState(() => crypto.randomUUID());
@@ -568,6 +572,31 @@ export function NewMessage({
       }
       if (!current) {
         validateAgents();
+        // Before the DM opens, which brings named agents in.
+        const blocked = session.viewer
+          ? linksUnreachableBy(
+              // The relay may reuse a DM of these people that has agents in it too.
+              [
+                ...recipients.map((person) => person.pubkey),
+                ...(existing?.members ?? []),
+              ],
+              conversationLinks(content),
+              (id) =>
+                session.channels.get?.(id) ??
+                channels.find((channel) => channel.id === id),
+              session.viewer,
+              existing?.id,
+            )
+          : [];
+        if (
+          blocked.length &&
+          !(await unreachable.prepare(
+            blocked,
+            controller.signal,
+            new Map(recipients.map((person) => [person.pubkey, person.name])),
+          ))
+        )
+          return;
         onPreparing?.(recipients.map((person) => person.pubkey));
         // The relay picks the DM of these people, which can differ from the
         // one shown, and named agents join it with its history. The message
@@ -806,6 +835,7 @@ export function NewMessage({
           </div>
         )}
       </div>
+      {unreachable.dialog}
       <DraftMentionRoster.Provider value={roster}>
         <MessageComposer
           evidenceOwner={hostComposerProvenance}

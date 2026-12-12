@@ -42,6 +42,7 @@ async function fixture(
     alone?: boolean;
     multiple?: boolean;
     viewOnlySecond?: boolean;
+    foreignSecond?: boolean;
     labeled?: boolean;
     draft?: string;
   } = {},
@@ -77,7 +78,12 @@ async function fixture(
             ? "guest"
             : (options.joinRole ?? "member"),
         ],
-        ["P", options.owned === false ? person.pubkey : viewer.pubkey],
+        [
+          "P",
+          options.owned === false || (id === second && options.foreignSecond)
+            ? person.pubkey
+            : viewer.pubkey,
+        ],
       ]),
     ]),
   );
@@ -141,7 +147,9 @@ async function fixture(
               content: "",
               tags: [
                 ["d", id],
-                ...(options.owned !== false && id !== destination
+                ...(options.owned !== false &&
+                id !== destination &&
+                !(id === second && options.foreignSecond)
                   ? [["p", viewer.pubkey, "owner"]]
                   : []),
               ],
@@ -158,7 +166,8 @@ async function fixture(
                   "",
                   key === viewer.pubkey &&
                   options.owned !== false &&
-                  id !== destination
+                  id !== destination &&
+                  !(id === second && options.foreignSecond)
                     ? "owner"
                     : "member",
                 ]),
@@ -345,15 +354,56 @@ it.each(["member", "guest"] as const)(
   },
 );
 
-it("a chat the viewer does not own sends as a link without granting access", async () => {
+it("a chat the viewer does not own asks who can't open it, then sends without granting access", async () => {
   const f = await fixture(false, { owned: false });
   await send();
+  const dialog = await screen.findByRole("dialog", {
+    name: "Some people here can't open your link",
+  });
+  expect(dialog).toHaveTextContent("isn't in that Solo chat.");
+  expect(f.publish).not.toHaveBeenCalled();
+  await userEvent.click(
+    within(dialog).getByRole("button", { name: "Send anyway" }),
+  );
   await waitFor(() =>
     expect(f.published.map((event) => event.kind)).toEqual([9]),
   );
   expect(f.sign).not.toHaveBeenCalled();
   expect(screen.queryByRole("alertdialog")).toBeNull();
   expect(f.members.get(source)).toEqual([f.viewer.pubkey]);
+});
+
+it("asks about someone else's chat before offering to share your own, and closing it shares nothing", async () => {
+  const f = await fixture(false, { multiple: true, foreignSecond: true });
+  await send();
+  const dialog = await screen.findByRole("dialog", {
+    name: "Some people here can't open your link",
+  });
+  expect(dialog.textContent?.match(/isn't in that Solo chat\./g)).toHaveLength(
+    1,
+  );
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(f.publish).not.toHaveBeenCalled();
+  expect(screen.getByRole("textbox")).toHaveTextContent("Please look at this");
+  expect(
+    f.session.channels.list().channels.find((item) => item.id === source)
+      ?.visibility,
+  ).toBe("private");
+  await send();
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Send anyway" }),
+  );
+  expect(
+    await screen.findByRole("alertdialog", { name: "Share this chat?" }),
+  ).toBeInTheDocument();
+  expect(f.publish).not.toHaveBeenCalled();
+  await confirm();
+  await waitFor(() =>
+    expect(f.published.map((event) => event.kind)).toEqual([9002, 9]),
+  );
+  expect(f.published[0]?.tags).toContainEqual(["h", source]);
 });
 
 it("access rejection keeps the message unsent and allows explicit retry", async () => {

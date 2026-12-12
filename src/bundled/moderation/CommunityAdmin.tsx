@@ -25,6 +25,7 @@ import {
   ShieldIcon,
   MinusIcon,
   UserIcon,
+  WrenchIcon,
 } from "../../shared/design-system/icons/index";
 import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
@@ -47,6 +48,7 @@ import { SearchField } from "../../shared/design-system/ui/SearchField";
 import {
   allowedActions,
   changeMember,
+  MAINTAINER,
   mintInvite,
   type Action,
   type Member,
@@ -70,6 +72,12 @@ import styles from "./CommunityAdmin.module.css";
 import { DIRECT_MEMBER_ADD_ENABLED } from "./features";
 import { canShareInvite, shareInvite } from "./shareInvite";
 import { InviteLinks } from "./InviteLinks";
+import {
+  ChannelCreationUnconfirmed,
+  saveChannelCreation,
+  useChannelCreation,
+  type ChannelCreation,
+} from "./channel-creation";
 
 const DAY = 24 * 60 * 60;
 const NEVER = "never";
@@ -198,6 +206,9 @@ function Members({
   }, [members, session, profileGeneration]);
   const refresh = membership.refresh;
   const role = membershipState.role;
+  const discovery = useChannelCreation(
+    role === "owner" || role === "admin" ? community : undefined,
+  );
   const stale = !!readError;
   // No new command may start from a roster that is stale or being re-read.
   const locked = stale || refreshing;
@@ -298,14 +309,34 @@ function Members({
     !!pending &&
     !!target &&
     !locked &&
-    allowedActions(role, target, target.pubkey === viewer).includes(
-      pending.action,
-    );
+    allowedActions(
+      role,
+      target,
+      target.pubkey === viewer,
+      discovery.supportsMaintainerGrants,
+    ).includes(pending.action);
   const verb = {
     promote: "Make admin",
     demote: "Make member",
+    "appoint-maintainer": "Make maintainer",
+    "remove-maintainer": "Remove maintainer",
     remove: "Remove",
   } as const;
+  const change = (member: Member, action: Action): MemberChange =>
+    action === "remove"
+      ? { action: "remove", pubkey: member.pubkey }
+      : action === "appoint-maintainer" || action === "remove-maintainer"
+        ? {
+            action: "grant",
+            pubkey: member.pubkey,
+            grant: MAINTAINER,
+            enabled: action === "appoint-maintainer",
+          }
+        : {
+            action: "role",
+            pubkey: member.pubkey,
+            role: action === "promote" ? "admin" : "member",
+          };
   return (
     <MembershipContent
       selectedMethod={selectedMethod}
@@ -328,6 +359,11 @@ function Members({
         </p>
       )}
       <div className="flex flex-col gap-4">
+        <ChannelCreationSetting
+          community={community}
+          disabled={locked || busy}
+          discovery={discovery}
+        />
         <div className={styles.searchControls}>
           <div className="min-w-0 flex-1">
             <SearchField
@@ -348,7 +384,12 @@ function Members({
               // A stale list must not offer another destructive command.
               const actions = stale
                 ? []
-                : allowedActions(role, member, member.pubkey === viewer);
+                : allowedActions(
+                    role,
+                    member,
+                    member.pubkey === viewer,
+                    discovery.supportsMaintainerGrants,
+                  );
               const label = name(member.pubkey);
               const picture = profiles.get(member.pubkey)?.picture;
               return (
@@ -366,6 +407,9 @@ function Members({
                       )}
                       {member.role === "admin" && (
                         <ShieldIcon className="shrink-0 text-accent" />
+                      )}
+                      {member.grants.includes(MAINTAINER) && (
+                        <WrenchIcon className="shrink-0 text-subtle" />
                       )}
                     </p>
                   </div>
@@ -392,8 +436,10 @@ function Members({
                                   <ShieldIcon size={14} />
                                 ) : action === "demote" ? (
                                   <UserIcon size={14} />
-                                ) : (
+                                ) : action === "remove" ? (
                                   <MinusIcon size={14} />
+                                ) : (
+                                  <WrenchIcon size={14} />
                                 )}
                               </MenuIcon>
                               {verb[action]}
@@ -405,6 +451,7 @@ function Members({
                   )}
                   <span className="shrink-0 text-caption text-subtle">
                     {member.role[0]?.toUpperCase() + member.role.slice(1)}
+                    {member.grants.includes(MAINTAINER) ? " · Maintainer" : ""}
                     {member.pubkey === viewer ? " · You" : ""}
                   </span>
                 </li>
@@ -428,7 +475,11 @@ function Members({
                 ? "They lose access to this community until they are invited again."
                 : pending.action === "promote"
                   ? "Admins can invite people and remove members."
-                  : "They will no longer be able to invite people or manage members."
+                  : pending.action === "appoint-maintainer"
+                    ? "Maintainers can create channels when creation is limited, and mark channels as official."
+                    : pending.action === "remove-maintainer"
+                      ? "They will no longer be able to mark official channels, or create channels when creation is limited."
+                      : "They will no longer be able to invite people or manage members."
           }
           pending={busy}
           initialFocus={pending.action === "remove" ? undefined : proceed}
@@ -446,16 +497,7 @@ function Members({
                 loading={busy}
                 disabled={busy || !confirmable}
                 onClick={() =>
-                  void apply(
-                    pending.action === "remove"
-                      ? { action: "remove", pubkey: pending.member.pubkey }
-                      : {
-                          action: "role",
-                          pubkey: pending.member.pubkey,
-                          role:
-                            pending.action === "promote" ? "admin" : "member",
-                        },
-                  )
+                  void apply(change(pending.member, pending.action))
                     .then(() => setPending(null))
                     .catch(() => setPending(null))
                 }
@@ -467,6 +509,83 @@ function Members({
         />
       )}
     </MembershipContent>
+  );
+}
+
+const CREATION: readonly { value: ChannelCreation; label: string }[] = [
+  { value: "members", label: "Everyone" },
+  { value: "maintainers", label: "Maintainers and admins" },
+];
+
+/** Owner/admin choice of who creates shared channels; DMs and chats stay open to all. */
+function ChannelCreationSetting({
+  community,
+  disabled,
+  discovery,
+}: {
+  community: string;
+  disabled: boolean;
+  discovery: ReturnType<typeof useChannelCreation>;
+}) {
+  const { policy, supportsPolicyEdits, readError, retry } = discovery;
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<{
+    message: string;
+    requested?: ChannelCreation;
+  }>();
+  if (error?.requested && supportsPolicyEdits && policy === error.requested) {
+    setError(undefined);
+  }
+  const choose = async (next: string) => {
+    if (disabled || !supportsPolicyEdits || next === policy || saving) return;
+    setSaving(true);
+    setError(undefined);
+    try {
+      await saveChannelCreation(community, next as ChannelCreation);
+    } catch (reason) {
+      setError({
+        message: message(reason),
+        ...(reason instanceof ChannelCreationUnconfirmed
+          ? { requested: reason.requested }
+          : {}),
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <div>
+      <div className="flex items-center justify-between gap-4">
+        <span className="text-body-sm">Who can create channels</span>
+        <Choice
+          label="Choose who can create channels"
+          value={policy ?? ""}
+          options={CREATION}
+          onChange={(next) => void choose(next)}
+          disabled={disabled || saving || !supportsPolicyEdits}
+        />
+      </div>
+      <p className="m-0 text-caption text-subtle">
+        Everyone can still start DMs and chats.
+      </p>
+      {(readError || error?.requested) && (
+        <div>
+          {readError && (
+            <p role="status" className="m-0 text-body-sm">
+              {readError}
+            </p>
+          )}
+          <Button variant="ghost" size="sm" onClick={() => void retry()}>
+            Retry reading channel policy
+          </Button>
+        </div>
+      )}
+      {error && (
+        <p role="alert" className="m-0 text-body-sm">
+          {error.message}
+        </p>
+      )}
+    </div>
   );
 }
 

@@ -17,6 +17,7 @@ import type {
   ChannelMessage,
   ChannelQueries,
   ChannelSummary,
+  OfficialChannels,
   PublicChannelSearch,
   ChannelWindow,
 } from "./contracts";
@@ -41,6 +42,7 @@ import {
   tag,
   type RelayEvent,
 } from "./events";
+import { officialMetadata } from "./official";
 import { USER_STATUS_KIND } from "./user-status-policy";
 import {
   LARGE_READ_DEADLINE_MS,
@@ -253,6 +255,13 @@ const PUBLIC_CHANNEL_PAGE = 500;
 /** Channel metadata events `anyChannel` reads: room for a new owner's Solo
  * chats ahead of a first channel. */
 const ANY_CHANNEL_BATCH = 20;
+/** One bounded official-channel read; a full page may have left some out. */
+export const OFFICIAL_CHANNEL_LIMIT = 500;
+const noOfficialChannels: OfficialChannels = Object.freeze({
+  status: "unknown",
+  channels: Object.freeze([]),
+});
+const RESOLVE_BATCH = 128;
 /** Rosters per member-count read: one can run to hundreds of KB. */
 const MEMBER_COUNT_CHUNK = 10;
 // One exact resolution can consume the reader's full response byte budget.
@@ -595,6 +604,18 @@ export function createChannelStore(
   const listListeners = new Set<Listener>();
   /** Directory pages and finished reads, for browsing. */
   const directoryListeners = new Set<Listener>();
+  const officialListeners = new Set<Listener>();
+  /** Official channel ids from relay-signed metadata, for this epoch. */
+  let officialSet:
+    | {
+        generation: number;
+        ids: ReadonlySet<string>;
+        snapshot: OfficialChannels;
+      }
+    | undefined;
+  let officialRead:
+    | { changed: Set<string>; controller: AbortController }
+    | undefined;
   const windowListeners = new Map<string, Set<Listener>>();
   let intent: string | undefined = options.initialChannelId;
   let current: string | undefined;
@@ -702,6 +723,7 @@ export function createChannelStore(
         old.hidden === channel.hidden &&
         old.private === channel.private &&
         old.autoJoin === channel.autoJoin &&
+        old.official === channel.official &&
         old.channelType === channel.channelType &&
         old.parentChannelId === channel.parentChannelId &&
         old.huddle === channel.huddle &&
@@ -2573,7 +2595,17 @@ export function createChannelStore(
     let discoveryChanged = false;
     const receivedAt = now();
     const removals = new Map<string, RosterRemoval>();
+    const changedOfficial = new Set<string>();
+    let heldOfficialRosterChanged = false;
     for (const event of events) {
+      const rosterId = event.kind === 39002 ? tag(event, "d") : undefined;
+      const previousRoster = rosterId
+        ? discovery.rosterVersion(rosterId)
+        : undefined;
+      const metadataId = event.kind === 39000 ? tag(event, "d") : undefined;
+      const previousMetadata = metadataId
+        ? discovery.metadataVersion(metadataId)
+        : undefined;
       if (
         persistence?.roster &&
         !cached &&
@@ -2581,15 +2613,13 @@ export function createChannelStore(
         event.pubkey === transport.relayAuthor &&
         !hasTag(event, "p", transport.viewer)
       ) {
-        const id = tag(event, "d");
-        const previous = id ? discovery.rosterVersion(id) : undefined;
         if (
-          id &&
-          previous?.id !== event.id &&
-          newer(previous, event) === event
+          rosterId &&
+          previousRoster?.id !== event.id &&
+          newer(previousRoster, event) === event
         ) {
           const { id: eventId, created_at } = event;
-          removals.set(id, {
+          removals.set(rosterId, {
             observedAt,
             version: { id: eventId, created_at },
           });
@@ -2603,11 +2633,26 @@ export function createChannelStore(
           receivedAt,
           scanObservations,
         ) || discoveryChanged;
+      if (
+        !cached &&
+        rosterId &&
+        officialSet?.ids.has(rosterId) &&
+        previousRoster?.id !== event.id &&
+        discovery.rosterVersion(rosterId)?.id === event.id
+      )
+        heldOfficialRosterChanged = true;
       if (event.kind === 39000) {
-        const id = tag(event, "d");
+        const id = metadataId;
         if (id && discovery.metadataVersion(id)?.id === event.id) {
           if (cached) pendingMetadata.add(id);
           else pendingMetadata.delete(id);
+          if (
+            !cached &&
+            previousMetadata?.id !== event.id &&
+            (officialMetadata(event) ||
+              (previousMetadata && officialMetadata(previousMetadata)))
+          )
+            changedOfficial.add(id);
         }
       }
     }
@@ -2617,7 +2662,10 @@ export function createChannelStore(
     }
     // Only a complete viewer-scoped roster read proves absence; capped reads and live traffic never revoke by omission.
     if (complete && started) {
-      discovery.retain(complete, started);
+      const restored = discovery.retain(complete, started);
+      heldOfficialRosterChanged ||= restored.some((id) =>
+        officialSet?.ids.has(id),
+      );
       coverage = undefined;
     }
     const confirmed = list.channels.filter(
@@ -2677,6 +2725,14 @@ export function createChannelStore(
     if (discovery.accessRevision !== accessRevision)
       transport.revokeAccess(commit);
     else commit();
+    if (changedOfficial.size || heldOfficialRosterChanged) {
+      for (const id of changedOfficial) officialRead?.changed.add(id);
+      if (officialSet?.generation === epoch) {
+        const ids = new Set(officialSet.ids);
+        reconcileOfficial(ids, changedOfficial);
+        holdOfficial(epoch, ids, officialSet.snapshot.status);
+      }
+    }
     // Discovery authorizes disk reuse, not speculative reads of the roster.
     // Network heads belong to explicit demand/intent and retained live catch-up.
     // Only a whole roster, saved or complete, can authorize the saved heads: a
@@ -3804,6 +3860,155 @@ export function createChannelStore(
       throw new DOMException("Stale member counts", "AbortError");
     return { counts: answer, failed };
   }
+  let nextOfficialPreview = 0;
+  async function refreshOfficialPreviews(signal: AbortSignal) {
+    const generation = epoch;
+    const previews = officialChannels().channels.filter(
+      (channel) => channel.viewerMembership?.joined === false,
+    );
+    if (!previews.length) return;
+    const start = nextOfficialPreview % previews.length;
+    const count = Math.min(previews.length, OFFICIAL_CHANNEL_LIMIT);
+    const tail = previews.slice(start, start + count);
+    const ids = [...tail, ...previews.slice(0, count - tail.length)].map(
+      ({ id }) => id,
+    );
+    nextOfficialPreview = (start + count) % previews.length;
+    for (let offset = 0; offset < ids.length; offset += RESOLVE_BATCH) {
+      if (generation !== epoch) return;
+      signal.throwIfAborted();
+      await resolve(ids.slice(offset, offset + RESOLVE_BATCH), {
+        priority: "background",
+        signal,
+      });
+    }
+  }
+  function officialChannels(): OfficialChannels {
+    return officialSet?.generation === epoch
+      ? officialSet.snapshot
+      : noOfficialChannels;
+  }
+  function isOfficial(event: RelayEvent) {
+    return (
+      officialMetadata(event) &&
+      openMetadata(event) &&
+      !hasTag(event, "archived", "true")
+    );
+  }
+  function officialChannel(id: string) {
+    const metadata = discovery?.metadataVersion(id);
+    if (!metadata || !isOfficial(metadata)) return undefined;
+    const channel = discovery?.authorized(id)
+      ? discovery.get(id)
+      : previewable(id);
+    return channel?.cached ? undefined : channel;
+  }
+  function reconcileOfficial(ids: Set<string>, changed: ReadonlySet<string>) {
+    for (const id of changed) {
+      if (officialChannel(id)) ids.add(id);
+      else ids.delete(id);
+    }
+  }
+  function holdOfficial(
+    generation: number,
+    ids: ReadonlySet<string>,
+    status: OfficialChannels["status"],
+  ) {
+    const channels = [...ids].flatMap((id) => officialChannel(id) ?? []);
+    officialSet = {
+      generation,
+      ids,
+      snapshot: Object.freeze({ status, channels: Object.freeze(channels) }),
+    };
+    notify(officialListeners);
+  }
+  /**
+   * One bounded read of the channels relay-signed metadata marks official.
+   * A complete answer replaces the held set, even with none. A full page
+   * (`OFFICIAL_CHANNEL_LIMIT`) updates only the channels it returned; the
+   * rest stay as they were. A failed read keeps the held set, marks it
+   * stale and rejects. Unjoined matches resolve to read-only previews.
+   */
+  async function readOfficial(settings?: {
+    signal?: AbortSignal | undefined;
+  }): Promise<OfficialChannels> {
+    if (disposed || !transport || !discovery || options.cachedOnly)
+      throw new Error("Relay is unavailable");
+    const relay = transport;
+    const generation = epoch;
+    settings?.signal?.throwIfAborted();
+    const previous = officialRead;
+    const request = {
+      changed: new Set<string>(),
+      controller: new AbortController(),
+    };
+    officialRead = request;
+    previous?.controller.abort();
+    const signal = settings?.signal
+      ? AbortSignal.any([settings.signal, request.controller.signal])
+      : request.controller.signal;
+    const current = () =>
+      !disposed &&
+      generation === epoch &&
+      officialRead === request &&
+      !signal.aborted;
+    const held = () =>
+      officialSet?.generation === generation
+        ? officialSet.ids
+        : new Set<string>();
+    try {
+      const events = await relay.read(
+        [
+          {
+            kinds: [39000],
+            authors: [relay.relayAuthor],
+            "#l": ["official"],
+            limit: OFFICIAL_CHANNEL_LIMIT,
+          },
+        ],
+        { signal, priority: "foreground", fresh: true },
+      );
+      if (!current())
+        throw new DOMException("Stale official channels", "AbortError");
+      const latest = latestPublicMetadata(
+        events.filter(
+          (event) => event.kind === 39000 && event.pubkey === relay.relayAuthor,
+        ),
+      );
+      const partial = events.length >= OFFICIAL_CHANNEL_LIMIT;
+      const ids = new Set(partial ? held() : []);
+      for (const [id, event] of latest) {
+        if (isOfficial(event)) ids.add(id);
+        else ids.delete(id);
+      }
+      const joinedMetadata: RelayEvent[] = [];
+      const unresolved: string[] = [];
+      for (const [id, event] of latest) {
+        if (discovery.authorized(id) && !discovery.get(id)?.cached)
+          joinedMetadata.push(event);
+        else if (isOfficial(event)) unresolved.push(id);
+      }
+      if (joinedMetadata.length) applyDiscovery(joinedMetadata);
+      for (let start = 0; start < unresolved.length; start += RESOLVE_BATCH) {
+        if (!current())
+          throw new DOMException("Stale official channels", "AbortError");
+        await resolve(unresolved.slice(start, start + RESOLVE_BATCH), {
+          signal,
+          viewerLookup: true,
+        });
+      }
+      if (!current())
+        throw new DOMException("Stale official channels", "AbortError");
+      reconcileOfficial(ids, request.changed);
+      holdOfficial(generation, ids, partial ? "partial" : "complete");
+    } catch (error) {
+      if (current()) holdOfficial(generation, held(), "stale");
+      throw error;
+    } finally {
+      if (officialRead === request) officialRead = undefined;
+    }
+    return officialChannels();
+  }
   async function searchPublic(
     query: string,
     settings?: ReadOptions & {
@@ -4214,6 +4419,7 @@ export function createChannelStore(
   }
   async function clearCache() {
     epoch++;
+    notify(officialListeners);
     cleared++;
     creationReads.clear();
     hydration = undefined;
@@ -4549,6 +4755,12 @@ export function createChannelStore(
     readDirectory,
     anyChannel,
     readMemberCounts,
+    readOfficial,
+    refreshOfficialPreviews,
+    officialChannels,
+    officialGeneration: () => epoch,
+    subscribeOfficial: (listener: Listener) =>
+      subscribe(officialListeners, listener),
     directoryComplete: () =>
       publicDirectory?.generation === epoch &&
       (publicDirectory.refresh || publicDirectory.at !== undefined),
@@ -5116,6 +5328,7 @@ export function createChannelStore(
   ) {
     const hadHydration = hydration !== undefined;
     epoch++;
+    notify(officialListeners);
     for (const [id, read] of creationReads)
       if (!read.complete || !authorized(id)) creationReads.delete(id);
     revokedEpoch = epoch;

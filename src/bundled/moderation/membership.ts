@@ -1,3 +1,4 @@
+import type { EventData } from "../../features/relay/events";
 import type { RelayData } from "../../features/relay/service";
 import { communityFromScope } from "../../features/relay/gifs";
 import {
@@ -11,6 +12,8 @@ export type MembershipSnapshot = Readonly<{
   status: "idle" | "loading" | "ready" | "error";
   members: readonly Member[] | null;
   role?: Role;
+  /** The viewer's own roster entry, with its grants. */
+  self?: Member;
   refreshing: boolean;
   error?: string;
 }>;
@@ -20,6 +23,8 @@ const initial: MembershipSnapshot = Object.freeze({
   members: null,
   refreshing: false,
 });
+const newestFirst = (a: EventData, b: EventData) =>
+  b.created_at - a.created_at || a.id.localeCompare(b.id);
 const message = (reason: unknown) =>
   reason instanceof Error ? reason.message : String(reason);
 
@@ -27,7 +32,9 @@ const message = (reason: unknown) =>
 export function createCommunityMembership(relay: RelayData) {
   let value = initial;
   let key = "";
+  let latestRoster: EventData | undefined;
   let controller: AbortController | undefined;
+  let explicitRefresh = false;
   let disposed = false;
   let demands = 0;
   let stopLive: (() => void) | undefined;
@@ -46,8 +53,25 @@ export function createCommunityMembership(relay: RelayData) {
       stopLive?.();
       stopLive = undefined;
       value = initial;
+      latestRoster = undefined;
     }
     return connection;
+  };
+  const publishRoster = (
+    event: EventData | undefined,
+    author: string,
+    viewer: string,
+    refreshing = false,
+  ) => {
+    const members = event ? membersFromSnapshot(event, author) : null;
+    if (event) latestRoster = event;
+    const self = members?.find((member) => member.pubkey === viewer);
+    publish({
+      status: "ready",
+      members,
+      ...(self ? { role: self.role, self } : {}),
+      refreshing,
+    });
   };
   const load = async (fresh: boolean, reacquired = false) => {
     const connection = current();
@@ -58,18 +82,29 @@ export function createCommunityMembership(relay: RelayData) {
       !connection.viewer
     )
       return;
+    const viewer = connection.viewer;
     if (demands && !stopLive) {
       const session = connection.session;
+      const subscribedKey = key;
       stopLive = session.subscribeLive(
         ({ events }) => {
-          if (
-            events.some(
+          if (disposed || !demands || subscribedKey !== key) return;
+          const author = session.relayAuthor;
+          if (!author) return;
+          const latest = events
+            .filter(
               (event) =>
-                event.kind === MEMBERSHIP_KIND &&
-                event.pubkey === session.relayAuthor,
+                event.kind === MEMBERSHIP_KIND && event.pubkey === author,
             )
+            .sort(newestFirst)[0];
+          if (
+            !latest ||
+            (latestRoster && newestFirst(latest, latestRoster) >= 0)
           )
-            void load(true);
+            return;
+          const confirming = explicitRefresh && value.refreshing;
+          if (!confirming) controller?.abort();
+          publishRoster(latest, author, viewer, confirming);
         },
         { replay: true },
       );
@@ -82,12 +117,14 @@ export function createCommunityMembership(relay: RelayData) {
     controller?.abort();
     const owner = new AbortController();
     controller = owner;
+    explicitRefresh = fresh;
     const capturedKey = key;
     const retained = value.status === "ready" ? value.members : null;
     publish({
       status: retained ? "ready" : "loading",
       members: retained,
       ...(value.role ? { role: value.role } : {}),
+      ...(value.self ? { self: value.self } : {}),
       refreshing: true,
     });
     try {
@@ -99,20 +136,13 @@ export function createCommunityMembership(relay: RelayData) {
         [{ kinds: [MEMBERSHIP_KIND], authors: [author], limit: 1 }],
         { fresh: true, signal: owner.signal },
       );
-      const latest = [...events].sort(
-        (a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id),
-      )[0];
-      const members = latest ? membersFromSnapshot(latest, author) : null;
       if (owner.signal.aborted || capturedKey !== key) return;
-      const role = members?.find(
-        (member) => member.pubkey === connection.viewer,
-      )?.role;
-      publish({
-        status: "ready",
-        members,
-        ...(role ? { role } : {}),
-        refreshing: false,
-      });
+      const latest = [...events].sort(newestFirst)[0];
+      if (latestRoster && (!latest || newestFirst(latest, latestRoster) > 0)) {
+        publish({ ...value, refreshing: false });
+        return;
+      }
+      publishRoster(latest, author, viewer);
     } catch (reason) {
       if (owner.signal.aborted || capturedKey !== key || disposed) return;
       if (
@@ -121,13 +151,13 @@ export function createCommunityMembership(relay: RelayData) {
         cancellationRetried !== capturedKey
       ) {
         cancellationRetried = capturedKey;
-        void load(true);
-        return;
+        return load(true);
       }
       publish({
-        status: retained ? "ready" : "error",
-        members: retained,
+        status: value.members ? "ready" : "error",
+        members: value.members,
         ...(value.role ? { role: value.role } : {}),
+        ...(value.self ? { self: value.self } : {}),
         refreshing: false,
         error: `Could not load members: ${message(reason)}`,
       });

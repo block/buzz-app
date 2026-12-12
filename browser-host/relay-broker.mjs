@@ -51,6 +51,7 @@ import {
   adminReason,
   claimReason,
   inviteListPath,
+  communitySettingsCommand,
   inviteRequest,
   memberCommand,
   revokeRequest,
@@ -463,6 +464,9 @@ async function relayAuthority(fetch, relay, signal) {
     directMessageAgents:
       Array.isArray(nip11.supported_extensions) &&
       nip11.supported_extensions.includes("buzz-dm-agents"),
+    officialChannelUpdates:
+      Array.isArray(nip11.supported_extensions) &&
+      nip11.supported_extensions.includes("buzz-official-channels"),
     // NIP-AR sync: REQ with `"artifact": "current"` keeps a set current.
     artifactSync: nip11.artifacts?.sync?.version === 1,
     artifactSummaries: nip11.artifacts?.summary?.version === 1,
@@ -1670,6 +1674,18 @@ export function relayBrokerPlugin({
                     ? info.name
                     : undefined,
                 icon: info?.icon,
+                channel_creation:
+                  info?.channel_creation === "members" ||
+                  info?.channel_creation === "maintainers"
+                    ? info.channel_creation
+                    : undefined,
+                supported_extensions:
+                  Array.isArray(info?.supported_extensions) &&
+                  info.supported_extensions.includes(
+                    "buzz-community-maintainers",
+                  )
+                    ? ["buzz-community-maintainers"]
+                    : undefined,
               });
             const gifSearchPath = relayKlipySearchPath(info);
             if (gifSearchPath)
@@ -3032,6 +3048,7 @@ export function relayBrokerPlugin({
               "/api/relay/invites",
               "/api/relay/invite-revoke",
               "/api/relay/member",
+              "/api/relay/settings",
               "/api/relay/leave",
               "/api/relay/gifs",
               "/api/relay/profile-search",
@@ -3365,7 +3382,10 @@ export function relayBrokerPlugin({
           const invite = route === "/api/relay/invite";
           const inviteList = route === "/api/relay/invites";
           const revoke = route === "/api/relay/invite-revoke";
-          const member = route === "/api/relay/member";
+          const settings = route === "/api/relay/settings";
+          // Community settings travel the member-command path: one signed
+          // owner/admin event whose receipt the relay decides.
+          const member = route === "/api/relay/member" || settings;
           const leave = route === "/api/relay/leave";
           const gifs = route === "/api/relay/gifs";
           const profileSearch = route === "/api/relay/profile-search";
@@ -3400,7 +3420,11 @@ export function relayBrokerPlugin({
                   : inviteList
                     ? undefined
                     : finalizeEvent(
-                        leave ? leaveRequestTemplate() : memberCommand(filters),
+                        leave
+                          ? leaveRequestTemplate()
+                          : settings
+                            ? communitySettingsCommand(filters)
+                            : memberCommand(filters),
                         key,
                       );
             } catch (error) {

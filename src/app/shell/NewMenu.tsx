@@ -10,6 +10,9 @@ import { useRelayConnection } from "../../features/relay/react";
 import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
 import { splitPartition } from "../../features/relay/partition";
+import { communityFromScope } from "../../features/relay/gifs";
+import type { CommunityMembership } from "../../bundled/moderation/membership";
+import { useSharedChannelCreation } from "../../bundled/moderation/channel-creation";
 import { NewWorkspace } from "../../features/solo/NewWorkspace";
 import { soloDraftInput } from "../../features/solo/SoloDraft";
 import { resumeSoloDraftTarget } from "../../features/channel-navigation/routes";
@@ -35,6 +38,8 @@ type Props = {
   relay: RelayData;
   navigator: Navigation;
   agents?: Agents | undefined;
+  /** The viewer's community roster, for the shared-channel creation policy. */
+  membership?: CommunityMembership | undefined;
   triggerContainer?: HTMLElement | null;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -63,6 +68,7 @@ function ReadyNewMenu({
   relay,
   navigator,
   agents,
+  membership,
   session,
   available,
   triggerContainer,
@@ -71,6 +77,10 @@ function ReadyNewMenu({
 }: Props & { session: RelaySession; available: boolean }) {
   const preferences = useSidebarPreferences(session.sidebarPreferences);
   const scope = splitPartition(session.scope);
+  const sharedCreation = useSharedChannelCreation(
+    communityFromScope(session.scope) ?? undefined,
+    membership,
+  );
   const [channelGroup, setChannelGroup] = useState<string>();
   const [creatingWorkspace, setCreatingWorkspace] = useState(false);
   const caret = useRef<HTMLButtonElement>(null);
@@ -176,6 +186,7 @@ function ReadyNewMenu({
           if (!next) setChannelGroup(undefined);
         }}
         session={session}
+        sharedCreation={sharedCreation}
         agents={agents}
         finalFocus={finalFocus}
         destinations={preferences.data?.sections ?? []}

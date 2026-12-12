@@ -155,7 +155,8 @@ if that desktop app is up and running.
   - **Community**: **Profile**, **Local settings** (community address,
     repositories folder, cache, **New Solo chats** lifetime), **Mobile app**
     (or **Pair mobile**) and **Leave or remove**.
-  - **Community admin**: **Membership** for owners and admins.
+  - **Community admin**: **Membership** for owners and admins: members,
+    roles, **Make maintainer** and **Who can create channels**.
   - **Buzz**: **Identity**, **Security** (desktop only), **Appearance**,
     **Notifications**, **Shortcuts**, **Agent setup**, **Decisions API**,
     **Speech to text**, **External apps** and **Software updates**. In the
@@ -344,6 +345,11 @@ if that desktop app is up and running.
 - **Channels** are open (anyone can find and join them) or private (invite
   only). The member avatars in the header manage members, access and roles.
   Archived channels are read-only, and owners and admins can unarchive them.
+  Maintainers, admins and the owner can turn on **Official channel** in a
+  public channel's details; search lists official channels for everyone.
+  When a community limits shared channel creation, only maintainers, admins and
+  the owner can create shared channels. Everyone can still create a private
+  channel for themselves and start DMs and chats.
 - **Workspaces.** Drag conversations in, or use **Move to…**. A workspace can
   set the folders and default agents for new chats started in it. Your own
   agents running on this computer can create, rename and remove workspaces,

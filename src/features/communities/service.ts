@@ -20,7 +20,10 @@ import {
   RelayPolicyError,
 } from "./destination";
 import { purgeCommunityDeviceState, type PurgeFailure } from "./device-state";
-import { fetchCommunityPresentation } from "./community-icon";
+import {
+  fetchCommunityPresentation,
+  forgetPublicRelayInfo,
+} from "./community-icon";
 import {
   emptySync,
   enqueue,
@@ -635,6 +638,7 @@ export function createCommunities(
           : {}),
       };
       presentations.delete(membership.id);
+      forgetPublicRelayInfo(membership.id);
       membershipVersions.set(
         membership.id,
         (membershipVersions.get(membership.id) ?? 0) + 1,
@@ -696,6 +700,7 @@ export function createCommunities(
       );
       // Fence metadata responses for the old membership, including remove/rejoin.
       presentations.delete(id);
+      forgetPublicRelayInfo(id);
       membershipVersions.set(id, (membershipVersions.get(id) ?? 0) + 1);
       refreshPresentation();
       closed.delete(id);

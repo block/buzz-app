@@ -163,7 +163,10 @@ export interface ReadTransport {
   ) => Promise<string>;
   readonly workflows?: WorkflowHost;
   /** Narrow lifecycle signer/publisher; never supplied to the message outbox. */
-  readonly channelLifecycle?: RelayWriter;
+  readonly channelLifecycle?: RelayWriter & {
+    /** NIP-11 advertises `buzz-official-channels` for kind:9002 Official edits. */
+    readonly officialChannelUpdates?: true;
+  };
   /** Name/about/private-only metadata writer, separate from lifecycle and outbox. */
   readonly channelDetails?: RelayWriter;
   readonly memberAdministration?: RelayWriter & {
@@ -686,6 +689,7 @@ export async function connectBrokerTransport(
     channelKit?: boolean;
     channelIdentity?: boolean;
     soloMemberRoleUpdates?: boolean;
+    officialChannelUpdates?: boolean;
     searchSort?: boolean;
     directMessageAgents?: boolean;
     searchFrom?: boolean;
@@ -1428,7 +1432,14 @@ export async function connectBrokerTransport(
         }
       : {}),
     ...(session.channelLifecycle === true
-      ? { channelLifecycle: routeWriter("channel-lifecycle") }
+      ? {
+          channelLifecycle: {
+            ...routeWriter("channel-lifecycle"),
+            ...(session.officialChannelUpdates === true
+              ? { officialChannelUpdates: true as const }
+              : {}),
+          },
+        }
       : {}),
     ...(session.identityArchives === true
       ? { identityArchive: routeWriter("identity-archive") }

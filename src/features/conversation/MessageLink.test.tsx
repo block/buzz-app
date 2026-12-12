@@ -332,6 +332,47 @@ it("keeps ordinary desktop clicks in the pane", () => {
   expect(invoke).not.toHaveBeenCalled();
 });
 
+const spotifyTrackId = "6rqhFgbbKwnb9MLmUQDhG6";
+const spotifyTrack = `https://open.spotify.com/intl-de/track/${spotifyTrackId}?si=share`;
+
+it("opens a Spotify track in the installed app from an ordinary Mac click", () => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  const invoke = desktopOpener();
+  const { anchor, onOpenLink } = mount(spotifyTrack);
+
+  fireEvent.click(anchor);
+
+  expect(invoke).toHaveBeenCalledExactlyOnceWith(
+    "open_spotify_track",
+    { trackId: spotifyTrackId },
+    undefined,
+  );
+  expect(onOpenLink).not.toHaveBeenCalled();
+  expect(anchor).toHaveAttribute("href", spotifyTrack);
+});
+
+it("opens the original Spotify link in the pane when the installed app cannot open it", async () => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  const invoke = desktopOpener();
+  invoke.mockRejectedValueOnce("Spotify unavailable");
+  const { anchor, onOpenLink } = mount(spotifyTrack);
+
+  fireEvent.click(anchor);
+
+  await waitFor(() => expect(onOpenLink).toHaveBeenCalledWith(spotifyTrack));
+});
+
+it("keeps Spotify links in the web pane outside the Mac desktop app", () => {
+  const invoke = desktopOpener();
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+  const { anchor, onOpenLink } = mount(spotifyTrack);
+
+  fireEvent.click(anchor);
+
+  expect(onOpenLink).toHaveBeenCalledWith(spotifyTrack);
+  expect(invoke).not.toHaveBeenCalled();
+});
+
 it("reports a failed desktop browser open and clears the error on retry", async () => {
   const invoke = desktopOpener();
   invoke.mockRejectedValueOnce("Browser unavailable");

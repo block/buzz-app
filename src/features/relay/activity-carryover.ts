@@ -1,0 +1,422 @@
+/**
+ * The one-time move from NIP-RS to the relay's read state, per
+ * `docs/buzz-v1-activity.md` "Moving over from NIP-RS" in block/buzz: mutes
+ * first (one `set_state` each), then one `carry_unread` for every channel and
+ * listed thread NIP-RS shows as unread. Every other intent waits in the store
+ * until both have a known outcome for every scope.
+ */
+
+import type { ActivityTarget, IntentOutcome, ReadIntent } from "./activity-api";
+import type { ActivityState, ActivityStore } from "./activity-store";
+import {
+  effectiveFrontier,
+  overrideActive,
+  ownValue,
+  type ReadState,
+} from "./read-state-model";
+import type { ReadSyncSnapshot } from "./read-state";
+import { rowUnread, type UnreadCapability } from "./unread";
+
+/** Each request is retried this many times before the move waits for the
+ * next trigger (a `since` read) to try again. */
+const ATTEMPTS = 3;
+
+export type CarryoverSource = Readonly<{
+  /** The NIP-RS capability itself, never the relay overlay. */
+  base: UnreadCapability;
+  /** NIP-RS read positions and channel unread overrides as loaded. */
+  readState(): ReadState;
+  /** Channels the viewer is a member of and the sidebar lists. */
+  channels(): readonly Readonly<{ id: string; dm: boolean }>[];
+  /** A complete roster read has committed, so `channels` is membership the
+   * repair reads, not a saved copy it cannot. */
+  confirmed(): boolean;
+  /** Channels muted in synced sidebar preferences; undefined until known. */
+  muted(): ReadonlySet<string> | undefined;
+}>;
+
+const SETTLED: ReadonlySet<ReadSyncSnapshot["status"]> = new Set([
+  "local",
+  "pending",
+  "accepted",
+  "reconciled",
+]);
+
+/** NIP-RS has fetched and decrypted its state, or confirmed it has none: a
+ * fetch has enumerated it (`completeness`). A failed or timed-out fetch is
+ * not "none", and neither is `pending` from a local mark made before any
+ * fetch landed: keep holding until a fetch succeeds. */
+export function nipRsSettled(sync: ReadSyncSnapshot) {
+  if (sync.capability === "unsupported") return true;
+  return SETTLED.has(sync.status) && sync.completeness !== "unknown";
+}
+
+/** The relay lists this conversation. */
+const listed = (rows: ActivityState["rows"], id: string) =>
+  ["channel", "dm", "solo"].some((name) => rows.has(`${name}:${id}`));
+
+/** Whether NIP-RS stores any read position or unread override at all. With
+ * none, nothing can be carried, whatever the evidence shows. */
+const storesAny = (state: ReadState) =>
+  Object.keys(state.frontiers).length > 0 ||
+  Object.keys(state.overrides).length > 0;
+
+/** NIP-RS evidence can decide every channel the relay lists: none is stale,
+ * and a repair has sampled each since evidence was last emptied. A channel
+ * with no evidence at all is decided once the repair has sampled others: it
+ * found nothing there. Missing evidence reads as read, and a settled
+ * carryover is final, so until then nothing is carried. */
+export function evidenceReady(source: CarryoverSource, store: ActivityStore) {
+  if (!storesAny(source.readState())) return true;
+  const rows = store.snapshot().rows;
+  const snapshots = source
+    .channels()
+    .filter(({ id }) => listed(rows, id))
+    .map(({ id }) => source.base.snapshot({ kind: "channel", channelId: id }));
+  if (snapshots.some((snapshot) => snapshot.freshness === "stale"))
+    return false;
+  const sampled = snapshots.some((snapshot) => snapshot.sampled);
+  return snapshots.every(
+    (snapshot) =>
+      snapshot.sampled || (sampled && snapshot.coverage === "unknown"),
+  );
+}
+
+/** Whether NIP-RS stores anything for this channel. A channel with no stored
+ * state counts as unread under NIP-RS, which must never be carried. */
+function channelStored(state: ReadState, channelId: string) {
+  const frontier = ownValue(state.frontiers, channelId);
+  return (
+    frontier !== undefined ||
+    overrideActive(ownValue(state.overrides, channelId), frontier)
+  );
+}
+
+/** The `carry_unread` intents for what NIP-RS shows as unread now: listed
+ * channels, and listed threads, that have stored state and a relay row. */
+export function carryIntents(
+  source: CarryoverSource,
+  store: ActivityStore,
+): ReadIntent[] {
+  const state = source.readState();
+  const muted = source.muted() ?? new Set<string>();
+  const rows = store.snapshot().rows;
+  return source.channels().flatMap(({ id: channelId, dm }) => {
+    if (!listed(rows, channelId)) return [];
+    const snapshot = source.base.snapshot({ kind: "channel", channelId });
+    const carried =
+      channelStored(state, channelId) &&
+      rowUnread(snapshot, dm, muted.has(channelId));
+    return [
+      ...(carried ? [carryUnread({ channelId })] : []),
+      ...threadCarries(source.base, state, rows, channelId),
+    ];
+  });
+}
+
+const carryUnread = (target: ActivityTarget): ReadIntent => ({
+  type: "carry_unread",
+  target,
+});
+
+/** A channel's listed threads with unread replies and stored state. */
+function threadCarries(
+  base: UnreadCapability,
+  state: ReadState,
+  rows: ActivityState["rows"],
+  channelId: string,
+) {
+  return (base.activity(channelId).items ?? [])
+    .filter(
+      (item) =>
+        item.unreadCount > 0 &&
+        rows.has(`thread:${item.rootId}`) &&
+        effectiveFrontier(state, `thread:${item.rootId}`, channelId) !==
+          undefined,
+    )
+    .map((item) => carryUnread({ channelId, rootId: item.rootId }));
+}
+
+/** `set_state muted` for each conversation muted in preferences that the
+ * relay lists and does not yet show muted. */
+export function muteIntents(
+  muted: ReadonlySet<string>,
+  store: ActivityStore,
+): ReadIntent[] {
+  return [...store.snapshot().rows.values()]
+    .filter(
+      (row) => row.kind !== "thread" && muted.has(row.channelId) && !row.muted,
+    )
+    .map((row) => ({
+      type: "set_state",
+      target: { channelId: row.channelId },
+      state: "muted",
+    }));
+}
+
+/** Sends `intents`, re-sending only those whose outcome is unknown, until
+ * every outcome is known or the attempts run out. True when all are known. */
+async function settle(store: ActivityStore, intents: readonly ReadIntent[]) {
+  let left = intents;
+  for (let attempt = 0; attempt < ATTEMPTS && left.length; attempt++) {
+    const outcomes: readonly IntentOutcome[] = await store.carry(left);
+    left = left.filter((_, index) => outcomes[index] === "unknown");
+  }
+  return !left.length;
+}
+
+/** The sidebar mutes, once the move can run: the relay list has loaded,
+ * NIP-RS has settled and the mutes are known. Undefined until then. */
+function readyMutes(source: CarryoverSource, store: ActivityStore) {
+  if (store.snapshot().status !== "ready") return;
+  if (!nipRsSettled(source.base.sync())) return;
+  return source.muted();
+}
+
+/** The first wait after a move whose outcomes stayed unknown, doubling up
+ * to `CARRY_BACKOFF_MAX_MS`, so a relay that keeps failing writes is not
+ * asked again on every read. */
+const CARRY_BACKOFF_MS = 2000;
+const CARRY_BACKOFF_MAX_MS = 5 * 60_000;
+/** How many attempts in a row the move waits for evidence before carrying
+ * what it shows. They back off on their own count, apart from failed
+ * writes, so the wait is about 7 to 13 minutes with jitter; counted as
+ * attempts, a sleep or an offline stretch counts once. Until it settles
+ * every mark is held, so evidence that cannot recover (a repair past its
+ * capacity stays stale until a manual refresh) must not hold them for
+ * good. */
+const CARRY_EVIDENCE_ATTEMPTS = 10;
+
+/** True when every mute and carry outcome is known and both are settled,
+ * or when the move waits for a trigger (the roster, NIP-RS or the mutes).
+ * False backs off: an outcome stayed unknown. "evidence" backs off too: the
+ * repair has not sampled what the carryover needs. Once `proceed` says
+ * evidence has been unready for `CARRY_EVIDENCE_ATTEMPTS` in a row, it
+ * carries what evidence shows. */
+async function move(
+  source: CarryoverSource,
+  store: ActivityStore,
+  proceed: (ready: boolean) => boolean,
+) {
+  await source.base.ensure().catch(() => {});
+  const muted = readyMutes(source, store);
+  if (!muted) return true;
+  if (!store.snapshot().mutesMoved) {
+    if (!(await settle(store, muteIntents(muted, store)))) return false;
+    store.settleMutes();
+  }
+  if (!source.confirmed()) return true;
+  if (!proceed(evidenceReady(source, store))) return "evidence";
+  if (!(await settle(store, carryIntents(source, store)))) return false;
+  store.settleCarryover();
+  return true;
+}
+
+/** The wait before retry `failures` (from 0): doubling from 2 s up to
+ * 5 minutes, with jitter so many clients don't retry together. */
+function carryBackoff(failures: number, random: () => number) {
+  return (
+    Math.min(CARRY_BACKOFF_MAX_MS, CARRY_BACKOFF_MS * 2 ** failures) *
+    (0.5 + random() / 2)
+  );
+}
+
+/** The move has not happened yet, and can run now. */
+const due = (source: CarryoverSource, store: ActivityStore) =>
+  !store.snapshot().carried && !!readyMutes(source, store);
+
+/** Whether the move may go on: true when evidence is ready, or has stayed
+ * unready for `CARRY_EVIDENCE_ATTEMPTS` attempts in a row. */
+function evidenceWait() {
+  let unready = 0;
+  return {
+    proceed(ready: boolean) {
+      unready = ready ? 0 : unready + 1;
+      return ready || unready >= CARRY_EVIDENCE_ATTEMPTS;
+    },
+    /** Unready attempts in a row so far. */
+    unready: () => unready,
+  };
+}
+
+/** Runs the move once it can: the relay list has loaded, NIP-RS has
+ * settled, sidebar mutes are known, a complete roster read has confirmed
+ * membership, and the NIP-RS repair has sampled what it shows (or has
+ * stayed unready for `CARRY_EVIDENCE_ATTEMPTS` attempts in a row). Safe to
+ * call again on every trigger; it does nothing once done, one run at a
+ * time, and waits out a backoff after a run that failed. */
+export function createCarryover(
+  source: CarryoverSource,
+  store: ActivityStore,
+  random: () => number = Math.random,
+) {
+  let running: Promise<void> | undefined;
+  let failures = 0;
+  let waiting: ReturnType<typeof setTimeout> | undefined;
+  let closed = false;
+  const evidence = evidenceWait();
+  const backoff = (moved: false | "evidence") =>
+    moved === "evidence"
+      ? carryBackoff(evidence.unready() - 1, random)
+      : carryBackoff(failures++, random);
+  async function attempt() {
+    if (!due(source, store)) return;
+    const moved = await move(source, store, evidence.proceed);
+    if (moved === true || closed) return;
+    waiting = setTimeout(() => {
+      waiting = undefined;
+      void carryover.run();
+    }, backoff(moved));
+  }
+  const carryover = {
+    run() {
+      if (closed || waiting) return Promise.resolve();
+      running ??= attempt().finally(() => (running = undefined));
+      return running;
+    },
+    dispose() {
+      closed = true;
+      clearTimeout(waiting);
+    },
+  };
+  return carryover;
+}
+
+/** After mutes have moved, a mute or unmute in sidebar preferences is sent
+ * as `set_state` too. The preference is still written, so the NIP-RS path
+ * keeps working; the relay never writes back to it here. The baseline is
+ * what the relay has a known outcome for: a change whose outcome is unknown
+ * is sent again after a backoff, and one more trigger meanwhile waits for it. */
+export function followMutes(
+  store: ActivityStore,
+  muted: () => ReadonlySet<string> | undefined,
+  random: () => number = Math.random,
+) {
+  const follower = new MuteFollower(store, muted, random);
+  return Object.assign(follower.follow, {
+    dispose: () => follower.dispose(),
+  });
+}
+
+class MuteFollower {
+  private last: ReadonlySet<string> | undefined;
+  private running = false;
+  private again = false;
+  private failures = 0;
+  private waiting: ReturnType<typeof setTimeout> | undefined;
+  private closed = false;
+
+  constructor(
+    private readonly store: ActivityStore,
+    private readonly muted: () => ReadonlySet<string> | undefined,
+    private readonly random: () => number,
+  ) {
+    this.last = muted();
+  }
+
+  follow = () => {
+    if (this.closed || this.waiting) return;
+    if (this.running) {
+      this.again = true;
+      return;
+    }
+    const pair = this.pair();
+    if (pair) this.start(pair.previous, pair.next);
+  };
+
+  dispose() {
+    this.closed = true;
+    clearTimeout(this.waiting);
+  }
+
+  /** The baseline and current mutes to send between, once both are known
+   * and mutes have moved. */
+  private pair() {
+    const next = this.muted();
+    if (!next) return;
+    const previous = this.last;
+    if (!previous) {
+      this.last = next;
+      return;
+    }
+    // Until the move is done, changes stay against the set it started from,
+    // so one made while it runs is sent once it has.
+    if (!this.store.snapshot().mutesMoved) return;
+    return { previous, next };
+  }
+
+  private start(previous: ReadonlySet<string>, next: ReadonlySet<string>) {
+    this.running = true;
+    void this.send(previous, next).finally(() => {
+      this.running = false;
+      if (!this.again) return;
+      this.again = false;
+      this.follow();
+    });
+  }
+
+  private async send(previous: ReadonlySet<string>, next: ReadonlySet<string>) {
+    const changes = muteChanges(previous, next);
+    if (!changes.length) {
+      this.failures = 0;
+      return;
+    }
+    const outcomes = await this.store.carry(changes).catch(() => []);
+    if (this.closed) return;
+    this.last = knownMutes(previous, changes, outcomes);
+    if (sameSet(this.last, next)) {
+      this.failures = 0;
+      return;
+    }
+    this.waiting = setTimeout(
+      () => {
+        this.waiting = undefined;
+        this.follow();
+      },
+      carryBackoff(this.failures++, this.random),
+    );
+  }
+}
+
+type SetState = Extract<ReadIntent, { type: "set_state" }>;
+
+/** The muted set the relay has a known outcome for: `previous` with each
+ * change applied whose outcome came back, leaving out unknown ones. */
+function knownMutes(
+  previous: ReadonlySet<string>,
+  changes: readonly SetState[],
+  outcomes: readonly (IntentOutcome | undefined)[],
+): ReadonlySet<string> {
+  const known = new Set(previous);
+  changes.forEach((change, index) => {
+    const outcome = outcomes[index];
+    if (!outcome || outcome === "unknown") return;
+    if (change.state === "muted") known.add(change.target.channelId);
+    else known.delete(change.target.channelId);
+  });
+  return known;
+}
+
+function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>) {
+  return a.size === b.size && [...b].every((id) => a.has(id));
+}
+
+/** `set_state` for each channel muted or unmuted between two sets. */
+function muteChanges(
+  previous: ReadonlySet<string>,
+  next: ReadonlySet<string>,
+): SetState[] {
+  const state = (channelId: string, value: "muted" | "default") => ({
+    type: "set_state" as const,
+    target: { channelId },
+    state: value,
+  });
+  return [
+    ...[...next]
+      .filter((id) => !previous.has(id))
+      .map((id) => state(id, "muted")),
+    ...[...previous]
+      .filter((id) => !next.has(id))
+      .map((id) => state(id, "default")),
+  ];
+}

@@ -85,6 +85,14 @@ import { createTyping } from "./typing";
 import { validTypingTemplate } from "./typing-protocol";
 import { workflowOwner } from "./workflow-attribution";
 import { createUnread } from "./unread";
+import {
+  browserActivityStorage,
+  createActivityStore,
+  type ActivityStorage,
+} from "./activity-store";
+import { createActivityUnread } from "./activity-unread";
+import { bindRelayActivity } from "./activity-binding";
+import { viewerMember } from "./membership";
 import type { SnapshotRead } from "../agents/agent-config-artifacts";
 
 import { createInboxFeed } from "./inbox-feed";
@@ -281,6 +289,8 @@ export function createRelaySession(
     outboxStorage?: OutboxStorage;
     ownerMentionStore?: ReturnType<typeof createOwnerMentionStore>;
     readStateStorage?: ReadStateStorage;
+    /** Where the relay's `/buzz/v1` activity list is kept across restarts. */
+    activityStorage?: ActivityStorage;
     /** The device-local follow choices imported once into sync. */
     threadFollows?: ThreadFollowStorage;
     readPublisherLock?: ReadPublisherLock;
@@ -1202,6 +1212,7 @@ export function createRelaySession(
           threadFollows.accept(visible);
           unread.accept(visible);
           localEpoch++;
+          if (incomingPhase === "live") relayBinding?.live(visible);
           // The outbox matches exact local IDs. An own workflow-deletion echo
           // can acknowledge delivery without entering retained views or watches.
           writes?.observe([
@@ -1657,6 +1668,24 @@ export function createRelaySession(
     follows: threadFollows,
   });
   unreadRevision = unread.eventsRevision;
+  // The relay's read state, when it serves `/buzz/v1`: row state comes from
+  // it, message display stays with NIP-RS evidence. Otherwise unchanged.
+  const relayActivity = transport?.activityApi
+    ? createActivityStore({
+        host: transport.activityApi,
+        storage: options.activityStorage ?? browserActivityStorage(readScope),
+      })
+    : undefined;
+  const unreadCapability = relayActivity
+    ? createActivityUnread({
+        base: unread.capability,
+        store: relayActivity,
+        viewer: transport?.viewer ?? "",
+        event: unread.event,
+      })
+    : unread.capability;
+  /** Set once sidebar preferences exist, below. */
+  let relayBinding: ReturnType<typeof bindRelayActivity> | undefined;
   const inboxFeed = createInboxFeed({
     reactionReader: {
       read: (filters, settings) =>
@@ -3433,7 +3462,12 @@ export function createRelaySession(
       profiles.queries,
       identityNames,
     ),
-    unread: unread.capability,
+    unread: unreadCapability,
+    /** The relay's `/buzz/v1` list and totals; absent on a relay without it. */
+    relayActivity: relayActivity && {
+      snapshot: relayActivity.snapshot,
+      subscribe: relayActivity.subscribe,
+    },
     sidebarPreferences: sidebarPreferences.queries,
     /** The account's saved main agent, shared by every install. */
     mainAgent,
@@ -4479,6 +4513,47 @@ export function createRelaySession(
     }
   };
   const stopWarmPreferences = sidebarPreferences.queries.subscribe(warmRoster);
+  const mutedPreference = () => {
+    const preferences = sidebarPreferences.queries.snapshot();
+    // A relay without sidebar preferences has no mutes to move.
+    if (preferences.status === "unsupported") return new Set<string>();
+    return preferences.status === "ready" && !preferences.cached
+      ? new Set(preferences.data?.muted ?? [])
+      : undefined;
+  };
+  relayBinding =
+    relayActivity &&
+    bindRelayActivity({
+      store: relayActivity,
+      viewer: transport?.viewer ?? "",
+      source: {
+        base: unread.capability,
+        readState: () => reads.state(),
+        muted: mutedPreference,
+        channels: () =>
+          channels.queries
+            .list()
+            .channels.filter(
+              (channel) =>
+                !channel.huddle &&
+                !channel.archived &&
+                (channel.channelType === "dm" || !channel.hidden) &&
+                viewerMember(channel, transport?.viewer ?? ""),
+            )
+            .map((channel) => ({
+              id: channel.id,
+              dm: channel.channelType === "dm",
+            })),
+        // Until a complete roster read commits, membership may be the saved
+        // copy, which the unread repair cannot read.
+        confirmed: () => channels.queries.list().rosterAsOf !== undefined,
+      },
+      subscribeRoster: channels.queries.subscribeList,
+      subscribeMuted: sidebarPreferences.queries.subscribe,
+    });
+  lifetime.signal.addEventListener("abort", () => relayBinding?.dispose(), {
+    once: true,
+  });
   // Starred-first warming needs the account preferences without waiting for
   // the sidebar page to mount and observe them.
   if (options.warm) void sidebarPreferences.queries.ensure();
@@ -4572,6 +4647,9 @@ export function createRelaySession(
       sidebarPreferences.reconnect(continuous);
       scheduledSends?.reconnected();
       repairUnread(continuous);
+      // The relay's list reads `since` on every reconnect: a resumed
+      // stream's replay never reaches its rows.
+      relayBinding?.reconnect();
       // Only while this same connection is still up.
       if (generation === liveGeneration && memoryConnected)
         void (continuous ? reminders?.resume() : reminders?.recover());
@@ -5078,6 +5156,7 @@ export function createRelaySession(
         localEpoch++;
         resumes.clear();
         unread.clear();
+        relayActivity?.clear();
         inboxFeed.clear();
         requests.invalidate();
         retireBackoffs();

@@ -1,0 +1,123 @@
+/** Test support: a relay that serves `/buzz/v1` from scripted answers, and
+ * the wire rows it returns. */
+
+import type { ActivityApiHost } from "./activity-api";
+import type { ActivityStorage } from "./activity-store";
+
+export const CHANNEL = "a5f83450-f4a9-41a6-8190-73d99d534a8e";
+export const DM = "0d1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+export const ROOT = "d".repeat(64);
+export const OTHER = "6".repeat(64);
+export const ME = "8".repeat(64);
+export const hex = (digit: string) => digit.repeat(64);
+
+type WireRow = Record<string, unknown>;
+
+export function conversationRow(
+  id: string,
+  fields: Partial<{
+    kind: string;
+    unread: boolean;
+    muted: boolean;
+    preview: string;
+  }> = {},
+): WireRow {
+  return {
+    kind: fields.kind ?? "channel",
+    id,
+    channel_id: id,
+    at: 1796742805,
+    preview: {
+      id: fields.preview ?? hex("a"),
+      pubkey: OTHER,
+      created_at: 1796742805,
+    },
+    unread: fields.unread ?? true,
+    state: fields.muted ? "muted" : "default",
+  };
+}
+
+export function threadRow(
+  root: string,
+  channel: string,
+  fields: Partial<{ unread: boolean; preview: string }> = {},
+): WireRow {
+  return {
+    kind: "thread",
+    id: root,
+    channel_id: channel,
+    root_id: root,
+    at: 1796742805,
+    preview: {
+      id: fields.preview ?? hex("b"),
+      pubkey: OTHER,
+      created_at: 1796742805,
+    },
+    unread: fields.unread ?? true,
+    state: "default",
+  };
+}
+
+export const totals = (
+  fields: Partial<
+    Record<"channel" | "dm" | "solo" | "thread" | "mention", number>
+  > = {},
+) => ({ channel: 0, dm: 0, solo: 0, thread: 0, mention: 0, ...fields });
+
+type Answer = Readonly<{
+  status?: number;
+  body?: unknown;
+  headers?: Record<string, string>;
+}>;
+export type Sent = Readonly<{ path: string; body: unknown }>;
+
+/** Answers each request with the next scripted answer for its kind (`read`
+ * or `write`); a missing answer is a 500. `sent` logs every request. */
+export function scriptedRelay() {
+  const sent: Sent[] = [];
+  const answers = { read: [] as Answer[], write: [] as Answer[] };
+  const host: ActivityApiHost = {
+    async request(path, body) {
+      sent.push({ path, body });
+      const answer = answers[body === undefined ? "read" : "write"].shift();
+      return new Response(JSON.stringify(answer?.body ?? {}), {
+        status: answer ? (answer.status ?? 200) : 500,
+        headers: answer?.headers ?? {},
+      });
+    },
+  };
+  return {
+    host,
+    sent,
+    read(body: unknown, extra: Omit<Answer, "body"> = {}) {
+      answers.read.push({ ...extra, body });
+    },
+    write(body: unknown, extra: Omit<Answer, "body"> = {}) {
+      answers.write.push({ ...extra, body });
+    },
+    writes: () => sent.filter((request) => request.body !== undefined),
+    reads: () => sent.filter((request) => request.body === undefined),
+  };
+}
+
+/** Writes this many outcomes, each `applied`, with these rows. */
+export const applied = (count: number, rows: WireRow[] = []) => ({
+  outcomes: Array.from({ length: count }, () => "applied"),
+  rows,
+});
+
+export function memoryStorage(initial?: unknown): ActivityStorage & {
+  value: unknown;
+} {
+  const storage = {
+    value: initial,
+    load: () => storage.value,
+    save: (value: unknown) => {
+      storage.value = JSON.parse(JSON.stringify(value));
+    },
+    clear: () => {
+      storage.value = undefined;
+    },
+  };
+  return storage;
+}

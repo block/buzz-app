@@ -92,6 +92,7 @@ import { AgentSaveButton } from "./AgentSaveButton";
 import { useOpenTranscript } from "./OpenedConversation";
 import { TranscriptPanel } from "./TranscriptPanel";
 import { isBundledOwner } from "../../plugins/provenance";
+import { confirmSentOnce } from "./confirm-sent-once";
 import {
   awaitRecommendation,
   candidatesFor,
@@ -2585,6 +2586,11 @@ export class AgentsService extends Service implements Agents {
         release,
       };
     });
+  }
+  confirmSentOnce(
+    input: Parameters<NonNullable<Agents["confirmSentOnce"]>>[0],
+  ) {
+    return confirmSentOnce(this.ctx, this.native?.confirmSentOnce, input);
   }
   addInstructions(instructions: AgentInstructions) {
     // What is checked is what is kept, whatever the object does later.

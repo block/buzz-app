@@ -50,6 +50,17 @@ export type ManagedAttachment = Readonly<{
 export type PublishOptions = Readonly<{
   managedAttachments?: readonly ManagedAttachment[];
 }>;
+export type SendOnceInput = Readonly<{
+  operation_id: string;
+  channel: string;
+  text: string;
+}>;
+export type SendOnceReceipt = Readonly<
+  | { status: "confirmed" | "expired"; event_id: string }
+  | { status: "conflict" }
+  | { status: "unconfirmed"; event_id: string | null }
+  | { status: "rejected"; event_id: string; reason: string }
+>;
 export type Filter = Readonly<Record<string, unknown>>;
 /** The community's description of an uploaded blob. */
 export type Upload = Readonly<{
@@ -207,6 +218,8 @@ export interface BuzzClient {
   ): Promise<readonly BuzzEvent[] | undefined>;
   /** Signs `event` as the agent and posts it. */
   publish(event: Template, options?: PublishOptions): Promise<BuzzEvent>;
+  /** Sends or reconciles one text message using a shared operation ID. */
+  sendOnce?(input: SendOnceInput): Promise<SendOnceReceipt>;
   /** Adds a synchronous, repeatable veto before handing the event to the
    * signer. Only literal true proceeds; a throw or any other result refuses.
    * Callers requiring this check must refuse when this method is absent,

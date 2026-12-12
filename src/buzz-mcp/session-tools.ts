@@ -101,6 +101,7 @@ const SEARCHED = new Set([
   "agent_read",
   "team_read",
   "team_update",
+  "send_once",
   "pin",
   "workspace_list",
   "workspace_conversations",

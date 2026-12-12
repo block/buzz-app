@@ -2537,6 +2537,24 @@ pub(crate) async fn plugin_read(
     community: &str,
     filter: Option<serde_json::Value>,
 ) -> Result<serde_json::Value> {
+    scoped_read(host, None, community, filter).await
+}
+
+pub(crate) async fn read_as_viewer(
+    host: &IdentityHost,
+    fi: &FederatedIdentity,
+    community: &str,
+    filter: serde_json::Value,
+) -> Result<serde_json::Value> {
+    scoped_read(host, Some(fi), community, Some(filter)).await
+}
+
+async fn scoped_read(
+    host: &IdentityHost,
+    fi: Option<&FederatedIdentity>,
+    community: &str,
+    filter: Option<serde_json::Value>,
+) -> Result<serde_json::Value> {
     let (path, method) = if filter.is_some() {
         ("/query", "POST")
     } else {
@@ -2544,16 +2562,7 @@ pub(crate) async fn plugin_read(
     };
     let url = request_url(community, path, method)?;
     let body = filter.map(|filter| serde_json::json!([filter]).to_string());
-    let response = send(
-        host,
-        None,
-        url,
-        method,
-        body,
-        method == "POST",
-        MAX_RESPONSE,
-    )
-    .await?;
+    let response = send(host, fi, url, method, body, method == "POST", MAX_RESPONSE).await?;
     if !(200..300).contains(&response.status) {
         return Err("Relay read failed".into());
     }

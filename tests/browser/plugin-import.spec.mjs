@@ -798,11 +798,23 @@ publisherTest(
       marketplace.getByRole("heading", { name: "Productivity", level: 1 }),
     ).toBeVisible();
     await expect(categoryShelf).toHaveCount(0);
-    const categoryOrder = order;
+    const coreSection = marketplace.getByRole("region", {
+      name: "Core",
+      exact: true,
+    });
+    await expect(
+      coreSection.getByRole("heading", { name: "Core" }),
+    ).toBeVisible();
+    await expect(
+      categoryPage.getByRole("heading", { name: "Example Publisher Plugins" }),
+    ).toBeVisible();
+    const categoryOrder = categoryPage.getByRole("combobox", {
+      name: "Explore order",
+    });
     await expect(
       categoryPage.getByRole("searchbox", { name: "Search plugins" }),
     ).toHaveCount(0);
-    const firstCore = categoryPage
+    const firstCore = coreSection
       .getByRole("button", { name: /^View .* overview$/ })
       .first();
     await expect(firstCore).toHaveAccessibleName("View Usage overview");
@@ -812,21 +824,21 @@ publisherTest(
     await button(coreDetails, "Close").click();
     await expect(categoryOrder).toHaveText("Popularity");
     await expect(
-      categoryPage.getByRole("button", { name: /^View .* overview$/ }).nth(1),
+      categoryPage.getByRole("button", { name: /^View .* overview$/ }).first(),
     ).toHaveAccessibleName("View Planner 2 overview");
     await categoryOrder.click();
     await page
       .getByRole("option", { name: "Alphabetical", exact: true })
       .click();
     await expect(
-      categoryPage.getByRole("button", { name: /^View .* overview$/ }).nth(1),
+      categoryPage.getByRole("button", { name: /^View .* overview$/ }).first(),
     ).toHaveAccessibleName("View Another publisher plugin overview");
     await layout.getByRole("tab", { name: "Rows" }).click();
     await expect(
-      categoryPage.getByRole("button", { name: /^View .* listing$/ }).first(),
+      coreSection.getByRole("button", { name: /^View .* listing$/ }).first(),
     ).toHaveAccessibleName("View Usage listing");
     await expect(
-      button(categoryPage, "View Usage listing"),
+      button(coreSection, "View Usage listing"),
     ).toHaveAccessibleDescription(/Productivity.*Bundled.*By Buzz/);
     await expect(
       button(categoryPage, "View Another publisher plugin listing"),
@@ -834,7 +846,7 @@ publisherTest(
     await categoryOrder.click();
     await page.getByRole("option", { name: "Popularity", exact: true }).click();
     await expect(
-      categoryPage.getByRole("button", { name: /^View .* listing$/ }).nth(1),
+      categoryPage.getByRole("button", { name: /^View .* listing$/ }).first(),
     ).toHaveAccessibleName("View Planner 2 listing");
     await layout.getByRole("tab", { name: "Cards" }).click();
     await expect(

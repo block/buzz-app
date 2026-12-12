@@ -34,7 +34,6 @@ export function PluginRowContent({
   title,
   titleAccessory,
   subtitle,
-  subtitleId,
   metadata,
   icon,
   trailing,
@@ -42,7 +41,6 @@ export function PluginRowContent({
   title: ReactNode;
   titleAccessory?: ReactNode;
   subtitle?: string | undefined;
-  subtitleId?: string;
   metadata?: readonly string[] | undefined;
   icon: ReactNode;
   trailing?: ReactNode;
@@ -58,7 +56,7 @@ export function PluginRowContent({
       }
       description={
         (subtitle || !!metadata?.length) && (
-          <span id={subtitleId}>
+          <span>
             {subtitle && <span className="block truncate">{subtitle}</span>}
             {!!metadata?.length && (
               <span className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-caption text-metadata">

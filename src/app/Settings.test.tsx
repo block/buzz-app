@@ -439,7 +439,7 @@ it.each([false, true])("groups plugins (Essentials=%s)", async (essentials) => {
   expect(
     within(content).getByRole("button", { name: "View Voice Notes details" }),
   ).toHaveAccessibleDescription(
-    "Record voice notes and play them in conversations.",
+    "Record voice notes and play them in conversations. Communication, Bundled, By Buzz",
   );
   expect(
     within(content).getByRole("button", { name: "View Invoices details" }),
@@ -647,7 +647,9 @@ it("opens each plugin's existing metadata and controls in a detail aside", () =>
   const externalCard = screen.getByRole("button", {
     name: "View External helper details",
   });
-  const externalAuthor = within(externalCard).getByText("publisher-public-key");
+  const externalAuthor = within(externalCard).getByText(
+    "By publisher-public-key",
+  );
   expect(externalCard.querySelector("img")).toBeNull();
   expect(externalAuthor.parentElement?.querySelector("svg")).toBeNull();
   const rowAction = screen.getByRole("button", {
@@ -711,7 +713,7 @@ it("opens each plugin's existing metadata and controls in a detail aside", () =>
   helper.publisher = "";
   snapshot.busy = true;
   fireEvent.click(externalCard);
-  expect(within(externalCard).queryByText("publisher-public-key")).toBeNull();
+  expect(within(externalCard).queryByText(/publisher-public-key/)).toBeNull();
   expect(screen.queryByText("Unknown author")).toBeNull();
   const pending = within(
     screen.getByRole("complementary", { name: "External helper details" }),
@@ -1126,7 +1128,9 @@ it("lists Core-tagged bundled plugins in their categories and filters them like 
   const trigger = within(content).getByRole("button", {
     name: "View Agents details",
   });
-  expect(trigger).toHaveAccessibleDescription("A Core plugin.");
+  expect(trigger).toHaveAccessibleDescription(
+    "A Core plugin. Agents, Bundled, By Buzz",
+  );
   expect(trigger.querySelector("[data-category]")).toHaveAttribute(
     "data-category",
     "agents",
@@ -2909,10 +2913,10 @@ it("describes plugin rows with their supporting copy and publisher", () => {
   act(() => fixture.publish());
   expect(
     screen.getByRole("button", { name: "View Zebra external details" }),
-  ).toHaveAccessibleDescription("Works with agents publisher-key");
+  ).toHaveAccessibleDescription("Works with agents Agents, By publisher-key");
   expect(
     screen.getByRole("button", { name: "View Alphabet bundled details" }),
-  ).not.toHaveAccessibleDescription();
+  ).toHaveAccessibleDescription("Agents, Bundled, By Buzz");
 });
 
 it("restores the Plugins region when the closed detail row was filtered out", () => {

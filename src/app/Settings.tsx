@@ -1688,6 +1688,10 @@ export function Settings({
         ?.plugins.map((plugin) => ({
           ...pluginCard(plugin),
           id: plugin.manifest.id,
+          label:
+            browseView === "rows"
+              ? `View ${plugin.manifest.name} listing`
+              : `View ${plugin.manifest.name} overview`,
         }))
     : undefined;
   const bundledCards =
@@ -2066,6 +2070,7 @@ export function Settings({
           <AnimatePresence initial={false} mode="popLayout" propagate>
             {group.plugins.map((plugin) => {
               const id = plugin.manifest.id;
+              const metadata = pluginMetadata(plugin);
               const active = id === selectedPluginId;
               const access = pluginAccess(plugin);
               const accessReason = restrictedPlugin(plugin)
@@ -2098,7 +2103,12 @@ export function Settings({
                       className={styles.pluginRow}
                       data-enabled={plugin.enabled}
                       aria-label={`View ${plugin.manifest.name} details`}
-                      aria-describedby={`plugin-description-${id}`}
+                      aria-description={[
+                        plugin.manifest.description,
+                        metadata.join(", "),
+                      ]
+                        .filter(Boolean)
+                        .join(" ")}
                       aria-expanded={
                         pluginsPage
                           ? pluginProduct === `installed:${id}`
@@ -2129,8 +2139,7 @@ export function Settings({
                           )
                         }
                         subtitle={plugin.manifest.description}
-                        metadata={pluginMetadata(plugin)}
-                        subtitleId={`plugin-description-${id}`}
+                        metadata={metadata}
                       />
                     </button>
                     <div className={styles.pluginRowAction}>
@@ -2649,6 +2658,7 @@ export function Settings({
                   {pluginsPage ? (
                     <div className={styles.pluginBrowseTools}>
                       {showPluginBack &&
+                        !publisherCategory &&
                         (coreView
                           ? pluginSortControl
                           : communityView
@@ -2924,12 +2934,10 @@ export function Settings({
                             )}
                           {filter === pluginFilter &&
                             catalogTab &&
-                            !showPublisherCatalog &&
                             publisherCategory &&
                             categoryCore && (
                               <PluginShelf
-                                title={pluginCategoryLabel(publisherCategory)}
-                                hideHeading
+                                title="Core"
                                 rows={browseView === "rows"}
                                 cards={categoryCore}
                                 onOpen={openPluginProduct}
@@ -2981,7 +2989,10 @@ export function Settings({
                                     : undefined
                                 }
                                 category={publisherCategory}
-                                leadingCards={categoryCore ?? featuredCards}
+                                leadingCards={featuredCards}
+                                excludeIds={categoryCore?.map(
+                                  (card) => card.id,
+                                )}
                                 onOpenLeading={openPluginProduct}
                                 onBrowseCategory={
                                   pluginsPage && !focusedShelf
@@ -2997,18 +3008,20 @@ export function Settings({
                                 }
                                 view={pluginsPage ? browseView : "rows"}
                                 browseControls={
-                                  marketplaceView || publisherCategory ? (
+                                  marketplaceView ? (
                                     false
-                                  ) : pluginsPage &&
-                                    !publisherCategory &&
-                                    !marketplacePreview ? (
+                                  ) : pluginsPage && !marketplacePreview ? (
                                     <div
                                       className={styles.publisherBrowseControls}
                                     >
                                       <InlineHeader
                                         size="large"
                                         level={2}
-                                        title="Marketplace"
+                                        title={
+                                          publisherCategory
+                                            ? publisherCatalogName
+                                            : "Marketplace"
+                                        }
                                       />
                                       <div className="ms-auto flex flex-wrap items-center justify-end gap-2">
                                         {browseSortControl}

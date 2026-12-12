@@ -410,6 +410,7 @@ export function PublisherMarketplace({
   installCounts,
   onShowMore,
   category,
+  excludeIds = [],
   leadingCards = [],
   onOpenLeading,
   onBrowseCategory,
@@ -430,6 +431,7 @@ export function PublisherMarketplace({
   installCounts?: ReadonlyMap<string, number> | undefined;
   onShowMore?: (() => void) | undefined;
   category?: string | undefined;
+  excludeIds?: string[] | undefined;
   leadingCards?: (PluginCard & { id: string })[] | undefined;
   onOpenLeading?: (product: string, trigger: HTMLButtonElement) => void;
   onBrowseCategory?: ((category: string) => void) | undefined;
@@ -506,9 +508,12 @@ export function PublisherMarketplace({
   const categoryOf = (item: PublisherMarketplaceListing) =>
     item.category || "other";
   const availableCategories = new Set(listings.map(categoryOf));
-  const leadingIds = new Set(leadingCards.map((card) => card.id));
+  const excludedIds = new Set([
+    ...excludeIds,
+    ...leadingCards.map((card) => card.id),
+  ]);
   const results = listings.filter((item) => {
-    if (leadingIds.has(item.artifact.id)) return false;
+    if (excludedIds.has(item.artifact.id)) return false;
     if (category && categoryOf(item) !== category) return false;
     return matchesSearch(item);
   });
@@ -608,6 +613,8 @@ export function PublisherMarketplace({
         a.name.localeCompare(b.name, undefined, { numeric: true }),
     );
   }
+  if (category && excludeIds.length && data.listings && !results.length)
+    return null;
   const visibleResults = limit
     ? results.slice(0, limit - visibleLeading.length)
     : results;

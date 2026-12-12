@@ -107,9 +107,11 @@ File and audio chips take the small slot; a chip whose upload failed leaves
 it, so its error and recovery fit.
 
 - Draw cards with [`SmallCard`](../../features/messages/SmallCard.tsx), built
-  on `ContentCard`: a 40px tile, a one-line title, one caption line, an
-  optional status pill and at most one trailing action. Long text ends in an
-  ellipsis; nothing wraps.
+  on `ContentCard`: an optional 40px tile, a one-line title, one caption
+  line, an optional status pill and at most one trailing action. Leave the
+  tile out when there's no picture or mark worth showing, and the text takes
+  its width. The pill takes `Badge`'s tones; use `danger` only for a failure
+  the viewer should notice. Long text ends in an ellipsis; nothing wraps.
 - A card fills its slot and is its final size on the first frame: the loading
   state has the same lines and the same tile as the loaded one.
 - The top-right 28px corner holds the remove control when the card can be

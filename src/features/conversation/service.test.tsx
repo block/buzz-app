@@ -60,6 +60,7 @@ it("registers both surfaces under the injecting plugin scope, removes and replac
       expect(conversation.ui.SubtaskIcon).toBe(SubtaskIcon);
       expect(conversation.ui.Composer).toBe(conversation.ui.Composer);
       expect(conversation.ui.Message).toBe(conversation.ui.Message);
+      expect(conversation.ui.Message.supportsActionHeaderRef).toBe(true);
       expect(conversation.ui.Thread).toBe(conversation.ui.Thread);
       expect(conversation.ui.Conversation).toBe(conversation.ui.Conversation);
       // Plugins get the host's own labels; their output is tested at the owner.
@@ -295,6 +296,32 @@ it("accepts a boolean ownsSurface on a message renderer and rejects anything els
       ["boxed", false],
       ["owned", true],
     ]),
+  );
+});
+
+it("rejects a message action whose pressed state is not a function", async () => {
+  const h = harness({
+    inject: ["conversation"],
+    apply(ctx) {
+      const base = {
+        id: "save",
+        title: "Save",
+        matches: () => true,
+        component: Component,
+      };
+      for (const pressed of [true, "yes", {}, null])
+        expect(() =>
+          ctx.conversation.registerMessageAction({
+            ...base,
+            pressed,
+          } as never),
+        ).toThrow("matcher");
+      ctx.conversation.registerMessageAction({ ...base, pressed: () => false });
+    },
+  });
+  h.runtime.reconcile([h.plugin]);
+  await vi.waitFor(() =>
+    expect(h.runtime.snapshot()[h.plugin.manifest.id]?.status).toBe("active"),
   );
 });
 

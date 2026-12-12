@@ -19,6 +19,19 @@ choose the action again to install that version. Automatic
 checks offer only newer releases. The channel picker is unavailable during
 download or installation. Builds with one fixed feed have no channel choice.
 
+Turn on **Install updates automatically** and pick an **Install time** to have
+Buzz install the latest release and restart once a day on this device. If the
+computer is asleep at that time, Buzz installs when it wakes, up to 2 hours
+later; opening Buzz after the time waits for the next day. Working agents delay
+the install until 5 minutes before those 2 hours end; then Buzz installs anyway
+and stops them. A call delays it too, and a call that lasts the whole 2 hours
+skips the install to the next day. With **Drafts & sent** off, unsent drafts on
+this device hold the install the same way as a call. A failed install isn't
+retried until the next day. After the restart, only work that started from a
+mention comes back: with **Resume interrupted agents automatically** on it
+resumes by itself, otherwise it waits for you. Work an agent started for a
+watch, timer or plugin is lost.
+
 ## What Buzz is
 
 Buzz is an open-source workspace for collaborating with humans and agents. People
@@ -61,7 +74,11 @@ if that desktop app is up and running.
   files.
 - **Teams**: saved groups of agents that can be mentioned together and carry instructions.
 - **Canvas**: shared Markdown notes for a channel.
-- **Memory**: an agent's own notes, readable in its **Memory** tab.
+- **Memory**: an agent's own notes, shown in its **Memory** tab. For an agent
+  that runs on this device, you can edit, add or delete entries there
+  yourself. Your change is saved as the agent, and Buzz won't save over a
+  change the agent made after you opened the memory. `core` can be edited but
+  not deleted, and hosted agents' memory stays read-only.
 - **Attention**: lets agents follow things with Interests, watches and timers. A timer repeats on a time interval or at a specific time.
 - **Huddles**: voice calls in a channel or DM, which your own agents can join.
 - **Workflows**: automations that run in a channel on a message, reaction,
@@ -77,16 +94,19 @@ if that desktop app is up and running.
   that card's list open. Use **Back** or press **Escape** in the list to return
   to the main sidebar.
 - **Threads and tabs**: threads, Canvas, profiles and link panels open by default
-  as a sheet over the conversation's message box; Back or **X** closes it. **Move to
+  as a sheet over the conversation's message box; Back or **X** closes it (on a
+  page such as a task page, only **X** does: Back leaves the page). **Move to
   side panel** on the sheet moves its content into a tab on the right. To open them as tabs
   instead, set **Settings → Appearance → Open threads in** to **Side pane** or
   **Main pane**. A thread opened from the side pane, as from a link in a thread
   or canvas there or from **Pinned messages**, opens as a tab in its channel's
   side pane, not as a sheet, and a sheet already open stays. A link in a
   conversation to a thread in another channel opens that thread over the
-  conversation you are in. A thread opened from a page, such as a plugin's
-  link to a message, returns you to that page when you close it. The
-  channel's name at the top of a thread shown
+  conversation you are in. A page with a conversation of its own, such as a
+  task's, shows its threads, and messages it opens, in a sheet over its own
+  message box, so you stay on the page. A thread another page opens, such as
+  a plugin's link to a message, returns you to that page when you close it.
+  The channel's name at the top of a thread shown
   outside its channel goes to that channel at the thread's first message,
   with the thread closed. Calls and apps always open as tabs on the
   right.
@@ -248,8 +268,14 @@ if that desktop app is up and running.
   Click the mark to show its title rows inline. Click the mark again or press
   Escape to close the rows.
   Command- or Control-click a single mark to open it directly.
+  Ask an agent, in a request or a standing instruction, to post a message as
+  a compact row and it can send a one-line title this way, or make one of its
+  messages compact or full again. Agents don't do this on their own.
 - **Message links** open the message in Channels by default. An enabled plugin
   can open a message it recognizes in its own page after Buzz checks access.
+  A plugin that asks for them can also open a thread you open from a
+  message's replies, the channel activity card, Activity, a notification or
+  search; Back returns to where you opened it.
 - **Web links.** Right-click a link in a message to open or copy it. When a
   plugin offers a panel action, it appears below **Copy link**.
 - **Pins.** **Pin to channel** (**Pin to DM** in a DM) in a message's More
@@ -263,7 +289,9 @@ if that desktop app is up and running.
 - **Composer.** **#** links a channel. On desktop, **!** gives your agents a
   folder and **/** a skill. Right-click a link to open or copy it. When a
   plugin offers a panel action, it appears below **Copy link**. Attach files by
-  pasting or dragging them in. Markdown formats as you type.
+  pasting or dragging them in. Audio files (WAV, MP3, FLAC, M4A and others)
+  convert to AAC `.m4a` and play inline; the original file isn't kept.
+  Markdown formats as you type.
   **Settings → Appearance → Disable formatting while typing** leaves the
   Markdown as plain characters until you send and hides the formatting toolbar.
   An emoticon typed as its own word, such as `:D`, `;)` or `<3`, becomes its
@@ -340,7 +368,8 @@ if that desktop app is up and running.
   box for a thread reply.
 - **Search** supports `from:people` (messages people wrote, leaving out agents
   and workflows; `from:agents` for the reverse), `from:`, `in:#channel`, `in:@person`, `after:`, `before:`,
-  `"exact phrase"` and `-word`; type `?` for the full list. `ask:`
+  `"exact phrase"` and `-word`; type `?` for the full list, or the start of
+  a filter's name (`fr`, `bef`) and press Tab to add it. `ask:`
   sends the query to your default agent as a new chat. Search also finds
   messages this device already received from any letters you remember
   (`dplyrlbk` finds "deploy rollback"), as you type, before the community's
@@ -485,6 +514,13 @@ if that desktop app is up and running.
   sessions once current work finishes, including messages that arrive meanwhile.
   On gateway-forwarded turns, new delegates in a follow-up turn work normally,
   while resuming a prior turn's subagent cannot reach the new turn's Buzz tools.
+- When Buzz closes or reloads while agents are working, the next start asks
+  whether to resume them. **Settings → Agent setup → Agent behavior → Resume
+  interrupted agents automatically** (off by default, this device) resumes them
+  without asking and shows which did. It still asks about a request older than
+  a day, one from someone who can no longer direct the agent, and one it
+  already resumed this way that was interrupted again. Turning it on does not
+  answer a question Buzz is already asking.
 - **Settings → Agent setup → Base instructions** shows the instructions Buzz
   gives agents on this device. Open a section to read it. For editable
   sections, use **Save** or **Cancel**. **Options** lets you disable or enable
@@ -681,6 +717,27 @@ app quits.
 **Settings → Plugins → Attention** turns it off for all your local agents;
 mentions still work.
 
+## Saved
+
+Saved is a bundled plugin, off by default in new profiles. Turn it on in **Settings → Plugins →
+Manage plugins**, then open **Saved** from the sidebar's **Plugins** card.
+
+Hover a message and choose the bookmark, or right-click it and choose
+**Save**, to keep it in **Saved**. Choose the bookmark again to remove it. **⋯ → Remind me** saves it with a due time, which notifies you when
+it arrives, and **⋯ → Save and mark unread** also leaves it unread. Saved lists items under **Due now** and **Later**, and filters them
+by label (**To-do**, **Follow up** or **Keep**) or shows **Completed** ones. Saving a completed message again moves it back out of Completed with its label. While a
+decisions provider can answer (Builderlab with decisions, the default when
+signed in, or one set up under **Settings → Buzz → Decisions API**), saving a
+message with the bookmark, **Save and mark unread** or **Remind me**, or saving
+again a completed one that has no label, sends up to 4,000 characters of its text to
+that provider to pick the label and, when it's confident, a reminder time. A
+label or time you chose stays. Saves from direct messages, Solo chats and system
+channels are never sent. Without a provider, in those channels, or when it fails
+or isn't sure, the item shows **No label** and appears only under **All**, as
+does an item filed under a label this version doesn't offer; change its label
+from the chip on its row. Saved items are stored encrypted on your relay so only
+you can read them, and sync across your devices.
+
 ## Smart routing
 
 Smart routing is a bundled plugin, off by default. Turn it on in **Settings →
@@ -719,7 +776,7 @@ the decision; agents can read recent decisions with `smart_routing_log`.
 
 ### Buzz asks for FFmpeg when I upload a file
 
-On macOS or Windows, select **Install** when a video or voice note needs FFmpeg.
+On macOS or Windows, select **Install** when a video, voice note or audio file needs FFmpeg.
 For a HEIC photo, select **Install or update** to get FFmpeg 8 or newer.
 Buzz uses Homebrew on macOS and Windows App Installer (winget) on Windows. Approve any system prompt. When installation
 finishes, Buzz retries the selected file automatically.

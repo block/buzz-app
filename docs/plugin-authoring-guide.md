@@ -6,6 +6,8 @@ API v1 loads one file from a blob URL: no CSS, no assets and no runtime imports.
 
 **Every specific here is a preview and can change between versions.** The reference is the code: the author types in [`src/plugins/author.ts`](https://github.com/block/buzz-app/blob/main/src/plugins/author.ts) and the bundled plugins in [`src/bundled/`](https://github.com/block/buzz-app/tree/main/src/bundled). [Plugins](https://github.com/block/buzz-app/blob/main/docs/plugins.md) says which parts change least. It describes the latest Buzz, which can have services this app doesn't.
 
+If your plugin needs something the API can't do, propose a generic host capability as [designing plugin APIs](https://github.com/block/buzz-app/blob/main/docs/plugin-api-design.md) describes, rather than one named for your plugin.
+
 ## Workflow
 
 1. Write a small first version as plain JS in a folder in your workspace, with no build step. A bundler is worth it only if it emits a single `plugin.js` with classic JSX and no runtime imports.
@@ -85,7 +87,7 @@ Each line is the main call. Read the types for every field.
 | `settingsCards` | A Settings destination | `ctx.settingsCards.register({ id, title, component })`. The host supplies navigation and the column, not a heading. |
 | `accountActions` | An account menu entry | `ctx.accountActions.register({ id, title, component })` |
 | `sidebarSections` (optional) | A sidebar card, below | `registerCard({ id, title, component, icon?, actions?, header? })`, or `register({ version: 1, id, title, icon, rows, select })` for a card of rows |
-| `conversation` | Composer and message UI | `registerAccessory` (`placement: "summary"` puts it on a message's reply summary line; see [Summary accessories](#summary-accessories)), `registerMessage` (with `ownsSurface: true`, a renderer that draws the whole message gets no bubble padding or fill; the host keeps the row's author, time and actions, and puts the bubble back when the renderer fails. Default false; older hosts ignore it; separately, a message carries `messageData`, the JSON string of its current event's one `message-data` tag, for structured cards; like the text, it is whatever the author signed, so parse it defensively. An edit signed by a different key than the original, such as an agent owner's, carries no `messageData`, so the message's `signerId ?? authorId` is always the key that signed it), `registerMessageAction` (optional `group`: `primary`, `share` or the default `more`, and `order`, place it in the message menu; `placement: "toolbar"` adds a hover-toolbar button, and `placement: "open"` makes the action what a tap on a one-line thread title row does instead of opening the thread, while Reply and the reply count still open it. On other rows, such as the title in full in its thread or a reply, an `open` action shows only at its `openFallback`: `toolbar` or `menuItem`. Check `conversation.messageOpenActions === true` first; older hosts list an `open` action in the menu), `registerLink` (props `{ url, written, messageId?, interactive, dismiss? }`; `written` is `"bare"`, `"angle"` or `"labeled"`, and `"angle"` means no preview), `registerLinkPreview` (props include `dismiss?`, present only when the viewer may edit the message; it rewrites that link to `<url>`, or a labeled one to `[label](<url>)`, which gets no card either, and `report?(content)`, where a card says it is `"loading"`, `"found"` or `"empty"`; the host hides empty cards beside one that found something and keeps only the first when all are empty, and a card that never reports counts as found. A message previews only the first five links a renderer claims, and the rest stay plain links. With `drafts: true` the card also previews a link in the composer before it's sent, where `messageId` is absent and `dismiss` rewrites the draft; without it the card waits for the sent message, and the draft shows no card for that link. A link-preview renderer that needs setup first adds `status()`, `subscribe(listener)` and `settings`, its Settings card id; while `status()` is `"needs-setup"` the host draws a card that opens that Settings card; `rail: true` puts its cards in the host's fixed slot, and with it `sizes(url)` says whether a link's card can draw large, see [Message cards](#message-cards)), `registerSendGate`, `registerDetailsPolicy` (see [Open details messages](#open-details-messages)), `registerComposerDefault` (see [Default composer recipient](#default-composer-recipient)), and host components under `ctx.conversation.ui` (Markdown, MessageBody for a message's body without its row, with an optional `lines` clamp, SmallCard, DocumentEditor, ImageViewer, MembersDialog, Workspace) |
+| `conversation` | Composer and message UI | `registerAccessory` (`placement: "summary"` puts it on a message's reply summary line; see [Summary accessories](#summary-accessories)), `registerMessage` (with `ownsSurface: true`, a renderer that draws the whole message gets no bubble padding or fill; the host keeps the row's author, time and actions, and puts the bubble back when the renderer fails. Default false; older hosts ignore it; separately, a message carries `messageData`, the JSON string of its current event's one `message-data` tag, for structured cards; like the text, it is whatever the author signed, so parse it defensively. An edit signed by a different key than the original, such as an agent owner's, carries no `messageData`, so the message's `signerId ?? authorId` is always the key that signed it), `registerMessageAction` (optional `group`: `primary`, `share` or the default `more`, and `order`, place it in the message menu; optional `pressed(message, session)` makes it a toggle such as Save: while it answers true the toolbar button shows pressed and the menu entry checked, `icon` gets `{ pressed }` to draw that state, and `subscribe` tells rows to read it again; older hosts ignore `pressed` and show a plain action; `placement: "toolbar"` adds a hover-toolbar button, and `placement: "open"` makes the action what a tap on a one-line thread title row does instead of opening the thread, while Reply and the reply count still open it. On other rows, such as the title in full in its thread or a reply, an `open` action shows only at its `openFallback`: `toolbar` or `menuItem`. Check `conversation.messageOpenActions === true` first; older hosts list an `open` action in the menu), `registerLink` (props `{ url, written, messageId?, interactive, dismiss? }`; `written` is `"bare"`, `"angle"` or `"labeled"`, and `"angle"` means no preview), `registerLinkPreview` (props include `dismiss?`, present only when the viewer may edit the message; it rewrites that link to `<url>`, or a labeled one to `[label](<url>)`, which gets no card either, and `report?(content)`, where a card says it is `"loading"`, `"found"` or `"empty"`; the host hides empty cards beside one that found something and keeps only the first when all are empty, and a card that never reports counts as found. A message previews only the first five links a renderer claims, and the rest stay plain links. With `drafts: true` the card also previews a link in the composer before it's sent, where `messageId` is absent and `dismiss` rewrites the draft; without it the card waits for the sent message, and the draft shows no card for that link. A link-preview renderer that needs setup first adds `status()`, `subscribe(listener)` and `settings`, its Settings card id; while `status()` is `"needs-setup"` the host draws a card that opens that Settings card; `rail: true` puts its cards in the host's fixed slot, and with it `sizes(url)` says whether a link's card can draw large, see [Message cards](#message-cards)), `registerSendGate`, `registerDetailsPolicy` (see [Open details messages](#open-details-messages)), `registerComposerDefault` (see [Default composer recipient](#default-composer-recipient)), and host components under `ctx.conversation.ui` (Markdown, MessageBody for a message's body without its row, with an optional `lines` clamp, SmallCard, DocumentEditor, ImageViewer, MembersDialog, Workspace) |
 | `agents` | Agent tools and instructions | `ctx.agents.addTool({ name, description, inputSchema, call })`; `addInstructions({ id, text })`; `wake`; `registerAvatarSource({ id, title, icon, image, component })` adds an avatar picker tab: the component calls `choose(seed)` and the host draws that seed once with `image(seed)` for the preview and Save (see `AgentAvatarSource`); hooks need `host.agentHooks` |
 | `shortcuts` | Key bindings | `ctx.shortcuts.register({ id, title, binding, run })` |
 | `shortcuts` | Observe ordinary Reload Buzz from any screen | `ctx.shortcuts.onReload?.(listener)` in `apply`, below. Older hosts lack it. |
@@ -98,7 +100,7 @@ Each line is the main call. Read the types for every field.
 | `conversationFocus` (optional, preview) | The conversation the owner has in view, including a chat or thread in a Channels side tab, and opening a chat beside it | `ctx.reflect.get("conversationFocus")?.snapshot()` gives `{ scope, channelId, threadId?, pane: "main" \| "side" }`, or `undefined` while no conversation is on screen; `subscribe(listener)` tells you when it changes. The side tab counts while the owner works in the side pane. A page's tab from `ctx.conversation.ui.Tabs`, such as a chat or thread opened in Activity, counts as a side tab while it is selected and visible, if the page passes its `navigation` to `Tabs`; `threadId` is the thread's root. `openInSide({ scope, channelId })` opens or selects that chat's side tab and returns `false` when Channels isn't showing a conversation in that community. Fall back to `navigation`'s entry when the service is missing. |
 | `notices` (optional) | A notice on any page, with up to three buttons | `await ctx.reflect.get("notices")?.show({ title, description?, actions? }, { signal? })` resolves with the picked action's `id`, or `undefined` if dismissed or aborted. Proceed only on an allow `id`. Pass a tool call's `client.signal` to ask the owner before it runs. |
 | `deviceSettings` (optional) | Buzz's own preferences on this device: appearance, clock, names, conversations | `const settings: DeviceSettings \| undefined = ctx.reflect.get("deviceSettings")`, with `DeviceSettings` from `@buzz/author`; `settings?.list()` gives each `{ key, description, schema, value, saved }`; `settings.get(key)`; `settings.set(key, value)` needs `host.deviceSettingWrites: true` in the manifest, takes exactly a schema value, and throws otherwise; reading and subscribing need no grant; `ctx.effect(() => settings.subscribe(listener))` calls `listener()` on any change, including from Settings and other windows, and the effect stops it with the plugin. These are the settings agents change with `settings_set`; change them only when the person asks. Omit `deviceSettingWrites` rather than set it to `false`: a host that doesn't know the key refuses the manifest. The grant tells the owner at install and gates `set`; it is a disclosure and review gate, not a sandbox, since plugins run in the app's JavaScript. It guards against other plugins only as far as they can't reach a granted plugin's scope. A plugin that provides an agent type can also change these settings through its agents' `settings_set`, without the grant. |
-| `ui` (optional) | The host's own controls | `Button`, `Input`, `Field`, `Switch`, `Dialog`; on newer hosts `Menu` (check `ui.Menu`), and with `ui.Select` also `Avatar`, `Badge`, `CountBadge`, `Tabs`, `Tooltip`, `PreviewCard`, `Checkbox`, `RadioGroup`, `SettingsGroup`, `SettingsGroupExpand`, `PreferenceRow`, `EmptyState` and `LoadingRegion`; with `ui.Accordion` also `AlertDialog`, `Popover`, `SearchField`, `AvatarStack`, `IconButton`, `SplitButton`, `ValueChip`, `KeyboardShortcut`, `PanelHeader` (for a page, not a panel) and `SwitchPreferenceRow`; with `ui.MessageListRow` also Buzz's composite views: `MessageListRow` (a message in a list, as Activity draws it), `NavigationItem`, `IdentityRow`, `UserStatus` (a person's status by `pubkey`, read from the current community) and `RelativeTime`. For in-page navigation use `Tabs variant="navigation"`, or `NavigationItem` rows with `selected` on the current one. `Menu` takes `items` (`label`, `onSelect`, `tone: "destructive"`, `disabled`), a `label` or `aria-label`, `icon` and `align`. When `ui.menuItemKinds === true`, items may also set `description` or a `kind`; see [Menu items](#menu-items). `SplitButton` takes the same `items`. Props are in `PluginUi` in the author types; values of the wrong type fall back to the default. Fall back to plain elements when a control is missing. On hosts with `ui.toast`, `Button` also takes `size: "xs"`, `variant: "outline-subtle"` and `shape` (`capsule` or `control`), and `IconButton` takes `size: "xs"`; older hosts draw the defaults. `ui.toast({ message, tone?, action?: { label, onClick }, duration? })` shows a host toast, such as one with Undo, and returns a function that closes it, or `undefined` when nothing showed. |
+| `ui` (optional) | The host's own controls | `Button`, `Input`, `Field`, `Switch`, `Dialog`; on newer hosts `Menu` (check `ui.Menu`), and with `ui.Select` also `Avatar`, `Badge`, `CountBadge`, `Tabs`, `Tooltip`, `PreviewCard`, `Checkbox`, `RadioGroup`, `SettingsGroup`, `SettingsGroupExpand`, `PreferenceRow`, `EmptyState` and `LoadingRegion`; with `ui.Accordion` also `AlertDialog`, `Popover`, `SearchField`, `AvatarStack`, `IconButton`, `SplitButton`, `ValueChip`, `KeyboardShortcut`, `PanelHeader` (for a page, not a panel) and `SwitchPreferenceRow`; with `ui.MessageListRow` also Buzz's composite views: `MessageListRow` (a message in a list, as Activity draws it), `NavigationItem`, `IdentityRow`, `UserStatus` (a person's status by `pubkey`, read from the current community) and `RelativeTime`. For in-page navigation use `Tabs variant="navigation"`, or `NavigationItem` rows with `selected` on the current one. `Menu` takes `items` (`label`, `onSelect`, `tone: "destructive"`, `disabled`), a `label` or `aria-label`, `icon` and `align`. An icon-only `Menu` or `Popover` trigger shows its name as the host's tooltip. Pass `tooltip` (a string or element, such as the name and what it does) to show that instead, rather than wrapping the control in your own `Tooltip`: the host hides the trigger's tooltip while the popup is open and gives it to screen readers. `tooltip: false` shows none. Older hosts show the name. When `ui.menuItemKinds === true`, items may also set `description` or a `kind`; see [Menu items](#menu-items). `SplitButton` takes the same `items`. Props are in `PluginUi` in the author types; values of the wrong type fall back to the default. Fall back to plain elements when a control is missing. On hosts with `ui.toast`, `Button` also takes `size: "xs"`, `variant: "outline-subtle"` and `shape` (`capsule` or `control`), and `IconButton` takes `size: "xs"`; older hosts draw the defaults. `ui.toast({ message, tone?, action?: { label, onClick }, duration? })` shows a host toast, such as one with Undo, and returns a function that closes it, or `undefined` when nothing showed. |
 | `host` | Commands, HTTPS, processes, files | Needs `manifest.host`, below |
 
 One eligible plugin owner can replace the macOS Dock unread dot with a positive,
@@ -243,6 +245,27 @@ draft keeps its own recipients. Conversations opened beside the main tab, and
 the same thread shown in Channels, keep their usual seed. Older hosts ignore
 the prop.
 
+Check `ctx.conversation.workspaceSlots?.openMessage === true` before passing a
+`ref` to `ui.Workspace` to show a message without leaving your page, as from a
+card's "Open source message" control. The ref gets a
+`ConversationWorkspaceHandle`; call
+`handle.openMessage({ channelId, messageId, threadRootId? })` with the same
+fields as a `conversation` navigation target. The workspace shows the message's
+thread where the viewer's **Open threads in** setting puts threads opened in
+it: under **Inline**, in a sheet over the main composer, which closes back to
+your page as it was (scroll, cards, aside); otherwise, or when a tab already
+shows the thread, in a side-pane tab. The thread may belong to another
+conversation the viewer can read; its sheet names that conversation. Without
+`threadRootId` the message reads as its thread's root until the thread finds
+the real one. The call returns `false` when the workspace isn't mounted or the
+viewer can't read that conversation; fall back to `navigation.open` then, and
+on an older host. The sheet belongs to the mounted workspace and adds no
+visit, so Back leaves your page as it would without it; a new `id` or
+`target` starts without it. Threads opened from the workspace's own rows follow the same
+setting. `handle.closeMessage()` closes an open sheet for a control in it that moves
+the reader to your page underneath, such as a "go to card" link. Unlike ✕, it
+leaves focus to you, so move it to what you reveal; side-pane tabs stay.
+
 For `ctx.agents.ui.Transcript`, give each turn a unique `turnId` that stays the same across reads. Return a new turn when it changes. Leave previously returned turns and their items untouched.
 
 To refresh plugin-owned data whenever the owner chooses ordinary **Reload Buzz**,
@@ -383,6 +406,29 @@ if (ctx.conversation.summaryAccessories)
   and `shape="capsule"`. Hosts with summary accessories also have these props
   and `ui.toast`.
 
+### Make a message a thread title
+
+On hosts with `session.messages.setThreadTitle`, a plugin can show the viewer's
+own top-level message as one title line for everyone, as
+[NIP-TT](nips/NIP-TT.md#claims-in-edits) describes, and undo that:
+
+```ts
+const { setThreadTitle } = ctx.relay.snapshot().session.messages;
+if (typeof setThreadTitle === "function") {
+  await setThreadTitle(message, true); // show as one line
+  await setThreadTitle(message, false); // undo
+}
+```
+
+Buzz reads the message's edits from the relay, then publishes an edit that
+copies what it shows, so it is not marked edited, older clients keep the full
+message, and an edit made on another device is never rolled back. The promise
+rejects for a reply or another person's message, for a claim on a message the
+title line can't show (attachments, a Send to channel copy, structured
+`message-data`), for a withdrawal that would drop `message-data`, for a
+message that shows its agent owner's edit, and when the read fails. It resolves to the edit's event ID; delivery follows the outbox
+like any edit.
+
 ### Customize a thread-title gutter mark
 
 On hosts with `ctx.conversation.registerGutterMark`, a plugin can supply a kind
@@ -421,14 +467,30 @@ Buzz offers an activated message link after it confirms live channel access and
 verifies the message and its thread root. `link` contains `scope`, `channelId`,
 `messageId`, and `threadRootId`. Both message IDs match for a top-level message.
 
+A route that also sets `offerThreadOpens: true` is offered the threads the
+person chooses to open, in the same way: a message's replies or reply count in
+Channels (not its Reply action), the channel activity card, Activity and its
+preview, a notification, and a search result. `offerThreadOpens` must be a
+boolean and requires `resolveMessageLink`. Without it, a page gets only
+activated links, and those threads open in Buzz at once.
+A thread is offered before Buzz draws its sheet or tab, and Activity offers
+its row before opening the row's tab, from the message and root it already
+holds, so a claimed thread opens straight to your page. A reply whose root
+Activity can't find opens in its tab without an offer. A thread your page
+opens inside its own conversation workspace is never offered, so it opens
+there.
+
 Return JSON params for your own page, or `undefined` to decline. Buzz keeps the
 link's scope and checks the params with `route.validate`. Active pages get offers
 in contribution-key order, with a shared budget of up to one second. Honor the
-`AbortSignal` when the visit, reader, session, or page registration changes, or
-when the budget ends. Your page still checks access to its own data.
+`AbortSignal` when the visit, reader, session, or page registration changes,
+when the person acts again, or when the budget ends. If that act chooses
+nothing else, Activity opens its row at once. Your page still checks access to
+its own data.
 
-If no resolver supplies a valid route in time, Channels opens the message. The
-original link address and history visit stay the same. Back and Forward recheck
+If no resolver supplies a valid route in time, Channels opens the message or
+its thread, and Activity opens its tab. The original link address and history
+visit stay the same. Back and Forward recheck
 access and resolve the link again. Settings resumes an ordinary Channels visit.
 If Settings covered a contributed page, Buzz rechecks the link and preserves the
 page's local state when the same page and route return.
@@ -597,6 +659,25 @@ items: [
 ]
 ```
 
+## Messages below a pinned heading
+
+A page that renders `conversation.ui.Message` below its own sticky heading can
+pass `actionHeaderRef?: React.RefObject<HTMLElement | null>` to each message in
+that group. Point it at the heading element in the same scroll container. The
+host keeps floating message actions below the heading's current bottom edge,
+including when it resizes, is replaced, or is pushed away by the next group.
+The caller owns the heading's layout and ref; the host owns action placement,
+focus and menus. For example, a grouped search reader can reserve its filter
+heading, and a message review page can reserve its section controls.
+
+Check `ctx.conversation.ui.Message.supportsActionHeaderRef === true` before
+relying on host-managed action bounds. Older hosts omit
+`supportsActionHeaderRef`, ignore `actionHeaderRef`, and retain their existing
+floating-action placement, so a grouped reader should keep its fallback on
+hosts without the marker. Omitted, null and detached refs use the normal action
+bounds. Wheel input over floating actions follows their nearest scroll
+container, independently of this prop.
+
 ## Message cards
 
 A link preview renderer that sets `rail: true` opts its cards into the
@@ -610,8 +691,9 @@ and passes `size: "small"`. Hosts that predate it ignore `rail` and pass no
    own width or maximum width.
 2. **Be the final size on the first frame.** The loading state has the same
    size and lines as the loaded card; reserve the image's box.
-3. **Use the small template:** a 40px leading tile, a one-line title, one
-   caption line, at most one status pill and at most one trailing action.
+3. **Use the small template:** an optional 40px leading tile, a one-line
+   title, one caption line, at most one status pill and at most one trailing
+   action.
    Long text ends in an ellipsis.
 4. **Never change size on interaction.** Forms, comments, confirm steps,
    pickers, charts, diffs and **Show more** go in your panel.
@@ -632,10 +714,11 @@ this needs Buzz 1.0.16, so set `"minBuzzVersion": "1.0.16"`.
 `ctx.conversation.ui.SmallCard` follows all of these, so drawing it is the
 simplest way to opt in. Pass it `url`, `open` and `dismiss` from your props,
 then `title`, and optionally `caption`, `image` or `icon` for the tile,
-`status` and `action`. Its look may change; its props won't. Buzz 1.0.16 is
-the first release with it, so set `"minBuzzVersion": "1.0.16"` in your
-manifest and draw only the rail card. An older Buzz keeps the version of your
-plugin it already has, so it never draws a half-migrated card:
+`status` with `statusTone`, and `action`. Its look may change; its props
+won't. Buzz 1.0.16 is the first release with it, so set
+`"minBuzzVersion": "1.0.16"` in your manifest and draw only the rail card. An
+older Buzz keeps the version of your plugin it already has, so it never draws
+a half-migrated card:
 
 ```tsx
 const { SmallCard } = ctx.conversation.ui;
@@ -656,6 +739,17 @@ ctx.conversation.registerLinkPreview({
   ),
 });
 ```
+
+Leave out both `image` and `icon` when the card has no picture or mark worth
+showing, and the text takes the full width. Decide that by the kind of card,
+not by what has loaded: when an `image` may come, pass `icon` from the first
+frame, or the text shifts over when the image arrives.
+
+`statusTone` colours the pill: `danger` for a failure the viewer should
+notice, `success` for a finished good state, `warning` for one that needs
+attention, and `neutral`, the default, for everything else, including a state
+in progress such as "Running". `ui.Badge` takes the same tones. An older Buzz
+draws them neutral.
 
 ### Card sizes
 

@@ -3679,6 +3679,29 @@
       }
     }
   }
+  /* One bordered box; rows run edge to edge, so only the box has corners. */
+  .buzz-accordion[data-variant="list"] {
+    margin: 0;
+    overflow: clip;
+    border: 1px solid var(--border-standard);
+    border-radius: var(--radius-container);
+  }
+  .buzz-accordion[data-variant="list"]
+    :where(.buzz-accordion-item + .buzz-accordion-item) {
+    border-block-start: 1px solid var(--border-standard);
+  }
+  .buzz-accordion[data-variant="list"] .buzz-accordion-trigger {
+    padding: var(--space-4);
+    gap: var(--space-4);
+    border-radius: 0;
+  }
+  .buzz-accordion[data-variant="list"] .buzz-accordion-trigger:focus-visible {
+    outline-color: var(--border-focus);
+    outline-offset: -2px;
+  }
+  .buzz-accordion[data-variant="list"] .buzz-accordion-content {
+    padding: var(--space-4);
+  }
   .buzz-accordion[data-variant="settings"],
   .buzz-accordion[data-variant="form"],
   .buzz-accordion[data-variant="navigation"] {

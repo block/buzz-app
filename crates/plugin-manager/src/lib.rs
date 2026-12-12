@@ -66,6 +66,9 @@ pub struct Discovery {
     pub category: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// An https:// page about the plugin, such as its source or README.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub homepage: Option<String>,
 }
 /// The sections of an agent's base instructions that a plugin can replace:
 /// those marked `plugin` in `src/features/agent-harness/sections/index.ts`,
@@ -403,6 +406,13 @@ impl Manifest {
             return Err("minBuzzVersion must be a release version such as 1.2.0".into());
         }
         if let Some(discovery) = &self.discovery {
+            if discovery.homepage.as_ref().is_some_and(|homepage| {
+                !homepage.starts_with("https://")
+                    || homepage.len() > 2048
+                    || homepage.chars().any(char::is_whitespace)
+            }) {
+                return Err("Homepage must be an https:// URL of at most 2048 bytes".into());
+            }
             if let Some(category) = &discovery.category {
                 valid_id(category)?;
             }
@@ -3099,6 +3109,7 @@ mod tests {
             "discovery": {
                 "category": "finance",
                 "tags": ["accounting", "invoices"],
+                "homepage": "https://example.com/invoices",
                 "futureDisplayHint": true
             }
         });
@@ -3120,6 +3131,20 @@ mod tests {
             .unwrap()
             .contains("futureDisplayHint"));
 
+        assert_eq!(
+            parsed.discovery.as_ref().unwrap().homepage.as_deref(),
+            Some("https://example.com/invoices")
+        );
+        for homepage in [
+            "http://example.com".into(),
+            "javascript:alert(1)".into(),
+            "https://example.com/a b".into(),
+            format!("https://example.com/{}", "x".repeat(2048)),
+        ] {
+            let mut invalid = parsed.clone();
+            invalid.discovery.as_mut().unwrap().homepage = Some(homepage);
+            assert!(invalid.validate().is_err());
+        }
         for description in ["".into(), "   ".into(), "x".repeat(281)] {
             let mut invalid = parsed.clone();
             invalid.description = Some(description);
@@ -3992,7 +4017,7 @@ mod tests {
         }
         let current = installed(&manager).unwrap();
         assert_eq!(current.revision, first);
-        // The registry never saves the field, so a Buzz from before it can still read it.
+        // The registry never saves these fields, so a Buzz from before them can still read it.
         let registry = fs::read_to_string(manager.storage_root().join("registry.json")).unwrap();
         assert!(!registry.contains("minBuzzVersion"), "{registry}");
         // The catalog still reports it, from beside the artifact.

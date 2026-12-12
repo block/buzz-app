@@ -566,8 +566,15 @@
     .buzz-dialog {
       --dialog-padding: var(--space-4);
     }
-    :is(.buzz-dialog-actions, .buzz-dialog-action-row) > .buzz-button {
+    :is(.buzz-dialog-actions, .buzz-dialog-action-row)
+      > :is(.buzz-button, .buzz-split-button) {
       flex: 1 0 auto;
+    }
+    /* A split button shares the row like a button; its action half takes the space. */
+    :is(.buzz-dialog-actions, .buzz-dialog-action-row)
+      > .buzz-split-button
+      > .buzz-button:first-of-type {
+      flex-grow: 1;
     }
   }
 }

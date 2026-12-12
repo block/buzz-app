@@ -1,10 +1,13 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { ShieldCheckIcon } from "../shared/design-system/icons/index";
 import { Button } from "../shared/design-system/ui/Button";
+import { MenuItem } from "../shared/design-system/ui/Menu";
+import { SplitButton } from "../shared/design-system/ui/SplitButton";
 import { Dialog } from "../shared/design-system/ui/Dialog";
 import { InlineHeader } from "../shared/design-system/ui/Header";
 import { PreferenceRow } from "../shared/design-system/ui/PreferenceRow";
 import { SettingsGroup } from "../shared/design-system/ui/SettingsGroup";
-import { Switch } from "../shared/design-system/ui/Switch";
+import { Tooltip } from "../shared/design-system/ui/Tooltip";
 import { gitScope } from "../plugins/git-scope";
 import { installOnly, offeredManaged } from "../plugins/managed";
 import type { PluginManager } from "../plugins/manager";
@@ -18,6 +21,7 @@ import type {
 } from "../plugins/types";
 import { PluginAccessReview } from "./PluginAccessReview";
 import type { UrlPluginSource } from "../features/navigation/targets";
+import { ExternalLink } from "./ExternalLink";
 import { importLocation, importRollbackWarning } from "./PluginImport";
 import importStyles from "./PluginImport.module.css";
 import styles from "./Settings.module.css";
@@ -346,7 +350,6 @@ export function ManagedPluginReview({
   // Open plugin shows the named plugin at once and lets this dialog finish
   // closing before it unmounts, so focus returns to the details it opened.
   const [opened, setOpened] = useState(false);
-  const [enable, setEnable] = useState(true);
   // Installing refreshes the catalog before enabling; the dialog keeps what it started with.
   const [frozen, setFrozen] = useState<PluginInfo | null>();
   const token = useRef("");
@@ -479,7 +482,7 @@ export function ManagedPluginReview({
       ? importRollbackWarning(candidate, existing)
       : null;
 
-  async function install() {
+  async function install(enable: boolean) {
     const wanted = latest.current.entry;
     if (
       !candidate ||
@@ -577,36 +580,76 @@ export function ManagedPluginReview({
       }}
       initialFocus={cancel}
       title={
-        ready ? (
-          updating ? (
-            `Update ${name}`
-          ) : (
-            <>
-              Review <strong>{name} Plugin</strong> access
-            </>
-          )
-        ) : (
-          `Review ${entry?.id ?? "plugin"}`
-        )
+        ready
+          ? updating
+            ? `Update ${name}`
+            : `Install ${name}?`
+          : `Review ${entry?.id ?? "plugin"}`
       }
       description={
-        ready && !updating
-          ? `${requestedBy ? `Requested by ${requestedBy.name}` : `Recommended by ${source}`}. Only install code you trust.`
-          : undefined
+        ready && !updating ? (
+          <span className="inline-flex flex-wrap items-center gap-x-2">
+            {/* Each group wraps whole, so the icon and the separators stay with their text. */}
+            <span className="inline-flex max-w-full items-start gap-x-2">
+              {entry && !("folder" in entry) && (
+                <Tooltip
+                  content={`Buzz checked that this is the exact version ${
+                    requestedBy
+                      ? `${requestedBy.name} requested`
+                      : `${source} recommended`
+                  }.`}
+                >
+                  <span
+                    className="inline-flex h-5 shrink-0 items-center text-success"
+                    role="img"
+                    aria-label="Verified"
+                    // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users focus the badge to read its tooltip.
+                    tabIndex={0}
+                  >
+                    <ShieldCheckIcon size={16} aria-hidden="true" />
+                  </span>
+                </Tooltip>
+              )}
+              <span className="min-w-0 break-words">
+                {requestedBy
+                  ? `Requested by ${requestedBy.name}`
+                  : `Recommended by ${source}`}
+              </span>
+            </span>
+            {candidate?.manifest.discovery?.homepage && (
+              <span className="inline-flex items-center gap-x-2">
+                <span aria-hidden="true">·</span>
+                <ExternalLink href={candidate.manifest.discovery.homepage}>
+                  Homepage
+                </ExternalLink>
+              </span>
+            )}
+            {entry && "url" in entry && (
+              <span className="inline-flex items-center gap-x-2">
+                <span aria-hidden="true">·</span>
+                <ExternalLink href={entry.url}>Source</ExternalLink>
+              </span>
+            )}
+            {entry &&
+              "repository" in entry &&
+              entry.repository.startsWith("https://") && (
+                <span className="inline-flex items-center gap-x-2">
+                  <span aria-hidden="true">·</span>
+                  <ExternalLink href={entry.repository}>
+                    Repository
+                  </ExternalLink>
+                </span>
+              )}
+          </span>
+        ) : undefined
       }
       size={ready && updating ? "compact" : "wide"}
+      footerGap="compact"
       preventClose={installing}
       dismissOnOutsideClick
       finalFocus={returnFocus}
       leadingActions={
-        ready && !updating ? (
-          <Switch
-            label="Enable plugin"
-            checked={enable}
-            disabled={busy}
-            onCheckedChange={setEnable}
-          />
-        ) : ready && existing?.enabled === false ? (
+        ready && updating && existing?.enabled === false ? (
           <p className="m-0 text-body-sm text-muted">
             This plugin will stay disabled.
           </p>
@@ -622,14 +665,30 @@ export function ManagedPluginReview({
           <Button ref={cancel} disabled={installing} onClick={onClose}>
             {ready ? "Cancel" : "Close"}
           </Button>
-          {ready && (
+          {ready && !updating && (
+            <SplitButton
+              variant="prominent"
+              disabled={busy}
+              loading={installing}
+              onClick={() => void install(true)}
+              menuLabel="More install options"
+              menu={
+                <MenuItem onClick={() => void install(false)}>
+                  Install without enabling
+                </MenuItem>
+              }
+            >
+              Install
+            </SplitButton>
+          )}
+          {ready && updating && (
             <Button
               variant="prominent"
               disabled={busy || existing?.source === "bundled"}
               loading={installing}
-              onClick={() => void install()}
+              onClick={() => void install(true)}
             >
-              {updating ? "Update" : "Install plugin"}
+              Update
             </Button>
           )}
         </>
@@ -651,10 +710,9 @@ export function ManagedPluginReview({
       )}
       {ready && candidate && entry && (
         <section aria-label="Managed plugin source" className="text-body-sm">
-          {requestedBy?.reason && (
+          {updating && requestedBy?.reason && (
             <p className="mb-4 mt-0 break-words">
-              {updating && `${requestedBy.name}: `}
-              {requestedBy.reason}
+              {`${requestedBy.name}: ${requestedBy.reason}`}
             </p>
           )}
           {"url" in entry &&
@@ -666,22 +724,39 @@ export function ManagedPluginReview({
                 download. The URL below replaces its saved Git source.
               </p>
             )}
-          <code className={`${importStyles.sourcePath} break-all`}>
-            {/* A folder as this review read it, which is what installs. */}
-            {"folder" in entry
-              ? importLocation(review.preview, review.path)
-              : location(entry)}
-          </code>
-          {/* Hashes break anywhere; the folder note is prose. */}
-          <p
-            className={`mb-4 mt-1 ${"folder" in entry ? "break-words" : "break-all"} text-caption text-muted`}
-          >
-            {"url" in entry
-              ? `SHA-256: ${entry.sha256}`
-              : "folder" in entry
-                ? "Edits to the plugin in this folder update live."
-                : `Commit: ${review.preview.commit}`}
-          </p>
+          {/* Buzz verified a pinned install; an update still names the source it switches to. */}
+          {(updating || "folder" in entry) && (
+            <>
+              <code className={`${importStyles.sourcePath} break-all`}>
+                {/* A folder as this review read it, which is what installs. */}
+                {"folder" in entry
+                  ? importLocation(review.preview, review.path)
+                  : location(entry)}
+              </code>
+              {/* Hashes break anywhere; the folder note is prose. */}
+              <p
+                className={`mb-4 mt-1 ${"folder" in entry ? "break-words" : "break-all"} text-caption text-muted`}
+              >
+                {"url" in entry
+                  ? `SHA-256: ${entry.sha256}`
+                  : "folder" in entry
+                    ? "Edits to the plugin in this folder update live."
+                    : `Commit: ${review.preview.commit}`}
+              </p>
+            </>
+          )}
+          {!updating && candidate.manifest.description && (
+            <p
+              className={`${requestedBy?.reason ? "mb-1" : "mb-5"} mt-0 break-words text-body`}
+            >
+              {candidate.manifest.description}
+            </p>
+          )}
+          {!updating && requestedBy?.reason && (
+            <p className="mb-5 mt-0 break-words text-body-sm text-muted">
+              {`${requestedBy.name}: ${requestedBy.reason}`}
+            </p>
+          )}
           {existing?.source === "bundled" ? (
             <p className="m-0">
               This plugin is included with Buzz. Update Buzz to get its latest

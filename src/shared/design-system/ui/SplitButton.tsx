@@ -6,7 +6,7 @@ import { bool, fn, node, oneOf, pluginProps, str } from "../plugin-props";
 
 export type SplitButtonProps = Pick<
   ButtonProps,
-  "onClick" | "onBlur" | "aria-label" | "aria-disabled"
+  "ref" | "onClick" | "onBlur" | "aria-label" | "aria-disabled"
 > & {
   /** The main action's label, which names the menu's current choice. */
   children: ReactNode;

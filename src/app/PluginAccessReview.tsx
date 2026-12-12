@@ -162,8 +162,10 @@ function hostDeclarations(
       title: "HTTPS origin:",
       name: `HTTPS origin ${origin}`,
       label: `Connect to ${origin}`,
-      hint: "Buzz can make HTTPS requests to this address for the plugin.",
+      hint: "The plugin can make HTTPS requests to this URL.",
       icon: GlobeIcon,
+      /** The label already names the origin. */
+      detailsInLabel: true,
       details: <code className={styles.sourcePath}>{origin}</code>,
     })),
     ...(manifest.host?.publicImages
@@ -518,6 +520,7 @@ export function PluginAccessReview({
   declarationsLabel,
   unchangedTrigger,
   onShowUnchanged,
+  heading = true,
 }: {
   manifest: PluginManifest;
   previousManifest?: PluginManifest | undefined;
@@ -526,6 +529,8 @@ export function PluginAccessReview({
   declarationsLabel?: string;
   unchangedTrigger?: Ref<HTMLButtonElement>;
   onShowUnchanged?: () => void;
+  /** Hide the visible heading where the dialog title already names the list. */
+  heading?: boolean;
 }) {
   const agents = useContext(AgentsContext);
   const types = useSyncExternalStore(
@@ -609,6 +614,34 @@ export function PluginAccessReview({
       ),
     };
   }
+  /** An install lists each capability by its label; its explanation opens with it. */
+  function installItem(grant: ReturnType<typeof hostDeclarations>[number]) {
+    const Icon = grant.icon;
+    return {
+      value: grant.signature,
+      title: (
+        <span className="flex items-center gap-3 text-left text-body-sm break-words">
+          <Icon size={20} aria-hidden="true" className="shrink-0 text-muted" />
+          <span className="min-w-0 font-medium">{grant.label}</span>
+        </span>
+      ),
+      content: (
+        <>
+          <p className="m-0 pl-8">{grant.hint}</p>
+          {!("detailsInLabel" in grant) && (
+            <section
+              aria-label={`${"name" in grant ? grant.name : grant.title.slice(0, -1)} details`}
+              // biome-ignore lint/a11y/noNoninteractiveTabindex: Scroll owner supports keyboard access to long command details.
+              tabIndex={0}
+              className={`mt-2 ${styles.technicalDetails}`}
+            >
+              {grant.details}
+            </section>
+          )}
+        </>
+      ),
+    };
+  }
   const allDeclarations = (
     <section aria-label={declarationsLabel ?? "Declared scopes"}>
       {(updating ? unchangedDetails : declaredDetails).length ? (
@@ -626,62 +659,90 @@ export function PluginAccessReview({
   );
 
   if (unchangedOnly || declarationsOnly) return allDeclarations;
+  if (!updating)
+    return (
+      <section aria-label="Capabilities" className="text-body-sm">
+        {heading && (
+          <h3 className="mb-2 mt-0 text-body-sm font-medium">Capabilities</h3>
+        )}
+        <Accordion
+          animate
+          variant="list"
+          key={`permissions-${manifest.id}`}
+          items={[
+            {
+              value: "computer-access",
+              triggerLabel: "Computer access",
+              title: (
+                <span className="flex items-center gap-3 text-left text-body-sm">
+                  <MonitorIcon
+                    size={20}
+                    className="shrink-0 text-warning"
+                    aria-hidden="true"
+                  />
+                  <span className="font-medium">Computer access</span>
+                </span>
+              ),
+              content: (
+                <p className="m-0 pl-8">
+                  Can read your files and run programs. Buzz does not sandbox
+                  plugins, so every plugin has this.
+                </p>
+              ),
+            },
+            ...declaredDetails.map(installItem),
+          ]}
+        />
+      </section>
+    );
   return (
     <section aria-label="Computer access" className="text-body-sm">
-      {updating && (
-        <section aria-label="Declared access changes" className="mb-4">
-          <p className="mt-0 mb-2 text-label">
-            {hasAccessChanges
-              ? "Declared access changes"
-              : "No declared access changes"}
-          </p>
-          {(
-            [
-              ["Added", addedDetails],
-              ["Changed", changedDetails],
-              ["Removed", removedDetails],
-            ] as const
-          ).map(
-            ([label, grants]) =>
-              grants.length > 0 && (
-                <section
-                  key={label}
-                  aria-label={`${label} declarations`}
-                  className="mt-3"
-                >
-                  <p className="mt-0 mb-2 text-label">{label}</p>
-                  <Accordion
-                    animate
-                    key={`${manifest.id}-${label}`}
-                    items={grants.map((grant) =>
-                      scopeItem(grant, label === "Removed"),
-                    )}
-                  />
-                </section>
-              ),
-          )}
-        </section>
-      )}
-      {updating ? (
-        <p className="mt-0 mb-4 text-body-sm text-muted" role="note">
-          Plugins can access your computer beyond these declarations. Only
-          update code you trust.
+      <section aria-label="Declared access changes" className="mb-4">
+        <p className="mt-0 mb-2 text-label">
+          {hasAccessChanges
+            ? "Declared access changes"
+            : "No declared access changes"}
         </p>
-      ) : (
-        <ComputerAccessAccordion accordionKey={`computer-${manifest.id}`} />
+        {(
+          [
+            ["Added", addedDetails],
+            ["Changed", changedDetails],
+            ["Removed", removedDetails],
+          ] as const
+        ).map(
+          ([label, grants]) =>
+            grants.length > 0 && (
+              <section
+                key={label}
+                aria-label={`${label} declarations`}
+                className="mt-3"
+              >
+                <p className="mt-0 mb-2 text-label">{label}</p>
+                <Accordion
+                  animate
+                  key={`${manifest.id}-${label}`}
+                  items={grants.map((grant) =>
+                    scopeItem(grant, label === "Removed"),
+                  )}
+                />
+              </section>
+            ),
+        )}
+      </section>
+      <p className="mt-0 mb-4 text-body-sm text-muted" role="note">
+        Plugins can access your computer beyond these declarations. Only update
+        code you trust.
+      </p>
+      {unchangedDetails.length > 0 && (
+        <Button
+          ref={unchangedTrigger}
+          variant="link"
+          size="inline"
+          onClick={onShowUnchanged}
+        >
+          View unchanged declarations
+        </Button>
       )}
-      {updating
-        ? unchangedDetails.length > 0 && (
-            <Button
-              ref={unchangedTrigger}
-              variant="link"
-              size="inline"
-              onClick={onShowUnchanged}
-            >
-              View unchanged declarations
-            </Button>
-          )
-        : allDeclarations}
     </section>
   );
 }

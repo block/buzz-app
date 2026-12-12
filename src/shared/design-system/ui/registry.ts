@@ -1022,6 +1022,7 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
       "navigation",
       "activity",
       "section (proposed): InlineHeader type and unindented content",
+      "list (proposed): one bordered box, full-width rows with dividers",
       "controlled expansion",
     ],
     status: "proposed",

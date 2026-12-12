@@ -126,20 +126,16 @@ it("reviews in place at the pinned commit, then shows the outcome and tells the 
   show(requestId);
   fireEvent.click(screen.getByRole("button", { name: "Review Browser" }));
   const dialog = await screen.findByRole("dialog", {
-    name: "Review Browser Plugin access",
+    name: "Install Browser?",
   });
-  await within(dialog).findByText(`Commit: ${commit}`);
   expect(
-    within(dialog).getByText(
-      "Requested by Builder. Only install code you trust.",
-    ),
-  ).toBeVisible();
-  expect(within(dialog).getByText(reason)).toBeVisible();
+    await within(dialog).findByRole("img", { name: "Verified" }),
+  ).toBeInTheDocument();
+  expect(within(dialog).getByText("Requested by Builder")).toBeVisible();
+  expect(within(dialog).getByText(`Builder: ${reason}`)).toBeVisible();
   expect(holdReview).toHaveBeenCalledOnce();
   expect(asker.status(requestId).state).toBe("pending");
-  fireEvent.click(
-    within(dialog).getByRole("button", { name: "Install plugin" }),
-  );
+  fireEvent.click(within(dialog).getByRole("button", { name: "Install" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(manager.installImport).toHaveBeenCalledExactlyOnceWith("preview", ".");
   expect(release).toHaveBeenCalledOnce();
@@ -158,7 +154,9 @@ it("leaves the request pending when the review is cancelled", async () => {
   show(requestId);
   fireEvent.click(screen.getByRole("button", { name: "Review Browser" }));
   const dialog = await screen.findByRole("dialog");
-  await within(dialog).findByText(`Commit: ${commit}`);
+  expect(
+    await within(dialog).findByRole("img", { name: "Verified" }),
+  ).toBeInTheDocument();
   fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(asker.status(requestId).state).toBe("pending");
@@ -214,10 +212,10 @@ it("returns keyboard focus to the outcome once an approved review closes", async
   review.focus();
   fireEvent.click(review);
   const dialog = await screen.findByRole("dialog");
-  await within(dialog).findByText(`Commit: ${commit}`);
-  fireEvent.click(
-    within(dialog).getByRole("button", { name: "Install plugin" }),
-  );
+  expect(
+    await within(dialog).findByRole("img", { name: "Verified" }),
+  ).toBeInTheDocument();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Install" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   await waitFor(() => expect(screen.getByRole("status")).toHaveFocus());
 });

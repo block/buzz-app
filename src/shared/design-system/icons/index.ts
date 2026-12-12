@@ -322,6 +322,8 @@ export const RobotIcon = defineIcon("custom", RobotArtwork, {
 });
 import TablerShieldIcon from "@tabler/icons-react/dist/esm/icons/IconShield.mjs";
 export const ShieldIcon = defineIcon("tabler", TablerShieldIcon);
+import TablerShieldCheckIcon from "@tabler/icons-react/dist/esm/icons/IconShieldCheck.mjs";
+export const ShieldCheckIcon = defineIcon("tabler", TablerShieldCheckIcon);
 import TablerSidebarIcon from "@tabler/icons-react/dist/esm/icons/IconLayoutSidebar.mjs";
 export const SidebarIcon = defineIcon("tabler", TablerSidebarIcon);
 import TablerSidebarRightIcon from "@tabler/icons-react/dist/esm/icons/IconLayoutSidebarRight.mjs";

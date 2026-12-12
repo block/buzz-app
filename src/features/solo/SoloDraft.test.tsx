@@ -901,9 +901,9 @@ it("keeps the chosen agent through draft remount, first send, refused-start reco
   ]);
   expect(readView("test", "solo:new-draft:agents", null)).toBeNull();
   resumed.unmount();
-  // New chat opens again from the default agent, as always.
+  // New chat opens again with the agent the last one started with.
   render(view());
-  await waitFor(() => expect(sendingTo("Member agent")).toBeInTheDocument());
+  await waitFor(() => expect(sendingTo("Outside agent")).toBeInTheDocument());
   await refuse();
   await waitFor(() =>
     expect(onFailed).toHaveBeenCalledWith(
@@ -933,6 +933,95 @@ it("keeps the chosen agent through draft remount, first send, refused-start reco
   ]);
   // The pick was for that prompt: the next New chat starts from the default.
   expect(readView("test", "solo:new-draft:agents", null)).toBeNull();
+});
+it.each([
+  ["without a Bestie, the agent it started with", null, "Outside agent"],
+  ["a Bestie stays the default over", "a".repeat(64), "Member agent"],
+])("the next New chat tags %s a sent chat", async (_title, bestie, next) => {
+  const test = setup(),
+    onStarted = vi.fn(),
+    user = userEvent.setup();
+  const session = {
+    ...test.session,
+    mainAgent: { read: async () => bestie, write: vi.fn() },
+  } as unknown as RelaySession;
+  const view = () => (
+    <SoloDraft
+      session={session}
+      scope="test"
+      extensions={withPill}
+      onStarted={onStarted}
+      onFailed={vi.fn()}
+    />
+  );
+  const first = render(view());
+  await waitFor(() => expect(sendingTo("Member agent")).toBeInTheDocument());
+  await user.click(
+    screen.getByRole("button", { name: "Send to Outside agent" }),
+  );
+  await user.type(screen.getByRole("textbox"), "Hello");
+  await user.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() => expect(onStarted).toHaveBeenCalledOnce());
+  first.unmount();
+  render(view());
+  await waitFor(() => expect(sendingTo(next)).toBeInTheDocument());
+  expect(session.mainAgent?.write).not.toHaveBeenCalled();
+});
+/** Another window or build writes a key this window shares: the Bestie cache
+ * by default. */
+function otherWindowWrites(
+  scope: string,
+  value: unknown,
+  name = "solo:default-agent",
+) {
+  const key = `buzz-view.v1:${JSON.stringify([scope, name])}`;
+  const oldValue = localStorage.getItem(key);
+  const newValue = JSON.stringify(value);
+  localStorage.setItem(key, newValue);
+  window.dispatchEvent(
+    new StorageEvent("storage", {
+      key,
+      oldValue,
+      newValue,
+      storageArea: localStorage,
+    }),
+  );
+}
+it("a chat started while another window saves a Bestie never replaces that Bestie", async () => {
+  const test = setup(),
+    onStarted = vi.fn(),
+    user = userEvent.setup();
+  let record: string | null = null;
+  const account = () => ({ read: async () => record, write: vi.fn() });
+  const session = (mainAgent: ReturnType<typeof account>) =>
+    ({ ...test.session, mainAgent }) as unknown as RelaySession;
+  const first = session(account());
+  const view = (current: RelaySession, agent?: string) => (
+    <SoloDraft
+      session={current}
+      scope="test"
+      agent={agent}
+      extensions={withPill}
+      onStarted={onStarted}
+      onFailed={vi.fn()}
+    />
+  );
+  // Search opens a chat with Outside agent; meanwhile another window saves
+  // Member agent as Bestie, caching it on this device too.
+  const opened = render(view(first, "b".repeat(64)));
+  await waitFor(() => expect(sendingTo("Outside agent")).toBeInTheDocument());
+  await act(async () => {
+    record = "a".repeat(64);
+    otherWindowWrites("test", "a".repeat(64));
+  });
+  await user.type(screen.getByRole("textbox"), "Hello");
+  await user.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() => expect(onStarted).toHaveBeenCalledOnce());
+  opened.unmount();
+  // The next session reads the account, and its Bestie still wins.
+  render(view(session(account())));
+  await waitFor(() => expect(sendingTo("Member agent")).toBeInTheDocument());
+  expect(readView("test", "solo:default-agent", null)).toBe("a".repeat(64));
 });
 it("a refused start whose text names only a reference gives the pill's chosen agent back", async () => {
   const test = setup(),
@@ -1103,11 +1192,11 @@ it("a refused start keeps an agent picked in New chat while it was starting", as
   first.unmount();
   // While the start is pending, the cleared New chat gets a new pick.
   render(view());
-  await waitFor(() => expect(sendingTo("Member agent")).toBeInTheDocument());
+  await waitFor(() => expect(sendingTo("Outside agent")).toBeInTheDocument());
   await user.click(
-    screen.getByRole("button", { name: "Send to Outside agent" }),
+    screen.getByRole("button", { name: "Send to Member agent" }),
   );
-  expect(sendingTo("Outside agent")).toBeInTheDocument();
+  expect(sendingTo("Member agent")).toBeInTheDocument();
   await refuse();
   await waitFor(() =>
     expect(onFailed).toHaveBeenCalledWith(
@@ -1118,7 +1207,7 @@ it("a refused start keeps an agent picked in New chat while it was starting", as
   expect(screen.getByRole("textbox")).toHaveTextContent("Ask @Outside agent");
   // The newer pick stays; the refused start's emptied pill doesn't replace it.
   expect(readView("test", "solo:new-draft:agents", null)).toEqual([
-    { pubkey: outside, name: "Outside agent" },
+    { pubkey: "a".repeat(64), name: "Member agent" },
   ]);
 });
 it("a pick after a refused start's agent comes back replaces it across remounts", async () => {

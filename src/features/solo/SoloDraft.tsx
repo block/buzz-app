@@ -51,7 +51,7 @@ import {
 } from "../messages/solo-model-picks-storage";
 import type { DraftPicks } from "../messages/ComposerModels";
 import type { MentionPicks } from "../relay/messages";
-import { useDefaultAgent } from "./default-agent";
+import { rememberStartedAgent, useDefaultAgent } from "./default-agent";
 import { draftLifetime } from "./default-lifetime";
 import { WorkspaceControl } from "./WorkspaceControl";
 import { rememberedMentions } from "../messages/remembered-mentions";
@@ -659,6 +659,8 @@ function SoloDraftEditor({
         throw reason;
       }
       admitted.current = true;
+      // Later new chats start with the agent this one did.
+      if (recipients[0]) rememberStartedAgent(scope, recipients[0]);
       const { ready } = starting;
       // Observe admission immediately, even while local persistence awaits ownership.
       void ready.catch(() => {});

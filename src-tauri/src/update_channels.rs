@@ -38,6 +38,7 @@ pub(crate) async fn update_channel_check<R: tauri::Runtime>(
         .iter()
         .find(|entry| entry.id == channel)
         .ok_or("Unsupported update channel")?;
+    let app_handle = webview.app_handle().clone();
     let updater = webview
         .updater_builder()
         .endpoints(vec![
@@ -50,6 +51,9 @@ pub(crate) async fn update_channel_check<R: tauri::Runtime>(
         .header("Cache-Control", "no-cache")
         .map_err(|e| e.to_string())?
         .timeout(Duration::from_secs(30))
+        .on_before_exit(move || {
+            crate::shut_down_before_updater_exit(&app_handle);
+        })
         .build()
         .map_err(|e| e.to_string())?;
     let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {

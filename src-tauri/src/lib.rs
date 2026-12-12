@@ -1544,7 +1544,8 @@ fn credential_notice<R: tauri::Runtime>(
     };
 }
 
-/// Best-effort native teardown when Buzz exits, from Quit or a fenced sign-out.
+/// Best-effort native teardown when Buzz exits, from Quit, a fenced sign-out,
+/// or a Windows updater hand-off.
 pub(crate) fn shut_down<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     app.state::<MeshHost>().shutdown();
     app.state::<NsecBackupHost>().close();
@@ -1567,6 +1568,32 @@ pub(crate) fn shut_down<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     browser::shutdown();
     if let Err(error) = app.state::<Terminals>().shutdown() {
         eprintln!("Terminal shutdown failed: {error}");
+    }
+}
+
+/// Best-effort native teardown before `tauri-plugin-updater` spawns the Windows
+/// installer and exits via `std::process::exit(0)`, bypassing `RunEvent::Exit`.
+pub(crate) fn shut_down_before_updater_exit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    let (done_tx, done_rx) = std::sync::mpsc::sync_channel(1);
+    let handle = app.clone();
+    match app.run_on_main_thread(move || {
+        shut_down(&handle);
+        handle.cleanup_before_exit();
+        let _ = done_tx.send(());
+    }) {
+        Ok(()) => {
+            if done_rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .is_err()
+            {
+                eprintln!("buzz: timed out waiting for main-thread teardown before updater exit");
+                app.cleanup_before_exit();
+            }
+        }
+        Err(error) => {
+            eprintln!("buzz: could not reach the main thread before updater exit: {error}");
+            app.cleanup_before_exit();
+        }
     }
 }
 
@@ -1865,5 +1892,44 @@ mod tests {
                 })
             )
         );
+    }
+
+    #[test]
+    fn shut_down_before_updater_exit_runs_native_teardown_and_cleanup() {
+        use tauri::Manager as _;
+
+        struct Sentinel;
+        impl tauri::Resource for Sentinel {}
+
+        let app = tauri::test::mock_builder()
+            .manage(super::MeshHost::default())
+            .manage(super::NsecBackupHost::default())
+            .manage(super::federated_identity::FederatedIdentity::unconfigured())
+            .manage(super::federated_identity::access::Registrations::default())
+            .manage(super::federated_identity::socket::Sockets::default())
+            .manage(super::relay::Spools::new(Ok(std::env::temp_dir())))
+            .manage(super::relay::Uploads::default())
+            .manage(super::clipboard::Clipboard::default())
+            .manage(super::HostProcesses::default())
+            .manage(super::HostMcpServers::default())
+            .manage(super::HostForward::default())
+            .manage(super::Terminals::default())
+            .build(super::app_context())
+            .unwrap();
+        let handle = app.handle().clone();
+        let rid = handle.resources_table().add(Sentinel);
+        assert_eq!(handle.state::<super::HostMcpServers>().page(), 0);
+        assert_eq!(handle.state::<super::HostForward>().page(), 0);
+
+        let worker_handle = handle.clone();
+        std::thread::spawn(move || {
+            super::shut_down_before_updater_exit(&worker_handle);
+        })
+        .join()
+        .unwrap();
+
+        assert_eq!(handle.state::<super::HostMcpServers>().page(), 1);
+        assert_eq!(handle.state::<super::HostForward>().page(), 1);
+        assert!(handle.resources_table().get::<Sentinel>(rid).is_err());
     }
 }

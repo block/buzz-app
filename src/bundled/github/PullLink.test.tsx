@@ -251,14 +251,19 @@ function renderers() {
   } as never);
   apply({
     host: {},
+    effect: () => {},
     panels: { register: () => {} },
     conversation: {
       registerChatIcon: () => {},
       registerChatMenu: () => {},
       registerMessageAction: () => {},
+      registerMessage: () => {},
       registerLink: register("buzz.github"),
     },
-    relay: {},
+    relay: {
+      snapshot: () => ({ status: "connecting" }),
+      subscribe: () => () => {},
+    },
     agents: { addTool: () => {} },
     inject: () => {},
     provide: () => {},

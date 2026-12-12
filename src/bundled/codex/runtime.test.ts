@@ -7369,9 +7369,12 @@ it("continues an owner's Solo chat as one channel conversation posted at the top
   );
   await vi.waitFor(() => expect(activity.superseded).toHaveBeenCalledOnce());
   expect(activity.acknowledged).toHaveBeenCalledWith(undefined);
-  expect(next.acknowledged).toHaveBeenCalledWith({ steering: true });
   await f.tool("send", { audience: "everyone", text: "Progress" });
   if (first.trigger.type !== "mention") throw new Error("Expected mention");
+  expect(next.acknowledged).toHaveBeenCalledWith({
+    steering: true,
+    steeredInto: first.trigger.event.id,
+  });
   // A stale reply into the chat is returned for correction, not posted.
   expect(
     (
@@ -11749,36 +11752,60 @@ it("steers community follow-ups received while Codex starts the first turn", asy
   }
 });
 
-it("steers community follow-ups into an earlier queued human turn", async () => {
+it("steers into the resumed community turn ahead of a waiting incompatible turn", async () => {
   const f = fixture();
-  const first = f.delivery("First task");
+  f.soloChannels.add("channel");
+  const first = f.delivery("Resume the original task");
+  const correction = `${"x".repeat(4_100)} preserve this tail`;
+  const prior = f.delivery(correction, "a".repeat(64));
   const { config } = scoped(first);
-  const steers = () => f.sent.filter((wire) => wire.method === "turn/steer");
-  await f.runtime.run({ ...first, config });
+  if (first.trigger.type !== "mention" || prior.trigger.type !== "mention")
+    throw new Error("Expected mention");
+  await f.runtime.run({
+    ...first,
+    config,
+    trigger: {
+      ...first.trigger,
+      resumed: true,
+      resumeSteers: [prior.trigger.event],
+    },
+  });
   await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  expect(inputText(f.starts()[0])).toContain(correction);
+  expect(
+    (
+      await f.tool("send", {
+        audience: "everyone",
+        text: "Progress after restart",
+        request: prior.trigger.event.id,
+      })
+    )?.result,
+  ).toMatchObject({ success: true });
+  const waiting = vi.fn();
   await f.runtime.run({
     ...f.delivery("Next task", "e".repeat(64)),
     config,
     model: "deep-model",
+    step: waiting,
   });
-  const admitted = deferred<void>();
-  const followUp = f.runtime.run({
-    ...f.delivery("Follow-up to the next task", "e".repeat(64)),
+  const acknowledged = vi.fn();
+  await f.runtime.run({
+    ...f.delivery("Change the original task", "f".repeat(64)),
     config,
-    prepareSession: async () => {
-      admitted.resolve();
-      return undefined;
-    },
+    acknowledged,
   });
-  await admitted.promise;
-  expect(steers()).toHaveLength(0);
+  const steer = f.sent.find((wire) => wire.method === "turn/steer");
+  expect(steer?.params).toMatchObject({ expectedTurnId: "turn-1" });
+  expect(inputText(steer)).toContain("Change the original task");
+  expect(acknowledged).toHaveBeenCalledWith({
+    steering: true,
+    steeredInto: first.trigger.event.id,
+  });
+  expect(waiting).toHaveBeenCalledWith("Waiting for a separate Codex turn");
+  expect(f.starts()).toHaveLength(1);
   await f.complete(0, "FIRST");
-  await followUp;
-  await vi.waitFor(() => expect(steers()).toHaveLength(1));
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
   expect(inputText(f.starts()[1])).toContain("Next task");
-  expect(inputText(steers()[0])).toContain("Follow-up to the next task");
-  expect(steers()[0]?.params).toMatchObject({ expectedTurnId: "turn-2" });
-  expect(f.starts()).toHaveLength(2);
   await f.complete(1, "SECOND");
 });
 
@@ -11799,9 +11826,11 @@ it("steers owner follow-ups and plugin wakes in the same community conversation"
     config,
     trigger: { ...second.trigger, id: "9".repeat(64), text: "New preview" },
   });
+  const acknowledged = vi.fn();
   await f.runtime.run({
     ...f.delivery("Next question", "f".repeat(64)),
     config,
+    acknowledged,
   });
 
   const steers = f.sent.filter((wire) => wire.method === "turn/steer");
@@ -11812,6 +11841,10 @@ it("steers owner follow-ups and plugin wakes in the same community conversation"
   ]);
   expect(f.starts()).toHaveLength(1);
   if (followUp.trigger.type !== "mention") throw new Error("Expected mention");
+  expect(acknowledged).toHaveBeenCalledWith({
+    steering: true,
+    steeredInto: followUp.trigger.event.id,
+  });
   await f.tool("send", {
     audience: "everyone",
     channel: "channel",
@@ -12509,7 +12542,7 @@ it("runs an unaddressed wake in the community session without inheriting a posti
   await expect(once).resolves.toEqual({ ok: true });
 });
 
-it("joins only the matching queued conversation while a finished turn releases its thread", async () => {
+it("keeps live mentions separate while a finished community turn releases its thread", async () => {
   const f = fixture();
   const base = f.delivery("Check status");
   const { config } = scoped(base);
@@ -12534,21 +12567,23 @@ it("joins only the matching queued conversation while a finished turn releases i
   await f.runtime.run(delivery("Work in a third chat", "third"));
 
   cleanup.resolve();
-  await vi.waitFor(() => {
-    expect(inputText(f.starts()[1])).toContain("Work in the first chat");
-    const steer = f.sent.find((wire) => wire.method === "turn/steer");
-    expect(inputText(steer)).toContain("Follow up in the first chat");
-    expect(steer?.params).toMatchObject({ expectedTurnId: "turn-2" });
-  });
+  await vi.waitFor(() =>
+    expect(inputText(f.starts()[1])).toContain("Work in the first chat"),
+  );
   await f.complete(1);
   await vi.waitFor(() =>
     expect(inputText(f.starts()[2])).toContain("Work in the second chat"),
   );
   await f.complete(2);
   await vi.waitFor(() =>
-    expect(inputText(f.starts()[3])).toContain("Work in a third chat"),
+    expect(inputText(f.starts()[3])).toContain("Follow up in the first chat"),
   );
   await f.complete(3);
+  await vi.waitFor(() =>
+    expect(inputText(f.starts()[4])).toContain("Work in a third chat"),
+  );
+  expect(f.sent.some((wire) => wire.method === "turn/steer")).toBe(false);
+  await f.complete(4);
 });
 
 it("restores the saved community session from a different channel", async () => {
@@ -14640,7 +14675,7 @@ describe("gateway turns", () => {
         model: "deep-model",
       };
       const lastQueued = f.runtime.run(last);
-      const firstFollow = f.runtime.run(
+      await f.runtime.run(
         deliveryFor("Keep the diagnostics branch", otherChannel),
       );
       const cue = pluginWake(f).trigger;
@@ -14662,6 +14697,7 @@ describe("gateway turns", () => {
       const followed = f.runtime.run(follow);
       await vi.waitFor(() =>
         expect(methods(f, "turn/steer").map(inputText)).toEqual([
+          expect.stringContaining("Keep the diagnostics branch"),
           expect.stringContaining("A second cue"),
           expect.stringContaining("Are you receiving these messages?"),
         ]),
@@ -14690,9 +14726,12 @@ describe("gateway turns", () => {
 
       const newCallTurn = deliveryFor("Use a different model");
       await f.runtime.run({ ...newCallTurn, model: "deep-model" });
-      const laterCallInput = f.runtime.run(
-        deliveryFor("Keep the model choice"),
-      );
+      await f.runtime.run(deliveryFor("One more detail for the running turn"));
+      const steers = methods(f, "turn/steer");
+      expect(steers).toHaveLength(4);
+      expect(inputText(steers.at(-1))).toContain("One more detail");
+      for (const steer of steers)
+        expect(steer.params).toMatchObject({ expectedTurnId: "turn-1" });
 
       await f.complete(0);
       await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
@@ -14700,12 +14739,6 @@ describe("gateway turns", () => {
       expect(headersOf(methods(f, "thread/resume")[0])).toMatchObject({
         "x-gw-ctx-channel-id": otherChannel,
         "x-gw-ctx-message-id": first.gateway.turn.message_id,
-      });
-      await firstFollow;
-      await vi.waitFor(() => {
-        const queuedSteer = methods(f, "turn/steer").at(-1);
-        expect(inputText(queuedSteer)).toContain("Keep the diagnostics branch");
-        expect(queuedSteer?.params).toMatchObject({ expectedTurnId: "turn-2" });
       });
       await f.complete(1);
       await vi.waitFor(() => expect(f.starts()).toHaveLength(3));
@@ -14718,15 +14751,6 @@ describe("gateway turns", () => {
       await f.complete(2);
       await vi.waitFor(() => expect(f.starts()).toHaveLength(4));
       expect(inputText(f.starts()[3])).toContain("Use a different model");
-      await laterCallInput;
-      await vi.waitFor(() => {
-        const steers = methods(f, "turn/steer");
-        expect(steers).toHaveLength(4);
-        expect(inputText(steers.at(-1))).toContain("Keep the model choice");
-        expect(steers.at(-1)?.params).toMatchObject({
-          expectedTurnId: "turn-4",
-        });
-      });
       await f.complete(3);
     },
   );

@@ -24,6 +24,8 @@ type InterruptedEntry =
       channel: string;
       placement?: "pending";
       mention?: InterruptedMention;
+      /** The original request in the same conversation that accepted this steer. */
+      steeredInto?: string;
     }>;
 export type InterruptedTurns = Readonly<Record<string, InterruptedEntry>>;
 export type Interrupted = Readonly<Record<string, InterruptedTurns>>;
@@ -56,7 +58,9 @@ function interruptedEntry(value: unknown): value is InterruptedEntry {
       "channel" in value &&
       typeof value.channel === "string" &&
       (!("placement" in value) || value.placement === "pending") &&
-      (!("mention" in value) || interruptedMention(value.mention)))
+      (!("mention" in value) || interruptedMention(value.mention)) &&
+      (!("steeredInto" in value) ||
+        (typeof value.steeredInto === "string" && ID.test(value.steeredInto))))
   );
 }
 
@@ -66,6 +70,9 @@ export const interruptedNative = (entry: InterruptedEntry | undefined) =>
 /** What a plugin gave the mention's turn, when anything. */
 export const interruptedMentionOf = (entry: InterruptedEntry | undefined) =>
   typeof entry === "object" ? entry.mention : undefined;
+
+export const interruptedSteeredInto = (entry: InterruptedEntry | undefined) =>
+  typeof entry === "object" ? entry.steeredInto : undefined;
 
 export function interruptedChannels(turns: InterruptedTurns = {}) {
   return Object.fromEntries(

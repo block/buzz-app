@@ -756,7 +756,13 @@ export type Trigger =
   /** Directly addressed: a chat message that mentions the agent. `resumed`
    * when its turn was working as the app closed or reloaded, which stopped it
    * partway, and the owner chose to resume it (see `AgentType.resumes`). */
-  | Readonly<{ type: "mention"; event: RelayEvent; resumed?: true }>
+  | Readonly<{
+      type: "mention";
+      event: RelayEvent;
+      resumed?: true;
+      /** Accepted corrections recovered with this request, including on Retry. */
+      resumeSteers?: readonly RelayEvent[];
+    }>
   | ConversationWake
   /** One matching watch; an event that matches several runs once for each. */
   | Readonly<{
@@ -906,7 +912,13 @@ export type Delivery<Config = unknown> = Readonly<{
    * A `refusal` shows its owner, on this device, why the agent didn't act. */
   ignored?(refusal?: MentionRefusal): void;
   /** The harness acknowledged this exact request. Not proof of model consumption. */
-  acknowledged?(input?: Readonly<{ steering?: true }>): void;
+  acknowledged?(
+    input?: Readonly<{
+      steering?: true;
+      /** The earlier mention in the same conversation that accepted this steer. */
+      steeredInto?: string;
+    }>,
+  ): void;
   /** Final guarded handoff to the prompt/steer transport. Call after the last
    * current/signal check, with no asynchronous work before submission. This
    * is separate from UI acknowledgement and does not imply model consumption. */

@@ -240,7 +240,7 @@ type Request = {
   finalDelivery?: Error | true;
   step?: (tool: string, target?: string, origin?: "buzz") => void;
   action?: Delivery["action"];
-  acknowledged?: (input?: Readonly<{ steering?: true }>) => void;
+  acknowledged?: Delivery["acknowledged"];
   accepted?: () => void;
   superseded?: () => void;
   /** Takes a title for a new Solo chat; see `Delivery.named`. */
@@ -248,6 +248,7 @@ type Request = {
   failActivity(reason: string): void;
   /** Given again after a reload stopped its turn partway. */
   resumed?: true;
+  resumeSteers?: readonly EventData[];
   /** Notes plugins left for this turn, taken when its input is first built:
    * one that fails or is cancelled before then leaves them for the next. */
   notes?: readonly string[];
@@ -386,7 +387,13 @@ function addressed(
 ) {
   const id =
     typeof args.request === "string" ? args.request.trim().toLowerCase() : "";
-  const named = id && answering.find((pending) => pending.event?.id === id);
+  const named =
+    id &&
+    answering.find(
+      (pending) =>
+        pending.event?.id === id ||
+        pending.resumeSteers?.some((steer) => steer.id === id),
+    );
   if (named) return named;
   const channel =
     typeof args.channel === "string" ? args.channel : place.channel;
@@ -2993,8 +3000,13 @@ export class CodexRuntime {
       ...(delivery.action ? { action: delivery.action } : {}),
       ...(delivery.acknowledged ? { acknowledged: delivery.acknowledged } : {}),
       ...(delivery.superseded ? { superseded: delivery.superseded } : {}),
-      ...(trigger.type === "mention" && trigger.resumed
-        ? { resumed: true }
+      ...(trigger.type === "mention"
+        ? {
+            ...(trigger.resumed ? { resumed: true } : {}),
+            ...(trigger.resumeSteers
+              ? { resumeSteers: trigger.resumeSteers }
+              : {}),
+          }
         : {}),
       ...(solo && delivery.named ? { named: delivery.named } : {}),
       ...(delivery.gateway ? { gateway: delivery.gateway } : {}),
@@ -3018,16 +3030,19 @@ export class CodexRuntime {
     const communityLane =
       settings.scope === "community" ? laneFor(entry, key, true) : undefined;
     const activeCommunityTurn = communityLane?.active;
-    // A follow-up can steer across the shared session unless its conversation
-    // already has a turn waiting. Keep that conversation's inputs in order.
-    const nextCommunityTurn = communityLane?.queued
-      .slice()
-      .reverse()
-      .find(
-        ({ request: queued }) =>
-          queued.conversation.channelId === request.conversation.channelId &&
-          queued.replyRoot === request.replyRoot,
-      );
+    const liveMention = !request.wake && !request.resumed;
+    // Only the first reservation, before it has an Active, can receive a live
+    // mention. Waiting turns must not displace the running turn as its target.
+    const candidates = liveMention
+      ? activeCommunityTurn
+        ? []
+        : communityLane?.queued.slice(0, 1)
+      : communityLane?.queued.slice().reverse();
+    const nextCommunityTurn = candidates?.find(
+      ({ request: queued }) =>
+        queued.conversation.channelId === request.conversation.channelId &&
+        queued.replyRoot === request.replyRoot,
+    );
     const incomingGateway = gatewayMark(request.gateway, !!communityLane);
     const communityTarget =
       nextCommunityTurn?.request ?? activeCommunityTurn?.reply;
@@ -3099,10 +3114,9 @@ export class CodexRuntime {
                 return;
               }
               // Steering cannot carry a model or effort pick, so a
-              // differing pick waits for this turn and runs as the next one.
-              // Messages after it join that turn instead: steering would run
-              // them first. A turn keeps the posting policy it was admitted
-              // with, so a request in a Solo chat shared since, or the
+              // differing pick requires a separate turn. A turn keeps the
+              // posting policy it was admitted with, so a request in a Solo chat
+              // shared since, or the
               // reverse, waits for it too. A turn the owner stopped takes
               // nothing more.
               if (
@@ -3160,7 +3174,7 @@ export class CodexRuntime {
                 threadId: active.threadId,
                 expectedTurnId: active.turnId,
                 input: input(
-                  `${context}${project ? `${project}\n\n` : ""}${(active.elsewhere === undefined ? request.project : request.projectAt?.(active.elsewhere)) ?? ""}${turnInput(request.agent.key, request.event, request.conversation, true, noteOf(request), wake, this.people(request))}`,
+                  `${context}${project ? `${project}\n\n` : ""}${(active.elsewhere === undefined ? request.project : request.projectAt?.(active.elsewhere)) ?? ""}${this.mentionInput(request, true, wake)}`,
                 ),
               });
               request.steering = steered.then(
@@ -3171,6 +3185,7 @@ export class CodexRuntime {
               this.keepShown(active.threadId, request, [
                 ...shown,
                 ...(request.wake ? [] : [request.event.id]),
+                ...(request.resumeSteers?.map(({ id }) => id) ?? []),
               ]);
               if (communityLane && !(active.adoptedVoice && active.finished))
                 entry.project.resolve(
@@ -3661,7 +3676,24 @@ export class CodexRuntime {
       prior?.superseded?.();
       active.activity.set(scope, request);
     }
-    request.acknowledged?.(steering ? { steering: true } : undefined);
+    const steeredInto =
+      steering && !request.wake
+        ? active.requests.find(
+            (taken) =>
+              taken !== request &&
+              taken.event &&
+              !taken.wake &&
+              taken.finalDelivery !== true &&
+              taken.conversation.channelId === request.conversation.channelId &&
+              taken.replyRoot === request.replyRoot &&
+              taken.conversation.sourceRoot === request.conversation.sourceRoot,
+          )?.event?.id
+        : undefined;
+    request.acknowledged?.(
+      steering
+        ? { steering: true, ...(steeredInto ? { steeredInto } : {}) }
+        : undefined,
+    );
   }
 
   private async drainRejectedSpeech(
@@ -3769,6 +3801,12 @@ export class CodexRuntime {
         began(active);
       },
     };
+    const waiting =
+      request.settings.scope === "community" &&
+      !request.wake &&
+      !request.resumed &&
+      (lane.active || lane.queued.length || lane.voiceOpening);
+    if (waiting) request.step?.("Waiting for a separate Codex turn");
     current.queued.push(next);
     const job = lane.tail
       .catch(() => undefined)
@@ -3788,6 +3826,7 @@ export class CodexRuntime {
           request.answered();
           return;
         }
+        if (waiting) request.step?.("Starting Codex");
         // Its model route chooses as the turn begins; messages behind it
         // steer in on that choice.
         if (request.route) {
@@ -3923,6 +3962,36 @@ export class CodexRuntime {
       owner: request.agent.owner,
       names: reads?.authorNames?.bind(reads),
     };
+  }
+  private mentionInput(
+    request: TextRequest,
+    steering: boolean,
+    wake?: ConversationWake,
+  ) {
+    const { agent, conversation, event, resumeSteers } = request;
+    const people = this.people(request);
+    return [
+      turnInput(
+        agent.key,
+        event,
+        conversation,
+        steering,
+        noteOf(request),
+        wake,
+        people,
+      ),
+      ...(resumeSteers?.map((steer) =>
+        turnInput(
+          agent.key,
+          steer,
+          conversation,
+          true,
+          undefined,
+          undefined,
+          people,
+        ),
+      ) ?? []),
+    ].join("\n\n");
   }
   // Tags the owner even when a sibling asked: tagging the sibling would wake
   // it, and two agents failing alike would wake each other without end.
@@ -5057,7 +5126,7 @@ export class CodexRuntime {
                 ]
                   .filter(Boolean)
                   .join("\n\n")) ??
-              `${context}${request.project ?? ""}${turnInput(request.agent.key, request.event, request.conversation, false, noteOf(request), wake, this.people(request))}`,
+              `${context}${request.project ?? ""}${this.mentionInput(request, false, wake)}`,
           ),
           model,
           effort,
@@ -5089,6 +5158,7 @@ export class CodexRuntime {
         this.keepShown(threadId, request, [
           ...shown,
           ...(request.wake ? [] : [request.event.id]),
+          ...(request.resumeSteers?.map(({ id }) => id) ?? []),
         ]);
         const session = this.promptKey(threadId);
         // A seat's turns get the sections as they are now, also on the

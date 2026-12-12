@@ -365,24 +365,26 @@ you or your agents own.
 
 ## Plugins
 
-**Manage plugins**, in **Plugins → All plugins** in the left sidebar, shows which plugins are on, turns them
-on and off, adds them from a Git repository or a local folder, and updates
-them. Don't assume an
-optional plugin is on. Agents can ask to install or enable one, which you
-approve or decline.
+Open **Plugins → All plugins** in the left sidebar. **Manage plugins** opens
+**Installed plugins**, where you can turn plugins off, update them, or add a plugin
+from a Git repository or a local folder. This view shows plugins you added and
+bundled plugins you have on. Agents can ask to install or enable a plugin, which
+you approve or decline.
 
-**Installed** shows plugins you added and bundled plugins you have on.
-**Featured** shows recommended plugins and bundled plugins available to enable.
-Open a plugin to see its details in a dialog over the catalog.
-Open the **Marketplace** tab to browse **Community Plugins**. Distributions with a
-configured catalog show it above the community listings.
-Marketplace search covers both sections. If Community Marketplace is off,
+**Explore plugins** shows publisher and Community listings, recommendations,
+and optional bundled plugins. On **All**, select the **Core** or **Marketplace**
+heading to see its full list. Installed plugins stay visible in Explore,
+with an **Installed** badge on their cards. Choose a category in **Categories**
+to open its page. Use **Popularity** to rank publisher listings by published
+install counts or **Alphabetical** to sort by name. **Cards** and **Rows**
+switch the publisher layout. Search to find plugins across these sources.
+Select a card or row to open its details. If Community Marketplace is off,
 choose **Enable Marketplace**.
 On desktop, a Marketplace listing opens its product page, with the README and
-demos when available. An artifact install link opens the overview over your
-current view. Choose **Install** to review the access the plugin requests before
-confirming. Marketplace connects to `api.github.com` and
-`raw.githubusercontent.com` for public listings.
+demos when available. A publisher listing link or artifact install link opens
+the overview over your current view. Choose **Install** to review the access
+the plugin requests before confirming. Marketplace connects to `api.github.com`
+and `raw.githubusercontent.com` for public listings.
 
 The Notes reader is no longer bundled. When it becomes available in the
 Marketplace, install and enable it on desktop to restore **Shared notes**.
@@ -405,7 +407,7 @@ the policy with `buzzodz plugin trust`. Blocked plugins stay listed with the rea
 ## Docs
 
 Docs is a bundled plugin for live Markdown documents shared with people and
-agents. It’s off by default. Enable **Docs** in **Plugins → All plugins → Manage plugins**, then open it from the dock. Auto-save waits until you pause typing.
+agents. It’s off by default. Enable **Docs** in **Plugins → All plugins → Explore plugins**, then open it from the dock. Auto-save waits until you pause typing.
 You can keep editing while a save is in progress. If a save fails, use Retry save.
 Unsaved drafts survive browsing within the connected session and are cleared
 when you restart the app.

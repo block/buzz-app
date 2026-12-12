@@ -76,6 +76,10 @@
   .buzz-dialog[data-size="compact"][data-width="onboarding"] {
     width: min(490px, calc(100% - 2rem));
   }
+  .buzz-dialog[data-size="medium"] {
+    max-width: 48rem;
+    width: min(48rem, calc(100% - 2rem));
+  }
   .buzz-dialog[data-size="wide"] {
     width: min(55rem, calc(100% - 2rem));
   }

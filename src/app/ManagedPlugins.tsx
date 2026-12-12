@@ -1,12 +1,19 @@
+import { listingMetadata } from "./PluginShelf";
+import { PluginListingRow } from "../features/marketplace/PluginListingRow";
 import { PluginCheckout } from "./PluginCheckout";
 import { PluginDetailHeader } from "./PluginDetailHeader";
-import { MarketplaceDemo } from "./MarketplaceDemo";
-import { PluginReadme } from "./PluginReadme";
+import { PublisherPluginOverview } from "./PublisherMarketplace";
 import {
   publisherCatalogName,
   type PublisherMarketplaceListing,
 } from "../features/marketplace/publisher-catalog";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
 import { Button } from "../shared/design-system/ui/Button";
 import { Dialog } from "../shared/design-system/ui/Dialog";
 import { InlineHeader } from "../shared/design-system/ui/Header";
@@ -54,72 +61,7 @@ const location = (entry: ReviewEntry) =>
           ...(entry.path === "." ? [] : [entry.path]),
         ].join(" · ");
 
-function RecommendationPreview({
-  artwork,
-  demo,
-}: {
-  artwork: string;
-  demo: string;
-}) {
-  const cover = useRef<HTMLSpanElement>(null);
-  const [preview, setPreview] = useState(false);
-  const [playing, setPlaying] = useState(false);
-
-  useEffect(() => {
-    // Keep the preview active over both the details and review actions.
-    const row = cover.current?.closest<HTMLElement>(
-      `.${styles.pluginRecommendationRow}`,
-    );
-    if (!row) return;
-    let timer: number | undefined;
-    function start(event: PointerEvent) {
-      if (
-        event.pointerType !== "mouse" ||
-        window.matchMedia("(prefers-reduced-motion: reduce)").matches
-      )
-        return;
-      timer = window.setTimeout(() => setPreview(true), 250);
-    }
-    function stop() {
-      window.clearTimeout(timer);
-      setPreview(false);
-      setPlaying(false);
-    }
-    row.addEventListener("pointerenter", start);
-    row.addEventListener("pointerleave", stop);
-    row.addEventListener("pointercancel", stop);
-    return () => {
-      window.clearTimeout(timer);
-      row.removeEventListener("pointerenter", start);
-      row.removeEventListener("pointerleave", stop);
-      row.removeEventListener("pointercancel", stop);
-    };
-  }, []);
-
-  return (
-    <span ref={cover} className={styles.pluginRecommendationCover}>
-      <img src={artwork} alt="" />
-      {preview && (
-        <video
-          src={demo}
-          muted
-          autoPlay
-          loop
-          playsInline
-          inert
-          className={playing ? undefined : "opacity-0"}
-          onPlaying={() => setPlaying(true)}
-          onError={() => {
-            setPreview(false);
-            setPlaying(false);
-          }}
-        />
-      )}
-    </span>
-  );
-}
-
-function listingFor(
+export function managedPluginListing(
   entry: ManagedEntry,
   listings: readonly PublisherMarketplaceListing[] | null | undefined,
 ) {
@@ -140,7 +82,7 @@ export function searchManagedPlugins(
   return managed.plugins.filter((entry) => {
     if (!offeredManaged(entry, managed.source)) return false;
     if (!match) return true;
-    const listing = listingFor(entry, listings);
+    const listing = managedPluginListing(entry, listings);
     return [
       entry.id,
       listing?.name,
@@ -154,6 +96,7 @@ export function ManagedPlugins({
   plugins,
   managed,
   listings,
+  installCounts,
   matchingRows,
   detailId,
   onBrowse,
@@ -162,6 +105,8 @@ export function ManagedPlugins({
   authorizeGit,
   holdReview,
   productDialog,
+  productVisit,
+  renderProduct,
   onProductInstalled,
 }: {
   plugins: PluginManager;
@@ -169,16 +114,22 @@ export function ManagedPlugins({
   detailId?: string;
   matchingRows?: readonly ManagedEntry[];
   onBrowse?: ((id: string, label: string) => void) | undefined;
+  installCounts?: ReadonlyMap<string, number> | undefined;
   listings?: readonly PublisherMarketplaceListing[] | null | undefined;
   catalog: Catalog;
   busy: boolean;
   authorizeGit?: Authorize | undefined;
   holdReview?: (() => () => void) | undefined;
   productDialog?: HTMLElement | undefined;
+  productVisit?: boolean | undefined;
+  renderProduct?:
+    | ((body: ReactNode, returning?: boolean) => ReactNode)
+    | undefined;
   onProductInstalled?: (() => void) | undefined;
 }) {
   const [reviewingId, setReviewingId] = useState<string>();
   const trigger = useRef<HTMLElement | null>(null);
+  const reviewed = useRef(false);
   if (!plugins.imports || !managed) return null;
   const source = managed.status === "ready" ? managed.source : "";
   const reviewingEntry =
@@ -213,13 +164,19 @@ export function ManagedPlugins({
       authorizeGit={authorizeGit}
       holdReview={holdReview}
       productDialog={productDialog}
+      visit={productVisit}
       onInstalled={onProductInstalled}
       returnFocus={() => trigger.current}
       onClose={() => setReviewingId(undefined)}
     />
   ) : null;
   const rows = matchingRows ?? searchManagedPlugins(managed, listings);
-  const reviewAction = (entry: ManagedEntry, name: string, compact = false) => {
+  const reviewAction = (
+    entry: ManagedEntry,
+    name: string,
+    compact = false,
+    hovered = false,
+  ) => {
     const label =
       entry.state === "missing"
         ? "Install"
@@ -229,13 +186,21 @@ export function ManagedPlugins({
     return (
       <Button
         size="sm"
-        variant={entry.state === "missing" ? "prominent" : "subtle"}
+        variant={
+          hovered || (!compact && entry.state === "missing")
+            ? "prominent"
+            : "subtle"
+        }
         disabled={busy}
         aria-label={`${label} ${name}`}
+        data-plugin-install-action={renderProduct ? "" : undefined}
         onClick={(event) => {
           trigger.current = event.currentTarget;
           if (onBrowse) onBrowse(entry.id, name);
-          else setReviewingId(entry.id);
+          else {
+            reviewed.current = true;
+            setReviewingId(entry.id);
+          }
         }}
       >
         {label}
@@ -243,38 +208,50 @@ export function ManagedPlugins({
     );
   };
   if (detailId !== undefined) {
+    if (renderProduct && review) return review;
     const entry =
       managed.status === "ready"
         ? managed.plugins.find((item) => item.id === detailId)
         : undefined;
-    if (!entry) return <p role="status">This recommendation is unavailable.</p>;
-    const listing = listingFor(entry, listings);
+    if (!entry) {
+      const unavailable = (
+        <p role="status">This recommendation is unavailable.</p>
+      );
+      return renderProduct ? renderProduct(unavailable) : unavailable;
+    }
+    const listing = managedPluginListing(entry, listings);
     const name = listing?.name ?? entry.id;
-    return (
+    const provenance = (
+      <span className={styles.pluginInstallBadge}>Recommended by {source}</span>
+    );
+    const action =
+      offeredManaged(entry, source) &&
+      entry.state !== "other" &&
+      reviewAction(entry, name);
+    const body = listing ? (
+      <PublisherPluginOverview
+        key={listing.slug}
+        listing={listing}
+        action={action}
+        provenance={provenance}
+      />
+    ) : (
       <section aria-label={name} className="flex flex-col gap-4">
         <PluginDetailHeader
           name={name}
-          description={listing?.tagline || location(entry)}
-          provenance={
-            <>
-              <span className={styles.pluginInstallBadge}>
-                Recommended by {source}
-              </span>
-              {listing && (
-                <span className={styles.pluginInstallBadge}>
-                  {publisherCatalogName}
-                </span>
-              )}
-            </>
-          }
+          description={location(entry)}
+          provenance={provenance}
         />
-        {offeredManaged(entry, source) &&
-          entry.state !== "other" &&
-          reviewAction(entry, name)}
-        {listing && <MarketplaceDemo key={listing.slug} listing={listing} />}
-        {listing?.description && <PluginReadme text={listing.description} />}
-        {review}
+        {action && <div>{action}</div>}
       </section>
+    );
+    return renderProduct ? (
+      renderProduct(body, reviewed.current)
+    ) : (
+      <>
+        {body}
+        {review}
+      </>
     );
   }
   const section =
@@ -283,7 +260,11 @@ export function ManagedPlugins({
         aria-labelledby="managed-plugins-title"
         className={styles.pluginCoreSection}
       >
-        <InlineHeader id="managed-plugins-title" title="Recommended plugins" />
+        <InlineHeader
+          size="large"
+          id="managed-plugins-title"
+          title="Recommended plugins"
+        />
         <p role="status" className="m-0 text-body-sm text-muted break-words">
           Loading the recommended plugin list…
         </p>
@@ -294,6 +275,7 @@ export function ManagedPlugins({
         className={styles.pluginCoreSection}
       >
         <InlineHeader
+          size="large"
           id="managed-plugins-title"
           title="Recommended plugins unavailable"
           actions={
@@ -318,6 +300,7 @@ export function ManagedPlugins({
         className={styles.pluginCoreSection}
       >
         <InlineHeader
+          size="large"
           id="managed-plugins-title"
           title="Recommended plugins unavailable"
         />
@@ -332,6 +315,7 @@ export function ManagedPlugins({
         className={styles.pluginCoreSection}
       >
         <InlineHeader
+          size="large"
           id="managed-plugins-title"
           title={
             <span className={styles.pluginCategoryTitle}>
@@ -342,9 +326,9 @@ export function ManagedPlugins({
           }
         />
         {rows.length > 0 && (
-          <SettingsGroup>
+          <SettingsGroup layout={onBrowse ? "plain" : "rows"}>
             {rows.map((entry) => {
-              const listing = listingFor(entry, listings);
+              const listing = managedPluginListing(entry, listings);
               const name = listing?.name ?? entry.id;
               const description = listing
                 ? listing.tagline || listing.description
@@ -357,38 +341,24 @@ export function ManagedPlugins({
                     : "";
               const subtitle = [status, description].filter(Boolean).join(" ");
               return onBrowse ? (
-                <div
+                <PluginListingRow
                   key={entry.id}
-                  className={styles.pluginRecommendationRow}
-                  data-review-action={entry.state !== "other" || undefined}
-                >
-                  <PreferenceRow
-                    title={name}
-                    subtitle={subtitle}
-                    aria-label={`View ${name} recommendation`}
-                    aria-description={
-                      [subtitle, listing?.demo && "Video demo"]
-                        .filter(Boolean)
-                        .join(". ") || undefined
-                    }
-                    icon={
-                      listing?.demo &&
-                      listing.artwork && (
-                        <RecommendationPreview
-                          key={listing.demo}
-                          artwork={listing.artwork}
-                          demo={listing.demo}
-                        />
-                      )
-                    }
-                    onClick={() => onBrowse(entry.id, name)}
-                  />
-                  {entry.state !== "other" && (
-                    <div className={styles.pluginRecommendationAction}>
-                      {reviewAction(entry, name, true)}
-                    </div>
-                  )}
-                </div>
+                  title={name}
+                  marketplace={listing ? publisherCatalogName : undefined}
+                  subtitle={subtitle}
+                  metadata={
+                    listing
+                      ? listingMetadata(listing, installCounts)
+                      : undefined
+                  }
+                  label={`View ${name} recommendation`}
+                  onOpen={() => onBrowse(entry.id, name)}
+                  action={
+                    entry.state === "other"
+                      ? undefined
+                      : (hovered) => reviewAction(entry, name, true, hovered)
+                  }
+                />
               ) : (
                 <PreferenceRow
                   key={entry.id}
@@ -513,6 +483,7 @@ export function ManagedPluginReview({
   confirm,
   returnFocus,
   productDialog,
+  visit,
   onInstalled,
   onOpen,
   onClose,
@@ -535,6 +506,7 @@ export function ManagedPluginReview({
   confirm?: (() => () => void) | undefined;
   returnFocus: () => HTMLElement | null;
   productDialog?: HTMLElement | undefined;
+  visit?: boolean | undefined;
   /** Reports whether the install added the plugin or replaced one present as it started. */
   onInstalled?: ((outcome: "installed" | "updated") => void) | undefined;
   /** Shows the installed plugin a refusal names. */
@@ -750,6 +722,7 @@ export function ManagedPluginReview({
       <Dialog
         placement={placement}
         container={productDialog}
+        visit={!!visit}
         open={!opened}
         onOpenChange={(next) => {
           if (!next) onClose();
@@ -760,7 +733,7 @@ export function ManagedPluginReview({
         initialFocus={cancel}
         title="Already installed"
         description={refusal}
-        size="compact"
+        size={productDialog ? "medium" : "compact"}
         dismissOnOutsideClick
         finalFocus={returnFocus}
         actions={
@@ -787,6 +760,7 @@ export function ManagedPluginReview({
     <Dialog
       placement={placement}
       container={productDialog}
+      visit={!!visit}
       open
       onOpenChange={(next) => {
         if (!next) onClose();
@@ -810,7 +784,7 @@ export function ManagedPluginReview({
           ? `${requestedBy ? `Requested by ${requestedBy.name}` : `Recommended by ${source}`}. Only install code you trust.`
           : undefined
       }
-      size={ready && updating ? "compact" : "wide"}
+      size={productDialog ? "medium" : ready && updating ? "compact" : "wide"}
       preventClose={installing}
       dismissOnOutsideClick
       finalFocus={returnFocus}
@@ -961,6 +935,7 @@ export function UrlPluginInstallReview({
   request,
   returnFocus,
   productDialog,
+  visit,
   onOpenInstalled,
   onClose,
 }: {
@@ -982,6 +957,7 @@ export function UrlPluginInstallReview({
     | undefined;
   returnFocus: () => HTMLElement | null;
   productDialog?: HTMLElement | undefined;
+  visit?: boolean | undefined;
   /** Shows the installed plugin when a different source already holds it. */
   onOpenInstalled?: ((id: string) => void) | undefined;
   onClose?: (() => void) | undefined;
@@ -1038,6 +1014,7 @@ export function UrlPluginInstallReview({
       confirm={request && (() => request.confirm(request.id))}
       returnFocus={returnFocus}
       productDialog={productDialog}
+      visit={visit}
       onInstalled={(outcome) => request?.settle(request.id, outcome)}
       onOpen={onOpenInstalled && (() => onOpenInstalled(source.id))}
       onClose={close}

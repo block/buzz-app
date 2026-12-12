@@ -1,10 +1,15 @@
 import type { ReactNode } from "react";
+import { PuzzleIcon } from "../shared/design-system/icons";
 import styles from "./Settings.module.css";
 
 export function PluginDetailHeader({
   id,
   name,
-  icon,
+  icon = (
+    <span className={styles.publisherPluginIcon} aria-hidden="true">
+      <PuzzleIcon size={20} />
+    </span>
+  ),
   provenance,
   description,
 }: {

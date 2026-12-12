@@ -1,4 +1,5 @@
-import { useRef, useState } from "react";
+import { useReducedMotion } from "motion/react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import {
   publisherCatalogEnabled,
   publisherCatalogName,
@@ -6,7 +7,6 @@ import {
 import type { UrlPluginSource } from "../features/navigation/targets";
 import type { PluginManager } from "../plugins/manager";
 import type { ConfigurationState } from "../plugins/types";
-import { PuzzleIcon } from "../shared/design-system/icons";
 import { behindModal } from "../shared/design-system/overlayLayer";
 import { Button } from "../shared/design-system/ui/Button";
 import { Dialog } from "../shared/design-system/ui/Dialog";
@@ -14,13 +14,14 @@ import { LoadingRegion } from "../shared/design-system/ui/LoadingRegion";
 import { UrlPluginInstallReview } from "./ManagedPlugins";
 import { PluginDetailHeader } from "./PluginDetailHeader";
 import {
-  PublisherMarketplace,
+  PublisherPluginOverview,
   usePublisherCatalog,
 } from "./PublisherMarketplace";
 import styles from "./Settings.module.css";
 
 export function LinkedPluginOverview({
-  source,
+  source: pinned,
+  slug,
   plugins,
   configuration,
   container,
@@ -28,77 +29,142 @@ export function LinkedPluginOverview({
   onClose,
   onManage,
 }: {
-  source: UrlPluginSource;
   plugins: PluginManager;
   configuration: ConfigurationState;
   container: HTMLElement;
   holdReview: () => () => void;
   onClose: () => void;
   onManage: (id: string) => void;
-}) {
+} & (
+  | { source: UrlPluginSource; slug?: never }
+  | { slug: string; source?: never }
+)) {
   const data = usePublisherCatalog(publisherCatalogEnabled);
-  const [review, setReview] = useState(false);
+  const [review, setReview] = useState<UrlPluginSource>();
   const content = useRef<HTMLDivElement>(null);
-  const opener = useRef<HTMLElement | null>(null);
+  const [element, setElement] = useState<HTMLDivElement | null>(null);
+  const contentRef = useCallback((node: HTMLDivElement | null) => {
+    content.current = node;
+    setElement(node);
+  }, []);
+  const loadingHeight = useRef<number>(undefined);
+  const reducedMotion = useReducedMotion();
+  const returningToOverview = useRef(false);
   const catalog =
     configuration.status === "ready" ? configuration.catalog : undefined;
   const loading =
     configuration.status === "loading" ||
     (publisherCatalogEnabled && !data.listings && !data.unavailable);
-  const installed = catalog?.plugins.find(
-    ({ manifest }) => manifest.id === source.id,
+  useLayoutEffect(() => {
+    if (!element) return;
+    if (loading) {
+      const measure = () => {
+        loadingHeight.current = element.offsetHeight;
+      };
+      measure();
+      if (typeof ResizeObserver === "undefined") return;
+      const observer = new ResizeObserver(measure);
+      observer.observe(element);
+      return () => observer.disconnect();
+    }
+
+    const from = loadingHeight.current;
+    loadingHeight.current = undefined;
+    const to = element.offsetHeight;
+    if (!from || from === to || reducedMotion || !element.animate) return;
+    const easing = getComputedStyle(element).getPropertyValue("--easing-enter");
+    const animation = element.animate(
+      [
+        { height: `${from}px`, overflow: "clip" },
+        { height: `${to}px`, overflow: "clip" },
+      ],
+      { duration: 240, easing: easing.trim() || "ease-out" },
+    );
+    return () => animation.cancel();
+  }, [element, loading, reducedMotion]);
+  // A publisher can describe an older release at the same content-addressed
+  // location. Checkout still uses the link's original URL and digest.
+  const listing = data.listings?.find(({ slug: listingSlug, artifact }) =>
+    pinned
+      ? artifact.id === pinned.id &&
+        (artifact.sha256 === pinned.sha256
+          ? artifact.url === pinned.url
+          : artifact.url.includes(artifact.sha256) &&
+            artifact.url.replace(artifact.sha256, pinned.sha256) === pinned.url)
+      : listingSlug === slug,
   );
+  const source = pinned ?? listing?.artifact;
+  const installed =
+    source &&
+    catalog?.plugins.find(({ manifest }) => manifest.id === source.id);
   const installedSource = installed?.updateSource;
   const current =
+    source &&
     installedSource &&
     "url" in installedSource &&
     installedSource.url === source.url &&
     installedSource.sha256 === source.sha256;
-  // A publisher can describe an older release at the same content-addressed
-  // location. Checkout still uses the link's original URL and digest.
-  const listing = data.listings?.find(
-    ({ artifact }) =>
-      artifact.id === source.id &&
-      (artifact.sha256 === source.sha256
-        ? artifact.url === source.url
-        : artifact.url.includes(artifact.sha256) &&
-          artifact.url.replace(artifact.sha256, source.sha256) === source.url),
-  );
   const action = (
     <Button
       variant="prominent"
       size="sm"
-      disabled={!catalog || (!current && !plugins.imports)}
-      onClick={(event) => {
+      disabled={!source || !catalog || (!current && !plugins.imports)}
+      data-plugin-install-action=""
+      onClick={() => {
+        if (!source) return;
         if (current) {
           onManage(source.id);
           return;
         }
-        opener.current = event.currentTarget;
-        setReview(true);
+        setReview(source);
       }}
     >
       {current ? "Manage" : installed ? "Update" : "Install"}
     </Button>
   );
+  if (review && catalog)
+    return (
+      <UrlPluginInstallReview
+        plugins={plugins}
+        catalog={catalog}
+        busy={plugins.snapshot().busy}
+        source={review}
+        requester={listing ? publisherCatalogName : "A link"}
+        holdReview={holdReview}
+        productDialog={container}
+        visit
+        returnFocus={() => null}
+        onOpenInstalled={onManage}
+        onClose={() => {
+          returningToOverview.current = true;
+          setReview(undefined);
+        }}
+      />
+    );
   return (
     <Dialog
       open
       title="Plugin details"
       placement="inline"
-      size="wide"
+      size="medium"
       chromeSpacing="padded"
       container={container}
       visit
-      initialFocus={content}
+      initialFocus={() =>
+        (returningToOverview.current &&
+          content.current?.querySelector<HTMLElement>(
+            "[data-plugin-install-action]",
+          )) ||
+        content.current
+      }
       onEscape={() => behindModal(content.current)}
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
     >
       <div
-        ref={content}
-        className={`grid gap-4 outline-none ${styles.linkedPluginOverview}`}
+        ref={contentRef}
+        className={`grid content-start gap-4 outline-none ${styles.linkedPluginOverview}`}
         tabIndex={-1}
       >
         {loading ? (
@@ -125,7 +191,7 @@ export function LinkedPluginOverview({
                   />
                 </div>
                 <span
-                  className={`${styles.publisherSkeletonBlock} aspect-video`}
+                  className={`${styles.publisherSkeletonBlock} ${styles.pluginDemoPlaceholder}`}
                 />
               </div>
               <div className="grid gap-2">
@@ -142,25 +208,21 @@ export function LinkedPluginOverview({
             </div>
           </LoadingRegion>
         ) : listing && catalog ? (
-          <PublisherMarketplace
-            data={data}
-            slug={listing.slug}
-            catalog={catalog}
-            product
-            productAction={action}
-            onOpen={() => onClose()}
-            onInstall={() => setReview(true)}
-            onManage={onManage}
+          <PublisherPluginOverview
+            key={listing.slug}
+            listing={listing}
+            action={action}
           />
         ) : (
           <>
             <PluginDetailHeader
-              name={installed?.manifest.name ?? source.id}
-              icon={<PuzzleIcon size={24} />}
+              name={installed?.manifest.name ?? source?.id ?? slug ?? "Plugin"}
             />
-            <p className="m-0 break-all text-body-sm text-secondary">
-              {source.url}
-            </p>
+            {source && (
+              <p className="m-0 break-all text-body-sm text-secondary">
+                {source.url}
+              </p>
+            )}
             {data.unavailable && (
               <div className="flex flex-wrap items-center gap-2">
                 <p className="m-0 text-body-sm text-secondary" role="status">
@@ -171,31 +233,20 @@ export function LinkedPluginOverview({
                 </Button>
               </div>
             )}
-            {!plugins.imports && (
+            {!source && !data.unavailable && (
+              <p role="status">
+                This listing is absent from the current catalog.
+              </p>
+            )}
+            {source && !plugins.imports && (
               <p role="status">
                 Plugin installation is available in the Buzz app.
               </p>
             )}
-            <div>{action}</div>
+            {source && <div>{action}</div>}
           </>
         )}
       </div>
-      {review && catalog && (
-        <UrlPluginInstallReview
-          plugins={plugins}
-          catalog={catalog}
-          busy={plugins.snapshot().busy}
-          source={source}
-          requester={listing ? publisherCatalogName : "A link"}
-          holdReview={holdReview}
-          productDialog={container}
-          returnFocus={() =>
-            opener.current?.isConnected ? opener.current : content.current
-          }
-          onOpenInstalled={onManage}
-          onClose={() => setReview(false)}
-        />
-      )}
     </Dialog>
   );
 }

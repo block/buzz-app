@@ -1,3 +1,4 @@
+import { openPluginView } from "./plugin-settings.mjs";
 import { pluginAction } from "./plugin-settings.mjs";
 import { test, expect } from "./fixture.mjs";
 import { open } from "./timeline.mjs";
@@ -98,6 +99,7 @@ test("phone confirmation, retry after expiry, and leaving Settings cancel the se
   await expect
     .poll(() => page.evaluate(() => window.pairingFixture.calls.at(-1)?.action))
     .toBe("cancel");
+  await openPluginView(page, "Installed plugins");
   await pluginAction(page, "Pair mobile").click();
   await expect(
     settingsSections(page).getByRole("button", {

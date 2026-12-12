@@ -3,9 +3,11 @@ import {
   MarketplaceNavigation,
   MarketplaceData,
   type MarketplaceSnapshot,
+  type RenderMarketplaceGroup,
   PAGE_ID,
   PLUGIN_ID,
-} from "../bundled/community-marketplace/view";
+} from "../bundled/community-marketplace/embedding";
+import type { Sort } from "../bundled/community-marketplace/catalog";
 import type { PagesReader } from "../features/pages/service";
 import { isBundledContribution } from "../plugins/provenance";
 import { OwnedContribution } from "../plugins/OwnedContribution";
@@ -22,6 +24,9 @@ export function PluginsMarketplace({
   plugin,
   busy,
   query,
+  sort,
+  full = false,
+  renderGroup,
   snapshot,
   publish,
   onOpenListing,
@@ -35,6 +40,9 @@ export function PluginsMarketplace({
   plugin: PluginInfo | undefined;
   busy: boolean;
   query?: string;
+  full?: boolean;
+  sort?: Sort | undefined;
+  renderGroup?: RenderMarketplaceGroup | undefined;
   slug?: string;
   product?: boolean;
   snapshot?: MarketplaceSnapshot;
@@ -84,6 +92,9 @@ export function PluginsMarketplace({
               value={{
                 slug: detailSlug ?? slug,
                 query,
+                full,
+                sort,
+                renderGroup,
                 open,
                 manage: onManage,
                 product,
@@ -101,7 +112,7 @@ export function PluginsMarketplace({
 
   return (
     <section aria-label="Community Plugins" className="flex flex-col gap-3">
-      <InlineHeader level={2} title="Community Plugins" />
+      <InlineHeader size="large" level={2} title="Community Plugins" />
       <EmptyState
         icon={<StorefrontIcon size={24} />}
         title={

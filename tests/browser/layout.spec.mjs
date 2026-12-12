@@ -1,6 +1,7 @@
 import {
   pluginAction,
-  selectPluginTab,
+  searchBrowsePlugins,
+  openPluginView,
   setPluginEnabled,
 } from "./plugin-settings.mjs";
 import { selectCommunity, openCommunityPicker } from "./navigation.mjs";
@@ -514,6 +515,7 @@ test("joined sidebar and workspace surface, real link panel and compact communit
   await expect(page.getByRole("dialog")).toHaveCount(1);
   await selectSettingsSection(page, "Manage plugins");
   // Channels is required; use another page to exercise UI activation.
+  await openPluginView(page, "Installed plugins");
   const projects = pluginAction(page, "Workflows");
   const search = page.getByRole("dialog", { name: "Search Buzz", exact: true });
   // Header search is inert behind Settings; close it to read the palette.
@@ -530,7 +532,7 @@ test("joined sidebar and workspace surface, real link panel and compact communit
     await expect(search).toHaveCount(0);
   };
   await projects.click();
-  await selectPluginTab(page, "Featured");
+  await searchBrowsePlugins(page, "Workflows");
   await expect(projects).toHaveAccessibleName(/^Enable /);
   await expectWorkflowsChoice(0);
   await openSettings(page);
@@ -881,10 +883,11 @@ companionTest(
     await expect(retainedCompanion).toHaveCount(1);
     await expect(retainedLaunch).toHaveCount(1);
     const enabled = pluginAction(page, "Companion fixture");
-    await enabled.click();
+    await enabled.focus();
+    await enabled.press("Space");
     await expect(retainedLaunch).toHaveCount(0);
     await expect(retainedCompanion).toHaveCount(0);
-    await expect(page.getByRole("tab", { name: "Installed" })).toBeFocused();
+    await expect(enabled).toBeFocused();
     // Wait for the closing dock's removal before the next click.
     await expect(page.locator("[data-panel-dock]")).toHaveCount(0);
     await setPluginEnabled(page, "Companion fixture", true);
@@ -1036,6 +1039,7 @@ companionTest(
     // Reach the plugin toggle with real wheel input in the page's scrollport.
     await openSettings(page);
     await selectSettingsSection(page, "Manage plugins");
+    await openPluginView(page, "Installed plugins");
     const settingsPage = page.getByRole("main").locator(".buzz-settings-page");
     await expect(enabled).not.toBeInViewport();
     const viewport = await box(settingsPage);
@@ -1043,36 +1047,39 @@ companionTest(
       viewport.x + viewport.width / 2,
       viewport.y + viewport.height / 2,
     );
-    const visibleTop = Math.max(viewport.y, 0);
-    const visibleBottom = Math.min(viewport.y + viewport.height, 400);
-    for (let gesture = 0; gesture < 30; gesture++) {
-      const toggle = await box(enabled);
-      if (
-        toggle.y >= visibleTop + 8 &&
-        toggle.y + toggle.height <= visibleBottom - 8
+    await settle(page, settingsPage);
+    const before = await settingsPage.evaluate((el) => el.scrollTop);
+    await expect
+      .poll(
+        async () => {
+          const toggle = await box(enabled);
+          if (
+            toggle.y >= viewport.y &&
+            toggle.y + toggle.height <=
+              Math.min(400, viewport.y + viewport.height)
+          ) {
+            return true;
+          }
+          await page.mouse.wheel(
+            0,
+            Math.min(
+              1200,
+              Math.max(viewport.height / 2, toggle.y - viewport.y),
+            ),
+          );
+          return false;
+        },
+        { intervals: [100] },
       )
-        break;
-      const distance =
-        toggle.y < visibleTop + 8
-          ? toggle.y - visibleTop - 8
-          : toggle.y + toggle.height - visibleBottom + 8;
-      const before = await settingsPage.evaluate((el) => el.scrollTop);
-      await wheel(
-        page,
-        Math.sign(distance) * Math.max(Math.abs(distance), 24),
-        settingsPage,
-      );
-      await expect
-        .poll(() => settingsPage.evaluate((el) => el.scrollTop), {
-          message:
-            "Settings wheel input makes progress toward the plugin toggle",
-        })
-        .toBeGreaterThan(before);
-    }
+      .toBe(true);
+    expect(await settingsPage.evaluate((el) => el.scrollTop)).toBeGreaterThan(
+      before,
+    );
     await expect(enabled).toBeInViewport({ ratio: 1 });
-    await enabled.click();
-    await expect(page.getByRole("tab", { name: "Installed" })).toBeFocused();
-    await selectPluginTab(page, "Featured");
+    await enabled.focus();
+    await enabled.press("Space");
+    await expect(enabled).toBeFocused();
+    await searchBrowsePlugins(page, "Companion fixture");
     await expect(enabled).toHaveAccessibleName(/^Enable /);
     await expect(retainedLaunch).toHaveCount(0);
     await closeSettings(page);

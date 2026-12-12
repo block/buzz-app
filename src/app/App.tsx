@@ -1,4 +1,7 @@
-import { marketplaceRoute } from "../features/marketplace/publisher-catalog";
+import {
+  marketplaceCategoryRoute,
+  marketplaceRoute,
+} from "../features/marketplace/publisher-catalog";
 import { FullPageSurface } from "../shared/design-system/ui/FullPageSurface";
 import { navigationOwner } from "./shell/presentation";
 import { resolveSidebarContext } from "../features/sidebar/contracts";
@@ -62,7 +65,11 @@ import { pendingManaged } from "../plugins/managed";
 import { RecoveryScreen } from "./RecoveryScreen";
 import { PageView } from "../features/pages/PageView";
 import {
-  linkedPluginArtifact,
+  linkedPluginOverview,
+  marketplaceTabRoute,
+  pluginPageRoute,
+  pluginPageTab,
+  type PluginPageTab,
   useAppNavigation,
   type PendingSettingsDeparture,
 } from "./navigation";
@@ -389,24 +396,38 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
   );
   const restoring = client.status === "loading" || !!connection.restoring;
   const settings = route.target.kind === "settings";
-  const linkedArtifact = linkedPluginArtifact(route.target);
+  const linkedOverview = linkedPluginOverview(route.target);
   const pluginsPage =
     route.target.kind === "settings" &&
     route.target.section === "plugins" &&
-    !linkedArtifact;
-  const settingsModal = settings && !pluginsPage && !linkedArtifact;
-  const managePlugins = useMemo(
+    !linkedOverview;
+  const settingsModal =
+    settings && !pluginsPage && (!linkedOverview || !!route.failure);
+  const activePluginTab = pluginPageTab(route.target);
+  const exploringPlugins = pluginsPage && activePluginTab !== "installed";
+  const openPluginsRoute = useCallback(
+    (tab: PluginPageTab, pluginId?: string) => {
+      const tabRoute = pluginPageRoute(tab);
+      void services.navigation.open({
+        version: 1,
+        kind: "settings",
+        section: "plugins",
+        ...(tabRoute && { route: tabRoute }),
+        ...(pluginId && { pluginId }),
+        scope: selectedSettingsScope(services),
+      });
+    },
+    [services],
+  );
+  const pluginDestinations = useMemo(
     () =>
       startup === "ready" || startup === "recovery"
-        ? () =>
-            void services.navigation.open({
-              version: 1,
-              kind: "settings",
-              section: "plugins",
-              scope: selectedSettingsScope(services),
-            })
+        ? {
+            managePlugins: () => openPluginsRoute("installed"),
+            explorePlugins: () => openPluginsRoute("all"),
+          }
         : undefined,
-    [services, startup],
+    [openPluginsRoute, startup],
   );
   // Settings must take focus again each time it opens.
   if (settingsFocused && (!settingsModal || launching))
@@ -636,8 +657,9 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
     pages: startup === "ready" ? route.pages : noPages,
     selected: workspace.selected,
     onSelect: select,
-    managePlugins,
-    managingPlugins: pluginsPage,
+    ...pluginDestinations,
+    managingPlugins: pluginsPage && !exploringPlugins,
+    exploringPlugins,
   });
   const presentation = workspace.page
     ? pagePresentation(workspace.page)
@@ -1070,6 +1092,9 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
                   pluginsPage ? services.pluginInstallRequests : undefined
                 }
                 pluginsPage={pluginsPage}
+                activePluginTab={activePluginTab}
+                onPluginTabChange={openPluginsRoute}
+                onInstalledRoute={(id) => openPluginsRoute("installed", id)}
                 onMarketplaceRoute={(
                   slug: string | null,
                   source?: UrlPluginSource,
@@ -1078,8 +1103,23 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
                     version: 1,
                     kind: "settings",
                     section: "plugins",
-                    route: marketplaceRoute(slug),
+                    route: marketplaceTabRoute(
+                      marketplaceRoute(slug),
+                      activePluginTab,
+                    ),
                     ...(source ? { pluginImport: source } : {}),
+                    scope: selectedSettingsScope(services),
+                  })
+                }
+                onMarketplaceCategory={(category) =>
+                  void services.navigation.open({
+                    version: 1,
+                    kind: "settings",
+                    section: "plugins",
+                    route: marketplaceTabRoute(
+                      marketplaceCategoryRoute(category),
+                      activePluginTab,
+                    ),
                     scope: selectedSettingsScope(services),
                   })
                 }
@@ -1278,25 +1318,29 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
             )
           )}
         </AppShell>
-        {linkedArtifact && workspaceElement && !launching && !route.waiting && (
-          <LinkedPluginOverview
-            key={route.state.entry.id}
-            source={linkedArtifact}
-            plugins={plugins}
-            configuration={configuration}
-            container={workspaceElement}
-            holdReview={services.pluginInstallRequests.holdReview}
-            onClose={route.leaveSettings}
-            onManage={(pluginId) =>
-              void services.navigation.open({
-                version: 1,
-                kind: "settings",
-                section: "plugins",
-                pluginId,
-              })
-            }
-          />
-        )}
+        {linkedOverview &&
+          workspaceElement &&
+          !launching &&
+          !route.waiting &&
+          !route.failure && (
+            <LinkedPluginOverview
+              key={route.state.entry.id}
+              {...linkedOverview}
+              plugins={plugins}
+              configuration={configuration}
+              container={workspaceElement}
+              holdReview={services.pluginInstallRequests.holdReview}
+              onClose={route.leaveSettings}
+              onManage={(pluginId) =>
+                void services.navigation.open({
+                  version: 1,
+                  kind: "settings",
+                  section: "plugins",
+                  pluginId,
+                })
+              }
+            />
+          )}
         <Dialog
           // The inert launch surface would swallow the modal's initial focus.
           open={settingsModal && !launching}

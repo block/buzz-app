@@ -1,7 +1,10 @@
 import {
+  communityMarketplaceSlug,
   communityMarketplaceTarget,
+  inlineMarketplaceSlug,
   legacyPublisherMarketplaceTarget,
   marketplaceRoute,
+  marketplaceSlug,
 } from "../features/marketplace/publisher-catalog";
 import {
   useCallback,
@@ -34,15 +37,53 @@ import { linkedPage, linkedPageTarget } from "../features/pages/plugin-link";
 import { offerMessageLink } from "../features/pages/message-link";
 
 const channelsKey = "buzz.channels/channels";
-export function linkedPluginArtifact(target: OpenTarget) {
-  if (
-    target.kind !== "settings" ||
-    target.section !== "plugins" ||
-    target.route
-  )
-    return;
-  const source = target.pluginImport;
-  return source && "url" in source ? source : undefined;
+
+export type PluginPageTab =
+  | "all"
+  | "installed"
+  | "core"
+  | "marketplace"
+  | "community";
+
+export function pluginPageTab(target: OpenTarget): PluginPageTab {
+  if (target.kind !== "settings" || target.section !== "plugins")
+    return "installed";
+  const params = target.route?.params;
+  if (params && typeof params === "object" && "pluginTab" in params) {
+    if (
+      params.pluginTab === "community" ||
+      params.pluginTab === "core" ||
+      params.pluginTab === "marketplace"
+    )
+      return params.pluginTab;
+  }
+  return marketplaceSlug(target) !== undefined ||
+    communityMarketplaceSlug(target) !== undefined
+    ? "all"
+    : "installed";
+}
+
+export function pluginPageRoute(tab: PluginPageTab) {
+  if (tab === "installed") return undefined;
+  if (tab === "core" || tab === "community")
+    return { version: 1, params: { pluginTab: tab } } as const;
+  return marketplaceTabRoute(marketplaceRoute(null), tab);
+}
+
+export function marketplaceTabRoute<
+  Route extends ReturnType<typeof marketplaceRoute>,
+>(route: Route, tab: PluginPageTab) {
+  return tab === "marketplace"
+    ? { ...route, params: { ...route.params, pluginTab: tab } }
+    : route;
+}
+
+export function linkedPluginOverview(target: OpenTarget) {
+  if (target.kind !== "settings" || target.section !== "plugins") return;
+  const slug = inlineMarketplaceSlug(target);
+  if (slug) return { slug };
+  const source = target.route ? undefined : target.pluginImport;
+  return source && "url" in source ? { source } : undefined;
 }
 
 const isMessageLink = (target: OpenTarget) =>
@@ -149,7 +190,12 @@ export function useAppNavigation(
   const lastNonSettings = useRef<
     { target: OpenTarget; entryId: string } | undefined
   >(undefined);
-  if (target.kind !== "settings")
+  const publisherLink = useMemo(
+    () => legacyPublisherMarketplaceTarget(target),
+    [target],
+  );
+  const visited = publisherLink ?? target;
+  if (visited.kind !== "settings")
     lastNonSettings.current = {
       target: state.attempt.address
         ? withoutJoin(state.attempt.address)
@@ -164,19 +210,19 @@ export function useAppNavigation(
   if (lastVisit.current.id !== state.entry.id) {
     const previous = lastVisit.current;
     if (
-      target.kind === "settings" &&
-      (target.section !== "plugins" || linkedPluginArtifact(target)) &&
+      visited.kind === "settings" &&
+      (visited.section !== "plugins" || linkedPluginOverview(visited)) &&
       !state.attempt.traversal
     ) {
       const opener =
         previous.target.kind === "settings" &&
         previous.target.section === "plugins" &&
-        !linkedPluginArtifact(previous.target)
+        !linkedPluginOverview(previous.target)
           ? previous.target
           : settingsOpeners.current.get(previous.id);
       if (opener) settingsOpeners.current.set(state.entry.id, opener);
     }
-    lastVisit.current = { id: state.entry.id, target };
+    lastVisit.current = { id: state.entry.id, target: visited };
   }
   const scope = "scope" in target ? target.scope : undefined;
   const pageKey =
@@ -207,10 +253,10 @@ export function useAppNavigation(
   const legacyHome = target.kind === "home";
   const legacyPage = useMemo(
     () =>
-      legacyPublisherMarketplaceTarget(target) ??
+      publisherLink ??
       communityMarketplaceTarget(target) ??
       legacyPageTarget(target),
-    [target],
+    [publisherLink, target],
   );
   const legacyMessagesSettings =
     settings && target.section === "buzz.channels/messages";
@@ -844,7 +890,10 @@ export function useAppNavigation(
       const { pluginImport: _pluginImport, ...settings } = current;
       navigation.dismiss([request.entryId], {
         ...settings,
-        route: marketplaceRoute(null),
+        route: marketplaceTabRoute(
+          marketplaceRoute(null),
+          pluginPageTab(current),
+        ),
       });
     },
     dismissPluginDetails(request: PageNavigation | undefined) {
@@ -862,7 +911,7 @@ export function useAppNavigation(
     leaveSettings() {
       const current = navigation.snapshot().entry.target;
       if (current.kind !== "settings") return;
-      const closingArtifact = linkedPluginArtifact(current);
+      const closingOverview = linkedPluginOverview(current);
       const selectedClient = services.communities.snapshot();
       const here =
         selectedClient.viewer && selectedClient.selected
@@ -877,8 +926,8 @@ export function useAppNavigation(
         navigation.dismiss(
           (target) =>
             target.kind === "settings" &&
-            (closingArtifact
-              ? !!linkedPluginArtifact(target)
+            (closingOverview
+              ? !!linkedPluginOverview(target)
               : target.section !== "plugins" &&
                 settingsDialogKey(target, here) === dialogKey),
           fallback,

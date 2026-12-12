@@ -52,8 +52,8 @@ export type DialogProps = {
   height?: "content" | "stable" | "stable-tall";
   /** Let bounded content own its scrolling instead of the shared body. */
   bodyLayout?: "flow" | "flex";
-  /** Compact dialogs; standard, wide, and expanded task modals. */
-  size?: "compact" | "default" | "wide" | "expanded";
+  /** Compact, standard, medium, wide, and expanded task modals. */
+  size?: "compact" | "default" | "medium" | "wide" | "expanded";
   /** Keep frequent surfaces such as search palettes immediate. */
   motion?: "default" | "none";
   /** An addressable dialog: its own navigation visit, so Back closes it. */

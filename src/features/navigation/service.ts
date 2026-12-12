@@ -81,9 +81,12 @@ declare module "@deepseek-ai/cordis" {
 export function provideNavigation(
   ctx: Context,
   host = typeof window === "undefined" ? undefined : window,
+  normalizeOpen?: (target: OpenTarget) => OpenTarget | undefined,
 ) {
   const controller = createNavigationController(
     host ? createBrowserHistory(host) : createMemoryHistory(),
+    undefined,
+    normalizeOpen,
   );
   ctx.provide("navigation", controller.navigation);
   const positions = new Map<string, JsonValue>();

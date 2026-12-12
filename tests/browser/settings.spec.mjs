@@ -1,7 +1,13 @@
 import { animationsSettled } from "./animations.mjs";
-import { selectPluginTab, setPluginEnabled } from "./plugin-settings.mjs";
+import {
+  searchBrowsePlugins,
+  pluginAction,
+  openPluginView,
+  setPluginEnabled,
+} from "./plugin-settings.mjs";
 import {
   closeSettings,
+  closePluginsPage,
   openCommunityPicker,
   openSettings,
   selectSettingsSection,
@@ -119,9 +125,10 @@ test("short narrow Settings keeps plugin copy and controls reachable at 200% int
     .getByRole("button", { name: "Manage plugins", exact: true })
     .click();
   const content = page.getByRole("region", {
-    name: "Manage plugins",
+    name: "Installed plugins",
     exact: true,
   });
+  await openPluginView(page, "Installed plugins");
   const row = content.getByRole("article").filter({
     has: page.getByRole("button", { name: "View GitHub details", exact: true }),
   });
@@ -146,16 +153,17 @@ test("short narrow Settings keeps plugin copy and controls reachable at 200% int
     path: testInfo.outputPath("settings-short-200-percent.png"),
   });
   await toggle.click();
-  await selectPluginTab(page, "Featured");
-  await expect(toggle).toHaveAccessibleName("Enable GitHub");
-  await toggle.focus();
-  await expect(toggle).toBeEnabled();
-  await toggle.press("Space");
-  await selectPluginTab(page, "Installed");
+  await searchBrowsePlugins(page, "GitHub");
+  const enable = pluginAction(page, "GitHub");
+  await expect(enable).toHaveAccessibleName("Enable GitHub");
+  await enable.focus();
+  await expect(enable).toBeEnabled();
+  await enable.press("Space");
+  await openPluginView(page, "Installed plugins");
   await expect(toggle).toHaveAccessibleName("Disable GitHub");
   await toggle.scrollIntoViewIfNeeded();
   await expect(toggle).toBeInViewport({ ratio: 1 });
-  await page.getByRole("button", { name: "Go back", exact: true }).click();
+  await closePluginsPage(page);
   await expect(settingsDialog(page)).toBeVisible();
   const detail = settingsDialog(page).locator(".buzz-dialog-navigation-detail");
   const stacked = async () => {
@@ -299,7 +307,7 @@ test.describe("community administration permissions", () => {
     await expect(settingsDialog(page).locator(":focus")).toHaveCount(1);
     await selectSettingsSection(page, "Manage plugins");
     await setPluginEnabled(page, "Membership", true);
-    await page.getByRole("button", { name: "Go back", exact: true }).click();
+    await closePluginsPage(page);
     await expect(sections).toContainText("Community admin");
     const membership = sections.getByRole("button", {
       name: "Membership",
@@ -554,7 +562,7 @@ confirmedPresence(
       exact: true,
     });
     const pluginContent = page.getByRole("region", {
-      name: "Manage plugins",
+      name: "Installed plugins",
       exact: true,
     });
     await expect(profile).toHaveAttribute("aria-current", "page");
@@ -625,9 +633,11 @@ confirmedPresence(
       await expect(settingsDialog(page)).toHaveCount(0);
       await expect(profileContent).toHaveCount(0);
       await expect(
-        page.getByRole("main").getByRole("region", { name: "Manage plugins" }),
+        page
+          .getByRole("main")
+          .getByRole("region", { name: "Installed plugins" }),
       ).toBeVisible();
-      await selectPluginTab(page, "Featured");
+      await searchBrowsePlugins(page, "Workflows");
       await expect(
         page.getByRole("button", { name: "Enable Workflows", exact: true }),
       ).toBeVisible();
@@ -637,7 +647,7 @@ confirmedPresence(
       await page.screenshot({
         path: testInfo.outputPath(`settings-${width}.png`),
       });
-      await page.getByRole("button", { name: "Go back", exact: true }).click();
+      await closePluginsPage(page);
       await expect(settingsDialog(page)).toBeVisible();
       await profile.focus();
       await expect(profile).toBeFocused();
@@ -1002,7 +1012,7 @@ test("plugin details preserves the catalog scroll position on open and close", a
   await page.goto(app.origin);
   await openSettings(page);
   await selectSettingsSection(page, "Manage plugins");
-  await selectPluginTab(page, "Featured");
+  await searchBrowsePlugins(page, "Usage");
   const trigger = button(page, "View Usage details");
   await trigger.evaluate((row) => row.scrollIntoView({ block: "center" }));
   const anchoredRow = page.getByRole("button", {

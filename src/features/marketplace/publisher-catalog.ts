@@ -19,6 +19,27 @@ export function marketplaceRoute(slug: string | null) {
   } as const;
 }
 
+export function marketplaceCategoryRoute(category: string | null) {
+  return {
+    version: 1,
+    params: { marketplace: true, ...(category && { category }) },
+  } as const;
+}
+
+export function marketplaceCategory(target: OpenTarget | undefined) {
+  if (marketplaceSlug(target) !== null || target?.kind !== "settings") return;
+  const params = target.route?.params;
+  if (
+    params &&
+    typeof params === "object" &&
+    "category" in params &&
+    typeof params.category === "string" &&
+    slugPattern.test(params.category)
+  ) {
+    return params.category;
+  }
+}
+
 export function marketplaceSlug(
   target: OpenTarget | undefined,
 ): string | null | undefined {
@@ -43,6 +64,18 @@ export function marketplaceSlug(
     : null;
 }
 
+export function inlineMarketplaceSlug(target: OpenTarget) {
+  const slug = marketplaceSlug(target);
+  if (!slug || target.kind !== "settings") return;
+  const params = target.route?.params;
+  return params &&
+    typeof params === "object" &&
+    "inline" in params &&
+    params.inline === true
+    ? slug
+    : undefined;
+}
+
 export function legacyPublisherMarketplaceTarget(
   target: OpenTarget,
 ): OpenTarget | undefined {
@@ -65,7 +98,9 @@ export function legacyPublisherMarketplaceTarget(
     version: 1,
     kind: "settings",
     section: "plugins",
-    route: marketplaceRoute(slug),
+    route: slug
+      ? { version: 1, params: { marketplace: true, slug, inline: true } }
+      : marketplaceRoute(null),
     ...(target.scope !== undefined && { scope: target.scope }),
   };
 }
@@ -110,6 +145,10 @@ export type PublisherMarketplaceListing = {
   description: string;
   category: string;
   owner: string;
+  maintainers?: readonly { name: string; github?: string }[];
+  docsUrl?: string | undefined;
+  sourceUrl?: string | undefined;
+  setup?: readonly { title: string; detail: string }[];
   artifact: UrlPluginSource;
   logo?: string | undefined;
   demo: string | undefined;
@@ -124,6 +163,7 @@ function record(value: unknown): Record<string, unknown> {
 }
 
 const string = (value: unknown) => (typeof value === "string" ? value : "");
+const githubLogin = /^(?=.{1,39}$)[a-z0-9]+(?:-[a-z0-9]+)*$/i;
 
 function https(value: unknown) {
   try {
@@ -134,6 +174,39 @@ function https(value: unknown) {
   } catch {
     return undefined;
   }
+}
+
+export async function loadPublisherInstallCounts(): Promise<
+  ReadonlyMap<string, number>
+> {
+  const raw = record(
+    JSON.parse(
+      await invoke<string>("plugin_marketplace_catalog", { feed: "installs" }),
+    ),
+  );
+  const now = Date.now();
+  const start = Date.parse(string(raw.collectionStartedAt));
+  const generated = Date.parse(string(raw.generatedAt));
+  const day = 24 * 60 * 60 * 1000;
+  if (
+    raw.schemaVersion !== 1 ||
+    raw.metric !== "people-with-marketplace-install" ||
+    !Number.isFinite(start) ||
+    !Number.isFinite(generated) ||
+    start > generated ||
+    generated > now + day ||
+    generated < now - 7 * day
+  ) {
+    return new Map();
+  }
+
+  const counts = new Map<string, number>();
+  for (const [id, value] of Object.entries(record(raw.counts))) {
+    if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) {
+      counts.set(id, value);
+    }
+  }
+  return counts;
 }
 
 export async function loadPublisherCatalog(): Promise<
@@ -155,6 +228,34 @@ export async function loadPublisherCatalog(): Promise<
       const artifact = parsePluginLinkSource({ id: item.id, url, sha256 });
       if (!("url" in artifact)) continue;
       const demo = record(item.demo);
+      const owners = record(item.owners);
+      // A publisher's owner identifier may be a directory username.
+      const githubOwners = record(owners.github);
+      const links = record(item.links);
+      const maintainers = Array.isArray(owners.people)
+        ? [
+            ...new Set(
+              owners.people
+                .map((person) => string(person).trim())
+                .filter(Boolean),
+            ),
+          ].map((name) => {
+            const github = Object.hasOwn(githubOwners, name)
+              ? string(githubOwners[name])
+              : "";
+            return { name, ...(githubLogin.test(github) && { github }) };
+          })
+        : [];
+      const setup = new Map<string, { title: string; detail: string }>();
+      if (Array.isArray(item.setup)) {
+        for (const value of item.setup) {
+          const step = record(value);
+          const title = string(step.title).trim();
+          const detail = string(step.detail).trim();
+          if (title)
+            setup.set(JSON.stringify([title, detail]), { title, detail });
+        }
+      }
       const artwork =
         https(record(demo.poster).url) ?? https(record(demo.preview).url);
       const screenshots = new Map<string, { url: string; caption: string }>();
@@ -172,8 +273,12 @@ export async function loadPublisherCatalog(): Promise<
         name,
         tagline: string(item.tagline),
         description: string(item.description),
-        category: string(item.category),
-        owner: string(record(item.owners).team),
+        category: string(item.category).trim(),
+        owner: string(owners.team).trim(),
+        maintainers,
+        docsUrl: https(links.docs),
+        sourceUrl: https(links.source),
+        setup: [...setup.values()],
         artifact,
         logo: https(item.logo) ?? https(record(item.logo).url),
         demo: https(record(demo.video).url),

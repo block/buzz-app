@@ -24,6 +24,10 @@ import {
 } from "../features/notifications/community-unread";
 import { provideNavigation } from "../features/navigation/service";
 import {
+  inlineMarketplaceSlug,
+  legacyPublisherMarketplaceTarget,
+} from "../features/marketplace/publisher-catalog";
+import {
   bindDeepLinks,
   createRejectedLinks,
 } from "../features/navigation/deep-links";
@@ -113,7 +117,11 @@ export function createServices() {
   new PluginDevelopmentService(ctx, () => plugins);
   const localAgents = createLocalAgents();
   const localActivity = createLocalAgentActivity();
-  const navigationHost = provideNavigation(ctx);
+  const navigationHost = provideNavigation(ctx, undefined, (target) => {
+    const listing = legacyPublisherMarketplaceTarget(target);
+    // Admit listing links as overlays before the controller replaces the chat visit.
+    if (listing && inlineMarketplaceSlug(listing)) return listing;
+  });
   const navigation = navigationHost.navigation;
   const browser = new BrowserService(ctx);
   const shortcuts = new ShortcutsService(ctx, undefined, shortcutBindings);

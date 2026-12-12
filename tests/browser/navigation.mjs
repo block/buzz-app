@@ -15,6 +15,16 @@ export async function showAllPlugins(page) {
   return page.getByRole("dialog", { name: "Your plugins", exact: true });
 }
 
+export async function openExplorePlugins(page) {
+  const picker = await showAllPlugins(page);
+  await picker
+    .getByRole("button", { name: "Explore plugins", exact: true })
+    .click();
+  await expect(
+    page.getByRole("region", { name: "Explore plugins", exact: true }),
+  ).toBeVisible();
+}
+
 export async function openManagePlugins(page) {
   const picker = await showAllPlugins(page);
   await picker
@@ -194,7 +204,19 @@ export function pluginsPage(page) {
 }
 
 export async function closePluginsPage(page) {
-  await page.getByRole("button", { name: "Go back", exact: true }).click();
+  const back = page.getByRole("button", { name: "Go back", exact: true });
+  let target;
+  do {
+    const current = page.url();
+    await Promise.all([
+      page.waitForURL((url) => url.href !== current),
+      back.click(),
+    ]);
+    const hash = new URL(page.url()).hash;
+    target = hash.startsWith("#buzz=")
+      ? JSON.parse(decodeURIComponent(hash.slice(6)))
+      : null;
+  } while (target?.kind === "settings" && target.section === "plugins");
   await expect(pluginsPage(page)).toBeHidden();
 }
 
@@ -210,16 +232,24 @@ export async function closeSettings(page) {
 }
 
 export async function selectSettingsSection(page, name, regionName = name) {
+  const managePlugins = regionName === "Manage plugins";
+  const content = page.getByRole("region", {
+    name: managePlugins ? "Installed plugins" : regionName,
+    exact: true,
+  });
   if (await pluginsPage(page).isVisible()) {
-    if (regionName === "Manage plugins") return;
+    if (managePlugins) {
+      if (!(await content.isVisible()))
+        await page.getByRole("tab", { name: "Installed", exact: true }).click();
+      await expect(content).toBeVisible();
+      return;
+    }
     await openSettings(page);
   }
   await settingsSections(page)
     .getByRole("button", { name, exact: true })
     .click();
-  await expect(
-    page.getByRole("region", { name: regionName, exact: true }),
-  ).toBeVisible();
+  await expect(content).toBeVisible();
 }
 
 export async function chooseColorMode(page, name) {

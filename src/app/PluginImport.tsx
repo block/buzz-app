@@ -153,6 +153,8 @@ export function PluginImport({
   queuedUpdate,
   productDialog,
   productRequestOrigin,
+  onProductReviewOpenChange,
+  productVisit,
 }: {
   initialGit?: GitPluginSource | undefined;
   updateAction?:
@@ -165,6 +167,8 @@ export function PluginImport({
   requestSignal?: AbortSignal | undefined;
   productDialog?: HTMLElement | undefined;
   productRequestOrigin?: string | undefined;
+  onProductReviewOpenChange?: ((open: boolean) => void) | undefined;
+  productVisit?: boolean | undefined;
   initialUpdateAvailable?: boolean;
   updateChecks?: PluginUpdateChecks | undefined;
   plugins: PluginManager;
@@ -205,6 +209,9 @@ export function PluginImport({
 }) {
   const imports = plugins.imports;
   const [open, setOpen] = useState(!!initialGit);
+  useLayoutEffect(() => {
+    onProductReviewOpenChange?.(!!productDialog && open);
+  }, [onProductReviewOpenChange, productDialog, open]);
   const [dragging, setDragging] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const checkAgain = useRef<HTMLButtonElement>(null);
@@ -1122,6 +1129,8 @@ export function PluginImport({
         open={open}
         placement={productDialog ? "inline" : undefined}
         container={productDialog}
+        motion={productDialog ? "none" : "default"}
+        visit={!!productDialog && !!productVisit}
         onOpenChange={(next) => {
           if (!next) void close();
         }}
@@ -1167,7 +1176,13 @@ export function PluginImport({
                     : "Try another folder or repository."
                 : "Load built plugins containing manifest.json and plugin.js. Buzz doesn’t build source code or run install scripts."
         }
-        size={error || (reviewing && updating) ? "compact" : "wide"}
+        size={
+          productDialog
+            ? "medium"
+            : error || (reviewing && updating)
+              ? "compact"
+              : "wide"
+        }
         footerGap={reviewing && updating ? "compact" : "default"}
         leadingActions={
           !error &&

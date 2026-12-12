@@ -1,8 +1,10 @@
+import { openPluginView } from "./plugin-settings.mjs";
 import { expect, test } from "./fixture.mjs";
 import { open } from "./timeline.mjs";
 import {
   closeSettings,
   openManagePlugins,
+  openExplorePlugins,
   openPage,
   openSettings,
   showAllPlugins,
@@ -92,18 +94,23 @@ test("the Add your plugin dialog keeps its actions in view in a short window", a
   });
 });
 
-test("the native Marketplace tab browses listings and details in the Plugins page", async ({
+test("Explore plugins opens separately from Installed and preserves its visit", async ({
   page,
   app,
 }) => {
   await open(page, app);
   await openManagePlugins(page);
   await expect(
-    page.getByRole("main").getByRole("heading", { name: "Manage plugins" }),
+    page
+      .getByRole("main")
+      .getByRole("heading", { name: "Plugins", exact: true }),
   ).toBeVisible();
   await expect(page.getByRole("dialog", { name: "Settings" })).toHaveCount(0);
-  await page.getByRole("tab", { name: "Marketplace" }).click();
-  const panel = page.getByRole("tabpanel", { name: "Marketplace" });
+  await openExplorePlugins(page);
+  const panel = page.getByRole("region", {
+    name: "Explore plugins",
+    exact: true,
+  });
   const listing = panel.getByRole("button", {
     name: "Details for Counter playground",
   });
@@ -117,15 +124,17 @@ test("the native Marketplace tab browses listings and details in the Plugins pag
   await expect(details).toHaveCount(0);
   await expect(listing).toBeVisible();
   await page.getByRole("button", { name: "Go back", exact: true }).click();
-  await expect(
-    page.getByRole("main").getByRole("heading", { name: "Manage plugins" }),
-  ).toHaveCount(0);
+  await expect(panel).toHaveCount(0);
   await page.getByRole("button", { name: "Go forward", exact: true }).click();
-  await expect(page.getByRole("tab", { name: "Installed" })).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "Explore plugins", exact: true }),
+  ).toBeVisible();
   await openSettings(page);
   await closeSettings(page);
   await expect(
-    page.getByRole("main").getByRole("heading", { name: "Manage plugins" }),
+    page
+      .getByRole("main")
+      .getByRole("heading", { name: "Plugins", exact: true }),
   ).toBeVisible();
 });
 
@@ -138,7 +147,9 @@ test("a cold Manage plugins visit keeps the regular sidebar", async ({
     `${app.origin}/#buzz=${encodeURIComponent(JSON.stringify(target))}`,
   );
   await expect(
-    page.getByRole("main").getByRole("heading", { name: "Manage plugins" }),
+    page
+      .getByRole("main")
+      .getByRole("heading", { name: "Plugins", exact: true }),
   ).toBeVisible();
   await expect(page.locator('[data-sidebar-section="pages"]')).toBeVisible();
   const picker = await showAllPlugins(page);
@@ -150,17 +161,17 @@ test("a cold Manage plugins visit keeps the regular sidebar", async ({
 test.describe("when Marketplace is off", () => {
   test.use({ enabledPlugins: [] });
 
-  test("enables the bundled Marketplace from its native tab", async ({
+  test("enables the bundled Marketplace from Explore plugins", async ({
     page,
     app,
   }) => {
     await open(page, app);
     await openManagePlugins(page);
-    await page.getByRole("tab", { name: "Marketplace" }).click();
+    await openPluginView(page, "Explore plugins");
     await page.getByRole("button", { name: "Enable Marketplace" }).click();
     await expect(
       page
-        .getByRole("tabpanel", { name: "Marketplace" })
+        .getByRole("region", { name: "Explore plugins", exact: true })
         .getByRole("button", { name: "Details for Counter playground" }),
     ).toBeVisible();
   });
@@ -177,7 +188,9 @@ test("opens Manage plugins from the narrow sidebar and closes the drawer", async
     .click();
   await openManagePlugins(page);
   await expect(
-    page.getByRole("main").getByRole("heading", { name: "Manage plugins" }),
+    page
+      .getByRole("main")
+      .getByRole("heading", { name: "Plugins", exact: true }),
   ).toBeVisible();
   await expect(
     page.getByRole("button", { name: "Show navigation", exact: true }),

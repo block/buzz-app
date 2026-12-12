@@ -3,7 +3,7 @@ import { expect } from "@playwright/test";
 // The details trigger stays named while Enable/Disable changes after activation.
 export function pluginAction(page, name) {
   return page
-    .getByRole("region", { name: "Manage plugins", exact: true })
+    .getByRole("region", { name: /^(Installed|Explore) plugins$/ })
     .getByRole("article")
     .filter({
       has: page.getByRole("button", {
@@ -14,19 +14,42 @@ export function pluginAction(page, name) {
     .getByRole("button", { name: /^(Enable|Disable|Unavailable) / });
 }
 
-export async function selectPluginTab(page, name) {
-  await page.getByRole("tab", { name, exact: true }).click();
+export async function openPluginView(
+  page,
+  name,
+  layout = name === "Installed plugins" ? "Rows" : undefined,
+) {
+  const view = page.getByRole("region", { name, exact: true });
+  const tab = page.locator("[data-manage-plugins-page]").getByRole("tab", {
+    name: name === "Explore plugins" ? "All" : "Installed",
+    exact: true,
+  });
+  await expect(view.or(tab).first()).toBeVisible();
+  if ((await tab.getAttribute("aria-selected")) !== "true") await tab.click();
+  await expect(view).toBeVisible();
+  if (layout) {
+    const choice = view.getByRole("tab", { name: layout, exact: true });
+    if ((await choice.getAttribute("aria-selected")) !== "true")
+      await choice.click();
+  }
+}
+
+export async function searchBrowsePlugins(page, query) {
+  await openPluginView(page, "Explore plugins", "Rows");
+  const search = page.getByRole("searchbox", { name: "Search plugins" });
+  if (!(await search.isVisible()))
+    await page
+      .getByRole("button", { name: "Search plugins", exact: true })
+      .click();
+  await search.fill(query);
 }
 
 export async function setPluginEnabled(page, name, enabled) {
   const action = pluginAction(page, name);
   const target = `${enabled ? "Disable" : "Enable"} ${name}`;
-  await expect(
-    page.getByRole("tab", { name: "Installed", exact: true }),
-  ).toBeVisible();
   if (!(await action.isVisible())) {
-    await selectPluginTab(page, "Installed");
-    if (!(await action.isVisible())) await selectPluginTab(page, "Featured");
+    await openPluginView(page, "Installed plugins");
+    if (!(await action.isVisible())) await searchBrowsePlugins(page, name);
   }
   await expect(action).toBeVisible();
   if ((await action.getAttribute("aria-label")) === target) return;
@@ -37,7 +60,9 @@ export async function setPluginEnabled(page, name, enabled) {
       return target;
     })
     .toBe(target);
-  if (!(await action.isVisible()))
-    await selectPluginTab(page, enabled ? "Installed" : "Featured");
+  if (!(await action.isVisible())) {
+    if (enabled) await openPluginView(page, "Installed plugins");
+    else await searchBrowsePlugins(page, name);
+  }
   await expect(action).toHaveAccessibleName(target);
 }

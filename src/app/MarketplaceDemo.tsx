@@ -2,7 +2,6 @@ import {
   ArrowsOutIcon,
   CaretLeftIcon,
   CaretRightIcon,
-  PlayFilledIcon,
 } from "../shared/design-system/icons";
 import { useRef, useState } from "react";
 import type { PublisherMarketplaceListing } from "../features/marketplace/publisher-catalog";
@@ -11,10 +10,10 @@ import {
   ImageViewerFrame,
 } from "../features/messages/ImageViewer";
 import { MediaReviewFrame } from "../features/messages/MediaReviewFrame";
-import { useMediaCorners } from "../features/messages/use-media-corners";
-import videoStyles from "../features/messages/VideoPlayer.module.css";
 import { useMediaControls } from "../features/messages/use-media-controls";
+import { useMediaCorners } from "../features/messages/use-media-corners";
 import { VideoControls, VideoPlayer } from "../features/messages/VideoPlayer";
+import videoStyles from "../features/messages/VideoPlayer.module.css";
 import { IconButton } from "../shared/design-system/ui/IconButton";
 import styles from "./Settings.module.css";
 
@@ -87,32 +86,28 @@ export function MarketplaceMediaCarousel({
 
 export function MarketplaceDemo({
   listing: { name, artwork, demo },
-  compact = false,
+  title = `${name} demo`,
   caption,
   bundled = false,
-  title = `${name} demo`,
 }: {
   listing: PluginMedia;
+  title?: string;
   caption?: string | undefined;
   bundled?: boolean;
-  compact?: boolean;
-  title?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [failed, setFailed] = useState(false);
   const [inlineFailed, setInlineFailed] = useState(false);
+  const [aspectRatio, setAspectRatio] = useState<string>();
   const captionCorners = useMediaCorners();
   const inlineStage = useRef<HTMLDivElement>(null);
-  const controlsIdle = useMediaControls(
-    inlineStage,
-    compact ? undefined : demo,
-  );
+  const controlsIdle = useMediaControls(inlineStage, demo);
   const inlineVideo = useRef<HTMLVideoElement>(null);
   const initialTime = useRef(0);
   const frame = useRef<HTMLElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  if (compact ? !demo : !artwork && !demo) return null;
+  if (!artwork && !demo) return null;
 
   const openViewer = () => {
     initialTime.current = inlineVideo.current?.currentTime ?? 0;
@@ -123,10 +118,11 @@ export function MarketplaceDemo({
 
   return (
     <>
-      {demo && !compact ? (
+      {demo ? (
         <section
           ref={inlineStage}
           className={styles.pluginInlineDemo}
+          style={{ aspectRatio }}
           data-controls-idle={controlsIdle || undefined}
           data-color-mode="dark"
           aria-label={title}
@@ -144,6 +140,12 @@ export function MarketplaceDemo({
                 poster={artwork}
                 preload="metadata"
                 playsInline
+                onLoadedMetadata={({ currentTarget: video }) => {
+                  if (video.videoWidth && video.videoHeight)
+                    setAspectRatio(
+                      `${video.videoWidth} / ${video.videoHeight}`,
+                    );
+                }}
                 onError={() => setInlineFailed(true)}
               />
               <VideoControls videoRef={inlineVideo} inline />
@@ -165,52 +167,21 @@ export function MarketplaceDemo({
         <button
           ref={trigger}
           type="button"
-          aria-label={demo ? `Play ${title}` : `Open ${title} image`}
+          aria-label={`Open ${title} image`}
           data-color-mode={caption ? "dark" : undefined}
-          className={
-            compact
-              ? styles.pluginDemoThumbnail
-              : `relative block w-full cursor-pointer overflow-hidden rounded-lg bg-transparent p-0 ${styles.pluginMediaImage}`
-          }
+          className={`relative block w-full cursor-pointer overflow-hidden rounded-lg bg-transparent p-0 ${styles.pluginMediaImage}`}
           onClick={openViewer}
         >
-          {compact ? (
-            <>
-              {artwork && (
-                <img
-                  key={artwork}
-                  src={artwork}
-                  alt=""
-                  loading="lazy"
-                  referrerPolicy="no-referrer"
-                  onError={(event) => {
-                    event.currentTarget.hidden = true;
-                  }}
-                />
-              )}
-              <span
-                className="pointer-events-none absolute inset-0 grid place-items-center"
-                aria-hidden="true"
-              >
-                <span className={styles.pluginDemoThumbnailPlay}>
-                  <PlayFilledIcon size={14} />
-                </span>
-              </span>
-            </>
-          ) : (
-            <>
-              <img src={artwork} alt="" className="block w-full" />
-              {caption && (
-                <span
-                  ref={captionCorners}
-                  className={`${videoStyles.inlineOverlay} ${styles.publisherMediaCaption}`}
-                  title={caption}
-                  aria-hidden="true"
-                >
-                  <span className="truncate">{caption}</span>
-                </span>
-              )}
-            </>
+          <img src={artwork} alt="" className="block w-full" />
+          {caption && (
+            <span
+              ref={captionCorners}
+              className={`${videoStyles.inlineOverlay} ${styles.publisherMediaCaption}`}
+              title={caption}
+              aria-hidden="true"
+            >
+              <span className="truncate">{caption}</span>
+            </span>
           )}
         </button>
       )}

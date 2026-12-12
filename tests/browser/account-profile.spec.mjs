@@ -141,7 +141,7 @@ test("account menu choices remain reachable across themes, widths and enlarged t
   await expect(menu).toHaveCount(0);
   await expect(settingsDialog(page).locator(":focus")).toHaveCount(1);
   await expect(
-    page.getByRole("region", { name: "Manage plugins", exact: true }),
+    page.getByRole("region", { name: "Installed plugins", exact: true }),
   ).toBeVisible();
   await closeSettings(page);
   await trigger.click();

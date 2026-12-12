@@ -1,4 +1,4 @@
-import { selectPluginTab, setPluginEnabled } from "./plugin-settings.mjs";
+import { searchBrowsePlugins, setPluginEnabled } from "./plugin-settings.mjs";
 import {
   closePluginsPage,
   selectSettingsSection,
@@ -16,7 +16,7 @@ test("Mesh compute is off by default and can be enabled and disabled", async ({
   await button("Your profile").click();
   await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
   await selectSettingsSection(page, "Manage plugins");
-  await selectPluginTab(page, "Featured");
+  await searchBrowsePlugins(page, "Shared compute");
   // Main's plugin manager exposes Enable/Disable action buttons rather than switches.
   await expect(button("Enable Shared compute")).toBeVisible();
   await expect(

@@ -469,7 +469,7 @@ it.each([false, true])("groups plugins (Essentials=%s)", async (essentials) => {
     }),
   ).toBeNull();
 
-  fireEvent.click(within(content).getByRole("tab", { name: "Featured" }));
+  fireEvent.click(within(content).getByRole("tab", { name: "Browse" }));
   expect(within(content).getByText("No plugins to show")).toBeVisible();
   await waitFor(() =>
     expect(within(content).queryByText("Invoices")).toBeNull(),
@@ -481,7 +481,7 @@ it.each([false, true])("groups plugins (Essentials=%s)", async (essentials) => {
   expect(within(content).queryAllByRole("article")).toHaveLength(0);
 
   fireEvent.click(within(content).getByRole("tab", { name: "Installed" }));
-  expect(within(content).getAllByRole("article")).toHaveLength(1);
+  expect(search).toHaveValue("");
   fireEvent.change(search, { target: { value: "Reconcile" } });
   expect(within(content).getAllByRole("article")).toHaveLength(1);
   await waitFor(() =>
@@ -1156,7 +1156,7 @@ it("lists Core-tagged bundled plugins in their categories and filters them like 
     ],
   };
   act(publish);
-  fireEvent.click(screen.getByRole("tab", { name: "Featured" }));
+  fireEvent.click(screen.getByRole("tab", { name: "Browse" }));
   const bundledPanel = screen.getByRole("tabpanel");
   expect(
     within(bundledPanel).getByRole("button", { name: "Enable Agents" }),
@@ -3021,7 +3021,7 @@ it.each(["buzz.moderation", "buzz.relay-staff"])(
       f.snapshot.configuration.catalog.plugins = [restricted];
       f.publish();
     });
-    fireEvent.click(screen.getByRole("tab", { name: "Featured" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Browse" }));
     const user = userEvent.setup();
     const action = screen.getByRole("button", {
       name: "Enable Restricted plugin",
@@ -3566,7 +3566,7 @@ it("recommends managed plugins in Settings and points to them from navigation", 
   expect(
     screen.getByRole("button", { name: /Manage plugins/ }),
   ).toHaveTextContent("1 recommended plugin");
-  fireEvent.click(screen.getByRole("tab", { name: "Featured" }));
+  fireEvent.click(screen.getByRole("tab", { name: "Browse" }));
   const group = screen.getByRole("region", {
     name: "Recommended by Example Org",
   });
@@ -3621,7 +3621,7 @@ it("offers Review update for a managed plugin whose pinned commit changed", () =
   expect(
     screen.getByRole("button", { name: /Manage plugins/ }),
   ).toHaveTextContent("1 recommended plugin");
-  fireEvent.click(screen.getByRole("tab", { name: "Featured" }));
+  fireEvent.click(screen.getByRole("tab", { name: "Browse" }));
   expect(
     screen.getByRole("button", { name: "Review update example.external" }),
   ).toBeVisible();

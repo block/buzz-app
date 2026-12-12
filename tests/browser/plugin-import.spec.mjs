@@ -1,10 +1,9 @@
 import { documentPlugin } from "./document-plugin.mjs";
-import { pluginAction } from "./plugin-settings.mjs";
+import { openPluginView, pluginAction } from "./plugin-settings.mjs";
 import {
   activate,
   chooseColorMode,
   closeSettings,
-  closePluginsPage,
   pluginsPage,
   openPage,
   openSettings,
@@ -40,6 +39,7 @@ async function openPlugins(page, origin) {
   await page.goto(origin);
   await openSettings(page);
   await selectSettingsSection(page, "Manage plugins");
+  await openPluginView(page, "Installed plugins");
 }
 // Advance the existing background owner's hourly eligibility without running
 // unrelated repeating timers. Visibility is the owner's normal resume entry point.
@@ -195,6 +195,13 @@ async function nativeImports(
         }
         if (command === "plugin_catalog") return ready();
         if (command === "plugin_marketplace_catalog") {
+          if (args?.feed === "installs") {
+            // Older native builds ignore the feed argument and return the catalog.
+            return JSON.stringify(
+              window.publisherMarketplaceInstalls ??
+                window.publisherMarketplaceCatalog,
+            );
+          }
           await window.heldPublisherCatalog;
           return JSON.stringify(window.publisherMarketplaceCatalog);
         }
@@ -396,6 +403,7 @@ test("bundled plugin details show captioned screenshots", async ({
   });
   await nativeImports(page);
   await openNativePlugins(page, app.origin);
+  await openPluginView(page, "Installed plugins");
 
   const gallery = JSON.parse(
     await readFile(
@@ -462,9 +470,64 @@ test("Marketplace opens the native install review from the Plugins tab", async (
     { commit: "b1e3f4c984856804d4042c943118b7d20bd3014b" },
   );
   await openNativePlugins(page, app.origin);
-  await page.getByRole("tab", { name: "Marketplace", exact: true }).click();
-  const panel = page.getByRole("tabpanel", { name: "Marketplace" });
-  await button(panel, "Details for Counter playground").click();
+  await openPluginView(page, "Explore plugins");
+  const panel = page.getByRole("region", {
+    name: "Explore plugins",
+    exact: true,
+  });
+  const shelf = panel.getByRole("button", {
+    name: /^Community plugins [0-9]+ plugins?$/,
+  });
+  await expect(
+    panel.getByRole("searchbox", { name: "Search plugins" }),
+  ).toHaveCount(0);
+  await shelf.click();
+  const community = panel.getByRole("region", {
+    name: "Community plugins",
+    exact: true,
+  });
+  const order = panel.getByRole("combobox", { name: "Community order" });
+  await order.click();
+  await page.getByRole("option", { name: "A–Z" }).click();
+  await expect(order).toContainText("A–Z");
+  await expect(
+    community.getByRole("button", { name: /^Details for / }),
+  ).toHaveText([
+    /Counter playground/,
+    /Notes playground/,
+    /Projects/,
+    /Shortcut counter/,
+  ]);
+  await button(community, "Productivity").click();
+  await panel.getByRole("tab", { name: "Rows" }).click();
+  await expect(button(community, "Productivity")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  const search = panel.getByRole("searchbox", { name: "Search plugins" });
+  const trigger = button(panel, "Search plugins");
+  await trigger.click();
+  await expect(search).toBeFocused();
+  await search.press("Escape");
+  await expect(trigger).toBeFocused();
+  await trigger.click();
+  await search.fill("missing-community-plugin");
+  await expect(community.getByText("No plugins match.")).toBeVisible();
+  await search.fill("Counter playground");
+  await expect(
+    button(community, "Details for Counter playground"),
+  ).toBeVisible();
+  await page.goBack();
+  await expect(shelf).toBeVisible();
+  await expect(trigger).toBeVisible();
+  await page.goForward();
+  await expect(search).toHaveValue("Counter playground");
+  await button(panel, "Back").click();
+  await expect(shelf).toBeVisible();
+  await expect(trigger).toBeVisible();
+  await page.goBack();
+  await expect(order).toBeVisible();
+  await button(community, "Details for Counter playground").click();
   const detail = page.getByRole("dialog", { name: "Plugin details" });
   await expect(
     detail.getByRole("heading", { name: "Counter playground", exact: true }),
@@ -488,6 +551,9 @@ test("Marketplace opens the native install review from the Plugins tab", async (
   await expect(
     permissions.getByRole("complementary", { name: "Plugin summary" }),
   ).toContainText("example.counter");
+  await expect(
+    page.getByRole("dialog", { name: "Plugin details", includeHidden: true }),
+  ).toHaveCount(0);
   await button(permissions, "Install plugin").click();
   await expect(permissions).toBeHidden();
   await button(detail, "Manage").click();
@@ -511,6 +577,18 @@ publisherTest(
     const url = `https://plugins.example/artifacts/publisher-listing-${sha256}.json`;
     const catalogRevision = "b".repeat(64);
     const video = "https://plugins.example/publisher-demo.mp4";
+    const avatar = "https://github.com/example-github.png?size=64";
+    await page.route(avatar, (route) =>
+      route.fulfill({
+        contentType: "image/png",
+        path: "src/bundled/community-marketplace/icon.png",
+      }),
+    );
+    await page.route(
+      "https://github.com/offline-maintainer.png?size=64",
+      (route) =>
+        route.fulfill({ contentType: "image/png", body: "Unavailable" }),
+    );
     await page.route(video, (route) =>
       route.fulfill({
         path: "tests/fixtures/message-gallery/assets/sample.mp4",
@@ -523,7 +601,12 @@ publisherTest(
       ({ id, sha256, url, video }) => {
         window.installedPlugins = [
           {
-            manifest: { id: "buzz.usage", name: "Usage", apiVersion: 1 },
+            manifest: {
+              id: "buzz.usage",
+              name: "Usage",
+              apiVersion: 1,
+              discovery: { category: "productivity" },
+            },
             source: "bundled",
             enabled: false,
             revision: "bundled",
@@ -546,6 +629,13 @@ publisherTest(
           },
         ];
         window.artifactSha256 = sha256;
+        window.publisherMarketplaceInstalls = {
+          schemaVersion: 1,
+          metric: "people-with-marketplace-install",
+          collectionStartedAt: "2026-11-05T00:00:00Z",
+          generatedAt: new Date().toISOString(),
+          counts: { [id]: 60, "example.another": 60, "example.planner-2": 100 },
+        };
         window.publisherMarketplaceCatalog = {
           schemaVersion: 1,
           plugins: [
@@ -555,9 +645,56 @@ publisherTest(
               name: "Example publisher plugin",
               tagline: "A released listing",
               description: "## Getting started\n\nRead the plugin guide.",
+              category: "developer-tools-and-integrations",
+              owners: {
+                team: "Example Team",
+                people: [
+                  "example-maintainer",
+                  "offline-maintainer",
+                  "directory-only",
+                ],
+                github: {
+                  "example-maintainer": "example-github",
+                  "offline-maintainer": "offline-maintainer",
+                },
+              },
+              links: {
+                docs: "https://plugins.example/publisher-listing/docs",
+                source: "https://plugins.example/publisher-listing/source",
+              },
+              setup: [
+                {
+                  title: "Sign in to the example CLI",
+                  detail: "Use an existing account.",
+                },
+              ],
               artifact: { url, sha256 },
-              demo: { video: { url: video } },
+              demo: {
+                video: { url: video },
+                screenshots: [
+                  {
+                    url: "https://github.com/example-github.png?size=64",
+                    caption: "Example screenshot",
+                  },
+                ],
+              },
             },
+            {
+              slug: "another-listing",
+              id: "example.another",
+              name: "Another publisher plugin",
+              tagline: "A productivity listing",
+              category: "productivity",
+              artifact: { url, sha256 },
+            },
+            ...Array.from({ length: 8 }, (_, index) => ({
+              slug: `planner-${index + 1}`,
+              id: `example.planner-${index + 1}`,
+              name: `Planner ${index + 1}`,
+              tagline: "Organize your work",
+              category: "productivity",
+              artifact: { url, sha256 },
+            })),
           ],
         };
       },
@@ -575,8 +712,11 @@ publisherTest(
       { warnings: [] },
     );
     await openNativePlugins(page, app.origin);
-    await page.getByRole("tab", { name: "Marketplace" }).click();
-    const marketplace = page.getByRole("tabpanel", { name: "Marketplace" });
+    await openPluginView(page, "Explore plugins");
+    const marketplace = page.getByRole("region", {
+      name: "Explore plugins",
+      exact: true,
+    });
     const publisherListing = button(
       marketplace,
       "View Example publisher plugin listing",
@@ -585,44 +725,332 @@ publisherTest(
       marketplace,
       "Details for Counter playground",
     );
-    await expect(
-      marketplace.getByRole("heading", { name: "Example Publisher Plugins" }),
-    ).toBeVisible();
-    await expect(
-      marketplace.getByRole("heading", { name: "Community Plugins" }),
-    ).toBeVisible();
-    await expect(publisherListing).toBeVisible();
+    const publisher = marketplace.getByRole("region", {
+      name: "Example Publisher Plugins",
+    });
     await expect(communityListing).toBeVisible();
+    await expect(communityListing).not.toContainText("Community Marketplace");
 
-    const play = button(marketplace, "Play Example publisher plugin demo");
-    await play.click();
+    const catalogCard = button(
+      publisher,
+      "View Example publisher plugin overview",
+    );
+    await catalogCard.evaluate((element) =>
+      element.scrollIntoView({ block: "center" }),
+    );
+    const catalogScroll = () =>
+      page
+        .getByRole("main")
+        .locator(".buzz-settings-page")
+        .evaluate((element) => element.scrollTop);
+    const originScroll = await catalogScroll();
+    expect(originScroll).toBeGreaterThan(0);
+    await catalogCard.click();
+    const product = page.getByRole("dialog", { name: "Plugin details" });
+    await expect(product).toBeVisible();
+    await expect.poll(catalogScroll).toBe(originScroll);
+    await button(product, "Close").click();
+    await expect(catalogCard).toBeFocused();
+    await expect.poll(catalogScroll).toBe(originScroll);
+    const installRowAction = button(
+      marketplace,
+      "Install Example publisher plugin",
+    );
+
+    const order = marketplace.getByRole("combobox", { name: "Explore order" });
+    const layout = marketplace.getByRole("tablist", { name: "Plugin layout" });
+    const cards = layout.getByRole("tab", { name: "Cards", exact: true });
+    const rows = layout.getByRole("tab", { name: "Rows", exact: true });
+    const marketplaceHeading = button(publisher, "Marketplace 10 plugins");
+    await expect(marketplaceHeading).toBeVisible();
+    await expect(order).toHaveCount(0);
+    const categoryShelf = marketplace.getByRole("region", {
+      name: "Categories",
+      exact: true,
+    });
+    await rows.click();
+    await button(page, "Search plugins").click();
+    const allSearch = marketplace.getByRole("searchbox", {
+      name: "Search plugins",
+    });
+    const communityResults = marketplace.getByRole("region", {
+      name: "Community plugins",
+      exact: true,
+    });
+    await allSearch.fill("buzz.usage");
+    await expect(button(marketplace, "View Usage details")).toBeVisible();
+    await expect(communityResults).toHaveCount(0);
+    await allSearch.fill("no-such-plugin-in-any-source");
+    await expect(communityResults.getByRole("status")).toBeVisible();
+    await allSearch.fill("Example publisher plugin");
+    await expect(publisherListing).toBeVisible();
+    await expect(communityResults).toHaveCount(0);
+    await allSearch.fill("");
+    await allSearch.press("Escape");
+    await button(categoryShelf, "Productivity").click();
+    await expect(button(page, "View Usage listing")).toBeVisible();
+    await cards.click();
+    const categoryPage = page.getByRole("region", {
+      name: "Productivity",
+      exact: true,
+    });
+    await expect(
+      marketplace.getByRole("heading", { name: "Productivity", level: 1 }),
+    ).toBeVisible();
+    await expect(categoryShelf).toHaveCount(0);
+    const categoryOrder = order;
+    await expect(
+      categoryPage.getByRole("searchbox", { name: "Search plugins" }),
+    ).toHaveCount(0);
+    const firstCore = categoryPage
+      .getByRole("button", { name: /^View .* overview$/ })
+      .first();
+    await expect(firstCore).toHaveAccessibleName("View Usage overview");
+    await firstCore.click();
+    const coreDetails = page.getByRole("dialog", { name: "Plugin details" });
+    await expect(button(coreDetails, "Enable")).toBeVisible();
+    await button(coreDetails, "Close").click();
+    await expect(categoryOrder).toHaveText("Popularity");
+    await expect(
+      categoryPage.getByRole("button", { name: /^View .* overview$/ }).nth(1),
+    ).toHaveAccessibleName("View Planner 2 overview");
+    await categoryOrder.click();
+    await page
+      .getByRole("option", { name: "Alphabetical", exact: true })
+      .click();
+    await expect(
+      categoryPage.getByRole("button", { name: /^View .* overview$/ }).nth(1),
+    ).toHaveAccessibleName("View Another publisher plugin overview");
+    await layout.getByRole("tab", { name: "Rows" }).click();
+    await expect(
+      categoryPage.getByRole("button", { name: /^View .* listing$/ }).first(),
+    ).toHaveAccessibleName("View Usage listing");
+    await expect(
+      button(categoryPage, "View Usage listing"),
+    ).toHaveAccessibleDescription(/Productivity.*Bundled.*By Buzz/);
+    await expect(
+      button(categoryPage, "View Another publisher plugin listing"),
+    ).toBeVisible();
+    await categoryOrder.click();
+    await page.getByRole("option", { name: "Popularity", exact: true }).click();
+    await expect(
+      categoryPage.getByRole("button", { name: /^View .* listing$/ }).nth(1),
+    ).toHaveAccessibleName("View Planner 2 listing");
+    await layout.getByRole("tab", { name: "Cards" }).click();
+    await expect(
+      button(categoryPage, "View Another publisher plugin overview"),
+    ).toBeVisible();
+    await expect(
+      button(page, "View Example publisher plugin overview"),
+    ).toHaveCount(0);
+    await button(
+      categoryPage,
+      "View Another publisher plugin overview",
+    ).click();
+    await expect(product).toBeVisible();
+    await button(product, "Close").click();
+    await expect(categoryPage).toBeVisible();
+    await page.goBack();
+    await expect(categoryShelf).toBeVisible();
+    await page.goForward();
+    await expect(categoryPage).toBeVisible();
+    const tabs = page.getByRole("tablist", { name: "Plugins", exact: true });
+    await expect(tabs).toHaveCount(0);
+    await button(marketplace, "Back").click();
+    await expect(tabs.getByRole("tab")).toHaveText(["All", "Installed"]);
+    const all = tabs.getByRole("tab", { name: "All", exact: true });
+    await expect(all).toHaveAttribute("aria-selected", "true");
+    await expect(categoryShelf).toBeVisible();
+    await expect(
+      button(publisher, "View Example publisher plugin overview"),
+    ).toBeVisible();
+    await expect(cards).toHaveAttribute("aria-selected", "true");
+    await expect(
+      button(publisher, "View Planner 2 overview").getByText("100 installs"),
+    ).toBeVisible();
+    await expect(
+      button(publisher, "View Planner 1 overview").getByText(/installs/),
+    ).toHaveCount(0);
+    const alphabetical = [
+      /Another publisher plugin/,
+      /Example publisher plugin/,
+      ...Array.from(
+        { length: 8 },
+        (_, index) => new RegExp(`Planner ${index + 1}`),
+      ),
+    ];
+    const popularity = [
+      /Planner 2/,
+      ...alphabetical.filter((name) => name.source !== "Planner 2"),
+    ];
+    await expect(
+      publisher.getByRole("button", { name: /^View .* overview$/ }),
+    ).toHaveText(popularity.slice(0, 6));
+    await marketplaceHeading.click();
+    await expect(tabs).toHaveCount(0);
+    await expect(order).toHaveText("Popularity");
+    await expect(
+      publisher.getByRole("button", { name: /^View .* overview$/ }),
+    ).toHaveText(popularity);
+    await order.click();
+    await page
+      .getByRole("option", { name: "Alphabetical", exact: true })
+      .click();
+    await expect(cards).toHaveAttribute("aria-selected", "true");
+    await expect(
+      publisher.getByRole("button", { name: /^View .* overview$/ }),
+    ).toHaveText(alphabetical);
+
+    await rows.click();
+    await expect(order).toHaveText("Alphabetical");
+    await expect(
+      marketplace.getByRole("heading", {
+        name: "Marketplace",
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(
+      publisherListing.getByText("Example Publisher Plugins", { exact: true }),
+    ).toHaveCount(0);
+
+    await expect(
+      publisherListing.getByText("60 installs", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      publisherListing.getByText("By Example Team", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      publisherListing.getByText("Developer tools & integrations", {
+        exact: true,
+      }),
+    ).toBeVisible();
+
+    const listings = publisher.getByRole("button", {
+      name: /^View .* listing$/,
+    });
+    await expect(listings).toHaveText(alphabetical);
+    await button(page, "Back").click();
+    await expect(listings).toHaveText(popularity.slice(0, 5));
+    await expect(order).toHaveCount(0);
+    await marketplaceHeading.click();
+    await expect(categoryShelf).toHaveCount(0);
+    await expect(communityListing).toHaveCount(0);
+    await expect(listings).toHaveText(alphabetical);
+    await order.click();
+    await page.getByRole("option", { name: "Popularity", exact: true }).click();
+    await expect(rows).toHaveAttribute("aria-selected", "true");
+    await expect(
+      publisher.getByRole("button", { name: /^View .* listing$/ }),
+    ).toHaveText(popularity);
+    await button(page, "Back").click();
+    await expect(categoryShelf).toBeVisible();
+    await cards.click();
+    await expect(
+      publisher.getByRole("button", { name: /^View .* overview$/ }),
+    ).toHaveText(popularity.slice(0, 6));
+    await marketplaceHeading.click();
+
+    await order.click();
+    await page
+      .getByRole("option", { name: "Alphabetical", exact: true })
+      .click();
+    await page.evaluate(() => {
+      delete window.publisherMarketplaceInstalls;
+    });
+    await order.click();
+    await page.getByRole("option", { name: "Popularity", exact: true }).click();
+    await expect(publisher.getByRole("status")).toHaveText(
+      "Install counts unavailable. Showing alphabetical order.",
+    );
+    await expect(
+      publisher.getByRole("button", { name: /^View .* overview$/ }),
+    ).toHaveText(alphabetical);
+    await rows.click();
+
     const viewer = page.getByRole("dialog", { name: "Demo viewer" });
-    await expect(viewer).toBeVisible();
-    await button(viewer, "Close fullscreen viewer").click();
-    await expect(viewer).toBeHidden();
-    await expect(play).toBeFocused();
     await expect(
       page.getByRole("tablist", { name: "Plugin details" }),
     ).toHaveCount(0);
 
     const search = page.getByRole("searchbox", { name: "Search plugins" });
-    await search.fill("Example publisher plugin");
+    await button(page, "Search plugins").click();
+    await search.fill("Developer tools & integrations");
+    await expect(communityResults).toHaveCount(0);
+    await expect(search).toBeFocused();
     await expect(publisherListing).toBeVisible();
-    await expect(communityListing).toBeHidden();
+    const listingBounds = await publisherListing.boundingBox();
+    const installBounds = await installRowAction.boundingBox();
+    await page.mouse.click(
+      installBounds.x + installBounds.width / 2,
+      listingBounds.y + 4,
+    );
+    await expect(product).toBeVisible();
+    await button(product, "Close").click();
     await search.fill("Counter playground");
     await expect(publisherListing).toBeHidden();
     await expect(communityListing).toBeVisible();
-    await search.clear();
-    await button(marketplace, "Install Example publisher plugin").click();
-    const product = page.getByRole("dialog", { name: "Plugin details" });
+    await search.fill("Example publisher plugin");
+    await installRowAction.click();
     const listing = product.getByRole("region", {
       name: "Example publisher plugin",
       exact: true,
     });
     await expect(listing.getByText("Read the plugin guide.")).toBeVisible();
+    await expect(
+      listing.getByText("Developer tools & integrations"),
+    ).toBeVisible();
+    const maintainerLink = listing.getByRole("link", {
+      name: "@example-github",
+    });
+    await expect(maintainerLink).toHaveAttribute(
+      "href",
+      "https://github.com/example-github",
+    );
+    await expect(listing.getByText("directory-only")).toBeVisible();
+    await expect(
+      listing.getByRole("link", { name: "directory-only" }),
+    ).toHaveCount(0);
+    await expect
+      .poll(() =>
+        maintainerLink
+          .locator(`img[src="${avatar}"]`)
+          .evaluate((image) => image.naturalWidth),
+      )
+      .toBeGreaterThan(0);
+    await expect(
+      listing
+        .getByRole("link", { name: "@offline-maintainer" })
+        .getByText("O", { exact: true }),
+    ).toBeVisible();
+    await expect(listing.getByRole("link", { name: "Docs" })).toHaveAttribute(
+      "href",
+      "https://plugins.example/publisher-listing/docs",
+    );
+    await expect(listing.getByRole("link", { name: "Source" })).toHaveAttribute(
+      "href",
+      "https://plugins.example/publisher-listing/source",
+    );
+    const setup = button(listing, "Setup");
+    const step = listing.getByText("Sign in to the example CLI");
+    await expect(step).toBeHidden();
+    await setup.click();
+    await expect(step).toBeVisible();
+    await setup.click();
+    await expect(step).toBeHidden();
     const demo = listing.getByRole("region", {
       name: "Example publisher plugin demo",
     });
+    const media = listing.getByRole("region", {
+      name: "Example publisher plugin media",
+    });
+    await expect(demo).toBeVisible();
+    await button(media, "Next media").click();
+    await expect(demo).toHaveCount(0);
+    await button(media, "Open Example screenshot image").click();
+    const image = page.getByRole("dialog", { name: "Image viewer" });
+    await expect(image).toBeVisible();
+    await button(image, "Close fullscreen viewer").click();
+    await button(media, "Previous media").click();
     const inlineVideo = demo.locator("video");
     await button(demo, "Play video").click();
     await expect(inlineVideo).toHaveJSProperty("paused", false);
@@ -644,14 +1072,37 @@ publisherTest(
     });
     await expect(summary).toContainText(sha256);
     await expect(summary).toContainText(url);
+    await expect(
+      page.getByRole("dialog", { name: "Plugin details", includeHidden: true }),
+    ).toHaveCount(0);
     await button(review, "Back to plugin").click();
     await expect(button(listing, "Install")).toBeFocused();
     await button(product, "Close").click();
     await expect(product).toBeHidden();
 
-    await page.evaluate((link) => window.deliverPluginLink(link), link);
+    await openPage(page, "Messages");
+    await expect(
+      page.getByRole("textbox", { name: "Message #Alpha" }),
+    ).toBeVisible();
+    const shared = app.append(
+      "primary",
+      "alpha",
+      `[Plugin listing](<${link}>)`,
+    );
+    const sharedRow = page.locator(
+      `[data-channel-timeline] [data-message-id="${shared.id}"]`,
+    );
+    await sharedRow.getByRole("link", { name: "Plugin listing" }).click();
     await expect(listing.getByText("Read the plugin guide.")).toBeVisible();
+    await expect(sharedRow).toBeVisible();
+    await expect(pluginsPage(page)).toHaveCount(0);
     await expect(review).toHaveCount(0);
+    await button(listing, "Install").click();
+    await expect(summary).toContainText(sha256);
+    await expect(
+      page.getByRole("dialog", { name: "Plugin details", includeHidden: true }),
+    ).toHaveCount(0);
+    await button(review, "Back to plugin").click();
     await page.evaluate(() =>
       window.dispatchEvent(new Event("buzz:history-back")),
     );
@@ -662,6 +1113,7 @@ publisherTest(
     await expect(listing.getByText("Read the plugin guide.")).toBeVisible();
     await button(product, "Close").click();
     await expect(product).toBeHidden();
+    await expect(sharedRow).toBeVisible();
 
     await page.goto(`${app.origin}/?linked=1`);
     await openPage(page, "Messages");
@@ -708,6 +1160,17 @@ publisherTest(
       product.getByRole("complementary", {
         name: "Example publisher plugin details",
       }),
+    ).toBeVisible();
+    await button(product, "Close").click();
+    await openPluginView(page, "Explore plugins");
+    const installedCard = button(
+      publisher,
+      "View Example publisher plugin overview",
+    );
+    await expect(installedCard).toHaveAccessibleDescription("Installed");
+    await expect(installedCard.getByText("60 installs")).toHaveCount(0);
+    await expect(
+      installedCard.getByText("Installed", { exact: true }),
     ).toBeVisible();
   },
 );
@@ -1051,7 +1514,7 @@ test("Settings controls scale together and keep enlarged labels reachable", asyn
         .not.toContain(false);
       await selectSettingsSection(page, "Manage plugins");
       const plugins = page.getByRole("region", {
-        name: "Manage plugins",
+        name: "Installed plugins",
         exact: true,
       });
       await expect(button(page, "Add")).toBeVisible();
@@ -1608,7 +2071,7 @@ test("folder/Git preview selects the exact subfolder and preserves enabled state
     "Close",
   ).click();
   await page
-    .getByRole("region", { name: "Manage plugins", exact: true })
+    .getByRole("region", { name: "Installed plugins", exact: true })
     .screenshot({ path: info.outputPath("plugin-row-update.png") });
   await button(page, "Add").click();
   await page.getByLabel("Git or GitHub repository").fill("example/plugins");
@@ -2567,7 +3030,12 @@ async function openRecommendedPlugins(page, origin) {
     "Manage plugins 1 recommended plugin",
     "Manage plugins",
   );
-  await page.getByRole("tab", { name: "Featured", exact: true }).click();
+  await openPluginView(page, "Explore plugins");
+  await page.getByRole("tab", { name: "Rows", exact: true }).click();
+  await button(page, "Search plugins").click();
+  await page
+    .getByRole("searchbox", { name: "Search plugins" })
+    .fill("example.artifact");
 }
 async function servesArtifact(page) {
   await page.addInitScript((sha) => {
@@ -2587,10 +3055,181 @@ const importCalls = (page) =>
       .map(({ command, args }) => ({ command, args })),
   );
 
+test("plugin pills switch views and Installed highlights available updates", async ({
+  page,
+  app,
+}) => {
+  await page.addInitScript(
+    ({ url, sha256 }) => {
+      window.installedPlugins = [
+        ...Array.from({ length: 6 }, (_, index) => ({
+          id: `example.current-${index}`,
+          name: `Current plugin ${index + 1}`,
+        })),
+        { id: "example.outdated", name: "Zulu update" },
+        { id: "example.omitted", name: "Zulu current" },
+      ].map(({ id, name }) => ({
+        manifest: { id, name, apiVersion: 1 },
+        source: "external",
+        enabled: true,
+        revision: "installed",
+        previous: null,
+        reloadable: true,
+        error: null,
+        ...(id === "example.outdated" && { updateSource: { url } }),
+      }));
+      window.managedPolicy = {
+        status: "ready",
+        path: "/fixture/managed-plugins.json",
+        source: "Example Org",
+        problems: [],
+        plugins: [{ id: "example.outdated", url, sha256 }],
+      };
+    },
+    { url: artifactUrl, sha256: artifactSha },
+  );
+  await nativeImports(page, [], { warnings: [] });
+  await openNativePlugins(page, app.origin);
+  await openPluginView(page, "Explore plugins");
+
+  const tabs = page.getByRole("tablist", { name: "Plugins", exact: true });
+  const all = tabs.getByRole("tab", { name: "All", exact: true });
+  const installedTab = tabs.getByRole("tab", {
+    name: "Installed",
+    exact: true,
+  });
+  const core = page.getByRole("button", { name: /^Core [0-9]+ plugins?$/ });
+  const updates = page.getByRole("region", {
+    name: "Updates available",
+    exact: true,
+  });
+  await expect(all).toHaveAttribute("aria-selected", "true");
+  await expect(updates).toHaveCount(0);
+  await expect(
+    page.getByRole("region", { name: "Installed", exact: true }),
+  ).toHaveCount(0);
+
+  await button(page, "Search plugins").click();
+  const search = page.getByRole("searchbox", { name: "Search plugins" });
+  await search.fill("buzz.channels");
+  await expect(
+    page.getByRole("heading", { name: /^Make Buzz your own/ }),
+  ).toBeVisible();
+  await expect(search).toBeFocused();
+  const coreMatches = page.getByRole("region", { name: /^Core( |$)/ });
+  await expect(button(coreMatches, "View channels overview")).toBeVisible();
+  await page.getByRole("tab", { name: "Rows", exact: true }).click();
+  await search.fill("Core");
+  await expect(button(coreMatches, "View channels details")).toBeVisible();
+  await search.fill("");
+  await page.getByRole("tab", { name: "Cards", exact: true }).click();
+  await core.click();
+  await expect(tabs).toHaveCount(0);
+  const corePanel = page.getByRole("region", { name: "Core", exact: true });
+  const channels = button(
+    corePanel.getByRole("region"),
+    "View channels overview",
+  );
+  await expect(channels).toBeVisible();
+  await expect(button(corePanel, "View Zulu current overview")).toHaveCount(0);
+  await channels.click();
+  const coreDetails = page.getByRole("dialog", { name: "Plugin details" });
+  await expect(
+    coreDetails.getByRole("heading", { name: "channels", exact: true }),
+  ).toBeVisible();
+  await button(coreDetails, "Close").click();
+  await expect(channels).toBeFocused();
+  const coreOrder = page.getByRole("combobox", { name: "Core order" });
+  await coreOrder.click();
+  await page.getByRole("option", { name: "Alphabetical" }).click();
+  await expect(corePanel.getByRole("region")).toHaveCount(0);
+  await coreOrder.click();
+  await page.getByRole("option", { name: "By category" }).click();
+  await expect(channels).toBeVisible();
+
+  await page.goBack();
+  await expect(all).toHaveAttribute("aria-selected", "true");
+  await page.goForward();
+  await expect(channels).toBeVisible();
+  await expect(tabs).toHaveCount(0);
+
+  await button(page, "Back").click();
+  await installedTab.click();
+  const installed = page.getByRole("region", {
+    name: "Installed plugins",
+    exact: true,
+  });
+  await expect(installedTab).toHaveAttribute("aria-selected", "true");
+  await expect(installed.getByRole("region", { name: /^Other/ })).toHaveCount(
+    0,
+  );
+  const installedOrder = installed.getByRole("combobox", {
+    name: "Installed order",
+  });
+  await installedOrder.click();
+  await page.getByRole("option", { name: "By category" }).click();
+  await expect(
+    button(
+      installed.getByRole("region", { name: /^Other/ }),
+      "View Zulu current details",
+    ),
+  ).toBeVisible();
+  await installedOrder.click();
+  await page.getByRole("option", { name: "Alphabetical" }).click();
+  const update = button(updates, "View Zulu update overview");
+  await expect(update).toHaveAccessibleDescription("Update available");
+  await expect(
+    updates.getByRole("button", { name: /^View .* overview$/ }),
+  ).toHaveCount(1);
+  await expect(button(installed, "View Zulu current details")).toBeVisible();
+  await update.click();
+  await button(
+    page.getByRole("dialog", { name: "Plugin details" }),
+    "Close",
+  ).click();
+  await expect(update).toBeFocused();
+  await page.getByRole("tab", { name: "Rows", exact: true }).click();
+  await expect(button(installed, "Show more")).toHaveCount(0);
+  await expect(button(installed, "View Zulu current details")).toBeVisible();
+  await expect(button(installed, "View Zulu update details")).toBeVisible();
+  await update.click();
+  const details = page.getByRole("dialog", { name: "Plugin details" });
+  await expect(
+    details.getByRole("heading", { name: "Zulu update" }),
+  ).toBeVisible();
+  await button(details, "Close").click();
+  await expect(update).toBeFocused();
+});
+
 publisherTest(
-  "a Featured demo cover stays icon-sized with a wide poster",
+  "a Featured recommendation stays searchable and opens its demo in details",
   async ({ page, app }) => {
+    await page.addInitScript(() => {
+      window.installedPlugins = [
+        "Alpha",
+        "Zulu",
+        "Charts",
+        "Delta",
+        "Echo",
+        "Foxtrot",
+        "Golf",
+      ].map((name) => ({
+        manifest: { id: `buzz.${name.toLowerCase()}`, name, apiVersion: 1 },
+        source: "bundled",
+        enabled: !["Zulu", "Charts"].includes(name),
+        revision: "bundled",
+        previous: null,
+        reloadable: false,
+        error: null,
+      }));
+    });
     const poster = "https://plugins.example/demo-poster.svg";
+    await page.route("https://plugins.example/demo.mp4", (route) =>
+      route.fulfill({
+        path: "tests/fixtures/message-gallery/assets/sample.mp4",
+        contentType: "video/mp4",
+      }),
+    );
     await page.route(poster, (route) =>
       route.fulfill({
         contentType: "image/svg+xml",
@@ -2599,6 +3238,13 @@ publisherTest(
     );
     await page.addInitScript(
       ({ poster, url, sha256 }) => {
+        window.publisherMarketplaceInstalls = {
+          schemaVersion: 1,
+          metric: "people-with-marketplace-install",
+          collectionStartedAt: "2026-11-05T00:00:00Z",
+          generatedAt: new Date().toISOString(),
+          counts: { "example.artifact": 1 },
+        };
         window.publisherMarketplaceCatalog = {
           schemaVersion: 1,
           plugins: [
@@ -2613,6 +3259,13 @@ publisherTest(
                 video: { url: "https://plugins.example/demo.mp4" },
               },
             },
+            ...Array.from({ length: 5 }, (_, index) => ({
+              slug: `other-${index}`,
+              id: `example.other-${index}`,
+              name: `Another plugin ${index}`,
+              tagline: "Another listing",
+              artifact: { url, sha256 },
+            })),
           ],
         };
       },
@@ -2621,23 +3274,131 @@ publisherTest(
     await nativeImports(page, artifactPlugin, { warnings: [] });
     await recommendArtifact(page);
     await openNativePlugins(page, app.origin);
-    await page.getByRole("tab", { name: "Featured", exact: true }).click();
-    const row = button(page, "View Example with video recommendation");
-    const image = row.locator("img");
-    await expect
-      .poll(() => image.evaluate((element) => element.naturalWidth))
-      .toBe(1600);
-    const bounds = await image.boundingBox();
-    expect(bounds.width).toBe(bounds.height);
-    expect(bounds.width).toBeLessThan(80);
-    await expect(button(page, "Install Example with video")).toBeVisible();
+    await openPluginView(page, "Explore plugins");
+    const allPlugins = page.getByRole("region", {
+      name: "Example Publisher Plugins",
+      exact: true,
+    });
+    const bundledShelf = page.getByRole("region", { name: "Core" });
+    const card = button(allPlugins, "View Example with video overview");
+    await expect(
+      allPlugins.getByRole("button", { name: /^View .* overview$/ }).first(),
+    ).toHaveAccessibleName("View Example with video overview");
+    await expect(card).toHaveAccessibleDescription("Featured, 1 install");
+    await expect(
+      allPlugins.getByRole("button", { name: /View Example with video/ }),
+    ).toHaveCount(1);
+    const charts = button(bundledShelf, "View Charts overview");
+    await expect(button(allPlugins, "View Charts overview")).toHaveCount(0);
+    await expect(
+      button(bundledShelf, "View Example with video overview"),
+    ).toHaveCount(0);
+    await expect(charts.getByText("Installed", { exact: true })).toHaveCount(0);
+    const previewCards = bundledShelf.getByRole("button", {
+      name: /^View .* overview$/,
+    });
+    await expect(previewCards).toHaveCount(6);
+    await expect(button(bundledShelf, "View Golf overview")).toHaveCount(0);
+    const shelfHeading = bundledShelf.getByRole("button", {
+      name: /^Core [0-9]+ plugins$/,
+    });
+    await shelfHeading.click();
+    await expect(shelfHeading).toHaveCount(0);
+    await expect(allPlugins).toHaveCount(0);
+    await expect(
+      page.getByRole("heading", { name: "Core", level: 1 }),
+    ).toBeVisible();
+    const coreOrder = page.getByRole("combobox", { name: "Core order" });
+    await expect(coreOrder).toHaveText("By category");
+    await expect(button(page, "View Golf overview")).toBeVisible();
+    await coreOrder.click();
+    await page.getByRole("option", { name: "Alphabetical" }).click();
+    await expect(
+      page.getByRole("button", { name: /^View (Charts|Alpha|Zulu) overview$/ }),
+    ).toHaveText([/Alpha/, /Charts/, /Zulu/]);
+    await page.getByRole("tab", { name: "Rows", exact: true }).click();
+    await expect(coreOrder).toHaveText("Alphabetical");
+    await expect(
+      page.getByRole("button", { name: /^View (Charts|Alpha|Zulu) details$/ }),
+    ).toHaveText([/Alpha/, /Charts/, /Zulu/]);
+    await page.getByRole("tab", { name: "Cards", exact: true }).click();
+    await page.goBack();
+    await expect(card).toBeVisible();
+    const shelfCards = bundledShelf.getByRole("button", {
+      name: /^View (Charts|Alpha|Zulu) overview$/,
+    });
+    await expect(shelfCards).toHaveText([/Charts/, /Zulu/, /Alpha/]);
+    await page.getByRole("tab", { name: "Rows", exact: true }).click();
+    await expect(charts.getByText("Bundled", { exact: true })).toBeVisible();
+    await expect(charts.getByText("By Buzz", { exact: true })).toBeVisible();
+    await expect(card.getByText("1 install", { exact: true })).toBeVisible();
+    const rows = allPlugins.getByRole("button", {
+      name: /^View .* (listing|overview)$/,
+    });
+    await expect(rows).toHaveCount(5);
+    await button(allPlugins, "Marketplace 6 plugins").click();
+    await expect(rows).toHaveCount(6);
+    await button(page, "Back").click();
+    await page.getByRole("tab", { name: "Cards", exact: true }).click();
+    await charts.click();
+    const bundled = page.getByRole("dialog", { name: "Plugin details" });
+    const table = bundled.getByRole("table", { name: "Details" });
+    await expect(table).toHaveCount(0);
+    await button(bundled, "View more").click();
+    await expect(
+      table.getByRole("cell", { name: "buzz.charts" }),
+    ).toBeVisible();
+    await button(bundled, "Enable").click();
+    await expect(button(bundled, "Disable")).toBeVisible();
+    await button(bundled, "Close").click();
+    await expect(charts.getByText("Installed", { exact: true })).toBeVisible();
+    await expect(shelfCards).toHaveText([/Zulu/, /Alpha/, /Charts/]);
+    await openPluginView(page, "Installed plugins", "Cards");
+    const installed = page.getByRole("region", {
+      name: "Installed plugins",
+      exact: true,
+    });
+    await expect(button(installed, "View Charts details")).toBeVisible();
+    await page.getByRole("tab", { name: "Rows", exact: true }).click();
+    await expect(button(installed, "Disable Charts")).toBeVisible();
+    await page.getByRole("tab", { name: "Cards", exact: true }).click();
+    await openPluginView(page, "Explore plugins");
+    await expect(charts).toHaveAccessibleDescription("Installed");
+    await expect(charts.getByText("Installed", { exact: true })).toBeVisible();
+    await card.click();
+    const overview = page.getByRole("dialog", { name: "Plugin details" });
+    await expect(button(overview, "Play video")).toBeVisible();
+    await button(overview, "Close").click();
+    await expect(card).toBeFocused();
+    await expect(
+      page.getByRole("region", { name: "Explore plugins", exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("tab", { name: "Featured", exact: true }),
+    ).toHaveCount(0);
     const search = page.getByRole("searchbox", { name: "Search plugins" });
+    await page.getByRole("tab", { name: "Rows", exact: true }).click();
+    await button(page, "Search plugins").click();
     await search.fill("with video");
+    const row = button(page, "View Example with video recommendation");
+    await expect(row).toContainText("Example Publisher Plugins");
+    const recommendations = page.getByRole("region", {
+      name: "Recommended by Example Org",
+    });
+    await expect(
+      button(recommendations, "Install Example with video"),
+    ).toBeVisible();
     await expect(row).toBeVisible();
     await expect(page.getByText("No plugins match")).toHaveCount(0);
+    await row.click();
+    const details = page.getByRole("dialog", { name: "Plugin details" });
+    await expect(button(details, "Play video")).toBeVisible();
+    await button(details, "Close").click();
     await search.fill("no matching plugin");
     await expect(row).toHaveCount(0);
-    await expect(page.getByText("No plugins match")).toBeVisible();
+    await expect(
+      page.getByText("No plugins match in this catalog."),
+    ).toBeVisible();
   },
 );
 
@@ -2649,7 +3410,10 @@ test("a recommended plugin URL installs the pinned artifact without Git", async 
   await recommendArtifact(page);
   await servesArtifact(page);
   await openRecommendedPlugins(page, app.origin);
-  const curated = page.getByRole("tabpanel", { name: "Featured" });
+  const curated = page.getByRole("region", {
+    name: "Explore plugins",
+    exact: true,
+  });
   const recommended = curated.getByRole("region", {
     name: "Recommended by Example Org",
     exact: true,
@@ -2668,12 +3432,15 @@ test("a recommended plugin URL installs the pinned artifact without Git", async 
     review.getByRole("complementary", { name: "Plugin summary" }),
   ).toContainText(artifactSha);
   await expect(review).toContainText("Recommended by Example Org");
+  await expect(
+    page.getByRole("dialog", { name: "Plugin details", includeHidden: true }),
+  ).toHaveCount(0);
   await review
     .getByRole("button", { name: "Install plugin", exact: true })
     .click();
   await expect(review).toBeHidden();
   await expect(recommended).toBeHidden();
-  await page.getByRole("tab", { name: "Installed", exact: true }).click();
+  await openPluginView(page, "Installed plugins");
   await expect(pluginAction(page, "Artifact")).toHaveAccessibleName(
     "Disable Artifact",
   );
@@ -2748,6 +3515,7 @@ test("an artifact link reviews and installs the pinned URL", async ({
   await expect(review).toBeHidden();
   await button(overview, "Close").click();
   await openNativePlugins(page, app.origin);
+  await openPluginView(page, "Installed plugins");
   await pluginsPage(page)
     .getByRole("button", { name: "View Artifact details", exact: true })
     .click();
@@ -2831,6 +3599,7 @@ test("a new pinned URL link updates a URL installation without Git discovery", a
   await expect(updateReview).toBeHidden();
   await button(overview, "Close").click();
   await openNativePlugins(page, app.origin);
+  await openPluginView(page, "Installed plugins");
   await pluginsPage(page)
     .getByRole("button", { name: "View Artifact details", exact: true })
     .click();
@@ -3177,6 +3946,7 @@ test("a policy's automatic install is noted once and labelled in Settings", asyn
     await expect(notice).toBeHidden();
     await openSettings(page);
     await selectSettingsSection(page, "Manage plugins");
+    await openPluginView(page, "Installed plugins", "Rows");
     const label = "Managed by Example Org · updates automatically";
     const row = button(page, "View Artifact details");
     await expect(row.getByText(label, { exact: true })).toBeVisible();
@@ -3192,6 +3962,11 @@ test("a policy's automatic install is noted once and labelled in Settings", asyn
     await page.screenshot({
       path: info.outputPath(`automatic-managed-details-${mode}.png`),
     });
+    await button(
+      page.getByRole("dialog", { name: "Plugin details" }),
+      "Close",
+    ).click();
+    await expect(row).toBeFocused();
     await closeSettings(page);
   }
 });
@@ -4228,7 +5003,7 @@ recordedTest(
     await expect(
       button(page, "View example.artifact recommendation"),
     ).toBeVisible();
-    await page.getByRole("tab", { name: "Installed", exact: true }).click();
+    await openPluginView(page, "Installed plugins");
     await button(page, "View Artifact details").click();
     await expect(button(page, "Review update")).toBeVisible();
     await pluginsPage(page).screenshot({
@@ -4270,7 +5045,7 @@ installOnlyTest.describe("install-only recommendations", () => {
       await expect(review).toBeHidden();
       await expect(button(page, "Install example.artifact")).toHaveCount(0);
       await expect(pluginsPage(page)).toBeVisible();
-      await page.getByRole("tab", { name: "Installed", exact: true }).click();
+      await openPluginView(page, "Installed plugins");
       await button(page, "View Artifact details").click();
       await expect(
         page.getByRole("region", { name: "Plugin updates", exact: true }),
@@ -4282,11 +5057,11 @@ installOnlyTest.describe("install-only recommendations", () => {
         .getByRole("alertdialog", { name: "Delete Artifact?" })
         .getByRole("button", { name: "Delete plugin", exact: true })
         .click();
-      await page.getByRole("tab", { name: "Featured", exact: true }).click();
+      await openPluginView(page, "Explore plugins");
       await expect(
         button(page, "View example.artifact recommendation"),
       ).toBeVisible();
-      await closePluginsPage(page);
+      await openSettings(page);
       await expect(
         settingsDialog(page).getByRole("button", {
           name: "Manage plugins 1 recommended plugin",
@@ -4389,7 +5164,7 @@ installOnlyTest.describe("install-only recommendations", () => {
         await expect(
           button(page, "View example.other recommendation"),
         ).toBeVisible();
-        await page.getByRole("tab", { name: "Installed", exact: true }).click();
+        await openPluginView(page, "Installed plugins");
         await button(page, "View Artifact details").click();
         await expect(
           button(page, enabled ? "Disable" : "Enable"),

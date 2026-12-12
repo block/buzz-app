@@ -347,6 +347,19 @@ describe("AcpRuntime", () => {
     );
   });
 
+  it("runs the harness as the agent, with its Buzz credential", async () => {
+    const config = await confirmed();
+    const { fake, deliver, sync } = setup();
+    sync(config);
+    await deliver(message("1", "@Opal hello"), config).run;
+    await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
+    expect(fake.harnesses[0]?.options.agentCredential).toBe(true);
+    expect(fake.harnesses[0]?.actedAs).toEqual({
+      pubkey: self,
+      relay: "wss://acp.example",
+    });
+  });
+
   it("keeps each community membership's handle for its own sessions' tools", async () => {
     const config = await confirmed();
     // Both turns run through the tool calls: a call after its turn is refused.

@@ -29,6 +29,8 @@ export type FakeHarness = {
     fail(code: number, message: string): void;
   }[];
   killed: boolean;
+  /** The agent its Buzz credential acts as, once `actAs` named one. */
+  actedAs?: Readonly<{ pubkey: string; relay: string }>;
   /** Exits, as one held by `holdExit` finally does. */
   exit(): void;
   sent(method: string): Message[];
@@ -264,6 +266,11 @@ export function fakeHarness(
         fake.killed = true;
         if (!options.holdExit) end(null);
       },
+      ...(process.agentCredential && {
+        actAs: async (agent: Readonly<{ pubkey: string; relay: string }>) => {
+          fake.actedAs = agent;
+        },
+      }),
       exited,
     };
   };

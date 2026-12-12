@@ -965,6 +965,8 @@ export class AcpRuntime {
         (id, options) => this.spawn(id, options),
         (handler) => this.serve(handler),
         () => entry.generation,
+        // Acts as the agent of its latest delivery, as goose does.
+        () => entry.handle,
       ),
       places: new WeakMap(),
       folders: new Map(),

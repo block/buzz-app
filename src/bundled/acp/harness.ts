@@ -61,6 +61,9 @@ export async function start(
     onProcess?: (acp: AcpProcess) => void;
     /** Only inspects: it refuses every permission prompt. */
     readOnly?: boolean;
+    /** The agent it runs as: the harness gets that agent's Buzz credential,
+     * as goose and the other bundled harnesses do. */
+    agent?: Readonly<{ pubkey: string; relay: string }>;
   }> = {},
 ) {
   const snapshot = config(stored);
@@ -104,6 +107,10 @@ export class HarnessProcess {
     private readonly serve: ServeMcp,
     /** The current generation, read when needed. */
     private readonly current: () => Generation,
+    /** The agent it runs as, read at each start. */
+    private readonly agent: () =>
+      | Readonly<{ pubkey: string; relay: string }>
+      | undefined = () => undefined,
   ) {}
 
   private slot(g: Generation) {
@@ -128,9 +135,11 @@ export class HarnessProcess {
     const slot = this.slot(g);
     if (slot.ready) return slot.ready;
     const starting = new AbortController();
+    const agent = this.agent();
     const ready = start(this.spawn, slot.launch, {
       serve: this.serve,
       signal: starting.signal,
+      ...(agent && { agent: { pubkey: agent.pubkey, relay: agent.relay } }),
       onProcess: (acp) => {
         this.running.add(acp);
         void acp.exited.then(() => this.running.delete(acp));

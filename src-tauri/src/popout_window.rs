@@ -2,7 +2,9 @@
 //! (from the window the click was in) and renders a conversation into it, so
 //! the window holds no app of its own: relay, identity and plugins stay in
 //! main. The window's label matches no capability, so its own scripts get no IPC.
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use tauri::utils::config::WindowConfig;
 use tauri::webview::{NewWindowFeatures, NewWindowResponse};
 use tauri::{
@@ -11,6 +13,17 @@ use tauri::{
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 pub(crate) const SIDE_LABEL: &str = "side";
+/// The page that draws each conversation window: main or the side window. A
+/// window opened from inside another is drawn by that window's page.
+static OPENERS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+fn opener_of(label: &str) -> Option<String> {
+    OPENERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(label)
+        .cloned()
+}
 
 /// The main window, built here instead of from the config so it can answer
 /// `window.open`. Its config entry sets `create: false`.
@@ -20,7 +33,7 @@ pub(crate) fn build_main<R: Runtime>(
 ) -> tauri::Result<WebviewWindow<R>> {
     let handle = app.clone();
     WebviewWindowBuilder::from_config(app, config)?
-        .on_new_window(move |url, features| open(&handle, &url, features))
+        .on_new_window(move |url, features| open(&handle, "main", &url, features))
         .build()
 }
 
@@ -31,6 +44,7 @@ pub(crate) fn admits(url: &Url) -> bool {
 
 fn open<R: Runtime>(
     app: &AppHandle<R>,
+    opener: &str,
     url: &Url,
     features: NewWindowFeatures,
 ) -> NewWindowResponse<R> {
@@ -39,9 +53,10 @@ fn open<R: Runtime>(
     }
     let label = format!("popout-{}", NEXT.fetch_add(1, Ordering::Relaxed));
     let handle = app.clone();
-    let built = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url.clone()))
+    let page = opener.to_owned();
+    let built = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url.clone()))
         // A click inside a window opens the next one from that window.
-        .on_new_window(move |url, features| open(&handle, &url, features))
+        .on_new_window(move |url, features| open(&handle, &page, &url, features))
         .title("Buzz")
         .inner_size(560.0, 760.0)
         .min_inner_size(520.0, 400.0)
@@ -52,7 +67,21 @@ fn open<R: Runtime>(
         })
         .build();
     match built {
-        Ok(window) => NewWindowResponse::Create { window },
+        Ok(window) => {
+            OPENERS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(label.clone(), opener.to_owned());
+            window.on_window_event(move |event| {
+                if matches!(event, tauri::WindowEvent::Destroyed) {
+                    OPENERS
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .remove(&label);
+                }
+            });
+            NewWindowResponse::Create { window }
+        }
         Err(error) => {
             eprintln!("Could not open a Buzz window: {error}");
             NewWindowResponse::Deny
@@ -89,7 +118,7 @@ pub(crate) async fn side_window_open<R: Runtime>(
     // Thread and conversation pop-outs open from the side window too.
     .on_new_window({
         let handle = app.clone();
-        move |url, features| open(&handle, &url, features)
+        move |url, features| open(&handle, SIDE_LABEL, &url, features)
     })
     .title("Buzz — Side window")
     .inner_size(1000.0, 800.0)
@@ -174,7 +203,8 @@ fn beside<R: Runtime>(
     ))
 }
 
-/// Closes the conversation windows with this title. WebKit's `window.close()`
+/// Closes the conversation windows with this title that the calling page
+/// drew, never another page's. WebKit's `window.close()`
 /// from the opener doesn't reach wry, so the native window would stay open.
 #[tauri::command]
 pub(crate) fn popout_window_close<R: Runtime>(window: WebviewWindow<R>, title: String) {
@@ -182,7 +212,10 @@ pub(crate) fn popout_window_close<R: Runtime>(window: WebviewWindow<R>, title: S
         return;
     }
     for (label, popout) in window.app_handle().webview_windows() {
-        if label.starts_with("popout-") && popout.title().is_ok_and(|shown| shown == title) {
+        if label.starts_with("popout-")
+            && opener_of(&label).as_deref() == Some(window.label())
+            && popout.title().is_ok_and(|shown| shown == title)
+        {
             let _ = popout.close();
         }
     }

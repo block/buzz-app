@@ -24,6 +24,7 @@ import type { RelaySession } from "../relay/session";
 import { UserStatusDisplay } from "../user-status/StatusDisplay";
 import { ProfileBackdrop } from "./ProfileBackdrop";
 import { ProfileLocalTime } from "./ProfileLocalTime";
+import { useChatAvatar } from "./use-chat-avatar";
 import styles from "./ProfilePeek.module.css";
 import {
   otherVerifiedName,
@@ -32,9 +33,11 @@ import {
 } from "./name-preference";
 
 type ProfilePeekProps = {
-  trigger: ReactElement;
+  trigger: ReactElement | ((picture: string | undefined) => ReactElement);
   name: string;
   picture: string | undefined;
+  avatarSource?: unknown;
+  responding?: boolean;
   pubkey: string;
   agent: boolean;
   session: RelaySession | undefined;
@@ -93,6 +96,7 @@ function ProfilePeekContent({
   open,
   name,
   picture,
+  portrait,
   pubkey,
   agent,
   session,
@@ -108,6 +112,7 @@ function ProfilePeekContent({
   open: boolean;
   name: string;
   picture: string | undefined;
+  portrait: string | undefined;
   pubkey: string;
   agent: boolean;
   session: RelaySession | undefined;
@@ -165,7 +170,8 @@ function ProfilePeekContent({
               session={session}
               agentPubkey={pubkey}
               channelId={channelId}
-              src={picture}
+              src={portrait}
+              fallbackSrc={picture}
               alt=""
               fallback={name}
               size="fill"
@@ -254,6 +260,8 @@ export function ProfilePeek({
   onOpen,
   name,
   picture,
+  avatarSource,
+  responding = false,
   pubkey,
   agent,
   session,
@@ -262,6 +270,12 @@ export function ProfilePeek({
   onFocusChange,
 }: ProfilePeekProps) {
   const [open, setOpen] = useState(false);
+  const portrait =
+    useChatAvatar(
+      avatarSource,
+      session?.media,
+      agent && (open || responding),
+    ) ?? picture;
   const compact = useMessageDensity() === "compact";
   const [handedOff, setHandedOff] = useState(false);
   const profileButton = useRef<HTMLButtonElement>(null);
@@ -327,7 +341,9 @@ export function ProfilePeek({
   return (
     <PreviewCard
       trigger={cloneElement(
-        trigger as ReactElement<
+        (typeof trigger === "function"
+          ? trigger(portrait)
+          : trigger) as ReactElement<
           {
             id?: string;
             onClick?: () => void;
@@ -396,6 +412,7 @@ export function ProfilePeek({
         open={open}
         name={name}
         picture={picture}
+        portrait={portrait}
         pubkey={pubkey}
         agent={agent}
         session={session}

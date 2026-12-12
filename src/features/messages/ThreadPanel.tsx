@@ -8,7 +8,10 @@ import {
   OverflowBatchContext,
   flushOverflowChecks,
 } from "../markdown/code-blocks";
-import { TypingIndicator, useLiveConversationAgents } from "./TypingIndicator";
+import {
+  TypingIndicator,
+  useLiveConversationActivity,
+} from "./TypingIndicator";
 import { ActivityExpansion } from "./ActivityExpansion";
 import { ActivityGroupPreview } from "./ActivityGroupPreview";
 import {
@@ -76,6 +79,7 @@ import { MessageContextMenus } from "./MessageActionBar";
 import {
   continuesMessageGroup,
   publicMessageNeighbor,
+  responseAvatarAnchors,
 } from "./message-grouping";
 import { MessageComposer, type MessageComposerProps } from "./MessageComposer";
 import { ChannelJoinNotice } from "./ChannelJoinNotice";
@@ -1833,17 +1837,34 @@ function ThreadMessages({
     [loadedRows, agentPubkeys, displayedRows],
   );
   useWorkPlaces(session, channelId, rootId, workPlaces.places);
-  const liveAgents = useLiveConversationAgents(session, channelId, rootId);
+  const { agents: liveAgents, responding } = useLiveConversationActivity(
+    session,
+    channelId,
+    rootId,
+  );
   const lastMessage = publicMessageNeighbor(rows, rows.length, -1);
-  // With no reply yet, the root is the thread's latest message.
-  const rootLatest =
-    !!snapshot.root && (!lastMessage || lastMessage.id === snapshot.root.id);
-  latestId.current = rootLatest ? snapshot.root?.id : lastMessage?.id;
+  const lastParent = lastMessage && tree.parents.get(lastMessage.id);
+  // A compact cue keeps its portrait when the reply it would join is hidden.
   const joinsLive =
     !!lastMessage &&
     !lastMessage.membership &&
     lastMessage.audience !== "agents" &&
-    lastMessage.authorId === liveAgents[0];
+    lastMessage.authorId === liveAgents[0] &&
+    (!lastParent || expanded.has(lastParent));
+  const responseAvatars = responseAvatarAnchors(
+    rows,
+    joinsLive && responding.includes(lastMessage.authorId)
+      ? lastMessage.authorId
+      : undefined,
+    (previous, current) =>
+      tree.parents.get(previous.id) === tree.parents.get(current.id) &&
+      !tree.children.get(previous.id)?.length &&
+      continuesMessageGroup(previous, current),
+  );
+  // With no reply yet, the root is the thread's latest message.
+  const rootLatest =
+    !!snapshot.root && (!lastMessage || lastMessage.id === snapshot.root.id);
+  latestId.current = rootLatest ? snapshot.root?.id : lastMessage?.id;
   const hasMediaComments =
     (snapshot.root?.replyCount ?? 0) > 0 ||
     snapshot.replies.length > 0 ||
@@ -2545,6 +2566,7 @@ function ThreadMessages({
             }
             row={row}
             getThreadRoot={getThreadRoot}
+            responseAvatar={!inside && responseAvatars.has(row.id)}
             stackPrevious={inside || continuation}
             stackNext={
               inside ||
@@ -3094,6 +3116,7 @@ function ThreadMessages({
                     stackNext={
                       joinsLive && snapshot.root.id === lastMessage?.id
                     }
+                    responseAvatar={responseAvatars.has(snapshot.root.id)}
                     row={snapshot.root}
                     latest={rootLatest}
                     conversationKind={conversationKind}

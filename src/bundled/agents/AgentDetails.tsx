@@ -146,7 +146,7 @@ export function AgentDetails({
 }) {
   const ProfileActions = type?.ProfileActions ?? Fragment;
   const { pack, src: backdrop } = useAgentPortraitSource(agent, agent.relay);
-  // An uploaded Gloopie moves behind the portrait as a pack avatar does.
+  // An uploaded animation moves behind the portrait as a pack avatar does.
   const animatedBackdrop = useAvatarAnimation(
     pack ? undefined : agent.picture,
     agent.relay,

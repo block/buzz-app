@@ -752,7 +752,7 @@ it("shows every affected community with unsaved shared settings and submits the 
   expect(listeners.size).toBe(0);
 });
 
-it("plays an uploaded Gloopie behind the portrait as well as in it", async () => {
+it("plays an uploaded animation behind the portrait as well as in it", async () => {
   // The relay serves the animation as a fitting APNG.
   const apng = readFileSync("tests/fixtures/attachment-media/animated.png");
   vi.stubGlobal("fetch", async (url: string) =>

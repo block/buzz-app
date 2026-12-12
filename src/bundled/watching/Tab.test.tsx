@@ -1811,7 +1811,7 @@ it("does not repeat consecutive sonar messages across sweeps", () => {
   }
 });
 
-it("shows an uploaded Gloopie through its community's media access, animated once it decodes", async () => {
+it("shows an uploaded animation through its community's media access, animated once it decodes", async () => {
   const apng = readFileSync("tests/fixtures/attachment-media/animated.png");
   // Registration, then the playback check reads the animation.
   vi.stubGlobal("fetch", async (url: string) =>

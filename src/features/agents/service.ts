@@ -334,6 +334,9 @@ import type {
   ConfigHistory,
   ConversationSection,
   GatewayHarnessSource,
+  HarnessPolicy,
+  ModelPolicy,
+  ModelPolicySource,
   HandoffSource,
   HostedAgentType,
   HostedInstructions,
@@ -609,6 +612,78 @@ type RetypePlan = Readonly<{
   adopted: unknown;
   preview: RetypePreview;
 }>;
+/** A bundled plugin's launch-wide hook: the plugin that called it first,
+ * whether its wait is over, and how a call tells that wait. */
+type LaunchSlot<S> = {
+  source?: Readonly<{ plugin: string; source: S }>;
+  closed: boolean;
+  called: () => void;
+};
+/** The most entries any list or map of a model policy may have. */
+const POLICY_ENTRIES = 32;
+/** `value` as a model policy (`HarnessPolicy` by harness name), frozen, or
+ * undefined when it is not one: every harness name valid, each policy with
+ * at least one provider ID, its model patterns and labels non-empty
+ * strings, a pattern without commas, and no list or map longer than
+ * `POLICY_ENTRIES`. */
+export function parsePolicy(value: unknown): ModelPolicy | undefined {
+  const record = (item: unknown) =>
+    item && typeof item === "object" && !Array.isArray(item)
+      ? Object.entries(item)
+      : undefined;
+  const text = (item: unknown): item is string =>
+    typeof item === "string" && item.trim() !== "" && item.length <= 256;
+  const list = (item: unknown, valid: (entry: string) => boolean) =>
+    Array.isArray(item) &&
+    item.length > 0 &&
+    item.length <= POLICY_ENTRIES &&
+    Array.from(item).every((entry) => text(entry) && valid(entry))
+      ? freezeArray([...new Set<string>(item)])
+      : undefined;
+  const harnesses = record(value);
+  if (!harnesses || harnesses.length > POLICY_ENTRIES) return undefined;
+  const policy: Record<string, HarnessPolicy> = {};
+  for (const [harness, entry] of harnesses) {
+    const fields = record(entry);
+    if (!HARNESS.test(harness) || !fields) return undefined;
+    const given = Object.fromEntries(fields) as Record<string, unknown>;
+    const providers = list(given.providers, () => true);
+    if (!providers) return undefined;
+    let models: Record<string, readonly string[]> | undefined;
+    if (given.models !== undefined) {
+      const byProvider = record(given.models);
+      if (!byProvider || byProvider.length > POLICY_ENTRIES) return undefined;
+      const valid = byProvider.map(
+        ([provider, patterns]) =>
+          [
+            provider,
+            list(patterns, (pattern) => !pattern.includes(",")),
+          ] as const,
+      );
+      if (!valid.every(([, patterns]) => patterns)) return undefined;
+      models = Object.fromEntries(valid) as Record<string, readonly string[]>;
+    }
+    let labels: Record<string, string> | undefined;
+    if (given.labels !== undefined) {
+      const byProvider = record(given.labels);
+      if (
+        !byProvider ||
+        byProvider.length > POLICY_ENTRIES ||
+        !byProvider.every(([, label]) => text(label))
+      )
+        return undefined;
+      labels = Object.fromEntries(
+        byProvider.map(([provider, label]) => [provider, String(label).trim()]),
+      );
+    }
+    policy[harness] = Object.freeze({
+      providers,
+      ...(models && { models: Object.freeze(models) }),
+      ...(labels && { labels: Object.freeze(labels) }),
+    });
+  }
+  return Object.freeze(policy);
+}
 /** The origin a relay URL or community ID names, if it is a valid one. */
 const originOf = (value: string) => {
   try {
@@ -1057,6 +1132,7 @@ export class AgentsService extends Service implements Agents {
     // Routes wait for a plugin's harness list, or for start-up to end
     // without one.
     gatewayRoutes.selectHarnesses(this.selectedHarnesses());
+    this.followModelPolicy();
     // So `ready` readers hear when start-up ends and the setup is final.
     const status = ctx.pluginStatus as Context["pluginStatus"] | undefined;
     if (status) {
@@ -2150,32 +2226,140 @@ export class AgentsService extends Service implements Agents {
     this.recommendCalled();
   }
   /** The plugin `gatewayHarnesses` asks this launch, once it has called. */
-  private harnessSource?: Readonly<{
-    plugin: string;
-    source: GatewayHarnessSource;
-  }>;
-  /** Whether this launch's harness list is decided, so a call is too late. */
-  private harnessClosed = false;
-  /** Tells the wait in `selectedHarnesses` a plugin called. */
-  private harnessCalled = () => {};
+  private readonly harnessSlot: LaunchSlot<GatewayHarnessSource> = {
+    closed: false,
+    called: () => {},
+  };
   gatewayHarnesses(source: GatewayHarnessSource) {
     const plugin = this.bundledCaller("gatewayHarnesses");
     if (typeof source !== "function")
       throw new Error("gatewayHarnesses needs a function");
-    if (this.harnessSource || this.harnessClosed) {
+    const slot = this.harnessSlot;
+    if (slot.source || slot.closed) {
       console.warn(
-        `Plugin ${plugin}'s gateway harnesses are ignored: ${this.harnessSource ? "another plugin gives this launch's" : "they came after start-up"}`,
+        `Plugin ${plugin}'s gateway harnesses are ignored: ${slot.source ? "another plugin gives this launch's" : "they came after start-up"}`,
       );
       return;
     }
-    this.harnessSource = { plugin, source };
-    this.harnessCalled();
+    slot.source = { plugin, source };
+    slot.called();
   }
   /** This launch's harness list from the plugin that calls
    * `gatewayHarnesses`: undefined when bundled plugins started (or
    * `SOURCE_MS` passed) with none calling, none when its answer fails or
    * comes more than `SOURCE_MS` after the call. */
   private async selectedHarnesses(): Promise<readonly string[] | undefined> {
+    const given = await this.launchAnswer(this.harnessSlot);
+    if (!given) return undefined;
+    try {
+      if ("error" in given) throw given.error;
+      const { answer } = given;
+      const names = Array.isArray(answer) ? Array.from(answer) : undefined;
+      if (
+        !names ||
+        names.length > 32 ||
+        !names.every((name) => typeof name === "string" && HARNESS.test(name))
+      )
+        throw new Error("it is not a list of harness names");
+      return freezeArray([...new Set<string>(names)]);
+    } catch (error) {
+      console.warn(
+        `Plugin ${given.plugin}'s gateway harnesses were not used, so none are enabled`,
+        error instanceof Error ? error.message : error,
+      );
+      return freezeArray([]);
+    }
+  }
+  /** The plugin `modelPolicy` asks this launch, once it has called. */
+  private readonly policySlot: LaunchSlot<ModelPolicySource> = {
+    closed: false,
+    called: () => {},
+  };
+  /** This launch's model policy once known; undefined limits nothing. */
+  private launchPolicy: ModelPolicy | undefined;
+  /** Which memberships, and the selected community, each harness's policy
+   * applies to now; a change tells subscribers. */
+  private policyApplies = "";
+  modelPolicy(source: ModelPolicySource) {
+    const plugin = this.bundledCaller("modelPolicy");
+    if (typeof source !== "function")
+      throw new Error("modelPolicy needs a function");
+    const slot = this.policySlot;
+    if (slot.source || slot.closed) {
+      console.warn(
+        `Plugin ${plugin}'s model policy is ignored: ${slot.source ? "another plugin gives this launch's" : "it came after start-up"}`,
+      );
+      return;
+    }
+    slot.source = { plugin, source };
+    slot.called();
+  }
+  modelPolicyFor(harness: string, key?: AgentKey): HarnessPolicy | undefined {
+    const policy = this.launchPolicy;
+    if (!policy || !Object.hasOwn(policy, harness)) return undefined;
+    if (key !== undefined)
+      return gatewayRoutes.routesHarness(key, harness)
+        ? policy[harness]
+        : undefined;
+    const { selected, viewer } = this.communities.snapshot();
+    const origin = selected ? originOf(selected) : undefined;
+    return origin && viewer && gatewayRoutes.harnessIn(origin, viewer, harness)
+      ? policy[harness]
+      : undefined;
+  }
+  /** Reads this launch's model policy, then tells subscribers whenever
+   * where it applies changes: a route settling or a community selected. */
+  private followModelPolicy() {
+    const recheck = () => {
+      const policy = this.launchPolicy;
+      if (!policy) return;
+      const harnesses = Object.keys(policy);
+      const applies = JSON.stringify([
+        [...this.gatewayKeys].map((key) =>
+          harnesses.filter((harness) =>
+            gatewayRoutes.routesHarness(key, harness),
+          ),
+        ),
+        harnesses.filter((harness) => this.modelPolicyFor(harness)),
+      ]);
+      if (applies === this.policyApplies) return;
+      this.policyApplies = applies;
+      // A new state object, so views reading the policy render again.
+      this.state = Object.freeze({ ...this.state });
+      this.notify();
+    };
+    this.ctx.effect(() => gatewayRoutes.subscribeRoutes(recheck));
+    this.ctx.effect(() => this.communities.subscribe(recheck));
+    void this.launchAnswer(this.policySlot).then((given) => {
+      if (!given) return;
+      const policy = "error" in given ? undefined : parsePolicy(given.answer);
+      if (!policy) {
+        console.warn(
+          `Plugin ${given.plugin}'s model policy was not used, so models are not limited`,
+          "error" in given
+            ? given.error instanceof Error
+              ? given.error.message
+              : given.error
+            : "it is not a valid model policy",
+        );
+        return;
+      }
+      this.launchPolicy = policy;
+      recheck();
+    });
+  }
+  /** Waits for a bundled plugin's call to `slot`'s hook until bundled
+   * plugins have started, at most `SOURCE_MS` from the app's start, then
+   * for its answer, at most `SOURCE_MS` from the call. Undefined when none
+   * called in time; else the answer, or why there is none. Closes `slot`
+   * either way, so a later call is ignored. */
+  private async launchAnswer<S extends (signal: AbortSignal) => unknown>(
+    slot: LaunchSlot<S>,
+  ): Promise<
+    | Readonly<{ plugin: string; answer: unknown }>
+    | Readonly<{ plugin: string; error: unknown }>
+    | undefined
+  > {
     const status = this.ctx.pluginStatus as Context["pluginStatus"] | undefined;
     // Only a bundled plugin can call, so installed plugins still starting
     // never hold the access checks back.
@@ -2191,18 +2375,17 @@ export class AgentsService extends Service implements Agents {
     const deadline = setTimeout(() => calling.abort(), SOURCE_MS);
     const call = () => calling.abort();
     disposed.signal.addEventListener("abort", call);
-    const given = await new Promise<typeof this.harnessSource>((resolve) => {
+    const given = await new Promise<typeof slot.source>((resolve) => {
       let stop = () => {};
       const check = () => {
-        if (!this.harnessSource && !calling.signal.aborted && !started())
-          return;
+        if (!slot.source && !calling.signal.aborted && !started()) return;
         stop();
         calling.signal.removeEventListener("abort", check);
-        this.harnessCalled = () => {};
-        this.harnessClosed = true;
-        resolve(this.harnessSource);
+        slot.called = () => {};
+        slot.closed = true;
+        resolve(slot.source);
       };
-      this.harnessCalled = check;
+      slot.called = check;
       calling.signal.addEventListener("abort", check);
       stop = status?.subscribe(check) ?? stop;
       check();
@@ -2225,20 +2408,9 @@ export class AgentsService extends Service implements Agents {
           ended.signal.addEventListener("abort", late);
         }),
       ]);
-      const names = Array.isArray(answer) ? Array.from(answer) : undefined;
-      if (
-        !names ||
-        names.length > 32 ||
-        !names.every((name) => typeof name === "string" && HARNESS.test(name))
-      )
-        throw new Error("it is not a list of harness names");
-      return freezeArray([...new Set<string>(names)]);
+      return { plugin: given.plugin, answer };
     } catch (error) {
-      console.warn(
-        `Plugin ${given.plugin}'s gateway harnesses were not used, so none are enabled`,
-        error instanceof Error ? error.message : error,
-      );
-      return freezeArray([]);
+      return { plugin: given.plugin, error };
     } finally {
       clearTimeout(timer);
       disposed.signal.removeEventListener("abort", end);

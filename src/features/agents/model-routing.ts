@@ -158,7 +158,8 @@ export async function resolveModelRoute(
       pick,
       current: offered.current,
       automatic,
-      models: offered.models,
+      // A model listed only as what it runs on is no router's to choose.
+      models: offered.models.filter((model) => !model.unavailable),
       request: {
         agent: { pubkey: agent.pubkey, name: agent.name },
         prompt: promptOf(trigger),

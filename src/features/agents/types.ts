@@ -980,6 +980,9 @@ export type Model = Readonly<{
   efforts: readonly Effort[];
   /** The effort a run on it uses without a pick, when known. */
   effort?: string;
+  /** Why it can't be picked, such as a model policy that doesn't allow it,
+   * when it is listed only as the one the agent runs on. */
+  unavailable?: string;
 }>;
 /** The models an owner can pick from, and the id of the one used without a pick. */
 export type Models = Readonly<{
@@ -1632,6 +1635,19 @@ export type RecommendedSource = (signal: AbortSignal) => unknown;
 /** A plugin's list of the harnesses this launch's agent gateway routes
  * enable; see `Agents.gatewayHarnesses`. */
 export type GatewayHarnessSource = (signal: AbortSignal) => unknown;
+/** What one harness's model pickers may offer under a launch's model policy
+ * (`Agents.modelPolicy`): only `providers`, by ID; for a provider in `models`,
+ * only the model IDs one of its patterns matches (`*` any characters, `?`
+ * one); and a provider in `labels` shown by that name. */
+export type HarnessPolicy = Readonly<{
+  providers: readonly string[];
+  models?: Readonly<Record<string, readonly string[]>>;
+  labels?: Readonly<Record<string, string>>;
+}>;
+/** A launch's model policy, by harness name; see `Agents.modelPolicy`. */
+export type ModelPolicy = Readonly<Record<string, HarnessPolicy>>;
+/** A plugin's model policy for this launch; see `Agents.modelPolicy`. */
+export type ModelPolicySource = (signal: AbortSignal) => unknown;
 export type { PluginNote } from "./plugin-notes";
 /** An agent's own model settings, as `switchToAutomatic` found them. */
 export type ModelSettings = Readonly<{
@@ -1778,6 +1794,21 @@ export type Agents = {
    * a launch is asked; later calls are ignored. With no plugin calling it
    * once bundled plugins have started, the access check's list stands. */
   gatewayHarnesses(source: GatewayHarnessSource): void;
+  /** Bundled plugins only: limits which providers and models harnesses'
+   * pickers offer an agent whose membership's agent gateway route is
+   * eligible and enables that harness (docs/configuration.md#model-policy).
+   * Call it while the plugin starts: `source` is asked once, at once, and
+   * waited for like `gatewayHarnesses`'s. Its answer maps harness names to
+   * a `HarnessPolicy`; no answer in time, a failure or an invalid policy
+   * limits nothing. `signal` aborts when the wait ends. Only the first
+   * plugin to call it in a launch is asked; later calls are ignored. */
+  modelPolicy(source: ModelPolicySource): void;
+  /** The model policy `harness`'s pickers follow for the agent with
+   * membership `key`, or, without one, for an agent the viewer creates in
+   * the selected community: this launch's (`modelPolicy`) when that route
+   * is eligible and enables `harness`, else undefined, which limits
+   * nothing. `subscribe` hears when it changes. */
+  modelPolicyFor(harness: string, key?: AgentKey): HarnessPolicy | undefined;
   /** Bundled plugins only: adds model routes, such as "Auto Balanced", to
    * harnesses' Model menus, and chooses the model and effort of each turn an
    * agent on one starts while idle in its conversation (model-routes.ts).

@@ -4209,9 +4209,10 @@ it("passes the model and effort its owner asked for, and no other", async () => 
       asked("model", viewer, ["model", bot, "deep"], ["effort", bot, "max"]),
       asked("mismatch", viewer, ["model", bot, "deep"], ["effort", bot, "low"]),
       asked("unknown", viewer, ["model", bot, "gone"], ["effort", bot, "low"]),
+      asked("kept", viewer, ["model", bot, "kept"]),
     ],
   });
-  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(7));
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(8));
   expect(run.mock.calls[0]?.[0]).not.toHaveProperty("session");
   expect(
     run.mock.calls.map(([{ model, effort }]) => ({ model, effort })),
@@ -4224,6 +4225,7 @@ it("passes the model and effort its owner asked for, and no other", async () => 
     { model: "deep", effort: "max" },
     { model: "deep", effort: undefined },
     { model: undefined, effort: "low" },
+    { model: undefined, effort: undefined },
   ]);
 });
 
@@ -4838,6 +4840,200 @@ it("waits for a gateway harness list only through bundled start-up, and gives a 
   } finally {
     vi.useRealTimers();
     select.mockRestore();
+    warn.mockRestore();
+  }
+});
+
+it("limits harnesses' pickers by the first bundled plugin's model policy, only where its gateway route is eligible and lists the harness", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  let routesChanged = () => {};
+  const subscribeRoutes = vi
+    .spyOn(gatewayRoutes, "subscribeRoutes")
+    .mockImplementation((listener) => {
+      routesChanged = listener;
+      return () => {};
+    });
+  // Which `membership:harness` and `origin:harness` routes are eligible
+  // and list the harness.
+  const routed = new Set<string>();
+  const routesHarness = vi
+    .spyOn(gatewayRoutes, "routesHarness")
+    .mockImplementation((key, harness) => routed.has(`${key}:${harness}`));
+  const harnessIn = vi
+    .spyOn(gatewayRoutes, "harnessIn")
+    .mockImplementation(
+      (origin, owner, harness) =>
+        owner === viewer && routed.has(`${origin}:${harness}`),
+    );
+  const policy = {
+    goose: {
+      providers: ["gateway"],
+      models: { gateway: ["prod.*"] },
+      labels: { gateway: "Gateway" },
+    },
+  };
+  const start = () => {
+    const ctx = new Context();
+    let settled = false;
+    const listeners = new Set<() => void>();
+    ctx.provide("pluginStatus", {
+      isActive: () => true,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      settled: () => settled,
+    });
+    const client = fakeCommunities(fakeRelay());
+    const service = new AgentsService(
+      ctx,
+      client.communities,
+      fakeNative(),
+      memoryStorage(),
+    );
+    const owner = (id: string) =>
+      ctx.extend({
+        pluginOwner: bundledOwner(Object.freeze({ id, revision: "bundled" })),
+      });
+    const settle = () => {
+      settled = true;
+      for (const listener of listeners) listener();
+    };
+    const origin = client.communities.snapshot().selected ?? "";
+    return { service, owner, settle, client, origin };
+  };
+  try {
+    // Without a plugin calling, nothing is limited, routed or not.
+    const none = start();
+    routed.add("agent:goose");
+    none.settle();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(none.service.modelPolicyFor("goose", "agent")).toBeUndefined();
+
+    const first = start();
+    const heard = vi.fn();
+    first.service.subscribe(heard);
+    first.owner("org.example").agents.modelPolicy(async () => policy);
+    const other = vi.fn();
+    first.owner("org.other").agents.modelPolicy(other);
+    expect(other).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("org.other's model policy is ignored"),
+    );
+    // Installed plugins can't set it, even claiming a bundled revision.
+    expect(() =>
+      first
+        .owner("org.example")
+        .extend({
+          pluginOwner: Object.freeze({ id: "org.poser", revision: "bundled" }),
+        })
+        .agents.modelPolicy(other),
+    ).toThrow(/only to bundled plugins/);
+    await vi.waitFor(() =>
+      expect(first.service.modelPolicyFor("goose", "agent")).toEqual(
+        policy.goose,
+      ),
+    );
+    // Another harness, or a route that isn't eligible with goose listed
+    // (pending, blocked, external, or listing others only), is unlimited.
+    expect(first.service.modelPolicyFor("codex", "agent")).toBeUndefined();
+    expect(first.service.modelPolicyFor("goose", "direct")).toBeUndefined();
+    // A new agent follows the selected community's.
+    expect(first.service.modelPolicyFor("goose")).toBeUndefined();
+    heard.mockClear();
+    routed.add(`${first.origin}:goose`);
+    routesChanged();
+    expect(heard).toHaveBeenCalled();
+    expect(first.service.modelPolicyFor("goose")).toEqual(policy.goose);
+    first.client.select(null);
+    expect(first.service.modelPolicyFor("goose")).toBeUndefined();
+    // Nothing changed where it applies: no one is told.
+    heard.mockClear();
+    routesChanged();
+    expect(heard).not.toHaveBeenCalled();
+
+    // A late call is ignored.
+    none.owner("org.late").agents.modelPolicy(other);
+    expect(other).not.toHaveBeenCalled();
+
+    // An invalid answer, or a failure, limits nothing.
+    for (const answer of [
+      () => "goose",
+      () => [policy.goose],
+      () => ({ Goose: policy.goose }),
+      () => ({ goose: { providers: [] } }),
+      () => ({ goose: { providers: ["gateway", 1] } }),
+      () => ({ goose: { providers: ["gateway"], models: { gateway: "*" } } }),
+      () => ({
+        goose: { providers: ["gateway"], models: { gateway: ["a,b"] } },
+      }),
+      () => ({ goose: { providers: ["gateway"], labels: { gateway: " " } } }),
+      () => ({
+        goose: {
+          providers: Array.from({ length: 33 }, (_, i) => `p${i}`),
+        },
+      }),
+      () => Promise.reject(new Error("unreadable")),
+    ]) {
+      const next = start();
+      warn.mockClear();
+      next.owner("org.example").agents.modelPolicy(answer);
+      await vi.waitFor(() =>
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining("model policy was not used"),
+          expect.anything(),
+        ),
+      );
+      expect(next.service.modelPolicyFor("goose", "agent")).toBeUndefined();
+    }
+  } finally {
+    subscribeRoutes.mockRestore();
+    routesHarness.mockRestore();
+    harnessIn.mockRestore();
+    warn.mockRestore();
+  }
+});
+
+it("limits nothing when a model policy's answer comes too late, and aborts its signal", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const routesHarness = vi
+    .spyOn(gatewayRoutes, "routesHarness")
+    .mockReturnValue(true);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const ctx = new Context();
+    ctx.provide("pluginStatus", {
+      isActive: () => true,
+      subscribe: () => () => {},
+      settled: () => false,
+    });
+    const service = new AgentsService(
+      ctx,
+      fakeCommunities(fakeRelay()).communities,
+      fakeNative(),
+      memoryStorage(),
+    );
+    let signal!: AbortSignal;
+    ctx
+      .extend({
+        pluginOwner: bundledOwner(
+          Object.freeze({ id: "org.example", revision: "bundled" }),
+        ),
+      })
+      .agents.modelPolicy((given) => {
+        signal = given;
+        return new Promise(() => {});
+      });
+    await vi.advanceTimersByTimeAsync(SOURCE_MS);
+    expect(signal.aborted).toBe(true);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("model policy was not used"),
+      "it came too late",
+    );
+    expect(service.modelPolicyFor("goose", "agent")).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+    routesHarness.mockRestore();
     warn.mockRestore();
   }
 });

@@ -3,11 +3,17 @@ import { expect, it } from "vitest";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 
-it("grants only HTTP(S) opening to the main webview, without file or application access", () => {
+it("grants only HTTP(S) opening to Buzz windows, without file or application access", () => {
   const capability = JSON.parse(
     read("../../src-tauri/capabilities/default.json"),
   );
-  expect(capability.webviews).toEqual(["main"]);
+  expect(capability.webviews).toEqual([
+    "main",
+    "window-2",
+    "window-3",
+    "window-4",
+    "window-5",
+  ]);
   expect(capability.windows).toBeUndefined();
   expect(capability.remote).toBeUndefined();
   const openerPermissions = capability.permissions.filter((permission) =>

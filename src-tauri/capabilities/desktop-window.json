@@ -3,7 +3,7 @@
   "identifier": "desktop-window",
   "description": "Linux and Windows integrated window controls, restricted to the main local webview.",
   "platforms": ["linux", "windows"],
-  "webviews": ["main"],
+  "webviews": ["main", "window-2", "window-3", "window-4", "window-5"],
   "permissions": [
     "core:window:allow-minimize",
     "core:window:allow-toggle-maximize",

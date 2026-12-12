@@ -219,13 +219,17 @@ fn actual_ipc_decodes_explicit_envelope_and_preserves_omitted_once_callers() {
     let other = tauri::WebviewWindowBuilder::new(&fixture.app, "other", Default::default())
         .build()
         .unwrap();
-    // Existing capability permits only main; it denies before command extraction.
+    // The capability permits only Buzz windows; it denies before command extraction.
     for command in ["plugin_host_call_context", "plugin_host_request"] {
         let error = ipc(&other, command, fixture.body(&url, Some(&envelope(&calls)))).unwrap_err();
         assert!(error.contains("not allowed"), "{error}");
     }
-    // Defense in depth still refuses a non-main caller if an ACL later broadens.
-    assert!(calls.context("other").err().unwrap().contains("main view"));
+    // Defense in depth still refuses a non-Buzz-window caller if an ACL later broadens.
+    assert!(calls
+        .context("other")
+        .err()
+        .unwrap()
+        .contains("Buzz window"));
     assert!(calls
         .consume(
             "other",

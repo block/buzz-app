@@ -1,5 +1,6 @@
 import type { BuilderlabViewerSession } from "./api";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { extraWindow } from "../../app/app-window";
 const MAX_URL_BYTES = 2048;
 const encoder = new TextEncoder();
 
@@ -141,6 +142,8 @@ function normalizedUrl(url: string): string {
 export function createBrowserPlatform(): BrowserPlatform {
   const available =
     isTauri() &&
+    // Native guests are hosted in the main window only.
+    !extraWindow() &&
     typeof navigator !== "undefined" &&
     /Mac/i.test(navigator.platform);
   return {

@@ -27,6 +27,7 @@ use browser::{
 mod agent_control;
 mod agent_state;
 mod app_agents;
+mod app_windows;
 mod build_identity;
 mod decisions;
 mod deep_links;
@@ -783,6 +784,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         credential_service::credential_pairings_list,
         credential_service::credential_pairing_revoke,
         window_state::onboarding_preserve_window,
+        app_windows::app_window_open,
         huddle_window_reset_incoming,
         huddle_window_open,
         huddle_window_update,

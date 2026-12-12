@@ -954,7 +954,10 @@ impl FederatedIdentity {
         tauri::async_runtime::spawn(async move {
             while changes.changed().await.is_ok() {
                 let snapshot = changes.borrow_and_update().clone();
-                let _ = app.emit_to("main", event, snapshot);
+                // Every app window reads the session (see app_windows.rs).
+                let _ = app.emit_filter(event, snapshot, |target| {
+                    matches!(target, tauri::EventTarget::WebviewWindow { label } if crate::app_windows::is_app_window(label))
+                });
             }
         });
     }

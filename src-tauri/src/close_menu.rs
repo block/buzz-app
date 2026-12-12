@@ -4,6 +4,7 @@
 //! Edit → Paste and Match Style (Cmd+Shift+V) pastes the clipboard as plain text.
 //! Buzz → Settings… (Cmd+,) runs the app's Open Settings shortcut.
 //! Buzz → Check for Updates… opens Settings → Software updates and checks.
+//! File → New Window (Cmd+Shift+N) opens another window on the front window's page.
 //! Ctrl+Tab bypasses macOS menu highlighting latency. Menu commands and the
 //! native key handler both work while a raw guest webview owns keyboard focus.
 use std::{cell::RefCell, ptr::NonNull};
@@ -23,6 +24,7 @@ const PREVIOUS: &str = "buzz-previous-tab";
 const PASTE_PLAIN: &str = "buzz-paste-plain";
 const SETTINGS: &str = "buzz-settings";
 const CHECK_UPDATES: &str = "buzz-check-for-updates";
+const NEW_WINDOW: &str = "buzz-new-window";
 // The focused composer marks the paste that follows as raw, whether or not a
 // key fired. A focused guest browser takes the paste itself.
 const PASTE_PLAIN_REQUEST: &str = "if (browserSessionId === null) document.activeElement?.dispatchEvent(new Event(\"buzz:paste-plain\"));";
@@ -78,6 +80,30 @@ pub(crate) fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         }
     }
     debug_assert_eq!(replaced, 2, "Tauri default Close menu structure changed");
+    // Tauri's default File menu holds only Close Window, which `close` replaced.
+    if let Some(file) = menu.items()?.iter().find_map(|item| {
+        item.as_submenu()
+            .filter(|submenu| {
+                submenu
+                    .items()
+                    .is_ok_and(|items| items.iter().any(|item| item.id() == close.id()))
+            })
+            .cloned()
+    }) {
+        file.insert_items(
+            &[
+                &MenuItem::with_id(
+                    app,
+                    NEW_WINDOW,
+                    "New Window",
+                    true,
+                    Some("CmdOrCtrl+Shift+N"),
+                )?,
+                &PredefinedMenuItem::separator(app)?,
+            ],
+            0,
+        )?;
+    }
     // The app menu opens with About and a separator. As in other Mac apps,
     // Check for Updates… follows About and Settings follows the separator.
     if let Some(app_menu) = menu.items()?.first().and_then(|item| item.as_submenu()) {
@@ -121,6 +147,12 @@ pub(crate) fn handle<R: Runtime>(app: &AppHandle<R>, event: tauri::menu::MenuEve
         PREVIOUS => format!("{{ const tabEvent = \"buzz:previous-tab\";\n{SWITCH}}}"),
         SETTINGS => return show_and_request(app, "buzz:open-settings"),
         CHECK_UPDATES => return show_and_request(app, "buzz:check-for-updates"),
+        NEW_WINDOW => {
+            if let Err(error) = crate::app_windows::open(app, front_window(app).as_ref()) {
+                eprintln!("Could not open a Buzz window: {error}");
+            }
+            return;
+        }
         PASTE_PLAIN => {
             // On the UI thread the script is sent to the page at once, so it
             // runs before the paste command that follows it.
@@ -170,22 +202,28 @@ fn closes_window(action: &str, result: &str) -> bool {
     action == CLOSE && result == r#""unhandled""#
 }
 
+/// The focused app window, visible and not minimized.
+fn front_window<R: Runtime>(app: &AppHandle<R>) -> Option<tauri::WebviewWindow<R>> {
+    app.webview_windows().into_values().find(|window| {
+        crate::app_windows::is_app_window(window.label())
+            && window.is_visible().unwrap_or(false)
+            && !window.is_minimized().unwrap_or(true)
+            && window.is_focused().unwrap_or(false)
+    })
+}
+
 fn dispatch_request<R: Runtime>(app: &AppHandle<R>, script: &str, action: &str) -> bool {
-    let Some(window) = app.get_webview_window("main") else {
-        return false;
-    };
     // Unlike a predefined Close item, custom menu items stay enabled without
     // a key window. Never consume a retained tab in a hidden/background window.
-    if !window.is_visible().unwrap_or(false)
-        || window.is_minimized().unwrap_or(true)
-        || !window.is_focused().unwrap_or(false)
-    {
+    let Some(window) = front_window(app) else {
         return false;
-    }
-    // Evaluate only in the trusted main view, even when a raw guest webview
-    // owns keyboard focus.
-    let browser = serde_json::to_string(&crate::browser::focused_session())
-        .expect("Browser session IDs are JSON strings");
+    };
+    // Evaluate only in a trusted app view, even when a raw guest webview owns
+    // keyboard focus. Guest browsers belong to the main window.
+    let session = (window.label() == "main")
+        .then(crate::browser::focused_session)
+        .flatten();
+    let browser = serde_json::to_string(&session).expect("Browser session IDs are JSON strings");
     let script = format!("{{ const browserSessionId = {browser};\n{script}\n}}");
     let result = if action == CLOSE {
         let target = window.clone();

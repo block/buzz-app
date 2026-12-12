@@ -3,6 +3,7 @@
   "identifier": "main-window",
   "description": "Allow the main application commands, title bar controls and external HTTP(S) links.",
   "permissions": [
+    "allow-app-window-open",
     "allow-huddle-window-reset-incoming",
     "allow-huddle-window-open",
     "allow-huddle-window-update",
@@ -317,5 +318,5 @@
       ]
     }
   ],
-  "webviews": ["main"]
+  "webviews": ["main", "window-2", "window-3", "window-4", "window-5"]
 }

@@ -761,7 +761,10 @@ publisherTest(
     const layout = marketplace.getByRole("tablist", { name: "Plugin layout" });
     const cards = layout.getByRole("tab", { name: "Cards", exact: true });
     const rows = layout.getByRole("tab", { name: "Rows", exact: true });
-    const marketplaceHeading = button(publisher, "Marketplace 10 plugins");
+    const marketplaceHeading = button(
+      publisher,
+      "Example Publisher Plugins 10 plugins",
+    );
     await expect(marketplaceHeading).toBeVisible();
     await expect(order).toHaveCount(0);
     const categoryShelf = marketplace.getByRole("region", {
@@ -917,7 +920,7 @@ publisherTest(
     await expect(order).toHaveText("Alphabetical");
     await expect(
       marketplace.getByRole("heading", {
-        name: "Marketplace",
+        name: "Example Publisher Plugins",
         exact: true,
       }),
     ).toBeVisible();
@@ -3348,7 +3351,7 @@ publisherTest(
       name: /^View .* (listing|overview)$/,
     });
     await expect(rows).toHaveCount(5);
-    await button(allPlugins, "Marketplace 6 plugins").click();
+    await button(allPlugins, "Example Publisher Plugins 6 plugins").click();
     await expect(rows).toHaveCount(6);
     await button(page, "Back").click();
     await page.getByRole("tab", { name: "Cards", exact: true }).click();

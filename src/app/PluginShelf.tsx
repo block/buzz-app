@@ -59,20 +59,23 @@ export const pluginCardPreviewSize = 6;
 
 export function PluginShelfHeading({
   title,
+  titleClassName,
   count,
   onShowMore,
 }: {
   title: string;
+  titleClassName?: string | undefined;
   count: number;
   onShowMore?: (() => void) | undefined;
 }) {
+  const label = <span className={titleClassName}>{title}</span>;
   return (
     <InlineHeader
       size="large"
       title={
         onShowMore ? (
           <button type="button" className={styles.heading} onClick={onShowMore}>
-            <span>{title}</span>
+            {label}
             <CountBadge
               count={count}
               label={`${count.toLocaleString()} ${count === 1 ? "plugin" : "plugins"}`}
@@ -84,7 +87,7 @@ export function PluginShelfHeading({
             />
           </button>
         ) : (
-          title
+          label
         )
       }
     />
@@ -93,12 +96,14 @@ export function PluginShelfHeading({
 
 export function PluginShelf({
   title,
+  titleClassName,
   rows,
   hideHeading = false,
   onShowMore,
   ...props
 }: PluginCardsProps & {
   title: string;
+  titleClassName?: string | undefined;
   rows: boolean;
   hideHeading?: boolean;
   onShowMore?: (() => void) | undefined;
@@ -124,6 +129,7 @@ export function PluginShelf({
       {!hideHeading && (
         <PluginShelfHeading
           title={title}
+          titleClassName={titleClassName}
           count={cards.length}
           onShowMore={onShowMore}
         />

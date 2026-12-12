@@ -224,6 +224,10 @@ const nativePluginTabs = [
   },
 ] as const;
 
+const marketplaceTitle = publisherCatalogEnabled
+  ? publisherCatalogName
+  : "Marketplace";
+
 const nativePluginPanels = [
   ...nativePluginTabs,
   {
@@ -234,7 +238,7 @@ const nativePluginPanels = [
   { value: "core", label: "Core", panelId: "plugin-results-core" },
   {
     value: "marketplace",
-    label: "Marketplace",
+    label: marketplaceTitle,
     panelId: "plugin-results-marketplace",
   },
 ] as const;
@@ -1267,7 +1271,7 @@ export function Settings({
             }
           : marketplaceView
             ? {
-                title: "Marketplace",
+                title: marketplaceTitle,
                 description: "Discover plugins built by the Buzz community.",
               }
             : undefined;
@@ -1802,7 +1806,7 @@ export function Settings({
             rows={browseView === "rows"}
             onShowMore={marketplacePreview ? openMarketplace : undefined}
             hideHeading={marketplaceView}
-            title="Marketplace"
+            title={marketplaceTitle}
             cards={featuredCards}
             installCounts={installCounts}
             onOpen={openPluginProduct}
@@ -1811,6 +1815,7 @@ export function Settings({
       {bundledCards.length > 0 && (
         <PluginShelf
           title="Core"
+          titleClassName={shelfStyles.coreTitle}
           rows={browseView === "rows"}
           onShowMore={() => onPluginTabChange?.("core")}
           cards={bundledCards}
@@ -2055,7 +2060,13 @@ export function Settings({
             }
             title={
               <span className={styles.pluginCategoryTitle}>
-                <span>{group.label}</span>
+                <span
+                  className={
+                    group.id === "core" ? shelfStyles.coreTitle : undefined
+                  }
+                >
+                  {group.label}
+                </span>
                 <span className={styles.pluginCount}>
                   {group.plugins.length}
                   <span className="sr-only">
@@ -2605,7 +2616,13 @@ export function Settings({
               {catalog && intro && (
                 <header className={styles.pluginIntro}>
                   <h1 id="plugin-view-title" className={styles.pluginHeadline}>
-                    {intro.title}
+                    {coreView ? (
+                      <span className={shelfStyles.coreTitle}>
+                        {intro.title}
+                      </span>
+                    ) : (
+                      intro.title
+                    )}
                   </h1>
                   <p className="m-0 text-pretty text-body text-secondary">
                     {intro.description}
@@ -2910,6 +2927,11 @@ export function Settings({
                                     <PluginShelf
                                       key={group.id}
                                       title={group.label}
+                                      titleClassName={
+                                        group.id === "core"
+                                          ? shelfStyles.coreTitle
+                                          : undefined
+                                      }
                                       rows={false}
                                       cards={group.plugins.map(resultCard)}
                                       onOpen={openPluginProduct}
@@ -2938,6 +2960,7 @@ export function Settings({
                             categoryCore && (
                               <PluginShelf
                                 title="Core"
+                                titleClassName={shelfStyles.coreTitle}
                                 rows={browseView === "rows"}
                                 cards={categoryCore}
                                 onOpen={openPluginProduct}
@@ -3017,11 +3040,7 @@ export function Settings({
                                       <InlineHeader
                                         size="large"
                                         level={2}
-                                        title={
-                                          publisherCategory
-                                            ? publisherCatalogName
-                                            : "Marketplace"
-                                        }
+                                        title={publisherCatalogName}
                                       />
                                       <div className="ms-auto flex flex-wrap items-center justify-end gap-2">
                                         {browseSortControl}

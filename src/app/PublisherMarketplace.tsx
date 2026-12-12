@@ -715,7 +715,7 @@ export function PublisherMarketplace({
       )}
       {renderShelves?.()}
       <section
-        aria-label={catalogTitle}
+        aria-label={browseControls === false ? undefined : catalogTitle}
         className={
           onShowMore ? shelfStyles.section : "flex min-w-0 flex-col gap-3"
         }
@@ -723,7 +723,7 @@ export function PublisherMarketplace({
       >
         {onShowMore ? (
           <PluginShelfHeading
-            title="Marketplace"
+            title={publisherCatalogName}
             count={leadingCards.length + results.length}
             onShowMore={onShowMore}
           />

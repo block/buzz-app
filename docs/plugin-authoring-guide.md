@@ -166,14 +166,17 @@ Use `ctx.agents.registerMentionContext?.({ id, note })` to add a private note wh
 
 An in-memory Retry can read the startup note if the harness never took it or returned it because the prompt did not start. Buzz does not save startup notes, so a turn resumed after a reload has no startup note, even if the reload interrupted it before the harness took the notes. Replies and turns that land in an existing thread skip the hook. Solo chats, DMs, system channels, and channels with an unconfirmed roster or an unknown type also skip it.
 
-The first shown Solo region whose source sets `composeWorkspaces: true`
-takes over the host's workspace sections: it gets `ui.Workspace`, `ui.Chats` and `ui.ChatList` and
-draws the person's ordinary Solo chats beside its own, and the host routes a
-newly created workspace to its `openWorkspace`. A source without it sits
-beside the host's sections, which keep ordinary chats and workspaces. Check
-`ctx.soloNavigation.independentWorkspaces === true` before relying on
-`ui.Workspace` and `openWorkspace` routing in such a source. Older hosts omit
-that property and provide them only with `composeWorkspaces: true`.
+When the first shown Solo region's source sets `composeWorkspaces: true`, it
+takes over the host's workspace sections: it gets `ui.Workspace`, `ui.Chats`
+and `ui.ChatList` and draws the person's ordinary Solo chats beside its own,
+and the host routes a newly created workspace to its `openWorkspace`. Only
+that first region can: a composing source shown after another region gets
+neither the composed sections nor `ui.Workspace`. A source without
+`composeWorkspaces` sits beside the host's sections, which keep ordinary chats
+and workspaces. Check `ctx.soloNavigation.independentWorkspaces === true`
+before relying on `ui.Workspace` and `openWorkspace` routing in such a
+source. Older hosts omit that property and provide them only with
+`composeWorkspaces: true`.
 
 Check `ctx.soloNavigation?.workspaceCreateActions === true` before calling
 `ctx.soloNavigation.registerWorkspaceCreateAction(action)` to add an item to

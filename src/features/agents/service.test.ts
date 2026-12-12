@@ -31287,9 +31287,9 @@ it("adds a batch a few at a time, waiting out the relay's rate limit", async () 
     history: () => [],
     dispose: vi.fn(),
   });
+  const timer = vi.spyOn(globalThis, "setTimeout");
   try {
     const { service } = await setup();
-    const timer = vi.spyOn(globalThis, "setTimeout");
     await service.addRemoteAgents(
       pubkeys.map((pubkey, at) => ({
         pubkey,
@@ -31303,6 +31303,7 @@ it("adds a batch a few at a time, waiting out the relay's rate limit", async () 
     expect(busiest).toBeLessThanOrEqual(3);
   } finally {
     coordinators.make = undefined;
+    timer.mockRestore();
   }
 });
 

@@ -53,7 +53,7 @@ export function apply(ctx) {
 - **Plugin id:** lowercase letters, digits, `.` and `-`, starting with a letter, at most 80 bytes, no empty segments, no underscores. Bundled plugins’ IDs are reserved. Use `buzz.*` for new Buzz-owned bundled plugins and a publisher-specific namespace for external plugins. Before bundling an existing plugin under its published ID, verify an upgrade from an installed copy. Updates match on `id`.
 - **Contribution ids** (pages, panels, shortcuts and so on) match `/^[a-z0-9][a-z0-9._-]*$/` and are unique within the plugin.
 - **No work at module top level.** Do everything in `apply`. Enabled plugins activate even when their page is never opened.
-- **Declare every service in `inject`.** `apply` runs only once all are available, so a missing one means it never runs; check `plugin_status` after installing. Optional services (`sidebarSections`, `subjectLift`, `notices`, `pluginInstaller`, `seen`, `tours`, `ui`, `communityJoin`) aren't listed in `inject`: read them with `ctx.reflect.get("name")`, which returns `undefined` on hosts without them.
+- **Declare every service in `inject`.** `apply` runs only once all are available, so a missing one means it never runs; check `plugin_status` after installing. Optional services (`sidebarSections`, `sidebarRows`, `subjectLift`, `notices`, `pluginInstaller`, `seen`, `tours`, `ui`, `communityJoin`) aren't listed in `inject`: read them with `ctx.reflect.get("name")`, which returns `undefined` on hosts without them.
 - **Own everything you start** with `ctx.effect(() => { start(); return () => stop(); })`. Everything you register through `ctx` is removed when the plugin is disabled or replaced.
 - **State:** React state resets on reload. The module is evaluated once per revision per app session. Use the `seen` service to remember a one-time experience. A tour or other introduction that opens on its own is declared to the `tours` service in `apply`, then asks it for a turn before opening.
 - **Errors:** an invalid `register` call fails activation, and the error shows in Settings and `plugin_status`. Pages and panels render in error boundaries, but loops and global side effects aren't contained.
@@ -92,7 +92,7 @@ Each line is the main call. Read the types for every field.
 | `shortcuts` | Key bindings | `ctx.shortcuts.register({ id, title, binding, run })` |
 | `shortcuts` | Observe ordinary Reload Buzz from any screen | `ctx.shortcuts.onReload?.(listener)` in `apply`, below. Older hosts lack it. |
 | `navigation` | Open a destination | `await ctx.navigation.open({ version: 1, kind: "plugin", pluginId, pageId? })` |
-| `notifications` | OS notifications or a macOS Dock count | `ctx.notifications.register({ id, label }).submit({ sourceKey, target, title?, body? })`; `ctx.notifications.dockBadge({ id, count, subscribe, order? })` lets one plugin owner contribute a positive attention count; competing external owners leave the host dot in place. |
+| `notifications` | OS notifications or a macOS Dock count | `ctx.notifications.register({ id, label }).submit({ sourceKey, target, title?, body? })`; `ctx.notifications.dockBadge({ id, count, subscribe, order? })` lets one plugin owner contribute a positive count; competing external owners leave the host dot in place. |
 | `decisions` | Typed judgments about text | `await ctx.decisions.decide({ state, questions, community })`. It never rejects. |
 | `speech` | Speech to text | `ctx.speech.listen({ community, delay?, onText, onPause?, onEnd, onError? })` returns `{ stop, cancel }`; failures arrive on `onError`. `delay` (`minimal`, `low`, `medium`, `high` or `xhigh`) lets the model wait longer for more speech before it writes a word, for more accurate dictation. To be a provider, `ctx.speech.registerProvider(...)`, below. |
 | `browser` | An embedded website (macOS) | `ctx.browser.View` inside a panel |
@@ -104,7 +104,7 @@ Each line is the main call. Read the types for every field.
 | `host` | Commands, HTTPS, processes, files | Needs `manifest.host`, below |
 
 One eligible plugin owner can replace the macOS Dock unread dot with a positive,
-bounded attention count. Host-shipped plugins take precedence. If none contribute,
+bounded count. Host-shipped plugins take precedence. If none contribute,
 exactly one external plugin must contribute for its badges to be eligible.
 The lowest finite `order` wins across eligible badges, including badges from
 different host-shipped plugins. The contribution key breaks ties.
@@ -127,11 +127,38 @@ badge registration and continue its other setup.
 
 ```ts
 if (typeof ctx.notifications?.dockBadge === "function") {
-  ctx.notifications.dockBadge({ id: "attention", count, subscribe });
+  ctx.notifications.dockBadge({ id: "pending", count, subscribe });
 }
 ```
 
 Agent tool names match `/^[a-z][a-z0-9_]{0,63}$/` and are unique across plugins; prefix them with your plugin. Changing a tool's name, description or schema restarts some agent sessions. `addInstructions` text is sent on every turn, so keep it short.
+
+Check `ctx.agents.supportsGuardedWake === true` before passing a third
+argument to `wake`: `{ current, signal? }`. The host calls `current()` and
+checks the signal when it admits the wake and again just before it hands the
+prompt to the agent, and drops the wake when either says stop. The promise
+resolves `{ status: "delivered" }`, which means handed to the agent, not
+finished, or `{ status: "dropped", reason }`. Older hosts omit the marker and
+deliver the wake without the guard; never send a wake to probe for support.
+
+Three markers on `ctx.agents` describe session routing, where a router from
+`registerSessionRouter` decides which conversation session answers a mention
+of a local agent that its `matches` accepts:
+
+- `invocationSubthreads === true`: the host calls the router's `route(input)`
+  after its authority checks and before the agent picks a session. Return
+  `{ root, parent }`, two different 64-hex event IDs, to answer in that
+  subthread, or `undefined` to keep the usual placement. The host saves the
+  route for retries and resumes, and a page tab's target can open the
+  subthread with `subthreadId`. Older hosts never call `route`.
+- `invocationTurnContext === true`: `route` may also return `turnContext`,
+  text for that turn's prompt only, which the host never saves. Older hosts
+  ignore it.
+- `invocationIntentVersion === 1`: before it signs a thread reply that
+  addresses an agent, the host calls the router's `invocationIntent(input)`,
+  if the router also has `route`. With `true`, it adds a signed, versioned
+  invocation-intent tag, so another device can tell that reply from an
+  ordinary mention. Older hosts never ask and sign no tag.
 
 A plugin that posts another agent's text through the owner's account tags the kind 9 message (or its edit) with `["relayed-from", "<agent pubkey hex>", "<source channel id>"?]`, exactly once. The timeline draws it as that agent's message when the owner owns the agent. An agent whose owner signed it gets a `relayed_from: { pubkey, username?, display_name? }` field on the message in its turn's event, conversation history, watch and catch-up wakes and `read` output (Mesh agents get a label instead), and treats the text as that agent's, without the owner's authority; the owner's folder and skill chips in it are ignored. The field follows the revision shown, an edit's claim before the original's. Agents ignore the tag from any other signer. It is the owner account's assertion, not the source agent's signature.
 
@@ -139,12 +166,17 @@ Use `ctx.agents.registerMentionContext?.({ id, note })` to add a private note wh
 
 An in-memory Retry can read the startup note if the harness never took it or returned it because the prompt did not start. Buzz does not save startup notes, so a turn resumed after a reload has no startup note, even if the reload interrupted it before the harness took the notes. Replies and turns that land in an existing thread skip the hook. Solo chats, DMs, system channels, and channels with an unconfirmed roster or an unknown type also skip it.
 
-In a Solo region, check `ctx.soloNavigation.independentWorkspaces === true`
-before registering a source without `composeWorkspaces: true` when you want
-native `ui.Workspace` controls and `openWorkspace` selection routing while
-leaving ordinary Solo chats and workspace sections in their host sections.
-Older hosts omit that property and provide `ui.Workspace` and `openWorkspace`
-only when `composeWorkspaces: true`.
+When the first shown Solo region's source sets `composeWorkspaces: true`, it
+takes over the host's workspace sections: it gets `ui.Workspace`, `ui.Chats`
+and `ui.ChatList` and draws the person's ordinary Solo chats beside its own,
+and the host routes a newly created workspace to its `openWorkspace`. Only
+that first region can: a composing source shown after another region gets
+neither the composed sections nor `ui.Workspace`. A source without
+`composeWorkspaces` sits beside the host's sections, which keep ordinary chats
+and workspaces. Check `ctx.soloNavigation.independentWorkspaces === true`
+before relying on `ui.Workspace` and `openWorkspace` routing in such a
+source. Older hosts omit that property and provide them only with
+`composeWorkspaces: true`.
 
 Check `ctx.soloNavigation?.workspaceCreateActions === true` before calling
 `ctx.soloNavigation.registerWorkspaceCreateAction(action)` to add an item to
@@ -170,14 +202,29 @@ In a Solo channel group, entries follow **View channel details**. An optional
 `icon` supplies decorative artwork and `hint` adds short help on focus or hover.
 The host rechecks the row’s channel membership before calling `onSelect`.
 
-With `placement: "team-row"`, the channel group uses the native
-Team menu and ignores these entries.
+Check `teamRowChannelGroups === true` on the region handle that
+`registerSource` returns before passing `placement: "team-row"` to
+`ui.ChannelGroup`. The group's disclosure, `onNewTask` button and content
+then show with the channel's Team sidebar row, which stays the heading,
+instead of in your region. The group uses the native Team menu and ignores
+`headerMenuActions`. Older hosts omit the marker and ignore `placement`, so
+the group shows in your region under its own heading.
+
+Check `teamRowControls === true` on the handle before passing `rowControls`
+with that placement: a list of controls the host draws after the channel name,
+in array order. Each has an `id`, a `label` (its accessible name and tooltip),
+an `icon`, `text` or both, and `onActivate`. `selected` marks its destination
+as open. An optional `menuItem: { label }` also lists it in the row's Actions
+and context menus. Below 12rem the host drops the `text` of a control that has
+an icon. Other placements ignore `rowControls`, and so do older hosts, which
+omit the marker and draw no controls.
 
 When a Team card shows its channels as icons, a Team-row group stays out of
-the channel's tile: the tile has no disclosure, task action, row controls or
-content. Check `teamRowTiles === true` on the region handle before passing
-`tileAttention`, short text such as "2 tasks need you". While it is set, the
-tile shows a dot and gives that text in its hint and accessible description.
+the channel's tile: the tile has no disclosure, `onNewTask` button, row
+controls or content. Check `teamRowTiles === true` on the handle before
+passing `tileAttention`, short text such as "3 items to review". While it is
+set, the tile shows a dot and gives that text in its hint and accessible
+description. Older hosts omit the marker and ignore `tileAttention`.
 
 Check `ctx.conversation.workspaceSlots?.headerActions === true` when you
 render, before passing `headerActions` to `ui.Workspace`. The Channels
@@ -227,13 +274,13 @@ indicator. Files and voice notes also wait for the release. Clear it once you co
 confirmed `target` in the same render if it changed. Text typed in the main
 composer while held belongs to the workspace `id`, not to a conversation. On
 release, the host adds it to the confirmed target's draft, after any saved
-text. If you never release, it stays with that `id` only, so give each task
-or page its own `id`. On an older host, wait to mount the workspace until you
+text. If you never release, it stays with that `id` only, so give each page
+or item its own `id`. On an older host, wait to mount the workspace until you
 confirm the target.
 
 Check `ctx.conversation.workspaceSlots?.composerDefault === true` before
-relying on `composerDefault`, a pubkey such as the agent working on your
-page's task. The workspace's main composer, in the thread or channel that
+relying on `composerDefault`, a pubkey such as the agent your page is
+about. The workspace's main composer, in the thread or channel that
 `target` names, starts addressed to it instead of any `registerComposerDefault`
 answer, and ahead of the viewer's latest message. When the pubkey can't be
 tagged (not a member, or no known name), the composer falls back to the
@@ -437,11 +484,11 @@ Feature-detect the method for older hosts:
 
 ```tsx
 ctx.conversation.registerGutterMark?.({
-  id: "task",
-  title: "Task",
-  matches: (message) => isTaskRoot(message),
-  badge: TaskIcon,
-  open: (message) => openTask(message),
+  id: "incident",
+  title: "Incident",
+  matches: (message) => isIncidentReport(message),
+  badge: IncidentIcon,
+  open: (message) => openIncident(message),
 });
 ```
 
@@ -650,11 +697,11 @@ and submenus to one level.
 ```js
 items: [
   { kind: "submenu", label: "View", items: [
-    { kind: "radio", label: "Order", value: order, onValueChange: setOrder,
-      options: [{ value: "plan", label: "Plan order" }, { value: "attention", label: "Attention first" }] },
+    { kind: "radio", label: "Sort", value: order, onValueChange: setOrder,
+      options: [{ value: "newest", label: "Newest first" }, { value: "name", label: "By name" }] },
     { kind: "separator" },
     { kind: "checkbox", label: "Show second line", checked, onCheckedChange: setChecked },
-    { kind: "note", text: "Applies to every task." },
+    { kind: "note", text: "Applies to every list." },
   ] },
 ]
 ```
@@ -807,6 +854,14 @@ card itself. An older host ignores `header` and draws the title row.
 
 `register` is a shorthand for a card whose body lists `rows` with `Row`.
 
+The optional `sidebarRows` service changes how the sidebar draws and orders
+channel rows. Check `sidebarRows.sortModifiers === true` before relying on
+`sortModifiers` in a `register({ version: 1, id, ... })` contribution. Each
+modifier (`id`, `label`, `compare(a, b)`, `defaultEnabled?`) shows as a toggle
+in each channel section's Sort menu beside Unreads first. Checked modifiers
+stack stable passes on top of the section's main sort; `compare` returns 0 to
+keep the order beneath. Older hosts omit the marker and show no toggles.
+
 When `sidebarSections.soloRegionCards === true`, a plugin that registered a
 non-composing Solo region with `soloNavigation.registerSource` can pass its
 returned handle as `registerCard({ id, title, icon?, soloRegion })`. Buzz
@@ -816,7 +871,15 @@ instead of a separate Solo region section. The handle must belong to the same
 plugin, its card `title` must match the source's title so reveal and recovery
 name the same section, and `component`, `actions`, and `header` are omitted.
 
-## Solo draft titles
+## Solo drafts
+
+Check `draftContext === true` on the region handle before passing
+`draft: { key?, context }` to `openDraft`. `context` is opaque JSON that the
+host keeps in navigation history and, once the draft is sent, in this device's
+start record: `started(binding, channelId)` returns it, and `draftHeader` and
+`prepareStart` receive it. Keep secrets out of it. A `key` keeps the draft's
+text apart from the workspace's own New chat draft. Older hosts omit the
+marker and drop `draft`, so the draft opens as an ordinary New chat.
 
 `SoloRegionSource.draftHeader(binding, input)` can label a native Solo draft.
 It is a pure, optional callback. See [the region contract](../src/features/channel-navigation/solo-navigation-contract.ts)
@@ -859,8 +922,9 @@ breakage** tier (see [Plugins](plugins.md)), so this contract may change.
 
 `ctx.conversation.registerComposerDefault({ id, recipient, subscribe })` names
 who a conversation's top-level composer starts addressed to, such as the agent
-that leads a channel. Conversation contributions are in the **Expect breakage**
-tier (see [Plugins](plugins.md)), so this contract may change.
+set up to answer in that channel. Conversation contributions are in the
+**Expect breakage** tier (see [Plugins](plugins.md)), so this contract may
+change.
 
 - `recipient(channelId, session)` answers a pubkey, or `undefined` for none.
   Buzz tags it only once it is a member of that conversation with a known name.

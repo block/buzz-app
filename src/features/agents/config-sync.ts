@@ -104,6 +104,9 @@ export function createConfigSync(
     discovery?(metadata: RelayEvent): void;
     /** A bound channel's members changed, with the owner still in it. */
     roster?(channel: string): void;
+    /** A denial or the owner's removal retired a bound channel; the caller
+     * reselects. */
+    retired?(channel: string): void;
     /** A read or the sync could not confirm the binding. */
     problem?(problem: SyncProblem): void;
   }> = {},
@@ -720,6 +723,7 @@ export function createConfigSync(
     if (error instanceof Denied) {
       unbind(entry);
       listeners.problem?.({ channel: entry.binding.channel, kind: "denied" });
+      listeners.retired?.(entry.binding.channel);
       return;
     }
     listeners.problem?.({
@@ -822,6 +826,7 @@ export function createConfigSync(
     }
     unbind(entry);
     if (event.kind === 39000) listeners.discovery?.(event);
+    else listeners.retired?.(entry.binding.channel);
   }
 
   /** Metadata that archives the channel, or a roster without the owner. */

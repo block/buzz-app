@@ -205,6 +205,7 @@ const hooks = () => ({
   history: vi.fn(),
   discovery: vi.fn(),
   roster: vi.fn(),
+  retired: vi.fn(),
   problem: vi.fn(),
 });
 
@@ -742,13 +743,14 @@ describe("config sync over one NIP-AR sync", () => {
   });
 
   it("restricted rechecks each channel; one the owner left retires", async () => {
-    const { store, relayFeed, discovery } = await synced();
+    const { store, relayFeed, discovery, retired } = await synced();
     relayFeed.state.channel = () => [metadata(), members([agent])];
     relayFeed.set("restricted");
     await vi.waitFor(() =>
       expect(store.state(instructions).state).toBe("unavailable"),
     );
     expect(discovery).not.toHaveBeenCalled();
+    expect(retired).toHaveBeenCalledWith(channel);
     await flush();
     expect(relayFeed.view()).toBeUndefined();
   });
@@ -767,7 +769,7 @@ describe("config sync over one NIP-AR sync", () => {
   });
 
   it("a denied confirm retires the binding, so the seeded head cannot start", async () => {
-    const { store, relayFeed, problem } = await synced();
+    const { store, relayFeed, problem, retired } = await synced();
     relayFeed.state.channel = () => {
       throw new Error("Relay read failed (403)");
     };
@@ -776,6 +778,7 @@ describe("config sync over one NIP-AR sync", () => {
     await vi.waitFor(() =>
       expect(problem).toHaveBeenCalledWith({ channel, kind: "denied" }),
     );
+    expect(retired).toHaveBeenCalledWith(channel);
     expect(store.instructions(instructions).ok).toBe(false);
   });
 

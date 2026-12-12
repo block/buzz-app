@@ -131,6 +131,11 @@ const final = {
   type: "boolean",
   description: "Your last message this turn; ends the turn.",
 } as const;
+const title = {
+  type: "boolean",
+  description:
+    "Show this new top-level agents post as its thread's one-line title row; the brief and the work follow as replies. Needs audience agents and one line of text.",
+} as const;
 /** The channel types a channel list can ask for, as NIP-CL names them. */
 const CHANNEL_TYPES = ["stream", "forum", "dm", "workflow", "system"];
 const ttl = {
@@ -270,6 +275,7 @@ export const TOOLS: readonly Tool[] = [
       audience,
       request,
       final,
+      title,
     },
     ["audience"],
   ),
@@ -868,7 +874,11 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
       throw new Error(
         "This chat stays at the top level: send again without reply.",
       );
-    const audienceTags = [...audienceOf(args), ...requestOf(args)];
+    const audienceTags = [
+      ...audienceOf(args),
+      ...requestOf(args),
+      ...threadTitleOf(args, reply),
+    ];
     const thread = reply ? await tools.threadTags(reply, channel) : [];
     // The thread a reply joins: its reply link, which names the task
     // subthread rather than the physical root.
@@ -2204,6 +2214,27 @@ function requestOf(args: Args): string[][] {
   const id = text(args.request)?.toLowerCase();
   if (!id || !HEX.test(id)) throw new Error(`Not an event id: ${args.request}`);
   return [["buzz:request", id]];
+}
+
+/** The NIP-TT claim that a new top-level agents post is only its thread's
+ * title, refused where the title row could not show it. */
+function threadTitleOf(args: Args, reply: string | undefined): string[][] {
+  if (!args.title) return [];
+  const refusal = threadTitleRefusal(args, reply);
+  if (refusal) throw new Error(refusal);
+  return [["thread-title", "1"]];
+}
+
+/** Why a title claim would not show as a title row, if it would not. */
+function threadTitleRefusal(args: Args, reply: string | undefined) {
+  if (args.title !== true) return "title must be true or false.";
+  if (reply) return "title is for a new top-level post: send it without reply.";
+  if (args.audience !== "agents") return "title needs audience agents.";
+  const line = text(args.text);
+  if (!line || /[\r\n]/.test(line)) return "title needs one line of text.";
+  if (text(args.path) || list(args.files).length)
+    return "title takes no path or files.";
+  return undefined;
 }
 
 /** The tags for a message's required audience. */

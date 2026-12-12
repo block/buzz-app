@@ -25,7 +25,8 @@ export function isThreadTitleLine(
     !row.diff &&
     !row.agentEnvelope &&
     !row.pluginRequest &&
-    !row.audience &&
+    // An agents-only title stays quiet; a details post keeps its brief.
+    row.audience !== "details" &&
     !row.workflowOwnerId &&
     !row.membership &&
     !row.huddle

@@ -70,3 +70,38 @@ appTest(
     expect(page.url()).toBe(mainUrl);
   },
 );
+
+appTest(
+  "a side window belongs to the tab that opened it",
+  async ({ page, app }) => {
+    await page.goto(app.origin);
+    await openPage(page, "Messages");
+    const other = await page.context().newPage();
+    await other.goto(app.origin);
+    await openPage(other, "Messages");
+    const sidebar = (tab) =>
+      tab.getByRole("navigation", { name: "Subscribed channels" });
+    await clickSidebarHeadingAction(
+      sidebar(page)
+        .locator('[data-sidebar-section="solo"]')
+        .getByRole("button", { name: "More actions for Solo", exact: true }),
+    );
+    const [side] = await Promise.all([
+      page.context().waitForEvent("page"),
+      page
+        .getByRole("menuitem", { name: "Show in side window", exact: true })
+        .click(),
+    ]);
+    await expect(side.locator('[data-sidebar-section="solo"]')).toBeVisible();
+    await expect(
+      sidebar(page).locator('[data-sidebar-section="side-window"]'),
+    ).toBeVisible();
+    // The other tab's Solo stays where it is.
+    await expect(
+      sidebar(other).locator('[data-sidebar-section="solo"]'),
+    ).toBeVisible();
+    await expect(
+      sidebar(other).locator('[data-sidebar-section="side-window"]'),
+    ).toHaveCount(0);
+  },
+);

@@ -65,7 +65,11 @@ fn open<R: Runtime>(
 /// or host processes of its own). Opening it again brings it forward.
 #[tauri::command]
 // Async: building a webview inside a synchronous command deadlocks WebView2.
-pub(crate) async fn side_window_open<R: Runtime>(window: WebviewWindow<R>) -> Result<(), String> {
+pub(crate) async fn side_window_open<R: Runtime>(
+    window: WebviewWindow<R>,
+    owner: String,
+    scope: Option<String>,
+) -> Result<(), String> {
     if window.label() != "main" {
         return Err("Only the main window opens the side window".into());
     }
@@ -78,7 +82,7 @@ pub(crate) async fn side_window_open<R: Runtime>(window: WebviewWindow<R>) -> Re
     let builder = WebviewWindowBuilder::new(
         app,
         SIDE_LABEL,
-        WebviewUrl::App("index.html?window=secondary".into()),
+        WebviewUrl::App(side_page(&owner, scope.as_deref())?.into()),
     )
     // The URL's query can be lost to navigation; the role must not be.
     .initialization_script("window.__BUZZ_WINDOW_ROLE__ = \"secondary\";")
@@ -123,6 +127,22 @@ pub(crate) fn side_window_close<R: Runtime>(window: WebviewWindow<R>) {
     if let Some(side) = window.app_handle().get_webview_window(SIDE_LABEL) {
         let _ = side.close();
     }
+}
+
+/// The side page's address: its role, the main window it belongs to and the
+/// community to show first.
+fn side_page(owner: &str, scope: Option<&str>) -> Result<String, String> {
+    uuid::Uuid::parse_str(owner).map_err(|_| "Invalid side window owner")?;
+    let mut url = Url::parse("tauri://localhost/index.html").map_err(|e| e.to_string())?;
+    {
+        let mut query = url.query_pairs_mut();
+        query.append_pair("window", "secondary");
+        query.append_pair("owner", owner);
+        if let Some(scope) = scope {
+            query.append_pair("scope", scope);
+        }
+    }
+    Ok(format!("index.html?{}", url.query().unwrap_or_default()))
 }
 
 /// Just right of main when the monitor has room, else offset down and right.
@@ -171,6 +191,20 @@ pub(crate) fn popout_window_close<R: Runtime>(window: WebviewWindow<R>, title: S
 #[cfg(test)]
 mod tests {
     use super::admits;
+
+    #[test]
+    fn side_page_names_its_owner_and_refuses_others() {
+        let page = super::side_page(
+            "123e4567-e89b-42d3-a456-426614174000",
+            Some("https://example.org:abc"),
+        )
+        .unwrap();
+        assert_eq!(
+            page,
+            "index.html?window=secondary&owner=123e4567-e89b-42d3-a456-426614174000&scope=https%3A%2F%2Fexample.org%3Aabc"
+        );
+        assert!(super::side_page("../evil", None).is_err());
+    }
 
     #[test]
     fn only_blank_pages_open_windows() {

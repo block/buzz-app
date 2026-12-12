@@ -247,6 +247,22 @@ export function createServices() {
         }
       }),
     );
+  // The side window's sidebar scope is `${communityOrigin}:${viewer}`.
+  if (secondaryWindow)
+    ctx.effect(() =>
+      sideWindow.setScopeOpener((scope) => {
+        const viewer = scope.slice(-64);
+        if (!/^[0-9a-f]{64}$/.test(viewer)) return;
+        void navigation.open({
+          version: 1,
+          kind: "page",
+          pluginId: "buzz.channels",
+          pageId: "channels",
+          scope: { viewer, communityOrigin: scope.slice(0, -65) },
+          route: { version: 1, params: "empty" },
+        });
+      }),
+    );
   if (agentBridge) ctx.effect(() => agentBridge.dispose);
   else
     ctx.effect(() =>

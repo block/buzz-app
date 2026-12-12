@@ -1,5 +1,6 @@
 import type { LocalAgents, LocalAgentsSnapshot } from "../agents/local";
 import type { AgentStore } from "../agents/store";
+import { windowOwner } from "./second-window";
 import type {
   LocalAgentSource,
   LocalDecline,
@@ -8,7 +9,7 @@ import type {
 
 /** Main runs this device's agents. The side window shows their list and live
  * work, and asks main to stop, retry or dismiss, over this channel. */
-const channelName = "buzz.side-window.agents";
+const channelName = `buzz.side-window.agents:${windowOwner}`;
 const STOP_TIMEOUT_MS = 15_000;
 
 type WorkKey = Pick<LocalWork, "scope" | "agent" | "messageId">;

@@ -27,6 +27,25 @@ function readRole() {
  * processes to main. */
 export const secondaryWindow = readRole();
 
+const ownerKey = "buzz.side-window.owner";
+
+/** The main window a side window belongs to. Each main window (or browser
+ * tab) talks only to its own side window, never to another tab's. */
+function readOwner() {
+  if (typeof window === "undefined") return "";
+  const asked = new URLSearchParams(window.location.search).get("owner");
+  try {
+    const kept = sessionStorage.getItem(ownerKey);
+    const owner =
+      (secondaryWindow ? asked : null) ?? kept ?? crypto.randomUUID();
+    sessionStorage.setItem(ownerKey, owner);
+    return owner;
+  } catch {
+    return asked ?? crypto.randomUUID();
+  }
+}
+export const windowOwner = readOwner();
+
 // Lets plugin and theme CSS tell the window apart: `[data-buzz-window="side"]`.
 if (secondaryWindow && typeof document !== "undefined")
   document.documentElement.setAttribute("data-buzz-window", "side");
@@ -42,9 +61,11 @@ type Message =
   /** Main's answer: the person clicked or typed in main since Pop out. */
   | { type: "settle"; busy: boolean }
   /** The side window hands a main-only screen to main. */
-  | { type: "open-in-main"; target: unknown };
+  | { type: "open-in-main"; target: unknown }
+  /** Main asks the open side window to show another community. */
+  | { type: "show"; scope: string };
 
-const channelName = "buzz.side-window";
+const channelName = `buzz.side-window:${windowOwner}`;
 type Listener = () => void;
 const listeners = new Set<Listener>();
 let open = secondaryWindow;
@@ -54,6 +75,16 @@ let channel: BroadcastChannel | undefined;
 /** In main: when Pop out was asked, and whether input in main followed. */
 let opening: { busy: boolean } | undefined;
 let mainOpener: ((target: unknown) => void) | undefined;
+/** In the side window: shows a community, and one asked for before it could. */
+let scopeOpener: ((scope: string) => void) | undefined;
+let pendingScope =
+  secondaryWindow && typeof window !== "undefined"
+    ? (new URLSearchParams(window.location.search).get("scope") ?? undefined)
+    : undefined;
+function showScope(scope: string) {
+  if (scopeOpener) scopeOpener(scope);
+  else pendingScope = scope;
+}
 
 function setOpen(next: boolean, scope = next ? shown : undefined) {
   if (open === next && shown === scope) return;
@@ -92,6 +123,7 @@ if (typeof BroadcastChannel !== "undefined" && typeof window !== "undefined") {
       else if (message.type === "close") closeSelf();
       else if (message.type === "focus") focusSelf();
       else if (message.type === "settle" && !message.busy) focusSelf();
+      else if (message.type === "show") showScope(message.scope);
       return;
     }
     if (message.type === "open-in-main") {
@@ -146,6 +178,16 @@ export const sideWindow = {
   openInMain(target: unknown) {
     post({ type: "open-in-main", target });
   },
+  /** In the side window: how it switches to the community main asks for. */
+  setScopeOpener(opener: (scope: string) => void) {
+    scopeOpener = opener;
+    const pending = pendingScope;
+    pendingScope = undefined;
+    if (pending && pending !== shown) opener(pending);
+    return () => {
+      if (scopeOpener === opener) scopeOpener = undefined;
+    };
+  },
   /** The side window is open on this community, so it shows its moved sections. */
   shows: (scope: string) => open && shown === scope,
   /** The side window reports the community its sidebar shows. */
@@ -159,23 +201,35 @@ export const sideWindow = {
     listeners.add(listener);
     return () => listeners.delete(listener);
   },
-  /** Opens the side window, or brings it forward. Call it in a click. */
-  open(): boolean {
+  /** Opens the side window on `scope`'s community, or brings it forward and
+   * switches it there. Call it in a click. */
+  open(scope?: string): boolean {
     if (secondaryWindow) {
       focusSelf();
       return true;
     }
+    if (open && scope && shown !== scope) post({ type: "show", scope });
     if (!open) opening = { busy: false };
     if (isTauri()) {
-      void invoke("side_window_open").catch((error) =>
+      void invoke("side_window_open", {
+        owner: windowOwner,
+        scope: scope ?? null,
+      }).catch((error) =>
         console.error("Couldn't open the side window", error),
       );
       return true;
     }
     const url = new URL(window.location.href);
-    url.search = "?window=secondary";
+    url.search = "";
+    url.searchParams.set("window", "secondary");
+    url.searchParams.set("owner", windowOwner);
+    if (scope) url.searchParams.set("scope", scope);
     url.hash = "";
-    return !!window.open(url.href, "buzz-side-window", "width=1000,height=800");
+    return !!window.open(
+      url.href,
+      `buzz-side-window-${windowOwner}`,
+      "width=1000,height=800",
+    );
   },
   close() {
     if (secondaryWindow) closeSelf();
@@ -187,7 +241,11 @@ export const sideWindow = {
   },
   focus() {
     if (secondaryWindow) focusSelf();
-    else if (isTauri()) void invoke("side_window_open").catch(() => {});
+    else if (isTauri())
+      void invoke("side_window_open", {
+        owner: windowOwner,
+        scope: null,
+      }).catch(() => {});
     else post({ type: "focus" });
   },
 };

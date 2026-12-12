@@ -113,7 +113,7 @@ export function SideWindowItem({
           return;
         }
         sideWindowSections.add(scope, sectionKey);
-        if (!sideWindow.open()) {
+        if (!sideWindow.open(scope)) {
           if (!inSide) sideWindowSections.remove(scope, sectionKey);
           toast("Couldn't open a new window", "error");
         }
@@ -225,7 +225,7 @@ function MainSideWindowMenu({
               sideWindow.close();
               return;
             }
-            if (!sideWindow.open())
+            if (!sideWindow.open(scope))
               toast("Couldn't open a new window", "error");
           }}
         >

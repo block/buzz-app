@@ -52,7 +52,7 @@ jobs:
             { echo '::error::desktop-stable-feed needs required reviewers and a custom deployment branch policy'; exit 1; }
           branches=$(gh api "$environment/deployment-branch-policies" --jq '[.branch_policies[] | "\(.type):\(.name)"] | sort | join(",")')
           [[ "$branches" == "branch:main" ]] || { echo "::error::desktop-stable-feed must deploy only from main, not $branches"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - name: Verify and publish stable feed

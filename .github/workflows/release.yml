@@ -54,7 +54,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       unchanged: ${{ steps.served.outputs.unchanged }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           # All history for the stable base and every tag for the preview counter.
           fetch-depth: 0
@@ -160,7 +160,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - name: Verify and publish preview feed

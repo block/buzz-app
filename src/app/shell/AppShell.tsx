@@ -42,6 +42,7 @@ import type { Appearance } from "../../shared/theme/service";
 import { PageSearch, type SearchServices } from "./PageSearch";
 import { FindInPage } from "./FindInPage";
 import { BestieNavigationProvider } from "./BestieNavigation";
+import { BESTIE_PAGE } from "./bestie-context";
 import type { NavigationOpenOptions } from "../../features/navigation/controller";
 import { PanelFrame } from "../../features/panels/PanelFrame";
 import { useRelayConnection } from "../../features/relay/react";
@@ -56,6 +57,11 @@ export function AppShell(props: ComponentProps<typeof AppShellContent>) {
     <BestieNavigationProvider
       pages={props.pages}
       relay={props.communities.relay}
+      listed={
+        !props.pluginPins ||
+        props.pluginPins.includes("buzz.bestie") ||
+        props.selected === BESTIE_PAGE
+      }
     >
       <ActivityNavigationProvider
         pages={props.pages}

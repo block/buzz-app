@@ -31,10 +31,12 @@ import {
 export function BestieNavigationProvider({
   pages,
   relay,
+  listed = true,
   children,
 }: {
   pages: readonly RegisteredPage[];
   relay: RelayData;
+  listed?: boolean;
   children: ReactNode;
 }) {
   const connection = useRelayConnection(relay);
@@ -115,7 +117,7 @@ export function BestieNavigationProvider({
   return (
     <BestieNavigationContext value={mark}>
       <BestieConversationContext
-        value={channelId ? { session, channelId } : undefined}
+        value={channelId ? { session, channelId, listed } : undefined}
       >
         {children}
       </BestieConversationContext>

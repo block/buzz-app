@@ -107,7 +107,9 @@ export function SidebarSection({
   hideMoreActions?: boolean;
   /** Keep the disclosure affordance visible instead of revealing it on hover. */
   channelCount?: number | undefined;
-  unreadRows?: readonly ChannelSummary[] | undefined;
+  unreadRows?:
+    | readonly Pick<ChannelSummary, "id" | "channelType">[]
+    | undefined;
   removalFocus?: (() => HTMLElement | null | undefined) | undefined;
   /** Where a card remembers the height its grip was left at; omit to fit. */
   heightScope?: string | undefined;

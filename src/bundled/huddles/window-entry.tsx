@@ -1,3 +1,4 @@
+import { ActionKeyHints } from "../../features/shortcuts/ActionKeyHints";
 import { AgentAvatarArtworkProvider } from "../../features/agents/AgentAvatarArtworkProvider";
 import "../../shared/styles/globals.css";
 import "@fontsource-variable/inter/wght.css";
@@ -71,6 +72,7 @@ if (container) {
   createRoot(container).render(
     <AgentAvatarArtworkProvider>
       <TooltipProvider>
+        <ActionKeyHints />
         <Companion />
       </TooltipProvider>
     </AgentAvatarArtworkProvider>,

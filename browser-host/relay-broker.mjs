@@ -494,9 +494,12 @@ const BUSY_RETRIES = 10;
  * variants, and variants that can't be built, leave the original, which
  * `/media/<sha256>` serves without its extension.
  */
+function builtVariant(path) {
+  return BUILT_VARIANTS.find((name) => path.endsWith(`.${name}`));
+}
 function variantFallback(target) {
   const path = target.pathname;
-  const built = BUILT_VARIANTS.find((name) => path.endsWith(`.${name}`));
+  const built = builtVariant(path);
   const stem = path.endsWith(".thumb.webp")
     ? path.replace(/\.webp$/, ".jpg")
     : built && path.slice(0, -built.length - 1);
@@ -2805,9 +2808,12 @@ export function relayBrokerPlugin({
               signal: mediaDeadline,
             };
             let upstream = await fetchUpstream(target, init);
+            // Other 503s (auth or storage outages) answer at once; a ranged
+            // read is of a video, which has no built variant.
+            const building = !range && builtVariant(target.pathname);
             for (
               let retry = 0;
-              upstream.status === 503 && retry < BUSY_RETRIES;
+              building && upstream.status === 503 && retry < BUSY_RETRIES;
               retry++
             ) {
               await upstream.body?.cancel();

@@ -1599,6 +1599,33 @@ async fn serve_media_request(
     Ok(response)
 }
 
+/// Builds before variants loaded each image from its original URL and saved
+/// it there, so when the relay can't serve a variant, such as offline, that
+/// copy still shows the image.
+async fn legacy_original(
+    cache: &MediaCache,
+    original: Option<Url>,
+    channel: Option<String>,
+) -> Option<tauri::http::Response<Vec<u8>>> {
+    let original = original?;
+    let cache = cache.clone();
+    let saved = tauri::async_runtime::spawn_blocking(move || {
+        cache.get_legacy(&original, channel.as_deref())
+    })
+    .await
+    .ok()??;
+    saved_response(saved).ok()
+}
+
+fn saved_response(
+    (kind, body): (String, Vec<u8>),
+) -> std::result::Result<tauri::http::Response<Vec<u8>>, u16> {
+    media_headers(kind, false)
+        .status(200)
+        .body(body)
+        .map_err(|_| 502)
+}
+
 /// A whole image from disk, or from the relay and then saved to disk, with
 /// the channel whose message showed it, if any. Ranged reads (video and audio)
 /// and other types are never stored.
@@ -1619,25 +1646,27 @@ async fn cached_media(
     let ticket = cache.ticket();
     let turn = cache.turn(&url, channel.as_deref()).await;
     let read = cache.clone();
-    // Builds before variants saved each image under its original URL; that
-    // copy serves a variant read offline.
-    let keys = [Some(url.clone()), original, fallback(&url)];
+    let keys = [Some(url.clone()), fallback(&url)];
     let from = channel.clone();
-    if let Ok(Some((kind, body))) = tauri::async_runtime::spawn_blocking(move || {
+    if let Ok(Some(saved)) = tauri::async_runtime::spawn_blocking(move || {
         keys.iter()
             .flatten()
             .find_map(|key| read.get(key, from.as_deref()))
     })
     .await
     {
-        return media_headers(kind, false)
-            .status(200)
-            .body(body)
-            .map_err(|_| 502);
+        return saved_response(saved);
     }
     // Saved under the URL that served it, so a fallback original counts in the
     // originals' budget and is found by the next read of the same variant.
-    let (url, response) = serve_media(host, fi, url, None).await?;
+    let (url, response) = match serve_media(host, fi, url, None).await {
+        Ok(served) => served,
+        Err(status) => {
+            return legacy_original(cache, original, channel)
+                .await
+                .ok_or(status)
+        }
+    };
     if let Some(kind) = saved_kind(&response) {
         let cache = cache.clone();
         let body = response.body().clone();
@@ -1750,12 +1779,14 @@ pub(crate) fn download_target(source: &str) -> Option<Url> {
         .decode_utf8()
         .ok()?;
     let target = media_url(&target)?;
-    url.query_pairs()
+    let originals = url
+        .query_pairs()
         .filter(|(key, _)| key == "original")
-        .all(|(_, original)| {
-            media_url(&original).is_some_and(|original| same_blob(&original, &target))
-        })
-        .then_some(target)
+        .map(|(_, original)| media_url(&original).filter(|original| same_blob(original, &target)))
+        .collect::<Option<Vec<_>>>()?;
+    // Copy, lift and save act on the uploaded file, which every relay serves,
+    // rather than a variant an older relay can't build.
+    Some(originals.into_iter().next().unwrap_or(target))
 }
 
 /// The query `nativeMediaUrl` writes: a channel, a cache policy and a
@@ -2305,7 +2336,14 @@ async fn serve_media(
     range: Option<(u64, u64)>,
 ) -> std::result::Result<(Url, tauri::http::Response<Vec<u8>>), u16> {
     let mut response = serve_blob(host, fi, url.clone(), range).await;
-    for _ in 0..BUSY_RETRIES {
+    // Other 503s (auth or storage outages) answer at once; a ranged read is of
+    // a video, which has no built variant.
+    let retries = if range.is_none() && built_variant(url.path()).is_some() {
+        BUSY_RETRIES
+    } else {
+        0
+    };
+    for _ in 0..retries {
         if !matches!(response, Err(503)) {
             break;
         }
@@ -2339,14 +2377,18 @@ fn fallback(url: &Url) -> Option<Url> {
     let path = url.path();
     let other = match path.strip_suffix(".thumb.webp") {
         Some(stem) => format!("{stem}.thumb.jpg"),
-        None => BUILT_VARIANTS
-            .iter()
-            .find_map(|variant| path.strip_suffix(variant)?.strip_suffix('.'))?
-            .to_owned(),
+        None => built_variant(path)?.to_owned(),
     };
     let mut url = url.clone();
     url.set_path(&other);
     Some(url)
+}
+
+/// The stem of `path` when it names a variant the relay builds on request.
+fn built_variant(path: &str) -> Option<&str> {
+    BUILT_VARIANTS
+        .iter()
+        .find_map(|variant| path.strip_suffix(variant)?.strip_suffix('.'))
 }
 
 /// Only relay-hosted blobs on an HTTPS origin; never an arbitrary URL.

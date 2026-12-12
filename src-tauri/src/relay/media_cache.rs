@@ -16,8 +16,9 @@
 //! separate, shorter-lived budget, so they cannot evict the avatars, emoji and
 //! timeline images every view needs. Thumbnails and the emoji and medium
 //! variants keep plain names, as older builds name thumbnails. Older builds
-//! never read an `.original` file but still count and evict it; this build
-//! never reads the plain-named originals they save, which age out with the
+//! never read an `.original` file but still count and evict it. This build
+//! reads the plain-named originals they save only when the relay can't serve a
+//! variant of that original, such as offline; the copies age out with the
 //! thumbnails.
 
 use sha2::{Digest, Sha256};
@@ -167,11 +168,15 @@ impl MediaCache {
 
     /// A channel's images sit in a folder of the community's.
     fn path(&self, url: &Url, channel: Option<&str>) -> Option<PathBuf> {
+        self.named(url, channel, suffix(url))
+    }
+
+    fn named(&self, url: &Url, channel: Option<&str>, suffix: &str) -> Option<PathBuf> {
         let mut path = self.partition(url)?;
         if let Some(channel) = channel {
             path.push(digest(channel));
         }
-        Some(path.join(digest(url.as_str()) + suffix(url)))
+        Some(path.join(digest(url.as_str()) + suffix))
     }
 
     /// Taken before a fetch and passed to `put`.
@@ -181,18 +186,27 @@ impl MediaCache {
 
     /// The cached `Content-Type` and body for `url`.
     pub(super) fn get(&self, url: &Url, channel: Option<&str>) -> Option<(String, Vec<u8>)> {
-        let path = self.path(url, channel)?;
-        let mut bytes = fs::read(&path).ok()?;
+        self.read(&self.path(url, channel)?)
+    }
+
+    /// The copy of original `url` that builds before the originals' budget
+    /// saved under a plain name.
+    pub(super) fn get_legacy(&self, url: &Url, channel: Option<&str>) -> Option<(String, Vec<u8>)> {
+        self.read(&self.named(url, channel, "")?)
+    }
+
+    fn read(&self, path: &Path) -> Option<(String, Vec<u8>)> {
+        let mut bytes = fs::read(path).ok()?;
         let split = bytes.iter().position(|&b| b == b'\n')?;
         let kind = std::str::from_utf8(&bytes[..split]).ok()?.to_owned();
         bytes.drain(..=split);
-        let stale = fs::metadata(&path)
+        let stale = fs::metadata(path)
             .and_then(|meta| meta.modified())
             .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > TOUCH_AFTER));
         if stale {
             let _ = fs::File::options()
                 .write(true)
-                .open(&path)
+                .open(path)
                 .and_then(|file| file.set_modified(SystemTime::now()));
         }
         Some((kind, bytes))

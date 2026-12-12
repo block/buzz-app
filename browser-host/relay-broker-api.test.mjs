@@ -1035,6 +1035,30 @@ test("media proxy reads a variant again while the relay builds it", async () => 
   }
 });
 
+test("media proxy reads other unavailable media once", async () => {
+  const reads = [
+    [`${fixtureRelayUrl}/media/${blob}.png`, {}],
+    [`${fixtureRelayUrl}/media/${blob}.thumb.webp`, {}],
+    [`${fixtureRelayUrl}/media/${blob}.emoji.webp`, { Range: "bytes=0-" }],
+  ];
+  const h = await harness(
+    () =>
+      new Response("busy", { status: 503, headers: { "Retry-After": "1" } }),
+  );
+  try {
+    for (const [url, headers] of reads) {
+      const response = await fetch(
+        `${h.base}/api/relay/media?url=${encodeURIComponent(url)}`,
+        { headers },
+      );
+      expect(response.status).toBe(503);
+    }
+    expect(h.calls.map((call) => call.url)).toEqual(reads.map(([url]) => url));
+  } finally {
+    await h.close();
+  }
+});
+
 test("media proxy accepts only the media URLs the native proxy accepts", async () => {
   const relayHost = new URL(fixtureRelayUrl).host;
   const scheme = new URL(fixtureRelayUrl).protocol;

@@ -1996,12 +1996,49 @@ fn js_signs_emoji_sets_but_never_blossom_tokens() {
 fn variant_server(
     statuses: &'static [&'static str],
 ) -> (Url, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let mut variant_reads = 0;
+    recording_server(move |path| {
+        let variant =
+            path.ends_with(".thumb.webp") || BUILT_VARIANTS.iter().any(|name| path.ends_with(name));
+        if !variant {
+            return http_response("200 OK", served_kind(path), "jpeg");
+        }
+        let status = statuses[variant_reads.min(statuses.len() - 1)];
+        variant_reads += 1;
+        let body = if status.starts_with("200") {
+            "webp"
+        } else {
+            ""
+        };
+        http_response(status, "image/webp", body)
+    })
+}
+
+fn served_kind(path: &str) -> &'static str {
+    match path.rsplit_once('.').map(|(_, ext)| ext) {
+        Some("svg") => "image/svg+xml",
+        Some("pdf") => "application/pdf",
+        Some("mp4") => "video/mp4",
+        _ => "image/jpeg",
+    }
+}
+
+fn http_response(status: &str, kind: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// Answers each request with `respond(path)` and records the paths in order.
+fn recording_server(
+    mut respond: impl FnMut(&str) -> String + Send + 'static,
+) -> (Url, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
     let paths = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen = paths.clone();
     std::thread::spawn(move || {
-        let mut variant_reads = 0;
         for socket in listener.incoming() {
             let mut socket = socket.unwrap();
             let mut bytes = Vec::new();
@@ -2016,25 +2053,7 @@ fn variant_server(
                 .nth(1)
                 .unwrap()
                 .to_owned();
-            let variant = path.ends_with(".thumb.webp")
-                || BUILT_VARIANTS.iter().any(|name| path.ends_with(name));
-            let response = if variant {
-                let status = statuses[variant_reads.min(statuses.len() - 1)];
-                variant_reads += 1;
-                if status.starts_with("200") {
-                    format!("HTTP/1.1 {status}\r\nContent-Type: image/webp\r\nContent-Length: 4\r\nConnection: close\r\n\r\nwebp")
-                } else {
-                    format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                }
-            } else {
-                let kind = match path.rsplit_once('.').map(|(_, ext)| ext) {
-                    Some("svg") => "image/svg+xml",
-                    Some("pdf") => "application/pdf",
-                    Some("mp4") => "video/mp4",
-                    _ => "image/jpeg",
-                };
-                format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: 4\r\nConnection: close\r\n\r\njpeg")
-            };
+            let response = respond(&path);
             seen.lock().unwrap().push(path);
             socket.write_all(response.as_bytes()).unwrap();
         }
@@ -2110,6 +2129,25 @@ async fn a_variant_being_built_is_read_again_instead_of_the_original() {
     assert_eq!(response.body(), b"webp");
     assert_eq!(served, base.join(&emoji).unwrap());
     assert_eq!(*paths.lock().unwrap(), [emoji.clone(), emoji]);
+}
+
+#[tokio::test]
+async fn only_a_variant_being_built_is_read_again() {
+    let (base, paths) =
+        recording_server(|_| http_response("503 Service Unavailable", "text/plain", ""));
+    let hash = "a".repeat(64);
+    let reads = [
+        (format!("/media/{hash}.png"), None),
+        (format!("/media/{hash}.thumb.webp"), None),
+        (format!("/media/{hash}.emoji.webp"), Some((0, 3))),
+    ];
+    for (path, range) in &reads {
+        let url = base.join(path).unwrap();
+        let read = serve_media(&IdentityHost::fixture(), None, url, *range).await;
+        assert_eq!(read.err(), Some(503));
+    }
+    let expected: Vec<_> = reads.into_iter().map(|(path, _)| path).collect();
+    assert_eq!(*paths.lock().unwrap(), expected);
 }
 
 #[tokio::test]
@@ -2209,7 +2247,7 @@ fn native_downloads_only_accept_authenticated_media_urls() {
 }
 
 #[test]
-fn native_downloads_accept_a_variant_naming_its_own_original() {
+fn native_downloads_of_a_variant_take_the_original_it_names() {
     let hash = "a".repeat(64);
     let encode = |url: &str| {
         percent_encoding::utf8_percent_encode(url, percent_encoding::NON_ALPHANUMERIC).to_string()
@@ -2223,9 +2261,15 @@ fn native_downloads_accept_a_variant_naming_its_own_original() {
         ))
         .map(String::from)
     };
+    let original = format!("https://relay.test/media/{hash}.gif");
+    assert_eq!(download(&original), Some(original.clone()));
     assert_eq!(
-        download(&format!("https://relay.test/media/{hash}.gif")).as_deref(),
-        Some(emoji.as_str())
+        download_target(&format!(
+            "buzz-media://localhost/{}?channel=c",
+            encode(&emoji)
+        ))
+        .map(String::from),
+        Some(emoji.clone())
     );
     assert_eq!(
         download(&format!("https://other.test/media/{hash}.gif")),
@@ -2594,23 +2638,62 @@ async fn saved_images_are_served_without_a_relay_read_until_cleared() {
 }
 
 #[tokio::test]
-async fn a_variant_read_uses_the_original_an_older_build_saved() {
+async fn an_unreachable_variant_shows_the_original_an_older_build_saved() {
     let dir = tempfile::tempdir().unwrap();
     let cache = MediaCache::new(Some(dir.path().into()));
     let host = IdentityHost::fixture();
-    let (base, paths) = variant_server(&["503 Service Unavailable"]);
+    let (online, _) = variant_server(&["200 OK"]);
+    let offline = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap()
+    };
     let hash = "a".repeat(64);
-    let original = base.join(&format!("/media/{hash}.gif")).unwrap();
-    let emoji = base.join(&format!("/media/{hash}.emoji.webp")).unwrap();
-    cache
-        .put(&original, None, cache.ticket(), "image/gif", b"saved gif")
-        .unwrap();
-    let response = cached_media(&cache, &host, None, image(emoji, Some(original)))
-        .await
-        .unwrap();
+    for base in [&online, &offline] {
+        let original = base.join(&format!("/media/{hash}.gif")).unwrap();
+        cache
+            .put(
+                &original,
+                Some("c"),
+                cache.ticket(),
+                "image/gif",
+                b"saved gif",
+            )
+            .unwrap();
+    }
+    // Released builds name every file `digest(url)`, with no `.original`.
+    for entry in files_under(dir.path()) {
+        if let Some(plain) = entry.to_str().unwrap().strip_suffix(".original") {
+            std::fs::rename(&entry, plain).unwrap();
+        }
+    }
+    let read = |base: &Url| {
+        let request = MediaRequest {
+            channel: Some("c".into()),
+            ..image(
+                base.join(&format!("/media/{hash}.emoji.webp")).unwrap(),
+                Some(base.join(&format!("/media/{hash}.gif")).unwrap()),
+            )
+        };
+        cached_media(&cache, &host, None, request)
+    };
+    let response = read(&offline).await.unwrap();
     assert_eq!(response.body(), b"saved gif");
     assert_eq!(response.headers()["content-type"], "image/gif");
-    assert!(paths.lock().unwrap().is_empty());
+    assert_eq!(read(&online).await.unwrap().body(), b"webp");
+}
+
+fn files_under(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .flat_map(|entry| {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files_under(&path)
+            } else {
+                vec![path]
+            }
+        })
+        .collect()
 }
 
 #[test]

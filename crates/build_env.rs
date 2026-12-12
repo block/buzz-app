@@ -1,13 +1,15 @@
 use std::{collections::BTreeMap, path::Path};
 
-// Watch .env.local for Cargo rebuilds. In CI (CI=true), skip watching an absent
-// .env.local so Cargo does not treat a missing path as permanently dirty and
-// recompile on every invocation. Locally, always watch it so a newly created
-// .env.local triggers a rebuild.
+/// Watches .env.local and avoids marking an absent file dirty on every build.
 #[cfg_attr(test, allow(dead_code))]
 pub fn watch_local_env(path: &Path) {
+    const PRESENCE: &str = "BUZZ_DESKTOP_DEV_ENV_LOCAL";
     println!("cargo:rerun-if-env-changed=CI");
-    if path.exists() || std::env::var("CI").as_deref() != Ok("true") {
+    println!("cargo:rerun-if-env-changed={PRESENCE}");
+    // Direct builds outside CI still need to notice when .env.local is created.
+    let skip_missing = std::env::var("CI").as_deref() == Ok("true")
+        || std::env::var(PRESENCE).as_deref() == Ok("missing");
+    if !skip_missing || !matches!(path.try_exists(), Ok(false)) {
         println!("cargo:rerun-if-changed={}", path.display());
     }
 }

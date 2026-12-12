@@ -5424,6 +5424,26 @@ it("leaves duplicate mentions and their positions unchanged for the same recipie
   expect(h.draft().recipients).toHaveLength(3);
 });
 
+it("removes every mention of a recipient from the draft as one undo step", () => {
+  const first = { pubkey: "a".repeat(64), name: "Honey" };
+  const second = { pubkey: "b".repeat(64), name: "Mary Jane" };
+  const text = "ask @Honey about @Mary Jane and @Honey";
+  const h = mount({
+    text,
+    recipients: [
+      { ...first, start: 4, end: 10 },
+      { ...second, start: 17, end: 27 },
+      { ...first, start: 32, end: 38 },
+    ],
+  });
+  act(() => h.input.removeRecipient(first.pubkey));
+  expect(h.input).toHaveValue("ask about @Mary Jane and ");
+  expect(h.draft().recipients).toMatchObject([{ pubkey: second.pubkey }]);
+  act(() => h.input.undo(false));
+  expect(h.input).toHaveValue(text);
+  expect(h.draft().recipients).toHaveLength(3);
+});
+
 it("keeps retained recipients in place while adding and removing others", () => {
   const first = { pubkey: "a".repeat(64), name: "Honey" };
   const second = { pubkey: "b".repeat(64), name: "Mary Jane" };

@@ -1454,6 +1454,33 @@ export function EditableInput({
       editor.focus();
       return true;
     };
+    /** Deletes each mention of a matching recipient with one space after it,
+     * last first so earlier positions hold. */
+    const deleteMentions = (
+      tr: Transaction,
+      source: ReturnType<typeof projection>,
+      remove: (pubkey: string) => boolean,
+    ) => {
+      for (const person of [...source.draft.recipients].reverse()) {
+        if (!remove(person.pubkey)) continue;
+        const end =
+          person.end + (source.draft.text[person.end] === " " ? 1 : 0);
+        tr.delete(source.position(person.start), source.position(end, -1));
+      }
+    };
+    /** The chip's X: the mention leaves the draft, not just its tag. */
+    const removeRecipient = (pubkey: string) => {
+      if (!editable() || composing.current || editor.composing) return;
+      const tr = closeHistory(editor.state.tr);
+      deleteMentions(tr, projection(), (key) => key === pubkey);
+      if (!tr.docChanged) return;
+      tr.setSelection(editor.state.selection.map(tr.doc, tr.mapping));
+      if (editor.state.storedMarks)
+        tr.setStoredMarks(
+          tr.selection.$from.parent.type.allowedMarks(editor.state.storedMarks),
+        );
+      editor.dispatch(tr);
+    };
     const replaceRecipients = (recipients: readonly MentionRecipient[]) => {
       if (!editable() || composing.current || editor.composing) return false;
       const source = projection();
@@ -1468,12 +1495,7 @@ export function EditableInput({
         return true;
       const added = recipients.filter((person) => !existing.has(person.pubkey));
       const tr = closeHistory(editor.state.tr);
-      for (const person of [...source.draft.recipients].reverse()) {
-        if (requested.has(person.pubkey)) continue;
-        const end =
-          person.end + (source.draft.text[person.end] === " " ? 1 : 0);
-        tr.delete(source.position(person.start), source.position(end, -1));
-      }
+      deleteMentions(tr, source, (pubkey) => !requested.has(pubkey));
       if (added.length) {
         const at = Selection.atStart(tr.doc).from;
         const code = tr.doc.resolve(at).parent.type.spec.code;
@@ -3470,29 +3492,7 @@ export function EditableInput({
       },
       editLink: { configurable: true, value: editLink },
       insertQuote: { configurable: true, value: insertQuote },
-      removeRecipient: {
-        configurable: true,
-        value: (pubkey: string) => {
-          if (!editable()) return;
-          const tr = closeHistory(editor.state.tr);
-          editor.state.doc.descendants((node, pos) => {
-            if (
-              node.type.name === "token" &&
-              node.attrs.recipient?.pubkey === pubkey
-            )
-              tr.setNodeMarkup(pos, undefined, {
-                ...node.attrs,
-                recipient: null,
-              });
-            const mark = composerSchema.marks.recipient.isInSet(node.marks);
-            if (mark?.attrs.pubkey === pubkey)
-              tr.removeMark(pos, pos + node.nodeSize, mark);
-          });
-          if (editor.state.storedMarks)
-            tr.setStoredMarks(editor.state.storedMarks);
-          editor.dispatch(tr);
-        },
-      },
+      removeRecipient: { configurable: true, value: removeRecipient },
       undo: { configurable: true, value: historyCommand },
       checkpoint: {
         configurable: true,

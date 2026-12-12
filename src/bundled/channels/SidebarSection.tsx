@@ -52,7 +52,6 @@ import {
   useSidebarUnreadsFirst,
 } from "./SidebarUnreadsFirst";
 import { SidebarCardFrame } from "./SidebarCardFrame";
-import { SidebarSectionSubnav, useSidebarSubnav } from "./SidebarSectionSubnav";
 import styles from "./Channels.module.css";
 
 export function SidebarSection({
@@ -69,6 +68,7 @@ export function SidebarSection({
   createSection,
   newMessage,
   sort,
+  includeChannelMessages,
   sortModifiers,
   filter,
   hiddenChannels,
@@ -118,6 +118,9 @@ export function SidebarSection({
     | { available: boolean; open: (trigger: HTMLButtonElement) => void }
     | undefined;
   sort?: SidebarViewSort | undefined;
+  includeChannelMessages?:
+    | { on: boolean; set: (on: boolean) => void }
+    | undefined;
   sortModifiers?: readonly SidebarViewSortModifier[] | undefined;
   /** Showing only conversations active within a window. */
   filter?: SidebarViewFilter | undefined;
@@ -210,8 +213,6 @@ export function SidebarSection({
       setRemoving(false);
     }
   };
-  const subnav = useSidebarSubnav();
-  const inSubnav = subnav?.card === sectionKey;
   const titleLabel = (
     <span className={styles.sectionLabel}>
       {sectionKey === "starred" ? (
@@ -236,7 +237,6 @@ export function SidebarSection({
           onOpenChange={(next, { reason, event }) => {
             closedWithPointerToggle.current =
               !next &&
-              !inSubnav &&
               reason === "trigger-press" &&
               event instanceof MouseEvent &&
               event.detail > 0 &&
@@ -270,6 +270,7 @@ export function SidebarSection({
               title={title}
               sort={sort}
               unreadsFirst={unreadsFirstChoice}
+              includeChannelMessages={includeChannelMessages}
               sortModifiers={sortModifiers}
               filter={filter}
               hidden={
@@ -458,14 +459,14 @@ export function SidebarSection({
       dropTarget={dropTarget}
       dropEdge={dropEdge}
       dragging={dragging}
-      menuOpen={menuOpen && !inSubnav}
+      menuOpen={menuOpen}
     >
       <NavigationSectionHeading
         disclosure
         revealActions
-        actions={inSubnav ? undefined : headingActions}
+        actions={headingActions}
       >
-        {nameEditor && !inSubnav ? (
+        {nameEditor ? (
           nameEditor
         ) : (
           <details open={open}>
@@ -539,25 +540,6 @@ export function SidebarSection({
           <div>{children}</div>
         )}
       </div>
-      {heightScope && open && (
-        <SidebarSectionSubnav
-          card={sectionKey}
-          title={title}
-          label={titleLabel}
-          actions={inSubnav ? headingActions : undefined}
-          editor={inSubnav ? nameEditor : undefined}
-        >
-          {display === "icons" ? (
-            <div className={styles.cardTiles} data-card-display="icons">
-              <SidebarCardDisplayContext.Provider value="icons">
-                {children}
-              </SidebarCardDisplayContext.Provider>
-            </div>
-          ) : (
-            children
-          )}
-        </SidebarSectionSubnav>
-      )}
     </SidebarCardFrame>
   );
 }
@@ -574,7 +556,6 @@ function ResizableRows({
   children: ReactNode;
 }) {
   const [size, resize, toggle, tidy] = useSidebarCardSize(scope, card);
-  const subnav = useSidebarSubnav();
   return (
     <SidebarCardResize
       label={label}
@@ -582,8 +563,6 @@ function ResizableRows({
       onResize={resize}
       onToggle={toggle}
       tidy={tidy}
-      onSeeMore={subnav && ((opener) => subnav.show(card, opener))}
-      away={subnav?.card === card}
     >
       {children}
     </SidebarCardResize>

@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -12,7 +13,7 @@ import {
 import { readView, subscribeView, writeView } from "../../shared/view-state";
 import { EducationHint } from "../../shared/design-system/ui/EducationHint";
 import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
-import { CaretRightIcon } from "../../shared/design-system/icons";
+import { CaretDownIcon, CaretUpIcon } from "../../shared/design-system/icons";
 import { needsYou } from "./conversation-rows";
 import styles from "./Channels.module.css";
 import {
@@ -173,12 +174,10 @@ export function useSidebarCardSize(scope: string, card: string) {
  */
 export function SidebarCardResize({
   label,
-  size,
+  size: savedSize,
   onResize,
   onToggle,
   tidy,
-  onSeeMore,
-  away = false,
   children,
 }: {
   label: string;
@@ -191,21 +190,14 @@ export function SidebarCardResize({
   /** Set while the card is full only until the tour is answered: it may trim,
    * or be kept full. */
   tidy?: { key: string; keep(): void } | undefined;
-  /** Show every conversation, from "See all" under the last one that shows. */
-  onSeeMore?: ((opener: HTMLElement) => void) | undefined;
-  /**
-   * The rows show elsewhere (the open card), so they render only there: the
-   * card holds its place, and what it shows, until they come back.
-   */
-  away?: boolean;
   children: ReactNode;
 }) {
+  const rowsId = useId();
   const list = useRef<HTMLDivElement>(null);
-  // While the rows are away the card keeps the height it had, and nothing
-  // re-measures the empty rows.
-  const [heldHeight, setHeldHeight] = useState(0);
-  const isAway = useRef(away);
-  isAway.current = away;
+  const disclosure = useRef<HTMLButtonElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const size = expanded ? ALL : savedSize;
+  const disclosureChange = useRef(false);
   const handle = useRef<HTMLHRElement>(null);
   const stop = useRef<() => void>(undefined);
   // This card, as the owner of space held at the end of the sidebar's list.
@@ -239,10 +231,10 @@ export function SidebarCardResize({
   // The card's last row: unreads past the edge take it from See all until
   // they show.
   const action =
-    waiting.count > 0
+    !expanded && waiting.count > 0
       ? "unread"
-      : onSeeMore && shown < count
-        ? "see-all"
+      : expanded || shown < count
+        ? "disclosure"
         : undefined;
   // The last row had focus when its action changed or went away (its last
   // unread was read elsewhere, or a new one arrived): focus moves to the grip
@@ -304,7 +296,15 @@ export function SidebarCardResize({
   // more or fewer rows retires the tip; hovering, a plain click, or a
   // double-click or drag that changes nothing does not.
   const learned = () => seen?.mark(gripTipKey);
+  const resize = (next: number) => {
+    setExpanded(false);
+    onResize(next);
+  };
   const toggle = () => {
+    if (expanded) {
+      setExpanded(false);
+      return;
+    }
     if (shown < count || (size === ALL && trims > 0)) learned();
     onToggle();
   };
@@ -312,19 +312,35 @@ export function SidebarCardResize({
   // re-wrap or first get a size (a card opened after starting closed). Only
   // the grip saves a size; settling never does.
   useLayoutEffect(() => {
-    // A new size (not a first render) glides, such as the tour's trim.
-    const glide = saved.current !== size;
+    const previousSize = saved.current;
     saved.current = size;
-    if (list.current && !stop.current && !away)
-      apply(list.current, size, glide);
-  }, [size, apply, away]);
+    const rows = list.current;
+    if (!rows || stop.current) return;
+    const fromDisclosure = disclosureChange.current;
+    disclosureChange.current = false;
+    const firstNew =
+      fromDisclosure && expanded
+        ? rows.querySelector<HTMLElement>("[data-card-clipped] button")
+        : null;
+    // The disclosure keeps the newly revealed rows at the old edge immediately.
+    // Saved resizing still glides onto the new size.
+    const glide = !fromDisclosure && previousSize !== size;
+    if (fromDisclosure && !expanded) {
+      const target = disclosure.current ?? handle.current;
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView?.({ block: "nearest" });
+      return;
+    }
+    apply(rows, size, glide);
+    firstNew?.focus({ preventScroll: true });
+  }, [size, apply, expanded]);
   // A row held in view (one just moved here) pins in the same commit, before
   // the sidebar's own layout effects move focus to it: an inert row can't
   // take focus. The observer below covers everything else.
   const held = useRef<Element | null>(null);
   useLayoutEffect(() => {
     const rows = list.current;
-    if (isAway.current || !rows || rows.closest("[hidden]")) return;
+    if (!rows || rows.closest("[hidden]")) return;
     const next = rows.querySelector(HELD);
     if (next === held.current) return;
     held.current = next;
@@ -357,7 +373,6 @@ export function SidebarCardResize({
         }
     };
     const update = () => {
-      if (isAway.current) return;
       // A hidden row is still watched, so showing it again re-measures.
       track(rows.querySelectorAll("[data-card-row]"));
       setCount(cardRows(rows).length);
@@ -417,11 +432,11 @@ export function SidebarCardResize({
       <div className={styles.cardBody} data-card-body="">
         <div
           ref={list}
+          id={rowsId}
           className={styles.cardRows}
           data-card-rows=""
-          style={away ? { height: heldHeight } : undefined}
         >
-          {away ? null : children}
+          {children}
         </div>
         {/* Outside the clipped rows, so it follows the edge as the card
             resizes and always ends the card while some don't show. Unreads
@@ -443,21 +458,37 @@ export function SidebarCardResize({
                   if (!rows) return;
                   // Open just far enough to show the lowest one.
                   const next = waiting.lowest + 1;
-                  onResize(next >= cardRows(rows).length ? ALL : next);
+                  resize(next >= cardRows(rows).length ? ALL : next);
                   // From the keyboard, keep focus on the card as the row goes.
                   if (event.detail === 0) handle.current?.focus();
                 }}
               />
             ) : (
               <NavigationItem
-                key="see-all"
-                label="See all"
-                aria-label={`See all in ${label}, ${count} conversations`}
-                trailing={<CaretRightIcon size="1rem" aria-hidden="true" />}
+                key="disclosure"
+                ref={disclosure}
+                label={expanded ? "Show less" : "See all"}
+                aria-label={
+                  expanded
+                    ? `Show less in ${label}`
+                    : `See all in ${label}, ${count} conversations`
+                }
+                aria-controls={rowsId}
+                aria-expanded={expanded}
+                trailing={
+                  expanded ? (
+                    <CaretUpIcon size="1rem" aria-hidden="true" />
+                  ) : (
+                    <CaretDownIcon size="1rem" aria-hidden="true" />
+                  )
+                }
                 {...focusRow}
-                onClick={(event) => {
-                  setHeldHeight(list.current?.offsetHeight ?? 0);
-                  onSeeMore?.(event.currentTarget);
+                onClick={() => {
+                  // Reclip before rendering the collapsed footer so its
+                  // button stays mounted when there are still rows to reveal.
+                  if (expanded && list.current) apply(list.current, savedSize);
+                  disclosureChange.current = true;
+                  setExpanded(!expanded);
                 }}
               />
             )}
@@ -474,7 +505,7 @@ export function SidebarCardResize({
           content={
             shown < count
               ? "Drag to resize · Double-click to expand"
-              : size === ALL && trims > 0
+              : expanded || (size === ALL && trims > 0)
                 ? "Drag to resize · Double-click to collapse"
                 : "Drag to resize"
           }
@@ -524,7 +555,7 @@ export function SidebarCardResize({
               if (through(ends, current) === target) return apply(rows, size);
               committed.current = Math.min(target, ends.length);
               learned();
-              onResize(target);
+              resize(target);
             }}
             onPointerDown={(event) => {
               const rows = list.current;
@@ -631,7 +662,7 @@ export function SidebarCardResize({
                 if (target === size || Math.min(target, count) === shown)
                   return apply(rows, size);
                 learned();
-                onResize(target);
+                resize(target);
               };
               stop.current = () => {
                 stop.current = undefined;

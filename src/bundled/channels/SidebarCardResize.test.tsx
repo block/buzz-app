@@ -50,10 +50,8 @@ function Card({
   marks = {},
   open,
   held,
-  onSeeMore,
 }: {
   rows: number;
-  onSeeMore?: () => void;
   /** The row of the open conversation. */
   open?: number;
   /** The row just moved into the card. */
@@ -70,7 +68,6 @@ function Card({
         size={size}
         onResize={resize}
         onToggle={toggle}
-        onSeeMore={onSeeMore}
       >
         {Array.from({ length: rows }, (_, index) => `Row ${index}`).map(
           (row) => (
@@ -324,13 +321,7 @@ it("counts unread that waits on you past the edge, and opens to the lowest", () 
 });
 
 it("opens only as far as the lowest unread that waits on you, then gives See all back", () => {
-  render(
-    <Card
-      rows={6}
-      marks={{ 3: "mention", 5: "channel" }}
-      onSeeMore={() => {}}
-    />,
-  );
+  render(<Card rows={6} marks={{ 3: "mention", 5: "channel" }} />);
   const list = layOut();
   const grip = screen.getByRole("separator", { name: "Resize Work" });
   for (const _ of [1, 2, 3]) fireEvent.keyDown(grip, { key: "ArrowUp" });
@@ -421,14 +412,12 @@ it("hands focus to the grip when a focused unread row goes because its unread wa
 });
 
 it("never hands a focused unread row's focus to See all when it takes the row back", async () => {
-  const { rerender } = render(
-    <Card rows={5} marks={{ 3: "mention" }} onSeeMore={() => {}} />,
-  );
+  const { rerender } = render(<Card rows={5} marks={{ 3: "mention" }} />);
   layOut();
   const grip = screen.getByRole("separator", { name: "Resize Work" });
   for (const _ of [1, 2]) fireEvent.keyDown(grip, { key: "ArrowUp" });
   screen.getByRole("button", { name: "1 more unread in Work" }).focus();
-  rerender(<Card rows={5} onSeeMore={() => {}} />);
+  rerender(<Card rows={5} />);
   await act(async () => {});
   expect(
     screen.getByRole("button", { name: /^See all in Work/ }),

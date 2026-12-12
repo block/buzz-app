@@ -133,16 +133,21 @@ export function validateUploadResult(
 /** A file's name as relay filename metadata takes it: a basename capped at
  * 255 UTF-8 bytes. */
 export function attachmentName(file: string) {
+  const encoder = new TextEncoder();
+  const clean = Array.from(file, (char) =>
+    !safeAttachmentName(char) || char === "/" || char === "\\" ? " " : char,
+  ).join("");
+  // A capped name keeps its extension, which says how receivers read the
+  // file: a converted `.m4a` plays as audio rather than as a blank video.
+  const extension = /\.[A-Za-z0-9]{1,10}$/.exec(clean)?.[0] ?? "";
   let name = "";
-  let bytes = 0;
-  for (const char of file) {
-    const clean =
-      !safeAttachmentName(char) || char === "/" || char === "\\" ? " " : char;
-    bytes += new TextEncoder().encode(clean).length;
+  let bytes = encoder.encode(extension).length;
+  for (const char of clean.slice(0, clean.length - extension.length)) {
+    bytes += encoder.encode(char).length;
     if (bytes > 255) break;
-    name += clean;
+    name += char;
   }
-  return name.trim() || "File";
+  return `${name}${extension}`.trim() || "File";
 }
 /** An uploaded file's Markdown link: inline media embeds, others link. */
 export function attachmentMarkdown(

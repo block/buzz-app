@@ -313,6 +313,7 @@ it("keeps filename metadata within the relay basename and UTF-8 byte rules", () 
   for (const name of [
     "folder/name\\other\u0085.pdf",
     "📎".repeat(100),
+    `${"音".repeat(90)}.m4a`,
     " /\\\u0085 ",
   ]) {
     const result = attachmentMessage("", [{ ...descriptor, name }], origin);
@@ -324,6 +325,7 @@ it("keeps filename metadata within the relay basename and UTF-8 byte rules", () 
     expect(value).not.toContain("/");
     expect(value).not.toContain("\\");
     expect(value).not.toContain("\u0085");
+    if (name.endsWith(".m4a")) expect(value).toMatch(/^音+\.m4a$/);
   }
 });
 

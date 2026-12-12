@@ -536,7 +536,11 @@ jobs:
     # minutes, a 12.3-minute median job, and slower runners hit this deadline
     # with every test passing; at eleven it sums 17.8 minutes, a projected
     # 10.5-minute job.
-    timeout-minutes: 15
+    # Main pushes, bot PRs and forks run on standard runners, where Chromium
+    # shards 7, 8 and 11 still reach 15 minutes with every finished test
+    # passing (8/11 timed out in 11 of 27 main runs). Give those runners 25
+    # minutes; large runners keep 15.
+    timeout-minutes: ${{ matrix.runner_class == 'large' && 15 || 25 }}
     strategy:
       fail-fast: false
       matrix:

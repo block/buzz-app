@@ -28,6 +28,17 @@ import { foldProfiles } from "./profiles";
 import type { Priority, RelayReader } from "./reader";
 import { archiveHides, type IdentityArchives } from "./identity-archives";
 
+type ProfileReadOptions = {
+  withStatuses?: boolean;
+  live?: boolean;
+  /** Tag the evictions caused by the new profile pages this read starts. */
+  evictionSource?: string;
+};
+type ProfileEviction = Readonly<{
+  revision: number;
+  source: string | undefined;
+}>;
+
 /** Shared profile reads for any feature, independent of channel history. */
 export interface ProfileQueries {
   snapshot(): ReadonlyMap<string, Profile>;
@@ -43,7 +54,7 @@ export interface ProfileQueries {
   ensure(
     ids: readonly string[],
     priority?: Priority,
-    options?: { withStatuses?: boolean; live?: boolean },
+    options?: ProfileReadOptions,
   ): Promise<void>;
   /** The winning signed kind 0 retained for one identity, for provenance checks. */
   event?(pubkey: string): RelayEvent | undefined;
@@ -71,6 +82,9 @@ export interface ProfileQueries {
    * cancels background reads. A response that never fit does not signal a
    * loss: rereading it immediately would not create room. */
   evictions?(): number;
+  /** Recent loss of a published profile, in evictions() units. A source tags
+   * losses caused by that caller's read, not concurrent publications. */
+  eviction?(pubkey: string): ProfileEviction | undefined;
   /** Counts background batches cancelled when a reservation shrinks. Lets
    * readers distinguish an interrupted read from cache churn after a reply. */
   cancelledReads?(): number;
@@ -170,6 +184,7 @@ export function createProfileDirectory(
     // The release count when it was asked for; a shrink cancels a background
     // read once a release follows.
     readonly releases: number;
+    evictionSource: string | undefined;
   };
   const pending = new Map<string, Batch>();
   // The batch each read attempt's signal belongs to, so the session's accept
@@ -178,6 +193,10 @@ export function createProfileDirectory(
   // Count cache losses consumers could have seen, not every internal eviction.
   let evictions = 0;
   let lastCacheEvictions = 0;
+  // Background pages can share a publication. Remember causes at insertion,
+  // then report only losses of profiles that readers had actually seen.
+  const lossSources = new Map<string, string>();
+  const losses = new Map<string, ProfileEviction>();
   // Background reads a shrink cancelled; counted with evictions.
   let cancelled = 0;
   // Reservations released so far.
@@ -247,17 +266,30 @@ export function createProfileDirectory(
     if (folded && !closed) publish(true);
   }
   function accept(incoming: readonly RelayEvent[], read?: AbortSignal) {
-    take(incoming, !!read && attempts.get(read)?.priority === "background");
+    const batch = read && attempts.get(read);
+    take(incoming, batch?.priority === "background", batch?.evictionSource);
   }
-  function take(incoming: readonly RelayEvent[], fold: boolean) {
+  function take(
+    incoming: readonly RelayEvent[],
+    fold: boolean,
+    evictionSource?: string,
+  ) {
     if (closed) return;
     let changed = false;
     const attested: Promise<boolean>[] = [];
+    const recordLoss =
+      evictionSource === undefined
+        ? undefined
+        : (id: string) => {
+            if (loaded.has(id)) lossSources.set(id, evictionSource);
+          };
     for (const event of incoming) {
       if (event.kind !== 0) continue;
       const previous = events.peek(event.pubkey);
       if (newer(previous, event) === previous) continue;
-      events.set(event.pubkey, event);
+      // If it came back before publish, a later loss gets its own cause.
+      lossSources.delete(event.pubkey);
+      events.set(event.pubkey, event, undefined, recordLoss);
       absent.delete(event.pubkey);
       if (hasEventProof(event))
         attested.push(
@@ -341,8 +373,20 @@ export function createProfileDirectory(
     ]);
     let lostProfiles = 0;
     if (events.evictions !== lastCacheEvictions) {
-      for (const id of loaded) if (!next.has(id)) lostProfiles++;
-      evictions += lostProfiles;
+      for (const id of loaded) {
+        if (next.has(id)) continue;
+        lostProfiles++;
+        losses.delete(id);
+        losses.set(id, {
+          revision: ++evictions + cancelled,
+          source: lossSources.get(id),
+        });
+      }
+      for (const id of losses.keys()) {
+        if (losses.size <= PROFILE_CACHE_MAX) break;
+        losses.delete(id);
+      }
+      lossSources.clear();
       lastCacheEvictions = events.evictions;
     }
     loaded = new Set(next.keys());
@@ -583,6 +627,7 @@ export function createProfileDirectory(
     refresh = false,
     withStatuses: boolean | ReadonlySet<string> = false,
     promote = true,
+    evictionSource?: string,
   ) {
     if (closed) throw new DOMException("Session closed", "AbortError");
     const unique = [...new Set(ids)];
@@ -641,6 +686,7 @@ export function createProfileDirectory(
         refresh,
         cancel: new AbortController(),
         releases,
+        evictionSource,
         work: Promise.resolve(),
       };
       batch.work = retryRead(
@@ -668,7 +714,7 @@ export function createProfileDirectory(
           const profiles = result.filter((event) =>
             authors.includes(event.pubkey),
           );
-          take(profiles, fold);
+          take(profiles, fold, batch.evictionSource);
           // A page at the limit may have left out authors who do have one.
           if (result.length < PROFILE_PAGE)
             missed(
@@ -726,6 +772,8 @@ export function createProfileDirectory(
     controller = new AbortController();
     pending.clear();
     absent.clear();
+    lossSources.clear();
+    losses.clear();
     events.clear();
     verified?.clear();
     unnamed = new Set();
@@ -817,17 +865,25 @@ export function createProfileDirectory(
     ensure: (
       ids: readonly string[],
       priority?: Priority,
-      options?: { withStatuses?: boolean; live?: boolean },
+      options?: ProfileReadOptions,
     ) =>
       options?.live
         ? ensureLive(ids, options.withStatuses === true)
-        : ensure(ids, priority, false, options?.withStatuses),
+        : ensure(
+            ids,
+            priority,
+            false,
+            options?.withStatuses,
+            true,
+            options?.evictionSource,
+          ),
     event: (pubkey: string) => events.peek(pubkey),
     unnamed: () => unnamed,
     generation: () => generation,
     reserve,
     limit: () => opened,
     evictions: () => evictions + cancelled,
+    eviction: (pubkey: string) => losses.get(pubkey),
     cancelledReads: () => cancelled,
     verifiedAuthority: () => verified?.authority(),
     verifiedChecked: () => publishedVerifiedChecked,

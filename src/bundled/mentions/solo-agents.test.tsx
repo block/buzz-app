@@ -5751,21 +5751,28 @@ function rosterFixture(
       people: () => new Promise<DirectoryPage>(() => {}),
     },
   } as unknown as RelaySession;
-  const mount = (channelId = "parent") =>
+  const publish = vi.fn((_result: CompletionResult) => false as const);
+  const mount = (channelId = "parent", query = "jo") =>
     render(
       <MentionCompletion
         session={session}
         scope="space-test"
         channelId={channelId}
-        observation={{ revision: 1, text: "@jo", start: 3, end: 3 }}
-        query={{ start: 0, end: 3, query: "jo" }}
-        publish={vi.fn()}
+        observation={{
+          revision: query.length,
+          text: `@${query}`,
+          start: query.length + 1,
+          end: query.length + 1,
+        }}
+        query={{ start: 0, end: query.length + 1, query }}
+        publish={publish}
       />,
     );
   return {
     reads,
     directory,
     mount,
+    items: () => publish.mock.lastCall?.[0].items,
     requested: () => new Set(reads.flatMap((read) => read.authors)),
     dispose() {
       names.dispose();
@@ -5839,6 +5846,103 @@ it("loads a second large channel's whole roster after the first one's", async ()
     );
     view.unmount();
   } finally {
+    release?.();
+    h.dispose();
+  }
+});
+
+function deferRosterPages() {
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { pending, release };
+}
+
+it("restores a roster name evicted by another view while a name read is pending", async () => {
+  const roster = unsignedProfiles(2, "Jo");
+  const [loaded, pending] = roster;
+  if (!loaded || !pending) throw new Error("Missing test profiles");
+  const hold = deferRosterPages();
+  const h = rosterFixture(
+    roster.map((event) => event.pubkey),
+    [],
+    async (authors) => {
+      if (!authors.includes(pending.pubkey)) return [loaded];
+      await hold.pending;
+      return [pending];
+    },
+  );
+  h.directory.accept([loaded]);
+  let view = h.mount();
+  try {
+    await waitFor(() =>
+      expect(h.reads).toEqual([{ authors: [pending.pubkey] }]),
+    );
+    expect(h.items()).toEqual(
+      expect.arrayContaining([expect.objectContaining({ label: "Jo0" })]),
+    );
+    act(() =>
+      h.directory.accept(unsignedProfiles(PROFILE_CACHE_BASE, "Other ")),
+    );
+    expect(h.directory.queries.snapshot().has(loaded.pubkey)).toBe(false);
+    await act(async () => hold.release());
+    await waitFor(() =>
+      expect(h.items()?.map((item) => item.label)).toContain("Jo0"),
+    );
+    view.unmount();
+    view = h.mount("parent", "jo0");
+    await waitFor(() =>
+      expect(h.items()?.map((item) => item.label)).toContain("Jo0"),
+    );
+    expect(h.reads).toHaveLength(2);
+  } finally {
+    hold.release();
+    view.unmount();
+    h.dispose();
+  }
+});
+
+it("restores names in an equal-size channel after the old channel's read lands late", async () => {
+  const first = unsignedProfiles(1100, "A");
+  const second = unsignedProfiles(1100, "Jo");
+  const byKey = new Map(
+    [...first, ...second].map((event) => [event.pubkey, event]),
+  );
+  const firstKeys = new Set(first.map((event) => event.pubkey));
+  const hold = deferRosterPages();
+  const h = rosterFixture(
+    [...firstKeys],
+    second.map((event) => event.pubkey),
+    async (authors) => {
+      if (authors.some((id) => firstKeys.has(id))) await hold.pending;
+      return authors.flatMap((id) => byKey.get(id) ?? []);
+    },
+  );
+  let release = h.directory.queries.reserve?.(first.length);
+  let view = h.mount();
+  try {
+    await waitFor(() => expect(h.requested().size).toBe(first.length));
+    view.unmount();
+    release?.();
+    release = h.directory.queries.reserve?.(second.length);
+    view = h.mount("second");
+    const allSecondNamesLoaded = () =>
+      second.every((event) => h.directory.queries.snapshot().has(event.pubkey));
+    await waitFor(() => expect(allSecondNamesLoaded()).toBe(true));
+    const evictions = h.directory.queries.evictions?.() ?? 0;
+    const reads = h.reads.length;
+    await act(async () => hold.release());
+    expect(h.directory.queries.evictions?.()).toBeGreaterThan(evictions);
+    expect(h.directory.queries.cancelledReads?.()).toBe(0);
+    await waitFor(() => expect(allSecondNamesLoaded()).toBe(true));
+    expect(h.reads.slice(reads)).toHaveLength(1);
+    expect(h.reads[reads]?.authors).toHaveLength(
+      first.length - PROFILE_CACHE_BASE,
+    );
+  } finally {
+    hold.release();
+    view.unmount();
     release?.();
     h.dispose();
   }

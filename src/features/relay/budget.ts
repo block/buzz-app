@@ -94,12 +94,17 @@ export class ByteLru<T> {
   peek(key: string) {
     return this.items.get(key)?.value;
   }
-  set(key: string, value: T, bytes = this.measure(value)): boolean {
+  set(
+    key: string,
+    value: T,
+    bytes = this.measure(value),
+    onEvict?: (id: string) => void,
+  ): boolean {
     this.delete(key);
     if (bytes > this.maxBytes || this.maxEntries < 1) return false;
     this.items.set(key, { value, bytes });
     this.bytes += bytes;
-    this.evict();
+    this.evict(onEvict);
     return true;
   }
   /** Add as the least recently used entry: when it does not fit, it is the
@@ -127,7 +132,7 @@ export class ByteLru<T> {
   /** Entries removed to stay within the limits, over this cache's lifetime. */
   evictions = 0;
   /** Least recently used first, kept entries only once no other is left. */
-  private evict() {
+  private evict(onEvict?: (id: string) => void) {
     for (const spare of [true, false])
       for (const oldest of this.items.keys()) {
         if (this.items.size <= this.maxEntries && this.bytes <= this.maxBytes)
@@ -135,6 +140,7 @@ export class ByteLru<T> {
         if (spare && this.keep?.(oldest)) continue;
         this.delete(oldest);
         this.evictions++;
+        onEvict?.(oldest);
       }
   }
   delete(key: string) {

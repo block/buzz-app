@@ -3132,7 +3132,7 @@ describe("a plugin's wake", () => {
         channels: [{ id: channel, channelType: "dm" }],
       }),
     });
-    expect(handle?.quietOwnerMentions?.(channel, root)).toEqual({});
+    expect(handle?.quietOwnerMentions?.(channel, root)).toEqual({ dm: true });
   });
   it("is dropped like a mention when the agent stops running here", async () => {
     const { service, run, plugin, native } = await setup();

@@ -967,10 +967,10 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     // an ask that never reaches them. One the message already had stays, so
     // fixing a typo in an older message still works.
     const editRoot = threadReference(target)?.rootId ?? target.id;
-    if (
+    const quiet =
       tools.client.owner &&
-      tools.client.quietOwnerMentions?.(channel, editRoot)
-    ) {
+      tools.client.quietOwnerMentions?.(channel, editRoot);
+    if (quiet) {
       // Who each text names, even beside an @name the send path would
       // refuse. A failed lookup can't tell, so nothing is edited.
       const named = (text: string) =>
@@ -982,9 +982,12 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
             );
           });
       const before = new Set([
-        ...target.tags.flatMap(([name, value]) =>
-          name === "p" && value ? [value] : [],
-        ),
+        // A DM tags its recipient on every message, which mentions no one.
+        ...(quiet.dm
+          ? []
+          : target.tags.flatMap(([name, value]) =>
+              name === "p" && value ? [value] : [],
+            )),
         ...(await named(effective.content)),
       ]);
       refuseQuietOwnerMention(

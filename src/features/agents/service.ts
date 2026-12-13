@@ -4809,7 +4809,10 @@ export class AgentsService extends Service implements Agents {
         .list()
         .channels.find((item) => item.id === channelId)?.channelType === "dm";
     if (!match || (match.mentions === "count" && !dm)) return undefined;
-    return Object.freeze(match.hint ? { hint: match.hint } : {});
+    return Object.freeze({
+      ...(match.hint ? { hint: match.hint } : {}),
+      ...(dm ? { dm: true as const } : {}),
+    });
   }
   private sessionPlace(
     agent: Agent,

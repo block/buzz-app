@@ -481,6 +481,25 @@ it("a thread reply whose ancestry arrives later steps recency back", async () =>
   await vi.waitFor(() => expect(lastActivity()).toBe(10));
 });
 
+it("recency follows unread: back to the newest person's message when a sender turns out an agent, up when its mention starts counting", async () => {
+  const h = setup();
+  const lastActivity = () =>
+    h.session.channels.list().channels.find((item) => item.id === "room")
+      ?.lastActivityAt;
+  const list = h.lists.add("example-ci", [{ channelId: "room" }]);
+  h.emit([message(h.person, "room", "person", 10)]);
+  h.emit([message(h.agent, "room", "agent, not yet known", 20)]);
+  // Older than the agent's message, so it can't advance Recent.
+  h.emit([message(h.person, "room", "person, replayed", 15)]);
+  expect(lastActivity()).toBe(20);
+  h.emit([profile(h.agent, { name: "Builder", is_agent: true })]);
+  await vi.waitFor(() => expect(lastActivity()).toBe(15));
+  h.emit([message(h.agent, "room", "@you", 30, [["p", h.viewer.pubkey]])]);
+  expect(lastActivity()).toBe(15);
+  list.mentions("count");
+  await vi.waitFor(() => expect(lastActivity()).toBe(30));
+});
+
 it("a reply unread doesn't hold yet is placed in its thread through retained ancestors", async () => {
   const h = setup();
   await h.profiles();

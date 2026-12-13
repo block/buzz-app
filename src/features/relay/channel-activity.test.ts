@@ -118,7 +118,7 @@ it("steps recency back when the agent message behind it turns quiet later", asyn
   const known = keypair();
   const quietSenders = new Set<string>([known.pubkey]);
   // Older activity retained evidence knows of, apart from quiet messages.
-  const retained = new Map([["gamma", 20]]);
+  const retained = new Map([["gamma", message(person, "gamma", "older", 20)]]);
   const changed = vi.fn();
   const activity = createChannelActivity(
     wire.read,
@@ -170,14 +170,47 @@ it("steps back past more unclassified agent messages than it keeps", () => {
     undefined,
     undefined,
     (event) => quietSenders.has(event.pubkey),
-    () => 50,
+    () => older,
   );
-  activity.accept([message(person, "alpha", "person", 50)]);
+  const older = message(person, "alpha", "person", 50);
+  activity.accept([older]);
   for (let at = 51; at <= 60; at++)
     activity.accept([message(agent, "alpha", `agent ${at}`, at)]);
   quietSenders.add(agent.pubkey);
   activity.reclassify();
   expect(activity.last("alpha")).toBe(50);
+});
+
+it("steps back to newer retained activity than the value saved, and up when a mention starts counting", () => {
+  const person = keypair();
+  const agent = keypair();
+  const quietSenders = new Set<string>();
+  // What unread retains apart from quiet messages, newest per channel.
+  const retained = new Map<string, ReturnType<typeof message>>();
+  // Agents' mentions their list counts, which are not quiet.
+  const counted = new Set<string>();
+  const activity = createChannelActivity(
+    undefined,
+    undefined,
+    (event) => quietSenders.has(event.pubkey) && !counted.has(event.id),
+    (channelId) => retained.get(channelId),
+  );
+  activity.accept([message(person, "alpha", "person", 10)]);
+  activity.accept([message(agent, "alpha", "agent", 20)]);
+  // An older reply on replay can't advance past the agent's message.
+  const replayed = message(person, "alpha", "replayed", 15);
+  activity.accept([replayed]);
+  retained.set("alpha", replayed);
+  quietSenders.add(agent.pubkey);
+  activity.reclassify();
+  expect(activity.last("alpha")).toBe(15);
+
+  // An agent's mention its list now counts moves its channel up.
+  const mention = message(agent, "alpha", "@you", 30);
+  retained.set("alpha", mention);
+  counted.add(mention.id);
+  activity.reclassify(["alpha"]);
+  expect(activity.last("alpha")).toBe(30);
 });
 
 it("authoritative absence clears unchanged recency but cache clear rejects late settlement", async () => {

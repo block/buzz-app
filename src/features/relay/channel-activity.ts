@@ -24,10 +24,11 @@ export function createChannelActivity(
   read: ChannelActivityReader | undefined,
   notify = (listener: () => void) => listener(),
   quietAgent: (event: RelayEvent) => boolean = () => false,
-  /** A channel's newest activity that is not quiet, as far as retained
-   * evidence knows: where recency steps back to when the events that set it
-   * turn quiet and nothing older is known. */
-  eligible: (channelId: string) => number | undefined = () => undefined,
+  /** A channel's newest message that is not quiet, as far as retained
+   * evidence knows. Recency steps back to it, or to the value before, when
+   * the events that set it turn quiet, and moves up to it when an agent's
+   * mention starts counting. */
+  eligible: (channelId: string) => RelayEvent | undefined = () => undefined,
 ) {
   const quietEvent = (event: RelayEvent) =>
     agentAudience(event) || quietAgent(event);
@@ -109,10 +110,21 @@ export function createChannelActivity(
     accept: mergeLive,
     /** Classifies the events behind each value again: one that is quiet now
      * (its sender's profile or its conversation's list arrived later) gives
-     * the channel back the value it had before that event. */
-    reclassify() {
+     * the channel back the value it had before that event, or its newest
+     * retained message that is not quiet when that is later. `upward` names
+     * channels whose retained messages may have started counting (an agent's
+     * mention its list now counts); they move up to the newest one. */
+    reclassify(upward: readonly string[] = []) {
       if (closed) return;
       let changed = false;
+      for (const channelId of upward) {
+        const event = eligible(channelId);
+        if (!event || event.created_at <= (values.get(channelId) ?? -1))
+          continue;
+        setBy(channelId, event, values.get(channelId));
+        values.set(channelId, event.created_at);
+        changed = true;
+      }
       for (const [channelId, list] of setters) {
         let top = list.at(-1);
         if (!top || !quietEvent(top.event)) continue;
@@ -127,10 +139,18 @@ export function createChannelActivity(
           quietEvent(top.event)
         ) {
           list.pop();
-          const before =
-            top.before === undefined ? eligible(channelId) : top.before;
-          if (before === undefined) values.delete(channelId);
-          else values.set(channelId, before);
+          // Newer activity than the value saved may have arrived meanwhile
+          // without advancing it (an older reply on replay, say).
+          const retained = eligible(channelId);
+          if (
+            retained &&
+            retained.created_at < top.event.created_at &&
+            retained.created_at > (top.before ?? -1)
+          ) {
+            values.set(channelId, retained.created_at);
+            setBy(channelId, retained, top.before);
+          } else if (top.before === undefined) values.delete(channelId);
+          else values.set(channelId, top.before);
           top = list.at(-1);
         }
         if (!list.length) setters.delete(channelId);
@@ -164,7 +184,7 @@ export function createChannelActivity(
           // With nothing known, a quiet agent message places the channel
           // only by older activity retained evidence knows of.
           if (agentQuiet.has(id) && !values.has(id)) {
-            next.set(id, eligible(id) ?? null);
+            next.set(id, eligible(id)?.created_at ?? null);
             setters.delete(id);
             continue;
           }

@@ -1412,7 +1412,9 @@ export function createRelaySession(
   /** Unread's sticky classification of a retained message, once unread
    * exists. */
   /** Unread's newest retained activity in a channel that is not quiet. */
-  let latestEligible: ((channelId: string) => number | undefined) | undefined;
+  let latestEligible:
+    | ((channelId: string) => RelayEvent | undefined)
+    | undefined;
   let retainedQuiet:
     | ((id: string) => "quiet" | "mention" | undefined)
     | undefined;
@@ -1470,7 +1472,16 @@ export function createRelaySession(
   const stopActivityQuiet = quietAgents
     ? [
         profiles.queries.subscribe(() => channelActivity.reclassify()),
-        quietAgents.subscribe(() => channelActivity.reclassify()),
+        // A list may now count agents' mentions in the channels it names.
+        quietAgents.subscribe(() =>
+          channelActivity.reclassify(
+            channels.queries
+              .list()
+              .channels.flatMap((item) =>
+                quietAgents.names(item.id) ? [item.id] : [],
+              ),
+          ),
+        ),
       ]
     : [];
   /** When the last full channel-list read completed, whatever started it. */

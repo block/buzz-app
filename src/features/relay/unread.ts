@@ -4356,14 +4356,17 @@ export function createUnread({
     latestEligible(channelId: string) {
       indexEvidence();
       const dm = isDm(channelId);
-      let latest: number | undefined;
-      for (const entry of byChannel.get(channelId) ?? [])
-        if (
-          !entry.quiet &&
-          !(entry.agentQuiet && !agentMention(entry, dm)) &&
-          (latest === undefined || entry.event.created_at > latest)
-        )
-          latest = entry.event.created_at;
+      let latest: RelayEvent | undefined;
+      for (const entry of byChannel.get(channelId) ?? []) {
+        if (entry.quiet) continue;
+        if (latest && entry.event.created_at <= latest.created_at) continue;
+        // Classified as it would be now: recency may ask before unread has
+        // reclassified for the same profile or list change.
+        const quiet = entry.agentQuiet || quietAgent(entry.event, channelId);
+        if (quiet && !agentMention({ ...entry, agentQuiet: true }, dm))
+          continue;
+        latest = entry.event;
+      }
       return latest;
     },
     /** Told when retained messages are first classified quiet. */

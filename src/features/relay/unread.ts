@@ -793,15 +793,21 @@ export function createUnread({
    * arrive in a quiet-agent conversation (they may be ancestry that places
    * a reply only recency holds in a quiet thread), so recency that such a
    * message advanced steps back. */
-  const quietListeners = new Set<() => void>();
-  let quietNotice = false;
-  const quietAdded = () => {
-    if (quietNotice || !quietListeners.size) return;
-    quietNotice = true;
-    queueMicrotask(() => {
-      quietNotice = false;
-      if (!closed) for (const listener of [...quietListeners]) listener();
-    });
+  const quietListeners = new Set<(channelIds: readonly string[]) => void>();
+  /** Channels to tell listeners about, gathered until the next microtask. */
+  let quietNotice: Set<string> | undefined;
+  const quietAdded = (channelIds: Iterable<string>) => {
+    if (!quietListeners.size) return;
+    if (!quietNotice) {
+      const pending = new Set<string>();
+      quietNotice = pending;
+      queueMicrotask(() => {
+        quietNotice = undefined;
+        if (closed) return;
+        for (const listener of [...quietListeners]) listener([...pending]);
+      });
+    }
+    for (const id of channelIds) quietNotice.add(id);
   };
   /** The thread an event is in, for quiet-agent scopes: the root its
    * ancestry resolves to, or the root its own tags name while an ancestor is
@@ -817,7 +823,7 @@ export function createUnread({
     if (!match) return false;
     if (!agentSender(sent, profiles)) return false;
     quietAgentIds.set(event.id, match.mentions);
-    quietAdded();
+    quietAdded([channelId]);
     return true;
   }
   let indexed = false;
@@ -1208,12 +1214,17 @@ export function createUnread({
   /** A quiet agent message that still counts as a mention of the viewer:
    * every contribution naming its conversation now keeps mentions quiet
    * unless one says they count. A DM tags its recipient, so it has none. */
-  const agentMention = (entry: Evidence, dm: boolean) =>
-    entry.agentQuiet &&
-    entry.mentioned &&
-    !dm &&
-    (quietAgents?.match(entry.channelId, quietRoot(entry.event))?.mentions ??
-      quietAgentIds.get(entry.event.id)) === "count";
+  const agentMention = (entry: Evidence, dm: boolean) => {
+    if (!entry.agentQuiet || !entry.mentioned || dm) return false;
+    const current = quietAgents?.match(
+      entry.channelId,
+      quietRoot(entry.event),
+    )?.mentions;
+    // The last setting in effect holds once its conversation leaves every
+    // list, even when a list change found the index stale.
+    if (current) quietAgentIds.set(entry.event.id, current);
+    return (current ?? quietAgentIds.get(entry.event.id)) === "count";
+  };
   /** An agent's message that stays quiet: it is not a mention that still
    * counts. */
   const quietAgentRow = (id: string, dm: boolean) => {
@@ -2935,6 +2946,8 @@ export function createUnread({
         // A background lookup, not a user action: its batches share one
         // Inbox recompute instead of refolding every channel per batch.
         publish(new Set([channelId]), true);
+        // Fetched parents can place a reply only recency holds in a thread.
+        if (quietAgents?.names(channelId)) quietAdded([channelId]);
         // Live notifications wait on pending replies; let them re-check.
         for (const listener of [...membershipListeners]) listener();
       }
@@ -3304,8 +3317,10 @@ export function createUnread({
       freshness = "observed";
       // A freshness change is state, not just new evidence: settle it now.
       publish(global ? undefined : changed, !global);
-      if (quietAgents && [...changed].some((id) => quietAgents.names(id)))
-        quietAdded();
+      const quietChannels = quietAgents
+        ? [...changed].filter((id) => quietAgents.names(id))
+        : [];
+      if (quietChannels.length) quietAdded(quietChannels);
     }
     return true;
   }
@@ -4373,8 +4388,10 @@ export function createUnread({
       }
       return latest;
     },
-    /** Told when retained messages are first classified quiet. */
-    subscribeQuietAgents(listener: () => void) {
+    /** Told, with the channels concerned, when retained messages are first
+     * classified quiet or a quiet-agent conversation gains messages: either
+     * can move recency back, or up to a mention that now counts. */
+    subscribeQuietAgents(listener: (channelIds: readonly string[]) => void) {
       quietListeners.add(listener);
       return () => quietListeners.delete(listener);
     },

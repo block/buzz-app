@@ -1753,7 +1753,11 @@ export function createRelaySession(
             ),
         ),
       ),
-      unread.subscribeQuietAgents(() => channelActivity.reclassify()),
+      // New messages or ancestry there can also make a retained message
+      // the newest that counts.
+      unread.subscribeQuietAgents((channelIds) =>
+        channelActivity.reclassify(channelIds),
+      ),
     );
   unreadRevision = unread.eventsRevision;
   const inboxFeed = createInboxFeed({

@@ -107,7 +107,10 @@ it("never lets agents-audience coordination advance recency", async () => {
   expect(activity.last("alpha")).toBe(50);
   expect(activity.known("empty")).toBe(true);
   expect(activity.last("empty")).toBeUndefined();
-  // With nothing known yet, the newest read event still places the channel.
+  // With nothing known yet, the newest read event still places the channel,
+  // and reclassifying never takes that placement back.
+  expect(activity.last("fresh")).toBe(70);
+  activity.reclassify();
   expect(activity.last("fresh")).toBe(70);
 });
 

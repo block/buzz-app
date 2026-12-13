@@ -206,8 +206,9 @@ export function createChannelActivity(
           // Retain authoritative absence through later refreshes and failures.
           next.set(id, result ?? null);
           // Turning quiet later, the event steps back to the value shown
-          // before, or to older activity retained evidence knows of.
-          if (by) setBy(id, by, values.get(id));
+          // before, or to older activity retained evidence knows of. An
+          // agents-only read placed deliberately is no such event.
+          if (by && !quiet) setBy(id, by, values.get(id));
           else setters.delete(id);
         }
         return next;

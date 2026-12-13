@@ -97,6 +97,8 @@ function setup(
   options: {
     /** The relay's activity read, which Recent alone holds. */
     activity?: (channelIds: readonly string[]) => Promise<RelayEvent[]>;
+    /** Messages a read by id finds, as a background lookup asks. */
+    stored?: readonly RelayEvent[];
   } = {},
 ) {
   const viewer = keypair(),
@@ -113,7 +115,10 @@ function setup(
       viewer: viewer.pubkey,
       relayAuthor: relay.pubkey,
       scope: ORIGIN,
-      query: async () => [],
+      query: async (filters) =>
+        (options.stored ?? []).filter((event) =>
+          filters.some((filter) => filter.ids?.includes(event.id)),
+        ),
       media: () => undefined,
       ...(options.activity ? { channelActivity: options.activity } : {}),
       readState: {
@@ -424,6 +429,32 @@ it("a list change reaches a cached count after the index went stale", async () =
   expect(h.count("room")).toBe(0);
 });
 
+it("a mention keeps the setting last in effect when its list goes after the index went stale", async () => {
+  const h = setup();
+  await h.profiles();
+  const list = h.lists.add("example-ci", [{ channelId: "room" }]);
+  h.emit([message(h.agent, "room", "@you", 11, [["p", h.viewer.pubkey]])]);
+  expect(h.count("room")).toBe(0);
+  const original = message(h.person, "elsewhere", "theirs", 12);
+  h.emit([original]);
+  // An edit elsewhere leaves the index stale for the list change.
+  h.emit([
+    signed(h.person, {
+      kind: 40003,
+      created_at: 13,
+      content: "edited",
+      tags: [
+        ["h", "elsewhere"],
+        ["e", original.id],
+      ],
+    }),
+  ]);
+  list.mentions("count");
+  expect(h.count("room")).toBe(1);
+  list.remove();
+  expect(h.count("room")).toBe(1);
+});
+
 it("a Solo chat's row never shows a quiet agent message", async () => {
   const h = setup();
   await h.profiles();
@@ -549,6 +580,64 @@ it("a reply only Recent holds steps back once people's messages place it in a qu
   onTestFinished(release);
   await vi.waitFor(() => expect(lastActivity()).toBe(12));
   h.emit([root, parent]);
+  await vi.waitFor(() => expect(lastActivity()).toBe(11));
+});
+
+it("people's messages that place an agent's mention in a counting thread move recency up to it", async () => {
+  const h = setup();
+  await h.profiles();
+  const root = message(h.person, "room", "root", 10);
+  const parent = message(h.person, "room", "parent", 11, [
+    ["e", root.id, "", "reply"],
+  ]);
+  h.lists.add("example-ci", [{ channelId: "room" }]);
+  h.lists.add(
+    "example-review",
+    [{ channelId: "room", rootId: root.id }],
+    "count",
+  );
+  const lastActivity = () =>
+    h.session.channels.list().channels.find((item) => item.id === "room")
+      ?.lastActivityAt;
+  // Marks only its parent, which nothing retains yet, so the channel's
+  // quiet list holds it for now.
+  h.emit([
+    message(h.agent, "room", "@you", 13, [
+      ["e", parent.id, "", "reply"],
+      ["p", h.viewer.pubkey],
+    ]),
+  ]);
+  expect(lastActivity()).toBeUndefined();
+  h.emit([root, parent]);
+  await vi.waitFor(() => expect(lastActivity()).toBe(13));
+});
+
+it("a background parent lookup that places a reply only Recent holds in a quiet thread steps recency back", async () => {
+  const root = message(keypair(), "room", "root", 9);
+  const parent = message(keypair(), "room", "parent", 10, [
+    ["e", root.id, "", "reply"],
+  ]);
+  const h = setup({ activity: async () => [reply], stored: [parent] });
+  // Both mark only the parent, which nothing retains yet.
+  const reply = message(h.agent, "room", "agent reply", 12, [
+    ["e", parent.id, "", "reply"],
+  ]);
+  await h.profiles();
+  h.lists.add("example-review", [{ channelId: "room", rootId: root.id }]);
+  h.emit([root]);
+  const lastActivity = () =>
+    h.session.channels.list().channels.find((item) => item.id === "room")
+      ?.lastActivityAt;
+  const release = h.session.channels.demandActivity?.();
+  assert(release);
+  onTestFinished(release);
+  await vi.waitFor(() => expect(lastActivity()).toBe(12));
+  // Whether a person's sibling reply counts depends on its conversation, so
+  // reading the count makes unread fetch the parent in the background.
+  h.emit([
+    message(h.person, "room", "sibling", 11, [["e", parent.id, "", "reply"]]),
+  ]);
+  h.count("room");
   await vi.waitFor(() => expect(lastActivity()).toBe(11));
 });
 

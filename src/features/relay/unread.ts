@@ -2477,16 +2477,6 @@ export function createUnread({
    * published too, since whether those count follows the current list. */
   function reclassifyQuietAgents(listChanged: boolean) {
     if (closed || !quietAgents) return;
-    // A channel is never quiet once it is known to be a DM: what it
-    // classified before its type arrived counts again, so index anew.
-    if (listChanged)
-      for (const id of [...quietAgentIds.keys()]) {
-        const event = events.get(id);
-        const channelId = event && channelOf(event);
-        if (!channelId || !isDm(channelId)) continue;
-        quietAgentIds.delete(id);
-        indexed = false;
-      }
     // A stale index reclassifies everything when next read; cached
     // projections must not outlive that.
     if (!indexed) {

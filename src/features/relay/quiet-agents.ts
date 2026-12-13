@@ -226,19 +226,21 @@ export function createQuietAgentRegistry(source: {
 }
 
 /** The view without DMs: whatever a list names, agents' messages in a DM
- * count as usual. `dm` says whether a channel is known to be a DM;
- * `subscribe` notifies when that may have changed. */
+ * count as usual. `mayBeDm` says whether a channel is a DM or its type is
+ * not known yet, so a DM is never quiet before its metadata arrives;
+ * `subscribe` notifies when a channel's type becomes known. */
 export function withoutDms(
   view: QuietAgentView,
   dms: Readonly<{
-    dm(channelId: string): boolean;
+    mayBeDm(channelId: string): boolean;
     subscribe(listener: () => void): () => void;
   }>,
 ): QuietAgentView {
   return Object.freeze({
     match: (channelId: string, rootId?: string) =>
-      dms.dm(channelId) ? undefined : view.match(channelId, rootId),
-    names: (channelId: string) => !dms.dm(channelId) && view.names(channelId),
+      dms.mayBeDm(channelId) ? undefined : view.match(channelId, rootId),
+    names: (channelId: string) =>
+      !dms.mayBeDm(channelId) && view.names(channelId),
     subscribe(listener: () => void) {
       const stops = [view.subscribe(listener), dms.subscribe(listener)];
       return () => {

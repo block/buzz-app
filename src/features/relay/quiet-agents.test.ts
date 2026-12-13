@@ -394,19 +394,33 @@ it("the host ignores a listed DM: an agent's messages there count as usual", asy
   expect(h.session.quietAgentEvent(inDm)).toBe(false);
 });
 
-it("a DM identified after its agent messages arrived counts them again", async () => {
+it("a listed channel stays unquiet until its metadata rules out a DM", async () => {
   const h = setup();
   await h.profiles();
-  h.lists.add("example-ci", [{ channelId: "dm" }]);
-  // Membership first; the channel's type arrives later.
-  h.emit([roster(h.relay, "dm", [h.viewer.pubkey, h.agent.pubkey])]);
-  const said = message(h.agent, "dm", "status", 11);
-  h.emit([said]);
-  h.count("dm");
-  h.emit([metadata(h.relay, "dm", "DM", 1_700_000_000, [["t", "dm"]])]);
+  h.lists.add("example-ci", [{ channelId: "dm" }, { channelId: "board" }]);
+  // Membership first; each channel's type arrives later.
+  h.emit([
+    roster(h.relay, "dm", [h.viewer.pubkey, h.agent.pubkey]),
+    roster(h.relay, "board", [h.viewer.pubkey, h.agent.pubkey]),
+  ]);
+  // The refusal asks before any message: an agent may still mention its owner.
+  expect(h.session.quietAgentMatch("dm")).toBeUndefined();
+  const inDm = message(h.agent, "dm", "status", 11);
+  const onBoard = message(h.agent, "board", "status", 12);
+  h.emit([inDm, onBoard]);
+  expect(h.count("dm")).toBe(1);
+  expect(h.count("board")).toBe(1);
+  h.emit([
+    metadata(h.relay, "dm", "DM", 1_700_000_000, [["t", "dm"]]),
+    metadata(h.relay, "board", "Board"),
+  ]);
   await flush();
   expect(h.count("dm")).toBe(1);
-  expect(h.session.quietAgentEvent(said)).toBe(false);
+  expect(h.session.quietAgentEvent(inDm)).toBe(false);
+  expect(h.session.quietAgentMatch("dm")).toBeUndefined();
+  // A stream is quiet once known, retained messages included.
+  expect(h.count("board")).toBe(0);
+  expect(h.session.quietAgentMatch("board")).toEqual({ mentions: "quiet" });
 });
 
 it("a counted mention keeps counting when its list goes, and a quiet one stays quiet", async () => {

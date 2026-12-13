@@ -3,9 +3,13 @@ import {
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { useWorkflowAgentMentions } from "./useWorkflowAgentMentions";
+import { useSavedHiddenDmIds } from "../channels/useHiddenDms";
+import { useMentionArchives } from "../../features/messages/use-mention-archives";
+import type { ChannelSummary } from "../../features/relay/contracts";
 import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
 import type { WorkflowDefinition } from "../../features/workflows/types";
@@ -87,9 +91,36 @@ export function WorkflowCommunity({
   const eligible = channels.channels.filter(
     (item) => !item.huddle && !item.metadataPending,
   );
+  // DMs the sidebar and search hide stay out of New workflow too: ones the
+  // viewer hid here or on the relay, and 1:1 DMs with archived identities.
+  const savedHidden = useSavedHiddenDmIds(session.scope);
+  const dmVisibility = useSyncExternalStore(
+    session.channelLifecycle.subscribe,
+    session.channelLifecycle.snapshot,
+    session.channelLifecycle.snapshot,
+  );
+  const peer = (item: ChannelSummary) =>
+    item.channelType === "dm" &&
+    item.participants?.length === 1 &&
+    item.participants[0] !== viewer
+      ? item.participants[0]
+      : undefined;
+  const { archived } = useMentionArchives(
+    session,
+    eligible.some((item) => peer(item)) && "background",
+  );
   // Archived channels stay eligible, so their workflows can still be found,
   // turned off and deleted, and an open editor keeps its draft.
-  const creatable = eligible.filter((item) => !item.archived);
+  const creatable = eligible.filter(
+    (item) =>
+      !item.archived &&
+      !(
+        item.channelType === "dm" &&
+        (savedHidden.has(item.id) ||
+          dmVisibility.hidden.includes(item.id) ||
+          archived.includes(peer(item) ?? ""))
+      ),
+  );
   const [selected, setSelected] = useState("");
   const [selectedDefinition, setSelectedDefinition] = useState<
     WorkflowDefinition | "new" | undefined

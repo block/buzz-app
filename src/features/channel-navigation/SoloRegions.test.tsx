@@ -3493,6 +3493,7 @@ it("renders native workspace controls for an independent source without consumin
               label: "New doc",
               onActivate: () => create("work"),
             }}
+            contentLabel="docs"
             headerLeading={{
               icon: <span>Summary</span>,
               label: "Open Work summary",
@@ -3522,15 +3523,19 @@ it("renders native workspace controls for an independent source without consumin
   expect(select).toHaveBeenCalledExactlyOnceWith("work");
   expect(workTitle).toHaveAttribute("aria-current", "page");
 
-  await user.click(screen.getByRole("button", { name: "Hide tasks in Work" }));
+  await user.click(screen.getByRole("button", { name: "Hide docs in Work" }));
   expect(screen.queryByRole("button", { name: "Work item" })).toBeNull();
-  await user.click(screen.getByRole("button", { name: "Show tasks in Work" }));
+  await user.click(screen.getByRole("button", { name: "Show docs in Work" }));
   expect(screen.getByRole("button", { name: "Work item" })).toBeVisible();
 
   await user.click(screen.getByRole("button", { name: "New doc in Work" }));
   expect(create).toHaveBeenCalledExactlyOnceWith("work");
   await user.click(screen.getByRole("button", { name: "New task in Other" }));
   expect(create).toHaveBeenLastCalledWith("other");
+  // Plugins built before contentLabel keep the "tasks" disclosure.
+  expect(
+    screen.getByRole("button", { name: "Hide tasks in Other" }),
+  ).toBeVisible();
 
   await user.click(screen.getByRole("button", { name: "Open Work summary" }));
   expect(leadingActivate).toHaveBeenCalledTimes(1);

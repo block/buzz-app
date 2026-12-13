@@ -660,7 +660,7 @@ appTest.describe("independent workspace controls", () => {
       // Native workspace disclosure inside Items stays independent of unified Work.
       const itemsWork = items.locator('[data-solo-workspace="work"]');
       await itemsWork
-        .getByRole("button", { name: "Hide tasks in Work", exact: true })
+        .getByRole("button", { name: "Hide docs in Work", exact: true })
         .click();
       await expect(
         itemsWork.getByRole("button", { name: "Work task", exact: true }),
@@ -727,7 +727,7 @@ appTest.describe("independent workspace controls", () => {
       // Work stays collapsed inside Items while unified Work stays open; keyboard reopens it.
       const reloadedItemsWork = items.locator('[data-solo-workspace="work"]');
       const showWork = reloadedItemsWork.getByRole("button", {
-        name: "Show tasks in Work",
+        name: "Show docs in Work",
         exact: true,
       });
       await expect(showWork).toHaveAttribute("aria-expanded", "false");
@@ -1453,7 +1453,9 @@ appTest.describe("Solo header accessories", () => {
       ]) {
         const group = sidebar.locator(selector);
         const heading = group.getByRole("button", { name: title, exact: true });
-        const disclosure = group.getByRole("button", { name: /tasks/i });
+        const disclosure = group.getByRole("button", {
+          name: /\b(tasks|docs)\b/i,
+        });
         await heading.hover();
         expect((await heading.boundingBox())?.x).toBeLessThan(
           (await disclosure.boundingBox())?.x,
@@ -1494,7 +1496,7 @@ appTest.describe("Solo header accessories", () => {
       ];
 
       const workspaceDisclosure = headers[0].group.getByRole("button", {
-        name: "Hide tasks and chats in Work",
+        name: "Hide docs and chats in Work",
       });
       await workspaceDisclosure.click();
       for (const theme of ["light", "dark"]) {
@@ -1511,7 +1513,9 @@ appTest.describe("Solo header accessories", () => {
           task,
           create,
         } of headers) {
-          const disclosure = group.getByRole("button", { name: /tasks/i });
+          const disclosure = group.getByRole("button", {
+            name: /\b(tasks|docs)\b/i,
+          });
           const action = group.getByRole("button", { name: accessory });
           const heading = group.getByRole("button", {
             name: title,
@@ -2012,7 +2016,9 @@ appTest.describe("Solo header accessories", () => {
         const group = sidebar.locator(selector);
         const heading = group.getByRole("button", { name: title, exact: true });
         const action = group.getByRole("button", { name: /open .* summary/i });
-        const disclosure = group.getByRole("button", { name: /tasks/i });
+        const disclosure = group.getByRole("button", {
+          name: /\b(tasks|docs)\b/i,
+        });
         const marker = heading.locator(`:scope > svg.tabler-icon-${icon}`);
         await expect(marker).toHaveCount(1);
         await expect(marker).toBeVisible();
@@ -2162,7 +2168,7 @@ appTest.describe("Solo header accessories", () => {
         const sidebar = page.getByRole("complementary", { name: "Sidebar" });
         const workspace = sidebar.locator('[data-solo-workspace="work"]');
         const disclosure = workspace.getByRole("button", {
-          name: /tasks and chats in Work/,
+          name: /docs and chats in Work/,
         });
         const chat = sidebar.getByRole("button", {
           name: "Gamma",

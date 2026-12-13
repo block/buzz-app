@@ -722,4 +722,5 @@ const destinationUi = {
   ChannelGroup: RegionChannelGroup,
   headerMenuActions: true as const,
   headerCreateAction: true as const,
+  workspaceContentLabel: true as const,
 };

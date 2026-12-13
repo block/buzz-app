@@ -2046,6 +2046,7 @@ it("gives an independent source native workspace controls while preserving Solo,
               label: "New doc",
               onActivate: () => newWorkspaceTask("work"),
             }}
+            contentLabel="docs"
           >
             <button type="button">Work item</button>
           </Workspace>
@@ -2055,6 +2056,7 @@ it("gives an independent source native workspace controls while preserving Solo,
               label: "New doc",
               onActivate: () => newWorkspaceTask("mixed"),
             }}
+            contentLabel="docs"
           >
             <button type="button">Mixed item</button>
           </Workspace>
@@ -2140,7 +2142,7 @@ it("gives an independent source native workspace controls while preserving Solo,
 
     // Workspace disclosure inside Items stays independent of the unified Work section.
     await user.click(
-      within(items).getByRole("button", { name: "Hide tasks in Work" }),
+      within(items).getByRole("button", { name: "Hide docs in Work" }),
     );
     expect(
       within(items).queryByRole("button", { name: "Work item" }),

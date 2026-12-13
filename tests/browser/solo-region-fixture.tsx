@@ -174,6 +174,7 @@ export const soloRegionFixture: BundledPlugin = {
                   else select(undefined);
                 },
               }}
+              contentLabel="docs"
               headerLeading={
                 leadingHeader && workspace.id === "work" ? summary : undefined
               }

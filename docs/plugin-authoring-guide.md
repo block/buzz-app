@@ -925,6 +925,16 @@ Older hosts lack the flag and take only `onNewTask()`, which they show as
 is deprecated: newer hosts still accept it, but ignore it when
 `headerCreateAction` is set.
 
+## Solo workspace content labels
+
+Check `ui.workspaceContentLabel === true` before passing `contentLabel` to
+`ui.Workspace`. It is a short plural noun in lower case for what your content
+holds, such as "docs". The host names the workspace's disclosure "Show docs in
+<name>" or "Hide docs in <name>", and "Show docs and chats in <name>" when it
+composes the workspace with its chats. Older hosts lack the flag and call the
+content "tasks", and so does this host when `contentLabel` is missing; that
+fallback is deprecated.
+
 ## Solo drafts
 
 Check `draftContext === true` on the region handle before passing

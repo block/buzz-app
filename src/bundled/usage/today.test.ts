@@ -340,8 +340,10 @@ function working(usage: RegisteredAgentType["usage"], { late = false } = {}) {
     agents: [agent("Pixel")],
     running: [],
   } as unknown as AgentsSnapshot;
+  const pixel = agent("Pixel").key;
   const sessions = {
-    list: () => [{ channelId: "chan", ...report }],
+    list: (key: string) =>
+      key === pixel ? [{ channelId: "chan", ...report }] : [],
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -381,6 +383,11 @@ function working(usage: RegisteredAgentType["usage"], { late = false } = {}) {
     moved: () => tell({ at: Date.now() }),
     /** Its type reports again with nothing changed. */
     notify: () => tell(report),
+    /** The viewer switches to a community whose only agent is idle. */
+    switch() {
+      (snapshot as { agents: readonly Agent[] }).agents = [agent("Fizz")];
+      for (const listener of agentListeners) listener();
+    },
     listeners,
   };
 }
@@ -433,6 +440,34 @@ it("reads every WORKING_MS while a turn runs, and stops once it ends", async () 
   expect(reads).toHaveBeenCalledTimes(4);
   await vi.advanceTimersByTimeAsync(WORKING_MS * 3);
   expect(reads).toHaveBeenCalledTimes(4);
+});
+
+it("stops reading every WORKING_MS once the working agent is no longer here", async () => {
+  const { reads, host } = await watched();
+  host.start();
+  await vi.advanceTimersByTimeAsync(WORKING_MS);
+  expect(reads).toHaveBeenCalledTimes(2);
+  host.switch();
+  // Fizz is read once for the switch, then nothing runs here.
+  await vi.advanceTimersByTimeAsync(0);
+  expect(reads).toHaveBeenCalledTimes(3);
+  await vi.advanceTimersByTimeAsync(WORKING_MS * 3);
+  expect(reads).toHaveBeenCalledTimes(3);
+});
+
+it("reads once on coming into view while a turn already runs, then every WORKING_MS", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(noon);
+  const reads = vi.fn(async () => [session("s", noon, 1)]);
+  const host = working(reads);
+  host.start();
+  const store = todayStore(host.agents);
+  store.subscribe(() => {});
+  await store.refresh();
+  await vi.advanceTimersByTimeAsync(WORKING_MS - 1);
+  expect(reads).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(reads).toHaveBeenCalledTimes(2);
 });
 
 it("reads nothing while a turn runs in a hidden window", async () => {

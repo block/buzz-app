@@ -37,9 +37,9 @@ export const apply: PluginModule["apply"] = (ctx) => {
   ctx.conversation.registerAccessory({
     id: "today",
     title: "Today’s agent spend",
-    // One amount per view: a thread open beside its channel shows none.
-    component: ({ threadRootId }) =>
-      threadRootId ? null : <TodaySpend store={today} openUsage={openUsage} />,
+    // Every composer shows it, a thread's too: an inline thread covers its
+    // channel's. All read one store, so two in view always agree.
+    component: () => <TodaySpend store={today} openUsage={openUsage} />,
   });
 };
 

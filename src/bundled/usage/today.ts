@@ -136,6 +136,9 @@ export function todayStore(agents: Agents, clock: () => number = Date.now) {
     const key = readKey(targets);
     readAt = now;
     readFor = key;
+    // This read is the next working one: count the next from it.
+    clearTimeout(working);
+    working = undefined;
     const generation = purges(targets);
     if (generation !== purged) {
       kept.clear();
@@ -214,7 +217,10 @@ export function todayStore(agents: Agents, clock: () => number = Date.now) {
    * rather than at the next composer or window change. Listeners hear at once,
    * so a total for other agents stops showing while the read runs. */
   function agentsChanged() {
-    if (unwatch) hearSessions();
+    if (unwatch) {
+      hearSessions();
+      armWorking();
+    }
     const targets = targetsOf();
     for (const listener of listeners) listener();
     if (targets && outdated(targets)) void refresh(true);
@@ -296,24 +302,24 @@ export function todayStore(agents: Agents, clock: () => number = Date.now) {
    * leaves. */
   function hearSessions(types = agents.types()) {
     const current = new Set<object>();
-    let added = false;
     for (const { usage, sessions } of types) {
       if (!usage || !sessions) continue;
       current.add(sessions);
       if (heard.has(sessions)) continue;
       heard.set(sessions, sessions.subscribe(sessionsChanged));
-      added = true;
     }
     for (const [sessions, stop] of heard)
       if (!current.has(sessions)) {
         stop();
         heard.delete(sessions);
       }
-    // A new type's sessions as they are now, so a turn already running when
-    // it registers is heard ending.
-    if (added)
-      for (const [key, report] of sessionsOf())
-        if (!reported.has(key)) reported.set(key, report);
+    // The sessions of the agents here now: a new type's, so a turn already
+    // running when it registers is heard ending, and none of an agent that
+    // left or of another community's, so their turns keep nothing polling.
+    const now = sessionsOf();
+    reported = new Map(
+      [...now].map(([key, report]) => [key, reported.get(key) ?? report]),
+    );
   }
 
   /** Watches what can make the total out of date while a composer shows it. */

@@ -124,8 +124,9 @@ it("lists the costliest agents, and points to Usage for the rest", async () => {
   await user.click(
     await screen.findByRole("button", { name: /Estimated agent spend/ }),
   );
-  expect(screen.getAllByRole("listitem")).toHaveLength(SHOWN_AGENTS);
-  expect(screen.getByRole("button", { name: "2 more in Usage" })).toBeTruthy();
+  expect(screen.getAllByRole("listitem")).toHaveLength(SHOWN_AGENTS + 1);
+  expect(screen.getByText("2 more")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Open Usage" })).toBeTruthy();
 });
 
 it("shows nothing without an agent on this computer", async () => {

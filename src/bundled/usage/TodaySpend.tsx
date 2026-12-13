@@ -67,6 +67,7 @@ export function TodaySpend({
               size="xs"
               aria-label={`Estimated agent spend today: ${spoken(result.cost)}`}
             >
+              <span className={styles.label}>Today</span>
               <span className={styles.spendAmount}>{shown(result.cost)}</span>
             </Button>
           }
@@ -96,12 +97,17 @@ export function TodaySpend({
                   </span>
                 </li>
               ))}
+              {more > 0 && (
+                <li className={`${styles.spendRow} ${styles.spendMore}`}>
+                  {more} more
+                </li>
+              )}
             </ul>
           )}
           <div className={styles.spendFooter}>
             <span className={styles.label}>Estimated at list prices</span>
             <Button variant="link" size="caption" onClick={usage}>
-              {more > 0 ? `${more} more in Usage` : "Open Usage"}
+              Open Usage
             </Button>
           </div>
         </PopoverPopup>

@@ -4741,6 +4741,68 @@ it("drops a new chat's opening send whose draft changed during the import lookup
   expect(h.submitted).not.toHaveBeenCalled();
 });
 
+it("locks a Solo draft and its agents while the import lookup reads", async () => {
+  const { agents } = oldBuzzAgents();
+  const late = deferred<Awaited<ReturnType<Agents["portable"]>>>();
+  Object.assign(agents, { portable: () => late.promise });
+  const { h } = mountSoloAgents({ agents });
+  h.fill("hello");
+  h.submit();
+  await waitFor(() =>
+    expect(h.input()).toHaveAttribute("contenteditable", "false"),
+  );
+  await act(async () =>
+    late.resolve({ agents: [], teams: [], warnings: [] } as never),
+  );
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+});
+
+it("locks a new chat's draft and its agents while the import lookup reads", async () => {
+  const { agents } = oldBuzzAgents();
+  const late = deferred<Awaited<ReturnType<Agents["portable"]>>>();
+  Object.assign(agents, { portable: () => late.promise });
+  const h = mountNewSoloChat("Cached", first.pubkey, agents);
+  await waitFor(() => expect(pillSendingTo("Cached")).toBeInTheDocument());
+  h.fill("hello");
+  h.submit();
+  await waitFor(() =>
+    expect(h.input()).toHaveAttribute("contenteditable", "false"),
+  );
+  await act(async () =>
+    late.resolve({ agents: [], teams: [], warnings: [] } as never),
+  );
+  await waitFor(() => expect(h.submitted).toHaveBeenCalledOnce());
+  expect(h.submitted.mock.calls[0]?.[2]).toEqual([
+    expect.objectContaining({ pubkey: first.pubkey }),
+  ]);
+});
+
+it("hands a submission outside Solo off without an import offer", async () => {
+  const { agents, port } = oldBuzzAgents();
+  const submit = vi.fn();
+  const h = mount(
+    {
+      submission: {
+        draftKey: "new-message",
+        locked: false,
+        disabled: false,
+        submit,
+      },
+    },
+    undefined,
+    undefined,
+    agents,
+  );
+  act(() => {
+    h.commands().insertMention(first);
+    h.commands().insertText("see them");
+  });
+  h.submit();
+  await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(port).not.toHaveBeenCalled();
+});
+
 it("asks again after a new chat's opening send without importing", async () => {
   const { agents, port } = oldBuzzAgents();
   const h = mountNewSoloChat("Cached", first.pubkey, agents);
@@ -18489,6 +18551,54 @@ it("sends only to a restored agent chip a cold partial read has not listed yet",
   // Bea is the only recipient: the pill's Ada does not join her.
   expect(h.messages.send.mock.calls[0]?.[2]).toEqual([second.pubkey]);
   expect(h.messages.send.mock.calls[0]?.[5] ?? []).toEqual([]);
+});
+
+it("offers to import a restored agent chip a cold partial read has not listed yet", async () => {
+  // Another test declines `second` for the rest of the run.
+  const bea = { pubkey: "c7".repeat(32), name: "Bea" };
+  const before = mountSoloAgents({ members: [first.pubkey] });
+  act(() => {
+    before.h.commands().insertMention(bea);
+    before.h.commands().insertText("hi");
+  });
+  before.h.unmount();
+  writeView("scope", "draft:channel:agents", [before.ada]);
+  const { agents } = oldBuzzAgents([bea]);
+  const h = mount({}, undefined, "viewer", agents);
+  h.setLibrary([first], "ready", "Relay inventory unavailable");
+  h.setProfiles(
+    new Map([
+      [first.pubkey, { name: "Ada", isAgent: true }],
+      [bea.pubkey, { name: "Bea", isAgent: true }],
+    ]),
+  );
+  const list = {
+    ...soloList,
+    channels: [{ ...soloList.channels[0], members: [first.pubkey] }],
+  };
+  h.retarget({
+    soloConversation: true,
+    session: {
+      ...h.session,
+      viewer: "viewer",
+      channels: { ...h.session.channels, list: () => list },
+      channelWrites: {
+        refreshMembership: async () => ({
+          id: "channel",
+          channelType: "solo",
+          members: [first.pubkey],
+        }),
+        addAgents: vi.fn(),
+      },
+    } as unknown as RelaySession,
+  });
+  expect(h.input()).toHaveTextContent("@Bea hi");
+  vi.mocked(h.session.agentLibrary.refresh).mockImplementation(async () =>
+    h.setLibrary([first, bea]),
+  );
+  h.submit();
+  await screen.findByRole("dialog", { name: "Import Bea?" });
+  expect(h.messages.send).not.toHaveBeenCalled();
 });
 
 it("does not seed the pill with another person's agent outside the Solo chat", () => {

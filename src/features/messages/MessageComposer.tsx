@@ -4059,18 +4059,34 @@ function Composer({
         );
       // An agent only an earlier Buzz runs would not answer; offer it here
       // first. In Solo, a name outside the chat that isn't one of your agents
-      // is only a reference, so it is never offered.
+      // is only a reference, so it is never offered. Other submissions hand
+      // off as before: a tag there only refers to someone.
       const chat = solo ? mentionChannel(session, channelId) : undefined;
+      const member = (key: string) => !!chat?.members?.includes(key);
+      if (
+        solo &&
+        !pickedAgents(session.agentChoices) &&
+        capturedRecipients.some((person) => !member(person.pubkey))
+      ) {
+        // Only a complete agent read tells whether an outside name is yours.
+        setSending(true);
+        await session.agentChoices.refresh();
+        attempt.signal.throwIfAborted();
+      }
       const yours = pickedAgents(session.agentChoices);
       const lookup = oldAgents.find(
-        solo
-          ? capturedRecipients.filter(
-              (person) =>
-                chat?.members?.includes(person.pubkey) ||
-                yours?.some((agent) => agent.pubkey === person.pubkey),
-            )
-          : capturedRecipients,
+        submission && !solo
+          ? []
+          : solo
+            ? capturedRecipients.filter(
+                (person) =>
+                  member(person.pubkey) ||
+                  yours?.some((agent) => agent.pubkey === person.pubkey),
+              )
+            : capturedRecipients,
       );
+      // The draft and its agents stay locked while the lookup reads.
+      if (lookup instanceof Promise) setSending(true);
       let old = lookup instanceof Promise ? await lookup : lookup;
       const notYours = (key: string) =>
         !yours?.some((agent) => agent.pubkey === key);

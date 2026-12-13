@@ -61,6 +61,7 @@ function fakePi(
     model: "claude-x",
   },
 ) {
+  let workspaceModels = MODELS.anthropic;
   const providers: Provider[] = [
     {
       id: "anthropic",
@@ -82,9 +83,7 @@ function fakePi(
           defaults,
         };
       if (method === "models" && params.provider === "databricks")
-        return providers.find((item) => item.id === "databricks")?.configured
-          ? MODELS.openai
-          : MODELS.anthropic;
+        return workspaceModels;
       if (method === "models") return MODELS[params.provider ?? ""] ?? [];
       if (method === "login") {
         const index = providers.findIndex(
@@ -133,6 +132,7 @@ function fakePi(
         reject(interaction.signal.reason),
       );
     });
+    if (provider === "databricks") workspaceModels = MODELS.openai;
     const index = providers.findIndex((item) => item.id === provider);
     const found = providers[index];
     if (found) providers[index] = { ...found, configured: "auth.json" };
@@ -385,46 +385,54 @@ it("signs in to a provider in Pi's own sign-in, answering its questions here", a
   expect(pi.signIn).toHaveBeenCalledWith("copilot", expect.anything());
 });
 
-it("refreshes the open model picker after a Databricks sign-in", async () => {
-  const fail: Record<string, string> = {};
-  const pi = fakePi(fail);
-  pi.providers.push({
-    id: "databricks",
-    name: "Databricks",
-    key: false,
-    signsIn: true,
-  });
-  created(pi);
-  const user = userEvent.setup();
-  const dialog = await openChoices();
-  await waitFor(() =>
-    expect(
-      within(dialog).getByRole("combobox", { name: "Provider" }),
-    ).toBeEnabled(),
-  );
-  await choose("Provider", "Databricks");
-  await user.click(
-    within(dialog).getByRole("button", { name: "Sign in to Databricks" }),
-  );
-  await user.type(
-    await within(dialog).findByLabelText("Enterprise domain"),
-    "example.org{Enter}",
-  );
-  await user.type(
-    await within(dialog).findByLabelText("Token"),
-    "fixture{Enter}",
-  );
-  pi.finish.resolve();
-  await within(dialog).findByText("Databricks is set up in Pi.");
-  await choose("Model", "GPT X");
-  expect(modelPicker(within(dialog))).toHaveTextContent("GPT X");
-  // Returning to an unchanged sign-in keeps the loaded models, even offline.
-  fail.models = "offline";
-  await act(async () => {
-    fireEvent.focus(window);
-  });
-  await choose("Model", "GPT X");
-});
+it.each(["first sign-in", "workspace change"])(
+  "refreshes the open model picker after a Databricks %s",
+  async (scenario) => {
+    const fail: Record<string, string> = {};
+    const pi = fakePi(fail);
+    pi.providers.push({
+      id: "databricks",
+      name: "Databricks",
+      ...(scenario === "workspace change" ? { configured: "auth.json" } : {}),
+      key: false,
+      signsIn: true,
+    });
+    created(pi);
+    const user = userEvent.setup();
+    const dialog = await openChoices();
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole("combobox", { name: "Provider" }),
+      ).toBeEnabled(),
+    );
+    await choose("Provider", "Databricks");
+    if (scenario === "workspace change") {
+      await choose("Model", "Claude X");
+      await user.click(within(dialog).getByRole("button", { name: "Change" }));
+    }
+    await user.click(
+      within(dialog).getByRole("button", { name: "Sign in to Databricks" }),
+    );
+    await user.type(
+      await within(dialog).findByLabelText("Enterprise domain"),
+      "example.org{Enter}",
+    );
+    await user.type(
+      await within(dialog).findByLabelText("Token"),
+      "fixture{Enter}",
+    );
+    pi.finish.resolve();
+    await within(dialog).findByText("Databricks is set up in Pi.");
+    await choose("Model", "GPT X");
+    expect(modelPicker(within(dialog))).toHaveTextContent("GPT X");
+    // Returning to an unchanged sign-in keeps the loaded models, even offline.
+    fail.models = "offline";
+    await act(async () => {
+      fireEvent.focus(window);
+    });
+    await choose("Model", "GPT X");
+  },
+);
 
 it("cancels a sign-in, and offers it again", async () => {
   const { pi } = created();

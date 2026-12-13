@@ -164,8 +164,11 @@ export function useHiddenDms(
     const stopIncoming = session.subscribeIncoming((messages) =>
       show(
         messages
-          // The viewer's relay of an agent's text is the viewer's own send.
-          .filter((message) => !message.own)
+          // The viewer's relay of an agent's text is the viewer's own send,
+          // and an agent's message where a plugin made agents quiet is no news.
+          .filter(
+            (message) => !message.own && !session.quietAgentIncoming?.(message),
+          )
           .map((message) => message.channelId),
       ),
     );

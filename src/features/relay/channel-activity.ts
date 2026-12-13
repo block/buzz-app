@@ -4,6 +4,8 @@ import type { RelayEvent } from "./events";
 
 export const CHANNEL_ACTIVITY_KINDS = [9, 40002, 40008, 45001, 45003] as const;
 const CHANNEL_BATCH = 128;
+/** Setters kept per channel: how far back `reclassify` can step. */
+const SETTERS = 8;
 export type ChannelActivityReader = (
   channelIds: readonly string[],
   signal: AbortSignal,
@@ -26,6 +28,22 @@ export function createChannelActivity(
   const quietEvent = (event: RelayEvent) =>
     agentAudience(event) || quietAgent(event);
   let values = new Map<string, number | null>();
+  /** Per channel, the latest events that set its value, each with the value
+   * before it, so `reclassify` can step back past one that turned quiet. */
+  let setters = new Map<
+    string,
+    { event: RelayEvent; before: number | null | undefined }[]
+  >();
+  const setBy = (
+    channelId: string,
+    event: RelayEvent,
+    before: number | null | undefined,
+  ) => {
+    const list = setters.get(channelId) ?? [];
+    list.push({ event, before });
+    if (list.length > SETTERS) list.shift();
+    setters.set(channelId, list);
+  };
   let generation = 0;
   let revision = 0;
   let closed = false;
@@ -54,6 +72,7 @@ export function createChannelActivity(
       const channelId = channelOf(event);
       if (!channelId || event.created_at <= (values.get(channelId) ?? -1))
         continue;
+      setBy(channelId, event, values.get(channelId));
       values.set(channelId, event.created_at);
       changed = true;
     }
@@ -77,6 +96,35 @@ export function createChannelActivity(
       return () => settled.delete(listener);
     },
     accept: mergeLive,
+    /** Classifies the events behind each value again: one that is quiet now
+     * (its sender's profile or its conversation's list arrived later) gives
+     * the channel back the value it had before that event. */
+    reclassify() {
+      if (closed) return;
+      let changed = false;
+      for (const [channelId, list] of setters) {
+        let top = list.at(-1);
+        if (!top || !quietEvent(top.event)) continue;
+        // Only the event that set the current value can move it.
+        if (values.get(channelId) !== top.event.created_at) {
+          setters.delete(channelId);
+          continue;
+        }
+        while (
+          top &&
+          values.get(channelId) === top.event.created_at &&
+          quietEvent(top.event)
+        ) {
+          list.pop();
+          if (top.before === undefined) values.delete(channelId);
+          else values.set(channelId, top.before);
+          top = list.at(-1);
+        }
+        if (!list.length) setters.delete(channelId);
+        changed = true;
+      }
+      if (changed) publish();
+    },
     async refresh(input: readonly string[]) {
       if (closed || !read) return;
       const ids = [...new Set(input)];
@@ -88,6 +136,7 @@ export function createChannelActivity(
       status = "loading";
       publish();
       const refreshed = new Map<string, number>();
+      const refreshedBy = new Map<string, RelayEvent>();
       /** Newest read event is agents-only; the read can't see the activity behind it. */
       const quiet = new Set<string>();
       const merge = (channelIds: readonly string[]) => {
@@ -107,6 +156,11 @@ export function createChannelActivity(
             continue;
           // Retain authoritative absence through later refreshes and failures.
           next.set(id, result ?? null);
+          const by = refreshedBy.get(id);
+          // Turning quiet later, the event steps back as an agents-only read
+          // would have: to the value shown before, or nowhere when none was.
+          if (by && values.has(id)) setBy(id, by, values.get(id));
+          else setters.delete(id);
         }
         return next;
       };
@@ -128,6 +182,7 @@ export function createChannelActivity(
               event.created_at > (refreshed.get(channelId) ?? -1)
             ) {
               refreshed.set(channelId, event.created_at);
+              refreshedBy.set(channelId, event);
               if (quietEvent(event)) quiet.add(channelId);
               else quiet.delete(channelId);
             }
@@ -169,6 +224,7 @@ export function createChannelActivity(
       active?.abort();
       active = undefined;
       const next = new Map([...values].filter(([id]) => readable(id)));
+      for (const id of setters.keys()) if (!next.has(id)) setters.delete(id);
       const nextStatus = status === "loading" ? "idle" : status;
       if (next.size === values.size && nextStatus === status) return;
       values = next;
@@ -184,6 +240,7 @@ export function createChannelActivity(
       if (!values.size && status === emptyStatus) return;
       status = emptyStatus;
       values = new Map();
+      setters = new Map();
       publish();
     },
     dispose() {
@@ -192,6 +249,7 @@ export function createChannelActivity(
       active?.abort();
       active = undefined;
       values.clear();
+      setters.clear();
       listeners.clear();
       settled.clear();
     },

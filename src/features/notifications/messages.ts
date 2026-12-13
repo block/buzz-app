@@ -12,7 +12,6 @@ import type { RelaySession } from "../relay/session";
 import type { NotificationsService } from "./service";
 import { OWN_AGENT_MESSAGES } from "./preferences";
 import { messageNotificationText } from "./content";
-import { verifiedRelayedAgent } from "../relay/quiet-agents";
 
 const labels = {
   mention: "Mentions",
@@ -190,13 +189,10 @@ export function bindMessageNotifications(
           soloReply === "reply"
         )
           continue;
-        // A message the viewer relayed for a verified agent, which can only
-        // reach here as that agent's counted mention, is the agent's.
-        const author =
-          verifiedRelayedAgent(
-            { signer: message.authorId, relayedFrom: message.relayedFrom },
-            owned.profiles,
-          ) ?? message.authorId;
+        // Where a plugin made agents quiet, a relayed message is the verified
+        // agent's: the viewer's own relay reaches here only as that agent's
+        // counted mention. Elsewhere it stays the signer's, as before.
+        const author = owned.quietRelayedAgent(message) ?? message.authorId;
         // Workflow output is the community's, not an agent's.
         const sender = message.workflowOwnerId
           ? () => "person" as const

@@ -5,6 +5,7 @@ import { channelRowChannel, hasMember } from "./membership";
 import { relayedFromClaim } from "./relayed-from";
 import {
   quietAgentMessage,
+  scopedRelayedAgent,
   sentEvent,
   type QuietAgentRegistry,
 } from "./quiet-agents";
@@ -1404,6 +1405,17 @@ export function createRelaySession(
           communityOrigin: transport.scope,
         })
       : undefined;
+  /** The thread an event is in, resolved through unread's retained ancestry
+   * once unread exists. */
+  let threadRoot: ((event: RelayEvent) => string) | undefined;
+  /** A live message's thread, resolved again now that more of its ancestry
+   * may be retained. */
+  const incomingRoot = (message: IncomingMessage) => {
+    const event = threadRoot && unread.event(message.messageId);
+    return event && threadRoot
+      ? threadRoot(event)
+      : (message.threadRootId ?? message.messageId);
+  };
   /** An agent's message in a conversation a plugin made quiet for agents,
    * apart from a mention of the viewer its contributions still count. */
   const quietAgentEvent = (event: RelayEvent) => {
@@ -1412,7 +1424,7 @@ export function createRelaySession(
       !!channelId &&
       !!quietAgents?.names(channelId) &&
       quietAgentMessage(quietAgents, profiles.queries, {
-        ...sentEvent(event),
+        ...sentEvent(event, threadRoot),
         channelId,
         mentioned:
           !!transport?.viewer &&
@@ -1436,6 +1448,14 @@ export function createRelaySession(
     notify,
     quietAgentEvent,
   );
+  // An agent's message that advanced a channel before its profile, its
+  // attestation or its conversation's list arrived stops counting then.
+  const stopActivityQuiet = quietAgents
+    ? [
+        profiles.queries.subscribe(() => channelActivity.reclassify()),
+        quietAgents.subscribe(() => channelActivity.reclassify()),
+      ]
+    : [];
   /** When the last full channel-list read completed, whatever started it. */
   let rosterReadAt = 0;
   const channels = createChannelStore(
@@ -1700,6 +1720,7 @@ export function createRelaySession(
     notify,
     follows: threadFollows,
   });
+  threadRoot = unread.threadRoot;
   unreadRevision = unread.eventsRevision;
   const inboxFeed = createInboxFeed({
     reactionReader: {
@@ -3487,6 +3508,28 @@ export function createRelaySession(
     quietAgentEvent,
     /** `quietAgentEvent` for a live message, with the profiles held now:
      * `mentioned` says it mentions the viewer. */
+    /** How agents' messages are treated in the thread holding `messageId`
+     * (resolved through retained ancestry), or in the channel's top level
+     * without one. */
+    quietAgentMatch(channelId: string, messageId?: string) {
+      if (!quietAgents?.names(channelId)) return undefined;
+      const event = messageId ? unread.event(messageId) : undefined;
+      return quietAgents.match(
+        channelId,
+        event ? unread.threadRoot(event) : messageId,
+      );
+    },
+    /** The verified agent a live message the viewer or a teammate relayed
+     * came from, only in such a conversation; elsewhere it stays the
+     * signer's message. */
+    quietRelayedAgent(message: IncomingMessage) {
+      return scopedRelayedAgent(quietAgents, profiles.queries, {
+        signer: message.authorId,
+        relayedFrom: message.relayedFrom,
+        channelId: message.channelId,
+        rootId: incomingRoot(message),
+      });
+    },
     quietAgentIncoming(message: IncomingMessage, mentioned = false) {
       return (
         !!quietAgents?.names(message.channelId) &&
@@ -3494,7 +3537,7 @@ export function createRelaySession(
           signer: message.authorId,
           relayedFrom: message.relayedFrom,
           channelId: message.channelId,
-          rootId: message.threadRootId ?? message.messageId,
+          rootId: incomingRoot(message),
           mentioned,
         })
       );
@@ -4893,7 +4936,7 @@ export function createRelaySession(
               ).slice(0, 4096),
               ...(agentAudience(event) ? { audience: "agents" as const } : {}),
               ...(() => {
-                const sent = sentEvent(event);
+                const sent = sentEvent(event, threadRoot);
                 return {
                   ...(sent.rootId !== event.id
                     ? { threadRootId: sent.rootId }
@@ -5198,6 +5241,7 @@ export function createRelaySession(
       activity.dispose();
       memories.dispose();
       presence.dispose();
+      for (const stop of stopActivityQuiet) stop();
       channelActivity.dispose();
       stopActivityRoster();
       stopActivityPreferences();

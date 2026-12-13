@@ -1376,8 +1376,9 @@ it("does not treat an agent whose owner claim fails verification as the viewer's
   expect(h.show).not.toHaveBeenCalled();
 });
 
-/** One plugin-shaped list naming `room`, whose mention mode can change. */
-function quietRoom() {
+/** One plugin-shaped list naming a channel (`room` unless given), whose
+ * mention mode can change. */
+function quietRoom(channelId = "room") {
   let mentions: "quiet" | "count" = "quiet";
   const listeners = new Set<() => void>();
   const registry = createQuietAgentRegistry({
@@ -1387,7 +1388,7 @@ function quietRoom() {
         key: "example-ci/conversations",
         pluginId: "example-ci",
         revision: "1",
-        conversations: () => [{ channelId: "room" }],
+        conversations: () => [{ channelId }],
         mentionsOfMe: () => mentions,
         subscribe(listener: () => void) {
           listeners.add(listener);
@@ -1423,7 +1424,10 @@ it("agents never alert where a plugin made them quiet; people do, and counted me
     agentProfile(mine, h.viewer, "Mine"),
     profile(person, { name: "Pat" }),
   ]);
-  await flush();
+  // The owner attestation verifies asynchronously.
+  await vi.waitFor(() =>
+    expect(h.owner.session.profiles.owner?.(mine.pubkey)).toBe(h.viewer.pubkey),
+  );
   h.emit([h.make("@you from my agent", 0, mine)], "live");
   h.emit([h.make("@you from a person", 0, person)], "live");
   await vi.waitFor(() => expect(h.show).toHaveBeenCalledTimes(1));
@@ -1454,6 +1458,66 @@ it("agents never alert where a plugin made them quiet; people do, and counted me
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(h.show).toHaveBeenCalledTimes(2);
 });
+
+it.each([
+  [
+    "outside a quiet conversation, as the teammate's own mention",
+    "elsewhere",
+    1,
+  ],
+  ["inside one, as another person's agent's", "room", 0],
+] as const)(
+  "a teammate's relayed agent mention alerts %s",
+  async (_where, named, alerts) => {
+    const quiet = quietRoom(named);
+    quiet.count();
+    const h = await setup(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      quiet.registry,
+    );
+    const teammate = keypair();
+    const theirs = keypair();
+    h.emit([
+      profile(teammate, { name: "Pat" }),
+      agentProfile(theirs, teammate, "Theirs"),
+    ]);
+    // The owner attestation verifies asynchronously.
+    await vi.waitFor(() =>
+      expect(h.owner.session.profiles.owner?.(theirs.pubkey)).toBe(
+        teammate.pubkey,
+      ),
+    );
+    h.emit(
+      [
+        message(
+          teammate,
+          "room",
+          "@you relayed",
+          Math.floor(Date.now() / 1000),
+          [
+            ["p", h.viewer.pubkey],
+            ["relayed-from", theirs.pubkey],
+          ],
+        ),
+      ],
+      "live",
+    );
+    h.emit([h.make("@you from a person", 0, keypair())], "live");
+    await vi.waitFor(() => expect(h.show).toHaveBeenCalledTimes(alerts + 1));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(h.show).toHaveBeenCalledTimes(alerts + 1);
+    if (alerts)
+      expect(
+        h.show.mock.calls.some(([alert]) =>
+          alert.title.includes("Pat mentioned you"),
+        ),
+      ).toBe(true);
+  },
+);
 
 it("drops an alert waiting on a profile that makes its sender an agent where agents are quiet", async () => {
   const quiet = quietRoom();

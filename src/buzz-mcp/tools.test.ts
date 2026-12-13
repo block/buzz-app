@@ -7381,6 +7381,40 @@ it.each(["send", "reply_in_subthread"])(
   },
 );
 
+it("refuses an edit that adds an owner mention where it stays quiet, not one the message had", async () => {
+  const asked = "4".repeat(64);
+  const { client, published } = fake([
+    ...community,
+    event({
+      id: asked,
+      content: "@Alice Smith can you check this?",
+      tags: [
+        ["h", "chan"],
+        ["p", alice],
+      ],
+    }),
+  ]);
+  const quiet = {
+    ...client,
+    owner: alice,
+    quietOwnerMentions: () => ({ hint: "Example hint." }),
+  };
+  const context = { channel: "chan", root };
+  await expect(
+    callTool(quiet, context, "edit", {
+      id: root,
+      text: "@Alice Smith please approve",
+    }),
+  ).rejects.toThrow("would not notify them");
+  expect(published).toEqual([]);
+  // Fixing a typo keeps the mention the message already had.
+  await callTool(quiet, context, "edit", {
+    id: asked,
+    text: "@Alice Smith can you check this one?",
+  });
+  expect(published).toHaveLength(1);
+});
+
 it.each(["everyone", "agents"])(
   "replies under a thread's root as send does, for audience %s",
   async (audience) => {

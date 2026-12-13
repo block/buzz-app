@@ -222,6 +222,7 @@ import {
 } from "../relay/events";
 import { relayPartition } from "../relay/partition";
 import { threadReference } from "../relay/thread-reference";
+import { agentSender as classedAsAgent } from "../relay/quiet-agents";
 import {
   type ModelRouter,
   setModelRouters,
@@ -4784,16 +4785,22 @@ export class AgentsService extends Service implements Agents {
   }
   /** Whether the agent's mention of its owner in this conversation stays
    * quiet for the owner: the owner's session for the agent's community has a
-   * plugin's quiet-agent conversation there that keeps mentions quiet. */
+   * plugin's quiet-agent conversation there that keeps mentions quiet, and
+   * classes this agent as an agent, so its other messages there are quiet
+   * too. */
   private quietOwnerMentions(agent: Agent, channelId: string, root?: string) {
     const snapshot = this.relay(agent.key)?.snapshot();
     if (
       snapshot?.status !== "ready" ||
       !agent.owner ||
-      snapshot.viewer !== agent.owner
+      snapshot.viewer !== agent.owner ||
+      !classedAsAgent(
+        { signer: pubkeyOf(agent.key) },
+        snapshot.session.profiles,
+      )
     )
       return undefined;
-    const match = snapshot.session.quietAgents?.match(channelId, root);
+    const match = snapshot.session.quietAgentMatch(channelId, root);
     if (match?.mentions !== "quiet") return undefined;
     return Object.freeze(match.hint ? { hint: match.hint } : {});
   }

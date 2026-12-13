@@ -219,9 +219,14 @@ it("a thread covers its root and replies, not the rest of its channel", async ()
     ["e", reply.id, "", "reply"],
     ["p", h.viewer.pubkey],
   ]);
+  // Marks only its parent: its thread is the root its ancestry resolves to.
+  const deeper = message(h.agent, "room", "agent deeper down", 15, [
+    ["e", nested.id, "", "reply"],
+    ["p", h.viewer.pubkey],
+  ]);
   const other = message(h.agent, "room", "agent elsewhere", 14);
   h.lists.add("example-review", [{ channelId: "room", rootId: root.id }]);
-  h.emit([root, reply, nested, other]);
+  h.emit([root, reply, nested, deeper, other]);
   // Only the top-level post outside the thread counts.
   expect(h.count("room")).toBe(1);
   expect(h.attention("room")).toBe(0);
@@ -248,12 +253,54 @@ it("a conversation named after indexing quiets its agents, and leaving every lis
 it("an agent's profile arriving late quiets the messages it sent", async () => {
   const h = setup();
   h.lists.add("example-ci", [{ channelId: "room" }]);
-  h.emit([message(h.agent, "room", "agent, not yet known", 11)]);
+  const said = message(h.person, "room", "person", 10);
+  const agentSaid = message(h.agent, "room", "agent, not yet known", 11);
+  h.emit([said, agentSaid]);
+  await h.unread.markMessageRead("room", said.id);
   // Unknown is a person until the profile says otherwise.
   expect(h.count("room")).toBe(1);
+  const latest = () =>
+    h.unread.snapshot({ kind: "channel", channelId: "room" }).latestMessage?.id;
+  expect(latest()).toBe(agentSaid.id);
   h.emit([profile(h.agent, { name: "Builder", is_agent: true })]);
   await flush();
   expect(h.count("room")).toBe(0);
+  // What a hidden DM's resurfacing compares: the agent's message is no news.
+  expect(latest()).toBe(said.id);
+});
+
+it("a relayed agent message is the agent's only in a quiet conversation", async () => {
+  const h = setup();
+  await h.profiles();
+  const teammate = keypair();
+  const theirs = keypair();
+  h.emit([
+    profile(teammate, { name: "Sam" }),
+    eventDto(await ownedProfile(theirs, teammate, "Theirs")),
+  ]);
+  await vi.waitFor(() =>
+    expect(h.session.profiles.owner?.(theirs.pubkey)).toBe(teammate.pubkey),
+  );
+  h.lists.add("example-ci", [{ channelId: "room" }], "count");
+  const sent = (channelId: string, at: number) => [
+    message(teammate, channelId, "relayed by a teammate", at, [
+      ["relayed-from", theirs.pubkey],
+    ]),
+    relayed(h, channelId, "@you relayed by me", at + 1, [
+      ["p", h.viewer.pubkey],
+    ]),
+  ];
+  h.emit([...sent("room", 11), ...sent("elsewhere", 21)]);
+  // Elsewhere the teammate's relay is the teammate's message, and the
+  // viewer's own relay stays the viewer's: it never counts.
+  expect(h.count("elsewhere")).toBe(1);
+  expect(h.unread.activity("elsewhere").mentions ?? []).toEqual([]);
+  // In the quiet conversation the teammate's relay is their agent's, and the
+  // viewer's relayed mention counts as the viewer's agent's.
+  expect(h.count("room")).toBe(1);
+  expect(
+    h.unread.activity("room").mentions?.map(({ authorId }) => authorId),
+  ).toEqual([h.mine.pubkey]);
 });
 
 it("agent mentions stay quiet unless an overlapping list counts them, then count as the agent's", async () => {
@@ -353,4 +400,46 @@ it("overlapping lists: count wins, the first quiet hint by key is kept, and a th
   broken.set(null as never);
   expect(view.match("elsewhere")).toBeUndefined();
   expect(view.names("room")).toBe(true);
+});
+
+it("a list whose subscribe or unsubscribe throws is still read, then released with its plugin", () => {
+  let entries: Contribution<QuietAgentConversations>[] = [];
+  const changed = new Set<() => void>();
+  const registry = createQuietAgentRegistry({
+    snapshot: () => entries,
+    subscribe(listener) {
+      changed.add(listener);
+      return () => void changed.delete(listener);
+    },
+  });
+  onTestFinished(() => registry.dispose());
+  const list = (pluginId: string, channelId: string, subscribe: () => never) =>
+    Object.freeze({
+      id: "conversations",
+      key: `${pluginId}/conversations`,
+      pluginId,
+      revision: "1",
+      conversations: () => [{ channelId }],
+      subscribe,
+    });
+  const unsubscribed = vi.fn(() => {
+    throw new Error("Example unsubscribe failure");
+  });
+  entries = [
+    list("a-plugin", "room", () => {
+      throw new Error("Example subscribe failure");
+    }),
+    list("b-plugin", "elsewhere", (() => unsubscribed) as never),
+  ];
+  for (const listener of [...changed]) listener();
+  const view = registry.view({ viewer: "v", communityOrigin: ORIGIN });
+  expect(view.names("room")).toBe(true);
+  expect(view.names("elsewhere")).toBe(true);
+  entries = [];
+  expect(() => {
+    for (const listener of [...changed]) listener();
+  }).not.toThrow();
+  expect(unsubscribed).toHaveBeenCalledTimes(1);
+  expect(view.names("room")).toBe(false);
+  expect(view.names("elsewhere")).toBe(false);
 });

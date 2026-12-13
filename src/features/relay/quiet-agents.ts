@@ -261,21 +261,36 @@ export function agentSender(
     verifiedRelayedAgent(message, profiles) !== undefined
   );
 }
-/** A content event as the quiet-agent checks read it. */
-export function sentEvent(
-  event: Readonly<{
-    id: string;
-    pubkey: string;
-    kind: number;
-    tags: readonly (readonly string[])[];
-  }>,
+type SentEvent = Readonly<{
+  id: string;
+  pubkey: string;
+  kind: number;
+  tags: readonly (readonly string[])[];
+}>;
+/** A content event as the quiet-agent checks read it. `root` resolves the
+ * thread it is in from retained ancestry, so a nested reply that marks only
+ * its parent still lands in its thread; without it, the root its tags name. */
+export function sentEvent<Event extends SentEvent>(
+  event: Event,
+  root?: (event: Event) => string | undefined,
 ) {
   const claim = relayedFromClaim(event);
   return {
     signer: event.pubkey,
     ...(claim ? { relayedFrom: claim.agent } : {}),
-    rootId: threadReference(event)?.rootId ?? event.id,
+    rootId: root?.(event) ?? threadReference(event)?.rootId ?? event.id,
   };
+}
+/** The verified agent a relayed message came from, only where a plugin made
+ * agents quiet: elsewhere a relayed message stays its signer's, as before. */
+export function scopedRelayedAgent(
+  view: QuietAgentView | undefined,
+  profiles: AgentSenderProfiles | undefined,
+  message: SentMessage & Readonly<{ channelId: string; rootId: string }>,
+) {
+  return view?.match(message.channelId, message.rootId)
+    ? verifiedRelayedAgent(message, profiles)
+    : undefined;
 }
 /** Whether a message is an agent's in a conversation a plugin made quiet
  * for agents, apart from a mention of the viewer that its contributions

@@ -111,6 +111,48 @@ it("never lets agents-audience coordination advance recency", async () => {
   expect(activity.last("fresh")).toBe(70);
 });
 
+it("steps recency back when the agent message behind it turns quiet later", async () => {
+  const person = keypair();
+  const agent = keypair();
+  const wire = deferredReader();
+  const quietSenders = new Set<string>();
+  const changed = vi.fn();
+  const activity = createChannelActivity(wire.read, undefined, (event) =>
+    quietSenders.has(event.pubkey),
+  );
+  activity.subscribe(changed);
+  activity.accept([message(person, "alpha", "person", 50)]);
+  // Its sender isn't known to be an agent yet, so it counts for now.
+  activity.accept([message(agent, "alpha", "agent", 60)]);
+  activity.accept([message(agent, "beta", "agent", 40)]);
+  expect(activity.last("alpha")).toBe(60);
+
+  const refresh = activity.refresh(["alpha", "beta", "gamma"]);
+  await flush();
+  take(wire.pending).resolve([
+    message(agent, "alpha", "agent", 60),
+    message(agent, "beta", "agent", 70),
+    message(agent, "gamma", "agent", 30),
+  ]);
+  await refresh;
+  expect(activity.last("beta")).toBe(70);
+  changed.mockClear();
+
+  quietSenders.add(agent.pubkey);
+  activity.reclassify();
+  expect(activity.last("alpha")).toBe(50);
+  // Live and read evidence both step back; with nothing known before, an
+  // agents-only read still places the channel, as it would have from the start.
+  expect(activity.known("beta")).toBe(false);
+  expect(activity.last("gamma")).toBe(30);
+  expect(changed).toHaveBeenCalledTimes(1);
+  activity.reclassify();
+  expect(changed).toHaveBeenCalledTimes(1);
+  // A person's later message moves it forward again as usual.
+  activity.accept([message(person, "alpha", "person", 80)]);
+  expect(activity.last("alpha")).toBe(80);
+});
+
 it("authoritative absence clears unchanged recency but cache clear rejects late settlement", async () => {
   const peer = keypair();
   const wire = deferredReader();

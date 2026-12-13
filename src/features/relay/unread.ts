@@ -48,7 +48,8 @@ import {
 
 export type UnreadSnapshot = Readonly<{
   target: ReadTarget;
-  /** Latest verified content evidence, including read and self-authored messages. */
+  /** Latest verified content evidence, including read and self-authored
+   * messages, apart from agents' messages in quiet-agent conversations. */
   latestMessage?: Readonly<{ id: string; createdAt: number }>;
   /** Channel targets: the id of the oldest unread message the channel's
    * timeline shows (a top-level post or broadcast reply), in rendered order.
@@ -786,11 +787,16 @@ export function createUnread({
    * across reindexing and scope changes: quiet messages never move the read
    * frontier, so un-quieting one would light up an old message. */
   const quietAgentIds = new Set<string>();
+  /** The thread an event is in, for quiet-agent scopes: the root its
+   * ancestry resolves to, or the root its own tags name while an ancestor is
+   * missing. */
+  const quietRoot = (event: RelayEvent) =>
+    root(event) ?? threadReference(event)?.rootId ?? event.id;
   /** Whether an agent's message is in a quiet-agent conversation now. */
   function quietAgent(event: RelayEvent, channelId: string) {
     if (quietAgentIds.has(event.id)) return true;
     if (!quietAgents?.names(channelId)) return false;
-    const sent = sentEvent(event);
+    const sent = sentEvent(event, quietRoot);
     if (!quietAgents.match(channelId, sent.rootId)) return false;
     if (!agentSender(sent, profiles)) return false;
     quietAgentIds.add(event.id);
@@ -811,19 +817,25 @@ export function createUnread({
         };
   }
   /** The viewer's own message, which explicit reads skip. One the viewer
-   * relayed for a verified agent that mentions the viewer may count as that
-   * agent's mention, so it is read like anyone's. */
+   * relayed for a verified agent in a quiet-agent conversation that mentions
+   * the viewer may count as that agent's mention, so it is read like
+   * anyone's. */
   function ownMessage(event: RelayEvent) {
     return (
       event.pubkey === viewer &&
       !(mentionsViewer(event) && relayedAuthor(event))
     );
   }
-  /** For a message the viewer relayed for a verified agent, listed only as
-   * that agent's mention, the agent. */
+  /** For a message the viewer relayed for a verified agent in a
+   * quiet-agent conversation, listed only as that agent's mention, the
+   * agent. Elsewhere the viewer's relay stays the viewer's own message. */
   function relayedAuthor(event: RelayEvent) {
-    return event.pubkey === viewer
-      ? verifiedRelayedAgent(sentEvent(event), profiles)
+    if (event.pubkey !== viewer || !quietAgents) return undefined;
+    const channelId = channelOf(event);
+    if (!channelId || !quietAgents.names(channelId)) return undefined;
+    const sent = sentEvent(event, quietRoot);
+    return quietAgents.match(channelId, sent.rootId)
+      ? verifiedRelayedAgent(sent, profiles)
       : undefined;
   }
   // What `foldMessages` reads of a channel, kept with the index so a fold
@@ -1174,8 +1186,8 @@ export function createUnread({
     entry.agentQuiet &&
     entry.mentioned &&
     !dm &&
-    quietAgents?.match(entry.channelId, sentEvent(entry.event).rootId)
-      ?.mentions === "count";
+    quietAgents?.match(entry.channelId, quietRoot(entry.event))?.mentions ===
+      "count";
   /** The viewer wrote it: a message the viewer signed, except one relaying
    * the viewer's verified agent that counts as that agent's mention. */
   const selfAuthored = (entry: Evidence, dm: boolean) =>
@@ -1558,8 +1570,10 @@ export function createUnread({
     let latest: RelayEvent | undefined, oldest: RelayEvent | undefined;
     for (const entry of byChannel.get(target.channelId) ?? []) {
       const event = entry.event;
+      // A quiet agent message is not news: it leaves a hidden DM hidden.
       if (
         target.kind === "channel" &&
+        !entry.agentQuiet &&
         (!latest ||
           event.created_at > latest.created_at ||
           (event.created_at === latest.created_at && event.id < latest.id))
@@ -4270,6 +4284,9 @@ export function createUnread({
   });
   return {
     capability,
+    /** The thread `event` is in for quiet-agent scopes: the root its retained
+     * ancestry resolves to, else the root its tags name, else itself. */
+    threadRoot: (event: RelayEvent) => quietRoot(event),
     // Private session evidence lookup; never seeds timeline windows or grants access.
     // Reference-only auxiliaries inherit every owning channel through the same
     // bounded, fail-closed ancestry used for retention.

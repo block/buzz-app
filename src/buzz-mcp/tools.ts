@@ -963,24 +963,28 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
         "This message shows an edit by someone else or structured data an edit can't keep. Nothing was edited.",
       );
     await checkCodeBlocks(content);
-    // An edit tags no one, but a mention of the owner in its text would read
-    // as an ask that never reaches them.
+    // An edit tags no one, but a mention of the owner it adds would read as
+    // an ask that never reaches them. One the message already had stays, so
+    // fixing a typo in an older message still works.
+    const editRoot = threadReference(target)?.rootId ?? target.id;
     if (
       tools.client.owner &&
-      tools.client.quietOwnerMentions?.(
-        channel,
-        threadReference(target)?.rootId ?? target.id,
-      )
+      tools.client.quietOwnerMentions?.(channel, editRoot)
     ) {
       // An @name the send path would refuse names no one here.
-      const named = await tools
-        .mentions(channel, content, [])
-        .catch(() => [] as string[]);
+      const named = (text: string) =>
+        tools.mentions(channel, text, []).catch(() => [] as string[]);
+      const before = new Set([
+        ...target.tags.flatMap(([name, value]) =>
+          name === "p" && value ? [value] : [],
+        ),
+        ...(await named(effective.content)),
+      ]);
       refuseQuietOwnerMention(
         tools,
         channel,
-        threadReference(target)?.rootId ?? target.id,
-        named,
+        editRoot,
+        (await named(content)).filter((mention) => !before.has(mention)),
         "edited",
       );
     }
@@ -2339,14 +2343,11 @@ function ownConversation(
   );
 }
 
-/** The thread a message's e-tags put it in: the marked root, or the one
- * parent a direct reply names. */
-function threadRootOf(thread: readonly string[][]) {
-  const roots = thread.filter((tag) => tag[0] === "e" && tag[3] === "root");
-  if (roots.length) return roots[0]?.[1];
-  const replies = thread.filter((tag) => tag[0] === "e" && tag[3] === "reply");
-  return replies.length === 1 ? replies[0]?.[1] : undefined;
-}
+/** The thread a reply's e-tags put it in, by the rule relay ingest and
+ * unread use: the last valid marked root, else the last valid reply marker.
+ * The host resolves it further through the ancestry it holds. */
+const threadRootOf = (thread: readonly string[][]) =>
+  threadReference({ tags: thread })?.rootId;
 
 /** A mention of the agent's owner that would stay quiet, because a plugin
  * made agents quiet in this conversation and keeps their mentions quiet, is

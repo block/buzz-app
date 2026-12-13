@@ -76,6 +76,9 @@ function fixture() {
       incoming.add(listener);
       return () => incoming.delete(listener);
     },
+    // As the session classes an agent's message where agents are quiet.
+    quietAgentIncoming: (message: { authorId: string }) =>
+      message.authorId === "quiet-agent",
   } as unknown as RelaySession;
   return {
     session,
@@ -105,14 +108,14 @@ function fixture() {
       latest = undefined;
       for (const listener of listeners) listener();
     },
-    receive(channelId: string) {
+    receive(channelId: string, authorId = "sender") {
       for (const listener of incoming)
         listener([
           {
             channelId,
             messageId: "incoming",
             createdAt: 100,
-            authorId: "sender",
+            authorId,
             previewContent: "hello",
           },
         ]);
@@ -172,6 +175,9 @@ it("restores a hidden DM on a new live message, including when its timestamp is 
   );
   act(() => view.result.current.hide("dm"));
   act(() => h.receive("different"));
+  expect(view.result.current.hiddenIds.has("dm")).toBe(true);
+  // An agent's message where a plugin made agents quiet leaves it hidden.
+  act(() => h.receive("dm", "quiet-agent"));
   expect(view.result.current.hiddenIds.has("dm")).toBe(true);
   act(() => h.receive("dm"));
   expect(view.result.current.hiddenIds.has("dm")).toBe(false);

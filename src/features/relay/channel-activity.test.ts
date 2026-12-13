@@ -238,6 +238,7 @@ it("classifies a refresh's newest events when it merges them, and can revisit a 
     ["room-0", message(person, "room-0", "older", 10)],
     // An agent's message whose sender isn't known yet.
     ["room-1", message(late, "room-1", "unclassified agent", 40)],
+    ["room-2", message(person, "room-2", "older", 5)],
   ]);
   const activity = createChannelActivity(
     wire.read,
@@ -254,6 +255,8 @@ it("classifies a refresh's newest events when it merges them, and can revisit a 
   take(wire.pending).resolve([
     message(listed, "room-0", "agent", 50),
     message(known, "room-1", "known agent", 60),
+    // A quiet agent's agents-only post places nothing either.
+    message(known, "room-2", "coordination", 70, [["audience", "agents"]]),
   ]);
   await flush();
   // A list makes room-0's agent quiet while the second batch is pending.
@@ -262,6 +265,7 @@ it("classifies a refresh's newest events when it merges them, and can revisit a 
   take(wire.pending).resolve([]);
   await refresh;
   expect(activity.last("room-0")).toBe(10);
+  expect(activity.last("room-2")).toBe(5);
   // room-1 falls back to the agent's retained message, which turns quiet
   // once its profile arrives.
   expect(activity.last("room-1")).toBe(40);

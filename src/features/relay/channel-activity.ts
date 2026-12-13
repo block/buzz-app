@@ -197,8 +197,13 @@ export function createChannelActivity(
           const quiet = !!by && quietEvent(by);
           // With nothing known, a quiet agent message places the channel
           // only by older activity retained evidence knows of, which stays
-          // revisitable in case it turns quiet too.
-          if (quiet && !agentAudience(by) && !values.has(id)) {
+          // revisitable in case it turns quiet too. That includes an
+          // agents-only post where agents are quiet.
+          if (
+            quiet &&
+            (!agentAudience(by) || quietAgent(by)) &&
+            !values.has(id)
+          ) {
             const fallback = eligible(id);
             next.set(id, fallback?.created_at ?? null);
             setters.delete(id);

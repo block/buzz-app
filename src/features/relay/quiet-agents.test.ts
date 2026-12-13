@@ -418,6 +418,10 @@ it("a listed channel stays unquiet until its metadata rules out a DM", async () 
   expect(h.count("dm")).toBe(1);
   expect(h.session.quietAgentEvent(inDm)).toBe(false);
   expect(h.session.quietAgentMatch("dm")).toBeUndefined();
+  expect(
+    h.session.channels.list().channels.find((item) => item.id === "dm")
+      ?.lastActivityAt,
+  ).toBe(11);
   // A stream is quiet once known, retained messages included.
   expect(h.count("board")).toBe(0);
   expect(h.session.quietAgentMatch("board")).toEqual({ mentions: "quiet" });

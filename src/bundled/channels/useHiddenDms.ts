@@ -228,9 +228,14 @@ export function useHiddenDms(
             channelId: id,
           }).latestMessage;
           const ids = events.map((event) => event.id);
+          // An agent's message where a plugin made agents quiet is no news.
           const changed =
             entry.knownIds &&
-            ids.some((eventId) => !entry.knownIds?.includes(eventId));
+            events.some(
+              (event) =>
+                !entry.knownIds?.includes(event.id) &&
+                !session.quietAgentEvent?.(event),
+            );
           if (changed) show([id]);
           else if (entry.baseline === undefined || !entry.knownIds)
             update(

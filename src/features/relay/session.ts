@@ -1408,6 +1408,11 @@ export function createRelaySession(
   /** The thread an event is in, resolved through unread's retained ancestry
    * once unread exists. */
   let threadRoot: ((event: RelayEvent) => string) | undefined;
+  /** `threadRoot` for an event unread retains; otherwise its tags decide. */
+  const retainedRoot = (event: EventData) => {
+    const held = threadRoot && unread.event(event.id);
+    return held && threadRoot ? threadRoot(held) : undefined;
+  };
   /** A live message's thread, resolved again now that more of its ancestry
    * may be retained. */
   const incomingRoot = (message: IncomingMessage) => {
@@ -1418,19 +1423,22 @@ export function createRelaySession(
   };
   /** An agent's message in a conversation a plugin made quiet for agents,
    * apart from a mention of the viewer its contributions still count. */
-  const quietAgentEvent = (event: RelayEvent) => {
+  const quietAgentEvent = (event: EventData) => {
     const channelId = channelRowChannel(event);
     return (
       !!channelId &&
       !!quietAgents?.names(channelId) &&
       quietAgentMessage(quietAgents, profiles.queries, {
-        ...sentEvent(event, threadRoot),
+        ...sentEvent(event, retainedRoot),
         channelId,
+        // A DM tags its recipient, so as in unread it has no mentions.
         mentioned:
           !!transport?.viewer &&
           event.tags.some(
             ([name, value]) => name === "p" && value === transport.viewer,
-          ),
+          ) &&
+          channels.queries.list().channels.find((item) => item.id === channelId)
+            ?.channelType !== "dm",
       })
     );
   };

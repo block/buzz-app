@@ -145,6 +145,7 @@ function setup() {
     unread,
     lists,
     emit,
+    relay,
     viewer,
     person,
     agent,
@@ -340,6 +341,30 @@ it("agent mentions stay quiet unless an overlapping list counts them, then count
   countList.remove();
   quietList.mentions("quiet");
   expect(h.count("room")).toBe(0);
+});
+
+it("a DM's recipient tag is no mention, so counted mentions leave an agent's DM message quiet", async () => {
+  const h = setup();
+  await h.profiles();
+  h.emit([
+    roster(h.relay, "dm", [h.viewer.pubkey, h.agent.pubkey]),
+    metadata(h.relay, "dm", "DM", 1_700_000_000, [["t", "dm"]]),
+  ]);
+  h.lists.add(
+    "example-ci",
+    [{ channelId: "dm" }, { channelId: "room" }],
+    "count",
+  );
+  const tagged = (channelId: string, at: number) =>
+    message(h.agent, channelId, "for you", at, [["p", h.viewer.pubkey]]);
+  const inDm = tagged("dm", 11);
+  const inRoom = tagged("room", 12);
+  h.emit([inDm, inRoom]);
+  expect(h.count("dm")).toBe(0);
+  expect(h.count("room")).toBe(1);
+  // What recency and hidden-DM replay ask: the same answer as unread.
+  expect(h.session.quietAgentEvent(inDm)).toBe(true);
+  expect(h.session.quietAgentEvent(inRoom)).toBe(false);
 });
 
 it("Mark unread still works on a quiet agent message, never on one between agents", async () => {

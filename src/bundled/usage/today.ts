@@ -1,4 +1,4 @@
-// Today's spend above the composer: the same session reads and estimates as
+// Today's spend in the composer: the same session reads and estimates as
 // the Usage page, from local midnight. One store per plugin, so every open
 // composer shares one read. Reads are local files; nothing goes to a relay.
 import { relayOrigin } from "../../features/communities/destination";

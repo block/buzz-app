@@ -26,14 +26,18 @@ const spoken = (total: Total) =>
     ? "unknown"
     : `${total.partial ? "about " : ""}${cost(total.value)}`;
 
-/** Today's estimated spend of the viewer's agents on this computer, above the
+/** Today's estimated spend of the viewer's agents on this computer, in the
  * composer, with each agent's share a click away. */
 export function TodaySpend({
   store,
   openUsage,
+  beside = false,
 }: {
   store: TodayStore;
   openUsage: () => void;
+  /** Beside Send, where the host lays it out; else its own row above the
+   * composer. */
+  beside?: boolean;
 }) {
   const today = useSyncExternalStore(store.subscribe, store.get, store.get);
   const [open, setOpen] = useState(false);
@@ -51,67 +55,64 @@ export function TodaySpend({
     setOpen(false);
     openUsage();
   };
-  return (
-    <div className={styles.spendBar}>
-      <PopoverRoot
-        open={open}
-        onOpenChange={(next) => {
-          if (next) void store.refresh();
-          setOpen(next);
-        }}
-      >
-        <PopoverTrigger
-          render={
-            <Button
-              variant="ghost"
-              size="xs"
-              aria-label={`Estimated agent spend today: ${spoken(result.cost)}`}
-            >
-              <span className={styles.label}>Today</span>
-              <span className={styles.spendAmount}>{shown(result.cost)}</span>
-            </Button>
-          }
-        />
-        <PopoverPopup side="top" align="end" size="fit" padding="list">
-          <div className={styles.spendHeader}>
-            <PopoverTitle>Today</PopoverTitle>
-            <span className={styles.spendTotal}>{shown(result.cost)}</span>
-          </div>
-          {listed.length > 0 && (
-            <ul className={styles.spendList} aria-label="By agent">
-              {listed.map((entry) => (
-                <li
-                  key={`${entry.agent.key}:${entry.harness}`}
-                  className={styles.spendRow}
-                  aria-label={`${entry.agent.name}, ${spoken(entry.cost)}`}
-                >
-                  <Avatar
-                    src={entry.agent.picture}
-                    alt=""
-                    fallback={entry.agent.name}
-                    size="small"
-                  />
-                  <span className={styles.name}>{entry.agent.name}</span>
-                  <span className={styles.spendAmount}>
-                    {shown(entry.cost)}
-                  </span>
-                </li>
-              ))}
-              {more > 0 && (
-                <li className={`${styles.spendRow} ${styles.spendMore}`}>
-                  {more} more
-                </li>
-              )}
-            </ul>
-          )}
-          <div className={styles.spendFooter}>
-            <span className={styles.label}>Estimated at list prices</span>
-            <Button variant="link" size="caption" onClick={usage}>
-              Open Usage
-            </Button>
-          </div>
-        </PopoverPopup>
-      </PopoverRoot>
-    </div>
+  const control = (
+    <PopoverRoot
+      open={open}
+      onOpenChange={(next) => {
+        if (next) void store.refresh();
+        setOpen(next);
+      }}
+    >
+      <PopoverTrigger
+        render={
+          <Button
+            variant="ghost"
+            size="xs"
+            aria-label={`Estimated agent spend today: ${spoken(result.cost)}`}
+          >
+            <span className={styles.label}>Today</span>
+            <span className={styles.spendAmount}>{shown(result.cost)}</span>
+          </Button>
+        }
+      />
+      <PopoverPopup side="top" align="end" size="fit" padding="list">
+        <div className={styles.spendHeader}>
+          <PopoverTitle>Today</PopoverTitle>
+          <span className={styles.spendTotal}>{shown(result.cost)}</span>
+        </div>
+        {listed.length > 0 && (
+          <ul className={styles.spendList} aria-label="By agent">
+            {listed.map((entry) => (
+              <li
+                key={`${entry.agent.key}:${entry.harness}`}
+                className={styles.spendRow}
+                aria-label={`${entry.agent.name}, ${spoken(entry.cost)}`}
+              >
+                <Avatar
+                  src={entry.agent.picture}
+                  alt=""
+                  fallback={entry.agent.name}
+                  size="small"
+                />
+                <span className={styles.name}>{entry.agent.name}</span>
+                <span className={styles.spendAmount}>{shown(entry.cost)}</span>
+              </li>
+            ))}
+            {more > 0 && (
+              <li className={`${styles.spendRow} ${styles.spendMore}`}>
+                {more} more
+              </li>
+            )}
+          </ul>
+        )}
+        <div className={styles.spendFooter}>
+          <span className={styles.label}>Estimated at list prices</span>
+          <Button variant="link" size="caption" onClick={usage}>
+            Open Usage
+          </Button>
+        </div>
+      </PopoverPopup>
+    </PopoverRoot>
   );
+  return beside ? control : <div className={styles.spendBar}>{control}</div>;
 }

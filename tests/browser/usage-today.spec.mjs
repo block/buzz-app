@@ -12,7 +12,7 @@ test.use({
   historyCounts: { alpha: 2, beta: 1 },
 });
 
-test("today's agent spend shows above the composer and opens Usage", async ({
+test("today's agent spend shows beside Send and opens Usage", async ({
   page,
   app,
 }, info) => {

@@ -256,7 +256,8 @@
   font-weight: inherit;
 }
 
-/* Today's spend, a quiet amount at the end of the row above the composer. */
+/* Today's spend on an older host: a quiet amount at the end of a row above
+   the composer. Beside Send, the host lays it out. */
 .spendBar {
   box-sizing: border-box;
   position: relative;

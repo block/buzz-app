@@ -599,11 +599,15 @@ list and returns a remover; disabling the plugin removes it too.
   still passes **Messages from your agents**. When lists overlap, `"count"`
   wins.
 - While mentions stay quiet, the viewer's own agents can't mention the viewer
-  there: `send` and `edit` refuse and post nothing. `mentionRefusalHint`
+  there, nor in a DM you list, where mentions never count: `send` and `edit`
+  refuse and post nothing. `mentionRefusalHint`
   (plain text) is added to that refusal, for example to name the setting
   that makes such mentions count.
 - A message classified as quiet stays quiet after its conversation leaves
-  the list. **Mark unread** still works on it.
+  the list, and a mention that counted keeps counting. **Mark unread** still
+  works on it. The host remembers this per relay session for the messages it
+  still holds: after a restart, or once it drops an old message, an unlisted
+  conversation's messages count like anyone's.
 
 Read `unread` with `ctx.reflect.get`, not `inject`. Older hosts don't provide
 it, and agents' messages there count like anyone's.

@@ -10,7 +10,7 @@ import {
   type InboxSnapshot,
 } from "./inbox";
 import type { ChannelMessage, ChannelQueries } from "./contracts";
-import type { RelayEvent } from "./events";
+import type { EventData, RelayEvent } from "./events";
 import {
   effectiveFrontier,
   overrideActive,
@@ -448,9 +448,9 @@ const inboxJson = (item: object) => {
 const ACCEPTED_KINDS: ReadonlySet<number> = new Set([
   9, 40002, 40008, 40003, 5, 9005,
 ]);
-const channelIds = new WeakMap<RelayEvent, string | undefined>();
+const channelIds = new WeakMap<EventData, string | undefined>();
 /** Verified events are frozen, and every evidence index asks for each one. */
-const channelOf = (event: RelayEvent) => {
+const channelOf = (event: EventData) => {
   if (channelIds.has(event)) return channelIds.get(event);
   const tags = event.tags.filter(([name]) => name === "h");
   const channelId = tags.length === 1 ? tags[0]?.[1] : undefined;
@@ -721,13 +721,13 @@ export function createUnread({
   const verifiedRoots = new Map<string, string>();
   const rootChannels = new Map<string, string>();
   /** Records a held reply's verified root, in the reply's channel. */
-  function recordRoot(event: RelayEvent, rootId: string) {
+  function recordRoot(event: EventData, rootId: string) {
     const channel = channelOf(event);
     if (!channel || !events.has(event.id)) return;
     verifiedRoots.set(event.id, rootId);
     rootChannels.set(rootId, channel);
   }
-  function root(event: RelayEvent): string | undefined {
+  function root(event: EventData): string | undefined {
     const known = verifiedRoots.get(event.id);
     if (known !== undefined) return known;
     const channel = channelOf(event);
@@ -735,7 +735,7 @@ export function createUnread({
       recordRoot(event, rootId);
       return rootId;
     };
-    let current = event;
+    let current: EventData = event;
     const seen = new Set<string>();
     for (let depth = 0; depth < 32; depth++) {
       if (seen.has(current.id)) return;
@@ -783,23 +783,39 @@ export function createUnread({
      * contributions still count, and explicit unread intent still shows. */
     agentQuiet: boolean;
   };
-  /** Messages classified as agents' in a quiet-agent conversation. Kept
+  /** Messages classified as agents' in a quiet-agent conversation, each
+   * with how its conversation last treated mentions of the viewer. Kept
    * across reindexing and scope changes: quiet messages never move the read
-   * frontier, so un-quieting one would light up an old message. */
-  const quietAgentIds = new Set<string>();
+   * frontier, so un-quieting one would light up an old message, and a mention
+   * that counted keeps counting after its conversation leaves every list. */
+  const quietAgentIds = new Map<string, "quiet" | "count">();
+  /** Told when a message is first classified quiet, so recency that it
+   * advanced, before its ancestry or profile arrived, steps back. */
+  const quietListeners = new Set<() => void>();
+  let quietNotice = false;
+  const quietAdded = () => {
+    if (quietNotice || !quietListeners.size) return;
+    quietNotice = true;
+    queueMicrotask(() => {
+      quietNotice = false;
+      if (!closed) for (const listener of [...quietListeners]) listener();
+    });
+  };
   /** The thread an event is in, for quiet-agent scopes: the root its
    * ancestry resolves to, or the root its own tags name while an ancestor is
    * missing. */
-  const quietRoot = (event: RelayEvent) =>
+  const quietRoot = (event: EventData) =>
     root(event) ?? threadReference(event)?.rootId ?? event.id;
   /** Whether an agent's message is in a quiet-agent conversation now. */
   function quietAgent(event: RelayEvent, channelId: string) {
     if (quietAgentIds.has(event.id)) return true;
     if (!quietAgents?.names(channelId)) return false;
     const sent = sentEvent(event, quietRoot);
-    if (!quietAgents.match(channelId, sent.rootId)) return false;
+    const match = quietAgents.match(channelId, sent.rootId);
+    if (!match) return false;
     if (!agentSender(sent, profiles)) return false;
-    quietAgentIds.add(event.id);
+    quietAgentIds.set(event.id, match.mentions);
+    quietAdded();
     return true;
   }
   let indexed = false;
@@ -821,22 +837,30 @@ export function createUnread({
    * the viewer may count as that agent's mention, so it is read like
    * anyone's. */
   function ownMessage(event: RelayEvent) {
-    return (
-      event.pubkey === viewer &&
-      !(mentionsViewer(event) && relayedAuthor(event))
-    );
+    if (event.pubkey !== viewer) return false;
+    const entry = byId.get(event.id);
+    return entry
+      ? !agentMention(entry, isDm(entry.channelId))
+      : !(mentionsViewer(event) && relayedAuthor(event));
   }
-  /** For a message the viewer relayed for a verified agent in a
-   * quiet-agent conversation, listed only as that agent's mention, the
-   * agent. Elsewhere the viewer's relay stays the viewer's own message. */
+  /** For a message its signer, the viewer or a teammate, relayed for their
+   * verified agent in a quiet-agent conversation, the agent. Elsewhere a
+   * relay stays its signer's message. */
   function relayedAuthor(event: RelayEvent) {
-    if (event.pubkey !== viewer || !quietAgents) return undefined;
-    const channelId = channelOf(event);
-    if (!channelId || !quietAgents.names(channelId)) return undefined;
+    if (!quietAgents) return undefined;
     const sent = sentEvent(event, quietRoot);
-    return quietAgents.match(channelId, sent.rootId)
-      ? verifiedRelayedAgent(sent, profiles)
-      : undefined;
+    // Classified quiet, it stays the agent's after its conversation leaves
+    // every list.
+    if (!quietAgentIds.has(event.id)) {
+      const channelId = channelOf(event);
+      if (
+        !channelId ||
+        !quietAgents.names(channelId) ||
+        !quietAgents.match(channelId, sent.rootId)
+      )
+        return undefined;
+    }
+    return verifiedRelayedAgent(sent, profiles);
   }
   // What `foldMessages` reads of a channel, kept with the index so a fold
   // visits that channel's events alone: its rows (every retained event homed
@@ -1084,7 +1108,7 @@ export function createUnread({
     pruneRoots();
     for (const event of events.values())
       if (contentKind(event) && !tombstones.has(event.id)) indexContent(event);
-    for (const id of quietAgentIds)
+    for (const id of [...quietAgentIds.keys()])
       if (!events.has(id)) quietAgentIds.delete(id);
     for (const { channelId, evidence } of lookups.values()) {
       const event =
@@ -1186,8 +1210,14 @@ export function createUnread({
     entry.agentQuiet &&
     entry.mentioned &&
     !dm &&
-    quietAgents?.match(entry.channelId, quietRoot(entry.event))?.mentions ===
-      "count";
+    (quietAgents?.match(entry.channelId, quietRoot(entry.event))?.mentions ??
+      quietAgentIds.get(entry.event.id)) === "count";
+  /** An agent's message that stays quiet: it is not a mention that still
+   * counts. */
+  const quietAgentRow = (id: string, dm: boolean) => {
+    const entry = byId.get(id);
+    return !!entry?.agentQuiet && !agentMention(entry, dm);
+  };
   /** The viewer wrote it: a message the viewer signed, except one relaying
    * the viewer's verified agent that counts as that agent's mention. */
   const selfAuthored = (entry: Evidence, dm: boolean) =>
@@ -1754,7 +1784,7 @@ export function createUnread({
             channelId,
             rootId,
             latestMessageId: event.id,
-            authorId: event.pubkey,
+            authorId: relayedAuthor(event) ?? event.pubkey,
             workflowOwnerId: workflowOwner(event, workflowAuthority),
             createdAt: event.created_at,
             preview,
@@ -1774,7 +1804,9 @@ export function createUnread({
           channelId,
           rootId,
           latestMessageId: latest ? event.id : current.latestMessageId,
-          authorId: latest ? event.pubkey : current.authorId,
+          authorId: latest
+            ? (relayedAuthor(event) ?? event.pubkey)
+            : current.authorId,
           workflowOwnerId: latest
             ? workflowOwner(event, workflowAuthority)
             : current.workflowOwnerId,
@@ -2096,6 +2128,7 @@ export function createUnread({
                 !row.membership &&
                 row.audience !== "agents" &&
                 row.authorId !== viewer &&
+                !quietAgentRow(row.id, dm) &&
                 !elsewhere.has(row.id) &&
                 (!best || order(event, best) > 0)
                 ? event
@@ -2433,7 +2466,19 @@ export function createUnread({
    * quiet here. After a list change, channels with quiet agent mentions are
    * published too, since whether those count follows the current list. */
   function reclassifyQuietAgents(listChanged: boolean) {
-    if (closed || !indexed || !quietAgents) return;
+    if (closed || !quietAgents) return;
+    // A stale index reclassifies everything when next read; cached
+    // projections must not outlive that.
+    if (!indexed) {
+      if (listChanged) publish();
+      else {
+        const named = new Set(
+          [...byChannel.keys()].filter((id) => quietAgents.names(id)),
+        );
+        if (named.size) publish(named);
+      }
+      return;
+    }
     const changed = new Set<string>();
     for (const [channelId, rows] of byChannel) {
       const named = quietAgents.names(channelId);
@@ -2441,7 +2486,13 @@ export function createUnread({
       for (const entry of rows) {
         if (entry.quiet) continue;
         if (entry.agentQuiet) {
-          if (listChanged && entry.mentioned) changed.add(channelId);
+          if (!listChanged || !entry.mentioned) continue;
+          changed.add(channelId);
+          // Remember how mentions count while the conversation is listed.
+          const mentions = named
+            ? quietAgents.match(channelId, quietRoot(entry.event))?.mentions
+            : undefined;
+          if (mentions) quietAgentIds.set(entry.event.id, mentions);
         } else if (named && quietAgent(entry.event, channelId)) {
           entry.agentQuiet = true;
           changed.add(channelId);
@@ -2602,8 +2653,8 @@ export function createUnread({
   // only: they never count and never start another lookup, so a lookup cannot
   // walk up an old thread.
   function want(entry: Evidence, dm: boolean) {
-    const { event, channelId, parentId, threadRootId } = entry;
-    if (!parentId || event.pubkey === viewer) return;
+    const { channelId, parentId, threadRootId } = entry;
+    if (!parentId || selfAuthored(entry, dm)) return;
     // Activity groups unread thread replies by root, and a thread read mark
     // reads a broadcast only by its root, so fetch a root the sampled window
     // dropped for a followed thread or for an unread reply in it that lights
@@ -4286,7 +4337,40 @@ export function createUnread({
     capability,
     /** The thread `event` is in for quiet-agent scopes: the root its retained
      * ancestry resolves to, else the root its tags name, else itself. */
-    threadRoot: (event: RelayEvent) => quietRoot(event),
+    threadRoot: (event: EventData) => quietRoot(event),
+    /** How a retained message was classified for quiet-agent conversations:
+     * `quiet`, a `mention` that still counts, or undefined when it is not an
+     * agent's message there (or not retained). Sticky, like unread itself. */
+    agentQuiet(id: string): "quiet" | "mention" | undefined {
+      if (!events.has(id)) return undefined;
+      indexEvidence();
+      if (!quietAgentIds.has(id)) return undefined;
+      const entry = byId.get(id);
+      return entry && agentMention(entry, isDm(entry.channelId))
+        ? "mention"
+        : "quiet";
+    },
+    /** When the channel's newest retained message that is not quiet was
+     * posted: agents' messages where agents are quiet and agents-audience
+     * coordination are skipped, a mention that still counts is not. */
+    latestEligible(channelId: string) {
+      indexEvidence();
+      const dm = isDm(channelId);
+      let latest: number | undefined;
+      for (const entry of byChannel.get(channelId) ?? [])
+        if (
+          !entry.quiet &&
+          !(entry.agentQuiet && !agentMention(entry, dm)) &&
+          (latest === undefined || entry.event.created_at > latest)
+        )
+          latest = entry.event.created_at;
+      return latest;
+    },
+    /** Told when retained messages are first classified quiet. */
+    subscribeQuietAgents(listener: () => void) {
+      quietListeners.add(listener);
+      return () => quietListeners.delete(listener);
+    },
     // Private session evidence lookup; never seeds timeline windows or grants access.
     // Reference-only auxiliaries inherit every owning channel through the same
     // bounded, fail-closed ancestry used for retention.
@@ -4392,6 +4476,7 @@ export function createUnread({
       stopRead();
       stopProfiles?.();
       stopQuietAgents?.();
+      quietListeners.clear();
       stopFollows();
       stopChannels();
       listeners.clear();

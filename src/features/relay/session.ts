@@ -1406,13 +1406,16 @@ export function createRelaySession(
         })
       : undefined;
   /** The thread an event is in, resolved through unread's retained ancestry
-   * once unread exists. */
-  let threadRoot: ((event: RelayEvent) => string) | undefined;
-  /** `threadRoot` for an event unread retains; otherwise its tags decide. */
-  const retainedRoot = (event: EventData) => {
-    const held = threadRoot && unread.event(event.id);
-    return held && threadRoot ? threadRoot(held) : undefined;
-  };
+   * once unread exists, whether or not unread holds the event itself. */
+  let threadRoot: ((event: EventData) => string) | undefined;
+  const retainedRoot = (event: EventData) => threadRoot?.(event);
+  /** Unread's sticky classification of a retained message, once unread
+   * exists. */
+  /** Unread's newest retained activity in a channel that is not quiet. */
+  let latestEligible: ((channelId: string) => number | undefined) | undefined;
+  let retainedQuiet:
+    | ((id: string) => "quiet" | "mention" | undefined)
+    | undefined;
   /** A live message's thread, resolved again now that more of its ancestry
    * may be retained. */
   const incomingRoot = (message: IncomingMessage) => {
@@ -1424,6 +1427,10 @@ export function createRelaySession(
   /** An agent's message in a conversation a plugin made quiet for agents,
    * apart from a mention of the viewer its contributions still count. */
   const quietAgentEvent = (event: EventData) => {
+    // Classified once, a message stays as unread classed it, even after its
+    // conversation leaves every list.
+    const held = retainedQuiet?.(event.id);
+    if (held) return held === "quiet";
     const channelId = channelRowChannel(event);
     return (
       !!channelId &&
@@ -1455,9 +1462,11 @@ export function createRelaySession(
       : undefined,
     notify,
     quietAgentEvent,
+    (channelId) => latestEligible?.(channelId),
   );
   // An agent's message that advanced a channel before its profile, its
   // attestation or its conversation's list arrived stops counting then.
+  // So does one whose thread ancestry arrived later (see unread below).
   const stopActivityQuiet = quietAgents
     ? [
         profiles.queries.subscribe(() => channelActivity.reclassify()),
@@ -1729,6 +1738,12 @@ export function createRelaySession(
     follows: threadFollows,
   });
   threadRoot = unread.threadRoot;
+  retainedQuiet = unread.agentQuiet;
+  latestEligible = unread.latestEligible;
+  if (quietAgents)
+    stopActivityQuiet.push(
+      unread.subscribeQuietAgents(() => channelActivity.reclassify()),
+    );
   unreadRevision = unread.eventsRevision;
   const inboxFeed = createInboxFeed({
     reactionReader: {

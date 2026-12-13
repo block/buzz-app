@@ -1519,6 +1519,46 @@ it.each([
   },
 );
 
+it("drops a waiting alert once a teammate's relay verifies as their agent's", async () => {
+  const quiet = quietRoom();
+  quiet.count();
+  const h = await setup(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    quiet.registry,
+  );
+  const teammate = keypair();
+  const theirs = keypair();
+  let release!: (events: ReturnType<typeof profile>[]) => void;
+  h.query.mockImplementationOnce(
+    () => new Promise<never[]>((resolve) => (release = resolve as never)),
+  );
+  h.emit(
+    [
+      message(teammate, "room", "@you relayed", Math.floor(Date.now() / 1000), [
+        ["p", h.viewer.pubkey],
+        ["relayed-from", theirs.pubkey],
+      ]),
+    ],
+    "live",
+  );
+  await vi.waitFor(() => expect(release).toBeDefined());
+  // The agent's attestation verifies while the alert waits on the signer.
+  h.emit([agentProfile(theirs, teammate, "Theirs")]);
+  await vi.waitFor(() =>
+    expect(h.owner.session.profiles.owner?.(theirs.pubkey)).toBe(
+      teammate.pubkey,
+    ),
+  );
+  release([profile(teammate, { name: "Pat" })]);
+  await flush();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(h.show).not.toHaveBeenCalled();
+});
+
 it("drops an alert waiting on a profile that makes its sender an agent where agents are quiet", async () => {
   const quiet = quietRoom();
   const h = await setup(

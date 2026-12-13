@@ -24,16 +24,23 @@ export function createChannelActivity(
   read: ChannelActivityReader | undefined,
   notify = (listener: () => void) => listener(),
   quietAgent: (event: RelayEvent) => boolean = () => false,
+  /** A channel's newest activity that is not quiet, as far as retained
+   * evidence knows: where recency steps back to when the events that set it
+   * turn quiet and nothing older is known. */
+  eligible: (channelId: string) => number | undefined = () => undefined,
 ) {
   const quietEvent = (event: RelayEvent) =>
     agentAudience(event) || quietAgent(event);
   let values = new Map<string, number | null>();
   /** Per channel, the latest events that set its value, each with the value
    * before it, so `reclassify` can step back past one that turned quiet. */
-  let setters = new Map<
-    string,
-    { event: RelayEvent; before: number | null | undefined }[]
-  >();
+  type Setter = {
+    event: RelayEvent;
+    /** The value before it; undefined when none was known, or when the
+     * event that set that value was dropped and may turn quiet too. */
+    before: number | null | undefined;
+  };
+  let setters = new Map<string, Setter[]>();
   const setBy = (
     channelId: string,
     event: RelayEvent,
@@ -41,7 +48,11 @@ export function createChannelActivity(
   ) => {
     const list = setters.get(channelId) ?? [];
     list.push({ event, before });
-    if (list.length > SETTERS) list.shift();
+    if (list.length > SETTERS) {
+      list.shift();
+      const oldest = list[0];
+      if (oldest) oldest.before = undefined;
+    }
     setters.set(channelId, list);
   };
   let generation = 0;
@@ -116,8 +127,10 @@ export function createChannelActivity(
           quietEvent(top.event)
         ) {
           list.pop();
-          if (top.before === undefined) values.delete(channelId);
-          else values.set(channelId, top.before);
+          const before =
+            top.before === undefined ? eligible(channelId) : top.before;
+          if (before === undefined) values.delete(channelId);
+          else values.set(channelId, before);
           top = list.at(-1);
         }
         if (!list.length) setters.delete(channelId);
@@ -139,6 +152,8 @@ export function createChannelActivity(
       const refreshedBy = new Map<string, RelayEvent>();
       /** Newest read event is agents-only; the read can't see the activity behind it. */
       const quiet = new Set<string>();
+      /** Of those, an agent's message where agents are quiet. */
+      const agentQuiet = new Set<string>();
       const merge = (channelIds: readonly string[]) => {
         const next = new Map(values);
         for (const id of channelIds) {
@@ -146,6 +161,13 @@ export function createChannelActivity(
           const started = atStart.get(id) ?? undefined;
           const result = refreshed.get(id);
           const changedDuringRead = displayed !== started;
+          // With nothing known, a quiet agent message places the channel
+          // only by older activity retained evidence knows of.
+          if (agentQuiet.has(id) && !values.has(id)) {
+            next.set(id, eligible(id) ?? null);
+            setters.delete(id);
+            continue;
+          }
           // An agents-only read keeps any known value, including absence.
           if (
             quiet.has(id)
@@ -157,9 +179,9 @@ export function createChannelActivity(
           // Retain authoritative absence through later refreshes and failures.
           next.set(id, result ?? null);
           const by = refreshedBy.get(id);
-          // Turning quiet later, the event steps back as an agents-only read
-          // would have: to the value shown before, or nowhere when none was.
-          if (by && values.has(id)) setBy(id, by, values.get(id));
+          // Turning quiet later, the event steps back to the value shown
+          // before, or to older activity retained evidence knows of.
+          if (by) setBy(id, by, values.get(id));
           else setters.delete(id);
         }
         return next;
@@ -185,6 +207,9 @@ export function createChannelActivity(
               refreshedBy.set(channelId, event);
               if (quietEvent(event)) quiet.add(channelId);
               else quiet.delete(channelId);
+              if (!agentAudience(event) && quietAgent(event))
+                agentQuiet.add(channelId);
+              else agentQuiet.delete(channelId);
             }
           }
         }

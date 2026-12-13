@@ -191,14 +191,26 @@ export function bindMessageNotifications(
           continue;
         // Where a plugin made agents quiet, a relayed message is the verified
         // agent's: the viewer's own relay reaches here only as that agent's
-        // counted mention. Elsewhere it stays the signer's, as before.
-        const author = owned.quietRelayedAgent(message) ?? message.authorId;
+        // counted mention. Elsewhere it stays the signer's, as before. An
+        // attestation can verify while the alert waits, so each check asks
+        // again.
+        const author = () =>
+          owned.quietRelayedAgent(message) ?? message.authorId;
+        const senders = new Map<string, () => MessageSender | "wait">();
         // Workflow output is the community's, not an agent's.
         const sender = message.workflowOwnerId
           ? () => "person" as const
-          : messageSender(owned.profiles, author, viewer, () =>
-              notifications.revalidate(),
-            );
+          : () => {
+              const id = author();
+              let check = senders.get(id);
+              if (!check) {
+                check = messageSender(owned.profiles, id, viewer, () =>
+                  notifications.revalidate(),
+                );
+                senders.set(id, check);
+              }
+              return check();
+            };
         void notifications.admit(
           category,
           labels[category],
@@ -303,9 +315,11 @@ export function bindMessageNotifications(
               owned.channels
                 .list()
                 .channels.find((item) => item.id === message.channelId),
-              owned.profiles.snapshot().get(message.workflowOwnerId ?? author),
+              owned.profiles
+                .snapshot()
+                .get(message.workflowOwnerId ?? author()),
               owned.names.resolve(
-                message.workflowOwnerId ?? author,
+                message.workflowOwnerId ?? author(),
                 undefined,
                 owned.channels
                   .list()

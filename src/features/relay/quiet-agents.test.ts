@@ -21,6 +21,7 @@ import {
   roster,
   flush,
 } from "./testing";
+import { SOLO_LABEL } from "../solo/labels";
 
 const ORIGIN = "https://relay.example.com";
 const owners: ReturnType<typeof createRelaySession>[] = [];
@@ -117,6 +118,7 @@ function setup() {
       },
       subscribe(callbacks) {
         receive = callbacks.receive;
+        callbacks.state({ status: "connected", routes: [] });
         return { update() {}, retry() {}, dispose() {} };
       },
     },
@@ -365,6 +367,133 @@ it("a DM's recipient tag is no mention, so counted mentions leave an agent's DM 
   // What recency and hidden-DM replay ask: the same answer as unread.
   expect(h.session.quietAgentEvent(inDm)).toBe(true);
   expect(h.session.quietAgentEvent(inRoom)).toBe(false);
+});
+
+it("a counted mention keeps counting when its list goes, and a quiet one stays quiet", async () => {
+  const h = setup();
+  await h.profiles();
+  const counting = h.lists.add(
+    "example-review",
+    [{ channelId: "room" }],
+    "count",
+  );
+  const quiet = h.lists.add("example-ci", [{ channelId: "elsewhere" }]);
+  const tagged = (channelId: string, at: number) =>
+    message(h.agent, channelId, "@you", at, [["p", h.viewer.pubkey]]);
+  h.emit([tagged("room", 11), tagged("elsewhere", 12)]);
+  expect(h.count("room")).toBe(1);
+  expect(h.count("elsewhere")).toBe(0);
+  counting.remove();
+  quiet.remove();
+  expect(h.count("room")).toBe(1);
+  expect(h.count("elsewhere")).toBe(0);
+});
+
+it("a list change reaches a cached count after the index went stale", async () => {
+  const h = setup();
+  await h.profiles();
+  h.emit([message(h.agent, "room", "agent", 11)]);
+  const target = { kind: "channel", channelId: "room" } as const;
+  const stop = h.unread.subscribe(target, () => {});
+  onTestFinished(stop);
+  expect(h.count("room")).toBe(1);
+  // The viewer's own post elsewhere invalidates the whole index.
+  h.emit([message(h.viewer, "elsewhere", "mine", 12)]);
+  h.lists.add("example-ci", [{ channelId: "room" }]);
+  expect(h.count("room")).toBe(0);
+});
+
+it("a Solo chat's row never shows a quiet agent message", async () => {
+  const h = setup();
+  await h.profiles();
+  h.emit([
+    roster(h.relay, "solo", [h.viewer.pubkey, h.agent.pubkey]),
+    metadata(h.relay, "solo", "Solo", 1_700_000_000, [
+      ["t", "stream"],
+      ["t", SOLO_LABEL],
+    ]),
+  ]);
+  h.lists.add("example-ci", [{ channelId: "solo" }]);
+  const said = message(h.person, "solo", "from a person", 11);
+  h.emit([said, message(h.agent, "solo", "from the agent", 12)]);
+  const row = h.unread.inbox().items.find((item) => item.channelId === "solo");
+  expect(row).toMatchObject({ authorId: h.person.pubkey, createdAt: 11 });
+});
+
+it("Activity names the verified agent behind a relayed thread reply, the viewer's or a teammate's", async () => {
+  const h = setup();
+  await h.profiles();
+  const teammate = keypair();
+  const theirs = keypair();
+  h.emit([
+    profile(teammate, { name: "Sam" }),
+    eventDto(await ownedProfile(theirs, teammate, "Theirs")),
+  ]);
+  await vi.waitFor(() =>
+    expect(h.session.profiles.owner?.(theirs.pubkey)).toBe(teammate.pubkey),
+  );
+  h.lists.add("example-review", [{ channelId: "room" }], "count");
+  const root = message(h.person, "room", "root", 10);
+  const reply = (key: typeof teammate, agent: string, at: number) =>
+    message(key, "room", "@you", at, [
+      ["e", root.id, "", "reply"],
+      ["p", h.viewer.pubkey],
+      ["relayed-from", agent],
+    ]);
+  h.emit([root, reply(h.viewer, h.mine.pubkey, 11)]);
+  const authors = () =>
+    h.unread.activity("room").items?.map((item) => item.authorId);
+  expect(authors()).toEqual([h.mine.pubkey]);
+  h.emit([reply(teammate, theirs.pubkey, 12)]);
+  expect(authors()).toEqual([theirs.pubkey]);
+});
+
+it("recency keeps treating a retained agent message as quiet after its list goes", async () => {
+  const h = setup();
+  await h.profiles();
+  const list = h.lists.add("example-ci", [{ channelId: "room" }]);
+  const said = message(h.agent, "room", "agent", 11);
+  h.emit([said]);
+  expect(h.session.quietAgentEvent(said)).toBe(true);
+  list.remove();
+  expect(h.session.quietAgentEvent(said)).toBe(true);
+});
+
+it("a thread reply whose ancestry arrives later steps recency back", async () => {
+  const h = setup();
+  await h.profiles();
+  const lastActivity = () =>
+    h.session.channels.list().channels.find((item) => item.id === "room")
+      ?.lastActivityAt;
+  const root = message(h.agent, "room", "agent root", 11);
+  const reply = message(h.agent, "room", "agent reply", 12, [
+    ["e", root.id, "", "reply"],
+  ]);
+  h.lists.add("example-review", [{ channelId: "room", rootId: root.id }]);
+  h.emit([message(h.person, "room", "person", 10)]);
+  // Marks only its parent, which isn't retained yet.
+  const deeper = message(h.agent, "room", "agent deeper down", 13, [
+    ["e", reply.id, "", "reply"],
+  ]);
+  h.emit([deeper]);
+  expect(lastActivity()).toBe(13);
+  h.emit([root, reply]);
+  await vi.waitFor(() => expect(lastActivity()).toBe(10));
+});
+
+it("a reply unread doesn't hold yet is placed in its thread through retained ancestors", async () => {
+  const h = setup();
+  await h.profiles();
+  const root = message(h.agent, "room", "agent root", 11);
+  const child = message(h.agent, "room", "agent reply", 12, [
+    ["e", root.id, "", "reply"],
+  ]);
+  h.lists.add("example-review", [{ channelId: "room", rootId: root.id }]);
+  h.emit([root, child]);
+  const later = message(h.agent, "room", "agent, newer", 13, [
+    ["e", child.id, "", "reply"],
+  ]);
+  expect(h.session.quietAgentEvent(later)).toBe(true);
 });
 
 it("Mark unread still works on a quiet agent message, never on one between agents", async () => {

@@ -7400,12 +7400,14 @@ it("refuses an edit that adds an owner mention where it stays quiet, not one the
     quietOwnerMentions: () => ({ hint: "Example hint." }),
   };
   const context = { channel: "chan", root };
-  await expect(
-    callTool(quiet, context, "edit", {
-      id: root,
-      text: "@Alice Smith please approve",
-    }),
-  ).rejects.toThrow("would not notify them");
+  for (const text of [
+    "@Alice Smith please approve",
+    // A name no one holds beside it doesn't hide the owner.
+    "@Alice Smith please check with @nobody-here",
+  ])
+    await expect(
+      callTool(quiet, context, "edit", { id: root, text }),
+    ).rejects.toThrow("would not notify them");
   expect(published).toEqual([]);
   // Fixing a typo keeps the mention the message already had.
   await callTool(quiet, context, "edit", {

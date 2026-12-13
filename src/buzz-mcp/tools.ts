@@ -971,9 +971,16 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
       tools.client.owner &&
       tools.client.quietOwnerMentions?.(channel, editRoot)
     ) {
-      // An @name the send path would refuse names no one here.
+      // Who each text names, even beside an @name the send path would
+      // refuse. A failed lookup can't tell, so nothing is edited.
       const named = (text: string) =>
-        tools.mentions(channel, text, []).catch(() => [] as string[]);
+        tools
+          .mentions(channel, text, [], undefined, true)
+          .catch((error: unknown) => {
+            throw new Error(
+              `Couldn't check whether this edit mentions your owner: ${error instanceof Error ? error.message : String(error)}. Nothing was edited.`,
+            );
+          });
       const before = new Set([
         ...target.tags.flatMap(([name, value]) =>
           name === "p" && value ? [value] : [],
@@ -3587,6 +3594,9 @@ class Tools {
     content: string,
     explicit: readonly string[],
     deadline = archiveDeadline(),
+    /** Only who the text names: names that would be refused are skipped
+     * rather than thrown. A failed member or directory read still throws. */
+    lenient = false,
   ) {
     const keys = new Set(explicit.map(pubkey));
     for (const match of content.matchAll(/nostr:(npub1[02-9ac-hj-np-z]{58})/g))
@@ -3599,7 +3609,7 @@ class Tools {
     const outside = [...keys].filter(
       (key) => !members.some((member) => member.pubkey === key),
     );
-    if (outside.length)
+    if (outside.length && !lenient)
       throw new Error(`Not in this channel: ${outside.join(", ")}`);
     if (tags.length) {
       const directory = await this.directory(
@@ -3679,6 +3689,7 @@ class Tools {
         const { name, found, captured } = resolve(rest);
         // A non-member key refuses only when it qualifies this one name.
         if (
+          !lenient &&
           qualified &&
           key &&
           !members.some((member) => member.pubkey === key) &&
@@ -3686,7 +3697,7 @@ class Tools {
           rest.slice(name.length).startsWith(` (${key})`)
         )
           throw new Error(`Not in this channel: ${key}`);
-        if (captured) {
+        if (captured && !lenient) {
           const written = prose.slice(at, at + captured.length);
           throw new Error(
             `${quoted(`@${prose.slice(at, at + (name ?? "").length)}`)} would tag a name someone gave themselves, not the verified ${quoted(written)}. ${bestNamed(
@@ -3708,6 +3719,7 @@ class Tools {
           if (token) unknown.push({ token, ambiguous: found.length > 1 });
         }
       }
+      if (lenient) return [...keys].slice(0, 50);
       if (unknown.length && !explicit.length)
         throw new Error(
           `No single channel member is ${unknownText()}. Pass their pubkeys in mentions, or drop the @.`,

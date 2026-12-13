@@ -4785,7 +4785,8 @@ export class AgentsService extends Service implements Agents {
   }
   /** Whether the agent's mention of its owner in this conversation stays
    * quiet for the owner: the owner's session for the agent's community has a
-   * plugin's quiet-agent conversation there that keeps mentions quiet, and
+   * plugin's quiet-agent conversation there that keeps mentions quiet (or is
+   * a DM, where mentions never count), and
    * classes this agent as an agent, so its other messages there are quiet
    * too. */
   private quietOwnerMentions(agent: Agent, channelId: string, root?: string) {
@@ -4801,7 +4802,13 @@ export class AgentsService extends Service implements Agents {
     )
       return undefined;
     const match = snapshot.session.quietAgentMatch(channelId, root);
-    if (match?.mentions !== "quiet") return undefined;
+    // A DM tags its recipient on every message, so unread counts no mention
+    // there whatever the plugin says.
+    const dm =
+      snapshot.session.channels
+        .list()
+        .channels.find((item) => item.id === channelId)?.channelType === "dm";
+    if (!match || (match.mentions === "count" && !dm)) return undefined;
     return Object.freeze(match.hint ? { hint: match.hint } : {});
   }
   private sessionPlace(

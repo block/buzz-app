@@ -1546,7 +1546,12 @@ export function EditableInput({
           composerSchema.nodes.token.create(
             { source: `@${name}`, pending: { id, name }, editAsText: false },
             null,
-            marks,
+            // Like a chosen mention, a typed one splits a link, never joins it.
+            marks.filter(
+              (mark) =>
+                mark.type !== composerSchema.marks.link &&
+                mark.type !== composerSchema.marks.literal,
+            ),
           ),
           composerSchema.text(terminator, marks),
         ]),

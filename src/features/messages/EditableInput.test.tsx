@@ -1293,6 +1293,23 @@ describe("pasting a bare URL over a selection", () => {
     act(() => h.input.insertText("", honey));
     expect(h.markdown()).toBe(`[Ask ](${url})@Honey[ today](${url})`);
     expect(h.draft().recipients).toEqual([{ ...honey, start: 4, end: 10 }]);
+
+    // A typed mention the host settles later splits the link the same way.
+    const typed = mount("Ask today", { links: true });
+    act(() => typed.input.setSelectionRange(0, 9));
+    act(() => typed.input.editLink()?.save("Ask today", url));
+    act(() => typed.input.setSelectionRange(4, 4));
+    act(() => typed.input.insertText("@Honey"));
+    act(() => typed.input.setSelectionRange(10, 10));
+    let id: string | false = false;
+    act(() => {
+      id = typed.input.insertPendingMention("Honey", { start: 4, end: 10 });
+    });
+    act(() =>
+      expect(typed.input.settlePendingMention(id as string, honey)).toBe(true),
+    );
+    expect(typed.markdown()).toBe(`[Ask ](${url})@Honey[ today](${url})`);
+    expect(typed.draft().recipients).toEqual([{ ...honey, start: 4, end: 10 }]);
   });
 
   it("re-targets a fully selected link and splits a partially selected one", () => {

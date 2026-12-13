@@ -451,8 +451,21 @@ it("a mention keeps the setting last in effect when its list goes after the inde
   ]);
   list.mentions("count");
   expect(h.count("room")).toBe(1);
+  // Back to quiet with the index stale again, and gone before anything reads.
+  h.emit([
+    signed(h.person, {
+      kind: 40003,
+      created_at: 14,
+      content: "edited again",
+      tags: [
+        ["h", "elsewhere"],
+        ["e", original.id],
+      ],
+    }),
+  ]);
+  list.mentions("quiet");
   list.remove();
-  expect(h.count("room")).toBe(1);
+  expect(h.count("room")).toBe(0);
 });
 
 it("a Solo chat's row never shows a quiet agent message", async () => {

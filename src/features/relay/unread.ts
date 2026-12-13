@@ -2483,8 +2483,19 @@ export function createUnread({
     // A stale index reclassifies everything when next read; cached
     // projections must not outlive that.
     if (!indexed) {
-      if (listChanged) publish();
-      else {
+      if (listChanged) {
+        // The setting now in effect holds once a conversation leaves every
+        // list, so record it for retained messages before reindexing.
+        for (const [id, mode] of quietAgentIds) {
+          const event = events.get(id);
+          const channelId = event && channelOf(event);
+          const current = channelId
+            ? quietAgents.match(channelId, quietRoot(event))?.mentions
+            : undefined;
+          if (current && current !== mode) quietAgentIds.set(id, current);
+        }
+        publish();
+      } else {
         const named = new Set(
           [...byChannel.keys()].filter((id) => quietAgents.names(id)),
         );

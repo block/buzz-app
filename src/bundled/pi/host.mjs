@@ -1133,15 +1133,23 @@ async function databricksToken(host, client, body, signal, refresh) {
 /** Signs in in the browser, with PKCE, as the Databricks CLI does: with its
  * app, or with one the account registered and the redirect URL it gave. */
 async function databricksLogin({ prompt, notify, signal }) {
-  const workspace = new URL(
-    await prompt({
-      type: "text",
-      message: "Databricks workspace URL",
-      placeholder: "https://example.cloud.databricks.com",
-    }),
+  const workspace = URL.parse(
+    (
+      await prompt({
+        type: "text",
+        message: "Databricks workspace URL",
+        placeholder: "https://example.cloud.databricks.com",
+      })
+    ).trim(),
   );
-  if (workspace.protocol !== "https:")
-    throw new Error("A Databricks workspace URL starts with https://");
+  if (
+    workspace?.protocol !== "https:" ||
+    workspace.username ||
+    workspace.password
+  )
+    throw new Error(
+      "A Databricks workspace URL starts with https://, such as https://example.cloud.databricks.com",
+    );
   const host = workspace.origin;
   const client =
     (
@@ -1192,8 +1200,12 @@ async function databricksLogin({ prompt, notify, signal }) {
           "http://localhost",
         )?.searchParams;
         if (query?.get("state") !== state)
-          return void response.writeHead(404).end();
+          return void response.writeHead(404, { Connection: "close" }).end();
         const code = query.get("code");
+        response.writeHead(200, {
+          "Content-Type": "text/plain; charset=utf-8",
+          Connection: "close",
+        });
         response.end(
           code
             ? "Databricks sent a sign-in code. Go back to Buzz to finish."
@@ -1224,7 +1236,9 @@ async function databricksLogin({ prompt, notify, signal }) {
       });
     });
   } finally {
+    // The browser's open connections too, so a retry can listen at once.
     server.close();
+    server.closeAllConnections();
   }
   return databricksToken(
     host,
@@ -1248,10 +1262,10 @@ const DATABRICKS_PATHS = {
  * its sign-in names. A model the gateway passes through already has its path
  * under the gateway's root. */
 const under = (api, path, options = (given) => given) => {
-  const at = (model) =>
-    model.baseUrl.endsWith(path)
-      ? model
-      : { ...model, baseUrl: model.baseUrl + path };
+  const at = (model) => {
+    const base = model.baseUrl.replace(/\/+$/, "");
+    return { ...model, baseUrl: base.endsWith(path) ? base : base + path };
+  };
   return {
     stream: (model, context, given) =>
       api.stream(at(model), context, options(given)),
@@ -2973,6 +2987,8 @@ export function serve({
     /** Saves a key with Pi's own login for the provider, which takes only a
      * key here: one that asks for more is set up with `pi`. */
     async login({ provider, key }) {
+      if (protectedAgent)
+        throw new Error("Save keys in Pi setup, outside the protected worker");
       const name = models.getProvider(provider)?.name ?? provider;
       let given = false;
       await models.login(provider, "api_key", {
@@ -2993,6 +3009,8 @@ export function serve({
      * plugin each of its questions and telling it each step, such as the
      * page to open. */
     async "sign-in"({ provider, id }) {
+      if (protectedAgent)
+        throw new Error("Sign in in Pi setup, outside the protected worker");
       const controller = new AbortController();
       signIns.set(id, controller);
       const signal = AbortSignal.any([

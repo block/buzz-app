@@ -408,6 +408,65 @@ it("cancels a sign-in, and offers it again", async () => {
   expect(interaction?.signal.aborted).toBe(true);
 });
 
+it("links and opens only a sign-in's web pages", async () => {
+  const pi = fakePi();
+  pi.signIn.mockImplementation(async (_provider, interaction) => {
+    interaction.notify({ type: "auth_url", url: "javascript:alert(1)" });
+    interaction.notify({
+      type: "info",
+      message: "Signed in.",
+      links: [
+        { url: "file:///etc/passwd", label: "File" },
+        { url: "http://example.com/help", label: "Plain" },
+        { url: "http://127.0.0.1:8020/done", label: "Here" },
+      ],
+    });
+    await new Promise(() => {});
+  });
+  created(pi);
+  const user = userEvent.setup();
+  const dialog = await openChoices();
+  await waitFor(() =>
+    expect(
+      within(dialog).getByRole("combobox", { name: "Provider" }),
+    ).toBeEnabled(),
+  );
+  await choose("Provider", "GitHub Copilot");
+  await user.click(
+    within(dialog).getByRole("button", { name: "Sign in to GitHub Copilot" }),
+  );
+  expect(
+    await within(dialog).findByRole("link", { name: "Here" }),
+  ).toHaveAttribute("href", "http://127.0.0.1:8020/done");
+  expect(within(dialog).getByText("File")).toBeVisible();
+  for (const name of ["File", "Plain"])
+    expect(within(dialog).queryByRole("link", { name })).toBeNull();
+});
+
+it("refuses a sign-in's question once it is cancelled", async () => {
+  const pi = fakePi();
+  let asked: Promise<string> | undefined;
+  pi.signIn.mockImplementation(async (_provider, interaction) => {
+    const cancelled = AbortSignal.abort(new Error("gone"));
+    asked = interaction.prompt({ type: "text", message: "Late" }, cancelled);
+    await asked;
+  });
+  created(pi);
+  const user = userEvent.setup();
+  const dialog = await openChoices();
+  await waitFor(() =>
+    expect(
+      within(dialog).getByRole("combobox", { name: "Provider" }),
+    ).toBeEnabled(),
+  );
+  await choose("Provider", "GitHub Copilot");
+  await user.click(
+    within(dialog).getByRole("button", { name: "Sign in to GitHub Copilot" }),
+  );
+  await expect(asked).rejects.toThrow("gone");
+  expect(within(dialog).queryByLabelText("Late")).toBeNull();
+});
+
 it("says why Pi could not start, and tries again", async () => {
   const fail: Record<string, string> = {
     providers:

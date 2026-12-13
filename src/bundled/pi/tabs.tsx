@@ -13,6 +13,7 @@ import {
 } from "react";
 import { errorText } from "../../buzz-mcp/rpc";
 import { isRetryableRead, retryRead } from "../../features/relay/read-retry";
+import { safeLinkUrl } from "../../features/relay/message-content";
 import { PiStopped, type SignInEvent, type SignInPrompt } from "./pi";
 import activityStyles from "../../features/agents/ActivityLayout.module.css";
 import {
@@ -203,6 +204,16 @@ const effortAfter = (
   const levels =
     next.provider === current.provider ? levelsOf(next, defaults, models) : [];
   return !levels || levels.includes(current.effort) ? current.effort : "";
+};
+
+/** A page a sign-in names, when it is one to open: HTTPS, or HTTP on this
+ * computer, with no credentials in it. */
+const openable = (given: string) => {
+  const url = safeLinkUrl(given);
+  if (!url?.startsWith("http:")) return url;
+  return ["localhost", "127.0.0.1", "[::1]"].includes(new URL(url).hostname)
+    ? url
+    : undefined;
 };
 
 export function createTabs({
@@ -437,13 +448,15 @@ export function createTabs({
           signal: current.signal,
           notify(event) {
             setStep(event);
-            if (event.type === "auth_url" && isTauri())
-              void invoke("plugin:opener|open_url", { url: event.url }).catch(
+            const url = event.type === "auth_url" && openable(event.url);
+            if (url && isTauri())
+              void invoke("plugin:opener|open_url", { url }).catch(
                 () => undefined,
               );
           },
           prompt: (prompt, signal) =>
             new Promise((resolve, reject) => {
+              if (signal.aborted) return reject(signal.reason);
               const asked = {
                 prompt,
                 answer: (text: string) => {
@@ -477,17 +490,22 @@ export function createTabs({
         }
       }
     };
-    const link = (url: string, text = url) => (
-      <Button
-        variant="link"
-        size="text"
-        nativeButton={false}
-        role="link"
-        render={<a href={url} target="_blank" rel="noreferrer" />}
-      >
-        {text}
-      </Button>
-    );
+    // A page a provider names opens only when it is a web page.
+    const link = (given: string, text = given) => {
+      const url = openable(given);
+      if (!url) return <span>{text}</span>;
+      return (
+        <Button
+          variant="link"
+          size="text"
+          nativeButton={false}
+          role="link"
+          render={<a href={url} target="_blank" rel="noreferrer" />}
+        >
+          {text}
+        </Button>
+      );
+    };
     const prompt = asking?.prompt;
     // A secret, such as a key, is sent as typed.
     const given = () => (prompt?.type === "secret" ? answer : answer.trim());

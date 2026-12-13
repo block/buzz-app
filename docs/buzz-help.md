@@ -776,10 +776,12 @@ the decision; agents can read recent decisions with `smart_routing_log`.
 - **Settings → Security** and **Settings → External apps** list connections and
   revoke them.
 - **Webhooks** post another service's events, such as PagerDuty incidents,
-  into channels as cards. Where a community runs a webhook gateway, the
-  **Webhooks** page lists them, and its **Create a webhook** keyboard
-  shortcut creates one and shows its URL. Open a webhook you own to edit
-  its expressions, reset its signing secret or delete it. The **Webhooks**
+  into channels as cards. A card can carry action buttons, such as
+  **Acknowledge** and **Resolve** on a PagerDuty incident, which run as you
+  through the community's sign-in server. Where a community runs a webhook
+  gateway, the **Webhooks** page lists them, and its **Create a webhook**
+  keyboard shortcut creates one and shows its URL. Open a webhook you own to
+  edit its expressions, reset its signing secret or delete it. The **Webhooks**
   button in a channel's header chooses which integrations post there and
   filters them. Both need Buzz desktop, and creating a webhook needs the
   community to have a sign-in server.

@@ -108,6 +108,7 @@
   margin: 0;
   font-weight: var(--text-label--font-weight);
 }
+.actionStatus a:any-link,
 .details dd a:any-link,
 .toggle {
   color: var(--text-link);
@@ -152,6 +153,21 @@
 }
 .action:hover {
   background: var(--affordance-subtle-hover);
+}
+.actionItem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  max-inline-size: 100%;
+}
+.actionStatus {
+  color: var(--text-subtle);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+}
+.actionStatus[data-error] {
+  color: var(--text-danger);
 }
 html[data-keyboard-navigation] .card :is(a, button):focus-visible {
   outline: 2px solid var(--border-focus);

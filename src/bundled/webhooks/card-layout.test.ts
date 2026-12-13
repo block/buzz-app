@@ -208,3 +208,34 @@ it.each([
 ])("rejects a layout with %s", (_, layout) => {
   expect(validateCardLayout(layout)).toBeUndefined();
 });
+
+it("accepts v2 action buttons alongside links and requires a single destination", () => {
+  const link = { label: "Open", url: "https://example.com/" };
+  const button = {
+    label: "Acknowledge",
+    action: {
+      id: "pagerduty.incident.acknowledge",
+      payload: { incidentId: "PABC123" },
+    },
+  };
+  const actions = (items: unknown[]) => ({
+    blocks: [{ type: "actions", items }],
+  });
+  const valid = (items: unknown[], version: string) =>
+    validateCardLayout(actions(items), version)?.blocks;
+  expect(valid([link, button], "2")).toEqual(actions([link, button]).blocks);
+  expect(valid([{ ...button, type: "button" }], "2")).toEqual(
+    actions([button]).blocks,
+  );
+  for (const [item, version] of [
+    [{ ...button, type: "link" }, "2"],
+    [{ ...link, type: "button" }, "2"],
+    [button, "1"],
+    [{ label: "Neither" }, "2"],
+    [{ ...button, url: link.url }, "2"],
+    [{ ...button, action: { ...button.action, id: "Not An Id" } }, "2"],
+    [{ ...button, action: { ...button.action, payload: [] } }, "2"],
+    [{ ...button, action: { ...button.action, url: link.url } }, "2"],
+  ] as const)
+    expect(valid([item], version), JSON.stringify(item)).toBeUndefined();
+});

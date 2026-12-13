@@ -4,10 +4,16 @@ import { agentKeys } from "./agent-keys";
 import { channelSubscriptions } from "./ChannelSubscriptions";
 import { registerWhereGatewayAdvertised } from "./gated-page";
 import { createTrigger, requestCreate } from "./create-trigger";
-import { DatadogMessage, LayoutMessage, PagerDutyMessage } from "./Cards";
+import {
+  DatadogMessage,
+  layoutMessage,
+  PagerDutyMessage,
+  type RunUserAction,
+} from "./Cards";
 import { parseMonitorMessage } from "./datadog";
 import { fromIntegrationSource } from "./message-data";
 import { parseIncidentMessage } from "./pagerduty";
+import { executeUserAction } from "./user-actions";
 import { webhookSettings } from "./WebhookSettings";
 
 export const inject = [
@@ -22,6 +28,18 @@ export const inject = [
 ];
 export function apply(ctx: Context) {
   const trusted = fromIntegrationSource(ctx.relay);
+  const runAction: RunUserAction | undefined = ctx.federatedIdentity
+    .apiAvailable
+    ? (message, action) => {
+        const connection = ctx.relay.snapshot();
+        return (
+          trusted(message) &&
+          connection.status === "ready" &&
+          !!connection.origin &&
+          executeUserAction(ctx.federatedIdentity, connection.origin, action)
+        );
+      }
+    : undefined;
   ctx.conversation.registerMessage({
     id: "pagerduty-incident",
     title: "PagerDuty incident",
@@ -38,7 +56,7 @@ export function apply(ctx: Context) {
     id: "card-layout",
     title: "Integration card",
     matches: (message) => !!parseCardLayout(message) && trusted(message),
-    component: LayoutMessage,
+    component: layoutMessage(runAction),
   });
   const subscriptions = channelSubscriptions({
     relay: ctx.relay,

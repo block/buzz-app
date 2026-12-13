@@ -1459,6 +1459,35 @@ it("agents never alert where a plugin made them quiet; people do, and counted me
   expect(h.show).toHaveBeenCalledTimes(2);
 });
 
+it("a relayed counted mention alerts once its agent's attestation verifies", async () => {
+  const quiet = quietRoom();
+  const h = await setup(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    quiet.registry,
+  );
+  quiet.count();
+  const mine = keypair();
+  // The agent's profile and attestation arrive after its relayed mention.
+  h.emit(
+    [
+      message(h.viewer, "room", "@you relayed", Math.floor(Date.now() / 1000), [
+        ["p", h.viewer.pubkey],
+        ["relayed-from", mine.pubkey],
+      ]),
+    ],
+    "live",
+  );
+  await flush();
+  expect(h.show).not.toHaveBeenCalled();
+  h.emit([agentProfile(mine, h.viewer, "Mine")]);
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledTimes(1));
+  expect(h.show.mock.calls[0]?.[0].title).toContain("Mine mentioned you");
+});
+
 it.each([
   [
     "outside a quiet conversation, as the teammate's own mention",

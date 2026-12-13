@@ -152,7 +152,10 @@ function setup(
   onTestFinished(() => lists.registry.dispose());
   const emit = (events: readonly RelayEvent[]) => receive(events);
   for (const id of ["room", "elsewhere"])
-    emit([roster(relay, id, [viewer.pubkey]), metadata(relay, id, id)]);
+    emit([
+      roster(relay, id, [viewer.pubkey]),
+      metadata(relay, id, id, 1_700_000_000, [["t", "stream"]]),
+    ]);
   const unread = owner.session.unread;
   return {
     session: owner.session,
@@ -402,7 +405,10 @@ it("a listed channel stays unquiet until its metadata rules out a DM", async () 
   h.emit([
     roster(h.relay, "dm", [h.viewer.pubkey, h.agent.pubkey]),
     roster(h.relay, "board", [h.viewer.pubkey, h.agent.pubkey]),
+    // Metadata that names no type settles nothing, as when a read omits it.
+    metadata(h.relay, "dm", "DM", 1_699_999_000),
   ]);
+  await flush();
   // The refusal asks before any message: an agent may still mention its owner.
   expect(h.session.quietAgentMatch("dm")).toBeUndefined();
   const inDm = message(h.agent, "dm", "status", 11);
@@ -412,7 +418,7 @@ it("a listed channel stays unquiet until its metadata rules out a DM", async () 
   expect(h.count("board")).toBe(1);
   h.emit([
     metadata(h.relay, "dm", "DM", 1_700_000_000, [["t", "dm"]]),
-    metadata(h.relay, "board", "Board"),
+    metadata(h.relay, "board", "Board", 1_700_000_000, [["t", "stream"]]),
   ]);
   await flush();
   expect(h.count("dm")).toBe(1);
@@ -645,7 +651,7 @@ it("a reply only Recent holds steps back once people's messages place it in a qu
   await vi.waitFor(() => expect(lastActivity()).toBe(11));
 });
 
-it("a quiet forum's agent posts and comments leave Recent alone", async () => {
+it("a quiet forum's agent posts and comments, and agents-only posts, leave Recent alone", async () => {
   const forum = (key: ReturnType<typeof keypair>, kind: number, at: number) =>
     signed(key, {
       kind,
@@ -659,9 +665,16 @@ it("a quiet forum's agent posts and comments leave Recent alone", async () => {
       ids.flatMap((id) =>
         id === "board"
           ? [forum(h.agent, 45001, 12), forum(h.agent, 45003, 13)]
-          : id === "room"
-            ? [message(h.person, "room", "person", 20)]
-            : [],
+          : id === "desk"
+            ? [
+                message(h.agent, "desk", "coordination", 14, [
+                  ["audience", "agents"],
+                  ["p", h.viewer.pubkey],
+                ]),
+              ]
+            : id === "room"
+              ? [message(h.person, "room", "person", 20)]
+              : [],
       ),
   });
   await h.profiles();
@@ -669,7 +682,13 @@ it("a quiet forum's agent posts and comments leave Recent alone", async () => {
     roster(h.relay, "board", [h.viewer.pubkey]),
     metadata(h.relay, "board", "Board", 1_700_000_000, [["t", "forum"]]),
   ]);
+  h.emit([
+    roster(h.relay, "desk", [h.viewer.pubkey]),
+    metadata(h.relay, "desk", "Desk", 1_700_000_000, [["t", "stream"]]),
+  ]);
   h.lists.add("example-ci", [{ channelId: "board" }]);
+  // Mentions count here, but no mention makes an agents-only post count.
+  h.lists.add("example-review", [{ channelId: "desk" }], "count");
   const lastActivity = (id: string) =>
     h.session.channels.list().channels.find((item) => item.id === id)
       ?.lastActivityAt;
@@ -678,6 +697,7 @@ it("a quiet forum's agent posts and comments leave Recent alone", async () => {
   onTestFinished(release);
   await vi.waitFor(() => expect(lastActivity("room")).toBe(20));
   expect(lastActivity("board")).toBeUndefined();
+  expect(lastActivity("desk")).toBeUndefined();
 });
 
 it("people's messages that place an agent's mention in a counting thread move recency up to it", async () => {

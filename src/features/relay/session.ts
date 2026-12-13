@@ -1457,9 +1457,11 @@ export function createRelaySession(
       quietAgentMessage(quietAgents, profiles.queries, {
         ...sentEvent(event, retainedRoot),
         channelId,
-        // Never a DM, whose recipient tag would read as a mention.
+        // Never a DM, whose recipient tag would read as a mention, and
+        // never an agents-only post, which no mention makes count.
         mentioned:
           !!transport?.viewer &&
+          !agentAudience(event) &&
           event.tags.some(
             ([name, value]) => name === "p" && value === transport.viewer,
           ),
@@ -1538,11 +1540,13 @@ export function createRelaySession(
   );
   canAccess = channels.canAccess;
   // Kept for the session: a channel's type never changes, though leaving it
-  // or losing access drops it from the list.
+  // or losing access drops it from the list. Only a type the metadata names
+  // settles it: a read that omits the channel leaves it unknown.
   const readDms = () => {
     let added = false;
     for (const item of channels.queries.list().channels) {
-      if (item.metadataPending || channelDms.has(item.id)) continue;
+      if (item.metadataPending || !item.channelType || channelDms.has(item.id))
+        continue;
       channelDms.set(item.id, item.channelType === "dm");
       added = true;
     }

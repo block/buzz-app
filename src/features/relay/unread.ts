@@ -41,6 +41,7 @@ import {
 import { freezeArray } from "../../shared/freeze-array.ts";
 import {
   agentSender,
+  relayedAgentPending,
   sentEvent,
   verifiedRelayedAgent,
   type QuietAgentView,
@@ -132,7 +133,9 @@ export type MessageAttention = Readonly<{
   /** The event is a thread reply, even while its root is unknown. */
   reply?: true;
   /** The reply's conversation is still being looked up; it may become thread
-   * attention when the lookup finishes. */
+   * attention when the lookup finishes. Or, with `category: "mention"`, the
+   * viewer relayed it for an agent whose attestation may still verify, which
+   * would make it that agent's counted mention. */
   pending?: boolean;
   unread: boolean;
   viewing: boolean;
@@ -1235,6 +1238,17 @@ export function createUnread({
    * the viewer's verified agent that counts as that agent's mention. */
   const selfAuthored = (entry: Evidence) =>
     entry.event.pubkey === viewer && !agentMention(entry);
+  /** The viewer's relay of an agent's mention of the viewer, where mentions
+   * count, whose agent may still verify as the viewer's: until it settles,
+   * it is neither the viewer's own message nor the agent's mention. */
+  const relayPending = (entry: Evidence) => {
+    if (entry.event.pubkey !== viewer || !entry.mentioned) return undefined;
+    const sent = sentEvent(entry.event, quietRoot);
+    return quietAgents?.match(entry.channelId, sent.rootId)?.mentions ===
+      "count" && relayedAgentPending(sent, profiles)
+      ? sent.relayedFrom
+      : undefined;
+  };
   /** Top-level posts always count. A reply counts only in the viewer's own
    * conversations, or when it is a DM, mentions the viewer, or is broadcast.
    * Quiet agent messages never count, except a quiet-agent mention that
@@ -1520,6 +1534,22 @@ export function createUnread({
     if (!event || channelOf(event) !== channelId || !contentKind(event))
       return unknown;
     const entry = byId.get(messageId);
+    const relayed =
+      entry && !entry.quiet && selfAuthored(entry) && relayPending(entry);
+    if (relayed) {
+      // Its profile brings the attestation that settles it.
+      if (!profiles?.snapshot().get(relayed))
+        void profiles?.ensure([relayed], "background").catch(() => {});
+      return Object.freeze({
+        status: "unknown",
+        category: "mention",
+        pending: true,
+        mentioned: true,
+        ...(entry.rootId ? { rootId: entry.rootId } : {}),
+        unread: false,
+        viewing: false,
+      });
+    }
     if (!entry || entry.quiet || selfAuthored(entry))
       return Object.freeze({
         status: "ineligible",

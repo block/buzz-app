@@ -252,7 +252,10 @@ export function withoutDms(
 
 /** What the host reads of a profile to tell an agent from a person. */
 export type AgentSenderProfiles = Readonly<{
-  snapshot(): ReadonlyMap<string, Readonly<{ isAgent?: true }>>;
+  snapshot(): ReadonlyMap<
+    string,
+    Readonly<{ isAgent?: true; ownerPubkey?: string | undefined }>
+  >;
   owner?(pubkey: string): string | undefined;
 }>;
 /** A message's signer and the agent its signed `relayed-from` tag claims. */
@@ -272,6 +275,21 @@ export function verifiedRelayedAgent(
     profiles?.owner?.(agent) === message.signer
     ? agent
     : undefined;
+}
+/** A relayed message whose claimed agent may still verify as the signer's:
+ * its profile hasn't arrived, or it names the signer as owner and the
+ * attestation hasn't verified yet. */
+export function relayedAgentPending(
+  message: SentMessage,
+  profiles: AgentSenderProfiles | undefined,
+) {
+  const agent = message.relayedFrom;
+  if (!profiles || !agent || agent === message.signer) return false;
+  if (verifiedRelayedAgent(message, profiles)) return false;
+  const profile = profiles.snapshot().get(agent);
+  return (
+    !profile || (!!profile.isAgent && profile.ownerPubkey === message.signer)
+  );
 }
 /** Whether an agent wrote the message: its signer's profile says it is an
  * agent, or its owner signed it relaying a message its verified agent

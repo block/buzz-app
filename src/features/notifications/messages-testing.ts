@@ -283,7 +283,7 @@ export async function setup(
   const discover = () =>
     callbacks.receive([
       roster(relay, "room", [viewer.pubkey]),
-      metadata(relay, "room", "Room"),
+      metadata(relay, "room", "Room", 1_700_000_000, [["t", "stream"]]),
     ]);
   // Channels starts the same shared observation once the roster is ready.
   if (remote?.channelsMounted) {

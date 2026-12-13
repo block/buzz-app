@@ -258,9 +258,17 @@
 
 /* Today's spend, a quiet amount at the end of the row above the composer. */
 .spendBar {
+  box-sizing: border-box;
+  position: relative;
   display: flex;
   justify-content: flex-end;
-  padding-inline: var(--space-4);
+  /* Ends where the composer below it does, as queued follow-ups do. */
+  width: min(
+    calc(100% - var(--timeline-aside-width, 0px) - 2 * var(--space-4)),
+    var(--buzz-message-width, 52rem)
+  );
+  margin: 0 auto var(--space-1);
+  inset-inline-start: calc(var(--timeline-aside-width, 0px) / -2);
 }
 .spendAmount {
   font-variant-numeric: tabular-nums;
@@ -308,4 +316,5 @@
   margin-block-start: var(--space-1);
   padding: var(--space-2) var(--space-control-inset);
   border-top: 1px solid var(--border-standard);
+  white-space: nowrap;
 }

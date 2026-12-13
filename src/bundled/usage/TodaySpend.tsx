@@ -71,7 +71,7 @@ export function TodaySpend({
             </Button>
           }
         />
-        <PopoverPopup side="top" align="end" size="compact" padding="list">
+        <PopoverPopup side="top" align="end" size="fit" padding="list">
           <div className={styles.spendHeader}>
             <PopoverTitle>Today</PopoverTitle>
             <span className={styles.spendTotal}>{shown(result.cost)}</span>

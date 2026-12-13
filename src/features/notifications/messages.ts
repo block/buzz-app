@@ -241,12 +241,16 @@ export function bindMessageNotifications(
             if (!valid() || Date.now() - message.createdAt * 1000 > 120000)
               return false;
             // Before any wait: a plugin quieting the conversation, or its
-            // mentions, meanwhile cancels the alert for good.
+            // mentions, meanwhile cancels the alert for good, as does
+            // anything else that leaves the message ineligible.
             const attention = owned.unread.attention(
               message.channelId,
               message.messageId,
             );
-            if (owned.quietAgentIncoming(message, !!attention.mentioned))
+            if (
+              attention.status === "ineligible" ||
+              owned.quietAgentIncoming(message, !!attention.mentioned)
+            )
               return false;
             if (category === "mention") {
               const current = localSoloAgentReply(
@@ -290,7 +294,6 @@ export function bindMessageNotifications(
             const whileViewing =
               notifications.snapshot().preferences.notifyWhileViewing;
             if (
-              attention.status === "ineligible" ||
               (!attention.pending && attention.category !== category) ||
               (!whileViewing && attention.viewing)
             )

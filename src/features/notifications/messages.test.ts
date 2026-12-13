@@ -1580,6 +1580,62 @@ it("a relayed counted mention alerts once its agent's attestation verifies", asy
   expect(h.show.mock.calls[0]?.[0].title).toContain("Mine mentioned you");
 });
 
+it("quieting mentions cancels the viewer's relay waiting on its agent's attestation, even after counting again", async () => {
+  const quiet = quietRoom();
+  const h = await setup(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    quiet.registry,
+  );
+  quiet.count();
+  const mine = keypair();
+  // The viewer's own profile read stays open, so the alert waits on it.
+  const held: (() => void)[] = [];
+  h.query.mockImplementation(async (filters) => {
+    if (
+      filters.some(
+        (filter) =>
+          filter.kinds?.includes(0) &&
+          filter.authors?.includes(h.viewer.pubkey),
+      )
+    )
+      await new Promise<void>((resolve) => held.push(resolve));
+    return [];
+  });
+  h.emit(
+    [
+      message(
+        h.viewer,
+        "room",
+        "@you cancelled",
+        Math.floor(Date.now() / 1000),
+        [
+          ["p", h.viewer.pubkey],
+          ["relayed-from", mine.pubkey],
+        ],
+      ),
+    ],
+    "live",
+  );
+  await vi.waitFor(() => expect(held.length).toBeGreaterThan(0));
+  quiet.quiet();
+  quiet.count();
+  h.emit([agentProfile(mine, h.viewer, "Mine")]);
+  await vi.waitFor(() =>
+    expect(h.owner.session.profiles.owner?.(mine.pubkey)).toBe(h.viewer.pubkey),
+  );
+  for (const release of held.splice(0)) release();
+  h.emit([h.make("@you fresh", 0, mine)], "live");
+  const bodies = () => h.show.mock.calls.map(([item]) => item.body);
+  await vi.waitFor(() =>
+    expect(bodies().some((body) => body?.includes("fresh"))).toBe(true),
+  );
+  expect(bodies().some((body) => body?.includes("cancelled"))).toBe(false);
+});
+
 it.each([
   [
     "outside a quiet conversation, as the teammate's own mention",

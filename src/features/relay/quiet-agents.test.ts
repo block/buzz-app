@@ -387,6 +387,11 @@ it("the host ignores a listed DM: an agent's messages there count as usual", asy
   // What the mention refusal asks: an agent may mention its owner in a DM.
   expect(h.session.quietAgentMatch("dm")).toBeUndefined();
   expect(h.session.quietAgentMatch("room")).toEqual({ mentions: "quiet" });
+  // Still a DM once it leaves the channel list.
+  h.emit([roster(h.relay, "dm", [h.agent.pubkey], 1_700_000_001)]);
+  await vi.waitFor(() => expect(lastActivity("dm")).toBeUndefined());
+  expect(h.session.quietAgentMatch("dm")).toBeUndefined();
+  expect(h.session.quietAgentEvent(inDm)).toBe(false);
 });
 
 it("a counted mention keeps counting when its list goes, and a quiet one stays quiet", async () => {

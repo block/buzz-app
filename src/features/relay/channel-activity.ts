@@ -113,7 +113,13 @@ export function createChannelActivity(
      * the channel back the value it had before that event, or its newest
      * retained message that is not quiet when that is later. `upward` names
      * channels whose retained messages may have started counting (an agent's
-     * mention its list now counts); they move up to the newest one. */
+     * mention its list now counts); they move up to the newest one.
+     *
+     * Best effort when evidence arrives out of order within a session (a
+     * late sender profile, quiet list or thread parent): it sees only the
+     * setters it kept and unread's retained messages, not every candidate an
+     * activity read returned, so a channel can sit a few places off in Recent
+     * until its next message or a reload. */
     reclassify(upward: readonly string[] = []) {
       if (closed) return;
       let changed = false;

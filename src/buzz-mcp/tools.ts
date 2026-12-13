@@ -3594,8 +3594,9 @@ class Tools {
     content: string,
     explicit: readonly string[],
     deadline = archiveDeadline(),
-    /** Only who the text names: names that would be refused are skipped
-     * rather than thrown. A failed member or directory read still throws. */
+    /** Only who the text names, all of them, with no recipient limit: names
+     * that would be refused are skipped rather than thrown. A failed member
+     * or directory read still throws. */
     lenient = false,
   ) {
     const keys = new Set(explicit.map(pubkey));
@@ -3719,7 +3720,7 @@ class Tools {
           if (token) unknown.push({ token, ambiguous: found.length > 1 });
         }
       }
-      if (lenient) return [...keys].slice(0, 50);
+      if (lenient) return [...keys];
       if (unknown.length && !explicit.length)
         throw new Error(
           `No single channel member is ${unknownText()}. Pass their pubkeys in mentions, or drop the @.`,
@@ -3766,7 +3767,8 @@ class Tools {
           `No single channel member is ${unknownText()}, and ${untagged.length > 1 ? "these recipients don't" : "this recipient doesn't"} show as a tag: ${untagged.map(who).join("; ")}. Write that instead, or drop the @. Nothing was posted.`,
         );
     }
-    return [...keys].slice(0, 50);
+    // Tags notify at most 50 recipients.
+    return lenient ? [...keys] : [...keys].slice(0, 50);
   }
 
   /** Uploads each file and returns its `imeta` tags and the links to append.

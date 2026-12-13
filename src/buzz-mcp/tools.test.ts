@@ -7400,10 +7400,17 @@ it("refuses an edit that adds an owner mention where it stays quiet, not one the
     quietOwnerMentions: () => ({ hint: "Example hint." }),
   };
   const context = { channel: "chan", root };
+  // Fifty other people named first don't push the owner out of the check.
+  const crowd = Array.from(
+    { length: 50 },
+    (_, index) => `nostr:${npubEncode(index.toString(16).padStart(64, "c"))}`,
+  ).join(" ");
   for (const text of [
     "@Alice Smith please approve",
     // A name no one holds beside it doesn't hide the owner.
     "@Alice Smith please check with @nobody-here",
+    `${crowd} @Alice Smith please approve`,
+    `${crowd} nostr:${npubEncode(alice)} please approve`,
   ])
     await expect(
       callTool(quiet, context, "edit", { id: root, text }),

@@ -1400,7 +1400,7 @@ export function createRelaySession(
       : undefined,
     lanes,
   );
-  /** The DMs the channel list knows, kept current once the list exists. */
+  /** Every DM the channel list has shown this session. */
   let dmIds: ReadonlySet<string> = new Set();
   const dmListeners = new Set<() => void>();
   const quietAgents =
@@ -1535,17 +1535,16 @@ export function createRelaySession(
     },
   );
   canAccess = channels.canAccess;
+  // Kept for the session: a channel never stops being a DM, though leaving
+  // it or losing access drops it from the list.
   const readDms = () => {
-    const next = new Set(
-      channels.queries
-        .list()
-        .channels.flatMap((item) =>
-          item.channelType === "dm" ? [item.id] : [],
-        ),
-    );
-    if (next.size === dmIds.size && [...next].every((id) => dmIds.has(id)))
-      return;
-    dmIds = next;
+    const added = channels.queries
+      .list()
+      .channels.filter(
+        (item) => item.channelType === "dm" && !dmIds.has(item.id),
+      );
+    if (!added.length) return;
+    dmIds = new Set([...dmIds, ...added.map((item) => item.id)]);
     for (const listener of [...dmListeners]) listener();
   };
   readDms();

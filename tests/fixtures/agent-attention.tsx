@@ -26,6 +26,19 @@ const value = {
   channels: [channel],
   channel,
 };
+// `?timer` adds a half-hourly timer, leaving the default data unchanged.
+const timer = {
+  type: "timer",
+  interest_id: "release",
+  enabled: true,
+  prompt: "Post the release checklist status.",
+  channel,
+  armed_at: now - 3 * 1800 - 600,
+  interval_secs: 1800,
+  max_occurrences: null,
+  expires_at: null,
+};
+const withTimer = new URLSearchParams(location.search).has("timer");
 let snapshot = {
   status: "ready",
   running: [
@@ -36,7 +49,15 @@ let snapshot = {
       relay: "wss://example.com",
       name: "Ada",
       attentionEnabled: true,
-      timers: {},
+      timers: withTimer
+        ? {
+            "watch/tick": {
+              armedAt: timer.armed_at,
+              nextDue: now + 1200,
+              used: 3,
+            },
+          }
+        : {},
       attentionHistory: {
         "watch/discussion": {
           events: [
@@ -90,6 +111,15 @@ let snapshot = {
           modifiedAt: 1,
           value,
         },
+        ...(withTimer
+          ? {
+              "watch/tick": {
+                slug: "watch/tick",
+                modifiedAt: 1,
+                value: timer,
+              },
+            }
+          : {}),
         "interest/review": {
           slug: "interest/review",
           modifiedAt: 1,

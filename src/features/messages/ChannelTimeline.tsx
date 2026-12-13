@@ -1247,8 +1247,9 @@ function Timeline({
     const element = scroller.current;
     if (!element) return;
     const view = element.clientHeight - size.edgeHeight;
-    const stopFollowing = () => {
+    const stopFollowing = (held?: string) => {
       readFromStart.current = true;
+      heldTray.current = held;
       follow.current = false;
       userScrolled.current = true;
       restoredAnchor.current = undefined;
@@ -1280,7 +1281,7 @@ function Timeline({
         ),
       );
       if (index >= 0 && bounds.bottom - top > room) {
-        stopFollowing();
+        stopFollowing(tray.first);
         return { index, offset: top - item.getBoundingClientRect().top };
       }
     }
@@ -1304,6 +1305,8 @@ function Timeline({
   // can sit within the near-bottom reach or a sheet's extra room, so only the
   // reader's own scrolling follows again.
   const readFromStart = useRef(false);
+  // The first id of the tall tray that holds the start in view, if one does.
+  const heldTray = useRef<string | undefined>(undefined);
   const tallOpenedRef = useRef(tallOpened);
   tallOpenedRef.current = tallOpened;
   // A following reader's distance from the end of a Show more sheet's extra
@@ -2998,6 +3001,15 @@ function Timeline({
                     ? undefined
                     : { first: row.id, last };
                 setEndToggles((count) => count + 1);
+              } else if (
+                disclosure.expanded &&
+                readFromStart.current &&
+                heldTray.current === row.id
+              ) {
+                // Closing the tall tray ends its hold: back at the bottom, the
+                // reader follows again.
+                readFromStart.current = false;
+                heldTray.current = undefined;
               } else {
                 follow.current = false;
                 userScrolled.current = true;

@@ -447,11 +447,12 @@ for (const density of ["default", "compact"]) {
 // Without a sheet, the tray overflows the view by less than the near-bottom
 // reach. With a Show more sheet's extra room, the timeline's own placement
 // lands in that room.
-for (const { height, room } of [
-  { height: 300, room: 0 },
-  { height: 520, room: 200 },
+for (const { height, room, close } of [
+  { height: 300, room: 0, close: false },
+  { height: 300, room: 0, close: true },
+  { height: 520, room: 200, close: false },
 ]) {
-  test(`a tray taller than the view opens at the end of the chat with its marks in view, with ${room}px of sheet room`, async ({
+  test(`a tray taller than the view opens at the end of the chat with its marks in view, with ${room}px of sheet room${close ? ", until Escape closes it" : ""}`, async ({
     page,
   }) => {
     const server = await createServer({
@@ -496,14 +497,23 @@ for (const { height, room } of [
           name: /^Thread by .*: Thread title fixture/,
         }),
       ).toBeInViewport();
-      // A message arriving before any reader input leaves the start in view.
       const append = page.getByRole("button", { name: "Append update" });
-      await append.evaluate((button) => button.click());
-      await virtuaIdle(page, history);
-      await expect(mark).toBeInViewport({ ratio: 1 });
-      // Scrolling down to the end follows the latest message again.
-      await page.mouse.move(400, 200);
-      await wheel(page, 2000, history);
+      if (close) {
+        // Closing it from the keyboard, back at the end, follows again.
+        await mark.evaluate((element) =>
+          element.focus({ preventScroll: true }),
+        );
+        await page.keyboard.press("Escape");
+        await expect(mark).toHaveAttribute("aria-expanded", "false");
+      } else {
+        // A message arriving before any reader input leaves the start in view.
+        await append.evaluate((button) => button.click());
+        await virtuaIdle(page, history);
+        await expect(mark).toBeInViewport({ ratio: 1 });
+        // Scrolling down to the end follows the latest message again.
+        await page.mouse.move(400, 200);
+        await wheel(page, 2000, history);
+      }
       await virtuaIdle(page, history);
       await append.evaluate((button) => button.click());
       await virtuaIdle(page, history);

@@ -281,6 +281,9 @@ for(const model of [models.getModel('faux','faux-1'),models.getModel('google','g
   assert.equal('store' in sent.body,false,id);
   assert.equal(sent.body.tools.some(t=>'eager_input_streaming' in t),false,id);}
  assert.equal(requests.length,from+2);
+ // Its Claude endpoint takes one effort a request and no inline tool additions (#4415).
+ for(const model of own.getModels('databricks').filter(m=>m.api==='anthropic-messages'))
+  assert.deepEqual([model.compat.supportsMidConvoEffort,model.compat.supportsMidConvoToolChanges],[false,false],model.id);
  requests.length=from;}
 result.composition=true;// The shared gateway vectors, through this copy of its composer.
 {const bare=h=>{const {'x-session-affinity':a,...rest}=h;assert.equal(a,'s1');return rest;};

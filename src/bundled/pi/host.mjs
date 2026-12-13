@@ -1306,8 +1306,13 @@ export function databricksProvider() {
       },
     },
     models: [
-      // Its gateway takes no eager tool input streaming.
-      ...models("anthropic", { supportsEagerToolInputStreaming: false }),
+      // Its Claude endpoint takes no eager tool input streaming, one effort a
+      // request and no inline tool additions (#4415).
+      ...models("anthropic", {
+        supportsEagerToolInputStreaming: false,
+        supportsMidConvoEffort: false,
+        supportsMidConvoToolChanges: false,
+      }),
       ...models("openai"),
     ],
     api: {

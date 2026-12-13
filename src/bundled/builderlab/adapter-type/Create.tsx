@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -69,9 +70,11 @@ export function createCreationFields(
     onChange,
     disabled,
     harnessControl,
+    rowsOnly,
     onReadyChange,
   }: AgentCreateProps & {
     harnessControl: ReactNode;
+    rowsOnly?: boolean;
     onReadyChange?: (ready: boolean) => void;
   }) {
     const draft = config as CreationConfig;
@@ -149,6 +152,55 @@ export function createCreationFields(
     useLayoutEffect(() => {
       onReadyChange?.(ready);
     }, [onReadyChange, ready]);
+    const rows = (
+      <>
+        {harnessControl}
+        <ModelFamilyMenu
+          label="Model"
+          align="end"
+          selected={
+            model ? modelChoice(model) : { id: "", label: "Choose a model" }
+          }
+          models={(models ?? []).map(modelChoice)}
+          disabled={choicesDisabled}
+          onChange={(modelId) => {
+            suggestion.current = undefined;
+            onChange({
+              ...draft,
+              modelId,
+              reasoningEffort: "",
+              subject: login.account?.subject,
+            });
+          }}
+        />
+        <Select
+          label="Thinking"
+          variant="preference"
+          align="end"
+          name="builderlab-effort"
+          required
+          value={supported ? draft.reasoningEffort : ""}
+          placeholder="Choose thinking"
+          disabled={choicesDisabled || !model || !!wrongAccount}
+          groups={[
+            {
+              label: "",
+              options: (model?.supportedReasoningEfforts ?? []).map(
+                (value) => ({
+                  value,
+                  label: effortLabel(value),
+                }),
+              ),
+            },
+          ]}
+          onValueChange={(reasoningEffort) => {
+            suggestion.current = undefined;
+            onChange({ ...draft, reasoningEffort });
+          }}
+        />
+      </>
+    );
+    if (rowsOnly) return <Fragment>{rows}</Fragment>;
     return (
       <div ref={controls} className="grid gap-4">
         {login.status === "signed-in" && !!models?.length && (
@@ -170,49 +222,7 @@ export function createCreationFields(
             }}
           />
         )}
-        <SettingsGroup>
-          {harnessControl}
-          <ModelFamilyMenu
-            label="Model"
-            align="end"
-            selected={
-              model ? modelChoice(model) : { id: "", label: "Choose a model" }
-            }
-            models={(models ?? []).map(modelChoice)}
-            disabled={choicesDisabled}
-            onChange={(modelId) => {
-              suggestion.current = undefined;
-              onChange({
-                ...draft,
-                modelId,
-                reasoningEffort: "",
-                subject: login.account?.subject,
-              });
-            }}
-          />
-          <Select
-            label="Thinking"
-            variant="preference"
-            align="end"
-            name="builderlab-effort"
-            required
-            value={supported ? draft.reasoningEffort : ""}
-            placeholder="Choose thinking"
-            disabled={choicesDisabled || !model || !!wrongAccount}
-            groups={[
-              {
-                label: "",
-                options: (model?.supportedReasoningEfforts ?? []).map(
-                  (value) => ({ value, label: effortLabel(value) }),
-                ),
-              },
-            ]}
-            onValueChange={(reasoningEffort) => {
-              suggestion.current = undefined;
-              onChange({ ...draft, reasoningEffort });
-            }}
-          />
-        </SettingsGroup>
+        <SettingsGroup>{rows}</SettingsGroup>
         <p className="m-0 text-body-sm text-secondary">
           Runs on your Builderlab account. Usage and billing are at{" "}
           <a

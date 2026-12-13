@@ -7383,21 +7383,11 @@ it.each(["send", "reply_in_subthread"])(
 
 it("refuses an edit that adds an owner mention where it stays quiet, not one the message had", async () => {
   const asked = "4".repeat(64);
-  const addressed = "5".repeat(64);
   const { client, published } = fake([
     ...community,
     event({
       id: asked,
       content: "@Alice Smith can you check this?",
-      tags: [
-        ["h", "chan"],
-        ["p", alice],
-      ],
-    }),
-    // As in a DM, which tags its recipient without naming them.
-    event({
-      id: addressed,
-      content: "Status update",
       tags: [
         ["h", "chan"],
         ["p", alice],
@@ -7418,18 +7408,6 @@ it("refuses an edit that adds an owner mention where it stays quiet, not one the
     await expect(
       callTool(quiet, context, "edit", { id: root, text }),
     ).rejects.toThrow("would not notify them");
-  // A DM's recipient tag is no mention the edit keeps.
-  await expect(
-    callTool(
-      { ...quiet, quietOwnerMentions: () => ({ dm: true }) },
-      context,
-      "edit",
-      {
-        id: addressed,
-        text: "@Alice Smith please approve",
-      },
-    ),
-  ).rejects.toThrow("would not notify them");
   expect(published).toEqual([]);
   // Fixing a typo keeps the mention the message already had.
   await callTool(quiet, context, "edit", {

@@ -586,11 +586,12 @@ list and returns a remover; disabling the plugin removes it too.
 - `conversations({ viewer, communityOrigin })` returns `{ channelId,
   rootId? }` items: a whole channel, or one thread (its root, replies and
   subthreads). The host asks once per relay session and again after
-  `subscribe(listener)` calls the listener.
+  `subscribe(listener)` calls the listener. The host ignores DMs: agents'
+  messages in a DM always count, even when a list names it.
 - In those conversations, a message written by an agent doesn't count as
-  unread, doesn't show in Activity, doesn't move the channel up in Recent,
-  doesn't resurface a hidden DM and doesn't notify. People's messages there
-  count and notify as usual, and every row still draws normally.
+  unread, doesn't show in Activity, doesn't move the channel up in Recent
+  and doesn't notify. People's messages there count and notify as usual,
+  and every row still draws normally.
 - The host decides who is an agent: a sender whose profile says so, or the
   viewer relaying a message their verified agent wrote (a `relayed-from`
   tag). An unknown sender counts as a person.
@@ -599,8 +600,7 @@ list and returns a remover; disabling the plugin removes it too.
   still passes **Messages from your agents**. When lists overlap, `"count"`
   wins.
 - While mentions stay quiet, the viewer's own agents can't mention the viewer
-  there, nor in a DM you list, where mentions never count: `send` and `edit`
-  refuse and post nothing. `mentionRefusalHint`
+  there: `send` and `edit` refuse and post nothing. `mentionRefusalHint`
   (plain text) is added to that refusal, for example to name the setting
   that makes such mentions count.
 - A message classified as quiet stays quiet after its conversation leaves

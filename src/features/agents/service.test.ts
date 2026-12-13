@@ -3118,21 +3118,12 @@ describe("a plugin's wake", () => {
     // would notify and isn't refused.
     classed(false);
     expect(handle?.quietOwnerMentions?.(channel, root)).toBeUndefined();
-    // Where mentions count, the mention would notify, except in a DM, where
-    // every message tags its recipient and none counts as a mention.
+    // Where mentions count, the mention would notify.
     classed(true);
     Object.assign(f.session, {
       quietAgentMatch: () => ({ mentions: "count" }),
     });
     expect(handle?.quietOwnerMentions?.(channel, root)).toBeUndefined();
-    const list = f.session.channels.list();
-    Object.assign(f.session.channels, {
-      list: () => ({
-        ...list,
-        channels: [{ id: channel, channelType: "dm" }],
-      }),
-    });
-    expect(handle?.quietOwnerMentions?.(channel, root)).toEqual({ dm: true });
   });
   it("is dropped like a mention when the agent stops running here", async () => {
     const { service, run, plugin, native } = await setup();

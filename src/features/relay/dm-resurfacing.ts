@@ -1,19 +1,14 @@
 import { agentAudience } from "./audience";
 import type { ChannelLifecycleCapability } from "./channel-lifecycle";
-import type { RelayEvent } from "./events";
-import type {
-  IncomingListener,
-  IncomingMessage,
-  LiveListener,
-} from "./incoming";
+import type { IncomingListener, LiveListener } from "./incoming";
 
 /** A new message from someone else resurfaces a DM the viewer hid: the relay
  * clears the hide before it fans the message out, so visibility is reread
  * from its writer. Replay after a reconnect counts too, since it may carry
  * the only copy. An arrival that a pending read may predate waits for that
  * read's snapshot to classify it. Agent-only coordination leaves the hide in
- * place, so it needs no read, and so does an agent's message where a plugin
- * made agents quiet. Returns the unsubscribe. */
+ * place, so it needs no read, and so does the viewer's own relay of an
+ * agent's text. Returns the unsubscribe. */
 export function resurfaceHiddenDms(
   session: {
     channelLifecycle: ChannelLifecycleCapability;
@@ -22,8 +17,6 @@ export function resurfaceHiddenDms(
       listener: LiveListener,
       options?: { replay?: boolean },
     ): () => void;
-    quietAgentEvent?(event: RelayEvent): boolean;
-    quietAgentIncoming?(message: IncomingMessage): boolean;
   },
   viewer: string | undefined,
   signal?: AbortSignal,
@@ -48,12 +41,7 @@ export function resurfaceHiddenDms(
   const stopIncoming = session.subscribeIncoming((messages) =>
     arrive(
       messages
-        .filter(
-          (message) =>
-            !message.own &&
-            message.audience !== "agents" &&
-            !session.quietAgentIncoming?.(message),
-        )
+        .filter((message) => !message.own && message.audience !== "agents")
         .map((message) => message.channelId),
     ),
   );
@@ -67,8 +55,7 @@ export function resurfaceHiddenDms(
           return id &&
             [9, 40002, 40008].includes(event.kind) &&
             event.pubkey !== viewer &&
-            !agentAudience(event) &&
-            !session.quietAgentEvent?.(event)
+            !agentAudience(event)
             ? [id]
             : [];
         }),

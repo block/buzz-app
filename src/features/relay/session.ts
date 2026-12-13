@@ -8,6 +8,7 @@ import {
   scopedRelayedAgent,
   sentEvent,
   verifiedRelayedAgent,
+  withoutDms,
   type QuietAgentRegistry,
 } from "./quiet-agents";
 import { npubEncode } from "nostr-tools/nip19";
@@ -1399,12 +1400,25 @@ export function createRelaySession(
       : undefined,
     lanes,
   );
+  /** The DMs the channel list knows, kept current once the list exists. */
+  let dmIds: ReadonlySet<string> = new Set();
+  const dmListeners = new Set<() => void>();
   const quietAgents =
     options.quietAgents && transport?.viewer && transport.scope
-      ? options.quietAgents.view({
-          viewer: transport.viewer,
-          communityOrigin: transport.scope,
-        })
+      ? // Agents' messages in a DM always count, whatever a list names.
+        withoutDms(
+          options.quietAgents.view({
+            viewer: transport.viewer,
+            communityOrigin: transport.scope,
+          }),
+          {
+            dm: (channelId) => dmIds.has(channelId),
+            subscribe: (listener) => {
+              dmListeners.add(listener);
+              return () => dmListeners.delete(listener);
+            },
+          },
+        )
       : undefined;
   /** The thread an event is in, resolved through unread's retained ancestry
    * once unread exists, whether or not unread holds the event itself. */
@@ -1441,14 +1455,12 @@ export function createRelaySession(
       quietAgentMessage(quietAgents, profiles.queries, {
         ...sentEvent(event, retainedRoot),
         channelId,
-        // A DM tags its recipient, so as in unread it has no mentions.
+        // Never a DM, whose recipient tag would read as a mention.
         mentioned:
           !!transport?.viewer &&
           event.tags.some(
             ([name, value]) => name === "p" && value === transport.viewer,
-          ) &&
-          channels.queries.list().channels.find((item) => item.id === channelId)
-            ?.channelType !== "dm",
+          ),
       })
     );
   };
@@ -1523,6 +1535,22 @@ export function createRelaySession(
     },
   );
   canAccess = channels.canAccess;
+  const readDms = () => {
+    const next = new Set(
+      channels.queries
+        .list()
+        .channels.flatMap((item) =>
+          item.channelType === "dm" ? [item.id] : [],
+        ),
+    );
+    if (next.size === dmIds.size && [...next].every((id) => dmIds.has(id)))
+      return;
+    dmIds = next;
+    for (const listener of [...dmListeners]) listener();
+  };
+  readDms();
+  if (quietAgents)
+    stopActivityQuiet.push(channels.queries.subscribeList(readDms));
   retainedChannelEvent = channels.retainedEvent;
   retainedChannelRevision = channels.retainedRevision;
   retainedChannelEvents = channels.retainedEvents;

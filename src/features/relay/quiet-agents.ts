@@ -16,7 +16,9 @@ export type QuietAgentScope = Readonly<{
 }>;
 /** Conversations where messages written by agents never count as unread,
  * never earn attention, never advance a channel's recency and never notify.
- * People's messages there are unaffected, and the rows draw as usual.
+ * People's messages there are unaffected, and the rows draw as usual. The
+ * host ignores DMs: agents' messages in a DM always count, even when a list
+ * names it.
  *
  * The plugin only names conversations. The host decides who counts as an
  * agent: a sender whose profile says it is one, or the owner relaying a
@@ -219,6 +221,29 @@ export function createQuietAgentRegistry(source: {
       watched.clear();
       indexes.clear();
       listeners.clear();
+    },
+  });
+}
+
+/** The view without DMs: whatever a list names, agents' messages in a DM
+ * count as usual. `dm` says whether a channel is known to be a DM;
+ * `subscribe` notifies when that may have changed. */
+export function withoutDms(
+  view: QuietAgentView,
+  dms: Readonly<{
+    dm(channelId: string): boolean;
+    subscribe(listener: () => void): () => void;
+  }>,
+): QuietAgentView {
+  return Object.freeze({
+    match: (channelId: string, rootId?: string) =>
+      dms.dm(channelId) ? undefined : view.match(channelId, rootId),
+    names: (channelId: string) => !dms.dm(channelId) && view.names(channelId),
+    subscribe(listener: () => void) {
+      const stops = [view.subscribe(listener), dms.subscribe(listener)];
+      return () => {
+        for (const stop of stops) stop();
+      };
     },
   });
 }

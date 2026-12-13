@@ -164,11 +164,8 @@ export function useHiddenDms(
     const stopIncoming = session.subscribeIncoming((messages) =>
       show(
         messages
-          // The viewer's relay of an agent's text is the viewer's own send,
-          // and an agent's message where a plugin made agents quiet is no news.
-          .filter(
-            (message) => !message.own && !session.quietAgentIncoming?.(message),
-          )
+          // The viewer's relay of an agent's text is the viewer's own send.
+          .filter((message) => !message.own)
           .map((message) => message.channelId),
       ),
     );
@@ -228,14 +225,9 @@ export function useHiddenDms(
             channelId: id,
           }).latestMessage;
           const ids = events.map((event) => event.id);
-          // An agent's message where a plugin made agents quiet is no news.
           const changed =
             entry.knownIds &&
-            events.some(
-              (event) =>
-                !entry.knownIds?.includes(event.id) &&
-                !session.quietAgentEvent?.(event),
-            );
+            ids.some((eventId) => !entry.knownIds?.includes(eventId));
           if (changed) show([id]);
           else if (entry.baseline === undefined || !entry.knownIds)
             update(

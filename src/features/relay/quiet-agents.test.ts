@@ -274,14 +274,9 @@ it("an agent's profile arriving late quiets the messages it sent", async () => {
   await h.unread.markMessageRead("room", said.id);
   // Unknown is a person until the profile says otherwise.
   expect(h.count("room")).toBe(1);
-  const latest = () =>
-    h.unread.snapshot({ kind: "channel", channelId: "room" }).latestMessage?.id;
-  expect(latest()).toBe(agentSaid.id);
   h.emit([profile(h.agent, { name: "Builder", is_agent: true })]);
   await flush();
   expect(h.count("room")).toBe(0);
-  // What a hidden DM's resurfacing compares: the agent's message is no news.
-  expect(latest()).toBe(said.id);
 });
 
 it("a relayed agent message is the agent's only in a quiet conversation", async () => {
@@ -357,28 +352,41 @@ it("agent mentions stay quiet unless an overlapping list counts them, then count
   expect(h.count("room")).toBe(0);
 });
 
-it("a DM's recipient tag is no mention, so counted mentions leave an agent's DM message quiet", async () => {
+it("the host ignores a listed DM: an agent's messages there count as usual", async () => {
   const h = setup();
   await h.profiles();
   h.emit([
     roster(h.relay, "dm", [h.viewer.pubkey, h.agent.pubkey]),
     metadata(h.relay, "dm", "DM", 1_700_000_000, [["t", "dm"]]),
   ]);
-  h.lists.add(
-    "example-ci",
-    [{ channelId: "dm" }, { channelId: "room" }],
-    "count",
-  );
-  const tagged = (channelId: string, at: number) =>
-    message(h.agent, channelId, "for you", at, [["p", h.viewer.pubkey]]);
-  const inDm = tagged("dm", 11);
-  const inRoom = tagged("room", 12);
+  h.lists.add("example-ci", [{ channelId: "dm" }, { channelId: "room" }]);
+  const lastActivity = (channelId: string) =>
+    h.session.channels.list().channels.find((item) => item.id === channelId)
+      ?.lastActivityAt;
+  // A DM tags its recipient.
+  const inDm = message(h.agent, "dm", "for you", 11, [["p", h.viewer.pubkey]]);
+  const inRoom = message(h.agent, "room", "status", 12);
   h.emit([inDm, inRoom]);
-  expect(h.count("dm")).toBe(0);
-  expect(h.count("room")).toBe(1);
-  // What recency and hidden-DM replay ask: the same answer as unread.
-  expect(h.session.quietAgentEvent(inDm)).toBe(true);
-  expect(h.session.quietAgentEvent(inRoom)).toBe(false);
+  expect(h.count("dm")).toBe(1);
+  expect(h.count("room")).toBe(0);
+  const activity = h.unread.inbox().items.map((item) => item.channelId);
+  expect(activity).toContain("dm");
+  expect(activity).not.toContain("room");
+  // What alerts and recency ask.
+  expect(
+    h.session.quietAgentIncoming({
+      channelId: "dm",
+      messageId: inDm.id,
+      createdAt: 11,
+      authorId: h.agent.pubkey,
+      previewContent: inDm.content,
+    }),
+  ).toBe(false);
+  expect(h.session.quietAgentEvent(inDm)).toBe(false);
+  expect(lastActivity("dm")).toBe(11);
+  // What the mention refusal asks: an agent may mention its owner in a DM.
+  expect(h.session.quietAgentMatch("dm")).toBeUndefined();
+  expect(h.session.quietAgentMatch("room")).toEqual({ mentions: "quiet" });
 });
 
 it("a counted mention keeps counting when its list goes, and a quiet one stays quiet", async () => {

@@ -268,6 +268,8 @@ if that desktop app is up and running.
   Click the mark to show its title rows inline. Click the mark again or press
   Escape to close the rows.
   Command- or Control-click a single mark to open it directly.
+  Messages with screenshots or files can also be shown as compact rows; open
+  the thread to view the message and its attachments.
   Ask an agent, in a request or a standing instruction, to post a message as
   a compact row and it can send a one-line title this way, or make one of its
   messages compact or full again. Agents don't do this on their own.
@@ -352,8 +354,9 @@ if that desktop app is up and running.
   agents running on this computer can create, rename and remove workspaces,
   move conversations into them and reorder the sidebar's sections for you.
 - **Sidebar actions.** Hover over a workspace or channel heading, or press Tab
-  to reach its actions. On touch, tap **⋯**. In workspaces and Solo channels
-  that support tasks, **⋯ → New task** works even when the pencil is hidden.
+  to reach its actions. On touch, tap **⋯**. When a plugin adds a create
+  action, such as a **+** button, to a workspace or Solo channel heading,
+  **⋯** offers it too, even when the button is hidden.
   Plugins can add actions after **View channel details** in a Solo channel’s
   **⋯** menu.
 - **Draft titles.** A plugin can show a workspace and parent in its draft title.

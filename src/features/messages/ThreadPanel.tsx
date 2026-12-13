@@ -72,11 +72,13 @@ import { plainText } from "../markdown/plain-text";
 import { createMediaSeek, type MediaSeek } from "./collapsed-media";
 import type { DetailsState } from "./DetailsMessage";
 import { MessageRow, type MessageLinkOrigin } from "./MessageRow";
+import { findMessageRenderer } from "../conversation/MessageBody";
 import { MessageContextMenus } from "./MessageActionBar";
 import { useResponseBoundaries } from "./response-boundaries";
 import {
   continuesMessageGroup,
   publicMessageNeighbor,
+  ownsSurface,
 } from "./message-grouping";
 import { MessageComposer, type MessageComposerProps } from "./MessageComposer";
 import { ChannelJoinNotice } from "./ChannelJoinNotice";
@@ -848,6 +850,11 @@ function ThreadMessages({
     view.subscribe,
     view.snapshot,
     view.snapshot,
+  );
+  const messageRenderers = useSyncExternalStore(
+    extensions?.messages?.subscribe ?? noSubscribe,
+    extensions?.messages?.snapshot ?? noContributions,
+    noContributions,
   );
   const activitySnapshot = useActivityHistorySnapshot(
     session.agentActivity,
@@ -2483,19 +2490,28 @@ function ThreadMessages({
         row.audience === "agents"
           ? siblings[index + 1]
           : publicMessageNeighbor(siblings, index, 1);
+      const children = tree.children.get(row.id);
       const previousRow =
-        previousReply &&
-        previousReply !== snapshot.root &&
-        previousParent === parent
-          ? row.audience === "agents"
-            ? previousReply
-            : publicMessageNeighbor(siblings, index, -1)
-          : undefined;
+        row.audience === "agents"
+          ? previousReply
+          : publicMessageNeighbor(siblings, index, -1);
       const continuation =
+        !!previousReply &&
+        previousReply !== snapshot.root &&
+        previousParent === parent &&
         !!previousRow &&
         !responseBoundaries.has(previousRow.id) &&
         continuesMessageGroup(previousRow, row);
-      const children = tree.children.get(row.id);
+      // Only the directly rendered row above: an activity group drawn in
+      // between keeps its own gap.
+      const previousOwnsSurface =
+        continuation &&
+        !!previousRow &&
+        previousRow === previousReply &&
+        ownsSurface(
+          previousRow,
+          findMessageRenderer(messageRenderers, previousRow),
+        );
       // Day dividers mark only the top level. A branch's replies can be later
       // than the next top-level reply, so dividers inside one would read out of
       // order; the top level compares with its own previous row.
@@ -2556,6 +2572,7 @@ function ThreadMessages({
             row={row}
             getThreadRoot={getThreadRoot}
             stackPrevious={inside || continuation}
+            previousOwnsSurface={!inside && previousOwnsSurface}
             stackNext={
               inside ||
               presentation.bubbleAnchors.has(row.id) ||
@@ -3447,3 +3464,7 @@ function contentTop(row: HTMLElement) {
   return (row.querySelector(contentSelector) ?? row).getBoundingClientRect()
     .top;
 }
+
+const noSubscribe = () => () => {};
+const emptyContributions: readonly never[] = [];
+const noContributions = () => emptyContributions;

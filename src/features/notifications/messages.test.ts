@@ -1508,6 +1508,49 @@ it("quieting mentions cancels an alert waiting on permission, even after countin
   expect(bodies().some((body) => body?.includes("cancelled"))).toBe(false);
 });
 
+it("quieting mentions cancels an alert waiting on its agent's Solo publish, even after counting again", async () => {
+  const quiet = quietRoom();
+  const h = await setup(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    quiet.registry,
+  );
+  quiet.count();
+  h.emit([agentProfile(h.peer, h.viewer, "Mine")]);
+  await vi.waitFor(() =>
+    expect(h.owner.session.profiles.owner?.(h.peer.pubkey)).toBe(
+      h.viewer.pubkey,
+    ),
+  );
+  const run = h.activity.begin({
+    scope: `https://relay.example.com:${h.viewer.pubkey}`,
+    agent: h.peer.pubkey,
+    channelId: "room",
+    messageId: "request",
+    threadRootId: "request",
+    soloChat: true,
+  });
+  run.started();
+  const sent = run.sending();
+  // An unrelated mention waits on the in-flight publish.
+  h.emit([h.make("@you cancelled", 1)], "live");
+  await flush();
+  quiet.quiet();
+  quiet.count();
+  run.reply(h.make("Actual reply").id);
+  sent();
+  run.finish({ ok: true });
+  h.emit([h.make("@you fresh")], "live");
+  const bodies = () => h.show.mock.calls.map(([item]) => item.body);
+  await vi.waitFor(() =>
+    expect(bodies().some((body) => body?.includes("fresh"))).toBe(true),
+  );
+  expect(bodies().some((body) => body?.includes("cancelled"))).toBe(false);
+});
+
 it("a relayed counted mention alerts once its agent's attestation verifies", async () => {
   const quiet = quietRoom();
   const h = await setup(

@@ -240,6 +240,14 @@ export function bindMessageNotifications(
           () => {
             if (!valid() || Date.now() - message.createdAt * 1000 > 120000)
               return false;
+            // Before any wait: a plugin quieting the conversation, or its
+            // mentions, meanwhile cancels the alert for good.
+            const attention = owned.unread.attention(
+              message.channelId,
+              message.messageId,
+            );
+            if (owned.quietAgentIncoming(message, !!attention.mentioned))
+              return false;
             if (category === "mention") {
               const current = localSoloAgentReply(
                 localActivity,
@@ -260,14 +268,6 @@ export function bindMessageNotifications(
                   OWN_AGENT_MESSAGES
                 ] === false)
             )
-              return false;
-            const attention = owned.unread.attention(
-              message.channelId,
-              message.messageId,
-            );
-            // A profile that arrived since may make the sender an agent where
-            // agents are quiet.
-            if (owned.quietAgentIncoming(message, !!attention.mentioned))
               return false;
             const sync = owned.unread.sync();
             // Explicit mentions bypass channel mute, as in the legacy policy —

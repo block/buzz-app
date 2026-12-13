@@ -187,6 +187,12 @@ export type ComposerTool = Readonly<{
   title: string;
   /** Lower values appear first; defaults to zero. Equal values sort by contribution key. */
   order?: number;
+  /** `send` puts the tool just before the Send button, as a compact control,
+   * instead of in the tool row. The host shows it only while composing a new
+   * message, not while editing a sent one. Hosts that support it set
+   * `conversation.sendTools`; older hosts ignore it and show the tool in the
+   * row. */
+  placement?: "send" | undefined;
   component: ComponentType<ComposerToolProps>;
   /** Optional emoji-only chooser for the message reaction row. */
   reactionComponent?: ComponentType<ReactionToolProps>;

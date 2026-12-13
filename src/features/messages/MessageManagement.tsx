@@ -207,7 +207,7 @@ const readable = (row: ChannelMessage, session: RelaySession) =>
   (row.authorId !== session.viewer ||
     !!row.workflowOwnerId ||
     (!!row.relayedFrom?.verified &&
-      session.unread.attention(row.channelId, row.id).status !== "ineligible"));
+      session.unread.attention(row.channelId, row.id).status === "eligible"));
 
 /** The listed channel of a delivered message the viewer can manage there. */
 function joinedChannel(row: ChannelMessage, session: RelaySession) {

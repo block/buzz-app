@@ -1,4 +1,4 @@
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, assert, expect, it, onTestFinished, vi } from "vitest";
 import type { Contribution } from "../../plugins/contributions";
 import { createRelaySession } from "./session";
 import {
@@ -20,6 +20,7 @@ import {
   profile,
   roster,
   flush,
+  signed,
 } from "./testing";
 import { SOLO_LABEL } from "../solo/labels";
 
@@ -92,7 +93,12 @@ function contributions() {
   };
 }
 
-function setup() {
+function setup(
+  options: {
+    /** The relay's activity read, which Recent alone holds. */
+    activity?: (channelIds: readonly string[]) => Promise<RelayEvent[]>;
+  } = {},
+) {
   const viewer = keypair(),
     relay = keypair(),
     person = keypair(),
@@ -109,6 +115,7 @@ function setup() {
       scope: ORIGIN,
       query: async () => [],
       media: () => undefined,
+      ...(options.activity ? { channelActivity: options.activity } : {}),
       readState: {
         decode: async () => [],
         sign: async () => {
@@ -397,8 +404,22 @@ it("a list change reaches a cached count after the index went stale", async () =
   const stop = h.unread.subscribe(target, () => {});
   onTestFinished(stop);
   expect(h.count("room")).toBe(1);
-  // The viewer's own post elsewhere invalidates the whole index.
-  h.emit([message(h.viewer, "elsewhere", "mine", 12)]);
+  // An edit elsewhere invalidates the whole index without reaching Recent,
+  // which then reads the index first when the list names "room".
+  const original = message(h.person, "elsewhere", "theirs", 12);
+  h.emit([original]);
+  expect(h.count("elsewhere")).toBe(1);
+  h.emit([
+    signed(h.person, {
+      kind: 40003,
+      created_at: 13,
+      content: "edited",
+      tags: [
+        ["h", "elsewhere"],
+        ["e", original.id],
+      ],
+    }),
+  ]);
   h.lists.add("example-ci", [{ channelId: "room" }]);
   expect(h.count("room")).toBe(0);
 });
@@ -448,15 +469,42 @@ it("Activity names the verified agent behind a relayed thread reply, the viewer'
   expect(authors()).toEqual([theirs.pubkey]);
 });
 
-it("recency keeps treating a retained agent message as quiet after its list goes", async () => {
+it("a retained agent message keeps its classification after its list goes, for recency and live delivery", async () => {
   const h = setup();
   await h.profiles();
-  const list = h.lists.add("example-ci", [{ channelId: "room" }]);
+  const teammate = keypair();
+  const theirs = keypair();
+  h.emit([
+    profile(teammate, { name: "Sam" }),
+    eventDto(await ownedProfile(theirs, teammate, "Theirs")),
+  ]);
+  await vi.waitFor(() =>
+    expect(h.session.profiles.owner?.(theirs.pubkey)).toBe(teammate.pubkey),
+  );
+  const list = h.lists.add("example-ci", [{ channelId: "room" }], "count");
   const said = message(h.agent, "room", "agent", 11);
-  h.emit([said]);
+  // A teammate's relay of their agent's counted mention.
+  const relay = message(teammate, "room", "@you", 12, [
+    ["p", h.viewer.pubkey],
+    ["relayed-from", theirs.pubkey],
+  ]);
+  h.emit([said, relay]);
+  const incoming = (event: RelayEvent) => ({
+    channelId: "room",
+    messageId: event.id,
+    createdAt: event.created_at,
+    authorId: event.pubkey,
+    previewContent: event.content,
+    ...(event === relay ? { relayedFrom: theirs.pubkey } : {}),
+  });
   expect(h.session.quietAgentEvent(said)).toBe(true);
+  expect(h.session.quietRelayedAgent(incoming(relay))).toBe(theirs.pubkey);
   list.remove();
   expect(h.session.quietAgentEvent(said)).toBe(true);
+  // A live copy after replay stays quiet, and a mention stays the agent's.
+  expect(h.session.quietAgentIncoming(incoming(said))).toBe(true);
+  expect(h.session.quietAgentIncoming(incoming(relay), true)).toBe(false);
+  expect(h.session.quietRelayedAgent(incoming(relay))).toBe(theirs.pubkey);
 });
 
 it("a thread reply whose ancestry arrives later steps recency back", async () => {
@@ -479,6 +527,29 @@ it("a thread reply whose ancestry arrives later steps recency back", async () =>
   expect(lastActivity()).toBe(13);
   h.emit([root, reply]);
   await vi.waitFor(() => expect(lastActivity()).toBe(10));
+});
+
+it("a reply only Recent holds steps back once people's messages place it in a quiet thread", async () => {
+  const root = message(keypair(), "room", "root", 10);
+  const parent = message(keypair(), "room", "parent", 11, [
+    ["e", root.id, "", "reply"],
+  ]);
+  const h = setup({ activity: async () => [reply] });
+  // Marks only its parent, which nothing retains yet.
+  const reply = message(h.agent, "room", "agent reply", 12, [
+    ["e", parent.id, "", "reply"],
+  ]);
+  await h.profiles();
+  h.lists.add("example-review", [{ channelId: "room", rootId: root.id }]);
+  const lastActivity = () =>
+    h.session.channels.list().channels.find((item) => item.id === "room")
+      ?.lastActivityAt;
+  const release = h.session.channels.demandActivity?.();
+  assert(release);
+  onTestFinished(release);
+  await vi.waitFor(() => expect(lastActivity()).toBe(12));
+  h.emit([root, parent]);
+  await vi.waitFor(() => expect(lastActivity()).toBe(11));
 });
 
 it("recency follows unread: back to the newest person's message when a sender turns out an agent, up when its mention starts counting", async () => {

@@ -140,11 +140,13 @@ export function createChannelActivity(
         ) {
           list.pop();
           // Newer activity than the value saved may have arrived meanwhile
-          // without advancing it (an older reply on replay, say).
+          // without advancing it (an older reply on replay, or a person's
+          // message in the same second).
           const retained = eligible(channelId);
           if (
             retained &&
-            retained.created_at < top.event.created_at &&
+            retained.id !== top.event.id &&
+            retained.created_at <= top.event.created_at &&
             retained.created_at > (top.before ?? -1)
           ) {
             values.set(channelId, retained.created_at);
@@ -170,10 +172,8 @@ export function createChannelActivity(
       publish();
       const refreshed = new Map<string, number>();
       const refreshedBy = new Map<string, RelayEvent>();
-      /** Newest read event is agents-only; the read can't see the activity behind it. */
-      const quiet = new Set<string>();
-      /** Of those, an agent's message where agents are quiet. */
-      const agentQuiet = new Set<string>();
+      // Classified when merged, not when read: a profile or list can arrive
+      // while later batches are still pending.
       const merge = (channelIds: readonly string[]) => {
         const next = new Map(values);
         for (const id of channelIds) {
@@ -181,16 +181,23 @@ export function createChannelActivity(
           const started = atStart.get(id) ?? undefined;
           const result = refreshed.get(id);
           const changedDuringRead = displayed !== started;
+          const by = refreshedBy.get(id);
+          // The newest read event is agents-only, or an agent's message where
+          // agents are quiet; the read can't see the activity behind it.
+          const quiet = !!by && quietEvent(by);
           // With nothing known, a quiet agent message places the channel
-          // only by older activity retained evidence knows of.
-          if (agentQuiet.has(id) && !values.has(id)) {
-            next.set(id, eligible(id)?.created_at ?? null);
+          // only by older activity retained evidence knows of, which stays
+          // revisitable in case it turns quiet too.
+          if (quiet && !agentAudience(by) && !values.has(id)) {
+            const fallback = eligible(id);
+            next.set(id, fallback?.created_at ?? null);
             setters.delete(id);
+            if (fallback) setBy(id, fallback, null);
             continue;
           }
           // An agents-only read keeps any known value, including absence.
           if (
-            quiet.has(id)
+            quiet
               ? values.has(id)
               : displayed !== undefined &&
                 (result !== undefined ? displayed > result : changedDuringRead)
@@ -198,7 +205,6 @@ export function createChannelActivity(
             continue;
           // Retain authoritative absence through later refreshes and failures.
           next.set(id, result ?? null);
-          const by = refreshedBy.get(id);
           // Turning quiet later, the event steps back to the value shown
           // before, or to older activity retained evidence knows of.
           if (by) setBy(id, by, values.get(id));
@@ -225,11 +231,6 @@ export function createChannelActivity(
             ) {
               refreshed.set(channelId, event.created_at);
               refreshedBy.set(channelId, event);
-              if (quietEvent(event)) quiet.add(channelId);
-              else quiet.delete(channelId);
-              if (!agentAudience(event) && quietAgent(event))
-                agentQuiet.add(channelId);
-              else agentQuiet.delete(channelId);
             }
           }
         }

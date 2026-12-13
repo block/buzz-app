@@ -7,6 +7,7 @@ import {
   quietAgentMessage,
   scopedRelayedAgent,
   sentEvent,
+  verifiedRelayedAgent,
   type QuietAgentRegistry,
 } from "./quiet-agents";
 import { npubEncode } from "nostr-tools/nip19";
@@ -1466,24 +1467,8 @@ export function createRelaySession(
     quietAgentEvent,
     (channelId) => latestEligible?.(channelId),
   );
-  // An agent's message that advanced a channel before its profile, its
-  // attestation or its conversation's list arrived stops counting then.
-  // So does one whose thread ancestry arrived later (see unread below).
-  const stopActivityQuiet = quietAgents
-    ? [
-        profiles.queries.subscribe(() => channelActivity.reclassify()),
-        // A list may now count agents' mentions in the channels it names.
-        quietAgents.subscribe(() =>
-          channelActivity.reclassify(
-            channels.queries
-              .list()
-              .channels.flatMap((item) =>
-                quietAgents.names(item.id) ? [item.id] : [],
-              ),
-          ),
-        ),
-      ]
-    : [];
+  /** Recency's reclassification subscriptions; see unread below. */
+  const stopActivityQuiet: (() => void)[] = [];
   /** When the last full channel-list read completed, whatever started it. */
   let rosterReadAt = 0;
   const channels = createChannelStore(
@@ -1751,8 +1736,23 @@ export function createRelaySession(
   threadRoot = unread.threadRoot;
   retainedQuiet = unread.agentQuiet;
   latestEligible = unread.latestEligible;
+  // An agent's message that advanced a channel before its profile, its
+  // attestation or its conversation's list arrived stops counting then, and
+  // so does one whose thread ancestry arrived later. Subscribed after unread,
+  // so unread reclassifies (and publishes) before recency reads its index.
   if (quietAgents)
     stopActivityQuiet.push(
+      profiles.queries.subscribe(() => channelActivity.reclassify()),
+      // A list may now count agents' mentions in the channels it names.
+      quietAgents.subscribe(() =>
+        channelActivity.reclassify(
+          channels.queries
+            .list()
+            .channels.flatMap((item) =>
+              quietAgents.names(item.id) ? [item.id] : [],
+            ),
+        ),
+      ),
       unread.subscribeQuietAgents(() => channelActivity.reclassify()),
     );
   unreadRevision = unread.eventsRevision;
@@ -3557,14 +3557,23 @@ export function createRelaySession(
      * came from, only in such a conversation; elsewhere it stays the
      * signer's message. */
     quietRelayedAgent(message: IncomingMessage) {
-      return scopedRelayedAgent(quietAgents, profiles.queries, {
+      const sent = {
         signer: message.authorId,
         relayedFrom: message.relayedFrom,
         channelId: message.channelId,
         rootId: incomingRoot(message),
-      });
+      };
+      // Classified once, it stays its verified agent's after its
+      // conversation leaves every list.
+      return retainedQuiet?.(message.messageId)
+        ? verifiedRelayedAgent(sent, profiles.queries)
+        : scopedRelayedAgent(quietAgents, profiles.queries, sent);
     },
     quietAgentIncoming(message: IncomingMessage, mentioned = false) {
+      // Classified once, a message stays as unread classed it, as in
+      // `quietAgentEvent`.
+      const held = retainedQuiet?.(message.messageId);
+      if (held) return held === "quiet";
       return (
         !!quietAgents?.names(message.channelId) &&
         quietAgentMessage(quietAgents, profiles.queries, {

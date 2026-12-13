@@ -789,8 +789,10 @@ export function createUnread({
    * frontier, so un-quieting one would light up an old message, and a mention
    * that counted keeps counting after its conversation leaves every list. */
   const quietAgentIds = new Map<string, "quiet" | "count">();
-  /** Told when a message is first classified quiet, so recency that it
-   * advanced, before its ancestry or profile arrived, steps back. */
+  /** Told when a message is first classified quiet, or when messages
+   * arrive in a quiet-agent conversation (they may be ancestry that places
+   * a reply only recency holds in a quiet thread), so recency that such a
+   * message advanced steps back. */
   const quietListeners = new Set<() => void>();
   let quietNotice = false;
   const quietAdded = () => {
@@ -3302,6 +3304,8 @@ export function createUnread({
       freshness = "observed";
       // A freshness change is state, not just new evidence: settle it now.
       publish(global ? undefined : changed, !global);
+      if (quietAgents && [...changed].some((id) => quietAgents.names(id)))
+        quietAdded();
     }
     return true;
   }

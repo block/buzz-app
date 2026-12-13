@@ -120,6 +120,73 @@ it("suffixes equal names across profiles, without merging keys or suffixing uniq
   expect(agentDirectory.scope(source)(b)?.name).toBeUndefined();
 });
 
+it("leaves archived identities out of unscoped name collisions", () => {
+  const live = "a".repeat(64),
+    old = "b".repeat(64),
+    older = "c".repeat(64),
+    owner = "d".repeat(64),
+    owned = "e".repeat(64);
+  const suffixed = (key: string) => `Cody · ${npubEncode(key).slice(-4)}`;
+  const agent = { name: "Cody", isAgent: true as const };
+  const profiles = new Map<
+    string,
+    { name: string; isAgent?: true; ownerPubkey?: string }
+  >([
+    [live, agent],
+    [old, agent],
+    [older, agent],
+    [owner, { name: "Alice" }],
+    [owned, { ...agent, ownerPubkey: owner }],
+  ]);
+  const listeners = new Set<() => void>();
+  let archived: readonly string[] = [];
+  const source = {
+    profiles: {
+      snapshot: () => profiles,
+      subscribe: () => () => {},
+      ensure: async () => {},
+    },
+    agentLibrary: {
+      snapshot: () => ({ status: "ready", definitions: [], identities: [] }),
+      subscribe: () => () => {},
+      refresh: async () => {},
+      retain: () => () => {},
+    },
+    archives: {
+      snapshot: () => ({ status: "ready" as const, archived }),
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    },
+  } satisfies NameSource;
+  const names = bindNames(source, {
+    snapshot: () => [agentDirectory],
+    subscribe: () => () => {},
+  });
+  expect(names.resolve(live)).toBe(suffixed(live));
+  const changed = vi.fn();
+  names.subscribe(changed);
+  archived = [old, older, owner];
+  for (const listener of listeners) listener();
+  expect(changed).toHaveBeenCalledOnce();
+  // An equal reread changes no names.
+  archived = [...archived];
+  for (const listener of listeners) listener();
+  expect(changed).toHaveBeenCalledOnce();
+  // Live names no longer yield to archived namesakes, and an archived owner
+  // still names their live agent.
+  expect(names.resolve(live)).toBe("Cody");
+  expect(names.resolve(owned)).toBe("Alice’s Cody");
+  // Archived identities stay distinct from every namesake.
+  expect(names.resolve(old)).toBe(suffixed(old));
+  expect(names.resolve(older)).toBe(suffixed(older));
+  // A scope that includes an archived namesake still compares them.
+  expect(names.resolve(live, undefined, [live, old])).toBe(suffixed(live));
+  names.dispose();
+  expect(listeners.size).toBe(0);
+});
+
 it("recomputes collisions for local agent edits, community scope, and profile fallbacks", () => {
   const a = "a".repeat(64),
     b = "b".repeat(64),

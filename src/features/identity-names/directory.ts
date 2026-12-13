@@ -3,6 +3,7 @@ import { scopeKeys, type NamingIdentity } from "./policy";
 import type { NameProvider, NameSource, NamingPolicy } from "./service";
 import type { LocalAgents } from "../agents/local";
 import { relayOrigin } from "../communities/destination";
+import { archiveHides } from "../relay/identity-archives";
 
 function sameCommunity(left: string, right: string) {
   try {
@@ -11,6 +12,9 @@ function sameCommunity(left: string, right: string) {
     return false;
   }
 }
+
+// The unscoped labels that still compare archived identities with everyone.
+const EVERYONE = "\0everyone";
 
 // A stable candidate array (frozen or published through publishStable), such as
 // a channel's member list, never changes, so its normalized scope is kept
@@ -40,6 +44,10 @@ export function createNameProvider(
         inputs: readonly unknown[];
         names: Map<string, string>;
         identities: Map<string, NamingIdentity>;
+        // Archived identities: unscoped, they stop competing for live names.
+        archived: ReadonlySet<string>;
+        // Unscoped, the identities that still compete, when any are archived.
+        competing: readonly string[] | undefined;
         // Recently used scopes (LRU), so a hot scope survives interleaved lookups
         // and a sidebar pass over every DM's participants hits on the next pass.
         scopes: Map<
@@ -66,12 +74,27 @@ export function createNameProvider(
         >;
       }
     | undefined;
+  // Archive rereads publish equal lists as new arrays; compare their content.
+  let archivedList: readonly string[] | undefined;
+  let archivedId = "";
   const current = (source: NameSource) => {
     const native = local?.snapshot();
     const relayUrl = source.relayUrl;
     const library = source.agentLibrary.snapshot();
     const profiles = source.profiles.snapshot();
-    const inputs = [library, native, profiles, relayUrl, source.viewer];
+    const list = source.archives?.snapshot().archived;
+    if (list !== archivedList) {
+      archivedList = list;
+      archivedId = [...(list ?? [])].sort().join(":");
+    }
+    const inputs = [
+      library,
+      native,
+      profiles,
+      relayUrl,
+      source.viewer,
+      archivedId,
+    ];
     if (base && inputs.every((input, index) => input === base?.inputs[index]))
       return base;
     const names = new Map<string, string>();
@@ -118,10 +141,19 @@ export function createNameProvider(
         isAgent: true,
       });
     }
+    const archived = new Set<string>();
+    if (archivedId)
+      for (const key of identities.keys())
+        if (archiveHides(source.archives, key, source.viewer?.toLowerCase()))
+          archived.add(key);
     base = {
       inputs,
       names,
       identities,
+      archived,
+      competing: archived.size
+        ? [...identities.keys()].filter((key) => !archived.has(key))
+        : undefined,
       scopes: new Map(),
       outsiders: new Map(),
     };
@@ -131,8 +163,9 @@ export function createNameProvider(
     source: NameSource,
     selection: readonly string[] | undefined,
     displayFacts: readonly NamingIdentity[] | undefined,
+    everyone = false,
   ) => {
-    const { identities } = current(source);
+    const { identities, competing } = current(source);
     // View-local labels (authored draft text or cross-community management rows)
     // supplement display facts only; they never select recipients or grant control.
     const displayed = (displayFacts ?? []).map((fact) => {
@@ -168,7 +201,9 @@ export function createNameProvider(
         ...displayed,
       ],
       source.viewer,
-      selection,
+      // Unscoped, archived identities only supply their agents' owner names.
+      selection ??
+        (everyone || !competing ? undefined : [...competing, ...displayedKeys]),
     );
   };
   const labels = (
@@ -177,6 +212,7 @@ export function createNameProvider(
     id: string | undefined,
     displayFacts: readonly NamingIdentity[] | undefined,
     facts: string | undefined,
+    everyone = false,
   ) => {
     const { scopes } = current(source);
     const cached = scopes.get(id);
@@ -185,7 +221,7 @@ export function createNameProvider(
       scopes.set(id, cached);
       return cached.labels;
     }
-    const resolved = resolveLabels(source, selection, displayFacts);
+    const resolved = resolveLabels(source, selection, displayFacts, everyone);
     scopes.delete(id);
     if (scopes.size >= 256) scopes.delete(scopes.keys().next().value);
     scopes.set(id, { facts, labels: resolved });
@@ -247,7 +283,17 @@ export function createNameProvider(
         const label =
           selected && !selected.has(key)
             ? outside(selected, key)
-            : labels(source, selection, id, displayFacts, facts).get(key);
+            : !selected && current(source).archived.has(key)
+              ? // An archived identity is still told apart from its namesakes.
+                labels(
+                  source,
+                  undefined,
+                  EVERYONE,
+                  displayFacts,
+                  facts,
+                  true,
+                ).get(key)
+              : labels(source, selection, id, displayFacts, facts).get(key);
         if (label) return label;
         const name = current(source).names.get(key);
         return name ? { name } : undefined;

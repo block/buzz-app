@@ -136,8 +136,8 @@ impl MediaCache {
 
     /// Waits up to `TURN_WAIT` for any other read of the same entry to
     /// finish, so concurrent views of an image that is not saved yet download
-    /// it once. Taken before `get` and held until the fetched response is
-    /// stored or refused.
+    /// it once. Taken after a `get` misses, and held until the fetched
+    /// response is stored or refused.
     pub(super) async fn turn(&self, url: &Url, channel: Option<&str>) -> Option<Turn> {
         let path = self.path(url, channel)?;
         let lock = self.fetching().entry(path.clone()).or_default().clone();
@@ -190,6 +190,14 @@ impl MediaCache {
                 .and_then(|file| file.set_modified(SystemTime::now()));
         }
         Some((kind, bytes))
+    }
+
+    /// [`get`](Self::get) off the async runtime.
+    pub(super) async fn read(&self, url: &Url, channel: Option<&str>) -> Option<(String, Vec<u8>)> {
+        let (cache, url, channel) = (self.clone(), url.clone(), channel.map(str::to_owned));
+        tauri::async_runtime::spawn_blocking(move || cache.get(&url, channel.as_deref()))
+            .await
+            .ok()?
     }
 
     /// Stores a complete image response unless a purge ran since `ticket`.

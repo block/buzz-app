@@ -1654,15 +1654,18 @@ async fn cached_media(
     url: Url,
     channel: Option<String>,
 ) -> std::result::Result<tauri::http::Response<Vec<u8>>, u16> {
-    // Taken before waiting for the turn, so a purge while this read waits
-    // keeps it from saving into the folder the purge dropped.
+    // Taken first, so a purge at any point while this read waits keeps it from
+    // saving into the folder the purge dropped.
     let ticket = cache.ticket();
-    let turn = cache.turn(&url, channel.as_deref()).await;
-    let read = cache.clone();
-    let (key, from) = (url.clone(), channel.clone());
-    if let Ok(Some((kind, body))) =
-        tauri::async_runtime::spawn_blocking(move || read.get(&key, from.as_deref())).await
-    {
+    // A saved image needs no turn, so a stalled fetch of it holds up nothing.
+    // A miss waits for the read already fetching it, which may have saved it.
+    let mut turn = None;
+    let mut saved = cache.read(&url, channel.as_deref()).await;
+    if saved.is_none() {
+        turn = cache.turn(&url, channel.as_deref()).await;
+        saved = cache.read(&url, channel.as_deref()).await;
+    }
+    if let Some((kind, body)) = saved {
         return media_headers(kind, false)
             .status(200)
             .body(body)

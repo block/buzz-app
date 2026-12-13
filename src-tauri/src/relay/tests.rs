@@ -2579,6 +2579,24 @@ async fn a_read_waiting_through_a_purge_does_not_save_its_image() {
     assert!(cache.get(&photo, None).is_none());
 }
 
+#[tokio::test]
+async fn a_saved_image_is_served_while_another_read_holds_its_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = MediaCache::new(Some(dir.path().into()));
+    let host = IdentityHost::fixture();
+    let photo = Url::parse(&format!("https://relay.test/media/{}.jpg", "a".repeat(64))).unwrap();
+    cache
+        .put(&photo, None, cache.ticket(), "image/jpeg", b"saved")
+        .unwrap();
+    let _stalled = cache.turn(&photo, None).await;
+    let read = cached_media(&cache, &host, None, photo, None);
+    let response = tokio::time::timeout(Duration::from_secs(1), read)
+        .await
+        .expect("a saved image waits for no turn")
+        .unwrap();
+    assert_eq!(response.body(), b"saved");
+}
+
 #[test]
 fn media_requests_name_the_channel_that_shows_them() {
     let url = format!("https://relay.test/media/{}.thumb.webp", "a".repeat(64));

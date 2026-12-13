@@ -180,7 +180,12 @@ it("follows the sidebar row a visit quieted, and keeps manual unread", () => {
   fake.set("a", {
     observedCount: 4,
     attentionCount: 1,
-    row: { observedCount: 0, attentionCount: 0, threadCount: 0 },
+    row: {
+      observedCount: 0,
+      attentionCount: 0,
+      threadCount: 0,
+      markedCount: 0,
+    },
   });
   expect(state()).toEqual({ unread: false, attention: 0 });
   fake.set("a", { observedCount: 0, manual: "local-only" });
@@ -231,6 +236,21 @@ it("counts muted channels as their sidebar rows do, and leaves out channels noti
   fake.set("dm", { observedCount: 0 });
   fake.set("open", { observedCount: 1 });
   expect(state()).toEqual({ unread: true, attention: 0 });
+});
+
+it("asks a gate again on each roster publish, even for an unchanged row", () => {
+  const fake = fakeSession();
+  const blocked = new Set<string>();
+  const state = observe(fake, (id) => !blocked.has(id));
+  fake.join("open");
+  fake.set("open", { observedCount: 1, attentionCount: 1 });
+  expect(state()).toEqual({ unread: true, attention: 1 });
+  blocked.add("open");
+  fake.channelType("dm", "dm");
+  expect(state()).toEqual({ unread: false, attention: 0 });
+  blocked.delete("open");
+  fake.channelType("other", "dm");
+  expect(state()).toEqual({ unread: true, attention: 1 });
 });
 
 it("is unknown, never all read, until confirmed mutes are known", () => {

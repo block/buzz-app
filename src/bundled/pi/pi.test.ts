@@ -500,7 +500,10 @@ it("isolates protected agents, contains their runtime code and cancels a native 
 it("starts an agent with its own list in its own host, and chooses again when a host exits", async () => {
   const ada = "a".repeat(64);
   const bo = "b".repeat(64);
-  const host = fakeHost({ ping: (params) => ({ agent: params.agent }) });
+  const host = fakeHost(
+    { ping: (params) => ({ agent: params.agent }) },
+    { close: true },
+  );
   const pi = new Pi(
     () => host.spawn,
     handlers(),
@@ -546,7 +549,10 @@ it("starts an agent with its own list in its own host, and chooses again when a 
 it("moves a restarted agent to its own host on its first list, and back on its last", async () => {
   const ada = "a".repeat(64);
   const bo = "b".repeat(64);
-  const host = fakeHost({ ping: (params) => ({ agent: params.agent }) });
+  const host = fakeHost(
+    { ping: (params) => ({ agent: params.agent }) },
+    { close: true },
+  );
   const pi = new Pi(
     () => host.spawn,
     handlers(),
@@ -684,17 +690,20 @@ it.each(["shared", "own", "protected"] as const)(
       checkEvidence: vi.fn(),
       check: vi.fn(),
     };
-    const host = fakeHost({
-      ping: () => ({ pong: true }),
-      runtime: () => ({
-        file: "/runtime/deps/version/host.mjs",
-        node: "/runtime/node/bin/node",
-        codeRoot: "/runtime/deps",
-        nodeRoot: "/runtime/node",
-        data: "/runtime/state",
-        auth: "/runtime/auth",
-      }),
-    });
+    const host = fakeHost(
+      {
+        ping: () => ({ pong: true }),
+        runtime: () => ({
+          file: "/runtime/deps/version/host.mjs",
+          node: "/runtime/node/bin/node",
+          codeRoot: "/runtime/deps",
+          nodeRoot: "/runtime/node",
+          data: "/runtime/state",
+          auth: "/runtime/auth",
+        }),
+      },
+      { close: true },
+    );
     const pi = new Pi(
       () => host.spawn,
       handlers(),
@@ -725,7 +734,10 @@ it.each(["shared", "own", "protected"] as const)(
 
 it("starts an agent's own host again after its start fails", async () => {
   const ada = "a".repeat(64);
-  const host = fakeHost({ ping: () => ({ pong: true }) }, { ready: false });
+  const host = fakeHost(
+    { ping: () => ({ pong: true }) },
+    { ready: false, close: true },
+  );
   const pi = new Pi(
     () => host.spawn,
     handlers(),

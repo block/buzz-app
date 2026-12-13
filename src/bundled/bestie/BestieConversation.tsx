@@ -38,7 +38,7 @@ import {
 import { LinkThreadTabContext } from "../../features/conversation/LinkLabelContext";
 import type { ConversationExtensions } from "../../features/conversation/contracts";
 import type { ConversationHostServices } from "../../features/conversation/ConversationHost";
-import { ForwardMessageProvider } from "../../features/messages/ForwardMessage";
+import { FixedDirectMessage } from "../../features/messages/mention-admission";
 import { useComposerWrites } from "../../features/messages/composer-writes";
 import { LayerReader } from "../../features/messages/LayerReader";
 import {
@@ -354,19 +354,54 @@ export function BestieConversation({
     },
     onCloseTabs: (tabs, entries) => dismissContent(tabs, entries, "main"),
   });
+  const { readingOnly } = useComposerWrites(session, channel.id, false);
+  const composes = composesIn(channel, readingOnly);
   const appliedVisit = useRef<string>(undefined);
   useLayoutEffect(() => {
+    if (!navigation) return;
+    // Keyed like the visit it enters, so a thread address the page resolves
+    // in place to an inline one still enters the conversation.
+    const visit = `${navigation.entryId}:${routed ? "thread" : detail ? "detail" : "channel"}`;
     if (
-      !navigation ||
       !ownsCurrentVisit() ||
       (addressed?.channelId && addressed.channelId !== channel.id) ||
-      appliedVisit.current === navigation.entryId
+      appliedVisit.current === visit
     )
       return;
-    appliedVisit.current = navigation.entryId;
+    appliedVisit.current = visit;
     setLayer(undefined);
+    // A thread's address, as from a link or history, reads inline as its row
+    // does. The page settles its visit before the conversation is found, so
+    // the visit is replaced when it can no longer be resolved.
+    if (
+      routed &&
+      navigation.target.kind === "page" &&
+      placeOpening(
+        { kind: "thread" },
+        {
+          hasTab: state.tabs.some(
+            (tab) =>
+              tab.kind === "thread" &&
+              tab.channelId === channel.id &&
+              rootOfTab(tab) === routed.threadRootId,
+          ),
+          canHold: composes,
+        },
+      ) === "inline"
+    ) {
+      const target = bestieInlineTarget(bestieBaseTarget(navigation.target), {
+        channelId: channel.id,
+        inline: routed.threadRootId,
+        ...(routed.messageId !== routed.threadRootId && {
+          inlineMessage: routed.messageId,
+        }),
+      });
+      if (!navigation.resolve(target))
+        navigator.dismiss([navigation.entryId], target);
+      return;
+    }
     state.enterVisit(
-      `${navigation.entryId}:${routed ? "thread" : detail ? "detail" : "channel"}`,
+      visit,
       routed && {
         channelId: channel.id,
         messageId: routed.messageId,
@@ -395,9 +430,10 @@ export function BestieConversation({
     detail,
     host.panels,
     secondary.open,
+    composes,
+    navigator,
+    state.tabs,
   ]);
-  const { readingOnly } = useComposerWrites(session, channel.id, false);
-  const composes = composesIn(channel, readingOnly);
   const hasThreadTab = (rootId: string) =>
     state.tabs.some(
       (tab) =>
@@ -598,12 +634,10 @@ export function BestieConversation({
     />
   );
   return (
-    <ForwardMessageProvider
-      session={session}
-      scope={scope}
-      navigation={host.navigation}
-    >
-      <LinkThreadTabContext value={secondary.openLinkedThread}>
+    <LinkThreadTabContext value={secondary.openLinkedThread}>
+      {/* Bestie is a one-to-one chat: a tag here adds no one, and people
+          add to the DM itself. */}
+      <FixedDirectMessage value={channel.id}>
         <ConversationChannel
           session={session}
           scope={scope}
@@ -611,6 +645,7 @@ export function BestieConversation({
           channel={channel}
           channelName={channel.name || bestie}
           active
+          navigation={host.navigation}
           interactions={{
             onOpenLink: (url, origin) =>
               secondary.openConversationLink(channel.id, url, origin),
@@ -631,7 +666,7 @@ export function BestieConversation({
               className={`${panelStyles.frame} ${panelStyles.splitMotion}`}
             >
               <div className={panelStyles.page}>
-                <Panel>
+                <Panel flat>
                   <PanelWorkspace
                     main
                     label="Bestie conversation tabs"
@@ -746,8 +781,10 @@ export function BestieConversation({
                                   <InlineThreadSheet
                                     key={inlineThread}
                                     session={session}
+                                    channelId={channel.id}
                                     channel={channel}
                                     rootId={inlineThread}
+                                    messageId={inline?.inlineMessage}
                                     tall={layer?.rootId === inlineThread}
                                     close={() => dismissInline(inlineThread)}
                                     moveToTab={() =>
@@ -777,7 +814,7 @@ export function BestieConversation({
                 resizeHandle={split.handle}
               >
                 {sideItems.length > 0 && (
-                  <Panel>
+                  <Panel flat joined>
                     <PanelWorkspace
                       label="Bestie panel tabs"
                       items={sideItems}
@@ -815,7 +852,7 @@ export function BestieConversation({
             </span>
           </section>
         </ConversationChannel>
-      </LinkThreadTabContext>
-    </ForwardMessageProvider>
+      </FixedDirectMessage>
+    </LinkThreadTabContext>
   );
 }

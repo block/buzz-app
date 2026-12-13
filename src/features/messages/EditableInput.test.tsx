@@ -1144,6 +1144,52 @@ it("edits a detected plain HTTP link", () => {
   expect(h.markdown()).toBe("See [local](http://localhost:3000/)");
 });
 
+it("edits the link a chip belongs to wherever the caret is", () => {
+  const h = mount(
+    "Read [docs](http://example.com/docs) and http://localhost:3000",
+    { links: true },
+  );
+  act(() => h.input.setSelectionRange(0, 0));
+  const [labelled, bare] = h.input.querySelectorAll("span[data-source]");
+  expect(bare && h.input.editLink(bare)).toMatchObject({
+    existing: true,
+    href: "http://localhost:3000",
+  });
+  const edit = labelled && h.input.editLink(labelled);
+  expect(edit).toMatchObject({
+    existing: true,
+    text: "docs",
+    href: "http://example.com/docs",
+  });
+  act(() => expect(edit?.save("guide", "http://example.com/guide")).toBe(true));
+  expect(h.markdown()).toBe(
+    "Read [guide](http://example.com/guide) and http://localhost:3000",
+  );
+  expect(h.input.editLink(document.body)).toBeNull();
+});
+
+it("edits the second of two adjacent links, not the first", () => {
+  const h = mount("AB", { links: true });
+  act(() => h.input.setSelectionRange(0, 1));
+  act(() => h.input.editLink()?.save("A", "http://a.example/"));
+  act(() => h.input.setSelectionRange(1, 2));
+  act(() => h.input.editLink()?.save("B", "http://b.example/"));
+  expect(h.markdown()).toBe("[A](http://a.example/)[B](http://b.example/)");
+  const second = h.input.querySelector('a[href="http://b.example/"]');
+  const edit = second && h.input.editLink(second);
+  expect(edit).toMatchObject({ text: "B", href: "http://b.example/" });
+  act(() => expect(edit?.save("C", "http://c.example/")).toBe(true));
+  expect(h.markdown()).toBe("[A](http://a.example/)[C](http://c.example/)");
+
+  const chips = mount("[a](http://a.example/) [b](http://b.example/)", {
+    links: true,
+  });
+  const [, chip] = chips.input.querySelectorAll("span[data-source]");
+  expect(chip && chips.input.editLink(chip)).toMatchObject({
+    href: "http://b.example/",
+  });
+});
+
 describe("pasting a bare URL over a selection", () => {
   const url = "https://example.com/release-notes";
   const linked = `Check the [release notes](${url}) before Friday`;

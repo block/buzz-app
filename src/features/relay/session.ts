@@ -1,7 +1,7 @@
 import type { LocalAgentSource } from "../agents/local-activity";
 // FOUNDATION: One relay session owns reads, local intent, delivery and shared views.
 import { mergeLegacyWorkspaces } from "./workspace-migration";
-import { channelRowChannel, hasMember } from "./membership";
+import { hasMember } from "./membership";
 import { relayedFromClaim } from "./relayed-from";
 import {
   quietAgentMessage,
@@ -110,7 +110,7 @@ import type {
   ChannelReadOptions,
   ChannelSummary,
 } from "./contracts";
-import { createChannelActivity } from "./channel-activity";
+import { activityChannel, createChannelActivity } from "./channel-activity";
 import { sharePositions } from "./list-index";
 import {
   readSidebarPreferences,
@@ -1448,7 +1448,8 @@ export function createRelaySession(
     // conversation leaves every list.
     const held = retainedQuiet?.(event.id);
     if (held) return held === "quiet";
-    const channelId = channelRowChannel(event);
+    // Recent's events: channel rows, and forum posts and comments.
+    const channelId = activityChannel(event);
     return (
       !!channelId &&
       !!quietAgents?.names(channelId) &&

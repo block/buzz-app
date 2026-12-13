@@ -11,7 +11,11 @@ export type ChannelActivityReader = (
   signal: AbortSignal,
 ) => Promise<readonly RelayEvent[]>;
 
-const channelOf = (event: RelayEvent) => {
+/** The one channel an activity event is in, forum posts and comments
+ * included; none when its `h` tags are missing or ambiguous. */
+export const activityChannel = (
+  event: Readonly<{ tags: RelayEvent["tags"] }>,
+) => {
   const channels = event.tags.filter(([name]) => name === "h");
   return channels.length === 1 ? channels[0]?.[1] : undefined;
 };
@@ -81,7 +85,7 @@ export function createChannelActivity(
         quietEvent(event)
       )
         continue;
-      const channelId = channelOf(event);
+      const channelId = activityChannel(event);
       if (!channelId || event.created_at <= (values.get(channelId) ?? -1))
         continue;
       setBy(channelId, event, values.get(channelId));
@@ -229,7 +233,7 @@ export function createChannelActivity(
           );
           if (closed || epoch !== generation) return;
           for (const event of events) {
-            const channelId = channelOf(event);
+            const channelId = activityChannel(event);
             if (
               channelId &&
               batch.includes(channelId) &&

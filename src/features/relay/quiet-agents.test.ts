@@ -446,6 +446,9 @@ it("a mention keeps the setting last in effect when its list goes after the inde
   const h = setup();
   await h.profiles();
   const list = h.lists.add("example-ci", [{ channelId: "room" }]);
+  // A newer post of the viewer's own first, so Recent's scan never reads the
+  // mention.
+  h.emit([message(h.viewer, "room", "mine", 15)]);
   h.emit([message(h.agent, "room", "@you", 11, [["p", h.viewer.pubkey]])]);
   expect(h.count("room")).toBe(0);
   const original = message(h.person, "elsewhere", "theirs", 12);
@@ -607,6 +610,41 @@ it("a reply only Recent holds steps back once people's messages place it in a qu
   await vi.waitFor(() => expect(lastActivity()).toBe(12));
   h.emit([root, parent]);
   await vi.waitFor(() => expect(lastActivity()).toBe(11));
+});
+
+it("a quiet forum's agent posts and comments leave Recent alone", async () => {
+  const forum = (key: ReturnType<typeof keypair>, kind: number, at: number) =>
+    signed(key, {
+      kind,
+      created_at: at,
+      content: "forum",
+      tags: [["h", "board"]],
+    });
+  const h = setup({
+    // Each channel's newest activity, as the relay's read returns it.
+    activity: async (ids) =>
+      ids.flatMap((id) =>
+        id === "board"
+          ? [forum(h.agent, 45001, 12), forum(h.agent, 45003, 13)]
+          : id === "room"
+            ? [message(h.person, "room", "person", 20)]
+            : [],
+      ),
+  });
+  await h.profiles();
+  h.emit([
+    roster(h.relay, "board", [h.viewer.pubkey]),
+    metadata(h.relay, "board", "Board", 1_700_000_000, [["t", "forum"]]),
+  ]);
+  h.lists.add("example-ci", [{ channelId: "board" }]);
+  const lastActivity = (id: string) =>
+    h.session.channels.list().channels.find((item) => item.id === id)
+      ?.lastActivityAt;
+  const release = h.session.channels.demandActivity?.();
+  assert(release);
+  onTestFinished(release);
+  await vi.waitFor(() => expect(lastActivity("room")).toBe(20));
+  expect(lastActivity("board")).toBeUndefined();
 });
 
 it("people's messages that place an agent's mention in a counting thread move recency up to it", async () => {

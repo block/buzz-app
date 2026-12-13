@@ -345,6 +345,11 @@ export function bindMessageNotifications(
     const stopProfiles = owned.profiles.subscribe(() =>
       notifications.revalidate(),
     );
+    // A plugin quieting a conversation, or its mentions, drops alerts
+    // waiting there; restoring the setting doesn't bring them back.
+    const stopQuietAgents = owned.subscribeQuietAgentPolicy(() =>
+      notifications.revalidate(),
+    );
     // App-global ownership: Channels may not be mounted, and a session opened
     // for an agent has no badge observer. Start the shared observation only
     // after discovery, so an empty startup roster cannot consume the unread
@@ -366,6 +371,7 @@ export function bindMessageNotifications(
       stopSync();
       stopSidebar();
       stopProfiles();
+      stopQuietAgents();
       stopAccess();
     };
     // Both run only now, so anything they reach can already stop this entry.

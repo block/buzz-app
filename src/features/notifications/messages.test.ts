@@ -1405,6 +1405,10 @@ function quietRoom(channelId = "room") {
       mentions = "count";
       for (const listener of [...listeners]) listener();
     },
+    quiet() {
+      mentions = "quiet";
+      for (const listener of [...listeners]) listener();
+    },
   };
 }
 
@@ -1457,6 +1461,51 @@ it("agents never alert where a plugin made them quiet; people do, and counted me
   await flush();
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(h.show).toHaveBeenCalledTimes(2);
+});
+
+it("quieting mentions cancels an alert waiting on permission, even after counting again", async () => {
+  const quiet = quietRoom();
+  const h = await setup(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    quiet.registry,
+  );
+  quiet.count();
+  const mine = keypair();
+  h.emit([agentProfile(mine, h.viewer, "Mine")]);
+  await vi.waitFor(() =>
+    expect(h.owner.session.profiles.owner?.(mine.pubkey)).toBe(h.viewer.pubkey),
+  );
+  let release!: (permission: "granted") => void;
+  h.permission.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+  );
+  const person = keypair();
+  h.emit([profile(person, { name: "Pat" })]);
+  h.emit([h.make("@you cancelled", 2, mine)], "live");
+  await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+  // A newer person's message keeps Recent where it is through the switch.
+  h.emit([h.make("newer", 0, person)], "live");
+  await flush();
+  try {
+    quiet.quiet();
+    quiet.count();
+  } finally {
+    release("granted");
+  }
+  // A fresh candidate drains the presentation turn after permission resolves.
+  h.emit([h.make("@you fresh", 0, mine)], "live");
+  const bodies = () => h.show.mock.calls.map(([item]) => item.body);
+  await vi.waitFor(() =>
+    expect(bodies().some((body) => body?.includes("fresh"))).toBe(true),
+  );
+  expect(bodies().some((body) => body?.includes("cancelled"))).toBe(false);
 });
 
 it("a relayed counted mention alerts once its agent's attestation verifies", async () => {

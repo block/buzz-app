@@ -3578,6 +3578,11 @@ export function createRelaySession(
     quietAgentEvent,
     /** `quietAgentEvent` for a live message, with the profiles held now:
      * `mentioned` says it mentions the viewer. */
+    /** Notifies when the quiet agent lists, their mention settings or the
+     * DMs they skip change, after unread has reclassified. */
+    subscribeQuietAgentPolicy(listener: () => void) {
+      return quietAgents?.subscribe(listener) ?? (() => {});
+    },
     /** How agents' messages are treated in the thread holding `messageId`
      * (resolved through retained ancestry), or in the channel's top level
      * without one. */

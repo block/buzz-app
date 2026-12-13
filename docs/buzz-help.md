@@ -892,6 +892,16 @@ TypeSafe (with that community's own API key) or **Off**. Until you choose, Build
 answers where it's offered, otherwise TypeSafe. If the chosen provider can't
 answer, the row says why; no other provider answers instead.
 
+## Usage
+
+Usage is a bundled plugin, off by default. Turn it on in **Settings → Plugins →
+Manage plugins**. **Settings → Plugins → Usage** estimates what your agents on
+this computer cost, at published API prices unless a harness records its own
+cost. It is an estimate, not your bill. While Usage is on, today's total shows
+above the composer and updates every 10 seconds while an agent works; select it
+to see each agent's share, and **Open Usage** for sessions, models and dates.
+Hosted agents and agents on other devices are not counted. Only you see it.
+
 ## Saved
 
 Saved is a bundled plugin, off by default in new profiles. Turn it on in **Settings → Plugins →

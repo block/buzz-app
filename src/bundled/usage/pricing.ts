@@ -21,6 +21,37 @@ export async function loadPrices() {
 export const claudeModel = (model: string) =>
   model.slice(Math.max(0, model.indexOf("claude-"))).replace(/-\d{8}$/, "");
 
+/** The names a model ID may be listed under, most literal first: the ID as
+ * `claudeModel` leaves it, then without a gateway's dotted namespaces
+ * (`catalog.schema.`) or its leading name segments (`gateway-`), each also
+ * with dash-separated version numbers as dots (`5-3` as `5.3`). Every name
+ * keeps a letter, a digit and two segments, so no bare number or family name
+ * is priced. */
+export function modelNames(model: string): string[] {
+  const names = new Set([claudeModel(model)]);
+  const bare = model.replace(/^(?:[A-Za-z_]\w*\.)+(?=[A-Za-z])/, "");
+  const segments = bare.split("-");
+  for (let start = 0; start < segments.length - 1; start++) {
+    const name = segments.slice(start).join("-");
+    if (!/[a-z]/i.test(name) || !/\d/.test(name)) continue;
+    names.add(name);
+    names.add(name.replace(/(\d)-(?=\d)/g, "$1."));
+  }
+  return [...names];
+}
+/** The name the price data lists each model ID under, or null when none. */
+const listed = new Map<string, string | null>();
+function listedName(model: string, price: typeof calcPrice) {
+  let name = listed.get(model);
+  if (name === undefined) {
+    const probe = { input_tokens: 1, output_tokens: 1 };
+    name =
+      modelNames(model).find((candidate) => price(probe, candidate)) ?? null;
+    listed.set(model, name);
+  }
+  return name;
+}
+
 /** The estimated USD of the known counts, `partial` when one it prices is
  * unknown, and without `usd` when none is known; undefined when the model has
  * no known rates. */
@@ -30,7 +61,9 @@ export function estimateCost(
 ): { usd?: number; partial: boolean } | undefined {
   const { input, output, cacheRead, cacheWrite, cacheWrite1h } = tokens;
   const priced = [input, output, cacheRead, cacheWrite];
-  const price = calc?.(
+  const name = calc && listedName(model, calc);
+  if (!calc || !name) return undefined;
+  const price = calc(
     {
       // The price data counts cached prompt tokens in the input.
       input_tokens: (input ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? 0),
@@ -39,7 +72,7 @@ export function estimateCost(
       cache_write_tokens: cacheWrite ?? 0,
       cache_write_1h_tokens: Math.min(cacheWrite1h ?? 0, cacheWrite ?? 0),
     },
-    claudeModel(model),
+    name,
   );
   if (!price) return undefined;
   if (priced.every((count) => count === undefined)) return { partial: true };

@@ -444,40 +444,79 @@ for (const density of ["default", "compact"]) {
   });
 }
 
-test("a tray taller than the view opens at the end of the chat with its marks in view", async ({
-  page,
-}) => {
-  const server = await createServer({
-    configFile: false,
-    envFile: false,
-    logLevel: "error",
-    server: { host: "127.0.0.1", port: 0, strictPort: false },
-  });
-  await server.listen();
-  try {
-    // The tray overflows the view by less than the near-bottom reach.
-    await page.setViewportSize({ width: 860, height: 300 });
-    await page.goto(
-      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/activity-groups.html?thread-title&gutter&end-mark`,
-    );
-    await page.getByRole("button", { name: "Bubbles", exact: true }).click();
-    await page.getByRole("button", { name: "Channel actions" }).click();
-    await page.getByRole("menuitemradio", { name: "Gutter marks" }).click();
-    await page.keyboard.press("Escape");
-    const history = page.getByRole("region", {
-      name: "Channel message history",
+// Without a sheet, the tray overflows the view by less than the near-bottom
+// reach. With a Show more sheet's extra room, the timeline's own placement
+// lands in that room.
+for (const { height, room } of [
+  { height: 300, room: 0 },
+  { height: 520, room: 200 },
+]) {
+  test(`a tray taller than the view opens at the end of the chat with its marks in view, with ${room}px of sheet room`, async ({
+    page,
+  }) => {
+    const server = await createServer({
+      configFile: false,
+      envFile: false,
+      logLevel: "error",
+      server: { host: "127.0.0.1", port: 0, strictPort: false },
     });
-    const mark = history.locator("[data-gutter-side]").last();
-    await clickRow(page, mark, history);
-    await expect(mark).toHaveAttribute("aria-expanded", "true");
-    await virtuaIdle(page, history);
-    await expect(mark).toBeInViewport({ ratio: 1 });
-    await expect(
-      history.getByRole("button", {
-        name: /^Thread by .*: Thread title fixture/,
-      }),
-    ).toBeInViewport();
-  } finally {
-    await server.close();
-  }
-});
+    await server.listen();
+    try {
+      await page.setViewportSize({ width: 860, height });
+      await page.goto(
+        `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/activity-groups.html?thread-title&gutter&end-mark`,
+      );
+      await page.getByRole("button", { name: "Bubbles", exact: true }).click();
+      await page.getByRole("button", { name: "Channel actions" }).click();
+      await page.getByRole("menuitemradio", { name: "Gutter marks" }).click();
+      await page.keyboard.press("Escape");
+      const history = page.getByRole("region", {
+        name: "Channel message history",
+      });
+      const mark = history.locator("[data-gutter-side]").last();
+      if (room) {
+        // The room a Show more sheet adds below the history; a reader at the
+        // physical end follows the latest messages above it.
+        await virtuaIdle(page, history);
+        await history.evaluate(
+          (element, room) =>
+            element.style.setProperty("--details-sheet-overlap", `${room}px`),
+          room,
+        );
+        await page.mouse.move(400, 200);
+        await wheel(page, 2000, history);
+        await virtuaIdle(page, history);
+      }
+      await clickRow(page, mark, history);
+      await expect(mark).toHaveAttribute("aria-expanded", "true");
+      await virtuaIdle(page, history);
+      await expect(mark).toBeInViewport({ ratio: 1 });
+      await expect(
+        history.getByRole("button", {
+          name: /^Thread by .*: Thread title fixture/,
+        }),
+      ).toBeInViewport();
+      // A message arriving before any reader input leaves the start in view.
+      const append = page.getByRole("button", { name: "Append update" });
+      await append.evaluate((button) => button.click());
+      await virtuaIdle(page, history);
+      await expect(mark).toBeInViewport({ ratio: 1 });
+      // Scrolling down to the end follows the latest message again.
+      await page.mouse.move(400, 200);
+      await wheel(page, 2000, history);
+      await virtuaIdle(page, history);
+      await append.evaluate((button) => button.click());
+      await virtuaIdle(page, history);
+      await expect
+        .poll(() =>
+          history.evaluate(
+            (element) =>
+              element.scrollHeight - element.clientHeight - element.scrollTop,
+          ),
+        )
+        .toBeLessThanOrEqual(1);
+    } finally {
+      await server.close();
+    }
+  });
+}

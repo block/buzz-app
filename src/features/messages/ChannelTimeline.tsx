@@ -1301,7 +1301,8 @@ function Timeline({
     return { index };
   };
   // Set while the timeline reads a tall latest message from its start: its end
-  // can sit within the near-bottom reach, so only the very end follows again.
+  // can sit within the near-bottom reach or a sheet's extra room, so only the
+  // reader's own scrolling follows again.
   const readFromStart = useRef(false);
   const tallOpenedRef = useRef(tallOpened);
   tallOpenedRef.current = tallOpened;
@@ -1438,14 +1439,18 @@ function Timeline({
       }
       if (!room || !position.bottom || (!inRoom && !layoutOwned))
         roomGap.current = undefined;
+      // The timeline's own positioning, even into a sheet's extra room, keeps
+      // the start in view; the reader scrolling down, or at the very end,
+      // follows again.
       if (readFromStart.current) {
-        if (
-          !follow.current &&
-          // The latest message's end, before any sheet's extra room.
-          latestScrollTop(element) - element.scrollTop > 1
-        )
-          position.bottom = false;
-        else readFromStart.current = false;
+        const resumed =
+          follow.current ||
+          (!layoutOwned &&
+            ((!!previous && element.scrollTop > previous.offset + 1) ||
+              element.scrollHeight - element.clientHeight - element.scrollTop <=
+                1));
+        if (resumed) readFromStart.current = false;
+        else position.bottom = false;
       }
       if (pendingRestore.current !== intent.current)
         savedPosition.current = position;

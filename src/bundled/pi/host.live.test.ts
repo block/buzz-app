@@ -138,7 +138,7 @@ const started = (events, request) => new Promise((resolve) => { const check = ()
 let pi = start();
 await pi.rpc("open", { agent, tools });
 // A provider only a Pi package adds is not one Buzz's Pi has.
-out.unknown = await pi.rpc("test", { provider: "databricks", model: "m" }).catch((error) => error.message);
+out.unknown = await pi.rpc("test", { provider: "acme", model: "m" }).catch((error) => error.message);
 // A final send ends the run without another model call.
 faux.setResponses([fauxAssistantMessage(fauxToolCall("buzz_send", { text: "hi", final: true }), { stopReason: "toolUse" })]);
 const a = await pi.rpc("deliver", turn("A", "first"));
@@ -900,7 +900,7 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
       expect(await mode(database)).toBe(0o600);
     }
     expect(out.unknown).toBe(
-      "databricks isn't one of Pi's built-in providers, and no Pi package Buzz loaded adds it. Buzz loads the packages in Pi's settings when it starts. Choose another provider in the agent's Identity tab.",
+      "acme isn't one of Pi's built-in providers, and no Pi package Buzz loaded adds it. Buzz loads the packages in Pi's settings when it starts. Choose another provider in the agent's Identity tab.",
     );
     expect(out.a).toMatchObject({ status: "done", calls: 1 });
     expect(out.a.tools).toEqual([

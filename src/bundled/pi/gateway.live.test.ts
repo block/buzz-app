@@ -24,7 +24,7 @@ import {googleGenerativeAIApi} from '@earendil-works/pi-ai/api/google-generative
 import {fauxProvider,fauxAssistantMessage} from '@earendil-works/pi-ai/providers/faux';
 import {Harness,defineDoc} from '@earendil-works/pi-durable';
 import {BACKGROUND_CONTEXT as context,withTelemetry} from '@earendil-works/chord/context';
-import {serve,composeGateway,routeModels,gatewayModel,requestTelemetry,requestOf} from './host.mjs';
+import {serve,composeGateway,routeModels,gatewayModel,requestTelemetry,requestOf,databricksProvider} from './host.mjs';
 import {createHash} from 'node:crypto';
 import {bindSession,inferenceBundle,bindingAdmits} from './contract.ts';
 import {readFileSync} from 'node:fs';
@@ -260,6 +260,27 @@ for(const model of [models.getModel('faux','faux-1'),models.getModel('google','g
  assert.match((await ask(routeModels(own,admitted(undefined),()=>{}),carbon)).errorMessage,/does not serve databricks models.*Anthropic or OpenAI/);
  assert.match((await ask(routeModels(own,admitted({databricks:DATABRICKS}),()=>{}),{...carbon,baseUrl:''})).errorMessage,/has no valid base URL/);
  assert.equal(requests.length,from+4);
+ requests.length=from;}
+ // 5. The bundled Databricks provider's own models take the same pass-through:
+ // each protocol's workspace path once under the root, the gateway's key in
+ // place of its sign-in, no 'store' on Responses and no eager tool streaming
+ // on Messages.
+{const own=builtinModels();own.setProvider(databricksProvider());
+ const routed=routeModels(own,async()=>({bundle:{},profile:P,root:ROOT,passThrough:{databricks:ORIGIN+'/upstream/pi-databricks'},revision:1}),()=>{});
+ const tool={name:'t',description:'t',parameters:{type:'object',properties:{}}};
+ const ask=model=>routed.stream(model,{messages:[{role:'user',content:'hi',timestamp:0}],tools:[tool]},{telemetry:requestTelemetry('r'),sessionId:'s1'}).result();
+ const from=requests.length;
+ for(const [id,path,key] of [['databricks-claude-sonnet-4-6','/ai-gateway/anthropic/v1/messages','x-api-key'],['databricks-gpt-5-5','/ai-gateway/codex/v1/responses','authorization']]){
+  const model=own.getModel('databricks',id);
+  assert.ok(model,id);
+  const answer=await ask(model);
+  assert.equal(answer.stopReason,'stop',id+': '+answer.errorMessage);
+  const sent=requests.at(-1);
+  assert.equal(sent.url.split('?')[0],ORIGIN+'/upstream/pi-databricks'+path,id);
+  assert.match(sent.headers[key],/buzz-gateway/,id);
+  assert.equal('store' in sent.body,false,id);
+  assert.equal(sent.body.tools.some(t=>'eager_input_streaming' in t),false,id);}
+ assert.equal(requests.length,from+2);
  requests.length=from;}
 result.composition=true;// The shared gateway vectors, through this copy of its composer.
 {const bare=h=>{const {'x-session-affinity':a,...rest}=h;assert.equal(a,'s1');return rest;};

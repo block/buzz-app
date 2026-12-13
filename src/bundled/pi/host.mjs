@@ -1239,21 +1239,26 @@ async function databricksLogin({ prompt, notify, signal }) {
   );
 }
 
-/** `api` under `path` of the workspace, with `options` as it sends them. */
-const under = (api, path, options = (given) => given) => ({
-  stream: (model, context, given) =>
-    api.stream(
-      { ...model, baseUrl: model.baseUrl + path },
-      context,
-      options(given),
-    ),
-  streamSimple: (model, context, given) =>
-    api.streamSimple(
-      { ...model, baseUrl: model.baseUrl + path },
-      context,
-      options(given),
-    ),
-});
+/** Each Databricks protocol's path under the workspace. */
+const DATABRICKS_PATHS = {
+  "anthropic-messages": "/ai-gateway/anthropic",
+  "openai-responses": "/ai-gateway/codex/v1",
+};
+/** `api` with `options` as it sends them, at its path under the workspace
+ * its sign-in names. A model the gateway passes through already has its path
+ * under the gateway's root. */
+const under = (api, path, options = (given) => given) => {
+  const at = (model) =>
+    model.baseUrl.endsWith(path)
+      ? model
+      : { ...model, baseUrl: model.baseUrl + path };
+  return {
+    stream: (model, context, given) =>
+      api.stream(at(model), context, options(given)),
+    streamSimple: (model, context, given) =>
+      api.streamSimple(at(model), context, options(given)),
+  };
+};
 /** Databricks refuses the `store` that Pi's Responses requests send. */
 const withoutStore = (options) => ({
   ...options,
@@ -1274,7 +1279,8 @@ export function databricksProvider() {
         ...model,
         id: `databricks-${model.id.replaceAll(".", "-")}`,
         provider: "databricks",
-        baseUrl: "",
+        // The sign-in's workspace replaces this origin.
+        baseUrl: `https://workspace.invalid${DATABRICKS_PATHS[model.api]}`,
         ...(compat && { compat: { ...model.compat, ...compat } }),
       }));
   return createProvider({
@@ -1307,11 +1313,11 @@ export function databricksProvider() {
     api: {
       "anthropic-messages": under(
         anthropicMessagesApi(),
-        "/ai-gateway/anthropic",
+        DATABRICKS_PATHS["anthropic-messages"],
       ),
       "openai-responses": under(
         openAIResponsesApi(),
-        "/ai-gateway/codex/v1",
+        DATABRICKS_PATHS["openai-responses"],
         withoutStore,
       ),
     },

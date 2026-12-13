@@ -80,6 +80,7 @@ import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { useBringAgents } from "./useBringAgents";
 import { useOutsideMentions } from "./useOutsideMentions";
+import { OtherOwnerAgentNotice } from "./OtherOwnerAgentNotice";
 import { OutsideReferenceNotice } from "./OutsideReferenceNotice";
 import { ComposerRecoveryNotice } from "./ComposerRecoveryNotice";
 import { useOldAgentMentions } from "./useOldAgentMentions";
@@ -1820,6 +1821,13 @@ function Composer({
       : value.recipients.filter((person) => referenced(person.pubkey));
   const outsidePlace =
     place?.channelType === "dm" ? "DM" : solo ? "chat" : "channel";
+  const inPlaceRecipients = editing.target
+    ? []
+    : value.recipients.filter(
+        (person) =>
+          !outside.covered.includes(person.pubkey) &&
+          !namedOnly.some((item) => item.pubkey === person.pubkey),
+      );
   const named = routing
     ? recipients.filter((person) => !referenced(person.pubkey))
     : recipients;
@@ -5002,6 +5010,9 @@ function Composer({
         {active && !editing.target && !submission ? outside.strip : null}
         {active && outsidePlace !== "channel" ? (
           <OutsideReferenceNotice people={namedOnly} place={outsidePlace} />
+        ) : null}
+        {active && !editing.target && !submission ? (
+          <OtherOwnerAgentNotice session={session} people={inPlaceRecipients} />
         ) : null}
         {active && <ComposerRecoveryNotice recovery={session.recovery} />}
         {active &&

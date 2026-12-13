@@ -16,11 +16,15 @@ const channelOf = (event: RelayEvent) => {
 
 /** One roster-scoped activity projection. Authoritative reads may clear unchanged
  * values; verified live activity can only advance them. Agents-audience
- * messages are quiet, as in unread state, so they never advance a value. */
+ * messages are quiet, as in unread state, so they never advance a value, and
+ * neither do agents' messages where `quietAgent` says they are quiet. */
 export function createChannelActivity(
   read: ChannelActivityReader | undefined,
   notify = (listener: () => void) => listener(),
+  quietAgent: (event: RelayEvent) => boolean = () => false,
 ) {
+  const quietEvent = (event: RelayEvent) =>
+    agentAudience(event) || quietAgent(event);
   let values = new Map<string, number | null>();
   let generation = 0;
   let revision = 0;
@@ -44,7 +48,7 @@ export function createChannelActivity(
     for (const event of events) {
       if (
         !CHANNEL_ACTIVITY_KINDS.includes(event.kind as never) ||
-        agentAudience(event)
+        quietEvent(event)
       )
         continue;
       const channelId = channelOf(event);
@@ -124,7 +128,7 @@ export function createChannelActivity(
               event.created_at > (refreshed.get(channelId) ?? -1)
             ) {
               refreshed.set(channelId, event.created_at);
-              if (agentAudience(event)) quiet.add(channelId);
+              if (quietEvent(event)) quiet.add(channelId);
               else quiet.delete(channelId);
             }
           }

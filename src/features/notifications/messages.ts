@@ -12,6 +12,7 @@ import type { RelaySession } from "../relay/session";
 import type { NotificationsService } from "./service";
 import { OWN_AGENT_MESSAGES } from "./preferences";
 import { messageNotificationText } from "./content";
+import { verifiedRelayedAgent } from "../relay/quiet-agents";
 
 const labels = {
   mention: "Mentions",
@@ -168,6 +169,9 @@ export function bindMessageNotifications(
           message.channelId,
           message.messageId,
         );
+        // Nor does an agent where a plugin made agents quiet, apart from a
+        // mention of the viewer it still counts.
+        if (owned.quietAgentIncoming(message, !!attention.mentioned)) continue;
         // A reply whose conversation lookup is pending may become thread
         // attention; admission waits until the lookup decides it.
         const category =
@@ -186,10 +190,17 @@ export function bindMessageNotifications(
           soloReply === "reply"
         )
           continue;
+        // A message the viewer relayed for a verified agent, which can only
+        // reach here as that agent's counted mention, is the agent's.
+        const author =
+          verifiedRelayedAgent(
+            { signer: message.authorId, relayedFrom: message.relayedFrom },
+            owned.profiles,
+          ) ?? message.authorId;
         // Workflow output is the community's, not an agent's.
         const sender = message.workflowOwnerId
           ? () => "person" as const
-          : messageSender(owned.profiles, message.authorId, viewer, () =>
+          : messageSender(owned.profiles, author, viewer, () =>
               notifications.revalidate(),
             );
         void notifications.admit(
@@ -246,6 +257,10 @@ export function bindMessageNotifications(
               message.channelId,
               message.messageId,
             );
+            // A profile that arrived since may make the sender an agent where
+            // agents are quiet.
+            if (owned.quietAgentIncoming(message, !!attention.mentioned))
+              return false;
             const sync = owned.unread.sync();
             // Explicit mentions bypass channel mute, as in the legacy policy —
             // including p-tagged messages in DM channels, whose category is
@@ -292,11 +307,9 @@ export function bindMessageNotifications(
               owned.channels
                 .list()
                 .channels.find((item) => item.id === message.channelId),
-              owned.profiles
-                .snapshot()
-                .get(message.workflowOwnerId ?? message.authorId),
+              owned.profiles.snapshot().get(message.workflowOwnerId ?? author),
               owned.names.resolve(
-                message.workflowOwnerId ?? message.authorId,
+                message.workflowOwnerId ?? author,
                 undefined,
                 owned.channels
                   .list()

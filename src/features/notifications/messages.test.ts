@@ -19,6 +19,7 @@ import { createHash } from "node:crypto";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { bytesToHex } from "nostr-tools/utils";
 import { cleanups, setup } from "./messages-testing";
+import { createQuietAgentRegistry } from "../relay/quiet-agents";
 
 afterEach(async () => {
   for (const stop of cleanups.splice(0)) await stop();
@@ -1370,6 +1371,109 @@ it("does not treat an agent whose owner claim fails verification as the viewer's
   h.emit([agentProfile(h.peer, h.viewer, "Claims you", forger)]);
   await flush();
   h.emit([h.make("@you forged owner")], "live");
+  await flush();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(h.show).not.toHaveBeenCalled();
+});
+
+/** One plugin-shaped list naming `room`, whose mention mode can change. */
+function quietRoom() {
+  let mentions: "quiet" | "count" = "quiet";
+  const listeners = new Set<() => void>();
+  const registry = createQuietAgentRegistry({
+    snapshot: () => [
+      {
+        id: "conversations",
+        key: "example-ci/conversations",
+        pluginId: "example-ci",
+        revision: "1",
+        conversations: () => [{ channelId: "room" }],
+        mentionsOfMe: () => mentions,
+        subscribe(listener: () => void) {
+          listeners.add(listener);
+          return () => void listeners.delete(listener);
+        },
+      },
+    ],
+    subscribe: () => () => {},
+  });
+  cleanups.push(() => registry.dispose());
+  return {
+    registry,
+    count() {
+      mentions = "count";
+      for (const listener of [...listeners]) listener();
+    },
+  };
+}
+
+it("agents never alert where a plugin made them quiet; people do, and counted mentions pass as the agent's", async () => {
+  const quiet = quietRoom();
+  const h = await setup(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    quiet.registry,
+  );
+  const mine = keypair();
+  const person = keypair();
+  h.emit([
+    agentProfile(mine, h.viewer, "Mine"),
+    profile(person, { name: "Pat" }),
+  ]);
+  await flush();
+  h.emit([h.make("@you from my agent", 0, mine)], "live");
+  h.emit([h.make("@you from a person", 0, person)], "live");
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledTimes(1));
+  expect(h.show.mock.calls[0]?.[0].title).toContain("Pat mentioned you");
+
+  quiet.count();
+  // Signed by the viewer, relaying the agent's text: the agent's mention.
+  h.emit(
+    [
+      message(h.viewer, "room", "@you relayed", Math.floor(Date.now() / 1000), [
+        ["p", h.viewer.pubkey],
+        ["relayed-from", mine.pubkey],
+      ]),
+    ],
+    "live",
+  );
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledTimes(2));
+  expect(h.show.mock.calls[1]?.[0].title).toContain("Mine mentioned you");
+  // "Messages from your agents" still decides.
+  h.notifications.updatePreferences({
+    categories: {
+      ...h.notifications.snapshot().preferences.categories,
+      "own-agent-messages": false,
+    },
+  });
+  h.emit([h.make("@you counted, setting off", 0, mine)], "live");
+  await flush();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(h.show).toHaveBeenCalledTimes(2);
+});
+
+it("drops an alert waiting on a profile that makes its sender an agent where agents are quiet", async () => {
+  const quiet = quietRoom();
+  const h = await setup(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    quiet.registry,
+  );
+  const late = keypair();
+  let release!: (events: ReturnType<typeof profile>[]) => void;
+  h.query.mockImplementationOnce(
+    () => new Promise<never[]>((resolve) => (release = resolve as never)),
+  );
+  h.emit([h.make("@you from a late-loading agent", 0, late)], "live");
+  await vi.waitFor(() => expect(release).toBeDefined());
+  // The viewer's own agent, which alerts outside the quiet conversation.
+  release([agentProfile(late, h.viewer, "Late")]);
   await flush();
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(h.show).not.toHaveBeenCalled();

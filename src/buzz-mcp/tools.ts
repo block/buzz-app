@@ -963,6 +963,27 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
         "This message shows an edit by someone else or structured data an edit can't keep. Nothing was edited.",
       );
     await checkCodeBlocks(content);
+    // An edit tags no one, but a mention of the owner in its text would read
+    // as an ask that never reaches them.
+    if (
+      tools.client.owner &&
+      tools.client.quietOwnerMentions?.(
+        channel,
+        threadReference(target)?.rootId ?? target.id,
+      )
+    ) {
+      // An @name the send path would refuse names no one here.
+      const named = await tools
+        .mentions(channel, content, [])
+        .catch(() => [] as string[]);
+      refuseQuietOwnerMention(
+        tools,
+        channel,
+        threadReference(target)?.rootId ?? target.id,
+        named,
+        "edited",
+      );
+    }
     const after = (effective.created_at + 1) * 1000;
     if (after - Date.now() > 5000)
       throw new Error(
@@ -2318,6 +2339,39 @@ function ownConversation(
   );
 }
 
+/** The thread a message's e-tags put it in: the marked root, or the one
+ * parent a direct reply names. */
+function threadRootOf(thread: readonly string[][]) {
+  const roots = thread.filter((tag) => tag[0] === "e" && tag[3] === "root");
+  if (roots.length) return roots[0]?.[1];
+  const replies = thread.filter((tag) => tag[0] === "e" && tag[3] === "reply");
+  return replies.length === 1 ? replies[0]?.[1] : undefined;
+}
+
+/** A mention of the agent's owner that would stay quiet, because a plugin
+ * made agents quiet in this conversation and keeps their mentions quiet, is
+ * refused rather than silently notifying no one. Other people's mentions
+ * pass: their own devices decide. */
+function refuseQuietOwnerMention(
+  tools: Tools,
+  channel: string,
+  root: string | undefined,
+  mentions: readonly string[],
+  verb: "posted" | "edited",
+) {
+  const owner = tools.client.owner && pubkey(tools.client.owner);
+  if (!owner || !mentions.includes(owner)) return;
+  const quiet = tools.client.quietOwnerMentions?.(channel, root);
+  if (!quiet) return;
+  throw new Error(
+    [
+      `Mentioning your owner here would not notify them: agents' mentions of them in this conversation stay quiet. Nothing was ${verb}.`,
+      "If you need their answer or approval, ask through a tool that notifies them instead. Otherwise send again without the mention, and decide whether to tell your owner about this.",
+      ...(quiet.hint ? [quiet.hint] : []),
+    ].join(" "),
+  );
+}
+
 function messageWithAttachmentLinks(
   body: string,
   links: readonly string[],
@@ -2399,6 +2453,13 @@ async function post(
     throw new Error(
       "Self-mentions do not wake your other sessions. Nothing was posted. Use self_handoff with channel, text, and thread outside a Solo chat.",
     );
+  refuseQuietOwnerMention(
+    tools,
+    channel,
+    threadRootOf(thread),
+    mentions,
+    "posted",
+  );
   const warning = await tools.unarchived(
     mentions,
     "Nothing was posted.",

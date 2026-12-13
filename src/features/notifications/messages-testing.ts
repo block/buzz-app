@@ -27,6 +27,7 @@ import {
   type ReadJournal,
 } from "../relay/read-state-storage";
 import { NotificationsService } from "./service";
+import type { QuietAgentRegistry } from "../relay/quiet-agents";
 import { createNotificationPreferences } from "./preferences";
 import { provideNavigation } from "../navigation/service";
 import { bindMessageNotifications, notificationAuthorized } from "./messages";
@@ -53,6 +54,8 @@ export async function setup(
   },
   /** A signing host, so visible rows publish read intent as in production. */
   readIntent = false,
+  /** Conversations plugins made quiet for agents. */
+  quietAgents?: QuietAgentRegistry,
 ) {
   const viewer = keypair(),
     peer = keypair(),
@@ -114,6 +117,7 @@ export async function setup(
     {
       viewer: viewer.pubkey,
       relayAuthor: relay.pubkey,
+      ...(quietAgents ? { scope: origin } : {}),
       query,
       ...(remote
         ? {
@@ -152,6 +156,7 @@ export async function setup(
     },
     {
       readStateFloor: () => 0,
+      ...(quietAgents ? { quietAgents } : {}),
       identityNames,
       ...(readIntent
         ? {

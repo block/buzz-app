@@ -7345,6 +7345,42 @@ it.each(["send", "reply_in_subthread"])(
   },
 );
 
+it.each(["send", "reply_in_subthread"])(
+  "%s refuses an owner mention where agents' mentions of the owner stay quiet",
+  async (name) => {
+    const { client, published } = fake(community);
+    const asked: unknown[][] = [];
+    const quiet = {
+      ...client,
+      owner: alice,
+      quietOwnerMentions: (channel: string, rootId?: string) => {
+        asked.push([channel, rootId]);
+        return { hint: "Ask in the decision panel instead." };
+      },
+    };
+    const context = { channel: "chan", root };
+    const input = { audience: "everyone", parent: root };
+    const refused = callTool(quiet, context, name, {
+      ...input,
+      text: "@Alice Smith please approve",
+    });
+    await expect(refused).rejects.toThrow("would not notify them");
+    await expect(refused).rejects.toThrow("Ask in the decision panel instead.");
+    expect(published).toEqual([]);
+    expect(asked).toContainEqual(["chan", root]);
+
+    await callTool(quiet, context, name, { ...input, text: "@Bob run it" });
+    await callTool({ ...client, owner: alice }, context, name, {
+      ...input,
+      text: "@Alice Smith please approve",
+    });
+    expect(published.map((event) => event.content)).toEqual([
+      "@Bob run it",
+      "@Alice Smith please approve",
+    ]);
+  },
+);
+
 it.each(["everyone", "agents"])(
   "replies under a thread's root as send does, for audience %s",
   async (audience) => {

@@ -1706,6 +1706,8 @@ export class AgentsService extends Service implements Agents {
           channelId,
           root,
         }),
+      quietOwnerMentions: (agent, channelId, root) =>
+        this.quietOwnerMentions(agent, channelId, root),
       instructions: (agent) => this.turnInstructions(agent),
       conversationInstructions: (agent, channelId, root) =>
         this.turnConversationInstructions(agent, channelId, root),
@@ -4779,6 +4781,21 @@ export class AgentsService extends Service implements Agents {
       summary.channelType !== "solo" &&
       !isHuddleRoom(summary.description)
     );
+  }
+  /** Whether the agent's mention of its owner in this conversation stays
+   * quiet for the owner: the owner's session for the agent's community has a
+   * plugin's quiet-agent conversation there that keeps mentions quiet. */
+  private quietOwnerMentions(agent: Agent, channelId: string, root?: string) {
+    const snapshot = this.relay(agent.key)?.snapshot();
+    if (
+      snapshot?.status !== "ready" ||
+      !agent.owner ||
+      snapshot.viewer !== agent.owner
+    )
+      return undefined;
+    const match = snapshot.session.quietAgents?.match(channelId, root);
+    if (match?.mentions !== "quiet") return undefined;
+    return Object.freeze(match.hint ? { hint: match.hint } : {});
   }
   private sessionPlace(
     agent: Agent,

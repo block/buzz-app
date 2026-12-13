@@ -1,7 +1,13 @@
 import type { LocalAgentSource } from "../agents/local-activity";
 // FOUNDATION: One relay session owns reads, local intent, delivery and shared views.
 import { mergeLegacyWorkspaces } from "./workspace-migration";
-import { hasMember } from "./membership";
+import { channelRowChannel, hasMember } from "./membership";
+import { relayedFromClaim } from "./relayed-from";
+import {
+  quietAgentMessage,
+  sentEvent,
+  type QuietAgentRegistry,
+} from "./quiet-agents";
 import { npubEncode } from "nostr-tools/nip19";
 import { createMemberAdditions } from "../channel-members/operations";
 import {
@@ -291,6 +297,9 @@ export function createRelaySession(
     /** Live evidence for conversations that are not shown reaches subscribers
      * at a fixed rate (`BACKGROUND_MS`) instead of once per event. */
     backgroundLane?: boolean;
+    /** Conversations plugins made quiet for agents, read for this session's
+     * viewer and community. */
+    quietAgents?: QuietAgentRegistry;
   } = {},
 ) {
   let closed = false;
@@ -1388,6 +1397,31 @@ export function createRelaySession(
       : undefined,
     lanes,
   );
+  const quietAgents =
+    options.quietAgents && transport?.viewer && transport.scope
+      ? options.quietAgents.view({
+          viewer: transport.viewer,
+          communityOrigin: transport.scope,
+        })
+      : undefined;
+  /** An agent's message in a conversation a plugin made quiet for agents,
+   * apart from a mention of the viewer its contributions still count. */
+  const quietAgentEvent = (event: RelayEvent) => {
+    const channelId = channelRowChannel(event);
+    return (
+      !!channelId &&
+      !!quietAgents?.names(channelId) &&
+      quietAgentMessage(quietAgents, profiles.queries, {
+        ...sentEvent(event),
+        channelId,
+        mentioned:
+          !!transport?.viewer &&
+          event.tags.some(
+            ([name, value]) => name === "p" && value === transport.viewer,
+          ),
+      })
+    );
+  };
   const channelActivity = createChannelActivity(
     transport?.channelActivity
       ? // A transient failure retries quietly before Recent shows its notice.
@@ -1400,6 +1434,7 @@ export function createRelaySession(
           )
       : undefined,
     notify,
+    quietAgentEvent,
   );
   /** When the last full channel-list read completed, whatever started it. */
   let rosterReadAt = 0;
@@ -1650,6 +1685,7 @@ export function createRelaySession(
   void reads.ready.then(() => threadFollows.refresh());
   const unread = createUnread({
     profiles: profiles.queries,
+    ...(quietAgents ? { quietAgents } : {}),
     reads,
     channels: channels.queries,
     // Repair owns evidence only, not timeline/history ingestion. The shared
@@ -3443,6 +3479,26 @@ export function createRelaySession(
       identityNames,
     ),
     unread: unread.capability,
+    /** Conversations plugins made quiet for agents, for this session's viewer
+     * and community; absent without a connection or registry. */
+    quietAgents,
+    /** Whether this event is an agent's in such a conversation, apart from a
+     * mention of the viewer its contributions still count. */
+    quietAgentEvent,
+    /** `quietAgentEvent` for a live message, with the profiles held now:
+     * `mentioned` says it mentions the viewer. */
+    quietAgentIncoming(message: IncomingMessage, mentioned = false) {
+      return (
+        !!quietAgents?.names(message.channelId) &&
+        quietAgentMessage(quietAgents, profiles.queries, {
+          signer: message.authorId,
+          relayedFrom: message.relayedFrom,
+          channelId: message.channelId,
+          rootId: message.threadRootId ?? message.messageId,
+          mentioned,
+        })
+      );
+    },
     sidebarPreferences: sidebarPreferences.queries,
     /** The account's saved main agent, shared by every install. */
     mainAgent,
@@ -4714,7 +4770,10 @@ export function createRelaySession(
                   (event.kind === 9 ||
                     event.kind === 40002 ||
                     event.kind === 40008) &&
-                  event.pubkey !== transport.viewer &&
+                  // The viewer's own messages, except one relaying an agent's
+                  // text: its mention of the viewer may count as the agent's.
+                  (event.pubkey !== transport.viewer ||
+                    !!relayedFromClaim(event)) &&
                   destinations.length === 1 &&
                   destinations[0]?.[1] === provenance.channelId &&
                   recent.peek(event.id)?.incoming !== "live" &&
@@ -4833,6 +4892,20 @@ export function createRelaySession(
                 : content
               ).slice(0, 4096),
               ...(agentAudience(event) ? { audience: "agents" as const } : {}),
+              ...(() => {
+                const sent = sentEvent(event);
+                return {
+                  ...(sent.rootId !== event.id
+                    ? { threadRootId: sent.rootId }
+                    : {}),
+                  ...(sent.relayedFrom
+                    ? { relayedFrom: sent.relayedFrom }
+                    : {}),
+                  ...(event.pubkey === transport.viewer
+                    ? { own: true as const }
+                    : {}),
+                };
+              })(),
             }),
           ];
         }),

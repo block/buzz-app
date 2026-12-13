@@ -105,7 +105,7 @@ type Read<T> = (
   | { status: "loading"; value?: T }
   | { status: "ready"; value: T }
   | { status: "error"; error: string; value?: T }
-) & { scope?: string | Provider };
+) & { scope?: string };
 
 /** `read()` as it settles, read again when `key` changes or on `retry`, which
  * abort the one before, and with `focus` when the window gets focus. A value
@@ -113,7 +113,7 @@ type Read<T> = (
  * that read fails. */
 function useRead<T>(
   read: (signal: AbortSignal) => Promise<T>,
-  key: string | Provider,
+  key: string,
   scope = key,
   focus = false,
 ) {
@@ -255,8 +255,7 @@ export function createTabs({
     const provider = providers?.providers.find((item) => item.id === id);
     const [models] = useRead(
       () => (id ? setup.models(id) : Promise.resolve([] as PiModel[])),
-      // A fresh provider listing follows sign-in, including workspace changes.
-      id === "databricks" && provider ? provider : id,
+      setup.modelsKey(id, listing.value),
     );
     const named = (key: string | undefined) =>
       providers?.providers.find((item) => item.id === key)?.name ?? key;
@@ -765,7 +764,7 @@ export function createTabs({
     const id = current.provider || providers?.defaults.provider || "";
     const [models] = useRead(
       () => (id ? setup.models(id) : Promise.resolve([] as PiModel[])),
-      id,
+      setup.modelsKey(id, listing.value),
     );
     const unknown = unknownProvider(current, providers);
     const fallback = defaultModel(current, providers?.defaults);
@@ -1091,7 +1090,7 @@ export function createTabs({
     const id = draft.provider || defaults?.provider || "";
     const [models] = useRead(
       () => (id ? setup.models(id) : Promise.resolve([] as PiModel[])),
-      id,
+      setup.modelsKey(id, listing.value),
     );
     const configChanged = JSON.stringify(draft) !== JSON.stringify(saved);
     const changed = configChanged || Boolean(settingsHost?.pendingSave);

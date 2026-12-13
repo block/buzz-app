@@ -386,7 +386,8 @@ it("signs in to a provider in Pi's own sign-in, answering its questions here", a
 });
 
 it("refreshes the open model picker after a Databricks sign-in", async () => {
-  const pi = fakePi();
+  const fail: Record<string, string> = {};
+  const pi = fakePi(fail);
   pi.providers.push({
     id: "databricks",
     name: "Databricks",
@@ -417,6 +418,12 @@ it("refreshes the open model picker after a Databricks sign-in", async () => {
   await within(dialog).findByText("Databricks is set up in Pi.");
   await choose("Model", "GPT X");
   expect(modelPicker(within(dialog))).toHaveTextContent("GPT X");
+  // Returning to an unchanged sign-in keeps the loaded models, even offline.
+  fail.models = "offline";
+  await act(async () => {
+    fireEvent.focus(window);
+  });
+  await choose("Model", "GPT X");
 });
 
 it("cancels a sign-in, and offers it again", async () => {

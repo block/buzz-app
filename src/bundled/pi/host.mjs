@@ -1336,11 +1336,12 @@ export function databricksProvider() {
     },
     models: [
       // Its Claude endpoint takes no eager tool input streaming, one effort a
-      // request and no inline tool additions (#4415).
+      // request, no inline tool additions (#4415) and no model fallbacks.
       ...models("anthropic", {
         supportsEagerToolInputStreaming: false,
         supportsMidConvoEffort: false,
         supportsMidConvoToolChanges: false,
+        allowedFallbackModels: [],
       }),
       ...models("openai"),
     ],

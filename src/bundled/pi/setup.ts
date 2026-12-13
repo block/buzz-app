@@ -60,6 +60,8 @@ export function runsAt(levels: readonly string[], level: string) {
 export class PiSetup {
   private readonly listed = new Map<string, Promise<readonly PiModel[]>>();
 
+  private workspaceRevision = 0;
+
   constructor(private readonly pi: Pick<Pi, "request" | "signIn">) {}
 
   /** Pi's providers and settings as they are now, which the `pi` command
@@ -71,6 +73,14 @@ export class PiSetup {
   /** What Pi's settings pick now, which the `pi` command changes. */
   defaults(): Promise<Providers["defaults"]> {
     return this.pi.request<Providers["defaults"]>("defaults");
+  }
+
+  /** Focus refreshes provider metadata. Only a change in sign-in should
+   * invalidate a workspace listing already on screen. */
+  modelsKey(id: string, providers?: Providers) {
+    if (id !== "databricks") return id;
+    const provider = providers?.providers.find((item) => item.id === id);
+    return JSON.stringify([id, provider?.configured, this.workspaceRevision]);
   }
 
   /** A provider's models, from Pi's catalog. */
@@ -90,12 +100,12 @@ export class PiSetup {
           })),
         ),
       );
-    // A workspace's endpoints and grants can change between picker opens.
-    if (id === "databricks") return listing;
     this.listed.set(id, listing);
-    listing.catch(() => {
+    const clear = () => {
       if (this.listed.get(id) === listing) this.listed.delete(id);
-    });
+    };
+    // Share concurrent reads, but check the workspace again on the next open.
+    void listing.then(id === "databricks" ? clear : undefined, clear);
     return listing;
   }
 
@@ -106,8 +116,12 @@ export class PiSetup {
 
   /** Signs in to a provider with Pi's own sign-in, which `signIn` answers.
    * The sign-in is saved in Pi, as the `pi` command's /login saves it. */
-  signIn(id: string, signIn: SignIn) {
-    return this.pi.signIn(id, signIn);
+  async signIn(id: string, signIn: SignIn) {
+    await this.pi.signIn(id, signIn);
+    if (id === "databricks") {
+      this.listed.delete(id);
+      this.workspaceRevision++;
+    }
   }
 
   /** Asks the model for one short reply, without tools. */

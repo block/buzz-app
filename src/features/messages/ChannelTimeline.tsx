@@ -1441,7 +1441,8 @@ function Timeline({
       if (readFromStart.current) {
         if (
           !follow.current &&
-          element.scrollHeight - element.clientHeight - element.scrollTop > 1
+          // The latest message's end, before any sheet's extra room.
+          latestScrollTop(element) - element.scrollTop > 1
         )
           position.bottom = false;
         else readFromStart.current = false;

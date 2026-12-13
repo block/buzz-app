@@ -81,6 +81,10 @@ function fakePi(
           providers: providers.map((item) => ({ ...item })),
           defaults,
         };
+      if (method === "models" && params.provider === "databricks")
+        return providers.find((item) => item.id === "databricks")?.configured
+          ? MODELS.openai
+          : MODELS.anthropic;
       if (method === "models") return MODELS[params.provider ?? ""] ?? [];
       if (method === "login") {
         const index = providers.findIndex(
@@ -136,6 +140,7 @@ function fakePi(
   return {
     request: request as unknown as Host["request"],
     signIn: vi.fn(signIn),
+    providers,
     calls: request,
     finish,
     answers,
@@ -378,6 +383,40 @@ it("signs in to a provider in Pi's own sign-in, answering its questions here", a
     await within(dialog).findByText("GitHub Copilot is set up in Pi."),
   ).toBeVisible();
   expect(pi.signIn).toHaveBeenCalledWith("copilot", expect.anything());
+});
+
+it("refreshes the open model picker after a Databricks sign-in", async () => {
+  const pi = fakePi();
+  pi.providers.push({
+    id: "databricks",
+    name: "Databricks",
+    key: false,
+    signsIn: true,
+  });
+  created(pi);
+  const user = userEvent.setup();
+  const dialog = await openChoices();
+  await waitFor(() =>
+    expect(
+      within(dialog).getByRole("combobox", { name: "Provider" }),
+    ).toBeEnabled(),
+  );
+  await choose("Provider", "Databricks");
+  await user.click(
+    within(dialog).getByRole("button", { name: "Sign in to Databricks" }),
+  );
+  await user.type(
+    await within(dialog).findByLabelText("Enterprise domain"),
+    "example.org{Enter}",
+  );
+  await user.type(
+    await within(dialog).findByLabelText("Token"),
+    "fixture{Enter}",
+  );
+  pi.finish.resolve();
+  await within(dialog).findByText("Databricks is set up in Pi.");
+  await choose("Model", "GPT X");
+  expect(modelPicker(within(dialog))).toHaveTextContent("GPT X");
 });
 
 it("cancels a sign-in, and offers it again", async () => {

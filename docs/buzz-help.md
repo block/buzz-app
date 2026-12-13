@@ -409,7 +409,10 @@ if that desktop app is up and running.
 - **A Pi agent's provider** is set in **Provider and model**. A provider that
   signs in, such as GitHub Copilot or Databricks, has a **Sign in** button
   there: Buzz asks its questions and opens your browser. Keys and sign-ins are
-  saved in Pi's own settings, shared with the `pi` command.
+  saved in Pi's own settings, shared with the `pi` command. After Databricks
+  sign-in, Pi lists supported Claude and GPT endpoints you can query in that
+  workspace. If the workspace list is unavailable, Pi shows its built-in
+  choices. Use **Test connection** to check a model.
 - **Marketplace**: **Agents → Marketplace** lists agents others shared, with
   who shared each. Its search finds them by name, who shared them, or what
   they do.

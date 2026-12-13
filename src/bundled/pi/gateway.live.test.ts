@@ -261,6 +261,35 @@ for(const model of [models.getModel('faux','faux-1'),models.getModel('google','g
  assert.match((await ask(routeModels(own,admitted({databricks:DATABRICKS}),()=>{}),{...carbon,baseUrl:''})).errorMessage,/has no valid base URL/);
  assert.equal(requests.length,from+4);
  requests.length=from;}
+// The signed-in picker lists accessible models across pages, including a
+// newly supported Pi model. A successful empty workspace stays empty.
+{
+ const credential={type:'oauth',host:'https://workspace.example.org',access:'test',refresh:'fixture',expires:Date.now()+3600000};
+ const own=builtinModels({credentials:{read:async()=>credential,modify:async(_,change)=>change(credential)}});
+ own.setProvider(databricksProvider());
+ const picker=start(undefined,{models:own});
+ const list=async()=> (await picker.rpc('models',{provider:'databricks'})).map(model=>model.id);
+ const previous=globalThis.fetch;
+ const endpoint={name:'databricks-gpt-5-5',endpoint_type:'FOUNDATION_MODEL_API',task:'llm/v1/chat',state:{ready:'READY'},permission_level:'CAN_QUERY'};
+ let endpoints=[endpoint,{...endpoint,name:'databricks-gpt-5',permission_level:'CAN_VIEW'},
+  {...endpoint,name:'databricks-gpt-5-4',config:{served_entities:[{foundation_model:{api_types:['openai/v1/chat/completions']}}]}},
+  {...endpoint,name:'databricks-gpt-5-mini',state:{ready:'NOT_READY'}},
+  {...endpoint,name:'databricks-gpt-5-nano',capabilities:{function_calling:false}}];
+ globalThis.fetch=async(url,init)=>{
+  if (String(url)===credential.host+'/api/2.0/serving-endpoints?page_token=more')
+    return Response.json({endpoints:[{...endpoint,name:'databricks-gpt-5-4-pro',permission_level:'CAN_MANAGE'}]});
+  assert.equal(String(url),credential.host+'/api/2.0/serving-endpoints');
+  assert.equal(new Headers(init.headers).get('authorization'),'Bearer test');
+  return Response.json({endpoints,next_page_token:endpoints.length?"more":undefined});
+ };
+ try {
+  assert.deepEqual((await list()).sort(),['databricks-gpt-5-4-pro',endpoint.name]);
+  endpoints=[];
+  assert.deepEqual(await list(),[]);
+  globalThis.fetch=async()=>new Response(null,{status:503});
+  assert.ok((await list()).includes(endpoint.name));
+ } finally {globalThis.fetch=previous;await picker.stop();}
+}
  // 5. The bundled Databricks provider's own models take the same pass-through:
  // each protocol's workspace path once under the root, the gateway's key in
  // place of its sign-in, no 'store' on Responses and no eager tool streaming

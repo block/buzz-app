@@ -1050,44 +1050,53 @@ export class AuthFile {
   }
 }
 
-/** Pi's models whose Databricks endpoint, `databricks-<id>` with `.` as `-`,
- * a tested workspace serves. Another may serve fewer, and bill other than
- * Pi's list. */
-const DATABRICKS_MODELS = new Set([
-  "claude-fable-5",
-  "claude-fable-5-1",
-  "claude-haiku-4-5",
-  "claude-haiku-5-5",
-  "claude-opus-4-5",
-  "claude-opus-4-6",
-  "claude-opus-4-7",
-  "claude-opus-4-8",
-  "claude-opus-5",
-  "claude-opus-5-5",
-  "claude-sonnet-4-5",
-  "claude-sonnet-4-6",
-  "claude-sonnet-5",
-  "claude-sonnet-5-5",
-  "gpt-5",
-  "gpt-5-mini",
-  "gpt-5-nano",
-  "gpt-5.1",
-  "gpt-5.2",
-  "gpt-5.3-codex",
-  "gpt-5.4",
-  "gpt-5.4-mini",
-  "gpt-5.4-nano",
-  "gpt-5.5",
-  "gpt-5.5-pro",
-  "gpt-5.6-luna",
-  "gpt-5.6-sol",
-  "gpt-5.6-terra",
-  "gpt-6-astra",
-  "gpt-6-luna",
-  "gpt-6-sol",
-  "gpt-6.1-sol",
-  "gpt-6.1-terra",
-]);
+/** Discover a signed-in workspace's queryable endpoints. Keep the complete
+ * protocol catalog for saved agents and for gateway runs without a workspace
+ * login. A successful empty list is authoritative. */
+async function workspaceModels(models, catalog) {
+  const signal = AbortSignal.timeout(10_000);
+  const resolved = await models.getAuth("databricks", { signal });
+  if (!resolved) return catalog;
+  const { baseUrl, headers } = resolved.auth;
+  const url = new URL("/api/2.0/serving-endpoints", baseUrl);
+  const available = new Map();
+  const pages = new Set();
+  while (true) {
+    const response = await fetch(url, { headers, signal, redirect: "error" });
+    if (!response.ok)
+      throw new Error(`Databricks model list failed (HTTP ${response.status})`);
+    const { endpoints = [], next_page_token: next } = await response.json();
+    for (const endpoint of endpoints) {
+      if (
+        endpoint.endpoint_type === "FOUNDATION_MODEL_API" &&
+        endpoint.state?.ready === "READY" &&
+        ["CAN_QUERY", "CAN_MANAGE"].includes(endpoint.permission_level) &&
+        endpoint.task === "llm/v1/chat" &&
+        endpoint.capabilities?.function_calling !== false
+      )
+        available.set(endpoint.name, endpoint);
+    }
+    if (!next) break;
+    if (pages.has(next)) throw new Error("Databricks repeated a model page");
+    pages.add(next);
+    url.searchParams.set("page_token", next);
+  }
+  return catalog.filter((model) => {
+    const endpoint = available.get(model.id);
+    if (!endpoint) return false;
+    const foundation = endpoint.config?.served_entities?.find(
+      (entity) => entity.foundation_model,
+    )?.foundation_model;
+    const apis = foundation?.api_types;
+    if (!apis?.length) return true;
+    return apis.includes(
+      model.api === "anthropic-messages"
+        ? "anthropic/v1/messages"
+        : "openai/v1/responses",
+    );
+  });
+}
+
 /** The Databricks CLI's OAuth app, which returns to any loopback port. */
 const DATABRICKS_CLI = "databricks-cli";
 /** How long a Databricks sign-in waits for the browser. */
@@ -1288,7 +1297,13 @@ const withoutStore = (options) => ({
 export function databricksProvider() {
   const models = (provider, compat) =>
     getBuiltinModels(provider)
-      .filter((model) => DATABRICKS_MODELS.has(model.id))
+      .filter(
+        (model) =>
+          Object.hasOwn(DATABRICKS_PATHS, model.api) &&
+          (provider === "anthropic"
+            ? model.id.startsWith("claude-")
+            : model.id.startsWith("gpt-")),
+      )
       .map((model) => ({
         ...model,
         id: `databricks-${model.id.replaceAll(".", "-")}`,
@@ -2977,8 +2992,17 @@ export function serve({
     defaults() {
       return piDefaults(dir);
     },
-    models({ provider }) {
-      return models.getModels(provider).map((model) => ({
+    async models({ provider }) {
+      let catalog = models.getModels(provider);
+      if (
+        !protectedAgent &&
+        models.getProvider(provider)?.auth.oauth?.login === databricksLogin
+      ) {
+        // A package can replace the bundled provider. Only the bundled
+        // provider knows how to list a Databricks workspace's endpoints.
+        catalog = await workspaceModels(models, catalog).catch(() => catalog);
+      }
+      return catalog.map((model) => ({
         id: model.id,
         name: model.name,
         thinking: getSupportedThinkingLevels(model),

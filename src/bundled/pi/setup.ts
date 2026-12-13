@@ -90,6 +90,8 @@ export class PiSetup {
           })),
         ),
       );
+    // A workspace's endpoints and grants can change between picker opens.
+    if (id === "databricks") return listing;
     this.listed.set(id, listing);
     listing.catch(() => {
       if (this.listed.get(id) === listing) this.listed.delete(id);

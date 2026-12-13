@@ -105,7 +105,7 @@ type Read<T> = (
   | { status: "loading"; value?: T }
   | { status: "ready"; value: T }
   | { status: "error"; error: string; value?: T }
-) & { scope?: string };
+) & { scope?: string | Provider };
 
 /** `read()` as it settles, read again when `key` changes or on `retry`, which
  * abort the one before, and with `focus` when the window gets focus. A value
@@ -113,7 +113,7 @@ type Read<T> = (
  * that read fails. */
 function useRead<T>(
   read: (signal: AbortSignal) => Promise<T>,
-  key: string,
+  key: string | Provider,
   scope = key,
   focus = false,
 ) {
@@ -255,7 +255,8 @@ export function createTabs({
     const provider = providers?.providers.find((item) => item.id === id);
     const [models] = useRead(
       () => (id ? setup.models(id) : Promise.resolve([] as PiModel[])),
-      id,
+      // A fresh provider listing follows sign-in, including workspace changes.
+      id === "databricks" && provider ? provider : id,
     );
     const named = (key: string | undefined) =>
       providers?.providers.find((item) => item.id === key)?.name ?? key;

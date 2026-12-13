@@ -394,6 +394,21 @@ it("the host ignores a listed DM: an agent's messages there count as usual", asy
   expect(h.session.quietAgentEvent(inDm)).toBe(false);
 });
 
+it("a DM identified after its agent messages arrived counts them again", async () => {
+  const h = setup();
+  await h.profiles();
+  h.lists.add("example-ci", [{ channelId: "dm" }]);
+  // Membership first; the channel's type arrives later.
+  h.emit([roster(h.relay, "dm", [h.viewer.pubkey, h.agent.pubkey])]);
+  const said = message(h.agent, "dm", "status", 11);
+  h.emit([said]);
+  h.count("dm");
+  h.emit([metadata(h.relay, "dm", "DM", 1_700_000_000, [["t", "dm"]])]);
+  await flush();
+  expect(h.count("dm")).toBe(1);
+  expect(h.session.quietAgentEvent(said)).toBe(false);
+});
+
 it("a counted mention keeps counting when its list goes, and a quiet one stays quiet", async () => {
   const h = setup();
   await h.profiles();

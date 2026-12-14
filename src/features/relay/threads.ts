@@ -1030,38 +1030,28 @@ export function createThreadView({
       /^[0-9a-f]{64}$/.test(openedRoot)
         ? openedRoot
         : undefined;
-    let early:
-      | {
-          root: string;
-          rootRead: ReturnType<typeof readRoot>;
-          window: ReturnType<typeof readWindow>;
-          before: Set<string>;
+    const early = hinted
+      ? {
+          root: hinted,
+          rootRead: readRoot(hinted, true),
+          window: readWindow(hinted, true),
+          // Replies the view already had, as opposed to ones live traffic
+          // brought while these reads were out.
+          before: new Set(remoteIds),
         }
-      | undefined;
+      : undefined;
+    early?.rootRead.catch(() => undefined);
+    early?.window.catch(() => undefined);
     try {
       if (exact && replace) {
         const revision = selectionRevision;
         const selectedId = messageId;
         const anchor = subthreadId ?? selectedId;
-        const anchorRead = readTarget(
+        const anchorResult = await readTarget(
           anchor,
           owned,
           branchOpening?.sourceThreadId,
         );
-        // Sent after the target's reads, so a busy reader serves those first.
-        if (hinted) {
-          early = {
-            root: hinted,
-            rootRead: readRoot(hinted, true),
-            window: readWindow(hinted, true),
-            // Replies the view already had, as opposed to ones live traffic
-            // brought while these reads were out.
-            before: new Set(remoteIds),
-          };
-          early.rootRead.catch(() => undefined);
-          early.window.catch(() => undefined);
-        }
-        const anchorResult = await anchorRead;
         if (!active()) return;
         if (anchorResult !== "selected" && revision === selectionRevision) {
           // The relay answered without a message opened as its own thread's

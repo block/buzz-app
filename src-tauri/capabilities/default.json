@@ -195,7 +195,5 @@
     "allow-update-channels",
     "allow-update-channel-check"
   ],
-  "webviews": [
-    "main"
-  ]
+  "webviews": ["main"]
 }

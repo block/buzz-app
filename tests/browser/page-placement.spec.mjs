@@ -11,11 +11,7 @@ import {
 // Browser-only boundaries: painted focus, native insets, resize geometry, and
 // real App wiring between Messages, Solo chats and the pages listed in its
 // sidebar. Contract matrices stay in RTL.
-test.use({
-  video: "on",
-  pluginFixtures: true,
-  enabledPlugins: ["buzz.drafts-and-sent"],
-});
+test.use({ pluginFixtures: true, enabledPlugins: ["buzz.drafts-and-sent"] });
 
 test("dropping outside All plugins leaves pins alone", async ({
   page,

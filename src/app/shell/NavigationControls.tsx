@@ -142,6 +142,7 @@ function InlineControl({
 }
 
 const overflowLabel = "More plugin controls";
+const toolbarOrder = new Intl.Collator("en", { numeric: true });
 
 function OverflowControls({
   entries,
@@ -218,8 +219,10 @@ export function PluginNavigationControls({
   const snapshot = useSyncExternalStore(controls.subscribe, controls.snapshot);
   const entries = useMemo(
     () =>
-      [...snapshot].sort((a, b) =>
-        a.key.localeCompare(b.key, "en", { numeric: true }),
+      [...snapshot].sort(
+        (a, b) =>
+          toolbarOrder.compare(a.key, b.key) ||
+          a.key.localeCompare(b.key, "en"),
       ),
     [snapshot],
   );

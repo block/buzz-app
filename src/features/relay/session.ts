@@ -1553,8 +1553,11 @@ export function createRelaySession(
     if (added) for (const listener of [...dmListeners]) listener();
   };
   readDms();
+  // A type or metadata change is a list change; preview-only traffic is not.
   if (quietAgents)
-    stopActivityQuiet.push(channels.queries.subscribeList(readDms));
+    stopActivityQuiet.push(
+      channels.queries.subscribeList(readDms, { traffic: false }),
+    );
   retainedChannelEvent = channels.retainedEvent;
   retainedChannelRevision = channels.retainedRevision;
   retainedChannelEvents = channels.retainedEvents;

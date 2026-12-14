@@ -8,7 +8,7 @@ import {
   composerCodeBlockExit,
   toggleComposerBlock,
 } from "./composer-blocks";
-import { composerJoinBackward, composerJoinForward } from "./composer-lines";
+import { composerJoinBackward, composerJoinForward } from "./composer-joins";
 import {
   projectComposerDocument,
   composerSchema as schema,

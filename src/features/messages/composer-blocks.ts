@@ -1,5 +1,6 @@
 import {
-  type EditorState,
+  type Command,
+  EditorState,
   AllSelection,
   Selection,
   TextSelection,
@@ -27,18 +28,45 @@ import {
   type NodeType,
   type ResolvedPos,
 } from "prosemirror-model";
-import {
-  apply,
-  blockSelection,
-  isolateLines,
-  splitSelectedLines,
-} from "./composer-lines";
+import { isolateLines, splitSelectedLines } from "./composer-lines";
 import {
   composerSchema as schema,
   projectComposerDocument,
 } from "./composer-document";
 import type { BlockFormat } from "./composer-dom";
 import type { ComposerMarkdownMode } from "./composer-markdown";
+
+/** The selection a block toggle formats. One ending at the very start of a
+ * line with text selects none of it, so it ends with the line before, or just
+ * past a table there, which holds no caret. */
+function blockSelection(doc: EditorNode, current: Selection): Selection {
+  // Select all is the text from the first caret to the last, as a toggle uses.
+  const selection =
+    current instanceof AllSelection
+      ? TextSelection.between(
+          Selection.atStart(doc).$from,
+          Selection.atEnd(doc).$to,
+        )
+      : current;
+  if (selection.empty) return selection;
+  const source = projectComposerDocument(doc);
+  const start = source.source(selection.from),
+    end = source.source(selection.to);
+  const text = source.draft.text;
+  // An empty line holds no text to leave out, so reaching it selects it whole.
+  const empty = end === text.length || text[end] === "\n";
+  if (end <= start || text[end - 1] !== "\n" || empty) return selection;
+  const table = source.tables.find((table) => table.end === end - 1);
+  const to = table
+    ? table.to
+    : Math.max(selection.from, source.position(end - 1, -1));
+  const backward = selection.anchor > selection.head;
+  return TextSelection.create(
+    doc,
+    backward ? to : selection.from,
+    backward ? selection.from : to,
+  );
+}
 
 /** The block formats a toggle would turn off: the formats of the lines it
  * would format. */
@@ -79,6 +107,21 @@ function formatsAt(doc: EditorNode, current: Selection): BlockFormat[] {
       active.push(name as BlockFormat);
   }
   return active;
+}
+
+/** Use native ProseMirror block commands, composing their steps into the same
+ * transaction as token expansion/selection isolation. No second history owner. */
+export function apply(tr: Transaction, command: Command) {
+  const state = EditorState.create({
+    doc: tr.doc,
+    selection: tr.selection,
+    storedMarks: tr.storedMarks,
+  });
+  return command(state, (next) => {
+    for (const step of next.steps) tr.step(step);
+    tr.setSelection(next.selection.getBookmark().resolve(tr.doc));
+    if (next.storedMarksSet) tr.setStoredMarks(next.storedMarks);
+  });
 }
 
 /** Wrap the selected blocks in a list or quote of `type`. A list or quote
@@ -562,8 +605,8 @@ function breakListItem(tr: Transaction) {
       caret.node(-1).type === item &&
       caret.node(-1).attrs.checked === true
     ) {
-      // Splitting inherits attributes, including for a caret in the middle
-      // of the label. Only the original task keeps its completion state.
+      // ProseMirror copies the checkmark when it splits a task. Only the
+      // original task should stay checked.
       const itemStart = caret.before(-1);
       const splitAtStart =
         $from.parent.content.size > 0 &&
@@ -590,41 +633,51 @@ export function inListParagraph($pos: ResolvedPos) {
   );
 }
 
+function insertListRun(
+  tr: Transaction,
+  lines: string[],
+  marks: readonly Mark[],
+) {
+  const { list_item, paragraph } = schema.nodes;
+  const items = lines.map((line) =>
+    list_item.create(
+      null,
+      paragraph.create(null, line ? schema.text(line, marks) : null),
+    ),
+  );
+  // Keeping both ends of the pasted list open lets the first and last items
+  // merge with the text on either side of the cursor.
+  tr.replaceSelection(new Slice(Fragment.fromArray(items), 2, 2));
+}
+
 export function insertListLines(
   tr: Transaction,
   text: string,
   marks: readonly Mark[],
 ) {
   tr.deleteSelection();
-  const { list_item, paragraph } = schema.nodes;
   const lines = text.split("\n");
-  for (let i = 0; i < lines.length; i++) {
-    if (!inListParagraph(tr.selection.$from)) {
-      const rest = lines.slice(i).join("\n");
+  let start = 0;
+  while (start < lines.length) {
+    const { $from } = tr.selection;
+    if (!inListParagraph($from)) {
+      const rest = lines.slice(start).join("\n");
       if (rest) tr.replaceSelectionWith(schema.text(rest, marks), false);
       return true;
     }
-    // Batch consecutive items into one open slice. At an empty line, Enter
-    // decides whether to split, outdent a nested item or exit the list.
-    const start = i;
-    if (lines[i] || tr.selection.$from.parent.content.size) {
-      while (lines[i + 1]) i++;
+
+    // We can paste consecutive items together. On an empty item, Enter moves
+    // up one level or exits the list.
+    const line = lines[start];
+    let end = start + 1;
+    if (line || $from.parent.content.size) {
+      while (lines[end]) end++;
     }
-    if (i > start) {
-      const items = lines
-        .slice(start, i + 1)
-        .map((line) =>
-          list_item.create(
-            null,
-            paragraph.create(null, line ? schema.text(line, marks) : null),
-          ),
-        );
-      tr.replaceSelection(new Slice(Fragment.fromArray(items), 2, 2));
-    } else {
-      const line = lines[i];
-      if (line) tr.replaceSelectionWith(schema.text(line, marks), false);
-    }
-    if (i + 1 < lines.length && !breakListItem(tr)) return false;
+    if (end > start + 1) insertListRun(tr, lines.slice(start, end), marks);
+    else if (line) tr.replaceSelectionWith(schema.text(line, marks), false);
+
+    if (end < lines.length && !breakListItem(tr)) return false;
+    start = end;
   }
   return true;
 }

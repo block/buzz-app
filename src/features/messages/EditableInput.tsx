@@ -74,6 +74,7 @@ import {
 import { ComposerSkillChip } from "./ComposerSkillChip";
 import {
   activeBlockFormats,
+  apply,
   toggleComposerBlock,
   composerBlockLineBreak,
   inListParagraph,
@@ -84,11 +85,7 @@ import {
   composerFenceDelimiters,
   composerPrefixDelimiters,
 } from "./composer-blocks";
-import {
-  apply,
-  composerJoinBackward,
-  composerJoinForward,
-} from "./composer-lines";
+import { composerJoinBackward, composerJoinForward } from "./composer-joins";
 import { composerLinkLabel } from "./composer-link-label";
 import {
   applyComposerInlineInput,
@@ -2619,20 +2616,14 @@ export function EditableInput({
       }
       return null;
     };
-    const joinAtBoundary = (backspace: boolean) => {
-      const join =
-        current.current.markdownMode === "chat"
-          ? backspace
-            ? composerJoinBackward
-            : composerJoinForward
-          : backspace
-            ? joinBackward
-            : joinForward;
-      return join(
-        editor.state,
-        (tr) => editor.dispatch(closeHistory(tr)),
-        editor,
-      );
+    const dispatchEdit = (tr: Transaction) => editor.dispatch(closeHistory(tr));
+    const joinAtBoundary = (backward: boolean) => {
+      if (current.current.markdownMode === "chat") {
+        const join = backward ? composerJoinBackward : composerJoinForward;
+        return join(editor.state, dispatchEdit, editor);
+      }
+      const join = backward ? joinBackward : joinForward;
+      return join(editor.state, dispatchEdit, editor);
     };
     editor = new EditorView(
       { mount: mount.current },
@@ -3031,12 +3022,7 @@ export function EditableInput({
           if (event.key === "Backspace" || event.key === "Delete") {
             const backspace = event.key === "Backspace";
             if (!editable()) return false;
-            if (
-              deleteSelection(editor.state, (tr) =>
-                editor.dispatch(closeHistory(tr)),
-              )
-            )
-              return true;
+            if (deleteSelection(editor.state, dispatchEdit)) return true;
             if (event.altKey || primary) return false;
             if (selectAdjacentTable(backspace)) return true;
             adjacent(backspace, false, false);
@@ -3215,12 +3201,10 @@ export function EditableInput({
               const single =
                 inputType === "deleteContentBackward" ||
                 inputType === "deleteContentForward";
-              // Native deletion can arrive without a keydown.
+              // A deletion can trigger beforeinput without a keydown event.
               if (
                 canEdit &&
-                (deleteSelection(editor.state, (tr) =>
-                  editor.dispatch(closeHistory(tr)),
-                ) ||
+                (deleteSelection(editor.state, dispatchEdit) ||
                   selectAdjacentTable(backward) ||
                   (chat && single && joinAtBoundary(backward)))
               ) {

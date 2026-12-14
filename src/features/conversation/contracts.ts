@@ -489,7 +489,8 @@ export type GutterMark = Readonly<{
   id: string;
   title: string;
   matches(message: ChannelMessage): boolean;
-  /** The host draws the kind badge on single marks and in hover rows. */
+  /** The host draws the kind badge on single marks, in hover rows and on the
+   * message's thread-title line. */
   badge: ComponentType<{ className?: string }>;
   /** Opens a matching thread from a hover-card row, a title line in the
    * expanded tray, or a Command/Control-click on a single mark. A plain click

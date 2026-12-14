@@ -105,6 +105,11 @@ import referenceStyles from "../../shared/InlineReference.module.css";
 import { MessageCard, useMessageRenderer } from "../conversation/MessageBody";
 import { TargetOpenerProvider, WithTargetOpener } from "../conversation/opener";
 import { InlineText } from "../conversation/InlineText";
+import {
+  GutterMarkBadge,
+  matchingGutterMark,
+  useGutterMarks,
+} from "../conversation/GutterMark";
 import type {
   ConversationExtensions,
   ConversationKind,
@@ -152,7 +157,6 @@ import {
   FlagIcon,
   ListBulletsIcon,
   PinIcon,
-  ThreadIcon,
 } from "../../shared/design-system/icons";
 import { OpenPinnedMessagesContext, usePinnedMessages } from "./use-pins";
 import {
@@ -2715,6 +2719,11 @@ function ThreadTitleRow(props: MessageRowProps) {
   );
   const bodyTitle = threadTitleText(row.content);
   const title = bodyTitle || threadTitleText(row.content, row.attachments);
+  // The line shows the kind badge its gutter mark and hover row show.
+  const mark = matchingGutterMark(
+    useGutterMarks(props.extensions?.gutterMarks),
+    row,
+  );
   const attachmentCount = row.attachments.length;
   const attachmentNotice =
     bodyTitle && attachmentCount
@@ -2786,10 +2795,12 @@ function ThreadTitleRow(props: MessageRowProps) {
               <span className={styles.relayedName} aria-hidden="true">
                 {name}
               </span>
-              <ThreadIcon
-                className={styles.threadTitleIcon}
-                aria-hidden="true"
-              />
+              <span className={styles.threadTitleBadge} aria-hidden="true">
+                <GutterMarkBadge
+                  mark={mark}
+                  className={styles.threadTitleIcon}
+                />
+              </span>
               <span className={styles.threadTitleText} aria-hidden="true">
                 {props.extensions && bodyTitle ? (
                   <InlineText

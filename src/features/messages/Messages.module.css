@@ -4965,6 +4965,9 @@ html[data-keyboard-navigation]
 }
 /* A thread title's line: its title gives up room first, so who started it,
    its summary and the time stay readable. */
+.threadTitleBadge {
+  display: contents;
+}
 .threadTitleIcon {
   flex: none;
   inline-size: var(--space-4);

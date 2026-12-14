@@ -684,6 +684,55 @@ it("renders the signed whole-thread total rather than only direct replies", () =
   expect(html).toContain('aria-label="View thread: 3 replies"');
   expect(html).toContain("3 replies</span>");
 });
+it("draws the matching gutter mark's badge on a thread-title line", () => {
+  const title = {
+    ...row,
+    content: "Fix the login test",
+    threadTitle: true as const,
+  };
+  const none = [] as const;
+  const empty = { snapshot: () => none, subscribe: () => () => {} };
+  const TaskBadge = ({ className }: { className?: string }) => (
+    <svg data-testid="task-badge" className={className} />
+  );
+  const marks = [
+    {
+      id: "task",
+      key: "example/task",
+      pluginId: "example",
+      revision: "one",
+      title: "Task",
+      matches: (message: { content: string }) =>
+        message.content === "Fix the login test",
+      badge: TaskBadge,
+    },
+  ];
+  const extensions = {
+    inline: empty,
+    tools: empty,
+    gutterMarks: { snapshot: () => marks, subscribe: () => () => {} },
+  };
+  const props = {
+    profile: { name: "Alex" },
+    media: () => undefined,
+    onOpenLink: () => false,
+    day: false,
+    retry: undefined,
+    onOpenThread: () => {},
+    extensions,
+  };
+  try {
+    const { rerender } = renderDom(<MessageRow row={title} {...props} />);
+    expect(screen.getByTestId("task-badge")).toBeInTheDocument();
+    // A title no mark claims keeps the thread badge.
+    rerender(
+      <MessageRow row={{ ...title, content: "Another title" }} {...props} />,
+    );
+    expect(screen.queryByTestId("task-badge")).toBeNull();
+  } finally {
+    cleanup();
+  }
+});
 it("draws a thread-title root as one line that opens its thread, and in full in the thread", async () => {
   const open = vi.fn();
   const title = {

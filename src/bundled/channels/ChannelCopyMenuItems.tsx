@@ -1,12 +1,12 @@
 import { buzzOpenUrl } from "../../features/navigation/buzz-links";
-import { LinkIcon } from "../../shared/design-system/icons";
+import { CopyIcon, LinkIcon } from "../../shared/design-system/icons";
 import { MenuIcon, MenuItem } from "../../shared/design-system/ui/Menu";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { writeClipboardText } from "../../shared/clipboard";
 
 /** Copies the community's HTTPS `/open/channel` link when its origin is known,
  * falling back to the `buzz://channel` form otherwise. */
-export function ChannelCopyLinkMenuItem({
+function ChannelCopyLinkMenuItem({
   channelId,
   communityOrigin,
 }: {
@@ -30,5 +30,44 @@ export function ChannelCopyLinkMenuItem({
       </MenuIcon>
       Copy link
     </MenuItem>
+  );
+}
+
+export function ChannelCopyNameMenuItem({ name }: { name: string }) {
+  const notify = useToastNotification();
+  return (
+    <MenuItem
+      onClick={async () => {
+        try {
+          await writeClipboardText(name);
+          notify("Name copied.", "success");
+        } catch {
+          notify("Couldn’t copy the name.", "error");
+        }
+      }}
+    >
+      <MenuIcon>
+        <CopyIcon size={14} />
+      </MenuIcon>
+      Copy name
+    </MenuItem>
+  );
+}
+
+export function ChannelCopyMenuItems({
+  channel,
+  communityOrigin,
+}: {
+  channel: { id: string; name: string };
+  communityOrigin?: string | undefined;
+}) {
+  return (
+    <>
+      <ChannelCopyLinkMenuItem
+        channelId={channel.id}
+        communityOrigin={communityOrigin}
+      />
+      <ChannelCopyNameMenuItem name={channel.name} />
+    </>
   );
 }

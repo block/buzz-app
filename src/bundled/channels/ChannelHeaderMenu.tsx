@@ -29,6 +29,7 @@ import {
   MenuRadioItem,
 } from "../../shared/design-system/ui/Menu";
 import { ChannelLifecycleMenu } from "./ChannelLifecycleMenu";
+import { ChannelCopyNameMenuItem } from "./ChannelCopyMenuItems";
 import { lifecycleNoun } from "./ChannelLifecycleDialog";
 
 /** Entry points only: editors and the sidebar retain dialog and mutation ownership. */
@@ -229,10 +230,14 @@ function ChannelHeaderActions({
 }) {
   const menuActions = useChannelMenuActions();
   const actions = menuActions?.(channel, surface);
-  return actions?.length ? (
+  return (
     <>
       <MenuSeparator />
-      {actions}
+      {actions?.length ? (
+        actions
+      ) : (
+        <ChannelCopyNameMenuItem name={channel.name} />
+      )}
     </>
-  ) : null;
+  );
 }

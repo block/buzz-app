@@ -197,20 +197,20 @@ export function bindMessageNotifications(
         const author = () =>
           owned.quietRelayedAgent(message) ?? message.authorId;
         const senders = new Map<string, () => MessageSender | "wait">();
+        const check = (id: string) => {
+          let read = senders.get(id);
+          if (!read) {
+            read = messageSender(owned.profiles, id, viewer, () =>
+              notifications.revalidate(),
+            );
+            senders.set(id, read);
+          }
+          return read();
+        };
         // Workflow output is the community's, not an agent's.
         const sender = message.workflowOwnerId
           ? () => "person" as const
-          : () => {
-              const id = author();
-              let check = senders.get(id);
-              if (!check) {
-                check = messageSender(owned.profiles, id, viewer, () =>
-                  notifications.revalidate(),
-                );
-                senders.set(id, check);
-              }
-              return check();
-            };
+          : () => check(author());
         void notifications.admit(
           category,
           labels[category],
@@ -266,7 +266,16 @@ export function bindMessageNotifications(
             // once that no longer verifies.
             const relay = owned.quietRelayUnverified(message);
             if (relay === "lost") return false;
-            if (relay === "wait") return "wait";
+            if (relay === "wait") {
+              // An agent profile the cache dropped is read again once; still
+              // absent after that read, nothing can verify the relay.
+              const agent = message.relayedFrom;
+              return agent &&
+                !owned.profiles.snapshot().get(agent) &&
+                check(agent) === "person"
+                ? false
+                : "wait";
+            }
             // Other people's agents never alert; the viewer's own agents
             // alert unless "Messages from your agents" is off.
             const from = sender();

@@ -12,7 +12,9 @@ import {
   roster,
   signed,
   flush,
+  unsignedProfiles,
 } from "../relay/testing";
+import { PROFILE_CACHE_BASE } from "../relay/budget";
 import { eventDto } from "../relay/events";
 import { RECOVERY_DELAYS_MS } from "../relay/recovery";
 import { createHash } from "node:crypto";
@@ -1649,6 +1651,57 @@ it("a counted relay never alerts as the viewer's once its agent loses its owner 
     expect(bodies().some((body) => body?.includes("fresh"))).toBe(true),
   );
   expect(bodies().some((body) => body?.includes("relayed"))).toBe(false);
+});
+
+it("a counted relay alerts after its agent's profile leaves the cache and is read again", async () => {
+  const quiet = quietRoom();
+  const h = await setup(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    quiet.registry,
+  );
+  quiet.count();
+  const mine = keypair();
+  const attested = agentProfile(mine, h.viewer, "Mine");
+  h.emit([attested]);
+  await vi.waitFor(() =>
+    expect(h.owner.session.profiles.owner?.(mine.pubkey)).toBe(h.viewer.pubkey),
+  );
+  const relayed = message(
+    h.viewer,
+    "room",
+    "@you relayed",
+    Math.floor(Date.now() / 1000),
+    [
+      ["p", h.viewer.pubkey],
+      ["relayed-from", mine.pubkey],
+    ],
+  );
+  // Unread keeps it as the verified agent's counted mention.
+  h.emit([relayed], "replay");
+  await flush();
+  // Newer profiles push the agent's out of the cache; the relay still has it.
+  h.query.mockImplementation(async (filters) =>
+    filters.some(
+      (filter) =>
+        filter.kinds?.includes(0) && filter.authors?.includes(mine.pubkey),
+    )
+      ? [attested]
+      : [],
+  );
+  h.emit(unsignedProfiles(PROFILE_CACHE_BASE));
+  await vi.waitFor(() =>
+    expect(h.owner.session.profiles.owner?.(mine.pubkey)).toBeUndefined(),
+  );
+  h.emit([relayed], "live");
+  await vi.waitFor(() =>
+    expect(
+      h.show.mock.calls.some(([item]) => item.body?.includes("relayed")),
+    ).toBe(true),
+  );
 });
 
 it("quieting mentions cancels the viewer's relay waiting on its agent's attestation, even after counting again", async () => {

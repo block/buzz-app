@@ -83,6 +83,10 @@ key, in the same communities.
 - If a new feature fits the [plugin API](docs/plugin-authoring-guide.md),
   build it as a plugin in [buzz-plugins](https://github.com/block/buzz-plugins)
   first. Adding a plugin to this repository needs a core maintainer's agreement.
+- If the plugin API is missing a capability, propose the smallest reusable
+  host change in its own PR and name another plugin that could use it. Discuss
+  changes to shared contracts with a core maintainer early and link the
+  decision in the PR. See [Designing plugin APIs](docs/plugin-api-design.md).
 - This repository is public, and every feature must work for any community.
   Don't commit anything specific to one company, such as internal hosts, links
   or org names. Put that in a private plugin.

@@ -1075,6 +1075,24 @@ it("shows the profile picture of a person messaged from their profile and of a r
   );
 });
 
+it("follows a loaded profile without a picture over the picture a recipient was chosen with", async () => {
+  const t = setup();
+  const [person] = people;
+  if (!person) throw new Error("No person");
+  t.directMessages.people.mockResolvedValue({
+    people: [{ ...person, picture: "https://media.example/old.png" }],
+    hasMore: false,
+  });
+  t.profiles.set(person.pubkey, { name: person.name });
+  const view = t.mount();
+  await t.user.click(await screen.findByRole("option", { name: "Person 1" }));
+  const artwork = view.container.querySelector(
+    '[data-new-message-body] [title="Person 1"]',
+  );
+  expect(artwork).toBeInTheDocument();
+  expect(artwork?.querySelector("img")).toBeNull();
+});
+
 it("addresses the draft to the person it was opened from, creating the DM only on send", async () => {
   const t = setup();
   const [person] = people;

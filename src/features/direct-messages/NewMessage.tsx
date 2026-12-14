@@ -251,10 +251,10 @@ export function NewMessage({
         recipients.map((person) => {
           const current = profiles.get(person.pubkey);
           if (!current) return person;
-          const picture = current.picture ?? person.picture;
+          const { picture: _chosen, ...chosen } = person;
           return {
-            ...person,
-            ...(picture ? { picture } : {}),
+            ...chosen,
+            ...(current.picture ? { picture: current.picture } : {}),
             ...(current.verified ? {} : { name: current.name }),
           };
         }),

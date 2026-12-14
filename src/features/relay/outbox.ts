@@ -458,8 +458,6 @@ export function createOutbox(
    * since taken for recovery is lost. A retry could only confirm them, and
    * removing one never undoes its send. False when there are none. */
   let clearing: Promise<void> | undefined;
-  /** Entries another window took for recovery after this one loaded them. */
-  const shared = new Set<string>();
   const clearExpired = () => {
     if (clearing) return true;
     const cutoff = Math.floor(Date.now() / 1000) - 15 * 60;
@@ -473,7 +471,6 @@ export function createOutbox(
             (delivery === "accepted" || event.kind === 7 || !event.content) &&
             !recovery &&
             event.created_at < cutoff &&
-            !shared.has(event.id) &&
             !attempts.has(event.id) &&
             !dismissing.has(event.id) &&
             !swaps.has(event.id),
@@ -483,10 +480,14 @@ export function createOutbox(
     if (!expired.size) return false;
     clearing = persist("expired", undefined, undefined, expired)
       .catch(async () => {
-        // Storage refuses to retire a row another window has taken.
+        // Storage refuses to retire a row another window has taken for
+        // recovery. Leave it to that window, so no save here overwrites it.
         for (const item of await storage.load({ readOnly: true }))
-          if (item.recovery && expired.has(item.event.id))
-            shared.add(item.event.id);
+          if (item.recovery && expired.has(item.event.id)) {
+            storage.forget?.(item.event.id);
+            restoredReceipts.delete(item.event.id);
+            drop(item.event.id);
+          }
       })
       .catch(() => {})
       .finally(() => {

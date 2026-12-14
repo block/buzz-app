@@ -362,13 +362,22 @@ it("at the pending limit, clears expired sends that hold no unsent text", async 
   // so storage refuses any save that retires it.
   const taken = reactions[0]?.event.id;
   assert.exists(taken);
+  // Like the browser store, a save leaves rows this window forgot alone.
+  const forgotten = new Set<string>();
   const h = setup({
     load: () => structuredClone(records),
     save: (next, options) => {
       if (taken && options?.retired?.includes(taken))
         throw new Error("This save is in progress in another window.");
-      records = structuredClone(next);
+      const ids = new Set(next.map((item) => item.event.id));
+      records = structuredClone([
+        ...next,
+        ...records.filter(
+          (item) => forgotten.has(item.event.id) && !ids.has(item.event.id),
+        ),
+      ]);
     },
+    forget: (id) => forgotten.add(id),
   });
   await h.outbox.ready();
   records = records.map((item) =>
@@ -379,15 +388,20 @@ it("at the pending limit, clears expired sends that hold no unsent text", async 
   const clearing = "Clearing sends too old to retry. Try again in a moment.";
   expect(() => h.send()).toThrow(clearing);
   await flush();
-  expect(h.outbox.snapshot()).toHaveLength(256);
+  // Nothing was removed from storage. The taken row is left to its window,
+  // which frees one place; the next send at the limit clears the rest.
+  expect(records).toHaveLength(256);
+  const first = h.send();
+  await flush();
   expect(() => h.send()).toThrow(clearing);
   await flush();
   const id = h.send();
   await flush();
-  const kept = [taken, unsent.id, draft.id, recent.id, id];
+  const kept = [unsent.id, draft.id, recent.id, first, id];
   expect(h.outbox.snapshot().map((item) => item.event.id)).toEqual(kept);
-  expect(records.map((item) => item.event.id)).toEqual(kept);
-  expect(records[1]?.event.content).toBe("unsent text");
+  expect(records.map((item) => item.event.id)).toEqual([...kept, taken]);
+  expect(records[0]?.event.content).toBe("unsent text");
+  expect(records[5]?.recovery).toEqual({ key: "other", value: "window" });
 });
 it("persists before publish, restores uncertain writes without auto-sending, and retries using the same event ID", async () => {
   const storage = memoryStorage();

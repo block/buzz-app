@@ -37,7 +37,11 @@ import {
   type RecipientChannel,
   destinationLabel,
 } from "../direct-messages/RecipientPicker";
-import { recipientView, type Recipient } from "../direct-messages/usePeople";
+import {
+  recipientView,
+  withCurrentProfile,
+  type Recipient,
+} from "../direct-messages/usePeople";
 import {
   useVerifiedNames,
   withVerifiedNames,
@@ -455,7 +459,8 @@ function ForwardMessageDialog({
   const fields = useRef<HTMLDivElement>(null);
   const operation = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => operation.current?.abort(), []);
-  // Labels follow current verification, then the current profile name.
+  // Labels follow current verification, then the current profile name;
+  // avatars follow the current profile picture.
   const verified = useVerifiedNames(session, people);
   const profiles = useSyncExternalStore(
     session.profiles.subscribe,
@@ -464,12 +469,9 @@ function ForwardMessageDialog({
   const named = useMemo(
     () =>
       withVerifiedNames(
-        people.map((person) => {
-          const current = profiles.get(person.pubkey);
-          return current && !current.verified
-            ? { ...person, name: current.name }
-            : person;
-        }),
+        people.map((person) =>
+          withCurrentProfile(person, profiles.get(person.pubkey)),
+        ),
         verified,
         profiles,
       ),

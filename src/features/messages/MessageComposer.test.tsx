@@ -8694,12 +8694,12 @@ it("restores live profile avatars with one removal control per exact recipient",
     }),
   );
   expect(within(region).getAllByRole("button")).toHaveLength(1);
-  expect(h.input()).toHaveValue("@Honey @Honey @Honey ");
+  expect(h.input()).toHaveValue("@Honey ");
   expect(h.input().querySelectorAll(".inline-chip")).toHaveLength(1);
   h.submit();
   expect(h.messages.send).toHaveBeenCalledWith(
     "channel",
-    "@Honey @Honey @Honey ",
+    "@Honey ",
     [first.pubkey],
     [],
   );
@@ -10208,7 +10208,6 @@ it("ends the remembered chain at the root when the viewer's latest message tagge
   h.setRows([own("1", [first.pubkey]), own("2", []), own("3", [first.pubkey])]);
   expect(h.input()).toHaveValue("@Honey ");
   act(() => h.input().removeRecipient(first.pubkey));
-  h.fill("");
   expect(h.input()).toHaveValue("");
   h.present(false);
   h.present(true);
@@ -10377,7 +10376,6 @@ it("keeps a plugin's default out of a draft holding only an attachment", async (
   await act(() => h.owner.session.profiles.ensure([key.pubkey]));
   await waitFor(() => expect(h.input()).toHaveValue("@Honey "));
   act(() => h.input().removeRecipient(key.pubkey));
-  h.fill("");
   attachByPaste(h.input(), attachmentFile());
   await waitFor(() =>
     expect(within(h.form()).getByText("notes.txt")).toBeVisible(),
@@ -10819,25 +10817,6 @@ it("seeds an untouched thread composer from the viewer's latest message without 
   });
 });
 
-it("removing the seeded mention saves an untagged draft so reopening the thread does not reseed", () => {
-  const threadSeed = editableMessage({ mentions: [first.pubkey] });
-  const h = mount({ threadRootId: "root", threadSeed });
-  h.setProfiles(honeyAgent);
-  expect(h.input()).toHaveValue("@Honey ");
-  // Removing the chip leaves its plain text; the saved draft is what sticks.
-  removeHoney();
-  expect(h.input()).toHaveValue("@Honey ");
-  expect(screen.queryByRole("button", { name: /^Remove mention/ })).toBeNull();
-  h.retarget({ threadRootId: "other", threadSeed: undefined });
-  expect(readView("scope", "draft:channel:thread:root", "")).toMatchObject({
-    text: "@Honey ",
-    recipients: [],
-  });
-  h.retarget({ threadRootId: "root", threadSeed });
-  expect(h.input()).toHaveValue("@Honey ");
-  expect(screen.queryByRole("button", { name: /^Remove mention/ })).toBeNull();
-});
-
 it("keeps a saved thread draft over the viewer's latest mentions", () => {
   writeView("scope", "draft:channel:thread:root", "Already typed");
   const h = mount({
@@ -10922,10 +10901,12 @@ it("seeds once the agent inventory classifies the agent, and never after the com
   await waitFor(() => expect(h.input()).toHaveValue("@Honey "));
   expect(viewRevision("scope", "draft:channel:thread:root")).toBeNull();
   removeHoney();
+  // Focus returns to the draft, so typing and undo reach it.
+  expect(h.input()).toHaveFocus();
   expect(screen.queryByRole("button", { name: /^Remove mention/ })).toBeNull();
   h.setLibrary([], "idle");
   h.setLibrary([{ pubkey: first.pubkey, name: "Honey" }]);
-  expect(h.input()).toHaveValue("@Honey ");
+  expect(h.input()).toHaveValue("");
   expect(screen.queryByRole("button", { name: /^Remove mention/ })).toBeNull();
 });
 
@@ -14416,11 +14397,121 @@ it.each([undefined, "root"])(
     await h.user.click(
       screen.getByRole("button", { name: "Retry draft cleanup" }),
     );
-    expect(retired).toHaveBeenCalledExactlyOnceWith();
+    // The retried cleanup still names the send it followed.
+    expect(retired).toHaveBeenCalledExactlyOnceWith(
+      threadRootId ? "reply-id" : "channel-id",
+    );
     expect(h.onSend).toHaveBeenCalledOnce();
     expect(readView("scope", key, "")).toMatchObject({ text: "" });
   },
 );
+
+it("names a queued Solo send from the retried cleanup of the draft it cleared", async () => {
+  localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
+  const retired = vi.fn();
+  const h = mount({ onDraftSaved: retired });
+  h.setLibrary([{ pubkey: first.pubkey, name: "Honey" }]);
+  const listeners = new Set<() => void>();
+  let state = "working";
+  const snapshot = () => ({
+    status: "unavailable",
+    records: [],
+    turns: [],
+    typing: [],
+    local: [
+      {
+        agent: first.pubkey,
+        channelId: "channel",
+        messageId: "previous",
+        state,
+        scope: "scope",
+        threadRootId: "",
+        startedAt: 1,
+      },
+    ],
+  });
+  let activity = snapshot();
+  // A store snapshot keeps its identity until the store changes.
+  const channelList = {
+    status: "ready",
+    channels: [
+      {
+        id: "channel",
+        channelType: "solo",
+        creator: "viewer",
+        archived: false,
+        readOnly: false,
+      },
+    ],
+  };
+  h.retarget({
+    ownSoloConversation: true,
+    requireMention: true,
+    session: {
+      ...h.session,
+      viewer: "viewer",
+      channels: { ...h.session.channels, list: () => channelList },
+      channelWrites: {
+        refreshMembership: async () => ({
+          id: "channel",
+          members: [first.pubkey],
+        }),
+        addAgents: vi.fn(),
+      },
+      agentActivity: {
+        activate: () => () => {},
+        snapshot: () => activity,
+        subscribe: (listener: () => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      },
+    } as unknown as RelaySession,
+  });
+  act(() => {
+    h.commands().insertMention(first);
+    h.commands().insertText("Follow up");
+  });
+  await choicesLoaded();
+  await waitFor(() =>
+    expect(readView("scope", "draft:channel", "")).toMatchObject({
+      text: "@Honey Follow up",
+    }),
+  );
+  const stored = 'buzz-view.v1:["scope","draft:channel"]';
+  const setItem = Storage.prototype.setItem;
+  const fail = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key, value) {
+      if (key === stored) throw Error("no space");
+      setItem.call(this, key, value);
+    });
+  try {
+    h.submit();
+    // Queued behind the working agent, with its cleared draft unsaved.
+    await screen.findByRole("region", { name: "Queued follow-ups" });
+    await screen.findByRole("button", { name: "Retry draft cleanup" });
+    expect(h.messages.send).not.toHaveBeenCalled();
+    expect(retired).not.toHaveBeenCalled();
+    act(() => {
+      state = "done";
+      activity = snapshot();
+      for (const listener of listeners) listener();
+    });
+    await waitFor(() =>
+      expect(h.onSend).toHaveBeenCalledExactlyOnceWith("channel-id"),
+    );
+    expect(retired).not.toHaveBeenCalled();
+  } finally {
+    fail.mockRestore();
+  }
+  await h.user.click(
+    screen.getByRole("button", { name: "Retry draft cleanup" }),
+  );
+  // The cleanup names the send the queue published after the draft cleared.
+  expect(retired).toHaveBeenCalledExactlyOnceWith("channel-id");
+  expect(readView("scope", "draft:channel", "")).toMatchObject({ text: "" });
+});
 
 it.each([false, true])(
   "allows successive sends with no saved revision while writes fail (remembered agent: %s)",
@@ -14505,7 +14596,7 @@ it.each([false, true])(
         text: "",
       });
       expect(h.input()).toHaveValue(remembered ? "@Honey " : "");
-      expect(retired).toHaveBeenCalledExactlyOnceWith();
+      expect(retired).toHaveBeenCalledExactlyOnceWith("accepted");
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     } finally {
       fail.mockRestore();
@@ -20032,7 +20123,6 @@ it.each([
   await choicesLoaded();
   if (sticky) {
     act(() => h.input().removeRecipient(first.pubkey));
-    h.fill("question");
     expect(h.input()).toHaveValue("question");
   } else {
     h.submit();

@@ -102,6 +102,7 @@ import type {
   ChannelSummary,
 } from "./contracts";
 import { createChannelActivity } from "./channel-activity";
+import { sharePositions } from "./list-index";
 import {
   readSidebarPreferences,
   workspaceBaseRecord,
@@ -131,7 +132,7 @@ import {
 } from "./attachments";
 import { PRODUCT_FEEDBACK_KIND } from "./product-feedback";
 import { attemptEnded } from "./withdraw";
-import type { ReadTransport } from "./transport";
+import type { MediaSize, ReadTransport } from "./transport";
 import type {
   LiveGlobal,
   LiveProvenance,
@@ -1420,7 +1421,7 @@ export function createRelaySession(
           statuses: {
             image: (author) => {
               const url = statuses.queries.snapshot().get(author)?.emojiUrl;
-              return url && transport.media(url);
+              return url && transport.media(url, "emoji");
             },
             saved: () => statuses.saved(),
             restore: (events) => statuses.restore(events),
@@ -1571,6 +1572,7 @@ export function createRelaySession(
         projectedChannels.set(channel, next);
         return next;
       });
+      sharePositions(snapshot.channels, projected);
       activityChannelList = Object.freeze({
         ...snapshot,
         activityStatus: channelActivity.status(),
@@ -1598,9 +1600,15 @@ export function createRelaySession(
         };
       },
     }),
-    subscribeList(listener: () => void) {
-      const offChannels = channels.queries.subscribeList(listener);
-      const offActivity = channelActivity.subscribe(listener);
+    subscribeList(
+      listener: () => void,
+      options?: Readonly<{ traffic?: boolean }>,
+    ) {
+      const offChannels = channels.queries.subscribeList(listener, options);
+      const offActivity =
+        options?.traffic === false
+          ? channelActivity.subscribeSettled(listener)
+          : channelActivity.subscribe(listener);
       return () => {
         offChannels();
         offActivity();
@@ -3223,7 +3231,8 @@ export function createRelaySession(
         writes.outbox,
         canReadOwnerMentions,
         lifetime.signal,
-        channels.queries.subscribeList,
+        (listener) =>
+          channels.queries.subscribeList(listener, { traffic: false }),
         ownsMessages,
       ),
     /** Holds a conversation, or every conversation without `channelId`, in
@@ -3933,7 +3942,7 @@ export function createRelaySession(
         : undefined,
     agentMemories: memories.capability,
     archives: archives.queries,
-    media: (url: string, size?: "small", channel?: string | null) =>
+    media: (url: string, size?: MediaSize, channel?: string | null) =>
       transport?.media(url, size, channel),
     /** A plugin may request writes from this same interface when the host supports them. */
     outbox: writes?.outbox,
@@ -4348,9 +4357,12 @@ export function createRelaySession(
     } else if (state === "deferred" && rosterOwesGrants) refreshRoster(true);
     else rosterOwesGrants = false;
   }
-  const stopHintGuard = channels.queries.subscribeList(() => {
-    if (channels.queries.list().status !== "ready") dropHintConfirmations();
-  });
+  const stopHintGuard = channels.queries.subscribeList(
+    () => {
+      if (channels.queries.list().status !== "ready") dropHintConfirmations();
+    },
+    { traffic: false },
+  );
   function confirmMembershipHints(hints: readonly RelayEvent[]) {
     for (const hint of hints) {
       const destinations = hint.tags.filter(([name]) => name === "h");
@@ -5070,11 +5082,14 @@ export function createRelaySession(
   };
   const stopActivityRoster = channels.queries.subscribeList(
     refreshChannelActivity,
+    { traffic: false },
   );
   const stopActivityPreferences = sidebarPreferences.queries.subscribe(
     refreshChannelActivity,
   );
-  const stopInterests = channels.queries.subscribeList(updateInterests);
+  const stopInterests = channels.queries.subscribeList(updateInterests, {
+    traffic: false,
+  });
   updateInterests();
   refreshChannelActivity();
 

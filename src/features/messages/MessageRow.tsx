@@ -109,6 +109,11 @@ import referenceStyles from "../../shared/InlineReference.module.css";
 import { MessageCard, useMessageRenderer } from "../conversation/MessageBody";
 import { TargetOpenerProvider, WithTargetOpener } from "../conversation/opener";
 import { InlineText } from "../conversation/InlineText";
+import {
+  GutterMarkBadge,
+  matchingGutterMark,
+  useGutterMarks,
+} from "../conversation/GutterMark";
 import type {
   ConversationExtensions,
   ConversationKind,
@@ -156,7 +161,6 @@ import {
   FlagIcon,
   ListBulletsIcon,
   PinIcon,
-  ThreadIcon,
 } from "../../shared/design-system/icons";
 import { OpenPinnedMessagesContext, usePinnedMessages } from "./use-pins";
 import {
@@ -172,6 +176,7 @@ import { messageCopyLink, messageCopyText } from "./message-copy";
 import { avatarMedia, identityPicture } from "../../shared/avatar-source";
 import { useSavedThreadDraft, useThreadDraft } from "./draft-places";
 import { useMissingThreadRoot } from "./missing-thread-roots";
+import type { MediaSize } from "../relay/transport";
 import {
   channelTyping,
   useChannelTypingSubscription,
@@ -213,7 +218,7 @@ export type MessageRowProps = {
   participantProfiles?: ReadonlyMap<string, Profile> | undefined;
   agentPubkeys?: ReadonlySet<string> | undefined;
   canOpenLink?: ((target: string) => boolean) | undefined;
-  media(url: string, size?: "small", channel?: string): string | undefined;
+  media(url: string, size?: MediaSize, channel?: string): string | undefined;
   /** Receives the thread the link was opened from: the row’s root, or the row. */
   onOpenLink(url: string, origin?: MessageLinkOrigin): boolean;
   day: boolean;
@@ -1039,7 +1044,7 @@ function MessageRowContent({
     extensions,
     // A message's images are saved with its channel, so losing the channel
     // forgets them.
-    media: (url: string, size?: "small") => media(url, size, row.channelId),
+    media: (url: string, size?: MediaSize) => media(url, size, row.channelId),
     onOpenLink: openLink,
     canOpenLink,
     cached,
@@ -2729,6 +2734,11 @@ function ThreadTitleRow(props: MessageRowProps) {
   );
   const bodyTitle = threadTitleText(row.content);
   const title = bodyTitle || threadTitleText(row.content, row.attachments);
+  // The line shows the kind badge its gutter mark and hover row show.
+  const mark = matchingGutterMark(
+    useGutterMarks(props.extensions?.gutterMarks),
+    row,
+  );
   const attachmentCount = row.attachments.length;
   const attachmentNotice =
     bodyTitle && attachmentCount
@@ -2773,7 +2783,7 @@ function ThreadTitleRow(props: MessageRowProps) {
                 type="button"
                 data-buzz-ui=""
                 className={styles.relayedTrigger}
-                aria-label={`${open ? `${open.title}: ` : ""}Thread by ${name}: ${title}${attachmentNotice}${row.edited ? " (edited)" : ""}, ${formatFullTimestamp(row.createdAt)}`}
+                aria-label={`${open ? `${open.title}: ` : ""}${mark?.title ?? "Thread"} by ${name}: ${title}${attachmentNotice}${row.edited ? " (edited)" : ""}, ${formatFullTimestamp(row.createdAt)}`}
                 onClick={(event) => {
                   event.currentTarget.focus({ preventScroll: true });
                   if (open?.activate()) return;
@@ -2800,10 +2810,9 @@ function ThreadTitleRow(props: MessageRowProps) {
               <span className={styles.relayedName} aria-hidden="true">
                 {name}
               </span>
-              <ThreadIcon
-                className={styles.threadTitleIcon}
-                aria-hidden="true"
-              />
+              <span className={styles.threadTitleIcon} aria-hidden="true">
+                <GutterMarkBadge mark={mark} />
+              </span>
               <span className={styles.threadTitleText} aria-hidden="true">
                 {props.extensions && bodyTitle ? (
                   <InlineText

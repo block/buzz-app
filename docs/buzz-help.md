@@ -5,6 +5,32 @@ implementation details. This is an overview, not a complete feature list. Use
 current app context and available tools to check anything it does not cover,
 and use only the options the app actually shows; don't invent a sequence.
 
+## Account identity on desktop
+
+When your sign-in provider supports it, **Settings → Identity** offers:
+
+- **Unpair identity** disconnects community access but keeps your private key
+  on this device. It revokes local-agent access; hosted-agent approvals are kept.
+- **Re-pair identity** reconnects this device’s previously unpaired key after
+  a waiting period and a fresh browser sign-in. Follow any cooldown or pending
+  disconnect message, then try again. Setup also offers Re-pair after a refused
+  link without discarding the saved key.
+- **Permanently retire identity** is separate and irreversible: that key can
+  never be paired again. Cancel the confirmation if you only meant to unpair.
+- After re-pairing, **Relink local agents** lists this account’s local agents
+  on this device, including idle agents that have not tried to reconnect yet.
+  Select only those you approve to reconnect. Nothing is selected automatically;
+  another fresh sign-in may be needed. **Check local agents** refreshes the list.
+  Agents on other devices must be approved
+  there. Hosted agents do not need this step.
+
+These self-service controls are unavailable for device-bound sign-ins or
+providers that do not offer them. Older providers keep the existing **Start
+over** and identity-switch actions, which permanently unlink the old key;
+read their permanent-unlink warning before confirming. Closing an unfinished action does not approve it; start again.
+**Remove from device** is different: it removes the local private key, not the
+account’s pairing. Save a copy or confirm its backup before removing it.
+
 ## Software updates
 
 On desktop, open **Settings → Software updates** to check for a release.
@@ -207,7 +233,11 @@ if that desktop app is up and running.
   never joins by itself; you join after signing in. **Use a different account**
   and **Back** after a sign-in that didn't work keep the invite. If a sign-in
   saved a key here before setup stopped, **Continue without signing in** opens
-  Buzz and the invite's join dialog.
+  Buzz and the invite's join dialog. If you quit before your identity is made,
+  Buzz names the community again when it next opens, for a day from when the
+  link first came in; reopening Buzz doesn't extend that. It keeps only
+  the community's address, not the invite code, so a community that needs one
+  asks for it when you join.
 - **While the browser is open.** Buzz shows **Continue in your browser** and
   carries on by itself when you finish there; **Let’s find your account** waits
   on its own page instead. **Open browser** opens the page again, and the back
@@ -333,6 +363,8 @@ if that desktop app is up and running.
 - **Chats** are **Ongoing** or **Temporary**, which archive after a while
   without messages. The model picker beside Send changes the model for that
   chat. Sharing a chat with a channel shares its whole history.
+  If Buzz chooses an automatic title while you’re renaming the chat in the
+  same session, you can still save the name you typed.
 - **Link a PR to a chat.** With the GitHub plugin on, open a PR message's
   **More message actions (⋯)** in a writable Solo chat you own, then choose
   **Link PR to chat**. A message with several distinct PRs lists them in a
@@ -384,6 +416,12 @@ if that desktop app is up and running.
   (Shift+Ctrl+J) or the mic beside Search listens through your speech
   provider and opens the plugin page or conversation you name, listing the
   likeliest as you talk.
+- **Drafts & sent** is an optional plugin, enabled in **Settings → Plugins**.
+  Select a draft to edit and send in a conversation preview. After confirmed
+  delivery, its row leaves the list and the preview stays open on the
+  conversation; failed sends keep **Retry**. Sent previews let you reply in
+  place. A thread preview’s **In #channel** link opens it beside its original
+  message in that conversation.
 - **Charts.** With the Charts plugin on, a `buzz-chart` code block of JSON
   draws a chart, for example
   `{"version":1,"type":"bar","title":"…","x":"team","y":"issues","data":[…]}`.
@@ -406,6 +444,13 @@ if that desktop app is up and running.
   the agent's name, turn on **Bitties** in **Settings → Plugins → Manage
   plugins** (it is off by default) and use the avatar picker's **Bitties** tab.
   The avatar is saved as an ordinary image, so later renames don't change it.
+- **A Pi agent's provider** is set in **Provider and model**. A provider that
+  signs in, such as GitHub Copilot or Databricks, has a **Sign in** button
+  there: Buzz asks its questions and opens your browser. Keys and sign-ins are
+  saved in Pi's own settings, shared with the `pi` command. After Databricks
+  sign-in, Pi lists supported Claude and GPT endpoints you can query in that
+  workspace. If the workspace list is unavailable, Pi shows its built-in
+  choices. Use **Test connection** to check a model.
 - **Marketplace**: **Agents → Marketplace** lists agents others shared, with
   who shared each. Its search finds them by name, who shared them, or what
   they do.
@@ -415,6 +460,10 @@ if that desktop app is up and running.
 - **Claude Code** runs from Buzz's own copy, which Buzz downloads, checks and
   updates on macOS, Windows and Linux. Windows needs nothing installed beyond
   Buzz: no Git for Windows or bash.
+  If a turn says Claude's sign-in expired, follow the error's **Settings**
+  link on the computer that runs the agent: choose **Sign in again** there if
+  it's offered, otherwise restore the connection with the Claude CLI. Then
+  try again.
 - **A refused Builderlab identity link** means this device’s identity is linked
   to another Builderlab account or was previously unlinked. Creating an agent
   or finishing its setup then offers **Open Builderlab settings**, which keeps
@@ -424,6 +473,12 @@ if that desktop app is up and running.
   **Activity** (its past sessions) and plugin tabs such as **Attention**.
   Local Claude and Codex transcripts can open on recent activity. Choose
   **Load earlier activity** to see more history.
+- **Harness** in an agent's settings moves a local agent to another harness
+  when you save. Saving stops whatever it is working on, in every community,
+  and Buzz asks whether to resume the requests it stopped: **Resume** gives each
+  one to the new harness again in its conversation.
+  If settings change elsewhere while you’re reviewing a switch, choose
+  **Reload settings**, then pick the harness again to review the updated preview.
 - **Settings → Agent details → Environment variables** sets variables one local
   Claude Code, Codex, Goose or Pi agent starts with, such as API keys. They're
   kept in the OS credential store on this computer, never synced, and values
@@ -544,7 +599,10 @@ if that desktop app is up and running.
   one agent you can stop is working, hover or focus its dots to show **Stop**
   (always shown on touch screens), or click them to open its activity. When
   several work, hover the dots to stop each one. If it can't finish, it says
-  why and offers **Retry**.
+  why and offers **Retry**. When the failure is a model its provider doesn't
+  have, your Claude Code, Goose or Pi agent's reply offers a menu of the models
+  it can use; the pick is saved to that agent only, not the harness's shared
+  config.
 - **Stop from another device.** Stop also works for your agent running on
   another of your devices, while that device's desktop app is open. When only
   its typing dots reach this device, Stop shows in threads, not in Solo chats
@@ -728,7 +786,10 @@ Manage plugins**, then open **Saved** from the sidebar's **Plugins** card.
 Hover a message and choose the bookmark, or right-click it and choose
 **Save**, to keep it in **Saved**. Choose the bookmark again to remove it. **⋯ → Remind me** saves it with a due time, which notifies you when
 it arrives, and **⋯ → Save and mark unread** also leaves it unread. Saved lists items under **Due now** and **Later**, and filters them
-by label (**To-do**, **Follow up** or **Keep**) or shows **Completed** ones. Saving a completed message again moves it back out of Completed with its label. While a
+by label (**To-do**, **Follow up** or **Keep**) or shows **Completed** ones. Saving a completed message again moves it back out of Completed with its label. In a
+private chat with just you and one of your agents running in this app, you can
+also ask the agent to save a note, or a message you can both read, with an
+optional due time and label. While a
 decisions provider can answer (Builderlab with decisions, the default when
 signed in, or one set up under **Settings → Buzz → Decisions API**), saving a
 message with the bookmark, **Save and mark unread** or **Remind me**, or saving
@@ -767,10 +828,12 @@ the decision; agents can read recent decisions with `smart_routing_log`.
 - **Settings → Security** and **Settings → External apps** list connections and
   revoke them.
 - **Webhooks** post another service's events, such as PagerDuty incidents,
-  into channels as cards. Where a community runs a webhook gateway, the
-  **Webhooks** page lists them, and its **Create a webhook** keyboard
-  shortcut creates one and shows its URL. Open a webhook you own to edit
-  its expressions, reset its signing secret or delete it. The **Webhooks**
+  into channels as cards. A card can carry action buttons, such as
+  **Acknowledge** and **Resolve** on a PagerDuty incident, which run as you
+  through the community's sign-in server. Where a community runs a webhook
+  gateway, the **Webhooks** page lists them, and its **Create a webhook**
+  keyboard shortcut creates one and shows its URL. Open a webhook you own to
+  edit its expressions, reset its signing secret or delete it. The **Webhooks**
   button in a channel's header chooses which integrations post there and
   filters them. Both need Buzz desktop, and creating a webhook needs the
   community to have a sign-in server.
@@ -912,5 +975,7 @@ started with, plus `%USERPROFILE%\.local\bin`.
 - DMs hold up to nine people; agents don't count.
 - No one can remove a person from a DM, but anyone in it can remove any agent.
 - 10 attachments per message. Paste long text as a file.
+  On the macOS desktop app, you can also paste HEIC or TIFF screenshots as
+  image attachments.
 - A canvas holds up to 256 KiB.
 - Agents only see conversations they're in.

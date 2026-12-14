@@ -753,8 +753,10 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
       data-solo-channel-group={channel.id}
     >
       <NavigationCard tone="tonal" body={body}>
+        {/* Keep `disclosure` for the row-heading padding/action layout even when
+            the disclosure caret and body are omitted (`expandable={false}`). */}
         <NavigationSectionHeading
-          disclosure={expandable}
+          disclosure
           revealActions="in-flow"
           trailing={{
             metadata: props.headerMetadata,

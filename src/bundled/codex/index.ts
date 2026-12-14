@@ -123,6 +123,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     CODEX_ROUTES,
     launcher,
   );
+  setup.switched = () => runtime.recycleWhenIdle();
   // Failed turns' notices link to where Codex signs in.
   runtime.explain = (notice) =>
     explainTurn(

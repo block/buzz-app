@@ -1670,6 +1670,74 @@ it("retires an agent whose idle thread Codex closed and resumes that thread on i
   expect(contents(b.agent.publish as never)).toEqual(["ANSWERED", "BACK"]);
   expect(f.process.end).not.toHaveBeenCalled();
 });
+it("moves the shared server to a new release once its running turn ends", async () => {
+  const f = fixture();
+  await f.runtime.run(f.delivery("work"));
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  vi.useFakeTimers();
+  try {
+    f.runtime.recycleWhenIdle();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.process.end).not.toHaveBeenCalled();
+    await f.complete(0, "DONE");
+    await vi.waitFor(() =>
+      expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Idle"),
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.process.end).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+  await f.runtime.run(f.delivery("again"));
+  await vi.waitFor(() => expect(servers(f)).toHaveLength(2));
+});
+it("keeps the shared server when a turn runs while it looks for shells", async () => {
+  const f = fixture();
+  const b = second(f);
+  await f.runtime.run(f.delivery("work"));
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  await f.complete(0, "DONE");
+  await vi.waitFor(() =>
+    expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Idle"),
+  );
+  const probe = deferred<void>();
+  f.held.set("thread/backgroundTerminals/list", probe.promise);
+  f.runtime.recycleWhenIdle();
+  await vi.waitFor(() =>
+    expect(
+      f.sent.some((wire) => wire.method === "thread/backgroundTerminals/list"),
+    ).toBe(true),
+  );
+  await f.runtime.run(b.delivery("start a dev server"));
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+  await f.complete(1, "SERVER RUNNING");
+  await vi.waitFor(() =>
+    expect(f.runtime.sessions("9".repeat(64))[0]?.status).toBe("Idle"),
+  );
+  f.held.delete("thread/backgroundTerminals/list");
+  probe.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(f.process.end).not.toHaveBeenCalled();
+  f.runtime.dispose();
+});
+it("keeps the shared server on its release while a finished turn's shell runs", async () => {
+  const f = fixture([{ processId: "dev-server" }]);
+  await f.runtime.run(f.delivery("start a dev server"));
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  await f.complete(0, "SERVER RUNNING");
+  await vi.waitFor(() =>
+    expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Idle"),
+  );
+  vi.useFakeTimers();
+  try {
+    f.runtime.recycleWhenIdle();
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(f.process.end).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+    f.runtime.dispose();
+  }
+});
 it("does not clean or log a cleanup error after the last agent closes the server", async () => {
   const f = fixture([{ processId: "dev-server" }]);
   await f.runtime.run(f.delivery("start a dev server"));

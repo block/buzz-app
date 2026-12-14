@@ -581,6 +581,8 @@ const STOP_LINGER_MS = 1_000;
 // An acknowledged interrupt may never produce its completion notification.
 const INTERRUPTED_TURN_COMPLETION_MS = 30_000;
 const LINGER_POLL_MS = 100;
+/** How often a shared server due to move to a new release looks for a moment no work uses it. */
+const RECYCLE_RETRY_MS = 60_000;
 /** The binding a run under `protection` may resume: threads never cross
  * protection state keys, protected or not. */
 const resumable = (
@@ -701,6 +703,16 @@ export class CodexRuntime {
   >();
   private server: Server | undefined;
   private closingSharedServer: Server | undefined;
+  /** Set once Buzz switched its Codex release, until the shared server
+   * started on the old one has closed. */
+  private recycling:
+    | { timer?: ReturnType<typeof setTimeout>; checking: boolean }
+    | undefined;
+  /** Model and config reads on the shared server that hold no lane. */
+  private readonly serverReads = new Set<Promise<unknown>>();
+  /** Counts each time work takes the shared server, so a retirement decision
+   * can tell work started and finished while it looked for shells. */
+  private sharedTakes = 0;
   /** An agent's own server: a protected one, or an unprotected one for an
    * agent with environment variables of its own, which the shared one can't
    * carry for one agent alone. */
@@ -1331,6 +1343,9 @@ export class CodexRuntime {
     });
     const entry = { key, ready };
     this.previews.set(agent.key, entry);
+    this.serverReads.add(ready);
+    const settled = () => this.serverReads.delete(ready);
+    void ready.then(settled, settled);
     void ready.catch(() => {
       if (this.previews.get(agent.key) === entry)
         this.previews.delete(agent.key);
@@ -1656,6 +1671,8 @@ export class CodexRuntime {
   dispose() {
     this.controls.dispose();
     this.disposed = true;
+    clearTimeout(this.recycling?.timer);
+    this.recycling = undefined;
     for (const actions of this.actions.values())
       for (const action of actions) action.abort.abort();
     for (const opening of this.opening.values()) opening.abort.abort();
@@ -1679,6 +1696,80 @@ export class CodexRuntime {
   /** Starts the shared server ahead of the first mention. */
   warm() {
     this.open();
+  }
+  /** After Buzz switched its Codex release: the shared server closes once no
+   * work uses it, so the next mention starts the release in use and the old
+   * one can be removed. A shell a finished turn left running counts as work:
+   * closing the server would end it. */
+  recycleWhenIdle() {
+    if (this.disposed) return;
+    this.recycling ??= { checking: false };
+    void this.tryRecycle();
+  }
+  private busy() {
+    for (const entry of this.entries.values())
+      if (entry.lanes.size || entry.onces.size) return true;
+    return (
+      this.actions.size > 0 ||
+      this.stopping.size > 0 ||
+      this.opening.size > 0 ||
+      this.serverReads.size > 0
+    );
+  }
+  private async tryRecycle() {
+    const state = this.recycling;
+    if (!state || state.checking) return;
+    clearTimeout(state.timer);
+    const server = this.server;
+    if (!server) {
+      this.recycling = undefined;
+      return;
+    }
+    state.checking = true;
+    try {
+      const takes = this.sharedTakes;
+      if (!this.busy() && !(await this.hasShells(server))) {
+        // Checked again with no await before the close: work that took the
+        // server during the shell check, even work already finished, may
+        // have left a shell the check did not see.
+        if (
+          this.recycling === state &&
+          this.server === server &&
+          this.sharedTakes === takes &&
+          !this.busy()
+        ) {
+          this.recycling = undefined;
+          this.server = undefined;
+          this.closingSharedServer = server;
+          void this.waitForSharedExit(server).catch(() => {});
+          return;
+        }
+      }
+    } catch {
+      // Tried again later.
+    } finally {
+      state.checking = false;
+    }
+    if (this.recycling === state && !this.disposed)
+      state.timer = setTimeout(() => void this.tryRecycle(), RECYCLE_RETRY_MS);
+  }
+  private async hasShells(server: Server) {
+    const rpc = await server.opening;
+    for (const threadId of [...server.threads.keys()]) {
+      const page = await rpc
+        .request<{ data: unknown[] }>("thread/backgroundTerminals/list", {
+          threadId,
+          limit: 1,
+        })
+        .catch((error) => {
+          // Codex closes a thread left idle, which ends its shells.
+          if (message(error) === `thread not found: ${threadId}`)
+            return { data: [] };
+          throw error;
+        });
+      if (page.data.length) return true;
+    }
+    return false;
   }
   private close() {
     for (const server of this.ownServers.values()) void server.rpc.close();
@@ -1838,6 +1929,17 @@ export class CodexRuntime {
     agent: Readonly<{ protection?: unknown; config?: unknown }>,
   ): Promise<{ servers: readonly McpInherited[]; taken: readonly string[] }> {
     if (agent.protection || this.target) return { servers: [], taken: [] };
+    const read = this.readInheritedMcp(agent);
+    this.serverReads.add(read);
+    try {
+      return await read;
+    } finally {
+      this.serverReads.delete(read);
+    }
+  }
+  private async readInheritedMcp(
+    agent: Readonly<{ protection?: unknown; config?: unknown }>,
+  ): Promise<{ servers: readonly McpInherited[]; taken: readonly string[] }> {
     const server = this.shared();
     await server.opening;
     const cwd = await this.workspace(config(agent.config).workspace);
@@ -1905,6 +2007,7 @@ export class CodexRuntime {
     return server;
   }
   private shared() {
+    this.sharedTakes++;
     if (this.server) return this.server;
     const rpc = new AppServer((call, tokens) => this.tool(call, tokens));
     watchMcpStartup(rpc);

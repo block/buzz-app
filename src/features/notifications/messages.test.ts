@@ -1606,6 +1606,51 @@ it("a relayed counted mention alerts once its agent's attestation verifies", asy
   );
 });
 
+it("a counted relay never alerts as the viewer's once its agent loses its owner attestation", async () => {
+  const quiet = quietRoom();
+  const h = await setup(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    quiet.registry,
+  );
+  quiet.count();
+  const mine = keypair();
+  h.emit([agentProfile(mine, h.viewer, "Mine")]);
+  await vi.waitFor(() =>
+    expect(h.owner.session.profiles.owner?.(mine.pubkey)).toBe(h.viewer.pubkey),
+  );
+  h.notifications.updatePreferences({
+    categories: {
+      ...h.notifications.snapshot().preferences.categories,
+      "own-agent-messages": false,
+    },
+  });
+  const now = Math.floor(Date.now() / 1000);
+  const relayed = message(h.viewer, "room", "@you relayed", now, [
+    ["p", h.viewer.pubkey],
+    ["relayed-from", mine.pubkey],
+  ]);
+  // Unread keeps it as the verified agent's counted mention.
+  h.emit([relayed], "replay");
+  await flush();
+  // A newer profile drops the owner attestation before the same event
+  // arrives live, still inside the alert window.
+  h.emit([profile(mine, { name: "Mine", is_agent: true }, now + 60)]);
+  await vi.waitFor(() =>
+    expect(h.owner.session.profiles.owner?.(mine.pubkey)).toBeUndefined(),
+  );
+  h.emit([relayed], "live");
+  h.emit([h.make("@you fresh", 0, keypair())], "live");
+  const bodies = () => h.show.mock.calls.map(([item]) => item.body);
+  await vi.waitFor(() =>
+    expect(bodies().some((body) => body?.includes("fresh"))).toBe(true),
+  );
+  expect(bodies().some((body) => body?.includes("relayed"))).toBe(false);
+});
+
 it("quieting mentions cancels the viewer's relay waiting on its agent's attestation, even after counting again", async () => {
   const quiet = quietRoom();
   const h = await setup(

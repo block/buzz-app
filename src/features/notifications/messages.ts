@@ -261,6 +261,12 @@ export function bindMessageNotifications(
               if (current === "reply") return false;
               if (current === "pending") return "wait";
             }
+            // The viewer's relay kept as its agent's mention is never the
+            // viewer's own: it waits on the agent's ownership and is dropped
+            // once that no longer verifies.
+            const relay = owned.quietRelayUnverified(message);
+            if (relay === "lost") return false;
+            if (relay === "wait") return "wait";
             // Other people's agents never alert; the viewer's own agents
             // alert unless "Messages from your agents" is off.
             const from = sender();

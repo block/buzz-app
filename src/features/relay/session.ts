@@ -5,6 +5,7 @@ import { hasMember } from "./membership";
 import { relayedFromClaim } from "./relayed-from";
 import {
   quietAgentMessage,
+  relayedAgentPending,
   scopedRelayedAgent,
   sentEvent,
   verifiedRelayedAgent,
@@ -3612,6 +3613,21 @@ export function createRelaySession(
       return retainedQuiet?.(message.messageId)
         ? verifiedRelayedAgent(sent, profiles.queries)
         : scopedRelayedAgent(quietAgents, profiles.queries, sent);
+    },
+    /** For the viewer's relay that unread kept as its agent's counted
+     * mention: `wait` while the agent's ownership is unresolved, `lost` once
+     * it no longer verifies as the viewer's agent. Otherwise undefined. */
+    quietRelayUnverified(message: IncomingMessage) {
+      if (!message.own || retainedQuiet?.(message.messageId) !== "mention")
+        return undefined;
+      const sent = {
+        signer: message.authorId,
+        relayedFrom: message.relayedFrom,
+      };
+      if (verifiedRelayedAgent(sent, profiles.queries)) return undefined;
+      return relayedAgentPending(sent, profiles.queries)
+        ? ("wait" as const)
+        : ("lost" as const);
     },
     quietAgentIncoming(message: IncomingMessage, mentioned = false) {
       // Classified once, a message stays as unread classed it, as in

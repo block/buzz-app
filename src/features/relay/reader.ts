@@ -10,9 +10,8 @@ import { ReadError } from "./errors";
 import type { AgentLibrary } from "../agents/library";
 import { freezeArray } from "../../shared/freeze-array.ts";
 
-/** Reads running at once; at most one of them is background. Below the API
- * lane's `API_ACTIVE_LIMIT` of ten, so writes keep three slots. */
-export const ACTIVE_READS = 7;
+/** Foreground reads start at once. Background reads run one at a time beside
+ * them, so catch-up work trickles instead of competing with what is shown. */
 export type Priority = "foreground" | "background";
 export type ReadOptions = {
   signal?: AbortSignal;
@@ -162,9 +161,9 @@ export function createRelayReader(
   function pump() {
     if (closed || suspended || recovering || !transport) return;
     while (!closed && !suspended && !recovering) {
-      const active = [...jobs.values()].filter((job) => job.running);
-      if (active.length >= ACTIVE_READS) return;
-      const background = active.some((job) => job.priority === "background");
+      const background = [...jobs.values()].some(
+        (job) => job.running && job.priority === "background",
+      );
       const queued = [...jobs.values()].filter((job) => !job.running);
       const job =
         queued.find((job) => job.priority === "foreground") ??
@@ -307,7 +306,12 @@ export function createRelayReader(
           );
         }),
       );
-      if (new TextEncoder().encode(key).byteLength > 64 * 1024)
+      // A UTF-16 code unit is at most 3 UTF-8 bytes, so a short key fits
+      // without encoding it.
+      if (
+        key.length * 3 > 64 * 1024 &&
+        new TextEncoder().encode(key).byteLength > 64 * 1024
+      )
         throw new Error("Relay filters exceed the request budget");
     } catch (error) {
       return Promise.reject(error);

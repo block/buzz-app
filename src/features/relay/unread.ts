@@ -3062,7 +3062,10 @@ export function createUnread({
     const incoming = new Map(batch.map((event) => [event.id, event]));
     const owners = channelOwnership((id) => incoming.get(id) ?? events.get(id));
     let evicted = false;
-    for (const event of batch) {
+    // Roots of this batch's replies, resolved before an eviction can drop
+    // them and recorded as each reply is admitted.
+    const pendingRoots = new Map<string, string>();
+    for (const [index, event] of batch.entries()) {
       if (!ACCEPTED_KINDS.has(event.kind) || events.has(event.id)) continue;
       const channels = owners(event);
       if (!channels || [...channels].some((channel) => !allowed(channel)))
@@ -3085,19 +3088,21 @@ export function createUnread({
         publish();
         return false;
       }
-      // Resolved before eviction, which may drop the root this event's walk
-      // needs, and recorded once the event is held.
-      let incomingRoot: string | undefined;
       if (events.size >= EVIDENCE_EVENTS || bytes + size > EVIDENCE_BYTES) {
         verifyHeldRoots();
-        if (contentKind(event) && threadReference(event))
-          incomingRoot = root(event);
+        for (const pending of batch.slice(index)) {
+          if (pendingRoots.has(pending.id) || events.has(pending.id)) continue;
+          if (!contentKind(pending) || !threadReference(pending)) continue;
+          const found = root(pending);
+          if (found !== undefined && found !== pending.id)
+            pendingRoots.set(pending.id, found);
+        }
         evictOldest(size);
         evicted = true;
       }
       events.set(event.id, event);
-      if (incomingRoot !== undefined && incomingRoot !== event.id)
-        recordRoot(event, incomingRoot);
+      const pendingRoot = pendingRoots.get(event.id);
+      if (pendingRoot !== undefined) recordRoot(event, pendingRoot);
       bytes += size;
       if (indexed && !extendIndex(event)) indexed = false;
       for (const channel of channels) {

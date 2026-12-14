@@ -462,6 +462,16 @@ export function createOutbox(
    * they keep counting toward the limit. */
   const handedBack = new Set<string>();
   const clearExpired = () => {
+    // Release rows the other window has since resolved, or this one adopted.
+    if (handedBack.size)
+      void Promise.resolve(storage.load({ readOnly: true })).then(
+        (items) => {
+          const pending = new Set(items.map((item) => item.event.id));
+          for (const id of handedBack)
+            if (!pending.has(id) || find(id)) handedBack.delete(id);
+        },
+        () => {},
+      );
     if (clearing) return true;
     const cutoff = Math.floor(Date.now() / 1000) - 15 * 60;
     const expired = new Set(

@@ -75,6 +75,19 @@ key, in the same communities.
 | `tests/browser/` | Whole-app Playwright journeys |
 | `docs/` | Design notes and reference |
 
+## Before you start
+
+Check current `main` and search open issues and pull requests for related work.
+Link what you find in your PR. Before starting a significant visual or
+behavioral change to the core app, describe the problem and proposed change in
+the [Buzz community](README.md#3-join-a-community) or a
+[GitHub issue](https://github.com/block/buzz-app/issues) for maintainer feedback.
+
+If related work lands while your PR is open, check whether your change is
+still needed. Resolve merge conflicts against current `main` and rerun the
+checks that cover the affected behavior. Maintainers may close a PR that
+overlaps with work underway and link the remaining work.
+
 ## Make a change
 
 - Keep each PR to one change, and open it as a draft.

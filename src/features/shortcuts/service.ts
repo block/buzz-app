@@ -299,8 +299,15 @@ export class ShortcutsService extends Service implements Shortcuts {
   subscribeBindings(listener: () => void) {
     const overrides = this.bindingOverrides;
     if (!overrides?.subscribe) return () => {};
+    const notify = () => {
+      try {
+        listener();
+      } catch (error) {
+        console.error("Plugin shortcut binding listener failed", error);
+      }
+    };
     const stop = this.ctx.effect(
-      () => overrides.subscribe?.(listener) ?? (() => {}),
+      () => overrides.subscribe?.(notify) ?? (() => {}),
     );
     return () => void stop();
   }

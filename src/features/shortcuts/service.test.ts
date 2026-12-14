@@ -460,11 +460,16 @@ it("resolves user overrides at match time for plugin and host bindings", async (
   let hint: (() => string | undefined) | undefined;
   const changes = new Set<() => void>();
   const observed: (string | undefined)[] = [];
+  const listenerError = new Error("Plugin binding observer failed");
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
   const overrides = new Map<string, readonly KeyBinding[]>();
   const runtime = new PluginRuntime(root, async (info) => ({
     inject: ["shortcuts"],
     apply(ctx) {
       hint = () => ctx.shortcuts.hint?.("action")?.label;
+      ctx.shortcuts.subscribeBindings?.(() => {
+        throw listenerError;
+      });
       ctx.shortcuts.subscribeBindings?.(() => observed.push(hint?.()));
       ctx.shortcuts.register({
         ...shortcut(),
@@ -494,6 +499,10 @@ it("resolves user overrides at match time for plugin and host bindings", async (
     overrides.set("a/action", [{ key: "p", mod: true, shift: true }]);
     for (const notify of changes) notify();
     expect(observed).toEqual(["Shift Command P"]);
+    expect(errors).toHaveBeenCalledWith(
+      "Plugin shortcut binding listener failed",
+      listenerError,
+    );
     expect(hint?.()).toBe("Shift Command P");
     expect(b.key().defaultPrevented).toBe(false);
     expect(b.key("p", { shiftKey: true }).defaultPrevented).toBe(true);
@@ -529,6 +538,7 @@ it("resolves user overrides at match time for plugin and host bindings", async (
     expect(calls).toHaveLength(4);
     remove();
   } finally {
+    errors.mockRestore();
     await runtime.dispose();
     await root.fiber.dispose();
   }

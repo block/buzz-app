@@ -250,6 +250,12 @@ export function appClient(
     pubkey: agent.pubkey,
     key: agent.key,
     owner: agent.owner,
+    ...(agent.dmOwner && {
+      dmOwner: () => {
+        check();
+        return agent.dmOwner?.() ?? true;
+      },
+    }),
     relayAuthor: options.relayAuthor,
     verifiedProfileAuthority:
       options.verifiedProfileAuthority ??

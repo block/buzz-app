@@ -69,6 +69,7 @@ import {
   type SyncState,
 } from "../../features/agents/team-migration";
 import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
+import { SwitchPreferenceRow } from "../../shared/design-system/ui/SwitchPreferenceRow";
 import { InlineHeader } from "../../shared/design-system/ui/Header";
 import {
   canonicalPublicKey,
@@ -567,6 +568,9 @@ export function AgentDetails({
                       }
                     />
                     {agent.place === "here" && (
+                      <AgentDmOwnerRow agents={agents} agent={agent} />
+                    )}
+                    {agent.place === "here" && (
                       <AgentSyncRow agents={agents} agent={agent} />
                     )}
                     {agent.place === "here" && (
@@ -683,6 +687,38 @@ export function AgentDetails({
 }
 
 const noSubscribe = () => () => {};
+
+/** Whether the owner is added to the DMs the agent opens with its dm tool. */
+function AgentDmOwnerRow({ agents, agent }: { agents: Agents; agent: Agent }) {
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  return (
+    <SwitchPreferenceRow
+      label="Add me to its DMs"
+      description="When it opens a DM, you're in it and see what it says. Off, it messages people one to one."
+      checked={agent.dmOwner !== false}
+      disabled={pending}
+      feedback={
+        error && (
+          <span role="alert" className="text-danger">
+            {error}
+          </span>
+        )
+      }
+      onCheckedChange={async (dmOwner) => {
+        setPending(true);
+        setError("");
+        try {
+          await agents.save(agent.key, { dmOwner });
+        } catch (reason) {
+          setError(reason instanceof Error ? reason.message : String(reason));
+        } finally {
+          setPending(false);
+        }
+      }}
+    />
+  );
+}
 
 /** Shared configuration edits affect every remaining membership, including offline ones. */
 function SharedSettingsNotice({

@@ -177,6 +177,9 @@ export type AgentRecord = Readonly<{
    * tools. Absent means off, so an agent has no attention until its owner
    * turns it on. */
   attentionEnabled?: boolean;
+  /** False when the owner turned off being added to the DMs the agent opens
+   * with its dm tool. Absent means they are added. */
+  dmOwner?: false;
   /** Run state of its timers, by slug. Not config, so it never leaves the device;
    * kept here so removing a timer or the agent removes its state with it. */
   timers?: Readonly<Record<string, TimerState>>;
@@ -410,6 +413,7 @@ function readRecord(
       : {}),
     timers,
     ...(record.attentionEnabled === true ? { attentionEnabled: true } : {}),
+    ...(record.dmOwner === false ? { dmOwner: false as const } : {}),
     ...(record.attentionStorage === "relay"
       ? { attentionStorage: "relay" as const }
       : {}),

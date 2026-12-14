@@ -1365,6 +1365,21 @@ it("checks a watch toggle after a queued edit commits", async () => {
   expect(service.find(bot)?.attention["watch/channel"]?.value).toEqual(edited);
 });
 
+it("leaves the owner out of the agent's DMs once they turn that off", async () => {
+  const { service, plugin } = await setup();
+  await service.create({ type: "example/echo", name: "Echo" });
+  await vi.waitFor(() => expect(plugin.agents.handle(bot)).toBeDefined());
+  const handle = plugin.agents.handle(bot);
+  expect(handle?.dmOwner?.()).toBe(true);
+  // A handle taken before the change sees it at the next DM.
+  await service.save(bot, { dmOwner: false });
+  expect(service.find(bot)?.dmOwner).toBe(false);
+  expect(handle?.dmOwner?.()).toBe(false);
+  await service.save(bot, { dmOwner: true });
+  expect(service.find(bot)).not.toHaveProperty("dmOwner");
+  expect(handle?.dmOwner?.()).toBe(true);
+});
+
 it("delivers mentions and matching watches once, and never the agent's own events", async () => {
   const { service, run, emit } = await setup();
   await service.create({ type: "example/echo", name: "Echo" });

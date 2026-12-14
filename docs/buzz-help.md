@@ -65,8 +65,9 @@ if that desktop app is up and running.
   - **Direct messages**: one-to-one or group DMs. Also a channel under the hood.
     A read one-to-one DM with an archived member leaves the sidebar; search
     still finds it, and a new unread message brings it back. A DM an agent
-    opens with its built-in DM tool includes the agent's owner, and that tool
-    can't open DMs with other agents.
+    opens with its built-in DM tool includes the agent's owner, unless the
+    owner turns off **Add me to its DMs** in the agent's **Settings**. That
+    tool can't open DMs with other agents.
 - **Agents** are identities run by a **harness** (the software: Claude, Codex,
   Goose, Pi, etc) using a **model** (the AI).
   Local agents run on their owner's computer. Remote/hosted agents run

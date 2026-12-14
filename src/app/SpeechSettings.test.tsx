@@ -22,6 +22,11 @@ const choices = [provider(EXAMPLE, "Example"), provider(OTHER, "Other")];
 function fake(initial: string | undefined, providers = choices) {
   let backend = initial;
   const listeners = new Set<() => void>();
+  /** Routes to `key`, as a provider that registers as the default does. */
+  const route = (key: string) => {
+    backend = key;
+    for (const listener of listeners) listener();
+  };
   let options: ListenOptions | undefined;
   const stop = vi.fn();
   const speech = {
@@ -31,10 +36,7 @@ function fake(initial: string | undefined, providers = choices) {
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
-    setBackend: vi.fn((key: string) => {
-      backend = key;
-      for (const listener of listeners) listener();
-    }),
+    setBackend: vi.fn(route),
     providers: () => providers,
     statusOf: () => "ready" as const,
     listen: vi.fn((next: ListenOptions) => {
@@ -46,12 +48,11 @@ function fake(initial: string | undefined, providers = choices) {
     if (!options) throw new Error("not listening");
     return options;
   };
-  return { speech, listen, stop };
+  return { speech, listen, stop, route };
 }
 
-it("chooses the provider, and tries it with the community it bills", async () => {
-  const user = userEvent.setup();
-  const { speech, listen, stop } = fake(OTHER);
+/** Settings with a community selected, which a hosted try bills. */
+const renderInCommunity = (speech: ReturnType<typeof fake>["speech"]) =>
   render(
     <SpeechSettings
       speech={speech}
@@ -59,6 +60,11 @@ it("chooses the provider, and tries it with the community it bills", async () =>
       active={() => true}
     />,
   );
+
+it("chooses the provider, and tries it with the community it bills", async () => {
+  const user = userEvent.setup();
+  const { speech, listen, stop } = fake(OTHER);
+  renderInCommunity(speech);
   expect(screen.getByRole("radio", { name: /Other/ })).toBeChecked();
   await user.click(screen.getByRole("radio", { name: /Example/ }));
   expect(speech.setBackend).toHaveBeenCalledWith(EXAMPLE);
@@ -90,19 +96,25 @@ it("chooses the provider, and tries it with the community it bills", async () =>
 it("shows why a try failed", async () => {
   const user = userEvent.setup();
   const { speech, listen } = fake(EXAMPLE);
-  render(
-    <SpeechSettings
-      speech={speech}
-      community="wss://relay.example.org"
-      active={() => true}
-    />,
-  );
+  renderInCommunity(speech);
   await user.click(screen.getByRole("button", { name: "Start listening" }));
   act(() => {
     listen().onError?.("denied", "Allow the microphone.");
     listen().onState?.("idle");
   });
   expect(screen.getByRole("alert")).toHaveTextContent("Allow the microphone.");
+});
+
+it("shows the provider a try started with until it ends", async () => {
+  const user = userEvent.setup();
+  const { speech, listen, route } = fake(OTHER);
+  renderInCommunity(speech);
+  await user.click(screen.getByRole("button", { name: "Start listening" }));
+  act(() => listen().onState?.("listening"));
+  act(() => route(EXAMPLE));
+  expect(screen.getByRole("radio", { name: /Other/ })).toBeChecked();
+  act(() => listen().onState?.("idle"));
+  expect(screen.getByRole("radio", { name: /Example/ })).toBeChecked();
 });
 
 it("needs a community to try a provider", () => {

@@ -17,6 +17,7 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
+pub(crate) mod apple;
 mod builderlab;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]

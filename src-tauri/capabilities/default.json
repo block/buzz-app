@@ -253,6 +253,10 @@
     "allow-app-agent-state-set",
     "allow-decide",
     "allow-speech-connect",
+    "allow-apple-speech-status",
+    "allow-apple-speech-start",
+    "allow-apple-speech-finish",
+    "allow-apple-speech-cancel",
 
     "allow-title-bar-double-click",
     "allow-notification-show",

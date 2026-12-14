@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { Button } from "../../shared/design-system/ui/Button";
 import { type ActionFailure, unconfirmed } from "./user-actions";
 import styles from "./Webhooks.module.css";
 
@@ -76,16 +77,17 @@ export function ActionButton({
         : error?.message;
   return (
     <div className={styles.actionItem}>
-      <button
-        type="button"
-        className={`${styles.action} ${styles.actionButton}`}
+      <Button
+        variant="outline"
+        shape="control"
+        size="sm"
         aria-label={name}
-        aria-busy={state === "pending"}
+        loading={state === "pending"}
         disabled={!run || state === "done"}
         onClick={() => run && void activate(id, revision, run)}
       >
         {label}
-      </button>
+      </Button>
       <span
         role="status"
         className={styles.actionStatus}

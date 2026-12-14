@@ -155,29 +155,6 @@
 .action:hover {
   background: var(--affordance-subtle-hover);
 }
-.actionButton {
-  min-block-size: 2rem;
-  padding-inline: var(--space-4);
-  border: 1px solid var(--border-success-subtle);
-  border-radius: 0.25rem;
-  background: var(--affordance-success);
-  color: var(--text-success);
-  font-family: inherit;
-  line-height: var(--text-label-sm--line-height);
-  cursor: pointer;
-}
-.actionButton:enabled:hover {
-  background: var(--affordance-success-hover);
-}
-.actionButton:enabled:active {
-  background: var(--affordance-success-pressed);
-}
-.actionButton:is(:disabled, [aria-busy="true"]) {
-  border-color: var(--border-standard);
-  background: var(--affordance-disabled);
-  color: var(--text-unavailable);
-  cursor: default;
-}
 .actionItem {
   display: flex;
   flex-wrap: wrap;

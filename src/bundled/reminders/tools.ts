@@ -245,7 +245,13 @@ async function save(
     await create();
     return "saved";
   }
+  // Only a complete list can show the message isn't saved yet: an item on a
+  // page still loading, or one that failed, would otherwise get a twin.
   const state = reminders.snapshot();
+  if (state.status !== "ready" || !state.hydrated || state.error)
+    throw new Error(
+      "Your owner's Saved list is still loading. Try again in a moment.",
+    );
   const saved = savedForMessages(state).get(target.eventId) ?? [];
   const closed = closedForMessage(state, target.eventId)?.id;
   const landing = savingMessage(reminders, target.eventId);

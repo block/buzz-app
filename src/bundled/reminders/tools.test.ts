@@ -228,3 +228,13 @@ it("refuses a linked message the owner lost access to while it was read", async 
   await expect(save({ message_url: link() })).rejects.toThrow(/cannot access/);
   expect(list.snapshot().reminders).toEqual([]);
 });
+
+it("waits for the whole Saved list before saving a message, so it can't save a twin", async () => {
+  const { model, list, save } = setup();
+  await save({ note: "Send the update" });
+  model.stale();
+  await expect(save({ message_url: link() })).rejects.toThrow(/still loading/);
+  expect(list.snapshot().reminders).toMatchObject([
+    { note: "Send the update" },
+  ]);
+});

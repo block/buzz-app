@@ -48,6 +48,9 @@ export type OutgoingEvent = Readonly<{
   /** Sent with a caller hold. Once restored, only a retry that passes a new
    * hold can publish it. */
   held?: true;
+  /** Sent with `sendWaiting`: its checks before publication wait for the
+   * relay, on every attempt. */
+  waits?: true;
   delivery: Delivery;
   error?: string | undefined;
   /** The relay refused the last attempt, rather than it failing on this
@@ -110,6 +113,20 @@ export interface Outbox {
   sendHeld?(
     input: OutboxInput,
     hold: (id: string) => Promise<void>,
+    recovery?: OutboxRecovery,
+    active?: () => boolean,
+  ): string;
+  /** `send`, but while the relay cannot answer the checks that precede
+   * publication, such as the read that confirms the people a message
+   * addresses are still members, the event stays `sending` and the checks
+   * repeat with backoff. It fails only on a definite answer: a refusal, a
+   * check that this device can fail on its own, a false `active`, or a
+   * dismissal, which ends the wait. The wait uses no delivery slot and no
+   * deadline; the attempt's deadline starts when the event is published.
+   * The checks themselves are the ones `send` runs. Restored after reload,
+   * the entry waits again on `retry`. Older hosts omit this method. */
+  sendWaiting?(
+    input: OutboxInput,
     recovery?: OutboxRecovery,
     active?: () => boolean,
   ): string;
@@ -178,6 +195,11 @@ export class PublishRejected extends Error {
  * device, or the relay asked it to wait. Retrying may succeed. */
 export class PublishNotSent extends PublishRejected {}
 
+/** A check before publication has no answer yet: the relay did not reply, or
+ * what this device knows moved while it asked. Nothing was sent. `sendWaiting`
+ * repeats the check; any other send fails as it does on a plain error. */
+export class PublishDeferred extends Error {}
+
 /** The relay refuses a reaction as `duplicate:` only while the same author's
  * reaction with the same content to the same message exists, so the intent
  * is fulfilled and a retry can only be refused again. Other kinds use
@@ -227,6 +249,10 @@ export const OLD_EVENT_NOT_FOUND =
 /** Why a held entry restored after reload cannot take a plain retry. */
 export const HELD_RETRY_REFUSED = "Retry this from the plugin that sent it.";
 const abortError = () => new DOMException("Relay session closed", "AbortError");
+/** A waiting send's pause before it repeats a check, by how many it has
+ * repeated. Spread, so clients recovering together do not ask together. */
+const waitingPause = (repeats: number) =>
+  Math.min(30_000, 1000 * 2 ** repeats) * (0.5 + Math.random() / 2);
 const MAX_PENDING = 256;
 const MAX_CONFIRMED = 2048;
 /** Unresolved Canvas saves have their own allowance, so a few large canvases
@@ -285,10 +311,13 @@ export function createOutbox(
     profiling?: RelayProfiler;
     notifyListener?: (listener: () => void) => void;
     /** Read-only pre-dispatch work under the attempt deadline. The returned
-     * synchronous check runs with no await between it and publisher entry. */
+     * synchronous check runs with no await between it and publisher entry.
+     * `waits` is true for a `sendWaiting` event, which repeats this work and
+     * the check whenever either throws `PublishDeferred`. */
     preparePublish?: (
       event: RelayEvent,
       signal: AbortSignal,
+      waits: boolean,
     ) => Promise<(() => void) | undefined>;
     /** Work a signed event waits for before it publishes, such as its
      * channel's creation. A held event takes no delivery slot, and its
@@ -354,6 +383,9 @@ export function createOutbox(
     controller?: AbortController;
     /** Waiting on `holdPublish`, or for a slot after it, without using one. */
     held?: true;
+    /** A `sendWaiting` attempt that has not reached the publisher. It has no
+     * deadline, and a dismissal ends it. */
+    waiting?: true;
   };
   const attempts = new Map<string, Attempt>();
   /** Each entry a pending replacement will retire, mapped to that replacement.
@@ -664,6 +696,7 @@ export function createOutbox(
       ...(item.acknowledged === true ? { acknowledged: true as const } : {}),
       ...(item.guarded ? { guarded: true } : {}),
       ...(item.held ? { held: true as const } : {}),
+      ...(item.waits ? { waits: true as const } : {}),
       delivery:
         item.delivery === "seen" && signed
           ? "seen"
@@ -778,7 +811,10 @@ export function createOutbox(
   }
   async function deliver(id: string) {
     const attempt = attempts.get(id);
-    if (closed || !attempt || attempt.controller || inflight() >= 3) return;
+    const waits = !!find(id)?.waits;
+    // A waiting send starts without a slot and takes one to publish.
+    if (closed || !attempt || attempt.controller || (!waits && inflight() >= 3))
+      return;
     if (!find(id)) return;
     if (Date.now() >= attempt.expiresAt) {
       expire(id);
@@ -788,6 +824,16 @@ export function createOutbox(
     attempt.controller = controller;
     const signal = controller.signal;
     let publishing = false;
+    const startDeadline = () => {
+      attempt.expiresAt = Date.now() + timeoutMs;
+      attempt.timer = setTimeout(() => expire(id), timeoutMs);
+    };
+    const wait = () => {
+      attempt.waiting = true;
+      attempt.held = true;
+      clearTimeout(attempt.timer);
+    };
+    if (waits) wait();
     const total = profiling.start("send.delivery", id);
     const aborted = new Promise<never>((_, reject) =>
       signal.addEventListener(
@@ -809,10 +855,37 @@ export function createOutbox(
       const initial = find(id);
       if (!initial || closed || signal.aborted) return;
       checkAdmission(id);
+      /** Runs a step up to publisher entry. A waiting send repeats it, after
+       * a pause, each time its check has no answer yet. */
+      const answered = async <T>(step: () => Promise<T>) => {
+        for (let repeats = 0; ; repeats++) {
+          try {
+            return await step();
+          } catch (error) {
+            if (!waits || publishing || !(error instanceof PublishDeferred))
+              throw error;
+            if (!attempt.held) {
+              wait();
+              pumpDeliveries();
+            }
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            await Promise.race([
+              new Promise<void>((resolve) => {
+                timer = setTimeout(resolve, waitingPause(repeats));
+              }),
+              aborted,
+            ]).finally(() => clearTimeout(timer));
+            if (closed || !find(id)) throw abortError();
+            checkAdmission(id);
+          }
+        }
+      };
       const signedResult =
         initial.signed ??
-        (await profiling.measureAsync("send.sign", id, () =>
-          Promise.race([writer.sign(initial.event, signal), aborted]),
+        (await answered(() =>
+          profiling.measureAsync("send.sign", id, () =>
+            Promise.race([writer.sign(initial.event, signal), aborted]),
+          ),
         ));
       const signed = profiling.measure("send.verify", id, () =>
         eventDto(signedResult),
@@ -842,39 +915,48 @@ export function createOutbox(
         }
         clearTimeout(attempt.timer);
         await Promise.race([hold, aborted]);
-        attempt.expiresAt = Date.now() + timeoutMs;
-        attempt.timer = setTimeout(() => expire(id), timeoutMs);
+        if (!waits) startDeadline();
       }
-      if (attempt.held) {
+      if (attempt.held && !waits) {
         while (inflight() >= 3) await Promise.race([nextSlot(), aborted]);
         delete attempt.held;
         if (closed || signal.aborted || !find(id)) return;
       }
-      const check = preparePublish
-        ? await profiling.measureAsync("send.prepare", id, () =>
-            Promise.race([preparePublish(signed, signal), aborted]),
-          )
-        : undefined;
-      // Preparation cannot make delivery uncertain. Only entering the actual
-      // transport publisher crosses that boundary, including for signed retries.
-      if (closed || !find(id)) return;
-      signal.throwIfAborted();
-      const publish = () =>
-        profiling.measureAsync("send.publish", id, () => {
-          check?.();
-          checkAdmission(id);
-          publishing = true;
-          return Promise.race([writer.publish(signed, signal), aborted]);
-        });
-      const receipt = await (storage.lock && RETIRABLE_KINDS.has(signed.kind)
-        ? storage.lock(id, async () => {
-            // Another window may have replaced this save before it took the lock.
-            await forgetRemoved(new Set([id]));
-            if (closed || !find(id)) throw abortError();
-            signal.throwIfAborted();
-            return publish();
-          })
-        : publish());
+      const receipt = await answered(async () => {
+        const check = preparePublish
+          ? await profiling.measureAsync("send.prepare", id, () =>
+              Promise.race([preparePublish(signed, signal, waits), aborted]),
+            )
+          : undefined;
+        if (waits) {
+          while (inflight() >= 3) await Promise.race([nextSlot(), aborted]);
+          delete attempt.held;
+        }
+        // Preparation cannot make delivery uncertain. Only entering the actual
+        // transport publisher crosses that boundary, including for signed retries.
+        if (closed || !find(id)) throw abortError();
+        signal.throwIfAborted();
+        const publish = () =>
+          profiling.measureAsync("send.publish", id, () => {
+            check?.();
+            checkAdmission(id);
+            if (waits) {
+              delete attempt.waiting;
+              startDeadline();
+            }
+            publishing = true;
+            return Promise.race([writer.publish(signed, signal), aborted]);
+          });
+        return storage.lock && RETIRABLE_KINDS.has(signed.kind)
+          ? storage.lock(id, async () => {
+              // Another window may have replaced this save before it took the lock.
+              await forgetRemoved(new Set([id]));
+              if (closed || !find(id)) throw abortError();
+              signal.throwIfAborted();
+              return publish();
+            })
+          : publish();
+      });
       if (closed || signal.aborted) return;
       if (awaitsReceipt(signed))
         onReceipt(signed, typeof receipt === "string" ? receipt : undefined);
@@ -996,10 +1078,12 @@ export function createOutbox(
     {
       replacing,
       hold,
+      waits,
       retiring = [],
     }: {
       replacing?: string;
       hold?: (id: string) => Promise<void>;
+      waits?: true;
       retiring?: readonly string[];
     } = {},
   ) {
@@ -1144,6 +1228,7 @@ export function createOutbox(
       ...(savedRecovery ? { recovery: savedRecovery } : {}),
       ...(active ? { guarded: true } : {}),
       ...(hold ? { held: true as const } : {}),
+      ...(waits ? { waits } : {}),
     });
     admit([...kept, operation], event.kind);
     if (active) admissionGates.set(event.id, active);
@@ -1458,6 +1543,11 @@ export function createOutbox(
       recovery?: OutboxRecovery,
       active?: () => boolean,
     ) => enqueue(input, recovery, active, { hold }).id,
+    sendWaiting: (
+      input: OutboxInput,
+      recovery?: OutboxRecovery,
+      active?: () => boolean,
+    ) => enqueue(input, recovery, active, { waits: true }).id,
     async replace(input: OutboxInput, retired: readonly string[]) {
       const next = enqueue(input, undefined, undefined, { retiring: retired });
       await next.persisted;
@@ -1509,7 +1599,10 @@ export function createOutbox(
     dismiss(id: string, owner?: OutboxRecovery) {
       const pending = dismissing.get(id);
       if (pending) return pending;
-      if (closed || attempts.has(id)) return Promise.resolve();
+      if (closed) return Promise.resolve();
+      const attempt = attempts.get(id);
+      // Nothing was sent while an attempt waits, so removal ends the wait.
+      if (attempt && !attempt.waiting) return Promise.resolve();
       const item = visible.find((item) => item.event.id === id);
       if (
         item?.recovery &&
@@ -1524,11 +1617,20 @@ export function createOutbox(
               : "Confirm this message in New message before removing it",
           ),
         );
-      const remove = () => persist(id, "dismiss");
+      let published = false;
+      const remove = async () => {
+        const current = attempts.get(id);
+        // It reached the publisher while this removal waited its turn.
+        published = !!current && !current.waiting;
+        if (published) return;
+        current?.controller?.abort(abortError());
+        await persist(id, "dismiss");
+      };
       const work = (
         owner ? withRecovery(id, owner, remove, true) : locked(id, remove)
       )
         .then(() => {
+          if (published) return;
           admissionGates.delete(id);
           sendHolds.delete(id);
         })

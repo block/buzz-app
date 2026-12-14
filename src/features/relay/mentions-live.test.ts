@@ -87,6 +87,7 @@ function setup(restored?: {
   const sign = vi.fn(async (template: EventTemplate) =>
     signed(viewer, template),
   );
+  const save = vi.fn((_records: readonly OutgoingEvent[]) => {});
   const profiling = createRelayProfiler();
   let afterPreparation: (() => Promise<void>) | undefined;
   const owner = createRelaySession(
@@ -112,7 +113,7 @@ function setup(restored?: {
       },
     },
     {
-      outboxStorage: { load: () => restored?.records ?? [], save: () => {} },
+      outboxStorage: { load: () => restored?.records ?? [], save },
       profiling: {
         ...profiling,
         async measureAsync(stage, id, work) {
@@ -144,6 +145,13 @@ function setup(restored?: {
     holdPreflight() {
       holdPreflight = true;
     },
+    /** The relay answers again, with the current members. */
+    releasePreflights() {
+      holdPreflight = false;
+      for (const read of preflights.splice(0))
+        read.resolve([roster(relay, "c", members, time)]);
+    },
+    save,
     afterPreparation(action: () => Promise<void>) {
       afterPreparation = action;
     },
@@ -533,4 +541,142 @@ it("a deadline in the preparation continuation cannot publish or leave sending s
   await vi.advanceTimersByTimeAsync(10002);
   expect(h.publish).not.toHaveBeenCalled();
   expect(h.session.outbox?.snapshot()[0]?.delivery).toBe("failed");
+});
+
+// `outbox.sendWaiting`: a send no one watches, such as a prompt a plugin queues
+// for an agent, waits for the relay instead of failing at the deadline.
+const recovery = { key: "prompt:1", value: "request-1" };
+function waitingSend(h: ReturnType<typeof setup>, active?: () => boolean) {
+  // A plugin detects the capability by the method's presence.
+  assert.exists(h.session.outbox?.sendWaiting);
+  return h.session.outbox.sendWaiting(
+    {
+      kind: 9,
+      content: "@Agent",
+      tags: [
+        ["h", "c"],
+        ["p", h.agent.pubkey],
+      ],
+    },
+    recovery,
+    active,
+  );
+}
+const entry = (h: ReturnType<typeof setup>, id: string) =>
+  h.session.outbox?.snapshot().find((item) => item.event.id === id);
+it("a waiting send is saved without a relay call, outlasts a stalled membership read and publishes once", async () => {
+  const h = setup();
+  await established(h);
+  h.holdPreflight();
+  const before = h.query.mock.calls.length;
+  const id = waitingSend(h);
+  let readsAtSave: number | undefined;
+  h.save.mockImplementation((records) => {
+    if (records.some((item) => item.event.id === id))
+      readsAtSave ??= h.query.mock.calls.length;
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(readsAtSave, "saved before any relay call").toBe(before);
+  // Two read deadlines pass; an ordinary send fails at the first.
+  await vi.advanceTimersByTimeAsync(25_000);
+  expect(h.publish).not.toHaveBeenCalled();
+  expect(entry(h, id)).toMatchObject({ delivery: "sending", recovery });
+  const asked = h.query.mock.calls.slice(before);
+  expect(asked.length).toBeGreaterThan(1);
+  expect(asked.map((call) => call[3])).not.toContain("foreground");
+  h.releasePreflights();
+  await vi.advanceTimersByTimeAsync(40_000);
+  expect(h.publish).toHaveBeenCalledTimes(1);
+  expect(h.publish.mock.calls[0]?.[0]).toMatchObject({ id });
+  expect(entry(h, id)).toMatchObject({ delivery: "accepted", recovery });
+});
+it("a waiting send outlasts a dropped stream and publishes once it returns", async () => {
+  const h = setup();
+  await established(h);
+  h.socket().close();
+  const id = waitingSend(h);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(entry(h, id)?.delivery).toBe("sending");
+  await vi.advanceTimersByTimeAsync(LIVE_RESTART_SPREAD_MS);
+  await h.socket(1).auth();
+  await vi.advanceTimersByTimeAsync(40_000);
+  expect(h.publish).toHaveBeenCalledTimes(1);
+  expect(h.publish.mock.calls[0]?.[0]).toMatchObject({ id });
+});
+it("a waiting send is refused, not published, when the relay answers that its recipient left", async () => {
+  const h = setup();
+  await established(h);
+  h.holdPreflight();
+  const id = waitingSend(h);
+  await vi.advanceTimersByTimeAsync(11_000);
+  h.removeAgent();
+  h.releasePreflights();
+  await vi.advanceTimersByTimeAsync(40_000);
+  expect(h.publish).not.toHaveBeenCalled();
+  expect(entry(h, id)).toMatchObject({ delivery: "failed", refused: true });
+});
+it("a waiting send fails at once when this device cannot tell its recipient is a member", async () => {
+  const h = setup();
+  await established(h);
+  h.removeAgent();
+  h.session.channels.refreshList?.();
+  await vi.advanceTimersByTimeAsync(0);
+  const before = h.query.mock.calls.length;
+  const id = waitingSend(h);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(entry(h, id)?.delivery).toBe("failed");
+  expect(h.query).toHaveBeenCalledTimes(before);
+  expect(h.publish).not.toHaveBeenCalled();
+});
+it.each(["a false guard", "a dismissal"] as const)(
+  "%s ends a waiting send before it is published",
+  async (ending) => {
+    const h = setup();
+    await established(h);
+    h.holdPreflight();
+    let active = true;
+    const id = waitingSend(h, () => active);
+    await vi.advanceTimersByTimeAsync(11_000);
+    if (ending === "a false guard") active = false;
+    else {
+      await h.session.outbox?.dismiss(id, recovery);
+      expect(entry(h, id)).toBeUndefined();
+    }
+    h.releasePreflights();
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(h.publish).not.toHaveBeenCalled();
+    if (ending === "a false guard")
+      expect(entry(h, id)?.delivery).toBe("failed");
+    else expect(entry(h, id)).toBeUndefined();
+  },
+);
+it("a restored waiting send waits again on retry and keeps its event", async () => {
+  const viewer = keypair(),
+    relay = keypair(),
+    agent = keypair();
+  const event = signed(viewer, {
+    kind: 9,
+    content: "@Agent",
+    tags: [
+      ["h", "c"],
+      ["p", agent.pubkey],
+    ],
+  });
+  const h = setup({
+    viewer,
+    relay,
+    agent,
+    records: [
+      { event, signed: event, delivery: "unknown", waits: true, recovery },
+    ],
+  });
+  await established(h);
+  h.holdPreflight();
+  h.session.messages.retry(event.id);
+  await vi.advanceTimersByTimeAsync(25_000);
+  expect(entry(h, event.id)?.delivery).toBe("sending");
+  h.releasePreflights();
+  await vi.advanceTimersByTimeAsync(40_000);
+  expect(h.sign).not.toHaveBeenCalled();
+  expect(h.publish).toHaveBeenCalledExactlyOnceWith(event, expect.anything());
 });

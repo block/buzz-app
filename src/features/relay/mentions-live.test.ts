@@ -546,7 +546,11 @@ it("a deadline in the preparation continuation cannot publish or leave sending s
 // `outbox.sendWaiting`: a send no one watches, such as a prompt a plugin queues
 // for an agent, waits for the relay instead of failing at the deadline.
 const recovery = { key: "prompt:1", value: "request-1" };
-function waitingSend(h: ReturnType<typeof setup>, active?: () => boolean) {
+function waitingSend(
+  h: ReturnType<typeof setup>,
+  active?: () => boolean,
+  saved = recovery,
+) {
   // A plugin detects the capability by the method's presence.
   assert.exists(h.session.outbox?.sendWaiting);
   return h.session.outbox.sendWaiting(
@@ -558,10 +562,23 @@ function waitingSend(h: ReturnType<typeof setup>, active?: () => boolean) {
         ["p", h.agent.pubkey],
       ],
     },
-    recovery,
+    saved,
     active,
   );
 }
+/** Relay reads since `from`. A send also starts background reads for its
+ * row, such as its author's profile; `membership` picks the roster reads. */
+const reads = (h: ReturnType<typeof setup>, from: number) => {
+  const calls = h.query.mock.calls.slice(from);
+  return {
+    foreground: calls.filter((call) => call[3] !== "background").length,
+    membership: calls.filter(
+      ([filters]) =>
+        filters[0]?.kinds?.includes(39002) &&
+        filters[0].consistency === "strong",
+    ).length,
+  };
+};
 const entry = (h: ReturnType<typeof setup>, id: string) =>
   h.session.outbox?.snapshot().find((item) => item.event.id === id);
 it("a waiting send is saved without a relay call, outlasts a stalled membership read and publishes once", async () => {
@@ -570,24 +587,36 @@ it("a waiting send is saved without a relay call, outlasts a stalled membership 
   h.holdPreflight();
   const before = h.query.mock.calls.length;
   const id = waitingSend(h);
-  let readsAtSave: number | undefined;
+  let atSave: ReturnType<typeof reads> | undefined;
   h.save.mockImplementation((records) => {
     if (records.some((item) => item.event.id === id))
-      readsAtSave ??= h.query.mock.calls.length;
+      atSave ??= reads(h, before);
   });
   await vi.advanceTimersByTimeAsync(0);
-  expect(readsAtSave, "saved before any relay call").toBe(before);
+  expect(atSave, "saved before it asks the relay").toEqual({
+    foreground: 0,
+    membership: 0,
+  });
   // Two read deadlines pass; an ordinary send fails at the first.
   await vi.advanceTimersByTimeAsync(25_000);
   expect(h.publish).not.toHaveBeenCalled();
   expect(entry(h, id)).toMatchObject({ delivery: "sending", recovery });
-  const asked = h.query.mock.calls.slice(before);
-  expect(asked.length).toBeGreaterThan(1);
-  expect(asked.map((call) => call[3])).not.toContain("foreground");
+  expect(reads(h, before).membership).toBeGreaterThan(1);
+  expect(reads(h, before).foreground).toBe(0);
+  // Waiting takes no delivery slot, so an ordinary message still goes out.
+  for (const key of ["prompt:2", "prompt:3", "prompt:4"])
+    waitingSend(h, undefined, { key, value: "request" });
+  h.session.messages.send("c", "plain");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.publish.mock.calls.map(([event]) => event.content)).toEqual([
+    "plain",
+  ]);
   h.releasePreflights();
   await vi.advanceTimersByTimeAsync(40_000);
-  expect(h.publish).toHaveBeenCalledTimes(1);
-  expect(h.publish.mock.calls[0]?.[0]).toMatchObject({ id });
+  expect(
+    h.publish.mock.calls.filter(([event]) => event.id === id),
+  ).toHaveLength(1);
+  expect(h.publish).toHaveBeenCalledTimes(5);
   expect(entry(h, id)).toMatchObject({ delivery: "accepted", recovery });
 });
 it("a waiting send outlasts a dropped stream and publishes once it returns", async () => {
@@ -625,7 +654,7 @@ it("a waiting send fails at once when this device cannot tell its recipient is a
   const id = waitingSend(h);
   await vi.advanceTimersByTimeAsync(0);
   expect(entry(h, id)?.delivery).toBe("failed");
-  expect(h.query).toHaveBeenCalledTimes(before);
+  expect(reads(h, before)).toEqual({ foreground: 0, membership: 0 });
   expect(h.publish).not.toHaveBeenCalled();
 });
 it.each(["a false guard", "a dismissal"] as const)(

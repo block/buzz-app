@@ -17,7 +17,6 @@ export type FormattedBinding = Readonly<{
 type Words = readonly [display: string, spoken: string];
 const SPECIAL_KEYS: Readonly<Record<string, Words>> = {
   " ": ["Space", "Space"],
-  "`": ["`", "Backtick"],
   enter: ["Enter", "Enter"],
   escape: ["Escape", "Escape"],
   tab: ["Tab", "Tab"],

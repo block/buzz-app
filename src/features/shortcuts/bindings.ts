@@ -15,8 +15,6 @@ export type Shortcut = Readonly<{
   title: string;
   binding: KeyBinding | readonly KeyBinding[];
   run: () => void | Promise<void>;
-  /** Optional keyboard action when the triggering event is needed. */
-  onKeyDown?: (event: KeyboardEvent) => void | Promise<void>;
   /** Read current state; false makes this registration ineligible. */
   when?: () => boolean;
   allowInEditable?: boolean;
@@ -41,8 +39,6 @@ export function normalizeShortcut(shortcut: Shortcut): NormalizedShortcut {
     typeof shortcut.title !== "string" ||
     !shortcut.title.trim() ||
     typeof shortcut.run !== "function" ||
-    (shortcut.onKeyDown !== undefined &&
-      typeof shortcut.onKeyDown !== "function") ||
     (shortcut.when !== undefined && typeof shortcut.when !== "function") ||
     [
       shortcut.allowInEditable,

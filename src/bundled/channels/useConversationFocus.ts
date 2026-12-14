@@ -98,10 +98,9 @@ export function useConversationFocus(
   currentId: string | undefined,
   tabs: Tabs,
   page?: PageFocus,
-  inline?: Pick<FocusedConversation, "channelId" | "threadId">,
 ) {
-  const latest = useRef({ navigation, scope, currentId, tabs, page, inline });
-  latest.current = { navigation, scope, currentId, tabs, page, inline };
+  const latest = useRef({ navigation, scope, currentId, tabs, page });
+  latest.current = { navigation, scope, currentId, tabs, page };
   const pane = useRef<"main" | "side">("main");
   const handle = useRef<ReturnType<FocusPublisher>>(undefined);
   useLayoutEffect(() => {
@@ -110,8 +109,7 @@ export function useConversationFocus(
       // A retained page whose visit ended, or that Settings or a join
       // dialog covers, is not in view.
       focus: () => {
-        const { navigation, scope, currentId, tabs, page, inline } =
-          latest.current;
+        const { navigation, scope, currentId, tabs, page } = latest.current;
         // Only a page told when its visit ends can know it is in view.
         return scope &&
           !(page && !navigation) &&
@@ -119,9 +117,7 @@ export function useConversationFocus(
           !coversWorkspace(navigator.snapshot().entry.target)
           ? page
             ? focusedPageConversation(scope, tabs, pane.current, page.available)
-            : inline && pane.current === "main"
-              ? { scope, pane: "main", ...inline }
-              : focusedConversation(scope, currentId, tabs, pane.current)
+            : focusedConversation(scope, currentId, tabs, pane.current)
           : undefined;
       },
       openInSide: (channelId) => {

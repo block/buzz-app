@@ -1,5 +1,4 @@
 // FOUNDATION: One dispatcher; plugin readiness/lifetime remain owned by Cordis.
-import { formatBinding, type FormattedBinding } from "./format";
 import { TERMINAL_KEY_EVENT } from "./terminal-key-event";
 import { Service, type Context } from "@deepseek-ai/cordis";
 import {
@@ -31,17 +30,15 @@ export type HostShortcut = NormalizedShortcut &
   Readonly<{ local: boolean }>;
 export type Shortcuts = {
   register(shortcut: Shortcut): void;
-  /** Effective first binding of the calling plugin's own shortcut. */
-  hint?(id: string): FormattedBinding | undefined;
-  subscribeBindings?(listener: () => void): () => void;
   snapshot(): readonly RegisteredShortcut[];
   subscribe(listener: () => void): () => void;
+  /** Observes ordinary Reload Buzz without consuming it; absent on older hosts. */
+  onReload?(listener: () => void | Promise<void>): () => void;
 };
 /** Device-local user rebinds, keyed by host id or namespaced contribution key. */
 export type BindingOverrides = {
   /** A stored override is a nonempty alias list; anything else means the default. */
   resolve(key: string): readonly KeyBinding[] | undefined;
-  subscribe?(listener: () => void): () => void;
 };
 declare module "@deepseek-ai/cordis" {
   interface Context {
@@ -72,17 +69,19 @@ function eligibleIn(
     return false;
   }
 }
-function runShortcut(shortcut: Shortcut, event?: KeyboardEvent) {
+function runShortcut(shortcut: Shortcut) {
   try {
-    void Promise.resolve(
-      event && shortcut.onKeyDown ? shortcut.onKeyDown(event) : shortcut.run(),
-    ).catch((error) => console.error(`Shortcut failed: ${shortcut.id}`, error));
+    void Promise.resolve(shortcut.run()).catch((error) =>
+      console.error(`Shortcut failed: ${shortcut.id}`, error),
+    );
   } catch (error) {
     console.error(`Shortcut failed: ${shortcut.id}`, error);
   }
 }
 export class ShortcutsService extends Service implements Shortcuts {
   private readonly contributions;
+  private readonly reloadObservers;
+  private nextReloadObserver = 0;
   private readonly hostBindings = new Map<string, HostShortcut>();
   private readonly hostListeners = new Set<() => void>();
   private hostReady: readonly HostShortcut[] = Object.freeze([]);
@@ -95,6 +94,10 @@ export class ShortcutsService extends Service implements Shortcuts {
   ) {
     super(ctx, "shortcuts");
     this.contributions = createContributions<NormalizedShortcut>(ctx);
+    this.reloadObservers = createContributions<{
+      id: string;
+      listener: () => void | Promise<void>;
+    }>(ctx);
     const apple = /Mac|iPhone|iPad/.test(host?.navigator.platform ?? "");
     // The effective chord is resolved at match time, so a rebind never requires
     // re-registration and survives plugin disable/enable. Anything that is not
@@ -104,12 +107,6 @@ export class ShortcutsService extends Service implements Shortcuts {
       const override = overrides?.resolve(key);
       return isBindingList(override) ? override : shortcut.binding;
     };
-    this.formatShortcut = (shortcut, key) => {
-      const binding = bindingsFor(shortcut, key)[0];
-      return binding && formatBinding(binding, apple);
-    };
-    this.subscribeBindings = (listener) =>
-      overrides?.subscribe?.(listener) ?? (() => {});
     const dispatch = (event: KeyboardEvent) => {
       if (
         event.defaultPrevented ||
@@ -167,7 +164,7 @@ export class ShortcutsService extends Service implements Shortcuts {
       if (!shortcut) return;
       event.preventDefault();
       if (event.repeat && !shortcut.repeat) return;
-      runShortcut(shortcut, event);
+      runShortcut(shortcut);
     };
     const modalOpen = (): Modal => {
       if (!host?.document.querySelector(MODAL)) return false;
@@ -208,27 +205,33 @@ export class ShortcutsService extends Service implements Shortcuts {
   }
   /** Host composition only: runs a host shortcut if it is eligible now. */
   readonly runHost: (id: string) => boolean;
-  private readonly formatShortcut: (
-    shortcut: NormalizedShortcut,
-    key: string,
-  ) => FormattedBinding | undefined;
-  readonly subscribeBindings: NonNullable<Shortcuts["subscribeBindings"]>;
-  hint(id: string) {
-    const owner = this.ctx.pluginOwner;
-    const shortcut = this.contributions
-      .snapshot()
-      .find(
-        (entry) =>
-          entry.pluginId === owner?.id &&
-          entry.revision === owner.revision &&
-          entry.id === id,
-      );
-    return shortcut && this.formatShortcut(shortcut, shortcut.key);
-  }
   snapshot = () => this.contributions.snapshot();
   subscribe = (listener: () => void) => this.contributions.subscribe(listener);
   register(shortcut: Shortcut) {
     this.contributions.register(this.ctx, normalizeShortcut(shortcut));
+  }
+  onReload(listener: () => void | Promise<void>): () => void {
+    if (typeof listener !== "function")
+      throw new TypeError("Reload observer must be a function");
+    return this.reloadObservers.register(this.ctx, {
+      id: String(this.nextReloadObserver++),
+      listener,
+    });
+  }
+  /** Host composition only: queue observers without delaying ordinary dispatch. */
+  notifyReload() {
+    for (const entry of this.reloadObservers.snapshot()) {
+      void Promise.resolve()
+        .then(() => {
+          // A plugin can disable, reload or unregister before this microtask runs.
+          if (!this.reloadObservers.snapshot().includes(entry)) return;
+          const listener = entry.listener;
+          return listener();
+        })
+        .catch((error) =>
+          console.error(`Reload observer failed: ${entry.pluginId}`, error),
+        );
+    }
   }
   /** Host composition only; not part of the injected plugin contract. */
   registerHost(shortcut: HostShortcutDefinition, { local = false } = {}) {

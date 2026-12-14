@@ -1,25 +1,48 @@
 import { IconButton } from "../../shared/design-system/ui/IconButton";
-import { useSyncExternalStore } from "react";
+import {
+  Suspense,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type Ref,
+} from "react";
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
+  DotsThreeIcon,
 } from "../../shared/design-system/icons/index";
 import type { Navigation } from "../../features/navigation/controller";
-import type { NavigationControlsService } from "../../features/navigation/controls";
+import type {
+  NavigationControlsService,
+  RegisteredNavigationControl,
+} from "../../features/navigation/controls";
+import {
+  MenuItem,
+  MenuPopup,
+  MenuRoot,
+  MenuTrigger,
+} from "../../shared/design-system/ui/Menu";
+import {
+  PopoverPopup,
+  PopoverRoot,
+  PopoverTitle,
+  PopoverTrigger,
+} from "../../shared/design-system/ui/Popover";
+import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import {
   ContributionBoundary,
   contributionKey,
 } from "../../features/conversation/ContributionBoundary";
 
-export function NavigationControls({
+export function NavigationHistoryControls({
   navigation,
-  controls,
+  forwardRef,
 }: {
   navigation: Navigation;
-  controls: NavigationControlsService;
+  forwardRef: Ref<HTMLButtonElement>;
 }) {
   const state = useSyncExternalStore(navigation.subscribe, navigation.snapshot);
-  const entries = useSyncExternalStore(controls.subscribe, controls.snapshot);
   return (
     <nav
       className="flex shrink-0 items-center gap-0"
@@ -39,17 +62,177 @@ export function NavigationControls({
         hint="familiar"
         type="button"
         variant="ghost"
+        ref={forwardRef}
         aria-label="Go forward"
         title="Go forward"
         disabled={!state.canGoForward}
         onClick={navigation.forward}
         icon={<ArrowRightIcon size={16} aria-hidden="true" />}
       />
-      {entries.map((entry) => (
-        <ContributionBoundary key={contributionKey(entry)} fallback={null}>
-          <entry.component />
-        </ContributionBoundary>
-      ))}
     </nav>
+  );
+}
+
+function ControlIcon({ entry }: { entry: RegisteredNavigationControl }) {
+  return (
+    <span
+      aria-hidden="true"
+      inert
+      className="grid size-4 shrink-0 place-items-center overflow-hidden"
+    >
+      <ContributionBoundary fallback={null}>
+        <Suspense fallback={null}>{entry.icon}</Suspense>
+      </ContributionBoundary>
+    </span>
+  );
+}
+
+function ControlContent({
+  entry,
+  close,
+}: {
+  entry: RegisteredNavigationControl;
+  close(): void;
+}) {
+  return (
+    <ContributionBoundary
+      fallback={
+        <p role="status">This plugin could not open its toolbar panel.</p>
+      }
+    >
+      <Suspense
+        fallback={
+          <LoadingRegion pending label="Loading plugin panel">
+            {null}
+          </LoadingRegion>
+        }
+      >
+        <entry.content close={close} />
+      </Suspense>
+    </ContributionBoundary>
+  );
+}
+
+function InlineControl({ entry }: { entry: RegisteredNavigationControl }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <PopoverRoot open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={
+          <IconButton
+            hint="familiar"
+            variant="ghost"
+            aria-label={entry.title}
+            aria-pressed={open}
+            title={entry.title}
+            icon={<ControlIcon entry={entry} />}
+          />
+        }
+      />
+      <PopoverPopup size="fit">
+        <PopoverTitle>{entry.title}</PopoverTitle>
+        {open && <ControlContent entry={entry} close={() => setOpen(false)} />}
+      </PopoverPopup>
+    </PopoverRoot>
+  );
+}
+
+const overflowLabel = "More plugin controls";
+
+function OverflowControls({
+  entries,
+}: {
+  entries: readonly RegisteredNavigationControl[];
+}) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [selected, setSelected] = useState<RegisteredNavigationControl>();
+  const entry = selected && entries.includes(selected) ? selected : undefined;
+  return (
+    <>
+      <MenuRoot modal={false}>
+        <MenuTrigger
+          render={
+            <IconButton
+              ref={trigger}
+              hint="familiar"
+              variant="ghost"
+              aria-label={overflowLabel}
+              title={overflowLabel}
+              icon={<DotsThreeIcon size={16} aria-hidden="true" />}
+            />
+          }
+        />
+        <MenuPopup aria-label={overflowLabel} finalFocus={() => !entry}>
+          {entries.map((item) => (
+            <MenuItem
+              key={contributionKey(item)}
+              label={item.title}
+              onClick={() => setSelected(item)}
+            >
+              <ControlIcon entry={item} />
+              {item.title}
+            </MenuItem>
+          ))}
+        </MenuPopup>
+      </MenuRoot>
+      <PopoverRoot
+        open={!!entry}
+        onOpenChange={(open) => {
+          if (!open) setSelected(undefined);
+        }}
+      >
+        <PopoverPopup
+          anchor={trigger}
+          initialFocus
+          finalFocus={trigger}
+          size="fit"
+        >
+          {entry && <PopoverTitle>{entry.title}</PopoverTitle>}
+          {entry && (
+            <ControlContent
+              key={contributionKey(entry)}
+              entry={entry}
+              close={() => setSelected(undefined)}
+            />
+          )}
+        </PopoverPopup>
+      </PopoverRoot>
+    </>
+  );
+}
+
+export function PluginNavigationControls({
+  controls,
+  ref,
+  slots,
+}: {
+  controls: NavigationControlsService;
+  ref?: Ref<HTMLDivElement> | undefined;
+  slots: number;
+}) {
+  const snapshot = useSyncExternalStore(controls.subscribe, controls.snapshot);
+  const entries = useMemo(
+    () => [...snapshot].sort((a, b) => a.key.localeCompare(b.key, "en")),
+    [snapshot],
+  );
+  if (entries.length === 0) return null;
+  // Count the shared overflow trigger as a slot whenever any control needs it.
+  const inline =
+    entries.length <= slots ? entries.length : Math.max(0, slots - 1);
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: This groups toolbar controls without form semantics.
+    <div
+      ref={ref}
+      role="group"
+      aria-label="Plugin controls"
+      className="shell-plugin-navigation flex min-w-0 shrink-0 items-center"
+    >
+      {entries.slice(0, inline).map((entry) => (
+        <InlineControl key={contributionKey(entry)} entry={entry} />
+      ))}
+      {inline < entries.length && (
+        <OverflowControls entries={entries.slice(inline)} />
+      )}
+    </div>
   );
 }

@@ -1,6 +1,10 @@
 import { createPortal } from "react-dom";
 import { ForwardDisclosure } from "./ForwardDisclosure";
 import { pastedForward } from "./forward-clipboard";
+import {
+  pageComposerDefault,
+  usePluginComposerDefault,
+} from "./composer-default";
 import { ComposerForward, useComposerForward } from "./ComposerForward";
 import { draftEditorId, traceDraft } from "../../shared/draft-diagnostics";
 import {
@@ -22,6 +26,7 @@ import {
 import { accentButtonStyle } from "../../shared/theme/accent";
 import { restoreChatLinks } from "./composer-chat-cards";
 import { pastedFiles } from "./composer-clipboard";
+import { readUnexposedClipboardImage } from "./native-clipboard-image";
 import { pastedMentionResolver } from "./pasted-mentions";
 import { chatLinkIds } from "./chat-cards";
 import { useConversationPresentation } from "../conversation/ConversationPresentation";
@@ -77,6 +82,7 @@ import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { useBringAgents } from "./useBringAgents";
 import { useOutsideMentions } from "./useOutsideMentions";
 import { OutsideReferenceNotice } from "./OutsideReferenceNotice";
+import { ComposerRecoveryNotice } from "./ComposerRecoveryNotice";
 import { useOldAgentMentions } from "./useOldAgentMentions";
 import { useKnownAgentPubkeys } from "../agents/use-known";
 import { knownAgentPubkeys } from "../agents/known";
@@ -114,7 +120,7 @@ import { channelIcon } from "../channels/channel-icon";
 import { channelIconClass } from "../../shared/inline-reference";
 import { useVoiceCapture } from "./useVoiceCapture";
 import { ComposerAttachments } from "./ComposerAttachments";
-import { ComposerLinkPreviews } from "./ComposerLinkPreviews";
+import { ComposerLinkPreviews, useSettledLinks } from "./ComposerLinkPreviews";
 import {
   attachmentDraft,
   MAX_ATTACHMENT_FILES,
@@ -122,7 +128,6 @@ import {
   uploadedItem,
   useAttachmentDraft,
   type AttachmentDraft,
-  type DraftAttachment,
 } from "./attachment-draft";
 import {
   sendInBackground,
@@ -243,8 +248,14 @@ import {
   StillHeld,
   useReplyHold,
 } from "./reply-hold";
-import { ScheduleSend, useScheduledEditRequest } from "./ScheduleSend";
-import { formatDue } from "../../bundled/reminders/model";
+import {
+  ComposerScheduledBar,
+  requestScheduledEdit,
+  SchedulePopover,
+  ScheduleSend,
+  sendTimePhrase,
+  useScheduledEditRequest,
+} from "./ScheduleSend";
 import { foldMessages } from "../relay/fold";
 import {
   ScheduleUnconfirmed,
@@ -293,6 +304,9 @@ type AcceptedDraft = {
   revision: string | null | undefined;
   retirementCursor: number | undefined;
   retiredByOwner?: boolean;
+  /** The accepted message, once published. A background send clears its
+   * draft first, so its cleanup may run before the id is known. */
+  sent?: string;
 };
 // Failed post-acceptance cleanup survives composer remounts within this session.
 // This is recovery evidence only, not another persistent draft inventory.
@@ -426,8 +440,10 @@ export type MessageComposerProps = {
   onCommand?:
     | ((command: string, signal: AbortSignal) => boolean | Promise<boolean>)
     | undefined;
-  /** Inbox may retire only after saving the replacement or confirming no draft remains. */
-  onDraftSaved?: (() => void) | undefined;
+  /** Inbox may retire only after saving the replacement or confirming no
+   * draft remains. Receives the id of the send the cleanup followed, if it
+   * was published by then: a background send is cleaned up before it is. */
+  onDraftSaved?: ((sent: string | undefined) => void) | undefined;
   /** Before a focused form detaches, its host can hand focus to retained content. */
   onFocusedRemoval?: (() => void) | undefined;
   /** Threads supply their own retained rows; channels use the shared window. */
@@ -473,6 +489,10 @@ export type MessageComposerProps = {
     unsaved?: ((held: boolean) => void) | undefined;
     /** Hears each edit, whether or not saving it succeeded. */
     onDraftChange?: ((draft: MentionDraft) => void) | undefined;
+    /** False when the host's own button submits: Enter still does. */
+    sendButton?: false;
+    /** Below the composer's own limit when the host's payload is smaller. */
+    maxLength?: number;
     /** `addressed`: the toolbar's agents, when they are held apart from the text. */
     submit: (
       draft: MentionDraft,
@@ -574,12 +594,14 @@ function TargetComposer({
               {...props}
               ownerProvenance={ownerProvenance}
               heldSlot={hold.draftKey}
+              workspaceDefault={hold.composerDefault}
             />
           ) : (
             <Composer
               {...props}
               ownerProvenance={ownerProvenance}
               heldSlot={hold.draftKey}
+              workspaceDefault={hold.composerDefault}
             />
           )}
         </TargetOpenerProvider>
@@ -592,6 +614,8 @@ type OwnedComposerProps = MessageComposerProps & {
   ownerProvenance: boolean;
   /** The workspace's held slot, which only this editor may read. */
   heldSlot?: string | undefined;
+  /** The workspace's `composerDefault`, when this is its main composer. */
+  workspaceDefault?: string | undefined;
 };
 function PersonalComposer(props: OwnedComposerProps) {
   const { session, channelId, submission, agentFilter } = props;
@@ -699,6 +723,7 @@ function sameAttachmentSelection(
 
 function Composer({
   heldSlot,
+  workspaceDefault,
   session,
   extensions,
   scope,
@@ -716,7 +741,7 @@ function Composer({
   canOpenLink,
   threadRootId,
   sourceRootId,
-  threadSeed,
+  threadSeed: historySeed,
   replyParentId,
   mediaTargetUrl,
   replyContext,
@@ -729,7 +754,7 @@ function Composer({
   submission,
   soloConversation,
   ownSoloConversation = false,
-  defaultMention,
+  defaultMention: pageDefaultMention,
   shown = true,
   requireMention = false,
   chatPresentation = false,
@@ -818,6 +843,32 @@ function Composer({
     !threadRootId && !solo && channelType !== "dm" && channelType !== "solo";
   const host = fullSession(session);
   const agentChoices = inviteAgents || solo;
+  // A top-level composer whose page supplies no default takes the first
+  // plugin's (see ComposerDefault), ahead of the viewer's latest message. A
+  // workspace's main composer, thread or not, takes the workspace's instead.
+  const workspaceDefaults = useMemo(
+    () =>
+      workspaceDefault ? pageComposerDefault(workspaceDefault) : undefined,
+    [workspaceDefault],
+  );
+  const composerDefaults = workspaceDefaults ?? extensions?.composerDefaults;
+  const pluginSeeds =
+    !!composerDefaults &&
+    !pageDefaultMention &&
+    (!!workspaceDefaults || !threadRootId) &&
+    !submission;
+  const pluginDefault = usePluginComposerDefault(
+    composerDefaults,
+    session,
+    channelId,
+    pluginSeeds,
+    agentChoices,
+    mentionRoster,
+  );
+  const defaultMention = pageDefaultMention ?? pluginDefault;
+  // Once that default can be tagged, it stands in for the thread's history
+  // seed, as it does for the channel window's.
+  const threadSeed = pluginSeeds && defaultMention ? undefined : historySeed;
   const recoveryKey = `${scope}:${draftKey}`;
   const sendPending = useBackgroundSendPending(session, recoveryKey);
   const [accepted, setAccepted] = useState(() => {
@@ -1064,6 +1115,14 @@ function Composer({
   // subscribe only while they could seed. Nothing is loaded here: the host
   // owns the window.
   const presented = active && shown;
+  const presentedRef = useRef(presented);
+  presentedRef.current = presented;
+  useEffect(
+    () => () => {
+      presentedRef.current = false;
+    },
+    [],
+  );
   useShowingDraft(scope, draftKey, presented);
   const seeking =
     seedsFromWindow &&
@@ -1671,6 +1730,7 @@ function Composer({
   }
   const [error, setError] = useState<string>();
   const [pasteTooLong, setPasteTooLong] = useState(false);
+  const [pendingImagePastes, setPendingImagePastes] = useState(0);
   const [attachmentError, setAttachmentError] =
     useState<Readonly<{ title: string; description: string }>>();
   /** Nothing was attached, for this one reason. */
@@ -1695,20 +1755,24 @@ function Composer({
   };
   const editing = useMessageEdit(session, restoreBeforeEdit);
   /** The scheduled message the composer is rewriting, its send time, the
-   * reply parent and media target it keeps, and the files it still carries
-   * when they show as chips rather than links in its text. */
+   * reply parent and media target it keeps, and whether its files show as
+   * chips (in `scheduledFiles`) rather than links in its text. */
   const [replacing, setReplacing] = useState<{
     id: string;
     at: number;
     parentId?: string;
     mediaTargetUrl?: string;
-    files?: readonly DraftAttachment[];
+    chips?: true;
   }>();
   const replacingRef = useRef(replacing);
   replacingRef.current = replacing;
+  /** The banner's send time, which opens the picker to change it. */
+  const [replacingTime, setReplacingTime] = useState<HTMLElement | null>(null);
+  const [retiming, setRetiming] = useState(false);
   const closeScheduledEdit = () => {
     replacingRef.current = undefined;
     setReplacing(undefined);
+    scheduledFiles.store.clear();
     restoreBeforeEdit();
   };
   // biome-ignore lint/correctness/useExhaustiveDependencies: A changed draft or edit target retires feedback about the previous paste.
@@ -1991,8 +2055,16 @@ function Composer({
     !!submission?.attachments,
     host ? [scope, `${draftKey}:files`] : undefined,
   );
-  // A scheduled edit sends its own files; the draft's stay staged.
-  const sentFiles = replacing ? (replacing.files ?? []) : attachments.items;
+  // A scheduled edit's files, kept and added, apart from the draft's staged
+  // ones. Each composer has its own: another composer on this draft (media
+  // review beside a thread) never touches this one's edit.
+  const scheduledFiles = useAttachmentDraft(
+    session,
+    `${scope}:${draftKey}:scheduled:${inputId}`,
+    channelId,
+  );
+  const composerFiles = replacing ? scheduledFiles : attachments;
+  const sentFiles = composerFiles.items;
   // The relay refuses a type only at upload, after the file's chip is shown.
   // Its notice names the files refused while this composer held them, until
   // dismissed. A file that arrives already refused is left to its chip: its
@@ -2094,7 +2166,7 @@ function Composer({
     const pending = pickerFocus.current;
     if (!pending) return;
     const selected = pending.ids.map((id) =>
-      attachments.items.find((item) => item.id === id),
+      sentFiles.find((item) => item.id === id),
     );
     if (
       !presented ||
@@ -2117,7 +2189,7 @@ function Composer({
     };
     document.addEventListener("focusin", moved, true);
     return () => document.removeEventListener("focusin", moved, true);
-  }, [attachments.items, presented, editingDisabled, editing.target]);
+  }, [sentFiles, presented, editingDisabled, editing.target]);
   const dragging = useFileDrop(
     form,
     active &&
@@ -2125,7 +2197,6 @@ function Composer({
       !replyHeld &&
       !editingDisabled &&
       !editing.target &&
-      !replacing &&
       !voice.capturing,
     attachFiles,
   );
@@ -2137,7 +2208,7 @@ function Composer({
       !files.length
     )
       return;
-    if (editing.target || replacingRef.current) {
+    if (editing.target) {
       refuseAttachment("Finish editing before attaching new files.");
       return;
     }
@@ -2150,9 +2221,11 @@ function Composer({
     }
     if (!canAttach) {
       refuseAttachment(
-        submission
+        submission?.attachments
           ? "Create this conversation before attaching files."
-          : "Uploads are unavailable on this connection.",
+          : submission
+            ? "Files can’t be attached here."
+            : "Uploads are unavailable on this connection.",
       );
       return;
     }
@@ -2162,10 +2235,11 @@ function Composer({
       : folders.size === files.length
         ? "folder"
         : "item";
+    const store = (replacingRef.current ? scheduledFiles : attachments).store;
     try {
-      const before = attachments.store.snapshot().length;
-      const left = attachments.store.add(files, undefined, folders);
-      const added = attachments.store
+      const before = store.snapshot().length;
+      const left = store.add(files, undefined, folders);
+      const added = store
         .snapshot()
         .slice(before)
         .map((item) => item.id);
@@ -2189,6 +2263,8 @@ function Composer({
       });
     }
   }
+  const attachCurrentFiles = useRef(attachFiles);
+  attachCurrentFiles.current = attachFiles;
   const outbox = session.outbox;
   const emojiCatalog = useSyncExternalStore(
     session.emoji.subscribe,
@@ -2437,7 +2513,7 @@ function Composer({
     }
     dirty.current = false;
     edited.current = false;
-    onDraftSaved?.();
+    onDraftSaved?.(pending.sent);
   }
   useEffect(() => {
     if (outbox?.supports(9)) void session.emoji.ensure();
@@ -2615,8 +2691,11 @@ function Composer({
       at,
       ...(parentId ? { parentId } : {}),
       ...(media ? { mediaTargetUrl: media } : {}),
-      ...(caption === undefined ? {} : { files: uploads.map(uploadedItem) }),
+      ...(caption === undefined ? {} : { chips: true as const }),
     };
+    scheduledFiles.store.clear();
+    if (caption !== undefined)
+      scheduledFiles.store.adopt(uploads.map(uploadedItem));
     setReplacing(replacingRef.current);
     valueRef.current = next;
     updateDraft(next);
@@ -3267,6 +3346,13 @@ function Composer({
             ) ?? [],
         );
   const autoTagged = useRef<string | undefined>(undefined);
+  // The draft key the viewer edited while this composer is shown, and the
+  // draft as a plugin's default last prefilled it (see ComposerDefault).
+  const viewerEdited = useRef<string | undefined>(undefined);
+  const pluginTag = useRef<string | undefined>(undefined);
+  // Whether that prefill came from the workspace's composerDefault, which
+  // still owns it after the workspace clears the value.
+  const workspaceTag = useRef(false);
   const seeding = useRef(false);
   const prefill = (apply: () => boolean) => {
     seeding.current = true;
@@ -3282,6 +3368,7 @@ function Composer({
   useEffect(() => {
     if (!presented) {
       autoTagged.current = undefined;
+      viewerEdited.current = undefined;
       // Hidden untouched, the pill refills for the current default when shown.
       if (
         seededRoute.current === routedKey(routed) &&
@@ -3331,20 +3418,73 @@ function Composer({
       }
       return;
     }
+    const automatic =
+      automaticTag.current !== undefined &&
+      automaticTag.current === JSON.stringify(valueRef.current);
+    const tagged = valueRef.current.recipients;
+    // An attachment is the viewer's content, as for the history seed.
+    const attached = pluginSeeds && attachments.items.length > 0;
+    // A workspace's untouched prefill is withdrawn once the workspace clears
+    // its default, even where no plugin seeds the composer any longer.
+    if (
+      !pluginSeeds &&
+      workspaceTag.current &&
+      automatic &&
+      pluginTag.current === automaticTag.current &&
+      !attachments.items.length
+    ) {
+      workspaceTag.current = false;
+      if (tagged.length && !prefill(() => replaceRecipients([]))) return;
+      automaticTag.current = undefined;
+      pluginTag.current = undefined;
+      autoTagged.current = undefined;
+      return;
+    }
+    // A plugin's untouched prefill follows its later answers while shown, and
+    // is withdrawn when it no longer answers, so a later answer tags again.
+    if (
+      pluginSeeds &&
+      automatic &&
+      !attached &&
+      pluginTag.current === automaticTag.current
+    ) {
+      if (!seedMention) {
+        if (tagged.length && !prefill(() => replaceRecipients([]))) return;
+        automaticTag.current = undefined;
+        pluginTag.current = undefined;
+        autoTagged.current = undefined;
+        return;
+      }
+      const kept =
+        tagged.length === 1 && tagged[0]?.pubkey === seedMention.pubkey;
+      if (!kept && !prefill(() => replaceRecipients([seedMention]))) return;
+      pluginTag.current = automaticTag.current;
+      workspaceTag.current = !!workspaceDefaults;
+      autoTagged.current = draftKey;
+      return;
+    }
     if (autoTagged.current === draftKey) return;
     // Shown again untouched, the prefill retags for the current default. A
     // saved draft is the viewer's, however it was addressed.
-    if (
-      automaticTag.current !== undefined &&
-      automaticTag.current === JSON.stringify(valueRef.current)
-    ) {
-      // Until the default can be tagged, as when its evidence is loading.
+    if (automatic && attached) {
+      autoTagged.current = draftKey;
+      return;
+    }
+    if (automatic) {
+      // Until the default can be tagged, as when its evidence is loading. A
+      // plugin's default replaces a seed that tags anyone else as well.
       if (
         seedMention &&
-        (seedMention.pubkey === valueRef.current.recipients[0]?.pubkey ||
+        (((!pluginSeeds || tagged.length === 1) &&
+          seedMention.pubkey === tagged[0]?.pubkey) ||
           prefill(() => replaceRecipients([seedMention])))
-      )
+      ) {
         autoTagged.current = draftKey;
+        if (pluginSeeds) {
+          pluginTag.current = automaticTag.current;
+          workspaceTag.current = !!workspaceDefaults;
+        }
+      }
       return;
     }
     // Required submissions can restore prose or receive a default after typing.
@@ -3353,9 +3493,16 @@ function Composer({
       seededKey === draftKey &&
       typeof submission?.initialDraft === "string" &&
       draft === submission.initialDraft;
+    // A plugin's default, like the history seed, tags only a draft that holds
+    // nothing the viewer put in or edited since it was shown.
     if (
       value.recipients.length ||
-      (draft.trim() && !untouchedInitial && !(submission && requireMention))
+      (draft.trim() && !untouchedInitial && !(submission && requireMention)) ||
+      (pluginSeeds &&
+        (viewerEdited.current === draftKey ||
+          seedClosed.current ||
+          !untouchedDraft(valueRef.current) ||
+          attached))
     ) {
       autoTagged.current = draftKey;
       return;
@@ -3372,6 +3519,10 @@ function Composer({
           ),
         )
       ) {
+        if (pluginSeeds) {
+          pluginTag.current = automaticTag.current;
+          workspaceTag.current = !!workspaceDefaults;
+        }
         input.current?.setSelectionRange(
           valueRef.current.text.length,
           valueRef.current.text.length,
@@ -3598,7 +3749,8 @@ function Composer({
       admission.current ||
       submission?.disabled ||
       (!submission && (input.current?.readOnly || input.current?.disabled)) ||
-      (!replaced && attachments.blocked) ||
+      (replaced ? scheduledFiles : attachments).blocked ||
+      pendingImagePastes > 0 ||
       sendPending ||
       sendAttempt.current ||
       !outbox
@@ -3816,10 +3968,10 @@ function Composer({
             .map((person) => person.pubkey)
         : undefined;
     const capturedRecipients = routing ? recipientsNow : captured.recipients;
-    // A scheduled edit keeps its own attachments; staged files stay in the draft.
-    const capturedAttachments = replaced ? [] : attachments.store.snapshot();
-    // A scheduled edit sends its kept files; the draft's stay staged.
-    const sendingFiles = () => (replaced ? [] : attachments.store.snapshot());
+    // A scheduled edit sends its own files; the draft's stay staged.
+    const sendingStore = (replaced ? scheduledFiles : attachments).store;
+    const capturedAttachments = sendingStore.snapshot();
+    const sendingFiles = () => sendingStore.snapshot();
     // Mention resolution can update recipients before their picker commits.
     // Capture only a snapshot validated for the saved choices being sent.
     const capturedPicks = picksNow.picks;
@@ -3881,6 +4033,7 @@ function Composer({
             setError(undefined);
             automaticTag.current = undefined;
             seedClosed.current = false;
+            viewerEdited.current = undefined;
             return;
           }
         }
@@ -4149,7 +4302,7 @@ function Composer({
               .edit(
                 replaced.id,
                 template,
-                replaced.files && uploaded.map((file) => file.url),
+                replaced.chips && uploaded.map((file) => file.url),
               )
               .then(() => {
                 notify(
@@ -4162,8 +4315,37 @@ function Composer({
               });
           // No row appears until it is sent, so there is no id to report.
           return main.scheduledSends.schedule(template, at).then(
-            () => {
-              notify(`Message scheduled for ${formatDue(at)}`, "success");
+            (id) => {
+              notify(`Message scheduled for ${sendTimePhrase(at)}`, "success", {
+                label: "Edit",
+                onClick: () => {
+                  const scheduled = main.scheduledSends;
+                  const item = scheduled
+                    ?.snapshot()
+                    .schedules.find((entry) => entry.id === id);
+                  if (
+                    !scheduled?.limits.accepting ||
+                    !item ||
+                    item.state !== "pending" ||
+                    item.unconfirmed ||
+                    !item.message
+                  ) {
+                    notify(
+                      "This scheduled message can no longer be edited.",
+                      "info",
+                    );
+                    return;
+                  }
+                  requestScheduledEdit(item);
+                  if (!presentedRef.current)
+                    onOpenLink?.(
+                      conversationLink(
+                        item.channelId ?? channelId,
+                        item.rootId,
+                      ),
+                    );
+                },
+              });
               return "";
             },
             (error: unknown) => {
@@ -4254,6 +4436,11 @@ function Composer({
               )
             : sender.messages.send(channelId, content, recipients, uploaded);
       }
+      const pending: AcceptedDraft = {
+        next: mentionDraft(""),
+        revision: savedRevision,
+        retirementCursor,
+      };
       const publish = (
         uploaded: readonly UploadedAttachment[],
         validated = false,
@@ -4339,6 +4526,9 @@ function Composer({
               return send.publish(recovery);
             },
             onSend: (id) => {
+              // A queued send publishes after its draft was cleared, so a
+              // retried cleanup must learn the id here.
+              pending.sent = id;
               answered(id);
               if (live.current) onSend?.(id);
             },
@@ -4347,7 +4537,7 @@ function Composer({
         );
       };
       let id: string | undefined;
-      if (capturedAttachments.length && !fullSession(session)) {
+      if (!replaced && capturedAttachments.length && !fullSession(session)) {
         setSending(true);
         const uploaded = await attachments.store.prepareForSend(attempt.signal);
         attempt.signal.throwIfAborted();
@@ -4359,7 +4549,7 @@ function Composer({
           return;
         }
         id = await publish(uploaded);
-      } else if (capturedAttachments.length) {
+      } else if (!replaced && capturedAttachments.length) {
         // The revision acceptance saves; remembered agents are not a draft.
         const followup = JSON.stringify(mentionDraft(""));
         // Name it as the sidebar does; a thread link opens the thread.
@@ -4382,7 +4572,10 @@ function Composer({
             // Report a synchronous publication before the new row can render.
             const result = publish(uploaded);
             const sent = typeof result === "string" ? result : await result;
-            if (sent) answered(sent);
+            if (sent) {
+              pending.sent = sent;
+              answered(sent);
+            }
             if (sent && live.current) onSend?.(sent);
           },
           (files, preparationError) => {
@@ -4470,12 +4663,15 @@ function Composer({
           attachments.store,
         );
       } else {
-        // prepareRecipients just refreshed membership; nothing awaited since.
-        // A scheduled edit sends the files it kept, never the draft's.
-        const result = publish(
-          replaced?.files?.flatMap((file) => file.uploaded ?? []) ?? [],
-          true,
-        );
+        // prepareRecipients just refreshed membership; nothing awaited since,
+        // unless a scheduled edit waited for its new files to upload.
+        const waits = capturedAttachments.some((item) => !item.uploaded);
+        if (waits) setSending(true);
+        const uploaded = capturedAttachments.length
+          ? await sendingStore.prepareForSend(attempt.signal)
+          : [];
+        attempt.signal.throwIfAborted();
+        const result = publish(uploaded, !waits);
         if (typeof result !== "string") setSending(true);
         id = typeof result === "string" ? result : await result;
         if (id)
@@ -4485,12 +4681,8 @@ function Composer({
       // in memory, and any composer here, on any device, seeds them from the
       // sent message once it lands (see seedMentions).
       const followUp = next;
-      const pending = {
-        next: mentionDraft(""),
-        revision: savedRevision,
-        retirementCursor,
-        retiredByOwner,
-      };
+      pending.retiredByOwner = retiredByOwner;
+      if (id) pending.sent = id;
       recoveryFor(session).set(recoveryKey, pending);
       setAccepted(pending);
       // A send answers the details read over this composer, as ✕ closes them.
@@ -4503,7 +4695,7 @@ function Composer({
         layerInView(details, channelId, composerView)
       )
         layerAddress?.dismiss(details);
-      if (!replaced) attachments.store.clear();
+      sendingStore.clear();
       completion.invalidate();
       clearMediaTime?.();
       const changed =
@@ -4533,7 +4725,10 @@ function Composer({
           followUp.text.length,
         );
       setError(undefined);
-      autoTagged.current = draftKey;
+      // A plugin's default addresses each new message: a follow-up that
+      // addresses no one is tagged for it again.
+      autoTagged.current =
+        pluginDefault && !followUp.recipients.length ? undefined : draftKey;
       automaticTag.current = followUp.recipients.length
         ? JSON.stringify(followUp)
         : undefined;
@@ -4542,6 +4737,7 @@ function Composer({
       // newer message of the viewer's seeds over it once it lands. The typed
       // draft was not seeking, so the window is read here, not from render.
       seedClosed.current = false;
+      viewerEdited.current = undefined;
       const latest = threadSeed ?? (seedsFromWindow ? windowSeed() : undefined);
       if (latest) seedApplied.current = seedKey(latest);
       if (id) onSend?.(id);
@@ -4585,6 +4781,8 @@ function Composer({
     !valueRef.current.forward &&
     !valueRef.current.gifs?.length &&
     !attachments.items.length;
+  // A scheduled message being edited changes its time from the banner.
+  const retimeable = replacing && fullSession(session)?.scheduledSends;
   // Forum posts, forwards, edits and a Solo chat not yet started are not
   // scheduled.
   const schedulingSession =
@@ -4596,17 +4794,26 @@ function Composer({
       "forum"
       ? fullSession(session)
       : undefined;
+  const [settledLinks, settleLinks] = useSettledLinks(
+    editing.target ? undefined : draft,
+  );
+  const linked = !!extensions?.linkPreviews && !!settledLinks;
+  const [linksDrawn, setLinksDrawn] = useState(false);
   // The attachments section animates out over 150 ms; the form's gap and
   // padding (data-attachments) collapse when it has, not when the list empties.
-  // An edit unmounts the section at once, so no exit completes during one.
+  // Blank link cards alone keep the section mounted but hidden, which needs no
+  // exit. An edit unmounts the section at once, so no exit completes during one.
   const hasAttachments = sentFiles.length > 0 || (!replacing && !!gifs?.length);
+  const railMounted = hasAttachments || linked;
+  const railDrawn = hasAttachments || (linked && linksDrawn);
   const [attachmentsExiting, setAttachmentsExiting] = useState(false);
-  const [hadAttachments, setHadAttachments] = useState(hasAttachments);
-  if (hadAttachments !== hasAttachments) {
-    setHadAttachments(hasAttachments);
-    setAttachmentsExiting(!hasAttachments);
+  const [railWasDrawn, setRailWasDrawn] = useState(railDrawn);
+  if (railWasDrawn !== railDrawn) {
+    setRailWasDrawn(railDrawn);
+    setAttachmentsExiting(!railMounted);
   }
-  if (attachmentsExiting && editing.target) setAttachmentsExiting(false);
+  if (attachmentsExiting && (editing.target || railMounted))
+    setAttachmentsExiting(false);
   // Keystrokes re-render the composer; stable commands let contributed tools
   // and accessories skip those renders while still calling the latest code.
   const toolCommands = useLatestCallbacks({
@@ -4630,6 +4837,8 @@ function Composer({
     },
     removeRecipient: (pubkey: string) => {
       input.current?.removeRecipient(pubkey);
+      // The removed avatar took focus with it; typing resumes in the draft.
+      input.current?.focus();
     },
     attach: (files: File[]) => {
       const ids = attachFiles(files);
@@ -4684,8 +4893,7 @@ function Composer({
     named.map((person) => person.pubkey),
     (a, b) => a === b,
   );
-  const attachDisabled =
-    editingDisabled || !!editing.target || !!replacing || replyHeld;
+  const attachDisabled = editingDisabled || !!editing.target || replyHeld;
   const renderLeadingTools = useCallback(
     (tools: ReactNode) => (
       <>
@@ -4773,9 +4981,12 @@ function Composer({
     return (
       <>
         {context}
-        <footer className={styles.composer} data-composer-surface="">
-          This relay connection supports reading only.
-        </footer>
+        <ComposerDockSlot dockRef={composerView ? dockRef : undefined}>
+          {active && <ComposerRecoveryNotice recovery={session.recovery} />}
+          <footer className={styles.composer} data-composer-surface="">
+            This relay connection supports reading only.
+          </footer>
+        </ComposerDockSlot>
       </>
     );
   return (
@@ -4811,6 +5022,21 @@ function Composer({
         {active && outsidePlace !== "channel" ? (
           <OutsideReferenceNotice people={namedOnly} place={outsidePlace} />
         ) : null}
+        {active && <ComposerRecoveryNotice recovery={session.recovery} />}
+        {active &&
+          !editing.target &&
+          !replacing &&
+          schedulingSession?.scheduledSends && (
+            <ComposerScheduledBar
+              scheduled={schedulingSession.scheduledSends}
+              session={schedulingSession}
+              channelId={channelId}
+              {...(threadRootId
+                ? { rootId: sourceRootId ?? threadRootId }
+                : {})}
+              notify={notify}
+            />
+          )}
         <form
           ref={form}
           className={styles.composer}
@@ -4824,8 +5050,7 @@ function Composer({
             (active && !editing.target && !!trailingTool) || undefined
           }
           data-attachments={
-            (!editing.target && (hasAttachments || attachmentsExiting)) ||
-            undefined
+            (!editing.target && (railDrawn || attachmentsExiting)) || undefined
           }
           onKeyDown={(event) => {
             if (
@@ -4845,7 +5070,45 @@ function Composer({
           }}
           onPasteCapture={(event) => {
             const files = pastedFiles(event.clipboardData);
-            if (!files.length) return;
+            if (!files.length) {
+              if (
+                !canAttach ||
+                !permitted.current ||
+                editingDisabled ||
+                editing.target ||
+                voice.isCapturing()
+              )
+                return;
+              const read = readUnexposedClipboardImage(event.nativeEvent);
+              if (!read) return;
+              event.preventDefault();
+              event.stopPropagation();
+              const owner = event.currentTarget;
+              const scheduledEdit = replacingRef.current;
+              setPendingImagePastes((count) => count + 1);
+              const stillHere = () =>
+                live.current &&
+                permitted.current &&
+                form.current === owner &&
+                replacingRef.current === scheduledEdit &&
+                !owner.hasAttribute("data-editing");
+              void read
+                .then((file) => {
+                  if (file && stillHere()) attachCurrentFiles.current([file]);
+                })
+                .catch((error: unknown) => {
+                  if (stillHere())
+                    refuseAttachment(
+                      typeof error === "string"
+                        ? error
+                        : "Could not read the clipboard image.",
+                    );
+                })
+                .finally(() => {
+                  if (live.current) setPendingImagePastes((count) => count - 1);
+                });
+              return;
+            }
             event.preventDefault();
             event.stopPropagation();
             attachFiles(files);
@@ -4964,8 +5227,41 @@ function Composer({
               <div className={styles.replyContext}>
                 <PencilSimpleIcon size={18} aria-hidden="true" />
                 <div>
-                  Editing message scheduled for {formatDue(replacing.at)}
+                  Editing message scheduled for{" "}
+                  <Button
+                    ref={setReplacingTime}
+                    variant="link"
+                    size="inline"
+                    aria-label={`Change time, ${sendTimePhrase(replacing.at)}`}
+                    disabled={sending || !retimeable?.limits.accepting}
+                    onClick={() => setRetiming(true)}
+                  >
+                    {sendTimePhrase(replacing.at)}
+                  </Button>
                 </div>
+                {retimeable && (
+                  <SchedulePopover
+                    anchor={replacingTime}
+                    open={retiming}
+                    onOpenChange={setRetiming}
+                    title="Change time"
+                    confirmLabel="Save"
+                    initial={
+                      replacing.at > Date.now() / 1000
+                        ? replacing.at
+                        : undefined
+                    }
+                    maxAhead={retimeable.limits.maxAhead}
+                    confirm={async (at) => {
+                      // The new time saves now; the text saves with Save changes.
+                      await retimeable.reschedule(replacing.id, at);
+                      if (replacingRef.current?.id === replacing.id)
+                        setReplacing({ ...replacingRef.current, at });
+                      setRetiming(false);
+                      notify(`Scheduled for ${sendTimePhrase(at)}`, "success");
+                    }}
+                  />
+                )}
                 <IconButton
                   type="button"
                   size="sm"
@@ -5025,64 +5321,56 @@ function Composer({
                   input.current?.focus();
                 }}
                 disabled={editingDisabled}
+                links={
+                  linked && extensions?.linkPreviews ? (
+                    <ComposerLinkPreviews
+                      settled={settledLinks}
+                      settle={settleLinks}
+                      current={() => valueRef.current.text}
+                      registry={extensions.linkPreviews}
+                      settings={extensions.settings}
+                      onOpenLink={(url) => onOpenLink?.(url) ?? false}
+                      onDrawn={setLinksDrawn}
+                      replace={({ start, end, text }) => {
+                        const replaced = !!input.current?.insertText(
+                          text,
+                          undefined,
+                          { start, end },
+                          undefined,
+                          false,
+                        );
+                        // The removed card took focus with it.
+                        if (replaced) input.current?.focus();
+                        return replaced;
+                      }}
+                    />
+                  ) : undefined
+                }
+                linksDrawn={linksDrawn}
                 onExitComplete={() => setAttachmentsExiting(false)}
                 remove={(id) => {
-                  if (replacing) {
-                    setReplacing(
-                      (current) =>
-                        current && {
-                          ...current,
-                          files: (current.files ?? []).filter(
-                            (file) => file.id !== id,
-                          ),
-                        },
-                    );
-                    input.current?.focus();
-                    return;
-                  }
-                  const item = attachments.items.find(
+                  const item = composerFiles.items.find(
                     (candidate) => candidate.id === id,
                   );
-                  attachments.store.remove(id);
+                  composerFiles.store.remove(id);
                   if (item?.status === "error" && item.error === error)
                     setError(undefined);
                   input.current?.focus();
                 }}
                 // An upload waits for the release, as a new file does.
                 retry={
-                  replyHeld || replacing
+                  replyHeld
                     ? undefined
                     : (id) => {
                         if (sendHeld.current) return;
-                        const item = attachments.items.find(
+                        const item = composerFiles.items.find(
                           (candidate) => candidate.id === id,
                         );
-                        attachments.store.retry(id);
+                        composerFiles.store.retry(id);
                         if (item?.status === "error" && item.error === error)
                           setError(undefined);
                       }
                 }
-              />
-            )}
-            {!editing.target && (
-              <ComposerLinkPreviews
-                text={draft}
-                current={() => valueRef.current.text}
-                registry={extensions?.linkPreviews}
-                settings={extensions?.settings}
-                onOpenLink={(url) => onOpenLink?.(url) ?? false}
-                replace={({ start, end, text }) => {
-                  const replaced = !!input.current?.insertText(
-                    text,
-                    undefined,
-                    { start, end },
-                    undefined,
-                    false,
-                  );
-                  // The removed card took focus with it.
-                  if (replaced) input.current?.focus();
-                  return replaced;
-                }}
               />
             )}
             <ComposerLinkMenu
@@ -5173,6 +5461,7 @@ function Composer({
                     // elsewhere, still seeds.
                     if (seedSource) seedApplied.current = seedKey(seedSource);
                     automaticTag.current = undefined;
+                    viewerEdited.current = draftKey;
                   }
                   saveDraft(next, "editor");
                   completion.observe(true);
@@ -5229,7 +5518,7 @@ function Composer({
                 data-tab-focus=""
                 maxLength={Math.max(
                   0,
-                  16000 -
+                  (submission?.maxLength ?? 16000) -
                     [...(chatCards ?? []), ...(gifs ?? [])].reduce(
                       (size, card) => size + card.length + 2,
                       0,
@@ -5386,17 +5675,13 @@ function Composer({
                   trailing={
                     !editing.target ? (
                       <>
-                        {schedulingSession?.scheduledSends && (
+                        {!replacing && schedulingSession?.scheduledSends && (
                           <ScheduleSend
                             scheduled={schedulingSession.scheduledSends}
-                            session={schedulingSession}
-                            scope={scope}
-                            onOpenLink={(url) => onOpenLink?.(url) ?? false}
                             channelId={channelId}
                             {...(threadRootId
                               ? { rootId: sourceRootId ?? threadRootId }
                               : {})}
-                            notify={(title) => notify(title, "success")}
                             disabled={
                               disabled ||
                               replyHeld ||
@@ -5410,6 +5695,7 @@ function Composer({
                               admitting ||
                               sending ||
                               attachments.blocked ||
+                              pendingImagePastes > 0 ||
                               (!draft.trim() &&
                                 !chatCards?.length &&
                                 !attachments.items.length &&
@@ -5481,78 +5767,83 @@ function Composer({
                     place={sessionPlace}
                   />
                 )}
-              <IconButton
-                variant={
-                  draft.trim() ||
-                  value.forward ||
-                  chatCards?.length ||
-                  gifs?.length ||
-                  sentFiles.length
-                    ? "primary"
-                    : "ghost"
-                }
-                size="toolbar"
-                type="submit"
-                onClick={(event) => {
-                  if (!event.nativeEvent.isTrusted) return;
-                  event.preventDefault();
-                  void send(true);
-                }}
-                style={editing.target ? undefined : accentButtonStyle}
-                aria-label={
-                  editing.target || replacing ? "Save changes" : "Send message"
-                }
-                aria-describedby={
-                  !editing.target && forwarded.disclosure
-                    ? forwardDisclosureId
-                    : undefined
-                }
-                title={
-                  replyHeld
-                    ? "Checking where replies go…"
-                    : editing.target || replacing
+              {submission?.sendButton !== false && (
+                <IconButton
+                  variant={
+                    draft.trim() ||
+                    value.forward ||
+                    chatCards?.length ||
+                    gifs?.length ||
+                    sentFiles.length
+                      ? "primary"
+                      : "ghost"
+                  }
+                  size="toolbar"
+                  type="submit"
+                  onClick={(event) => {
+                    if (!event.nativeEvent.isTrusted) return;
+                    event.preventDefault();
+                    void send(true);
+                  }}
+                  style={editing.target ? undefined : accentButtonStyle}
+                  aria-label={
+                    editing.target || replacing
                       ? "Save changes"
-                      : compacting
-                        ? "Wait for compaction to finish, or interrupt it."
-                        : untagged
-                          ? recipientHint
-                          : "Send message"
-                }
-                focusableWhenDisabled={
-                  replyHeld ||
-                  untagged ||
-                  (!editing.target && compacting) ||
-                  undefined
-                }
-                disabled={
-                  disabled ||
-                  replyHeld ||
-                  (!editing.target &&
-                    stickyPicks &&
-                    (pickReadPending || pickReadFailed)) ||
-                  untagged ||
-                  (!editing.target && compacting) ||
-                  (!editing.target &&
-                    (!!accepted || conflict || sendPending)) ||
-                  (!!editing.target && (editing.locked || editDisabled)) ||
-                  admitting ||
-                  sending ||
-                  submission?.disabled ||
-                  (!editing.target && forwarded.blocked) ||
-                  (!editing.target && !replacing && attachments.blocked) ||
-                  (!draft.trim() &&
-                    !value.forward &&
-                    !chatCards?.length &&
-                    ((!!submission && !submission.allowAttachmentOnly) ||
-                      (!sentFiles.length && !gifs?.length)) &&
-                    !(
-                      editing.target &&
-                      requestDeletion &&
-                      session.outbox?.supports(5)
-                    ))
-                }
-                icon={<ArrowUpIcon size={16} />}
-              />
+                      : "Send message"
+                  }
+                  aria-describedby={
+                    !editing.target && forwarded.disclosure
+                      ? forwardDisclosureId
+                      : undefined
+                  }
+                  title={
+                    replyHeld
+                      ? "Checking where replies go…"
+                      : editing.target || replacing
+                        ? "Save changes"
+                        : compacting
+                          ? "Wait for compaction to finish, or interrupt it."
+                          : untagged
+                            ? recipientHint
+                            : "Send message"
+                  }
+                  focusableWhenDisabled={
+                    replyHeld ||
+                    untagged ||
+                    (!editing.target && compacting) ||
+                    undefined
+                  }
+                  disabled={
+                    disabled ||
+                    replyHeld ||
+                    (!editing.target &&
+                      stickyPicks &&
+                      (pickReadPending || pickReadFailed)) ||
+                    untagged ||
+                    (!editing.target && compacting) ||
+                    (!editing.target &&
+                      (!!accepted || conflict || sendPending)) ||
+                    (!!editing.target && (editing.locked || editDisabled)) ||
+                    admitting ||
+                    sending ||
+                    submission?.disabled ||
+                    (!editing.target && forwarded.blocked) ||
+                    (!editing.target &&
+                      (composerFiles.blocked || pendingImagePastes > 0)) ||
+                    (!draft.trim() &&
+                      !value.forward &&
+                      !chatCards?.length &&
+                      ((!!submission && !submission.allowAttachmentOnly) ||
+                        (!sentFiles.length && !gifs?.length)) &&
+                      !(
+                        editing.target &&
+                        requestDeletion &&
+                        session.outbox?.supports(5)
+                      ))
+                  }
+                  icon={<ArrowUpIcon size={16} />}
+                />
+              )}
             </div>
           </div>
           {!editing.target && compacting && (

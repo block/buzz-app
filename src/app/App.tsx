@@ -60,7 +60,6 @@ import { pendingManaged } from "../plugins/managed";
 import { RecoveryScreen } from "./RecoveryScreen";
 import { PageView } from "../features/pages/PageView";
 import { useAppNavigation, type PendingSettingsDeparture } from "./navigation";
-import { NavigationControls } from "./shell/NavigationControls";
 import { registerNavigationShortcuts } from "./shortcuts";
 import { AppShell } from "./shell/AppShell";
 import {
@@ -1018,12 +1017,8 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
           )}
           workspaceRef={setWorkspaceElement}
           sidebar={sidebar}
-          navigationControls={
-            <NavigationControls
-              navigation={services.navigation}
-              controls={services.navigationControls}
-            />
-          }
+          navigation={services.navigation}
+          navigationControls={services.navigationControls}
           onCommunitySelect={selectCommunity}
           // A scoped Settings target selects its community on the way.
           onOpenTarget={(target) => void services.navigation.open(target)}
@@ -1241,6 +1236,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
                       shortcutBindings={services.shortcutBindings}
                       notifications={services.notifications}
                       updates={services.updates}
+                      installSchedule={services.installSchedule}
                       navigation={request}
                       installRequests={services.pluginInstallRequests}
                       navigationPane

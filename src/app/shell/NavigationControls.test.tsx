@@ -1,0 +1,95 @@
+// @vitest-environment jsdom
+import { Context } from "@deepseek-ai/cordis";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { expect, it } from "vitest";
+import { NavigationControlsService } from "../../features/navigation/controls";
+import { PluginRuntime } from "../../plugins/runtime";
+import type { PluginInfo } from "../../plugins/types";
+import { PluginNavigationControls } from "./NavigationControls";
+
+it("opens plugin panels inline or from overflow and retires disabled contributions", async () => {
+  const root = new Context();
+  const runtime = new PluginRuntime(root, async ({ manifest }) => ({
+    inject: ["navigationToolbar"],
+    apply(ctx) {
+      ctx.navigationToolbar?.register({
+        id: "panel",
+        title: manifest.name,
+        icon: <svg />,
+        content({ close }) {
+          if (manifest.id === "broken") throw new Error("Panel failed");
+          return (
+            <button type="button" onClick={close}>
+              Done
+            </button>
+          );
+        },
+      });
+    },
+  }));
+  const controls = new NavigationControlsService(root);
+  const plugin = (id: string, name: string): PluginInfo => ({
+    manifest: { id, name, apiVersion: 1 },
+    enabled: true,
+    source: "external",
+    revision: "1",
+    previous: null,
+    reloadable: true,
+    error: null,
+  });
+  const recent = plugin("recent", "Recently viewed");
+  const broken = plugin("broken", "Broken plugin");
+  const user = userEvent.setup();
+  const { rerender, unmount } = render(
+    <PluginNavigationControls controls={controls} slots={2} />,
+    { onCaughtError: () => {} },
+  );
+  try {
+    runtime.reconcile([recent, broken]);
+    await screen.findByRole("button", { name: broken.manifest.name });
+    const trigger = await screen.findByRole("button", {
+      name: recent.manifest.name,
+    });
+    expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
+    await user.click(trigger);
+    const panel = screen.getByRole("dialog", { name: recent.manifest.name });
+    await user.click(within(panel).getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    rerender(<PluginNavigationControls controls={controls} slots={1} />);
+    const overflow = screen.getByRole("button", {
+      name: "More plugin controls",
+    });
+    overflow.focus();
+    await user.keyboard("{ArrowDown}");
+    await user.click(
+      await screen.findByRole("menuitem", { name: broken.manifest.name }),
+    );
+    const failed = await screen.findByRole("dialog", {
+      name: broken.manifest.name,
+    });
+    expect(within(failed).getByRole("status").textContent).toMatch(
+      /could not open/,
+    );
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    await act(async () => runtime.reconcile([broken]));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "More plugin controls" }),
+      ).toBeNull(),
+    );
+    expect(
+      screen.queryByRole("button", { name: recent.manifest.name }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("button", { name: broken.manifest.name }),
+    ).toBeTruthy();
+  } finally {
+    unmount();
+    await runtime.dispose();
+    await root.fiber.dispose();
+  }
+});

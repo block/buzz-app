@@ -31,11 +31,13 @@
   margin: calc(-1 * var(--space-1));
   overflow: clip;
 }
-/* A card with the row to itself takes up to the row's width; a hidden sibling
-   doesn't count. The slot's width is never a percentage of the row, which
-   would make a bubble sized to its content collapse the row to the bubble. */
+/* A card with the row to itself grows up to 40rem, or the row's width if
+   less; a hidden sibling doesn't count. The slot's width is never a
+   percentage of the row, which would make a bubble sized to its content
+   collapse the row to the bubble. */
 .slot:not([hidden], :not([hidden]) ~ *, :has(~ :not([hidden]))) {
   flex-shrink: 1;
+  max-width: 40rem;
   /* SmallCard is a fixed-width size container, which hides its text from the
      slot, so it is neither here; below the tile's width cutoff the tile stays. */
   &[data-rail-slot="small"] {
@@ -48,10 +50,9 @@
       container-type: normal;
     }
   }
-  /* Wider than any row, which shrinks it to fit, so the message grows to its
-     column. */
+  /* Wider than any declared aspect, which tops out at 30rem. */
   &[data-rail-slot="large"] {
-    width: 100vw;
+    width: 40rem;
   }
 }
 /* Under a viewer's own bubble the cards end at its edge. A row too wide to

@@ -105,10 +105,10 @@ composer start them at the start edge. In the composer, a draft's link cards
 lead its attachment row, which keeps its images and videos as compact tiles.
 File and audio chips take the small slot; a chip whose upload failed leaves
 it, so its error and recovery fit.
-A card with its row to itself, small or large, grows up to the row's width:
-a small card to what its text needs, a large one to the row at its usual
-height. Beside another card, nothing grows. A card that reports empty, or is
-hidden, doesn't count as beside.
+A card with its row to itself, small or large, grows up to 40rem, or the
+row's width if less: a small card to what its text needs, a large one to
+the full 40rem at its usual height. Beside another card, nothing grows. A
+card that reports empty, or is hidden, doesn't count as beside.
 
 - Draw cards with [`SmallCard`](../../features/messages/SmallCard.tsx), built
   on `ContentCard`: an optional 40px tile, a one-line title, one caption

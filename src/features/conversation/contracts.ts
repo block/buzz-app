@@ -218,8 +218,9 @@ export type LinkPreviewProps = Readonly<{
    * tile, a one-line title and one caption line, as `ui.SmallCard` draws
    * them.
    * `large` is 15rem tall and as wide as the declared aspect, narrowed to
-   * the column. Alone in its row it is as wide as the row, so fill it,
-   * cropping rather than letterboxing. Absent on hosts that predate it. */
+   * the column. Alone in its row it widens to 40rem, narrowed the same way,
+   * so fill it, cropping rather than letterboxing. Absent on hosts that
+   * predate it. */
   size?: "small" | "large" | undefined;
 }>;
 /** What a link's card can draw, from `LinkPreviewRenderer.sizes`. */

@@ -122,11 +122,16 @@ export function savedItemAddTool(
         // its channel.
         if (!ownerReads(channelOf(session, channelId), owner))
           throw new Error("Your owner cannot access that message's channel.");
-        const [linked] = await client.query(
-          [{ kinds: [9], ids: [messageId], "#h": [channelId], limit: 1 }],
+        // With its author's edits, so the preview shows the text the owner
+        // sees now, as the timeline and the agent's own reads do.
+        const found = (await client.query(
+          [
+            { kinds: [9], ids: [messageId], "#h": [channelId], limit: 1 },
+            { kinds: [40003], "#e": [messageId], limit: 100 },
+          ],
           { signal },
-        );
-        const event = linked as RelayEvent | undefined;
+        )) as RelayEvent[];
+        const event = found.find((item) => item.kind === 9);
         if (
           !event ||
           !hasEventProof(event) ||
@@ -138,7 +143,9 @@ export function savedItemAddTool(
         target = {
           eventId: event.id,
           channelId,
-          preview: messagePreview(event.content, { limit: PREVIEW_LIMIT }),
+          preview: messagePreview(latestText(event, found), {
+            limit: PREVIEW_LIMIT,
+          }),
           authorPubkey: event.pubkey,
         };
       }
@@ -170,6 +177,21 @@ export function savedItemAddTool(
       });
     },
   };
+}
+
+/** A message's text after its author's latest edit, as the timeline shows it. */
+function latestText(message: RelayEvent, events: readonly RelayEvent[]) {
+  let latest: RelayEvent | undefined;
+  for (const edit of events)
+    if (
+      edit.kind === 40003 &&
+      edit.pubkey === message.pubkey &&
+      hasEventProof(edit) &&
+      edit.tags.find(([name]) => name === "e")?.[1] === message.id &&
+      (!latest || edit.created_at > latest.created_at)
+    )
+      latest = edit;
+  return (latest ?? message).content;
 }
 
 function channelOf(session: RelaySession, id: string) {

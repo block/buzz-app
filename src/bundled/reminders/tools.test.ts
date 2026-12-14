@@ -21,6 +21,21 @@ const message = eventDto(
     agentKey,
   ),
 );
+const edit = (content: string, createdAt: number, key = agentKey) =>
+  eventDto(
+    finalizeEvent(
+      {
+        kind: 40003,
+        tags: [
+          ["e", message.id],
+          ["h", "c"],
+        ],
+        created_at: createdAt,
+        content,
+      },
+      key,
+    ),
+  );
 const link = (channel = "c") =>
   `buzz://message?channel=${channel}&id=${message.id}`;
 
@@ -53,11 +68,16 @@ function reminders() {
 }
 
 /** The owner's community as their app sees it, with the agent's tool. */
-function setup() {
+function setup(
+  query: (
+    channels: Record<string, unknown>[],
+  ) => Promise<unknown[]> = async () => [message],
+) {
   const model = reminders();
-  void model.recover();
+  // The owner's app has loaded Saved by the time the agent asks.
+  const loaded = model.recover();
   const list = model.capability;
-  const channels = [
+  const channels: Record<string, unknown>[] = [
     { id: "chat", visibility: "private", members: [owner, agent] },
     {
       id: "shared",
@@ -97,13 +117,14 @@ function setup() {
     pubkey: agent,
     key: agent,
     relayAuthor,
-    query: async () => [message],
+    query: () => query(channels),
   } as unknown as BuzzClient;
-  const save = (args: Record<string, unknown>, channel = "chat") =>
-    tool
-      .call(client, { channel }, args)
-      .then((reply) => JSON.parse(String(reply)));
-  return { list, save };
+  const save = async (args: Record<string, unknown>, channel = "chat") => {
+    await loaded;
+    const reply = await tool.call(client, { channel }, args);
+    return JSON.parse(String(reply));
+  };
+  return { model, list, save };
 }
 
 beforeEach(() => {
@@ -182,4 +203,18 @@ it("saves only from a private chat with just the owner, and only messages the ow
   await expect(save({ note: "x", label: "urgent" })).rejects.toThrow(/label/);
   await expect(save({ note: "  " })).rejects.toThrow(/note or a Buzz message/);
   expect(list.snapshot().reminders).toEqual([]);
+});
+
+it("previews a linked message as its author last edited it", async () => {
+  const { list, save } = setup(async () => [
+    message,
+    edit("Review the second draft", 95),
+    edit("Review the final draft", 97),
+    // Only the author's own edits count.
+    edit("Ignore this", 99, generateSecretKey()),
+  ]);
+  await save({ message_url: link() });
+  expect(list.snapshot().reminders).toMatchObject([
+    { target: { eventId: message.id, preview: "Review the final draft" } },
+  ]);
 });

@@ -4,7 +4,7 @@ import type { BuzzClient } from "../../buzz-mcp/client";
 import { eventDto, type RelayEvent } from "../../features/relay/events";
 import { createReminders } from "../../features/relay/reminders";
 import type { RelayData } from "../../features/relay/service";
-import { savedCreateTool } from "./tools";
+import { savedItemAddTool } from "./tools";
 
 const owner = "a".repeat(64);
 const relayAuthor = "f".repeat(64);
@@ -91,7 +91,7 @@ function setup() {
     },
   };
   const relay = { snapshot: () => connection } as unknown as RelayData;
-  const tool = savedCreateTool((key) => (key === agent ? relay : undefined));
+  const tool = savedItemAddTool((key) => (key === agent ? relay : undefined));
   const client = {
     owner,
     pubkey: agent,

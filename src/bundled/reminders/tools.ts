@@ -21,16 +21,17 @@ const LABELS = DEFAULT_LABELS.map(({ id }) => id);
 const privateChatRequired =
   "Save to Saved from a private chat with only you and your owner.";
 
-/** `saved_create`: an agent saves a note or message to its owner's Saved,
- * from a private chat with only the two of them. It runs in the owner's app
- * and writes through the owner's own list, as Save and Remind me do. */
-export function savedCreateTool(
+/** `saved_item_add`: an agent saves a note or message to its owner's Saved,
+ * optionally as a reminder, from a private chat with only the two of them. It
+ * runs in the owner's app and writes through the owner's own list, as Save
+ * and Remind me do. */
+export function savedItemAddTool(
   relayFor: (agent: string) => RelayData | undefined,
 ): AddedTool {
   return {
-    name: "saved_create",
+    name: "saved_item_add",
     description:
-      "Save a note or a Buzz message to your owner's Saved when they ask, optionally with a due time that reminds them and a label. Only works in a private chat with just your owner. A message keeps one item in Saved: saving one already there gives it the due time and label. Use one call per item. After an uncertain result, have your owner check Saved before retrying.",
+      "Save a message or note to your owner's Saved; optionally add a due time to remind them then (a reminder) and a label.\nUse only when your owner asks, from your private chat with them; a message already in Saved is updated, not duplicated.",
     inputSchema: {
       type: "object",
       properties: {

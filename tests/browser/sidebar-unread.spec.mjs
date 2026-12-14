@@ -1,4 +1,4 @@
-import { selectCommunity } from "./navigation.mjs";
+import { closeMenus, openSortMenu, selectCommunity } from "./navigation.mjs";
 import { openChannelDetails } from "./channel-details.mjs";
 import { test as base, expect } from "./fixture.mjs";
 import { streamEvidence } from "./stream-evidence.mjs";
@@ -63,6 +63,47 @@ const expectCueHidden = async (page, edge) => {
 };
 const row = (page, id) =>
   list(page).locator(`button[data-channel-id="${id.toLowerCase()}"]`);
+
+test.describe("channel unread sorting", () => {
+  test("Unreads first includes unread channel messages until opted out", async ({
+    page,
+    app,
+  }) => {
+    await holdReadingFocus(page);
+    await open(page, app);
+    const team = list(page).locator('[data-sidebar-section="channels"]');
+    const first = team.locator("button[data-channel-id]").first();
+    await expect(
+      row(page, "beta").getByRole("img", { name: /observed unread messages/ }),
+    ).toBeVisible();
+    await expect(first).toHaveAttribute("data-channel-id", "alpha");
+
+    const menu = await openSortMenu(page, "Team");
+    const unreads = menu.getByRole("menuitemcheckbox", {
+      name: "Unreads first",
+    });
+    const include = menu.getByRole("menuitemcheckbox", {
+      name: "Include channel messages",
+    });
+    await expect(include).toBeDisabled();
+    await expect(include).not.toBeChecked();
+    await unreads.click();
+    await expect(include).toBeEnabled();
+    await expect(include).toBeChecked();
+    await expect(first).toHaveAttribute("data-channel-id", "beta");
+
+    await include.click();
+    await expect(unreads).toBeChecked();
+    await expect(include).not.toBeChecked();
+    await expect(first).toHaveAttribute("data-channel-id", "alpha");
+    await unreads.click();
+    await expect(include).toBeDisabled();
+    await unreads.click();
+    await expect(include).toBeChecked();
+    await expect(first).toHaveAttribute("data-channel-id", "beta");
+    await closeMenus(page);
+  });
+});
 const removeDm = async (page, id) => {
   const dm = row(page, id);
   await dm.click({ button: "right" });

@@ -1255,40 +1255,6 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
 .cardSeeMore {
   display: flow-root;
 }
-.subnavHost:empty {
-  display: none;
-}
-/* The subnav: the card itself, filling the list's second page
-   (SidebarListPage), with the card's own surface and padding. */
-.cardPage {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-/* The subnav's name is its back button, led by a back chevron. */
-.subnavBack {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  min-width: 0;
-}
-.cardPageRows {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scroll-padding-block-end: var(--sidebar-scroll-tail, 0px);
-  scrollbar-width: thin;
-}
-
-/* The card fills the frame. Its last row can scroll clear of the floating
-   action through trailing space on the card's own surface. */
-.cardPageRows::after {
-  content: "";
-  display: block;
-  block-size: var(--sidebar-scroll-tail, 0px);
-}
 
 /* Match Base UI ContextMenuTrigger's touch-callout suppression on portaled rows. */
 .rowContext {

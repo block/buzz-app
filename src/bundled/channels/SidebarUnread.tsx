@@ -14,7 +14,6 @@ import {
 } from "react";
 import { CONVERSATION_LIST_LABEL, NEEDS_YOU } from "./conversation-rows";
 import { sidebarScrollAnchor } from "./sidebar-scroll-anchor";
-import { SidebarSubnavHost } from "./SidebarSectionSubnav";
 import styles from "./Channels.module.css";
 import { dmIdentity } from "../../features/identity-names/participant-order";
 import { avatarMedia } from "../../shared/avatar-source";
@@ -477,7 +476,6 @@ export function SidebarUnread({
       navigation={{ label: CONVERSATION_LIST_LABEL, ref: list }}
       contentRef={content}
       overlay={edgeCues}
-      layer={<SidebarSubnavHost />}
     >
       {children}
     </SidebarList>

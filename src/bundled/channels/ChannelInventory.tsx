@@ -194,6 +194,9 @@ import {
   useWaitingChannels,
 } from "./SidebarUnreadsFirst";
 import { useBestieConversation } from "../../app/shell/bestie-context";
+import { ordinaryUnread } from "./UnreadBadge";
+
+const unreadChannelsFirst = "builtin:unread-channels-first";
 
 // Opening a DM quiets its row before read dwell; messages remain unread.
 function conversationUnread(snapshot: UnreadSnapshot) {
@@ -475,8 +478,10 @@ export function ChannelInventory({
     ) &&
       savedSortModifiers
         .savedEnabledIds()
-        .every((id) =>
-          rowSortModifiers.some((available) => available.id === id),
+        .every(
+          (id) =>
+            id === unreadChannelsFirst ||
+            rowSortModifiers.some((available) => available.id === id),
         ));
   const [activityErrorDismissed, setActivityErrorDismissed] = useState(false);
   useEffect(() => {
@@ -1184,16 +1189,33 @@ export function ChannelInventory({
         sidebar.toggle(key, true),
       );
   };
+  const showsUnreadsFirst = useSidebarUnreadsFirst(scope);
+  const includesChannelMessages = useCallback(
+    (key: string) =>
+      savedSortModifiers.isEnabled(key, unreadChannelsFirst, true),
+    [savedSortModifiers],
+  );
   const rowUnread = useSidebarRowUnread(
     queries.unread,
-    JSON.stringify(
-      sections.flatMap((section) =>
-        rowSortModes.some((mode) => mode.id === sectionSort(section.key)) ||
-        sectionSortModifiers(section.key).length > 0
-          ? section.rows.map((channel) => channel.id)
-          : [],
+    JSON.stringify([
+      ...new Set(
+        sections.flatMap((section) => {
+          if (
+            rowSortModes.some((mode) => mode.id === sectionSort(section.key)) ||
+            sectionSortModifiers(section.key).length > 0
+          )
+            return section.rows.map((channel) => channel.id);
+          if (
+            !showsUnreadsFirst(section.key) ||
+            !includesChannelMessages(section.key)
+          )
+            return [];
+          return section.rows
+            .filter((channel) => sidebarHome(channel) === "channels")
+            .map((channel) => channel.id);
+        }),
       ),
-    ),
+    ]),
   );
   const sortedSections = useMemo(
     () =>
@@ -1242,27 +1264,45 @@ export function ChannelInventory({
     ],
   );
   // Conversations that wait on you lead each card that shows unreads first.
-  const showsUnreadsFirst = useSidebarUnreadsFirst(scope);
   const waitingChannels = useWaitingChannels(
     queries.unread,
     preferences.data?.muted,
     current?.id,
   );
-  const orderedSections = useMemo(
-    () =>
-      sortedSections.map((section) => {
-        if (!showsUnreadsFirst(section.key)) return section;
-        const rows = unreadsFirst(
-          section.rows,
-          waitingChannels,
-          (channel) => channel.id,
-        );
-        return rows === section.rows
-          ? section
-          : { ...section, rows: [...rows] };
-      }),
-    [sortedSections, showsUnreadsFirst, waitingChannels],
-  );
+  const confirmedMuted = preferences.cached
+    ? undefined
+    : preferences.data?.muted;
+  const orderedSections = useMemo(() => {
+    const muted = new Set(confirmedMuted);
+    return sortedSections.map((section) => {
+      let rows: readonly ChannelSummary[] = section.rows;
+      const waitingFirst = showsUnreadsFirst(section.key);
+      if (waitingFirst && includesChannelMessages(section.key)) {
+        const unread = new Set<string>();
+        for (const channel of rows) {
+          if (sidebarHome(channel) !== "channels") continue;
+          if (waitingChannels.has(channel.id)) continue;
+          const snapshot = rowUnread.get(channel.id);
+          if (
+            snapshot &&
+            ordinaryUnread(snapshot, false, muted.has(channel.id))
+          )
+            unread.add(channel.id);
+        }
+        rows = unreadsFirst(rows, unread, (channel) => channel.id);
+      }
+      if (waitingFirst)
+        rows = unreadsFirst(rows, waitingChannels, (channel) => channel.id);
+      return rows === section.rows ? section : { ...section, rows: [...rows] };
+    });
+  }, [
+    sortedSections,
+    includesChannelMessages,
+    rowUnread,
+    confirmedMuted,
+    showsUnreadsFirst,
+    waitingChannels,
+  ]);
   // Filtering keeps the open conversation, any that need you and the row being
   // acted on, so Mark read in an Unreads card keeps your place; the card's size
   // then cuts off what the filter leaves.
@@ -2789,26 +2829,41 @@ export function ChannelInventory({
                               }
                             : undefined
                         }
-                        sortModifiers={
-                          rowSortModifiers.length
-                            ? rowSortModifiers.map((modifier) => ({
-                                id: modifier.id,
-                                label: modifier.label,
-                                on: savedSortModifiers.isEnabled(
-                                  section.key,
-                                  modifier.id,
-                                  modifier.defaultEnabled,
-                                ),
+                        includeChannelMessages={
+                          sidebarDropRowKinds(section.key).includes(
+                            "channel",
+                          ) ||
+                          section.rows.some(
+                            (channel) => sidebarHome(channel) === "channels",
+                          )
+                            ? {
+                                on: includesChannelMessages(section.key),
                                 set: (on) =>
                                   setSidebarSortModifier(
                                     scope,
                                     section.key,
-                                    modifier.id,
+                                    unreadChannelsFirst,
                                     on,
                                   ),
-                              }))
+                              }
                             : undefined
                         }
+                        sortModifiers={rowSortModifiers.map((modifier) => ({
+                          id: modifier.id,
+                          label: modifier.label,
+                          on: savedSortModifiers.isEnabled(
+                            section.key,
+                            modifier.id,
+                            modifier.defaultEnabled,
+                          ),
+                          set: (on) =>
+                            setSidebarSortModifier(
+                              scope,
+                              section.key,
+                              modifier.id,
+                              on,
+                            ),
+                        }))}
                       >
                         <SectionRowContextMenu
                           sectionKey={section.key}

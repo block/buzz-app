@@ -29,7 +29,7 @@ function savedModifiers(scope: string): SavedModifiers {
 }
 
 /**
- * Per-card saved state for plugin sort modifiers, remembered on this device
+ * Per-card saved state for sort modifiers, remembered on this device
  * alongside Unreads first. Unsaved modifiers fall back to their defaultEnabled.
  */
 export function useSidebarSortModifiers(scope: string | undefined) {

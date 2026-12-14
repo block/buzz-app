@@ -29,7 +29,6 @@ import type { RelaySession } from "../../features/relay/session";
 import type { Agents } from "../../features/agents/service";
 import type { Navigation } from "../../features/navigation/controller";
 import type { OpenTarget } from "../../features/navigation/targets";
-import { SidebarSubnavScope } from "./SidebarSectionSubnav";
 import { OwnedContribution } from "../../plugins/OwnedContribution";
 import type {
   RegisteredSidebarRestriction,
@@ -253,7 +252,7 @@ function ScopedSidebar({
                     </>
                   );
                   return (
-                    <SidebarSubnavScope list={sidebar.list}>
+                    <>
                       {sources(
                         "solo",
                         (source) =>
@@ -335,7 +334,7 @@ function ScopedSidebar({
                           ready={committedSlots?.generation === slotGeneration}
                         />
                       )}
-                    </SidebarSubnavScope>
+                    </>
                   );
                 },
               })}

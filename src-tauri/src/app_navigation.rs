@@ -9,11 +9,14 @@
 //! their own navigation policy.
 //!
 //! Tauri's `on_navigation` callback carries only the URL, and Wry invokes it
-//! for subframes as well as the main frame on macOS and Linux. macOS wraps
-//! Wry's `WKNavigationDelegate` to check `targetFrame` pre-request, falling
-//! back to URL-only page blocking if wrapping fails. Linux keeps the URL-only
-//! page policy and has no `frame-src` allowlist because the `webkit2gtk`
-//! bindings do not expose the target frame.
+//! for subframes as well as the main frame on macOS and Linux. On macOS, a
+//! forwarding `WKNavigationDelegate` allows non-download subframe navigations
+//! (leaving them governed by the webview's CSP) and forwards every other action
+//! to Wry, where `on_navigation` applies `main`'s URL-only page policy. With no
+//! proxy (not installed yet, install refused, `with_webview` failed, or
+//! delegate replaced), macOS behaves exactly as `main` and inline Play falls
+//! back. Linux keeps the URL-only page policy and has no `frame-src` allowlist
+//! because the `webkit2gtk` bindings do not expose the target frame.
 
 use tauri::plugin::{Builder, TauriPlugin};
 use tauri::Manager;
@@ -22,62 +25,30 @@ use url::Url;
 
 pub(crate) fn init() -> TauriPlugin<tauri::Wry> {
     let builder = Builder::new("app-navigation").on_navigation(|webview, url| {
-        #[cfg(target_os = "macos")]
-        if !macos::fallback_active() {
+        // Packaged builds keep `devUrl` in their config but never load it.
+        let development = webview
+            .config()
+            .build
+            .dev_url
+            .as_ref()
+            .filter(|_| tauri::is_dev());
+        if stays_in_app(url, development) {
             return true;
         }
-        let development = development_origin(webview);
-        if allows_navigation(url, development.as_ref(), NavigationTarget::Page) {
-            return true;
+        if let Err(error) = webview.opener().open_url(url.as_str(), None::<&str>) {
+            eprintln!("Could not open a website link in the browser: {error}");
         }
-        open_in_browser(webview.app_handle(), url.as_str());
         false
     });
     #[cfg(target_os = "macos")]
     let builder = builder.on_webview_ready(|webview| {
-        let development = development_origin(&webview);
-        let app = webview.app_handle().clone();
-        if let Err(error) = webview.with_webview(move |platform| {
-            macos::install(&platform, development, move |url| {
-                open_in_browser(&app, url);
-            });
+        if let Err(error) = webview.with_webview(|platform| {
+            macos::install(&platform);
         }) {
             eprintln!("Could not install app navigation guard: {error}");
         }
     });
     builder.build()
-}
-
-fn development_origin(webview: &tauri::Webview<tauri::Wry>) -> Option<Url> {
-    // Packaged builds keep `devUrl` in their config but never load it.
-    webview
-        .config()
-        .build
-        .dev_url
-        .clone()
-        .filter(|_| tauri::is_dev())
-}
-
-fn open_in_browser(app: &tauri::AppHandle<tauri::Wry>, url: &str) {
-    if let Err(error) = app.opener().open_url(url, None::<&str>) {
-        eprintln!("Could not open a website link in the browser: {error}");
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NavigationTarget {
-    Page,
-    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
-    Subframe,
-}
-
-/// Whether `url` may load in an app webview. Subframes stay governed by the
-/// webview's CSP; page navigations may load only app URLs and non-web schemes.
-fn allows_navigation(url: &Url, development: Option<&Url>, target: NavigationTarget) -> bool {
-    match target {
-        NavigationTarget::Subframe => true,
-        NavigationTarget::Page => stays_in_app(url, development),
-    }
 }
 
 /// Whether `url` may load in an app webview. Websites may not; other schemes
@@ -95,7 +66,6 @@ fn stays_in_app(url: &Url, development: Option<&Url>) -> bool {
 mod macos {
     use std::ffi::c_void;
     use std::ptr::NonNull;
-    use std::sync::atomic::{AtomicBool, Ordering};
 
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, ProtocolObject, Sel};
@@ -104,18 +74,6 @@ mod macos {
     use objc2_web_kit::{
         WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKWebView,
     };
-    use url::Url;
-
-    use super::{allows_navigation, NavigationTarget};
-
-    /// Process-wide one-way latch set when wrapping Wry's navigation delegate
-    /// fails, switching macOS `.on_navigation` to URL-only page blocking so
-    /// page links fail closed rather than replacing the app.
-    static FALLBACK_ACTIVE: AtomicBool = AtomicBool::new(false);
-
-    pub(super) fn fallback_active() -> bool {
-        FALLBACK_ACTIVE.load(Ordering::Acquire)
-    }
 
     /// Unique address used as the Objective-C associated-object key storing the
     /// proxy on Wry's own navigation delegate.
@@ -127,8 +85,6 @@ mod macos {
         /// callback on this proxy and drops it inside `dealloc` without forming
         /// a cycle through Wry's retained `WKWebView`.
         wry: NonNull<AnyObject>,
-        development: Option<Url>,
-        open_external: Box<dyn Fn(&str)>,
     }
 
     define_class!(
@@ -165,31 +121,28 @@ mod macos {
                 action: &WKNavigationAction,
                 handler: &block2::Block<dyn Fn(WKNavigationActionPolicy)>,
             ) {
-                // Match Wry's order: downloads stay handled by Wry's download delegate.
+                // Match Wry's order: downloads and URL-less actions stay handled by Wry.
                 let should_download = unsafe {
                     action.respondsToSelector(sel!(shouldPerformDownload))
                         && action.shouldPerformDownload()
                 };
                 if !should_download {
-                    let target = match unsafe { action.targetFrame() } {
-                        Some(frame) if !unsafe { frame.isMainFrame() } => {
-                            NavigationTarget::Subframe
-                        }
-                        _ => NavigationTarget::Page,
-                    };
-                    let url = unsafe {
+                    let is_subframe = unsafe {
                         action
-                            .request()
-                            .URL()
-                            .and_then(|url| url.absoluteString())
-                    }
-                    .and_then(|raw| Url::parse(&raw.to_string()).ok());
-                    if let Some(url) = url {
-                        if !allows_navigation(&url, self.ivars().development.as_ref(), target) {
-                            (self.ivars().open_external)(url.as_str());
-                            handler.call((WKNavigationActionPolicy::Cancel,));
-                            return;
-                        }
+                            .targetFrame()
+                            .is_some_and(|frame| !frame.isMainFrame())
+                    };
+                    let has_url = is_subframe
+                        && unsafe {
+                            action
+                                .request()
+                                .URL()
+                                .and_then(|url| url.absoluteString())
+                                .is_some()
+                        };
+                    if has_url {
+                        handler.call((WKNavigationActionPolicy::Allow,));
+                        return;
                     }
                 }
                 // SAFETY: `wry` owns this proxy and implements `WKNavigationDelegate`.
@@ -206,24 +159,15 @@ mod macos {
         }
     );
 
-    pub(super) fn install(
-        platform: &tauri::webview::PlatformWebview,
-        development: Option<Url>,
-        open_external: impl Fn(&str) + 'static,
-    ) {
+    pub(super) fn install(platform: &tauri::webview::PlatformWebview) {
         // SAFETY: Wry's macOS platform webview is a `WKWebView`.
         let webview = unsafe { &*platform.inner().cast::<WKWebView>() };
-        if !install_on_webview(webview, development, Box::new(open_external)) {
-            FALLBACK_ACTIVE.store(true, Ordering::Release);
+        if !install_on_webview(webview) {
             eprintln!("App navigation delegate could not wrap Wry's navigation delegate");
         }
     }
 
-    fn install_on_webview(
-        webview: &WKWebView,
-        development: Option<Url>,
-        open_external: Box<dyn Fn(&str)>,
-    ) -> bool {
+    fn install_on_webview(webview: &WKWebView) -> bool {
         let Some(marker) = MainThreadMarker::new() else {
             return false;
         };
@@ -231,11 +175,7 @@ mod macos {
             return false;
         };
         let wry_ptr = NonNull::from(current.as_ref());
-        let allocated = AppNavigationDelegate::alloc(marker).set_ivars(ProxyIvars {
-            wry: wry_ptr,
-            development,
-            open_external,
-        });
+        let allocated = AppNavigationDelegate::alloc(marker).set_ivars(ProxyIvars { wry: wry_ptr });
         let proxy: Retained<AppNavigationDelegate> = unsafe { msg_send![super(allocated), init] };
         for selector in [
             sel!(webView:decidePolicyForNavigationAction:decisionHandler:),
@@ -293,16 +233,5 @@ mod tests {
             let parsed = Url::parse(url).unwrap();
             assert_eq!(stays_in_app(&parsed, development), expected, "{url}");
         }
-    }
-
-    #[test]
-    fn subframes_are_not_blocked_as_page_navigations() {
-        let website = Url::parse("https://example.org/embed/1").unwrap();
-        assert!(!allows_navigation(&website, None, NavigationTarget::Page));
-        assert!(allows_navigation(
-            &website,
-            None,
-            NavigationTarget::Subframe
-        ));
     }
 }

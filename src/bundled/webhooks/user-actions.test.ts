@@ -16,6 +16,7 @@ function server(
     communityHosts?: readonly string[];
     deviceBound?: boolean;
     live?: string;
+    clicked?: string;
     recheck?: () => Promise<never>;
   }> = {},
 ) {
@@ -25,14 +26,19 @@ function server(
     communityHosts = ["relay.example.org"],
     deviceBound,
     live = "a",
+    clicked,
     recheck,
   } = session;
   const request = vi.fn<SignInServer["request"]>(async () => ({
     ...reply,
     headers: {},
   }));
+  let reads = 0;
   const forCommunity = vi.fn(() => ({
-    snapshot: () => ({ revision: live }),
+    snapshot: () =>
+      reads++ || !clicked
+        ? { status: "signed-in", revision: live }
+        : { status: "signed-in", revision: clicked },
     recheck:
       recheck ??
       (async () => ({
@@ -120,11 +126,11 @@ it("rethrows a failure that may have followed sending", async () => {
   );
 });
 
-it("sends nothing when another account signs in during the check", async () => {
-  const { request, identity } = server(
-    { status: 200, body: "" },
-    { live: "b" },
-  );
+it.each([
+  ["after the check answers", { live: "b" }],
+  ["before the check answers", { clicked: "z" }],
+])("sends nothing when another account signs in %s", async (_, session) => {
+  const { request, identity } = server({ status: 200, body: "" }, session);
   await expect(executeUserAction(identity, RELAY, action)).resolves.toEqual({
     message: "Your account changed. Try again.",
   });
@@ -179,7 +185,16 @@ it.each([
   [404, "", "Actions aren't available in this community."],
   [405, "", "Actions aren't available in this community."],
   [501, "", "Actions aren't available in this community."],
-  [503, "", "This action is currently unavailable. Try again later."],
+  [
+    503,
+    JSON.stringify({ error: "action_unavailable" }),
+    "This action is currently unavailable. Try again later.",
+  ],
+  [
+    503,
+    "",
+    "Couldn't confirm the action. Check the incident before trying again.",
+  ],
   [400, "", "The action failed. Try again."],
   [429, "", "The action failed. Try again."],
   [

@@ -43,6 +43,7 @@ export async function executeUserAction(
 ): Promise<ActionFailure | undefined> {
   const relay = httpsOrigin(community);
   const account = identity.forCommunity?.(relay);
+  const before = account?.snapshot();
   const session = await account?.recheck?.()?.catch(() => null);
   if (session === null)
     return { message: "Couldn't check your sign-in. Try again." };
@@ -53,9 +54,14 @@ export async function executeUserAction(
     return unavailable;
   if (session.status !== "signed-in") return signedOut;
   if (session.deviceBound) return unsupportedSession;
-  // A recheck can answer for one account after another has replaced it. The
-  // request binds to the live session, so it must be the one just checked.
-  if (account?.snapshot().revision !== session.revision) return accountChanged;
+  // Another account can replace this one before or after the recheck answers.
+  // The request binds to the live session, so that must still be the one the
+  // click was made under and the one just checked.
+  if (
+    (before?.status === "signed-in" && before.revision !== session.revision) ||
+    account?.snapshot().revision !== session.revision
+  )
+    return accountChanged;
   let response: Awaited<ReturnType<SignInServer["request"]>>;
   try {
     response = await identity.request({
@@ -101,9 +107,14 @@ export async function executeUserAction(
     case 501:
       return unavailable;
     case 503:
-      return {
-        message: "This action is currently unavailable. Try again later.",
-      };
+      // A gateway also answers 503 when the action ran but its reply was lost.
+      try {
+        if (JSON.parse(response.body)?.error === "action_unavailable")
+          return {
+            message: "This action is currently unavailable. Try again later.",
+          };
+      } catch {}
+      return unconfirmed;
     // Any other reply, such as a gateway's, can follow an applied action.
     default:
       return unconfirmed;

@@ -283,6 +283,16 @@ describe("channel store", () => {
         roster(relay, "b", [viewer.pubkey, alice.pubkey], 1_700_000_001),
       ]);
       expect(structure).toHaveBeenCalledOnce();
+
+      const [settledAlpha] = queries.list().channels;
+      live.receive([
+        roster(relay, "0", [viewer.pubkey]),
+        metadata(relay, "0", "0 First"),
+      ]);
+      const rows = queries.list().channels;
+      expect(rows.map((row) => row.id)).toEqual(["0", "a", "b"]);
+      expect(rows[1]).toBe(settledAlpha);
+      expect(structure).toHaveBeenCalledTimes(2);
     } finally {
       owner.dispose();
     }

@@ -350,6 +350,31 @@ it("restores the newest saved heads that fit and evicts the oldest first", async
     store.dispose();
   }
 });
+it("shows restored heads' previews in the list without opening their channels", async () => {
+  const ids = ["a", "b"];
+  const disk = memoryDisk(
+    ids.map((id) => ({
+      channelId: id,
+      savedAt: Date.now(),
+      events: head(id, `cached ${id}`),
+      profiles: [],
+    })),
+  );
+  const { queries, next, store } = setup({ persistence: disk });
+  try {
+    queries.ensureList();
+    next().respond(discovery(ids));
+    await vi.waitFor(() =>
+      expect(
+        Object.fromEntries(
+          queries.list().channels.map((row) => [row.id, row.preview]),
+        ),
+      ).toEqual({ a: "cached a", b: "cached b" }),
+    );
+  } finally {
+    store.dispose();
+  }
+});
 it("waits for the roster before restoring when a single-channel lookup answers first", async () => {
   const saved = (id: string): SavedHead => ({
     channelId: id,

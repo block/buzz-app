@@ -702,7 +702,6 @@ export function createChannelStore(
       const old = previous.get(channel.id);
       const same =
         old &&
-        list.channels[index] === old &&
         old.name === channel.name &&
         old.description === channel.description &&
         old.metadataPending === pending &&
@@ -727,7 +726,7 @@ export function createChannelStore(
         sameKeys(old.members, channel.members) &&
         sameKeys(old.owners, channel.owners) &&
         sameKeys(old.participants, channel.participants);
-      if (!same) previewsOnly = false;
+      if (!same || list.channels[index] !== old) previewsOnly = false;
       return same && old.preview === preview
         ? old
         : Object.freeze({
@@ -2201,6 +2200,7 @@ export function createChannelStore(
           full = true;
           continue;
         }
+        setPreviews(new Set([record.channelId]));
         const state = windows.get(record.channelId);
         if (
           state &&

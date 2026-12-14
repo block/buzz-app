@@ -164,6 +164,10 @@ export type ChannelMessage = Readonly<{
   /** Signed `thread-title` tag on a top-level message: the signer's claim
    * that it is only its thread's title. Display metadata, not authority. */
   threadTitle?: true;
+  /** The claim comes from a later edit signed by the original's key, so it
+   * covers whatever content the author keeps: a body of several lines still
+   * shows as one flattened title line. See NIP-TT "Claims in edits". */
+  threadTitleFromEdit?: true;
   /** Signed `buzz:request` tag: the agent's claim of the triggering message
    * this update belongs to, separate from its flattened reply link. */
   request?: string;
@@ -181,6 +185,11 @@ export type ChannelMessage = Readonly<{
   /** Signed `plugin-request` tag: an agent's plugin change request, by id.
    * Untrusted display metadata; the device that holds the request decides. */
   pluginRequest?: Readonly<{ id: string }>;
+  /** The single signed `message-data` tag of the event supplying the current
+   * body: structured display data. Untrusted; a renderer checks its signer.
+   * Absent when that event is an edit signed by a key other than the original
+   * event's, so `signerId ?? authorId` always names who signed it. */
+  messageData?: string;
   huddle?: Readonly<{
     room: string;
     state: "started" | "ended";
@@ -203,6 +212,9 @@ export type ChannelMessage = Readonly<{
     names: readonly string[];
     /** Their verified username, which outranks a namesake's other names. */
     handle?: string | undefined;
+    /** Their names the relay verified, which may outrank a handle. Absent
+     * on a forwarded copy, whose names are the ones that bound. */
+    verified?: readonly string[] | undefined;
   }[];
   /** Authorized edit supplying current imeta; absent when sourced from the original. */
   attachmentSourceId?: string;

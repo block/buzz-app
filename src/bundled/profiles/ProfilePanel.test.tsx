@@ -541,6 +541,7 @@ function renderAgentActivity(
     find: (pubkey: string) => (pubkey === key ? agent : undefined),
     memberships: () => [],
     configHistory: () => history,
+    memoryEditable: () => false,
     addedTabs: () =>
       linkTab
         ? [
@@ -631,7 +632,7 @@ it("focuses Previous versions when opening recovery from profile Activity", asyn
         version: 0,
       },
     ],
-    settings: { agentType: "test/echo", schema: {} },
+    settings: { agentType: "test/echo", schema: {}, owner: "o" },
   };
   const dispose = renderAgentActivity(
     [
@@ -1191,6 +1192,7 @@ it("links an owned agent whose type's plugin is off to Manage plugins", async ()
     find: (pubkey: string) => (pubkey === key ? agent : undefined),
     memberships: () => [],
     configHistory: () => undefined,
+    memoryEditable: () => false,
     addedTabs: () => [],
   } as unknown as Agents;
   const navigation = {

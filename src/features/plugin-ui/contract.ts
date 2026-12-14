@@ -3,14 +3,23 @@
 // controls underneath without plugins noticing. Each matches the `plugin` prop
 // list in its component's file; `service.tsx` fails to compile when they differ.
 import type { ReactElement, ReactNode } from "react";
+import type { BadgeTone } from "../../shared/design-system/ui/Badge";
 
 // `children` is optional so `createElement(type, props, ...children)` type-checks.
 export type PluginButtonProps = Readonly<{
   children?: ReactNode;
   /** Default `subtle`. */
-  variant?: "prominent" | "subtle" | "ghost" | "destructive" | undefined;
-  /** Default `md`. */
-  size?: "sm" | "md" | undefined;
+  variant?:
+    | "prominent"
+    | "subtle"
+    | "ghost"
+    | "destructive"
+    | "outline-subtle"
+    | undefined;
+  /** Default `md`. `xs` is a small chip, such as one beside a reply count. */
+  size?: "xs" | "sm" | "md" | undefined;
+  /** Default `capsule`, fully rounded; `control` has the host's control radius. */
+  shape?: "capsule" | "control" | undefined;
   /** Shows a spinner and ignores activation while keeping the button's size. */
   loading?: boolean | undefined;
   disabled?: boolean | undefined;
@@ -182,9 +191,16 @@ export type PluginMenuProps = Readonly<
     disabled?: boolean | undefined;
     /** Default `start`. `end` lines the menu up with the trigger's end edge. */
     align?: "start" | "end" | undefined;
+    /**
+     * An icon-only trigger's tooltip, such as its name and what it does, in
+     * place of its name. The host hides it while the popup is open and gives
+     * it to assistive technology as the trigger's description. `false` shows
+     * none; a tooltip you draw around the control gets neither of those.
+     */
+    tooltip?: string | ReactElement | false | undefined;
   } & (
     | { label: string; "aria-label"?: string | undefined }
-    /** Without a visible `label`, the trigger is an icon button with this name and hint. */
+    /** Without a visible `label`, the trigger is an icon button with this name. */
     | { label?: undefined; "aria-label": string }
   )
 >;
@@ -227,8 +243,8 @@ export type PluginAvatarProps = Readonly<{
 /** Quiet, non-interactive metadata. Use `CountBadge` for counts. */
 export type PluginBadgeProps = Readonly<{
   children?: ReactNode;
-  /** Default `neutral`. */
-  tone?: "neutral" | "success" | undefined;
+  /** Default `neutral`. Older hosts draw `warning` and `danger` neutral. */
+  tone?: BadgeTone | undefined;
 }>;
 
 /** A count bubble that caps at 99+. Renders nothing for 0 or less. */
@@ -527,6 +543,13 @@ export type PluginPopoverProps = Readonly<
     /** Shown before `label`, or alone. */
     icon?: ReactElement | undefined;
     disabled?: boolean | undefined;
+    /**
+     * An icon-only trigger's tooltip, such as its name and what it does, in
+     * place of its name. The host hides it while the popup is open and gives
+     * it to assistive technology as the trigger's description. `false` shows
+     * none; a tooltip you draw around the control gets neither of those.
+     */
+    tooltip?: string | ReactElement | false | undefined;
     /** Default `bottom`. */
     side?: "top" | "right" | "bottom" | "left" | undefined;
     /** Default `start`. */
@@ -585,7 +608,7 @@ export type PluginIconButtonProps = Readonly<{
   /** Default `ghost`. */
   variant?: "ghost" | "subtle" | "prominent" | "destructive" | undefined;
   /** Default `sm`. */
-  size?: "sm" | "md" | undefined;
+  size?: "xs" | "sm" | "md" | undefined;
   loading?: boolean | undefined;
   disabled?: boolean | undefined;
   /** For a toggle. */
@@ -666,7 +689,115 @@ export type PluginSwitchPreferenceRowProps = Readonly<{
   "aria-label"?: string | undefined;
 }>;
 
+/**
+ * Which of a plugin's navigation rows is current. The plugin decides, not the
+ * host's router: pass `selected` on the row for the view it shows.
+ */
+type PluginNavigationRowProps = {
+  /** Draws it as the current destination and sets `aria-current`. */
+  selected?: boolean | undefined;
+  /**
+   * What `aria-current` says while it is `selected`. Default `page`; `true`
+   * for the chosen row in a list whose detail shows beside it.
+   */
+  current?: "page" | "location" | "step" | "true" | undefined;
+  onClick?: (() => void) | undefined;
+  disabled?: boolean | undefined;
+  /** The row's name when its visible content is not a good one. */
+  "aria-label"?: string | undefined;
+};
+
+/** A row in a sidebar or list that goes somewhere when pressed. */
+export type PluginNavigationItemProps = Readonly<
+  PluginNavigationRowProps & {
+    label: ReactNode;
+    /** A 16px icon before the label. */
+    icon?: ReactElement | undefined;
+    /** After the label, such as a `CountBadge`. */
+    trailing?: ReactNode;
+    /** Default `row`. `pill` is a rounded row for a short list. */
+    variant?: "row" | "pill" | undefined;
+    /** Lets a label of several lines grow the row. */
+    multiline?: boolean | undefined;
+  }
+>;
+
+/**
+ * A message in a list, as Activity draws it: avatar, sender, where it was
+ * posted, when, and a preview, with an unread dot. Pressing it is the plugin's
+ * `onClick`; the host opens nothing itself.
+ */
+export type PluginMessageListRowProps = Readonly<
+  PluginNavigationRowProps & {
+    /** A `fill` `Avatar`. */
+    avatar: ReactNode;
+    /** On the avatar's corner, such as an `AvatarStack` of other senders. */
+    avatarBadge?: ReactNode;
+    sender: ReactNode;
+    /** Where it was posted, such as a channel's name. */
+    source: ReactNode;
+    /** Such as a `RelativeTime` with `format: "short"`. */
+    time: ReactNode;
+    preview: ReactNode;
+    /** Shows the unread dot and emphasizes the preview. */
+    unread?: boolean | undefined;
+  }
+>;
+
+/**
+ * A person or agent with their avatar, name and short key. Pressing or
+ * focusing it previews the full npub with a Copy button. It renders nothing
+ * without a valid `pubkey`.
+ */
+export type PluginIdentityRowProps = Readonly<{
+  /** 64 lowercase hex digits. */
+  pubkey: string;
+  name: string;
+  /** An avatar image URL. */
+  picture?: string | undefined;
+  /** Draws the agent avatar shape and says "Agent". */
+  isAgent?: boolean | undefined;
+  /** More context after the key, such as a role. */
+  detail?: string | undefined;
+}>;
+
+/**
+ * A person's status emoji and text, read by the host from the current
+ * community. It renders nothing when they have no status or there is no
+ * community.
+ */
+export type PluginUserStatusProps = Readonly<{
+  /** 64 lowercase hex digits. */
+  pubkey: string;
+  /** Only the emoji, with the text in its tooltip. */
+  compact?: boolean | undefined;
+  /** Default `default`. `caption` scrolls long text in one caption line. */
+  size?: "default" | "caption" | undefined;
+}>;
+
+/**
+ * A past moment as Buzz words it, such as "5 minutes ago", with the full date
+ * and time on hover. It renders nothing without a valid `time`. It has no
+ * timer: the wording is as of its last render, so re-render to refresh it.
+ */
+export type PluginRelativeTimeProps = Readonly<{
+  /** Unix seconds. */
+  time: number;
+  /** Default `long`. `short` is "5m", "3h", "2d", then the date. */
+  format?: "long" | "short" | undefined;
+}>;
+
 type Control<Props> = ((props: Props) => ReactElement | null) | undefined;
+
+export type PluginToastOptions = Readonly<{
+  message: string;
+  /** Default `info`. */
+  tone?: "info" | "success" | "error" | undefined;
+  /** One button on the toast, such as Undo; activating it closes the toast. */
+  action?: Readonly<{ label: string; onClick: () => void }> | undefined;
+  /** Milliseconds shown. Default 4 s, or 8 s with an action. */
+  duration?: number | undefined;
+}>;
 
 export type PluginUi = Readonly<{
   Button: (props: PluginButtonProps) => ReactElement;
@@ -709,6 +840,20 @@ export type PluginUi = Readonly<{
   KeyboardShortcut?: Control<PluginKeyboardShortcutProps>;
   PanelHeader?: Control<PluginPanelHeaderProps>;
   SwitchPreferenceRow?: Control<PluginSwitchPreferenceRowProps>;
+  // Buzz's composite views arrived together later; `MessageListRow` marks a
+  // host with all of them.
+  MessageListRow?: Control<PluginMessageListRowProps>;
+  NavigationItem?: Control<PluginNavigationItemProps>;
+  IdentityRow?: Control<PluginIdentityRowProps>;
+  UserStatus?: Control<PluginUserStatusProps>;
+  RelativeTime?: Control<PluginRelativeTimeProps>;
+  /**
+   * Shows a host toast and returns a function that closes it early, or
+   * `undefined` when the host shows no toasts. Absent on older hosts.
+   */
+  toast?:
+    | ((options: PluginToastOptions) => (() => void) | undefined)
+    | undefined;
 }>;
 
 declare module "@deepseek-ai/cordis" {

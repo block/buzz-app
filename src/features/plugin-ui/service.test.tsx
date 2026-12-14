@@ -1,12 +1,22 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { Context } from "@deepseek-ai/cordis";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement as h, useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
+import { createRelaySession } from "../relay/session";
+import { keypair, scriptedTransport, signed } from "../relay/testing";
 import type { PluginMenuItem, PluginUi } from "./contract";
-import { pluginUi } from "./service";
+import { createPluginUi, pluginUi } from "./service";
+import { ToastProvider } from "../../shared/design-system/ui/Toast";
 
 afterEach(cleanup);
 
@@ -249,6 +259,50 @@ it("lets a plugin offer actions in a host menu that leads to a dialog", async ()
   expect(trigger).toHaveFocus();
 });
 
+it("lets a plugin set or leave out an icon trigger's tooltip, which describes it", async () => {
+  const loose = pluginUi as unknown as Record<
+    "Menu" | "Popover",
+    (props: Record<string, unknown>) => ReturnType<typeof h>
+  >;
+  // The tooltip a keyboard user sees on the trigger, which keeps its name.
+  const hint = async (
+    control: "Menu" | "Popover",
+    props: Record<string, unknown>,
+  ) => {
+    const { unmount } = render(
+      h(loose[control], { "aria-label": "Snooze", items: [], ...props }),
+    );
+    const trigger = screen.getByRole("button", { name: "Snooze" });
+    act(() => trigger.focus());
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    const text = screen.queryByRole("tooltip")?.textContent ?? null;
+    if (text !== null) expect(trigger).toHaveAccessibleDescription(text);
+    unmount();
+    return text;
+  };
+  vi.useFakeTimers();
+  try {
+    const icon = h("svg");
+    expect(await hint("Menu", {})).toBe("Snooze");
+    expect(await hint("Popover", { icon })).toBe("Snooze");
+    expect(await hint("Menu", { tooltip: "Snooze until later" })).toBe(
+      "Snooze until later",
+    );
+    expect(
+      await hint("Popover", {
+        icon,
+        tooltip: h("span", null, h("strong", null, "Snooze"), " until later"),
+      }),
+    ).toBe("Snooze until later");
+    expect(await hint("Menu", { tooltip: false })).toBeNull();
+    expect(await hint("Popover", { icon, tooltip: false })).toBeNull();
+    // A malformed value keeps the default.
+    expect(await hint("Menu", { tooltip: 5 })).toBe("Snooze");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("lets a plugin offer view choices in a submenu with check marks", async () => {
   expect(pluginUi.menuItemKinds).toBe(true);
   const Menu = pluginUi.Menu ?? fail("Menu was not provided");
@@ -427,6 +481,9 @@ it("treats plain-JS values of the wrong type as absent", async () => {
       h(loose.IconButton, { icon: "x", "aria-label": "Pin", disabled: 1 }),
       h(loose.SearchField, { value: 5, label: 3, onValueChange: "x" }),
       h(loose.AlertDialog, { open: "yes", title: "Gone?" }),
+      h(loose.NavigationItem, { label: "Inbox", selected: "yes" }),
+      h(loose.IdentityRow, { pubkey: "npub1nope", name: "Nobody" }),
+      h(loose.RelativeTime, { time: "yesterday" }),
     ),
   );
   const go = screen.getByRole("button", { name: "Go" });
@@ -464,6 +521,11 @@ it("treats plain-JS values of the wrong type as absent", async () => {
   expect(screen.getByRole("button", { name: "Pin" })).toBeEnabled();
   expect(screen.getByRole("searchbox", { name: "Search" })).toHaveValue("");
   expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(screen.getByRole("button", { name: "Inbox" })).not.toHaveAttribute(
+    "aria-current",
+  );
+  expect(screen.queryByText("Nobody")).toBeNull();
+  expect(document.querySelector("time")).toBeNull();
   const item = await screen.findByRole("menuitem");
   expect(item).toHaveAccessibleName("Go");
   expect(item).not.toHaveAttribute("aria-disabled");
@@ -822,4 +884,162 @@ it("lets a plugin build a page with search, options and a confirmation", async (
   await user.click(within(confirm).getByRole("button", { name: "Delete" }));
   expect(deleted).toHaveBeenCalledExactlyOnceWith();
   expect(screen.queryByRole("alertdialog")).toBeNull();
+});
+
+it("lets a plugin list messages with Buzz's own rows, marking the current one itself", async () => {
+  const need = <T,>(control: T | undefined, name: string): T =>
+    control ?? fail(`${name} was not provided`);
+  const NavigationItem = need(pluginUi.NavigationItem, "NavigationItem");
+  const MessageListRow = need(pluginUi.MessageListRow, "MessageListRow");
+  const RelativeTime = need(pluginUi.RelativeTime, "RelativeTime");
+  const IdentityRow = need(pluginUi.IdentityRow, "IdentityRow");
+  const now = Math.floor(Date.now() / 1000);
+  const opened = vi.fn();
+  const user = userEvent.setup();
+  function Page() {
+    const [view, setView] = useState("inbox");
+    const [message, setMessage] = useState<string>();
+    return h(
+      "div",
+      null,
+      h(
+        "nav",
+        { "aria-label": "Views" },
+        ...["inbox", "sent"].map((id) =>
+          h(NavigationItem, {
+            key: id,
+            label: id === "inbox" ? "Inbox" : "Sent",
+            selected: view === id,
+            onClick: () => setView(id),
+          }),
+        ),
+      ),
+      h(MessageListRow, {
+        avatar: h(pluginUi.Avatar ?? "span", { alt: "", fallback: "Ada" }),
+        sender: "Ada",
+        source: "#design",
+        time: h(RelativeTime, { time: now - 300, format: "short" }),
+        preview: "Shipped the new rows",
+        unread: message === undefined,
+        // Its detail shows beside the list, so it is current in the list.
+        selected: message === "m1",
+        current: "true",
+        onClick: () => {
+          opened("m1");
+          setMessage("m1");
+        },
+      }),
+      h(RelativeTime, { time: now - 300 }),
+      h(IdentityRow, { pubkey: "a".repeat(64), name: "Ada", isAgent: true }),
+    );
+  }
+  render(h(Page));
+
+  const views = within(screen.getByRole("navigation", { name: "Views" }));
+  expect(views.getByRole("button", { name: "Inbox" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  await user.click(views.getByRole("button", { name: "Sent" }));
+  expect(views.getByRole("button", { name: "Sent" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  expect(views.getByRole("button", { name: "Inbox" })).not.toHaveAttribute(
+    "aria-current",
+  );
+
+  const row = screen.getByRole("button", { name: /Shipped the new rows/ });
+  expect(row).toHaveTextContent("Ada#design5mShipped the new rows");
+  expect(within(row).getByRole("img", { name: "Unread" })).toBeInTheDocument();
+  await user.click(row);
+  expect(opened).toHaveBeenCalledExactlyOnceWith("m1");
+  expect(row).toHaveAttribute("aria-current", "true");
+  expect(within(row).queryByRole("img", { name: "Unread" })).toBeNull();
+
+  expect(screen.getByText("5 minutes ago").tagName).toBe("TIME");
+  expect(
+    screen.getByRole("button", { name: "Preview Ada identity" }),
+  ).toHaveTextContent(/Agent/);
+});
+
+it("shows a person's status from the host's own session, which plugins never pass", async () => {
+  const viewer = keypair();
+  const ada = keypair();
+  const wire = scriptedTransport(viewer.pubkey, keypair().pubkey, {
+    statuses: true,
+  });
+  const owner = createRelaySession(wire.transport, {
+    outboxStorage: { load: () => [], save() {} },
+  });
+  const relay = {
+    snapshot: () => ({
+      status: "ready" as const,
+      generation: 1,
+      session: owner.session,
+    }),
+    subscribe: () => () => {},
+  };
+  const UserStatus =
+    createPluginUi(() => relay).UserStatus ?? fail("no UserStatus");
+  const Unhosted = pluginUi.UserStatus ?? fail("no UserStatus");
+  try {
+    render(
+      h(
+        "div",
+        null,
+        h(UserStatus, { pubkey: ada.pubkey }),
+        h(Unhosted, { pubkey: ada.pubkey }),
+      ),
+    );
+    await vi.waitFor(() =>
+      expect(
+        wire.pending.some((entry) =>
+          entry.filters.some((filter) => filter.kinds?.includes(30315)),
+        ),
+      ).toBe(true),
+    );
+    const read = wire.pending.find((entry) =>
+      entry.filters.some((filter) => filter.kinds?.includes(30315)),
+    );
+    read?.respond([
+      signed(ada, {
+        kind: 30315,
+        content: "Heads down",
+        tags: [["d", "general"]],
+      }),
+    ]);
+    // Only the hosted control shows it.
+    expect(await screen.findAllByText("Heads down")).toHaveLength(1);
+  } finally {
+    owner.dispose();
+  }
+});
+
+it("lets a plugin offer Undo in a host toast", async () => {
+  const ui = createPluginUi();
+  const toast = ui.toast ?? fail("toast is missing");
+  // No host toasts yet: the plugin learns nothing showed.
+  expect(toast({ message: "Shown as one line" })).toBeUndefined();
+  render(h(ToastProvider, null, h("main")));
+  const undo = vi.fn();
+  act(() => {
+    toast({
+      message: "Shown as one line",
+      action: { label: "Undo", onClick: undo },
+    });
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  expect(undo).toHaveBeenCalledOnce();
+  // Plain JS can pass anything; a toast needs words.
+  expect(
+    toast({ message: 7 } as unknown as Parameters<typeof toast>[0]),
+  ).toBeUndefined();
+  let close: (() => void) | undefined;
+  act(() => {
+    close = toast({ message: "Saved" });
+  });
+  expect(await screen.findByText("Saved")).toBeInTheDocument();
+  act(() => close?.());
+  await vi.waitFor(() => expect(screen.queryByText("Saved")).toBeNull());
 });

@@ -13,6 +13,8 @@ import diffsManifest from "./diffs/manifest.json";
 import * as diffs from "./diffs";
 import mermaidManifest from "./mermaid/manifest.json";
 import * as mermaid from "./mermaid";
+import webhooksManifest from "./webhooks/manifest.json";
+import * as webhooks from "./webhooks";
 import chartsManifest from "./charts/manifest.json";
 import namingManifest from "./identity-naming/manifest.json";
 import * as naming from "./identity-naming";
@@ -48,7 +50,9 @@ import inboxManifest from "./inbox/manifest.json";
 import * as inbox from "./inbox";
 import focusManifest from "./focus/manifest.json";
 import communityMarketplaceManifest from "./community-marketplace/manifest.json";
+import voiceJumpManifest from "./voice-jump/manifest.json";
 import remindersManifest from "./reminders/manifest.json";
+import scheduledManifest from "./scheduled/manifest.json";
 import reposManifest from "./repos/manifest.json";
 import * as repos from "./repos";
 import changesetsManifest from "./changesets/manifest.json";
@@ -57,6 +61,8 @@ import type { BundledPlugin } from "../plugins/manager";
 import { orgPlugins } from "./org";
 import linksManifest from "./links/manifest.json";
 import * as links from "./links";
+import linkPreviewsManifest from "./link-previews/manifest.json";
+import * as linkPreviews from "./link-previews";
 import moderationManifest from "./moderation/manifest.json";
 import * as moderation from "./moderation";
 import relayStaffManifest from "./relay-staff/manifest.json";
@@ -144,6 +150,11 @@ export const bundledPlugins: readonly BundledPlugin[] = [
     enabledByDefault: true,
   },
   {
+    manifest: { ...webhooksManifest, apiVersion: 1 },
+    module: webhooks,
+    enabledByDefault: true,
+  },
+  {
     manifest: { ...chartsManifest, apiVersion: 1 },
     load: () => import("./charts"),
     enabledByDefault: false,
@@ -171,6 +182,11 @@ export const bundledPlugins: readonly BundledPlugin[] = [
   {
     manifest: { ...linksManifest, apiVersion: 1 },
     module: links,
+    enabledByDefault: true,
+  },
+  {
+    manifest: { ...linkPreviewsManifest, apiVersion: 1 },
+    module: linkPreviews,
     enabledByDefault: true,
   },
   {
@@ -209,6 +225,11 @@ export const bundledPlugins: readonly BundledPlugin[] = [
     enabledByDefault: false,
   },
   {
+    manifest: { ...scheduledManifest, apiVersion: 1 },
+    load: () => import("./scheduled"),
+    enabledByDefault: true,
+  },
+  {
     manifest: { ...focusManifest, apiVersion: 1 },
     load: () => import("./focus"),
     enabledByDefault: false,
@@ -216,6 +237,11 @@ export const bundledPlugins: readonly BundledPlugin[] = [
   {
     manifest: { ...communityMarketplaceManifest, apiVersion: 1 },
     load: () => import("./community-marketplace"),
+    enabledByDefault: false,
+  },
+  {
+    manifest: { ...voiceJumpManifest, apiVersion: 1 },
+    load: () => import("./voice-jump"),
     enabledByDefault: false,
   },
   {

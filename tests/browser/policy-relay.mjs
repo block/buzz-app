@@ -109,6 +109,7 @@ export function policyRelay({
   report.startupFrames = [];
   let emptyRoster = false;
   let heldContent = false;
+  const contentWaiters = [];
   const communityOf = (url) =>
     String(url).includes("secondary") ? "secondary" : "primary";
   const fault = (error) => {
@@ -141,6 +142,10 @@ export function policyRelay({
     },
     holdContent() {
       heldContent = true;
+    },
+    releaseContent() {
+      heldContent = false;
+      for (const release of contentWaiters.splice(0)) release();
     },
     holdProfiles(authors) {
       heldAuthors = new Set(authors);
@@ -555,15 +560,17 @@ export function policyRelay({
             });
           return Response.json(answer(community, filter));
         }
+        // Return the pending fetch (see the presence hold); a release
+        // answers it as a fresh read.
         if (heldContent && filter.kinds?.includes(9))
-          return new Promise((_resolve, reject) => {
-            if (init.signal.aborted) reject(init.signal.reason);
-            else
-              init.signal.addEventListener(
-                "abort",
-                () => reject(init.signal.reason),
-                { once: true },
-              );
+          return new Promise((resolve, reject) => {
+            const abort = () => reject(init.signal.reason);
+            if (init.signal.aborted) return abort();
+            init.signal.addEventListener("abort", abort, { once: true });
+            contentWaiters.push(() => {
+              init.signal.removeEventListener("abort", abort);
+              if (!init.signal.aborted) resolve(api.fetch(url, init));
+            });
           });
         const channel = filter["#h"]?.[0];
         // Head catch-up is an exact top-level channel window, not a batched
@@ -788,8 +795,10 @@ export function policyRelay({
                 expect(filter["#p"]).toEqual([viewer]);
                 expect(filter["#h"]).toBeUndefined();
                 expect(filter.limit).toBeUndefined();
+                // Live only, allowing for an agent's clock running behind
+                // (`OBSERVER_SKEW_SECS` in live.ts, which plain Node can't load).
                 expect(filter.since).toBeGreaterThanOrEqual(
-                  Math.floor(Date.now() / 1000) - 1,
+                  Math.floor(Date.now() / 1000) - 300 - 1,
                 );
               }
             }

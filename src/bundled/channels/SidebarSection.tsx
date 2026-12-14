@@ -2,7 +2,9 @@ import {
   SidebarViewMenuItems,
   type SidebarViewFilter,
   type SidebarViewSort,
+  type SidebarViewSortModifier,
 } from "./SidebarViewMenus";
+import type { ChannelSummary } from "../../features/relay/contracts";
 import { SidebarActiveDialog } from "./SidebarActiveDialog";
 import { FadingLabel } from "./FadingLabel";
 import {
@@ -49,7 +51,6 @@ import {
   setSidebarUnreadsFirst,
   useSidebarUnreadsFirst,
 } from "./SidebarUnreadsFirst";
-import { isChannelSectionKey } from "./sidebar-sections";
 import { SidebarCardFrame } from "./SidebarCardFrame";
 import { SidebarSectionSubnav, useSidebarSubnav } from "./SidebarSectionSubnav";
 import styles from "./Channels.module.css";
@@ -68,7 +69,9 @@ export function SidebarSection({
   createSection,
   newMessage,
   sort,
+  sortModifiers,
   filter,
+  hiddenChannels,
   dropRef,
   dropTarget = false,
   dropEdge,
@@ -115,8 +118,17 @@ export function SidebarSection({
     | { available: boolean; open: (trigger: HTMLButtonElement) => void }
     | undefined;
   sort?: SidebarViewSort | undefined;
+  sortModifiers?: readonly SidebarViewSortModifier[] | undefined;
   /** Showing only conversations active within a window. */
   filter?: SidebarViewFilter | undefined;
+  /** Conversations the filter hides, listed in its submenu to open. */
+  hiddenChannels?:
+    | {
+        rows: readonly ChannelSummary[];
+        selected?: string | undefined;
+        select: (id: string) => void;
+      }
+    | undefined;
   dropRef?: Ref<HTMLDivElement> | undefined;
   dropTarget?: boolean;
   /** Where a dragged group would land relative to this one. */
@@ -151,6 +163,7 @@ export function SidebarSection({
   const id = useId();
   const cancelRemove = useRef<HTMLButtonElement>(null);
   const actionsTrigger = useRef<HTMLButtonElement>(null);
+  const closedWithPointerToggle = useRef(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [customFilterOpen, setCustomFilterOpen] = useState(false);
   const [display, setDisplay] = useSidebarCardDisplay(
@@ -169,7 +182,13 @@ export function SidebarSection({
   const displayChoice =
     iconView && heightScope ? { value: display, set: setDisplay } : undefined;
   // View choices stay reachable when the card's own actions are hidden.
-  const viewChoices = !!(sort || unreadsFirstChoice || filter || displayChoice);
+  const viewChoices = !!(
+    sort ||
+    unreadsFirstChoice ||
+    sortModifiers?.length ||
+    filter ||
+    displayChoice
+  );
   const showMenu = !hideMoreActions || viewChoices;
   if (!showMenu && menuOpen) setMenuOpen(false);
   const [removeOpen, setRemoveOpen] = useState(false);
@@ -208,10 +227,28 @@ export function SidebarSection({
   const nameEditor = rename?.editing && (
     <SectionNameEditor title={title} save={rename.save} stop={rename.stop} />
   );
+  const workspace = sectionKey.startsWith("group:");
   const headingActions = (
     <>
       {showMenu && (
-        <MenuRoot open={menuOpen} onOpenChange={setMenuOpen}>
+        <MenuRoot
+          open={menuOpen}
+          onOpenChange={(next, { reason, event }) => {
+            closedWithPointerToggle.current =
+              !next &&
+              !inSubnav &&
+              reason === "trigger-press" &&
+              event instanceof MouseEvent &&
+              event.detail > 0 &&
+              window.matchMedia("(hover: hover)").matches;
+            if (closedWithPointerToggle.current) {
+              // The closing press would otherwise focus the hover-only button.
+              event.preventDefault();
+              actionsTrigger.current?.blur();
+            }
+            setMenuOpen(next);
+          }}
+        >
           <MenuTrigger
             ref={actionsTrigger}
             render={(props) => (
@@ -223,12 +260,30 @@ export function SidebarSection({
               />
             )}
           />
-          <MenuPopup align="end" aria-label={`More actions for ${title}`}>
+          <MenuPopup
+            side={workspace ? "right" : "bottom"}
+            align={workspace ? "start" : "end"}
+            aria-label={`More actions for ${title}`}
+            finalFocus={() => !closedWithPointerToggle.current}
+          >
             <SidebarViewMenuItems
               title={title}
               sort={sort}
               unreadsFirst={unreadsFirstChoice}
+              sortModifiers={sortModifiers}
               filter={filter}
+              hidden={
+                hiddenChannels && {
+                  rows: hiddenChannels.rows,
+                  selected: hiddenChannels.selected,
+                  session,
+                  select: (channel) => {
+                    if (channel.channelType !== "solo") onToggle(true);
+                    hiddenChannels.select(channel.id);
+                    setMenuOpen(false);
+                  },
+                }
+              }
               customFilter={() => {
                 setMenuOpen(false);
                 setCustomFilterOpen(true);
@@ -407,7 +462,7 @@ export function SidebarSection({
     >
       <NavigationSectionHeading
         disclosure
-        revealActions={isChannelSectionKey(sectionKey) ? "overlay" : true}
+        revealActions
         actions={inSubnav ? undefined : headingActions}
       >
         {nameEditor && !inSubnav ? (

@@ -22,6 +22,7 @@ function fake(
   turns: Readonly<Record<string, readonly InterruptedTurn[]>> = {},
   read: Agents["readInterrupted"] = async () => [],
   switched: readonly string[] = [],
+  resumed: readonly string[] = [],
 ) {
   let state: AgentsSnapshot = {
     status: "ready",
@@ -29,6 +30,7 @@ function fake(
     agents: [],
     running: [],
     interrupted: names.map((name) => ({ name, key: name }) as Agent),
+    resumedAutomatically: resumed.map((name) => ({ name, key: name }) as Agent),
     teams: [],
   };
   const listeners = new Set<() => void>();
@@ -49,6 +51,10 @@ function fake(
     },
     resumeInterrupted: vi.fn(forget),
     dismissInterrupted: vi.fn(forget),
+    dismissResumedAutomatically: vi.fn(() => {
+      state = { ...state, resumedAutomatically: [] };
+      for (const listener of listeners) listener();
+    }),
     interruptedTurns: (agent: Agent) => turns[agent.key] ?? [],
     interruptedBySwitch: (agent: Agent) => switched.includes(agent.key),
     readInterrupted: vi.fn(read),
@@ -295,4 +301,25 @@ it("stops its reads when the notice goes", async () => {
   );
   await waitFor(() => expect(signal.aborted).toBe(true));
   expect(agents.dismissInterrupted).toHaveBeenCalledOnce();
+});
+
+it("says which agents resumed without asking, and still asks about the rest", async () => {
+  const agents = fake(["Claude"], {}, async () => [], [], ["Echo"]);
+  await screen.findByRole("dialog", { name: "Resume interrupted agent?" });
+  expect(
+    screen.getByText("Claude was working when Buzz closed or reloaded."),
+  ).toBeVisible();
+  expect(await screen.findByText("Resumed interrupted agent")).toBeVisible();
+  expect(
+    screen.getByText("Echo was working when Buzz closed or reloaded."),
+  ).toBeVisible();
+  act(() =>
+    fireEvent.click(
+      screen.getByRole("button", { name: "Dismiss notification" }),
+    ),
+  );
+  await waitFor(() =>
+    expect(agents.dismissResumedAutomatically).toHaveBeenCalledOnce(),
+  );
+  expect(agents.resumeInterrupted).not.toHaveBeenCalled();
 });

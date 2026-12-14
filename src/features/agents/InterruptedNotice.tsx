@@ -9,48 +9,76 @@ import styles from "./InterruptedNotice.module.css";
 import { useAgentsSnapshot } from "./react";
 import type { Agent, Agents } from "./service";
 
+const names = (agents: readonly Agent[]) =>
+  new Intl.ListFormat(undefined, { type: "conjunction" }).format(
+    agents.map((agent) => agent.name),
+  );
+const wereWorking = (agents: readonly Agent[]) =>
+  `${names(agents)} ${agents.length === 1 ? "was" : "were"} working when Buzz closed or reloaded.`;
+/** Why the interrupted agents stopped: Buzz closing or reloading, a change of
+ * their harness, or both. */
+const stopped = (service: Agents, agents: readonly Agent[]) => {
+  const switched = agents.filter((agent) =>
+    service.interruptedBySwitch(agent),
+  ).length;
+  if (!switched) return wereWorking(agents);
+  const one = agents.length === 1;
+  return switched === agents.length
+    ? `${names(agents)} ${one ? "was" : "were"} stopped when ${one ? "its" : "their"} harness changed.`
+    : `${names(agents)} were working when Buzz closed or reloaded, or when a harness changed.`;
+};
+
 /** Asks the owner whether agents that were working when the app last closed
  * or reloaded, or when their harness changed, carry on; nothing resumes until
- * they choose. */
+ * they choose, unless they chose in Settings to resume such agents without
+ * asking. Then it says which resumed, and asks only about turns that still
+ * need their answer. */
 export function InterruptedNotice({ agents }: { agents: Agents }) {
-  const interrupted = useAgentsSnapshot(agents)?.interrupted ?? [];
-  if (!interrupted.length) return null;
-  const names = new Intl.ListFormat(undefined, { type: "conjunction" }).format(
-    interrupted.map((agent) => agent.name),
-  );
-  const one = interrupted.length === 1;
-  const switched = interrupted.filter((agent) =>
-    agents.interruptedBySwitch(agent),
-  ).length;
-  const description =
-    switched === interrupted.length
-      ? `${names} ${one ? "was" : "were"} stopped when ${one ? "its" : "their"} harness changed.`
-      : switched
-        ? `${names} were working when Buzz closed or reloaded, or when a harness changed.`
-        : `${names} ${one ? "was" : "were"} working when Buzz closed or reloaded.`;
+  const snapshot = useAgentsSnapshot(agents);
+  const interrupted = snapshot?.interrupted ?? [];
+  const resumed = snapshot?.resumedAutomatically ?? [];
   return (
-    <ToastNotice
-      title={
-        interrupted.length === 1
-          ? "Resume interrupted agent?"
-          : "Resume interrupted agents?"
-      }
-      description={description}
-      details={<InterruptedDetails agents={agents} interrupted={interrupted} />}
-      tone="info"
-    >
-      <Button
-        type="button"
-        size="sm"
-        variant="prominent"
-        onClick={agents.resumeInterrupted}
-      >
-        Resume
-      </Button>
-      <Button type="button" size="sm" onClick={agents.dismissInterrupted}>
-        Don’t resume
-      </Button>
-    </ToastNotice>
+    <>
+      {resumed.length > 0 && (
+        <ToastNotice
+          title={
+            resumed.length === 1
+              ? "Resumed interrupted agent"
+              : "Resumed interrupted agents"
+          }
+          description={wereWorking(resumed)}
+          tone="info"
+          timeout={8000}
+          onDismiss={() => agents.dismissResumedAutomatically?.()}
+        />
+      )}
+      {interrupted.length > 0 && (
+        <ToastNotice
+          title={
+            interrupted.length === 1
+              ? "Resume interrupted agent?"
+              : "Resume interrupted agents?"
+          }
+          description={stopped(agents, interrupted)}
+          details={
+            <InterruptedDetails agents={agents} interrupted={interrupted} />
+          }
+          tone="info"
+        >
+          <Button
+            type="button"
+            size="sm"
+            variant="prominent"
+            onClick={agents.resumeInterrupted}
+          >
+            Resume
+          </Button>
+          <Button type="button" size="sm" onClick={agents.dismissInterrupted}>
+            Don’t resume
+          </Button>
+        </ToastNotice>
+      )}
+    </>
   );
 }
 

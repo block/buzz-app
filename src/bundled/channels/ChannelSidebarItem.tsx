@@ -1,14 +1,11 @@
 import type { ChatIcon } from "../../features/conversation/service";
 import type { Navigation } from "../../features/navigation/controller";
 import { UserStatusDisplay } from "../../features/user-status/StatusDisplay";
-import { useIsPresent } from "motion/react";
 import {
   memo,
   useCallback,
   useContext,
-  useLayoutEffect,
   useMemo,
-  useRef,
   useSyncExternalStore,
   type ComponentType,
   type ReactElement,
@@ -17,9 +14,6 @@ import {
 } from "react";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import {
-  ContextMenuRoot,
-  ContextMenuTrigger,
-  MenuPopup,
   MenuTrigger,
   type MenuHandle,
 } from "../../shared/design-system/ui/Menu";
@@ -65,17 +59,11 @@ import {
   type SidebarRowKind,
 } from "./sidebar-sections";
 
-const everyonePerson = new Map<string, never>();
-
 type ItemProps = {
   chatIcon?: ChatIcon["component"] | undefined;
   rowContributions?: readonly RegisteredSidebarRows[] | undefined;
   onHiddenChange?: ((id: string, hidden: boolean) => () => void) | undefined;
   channel: ChannelSummary;
-  /** A DM's avatar, by `dmIdentity`: the one member it shows, whose profile
-   * is `profile`, or how many it counts. Without either, every member counts. */
-  dmFace?: string | undefined;
-  dmCount?: number | undefined;
   profile?: Profile | undefined;
   session: RelaySession;
   working: boolean;
@@ -120,12 +108,6 @@ type ItemProps = {
   actionsMenuHandle?: MenuHandle<unknown> | undefined;
   actionsMenuOpen?: boolean;
   menuOpen?: boolean;
-  menuAnchor?: HTMLElement | undefined;
-  /** Only the open row receives content, so closed rows keep equal props. */
-  menuContent?: ReactNode;
-  onCloseMenu?: () => void;
-  onMenuClosed?: (channelId: string) => void;
-  menuFinalFocus?: (channelId: string) => HTMLElement | false;
 };
 
 // Keep the row mounted as activity starts and stops; only its subscriptions change.
@@ -189,8 +171,6 @@ function ChannelSidebarItemCore({
   chatIcon: ChatIconComponent,
   onHiddenChange,
   channel,
-  dmFace,
-  dmCount,
   profile,
   session,
   selected,
@@ -211,11 +191,6 @@ function ChannelSidebarItemCore({
   actionsMenuHandle,
   actionsMenuOpen = false,
   menuOpen = false,
-  menuAnchor,
-  menuContent,
-  onCloseMenu,
-  onMenuClosed,
-  menuFinalFocus,
   agents,
   agentProfiles,
   waiting,
@@ -228,14 +203,9 @@ function ChannelSidebarItemCore({
   ordinary: boolean;
   muted: boolean;
 }) {
-  const present = useIsPresent();
   const dm =
     channel.channelType === "dm"
-      ? dmFace
-        ? { face: dmFace }
-        : dmCount
-          ? { count: dmCount }
-          : dmIdentity(channel.participants ?? [], everyonePerson)
+      ? dmIdentity(channel.participants ?? [])
       : undefined;
   const peer = dm && "face" in dm ? dm.face : undefined;
   const presence = usePresenceStatus(peer ? session.presence : undefined, peer);
@@ -250,11 +220,6 @@ function ChannelSidebarItemCore({
         ? ("channel" as const)
         : ("solo" as const)
       : undefined;
-  // Keep the closing row's items through the popup's exit transition.
-  const lastMenuContent = useRef<ReactNode>(undefined);
-  useLayoutEffect(() => {
-    if (menuContent !== undefined) lastMenuContent.current = menuContent;
-  }, [menuContent]);
   // Each row keeps only a detached trigger bound to the sidebar's shared
   // MenuRoot, preserving native keyboard focus without per-row roots/popups.
   const menuAction = useMemo(
@@ -445,8 +410,12 @@ function ChannelSidebarItemCore({
         // Keep popup semantics on separate DOM nodes: activity owns the button,
         // the context menu wraps only its select surface.
         const select = menuEnabled ? (
-          <ContextMenuTrigger
-            render={<div />}
+          // biome-ignore lint/a11y/noStaticElementInteractions: Delegates context-menu keys for the nested row button to the shared sidebar ContextMenuRoot.
+          <div
+            className={styles.rowContext}
+            data-channel-row-context={sectionKey ? channel.id : undefined}
+            data-channel-row-section={sectionKey}
+            data-context-menu-present={menuOpen || undefined}
             onKeyDown={(event) => {
               if (
                 event.key === "ContextMenu" ||
@@ -459,7 +428,7 @@ function ChannelSidebarItemCore({
             }}
           >
             {activity}
-          </ContextMenuTrigger>
+          </div>
         ) : (
           activity
         );
@@ -478,7 +447,11 @@ function ChannelSidebarItemCore({
       selected={selected}
       held={held}
       presenceDescription={
-        presence === "unknown" ? undefined : `Presence: ${presence}`
+        dm && "count" in dm
+          ? `${dm.count} other participants`
+          : presence === "unknown"
+            ? undefined
+            : `Presence: ${presence}`
       }
       onPrepare={(id) => session.channels.prepare?.(id)}
       onSelect={onSelect}
@@ -492,7 +465,11 @@ function ChannelSidebarItemCore({
   const row =
     sectionKey &&
     (channel.channelType === "stream" || channel.channelType === "forum") ? (
-      <TeamRowChannelGroup session={session} channelId={channel.id}>
+      <TeamRowChannelGroup
+        session={session}
+        channelId={channel.id}
+        tiled={tiled}
+      >
         {plainRow}
       </TeamRowChannelGroup>
     ) : (
@@ -515,32 +492,7 @@ function ChannelSidebarItemCore({
     ) : (
       row
     );
-  if (!menuEnabled) return rendered;
-  return (
-    <ContextMenuRoot
-      open={menuOpen && present}
-      onOpenChange={(open) => {
-        if (open) {
-          if (sectionKey) onOpenMenu?.(channel, sectionKey);
-        } else if (menuOpen) onCloseMenu?.();
-      }}
-      onOpenChangeComplete={(open) => {
-        if (!open) {
-          lastMenuContent.current = undefined;
-          onMenuClosed?.(channel.id);
-        }
-      }}
-    >
-      {rendered}
-      <MenuPopup
-        aria-label={menuLabel}
-        anchor={menuOpen ? menuAnchor : undefined}
-        finalFocus={() => menuFinalFocus?.(channel.id) ?? false}
-      >
-        {menuContent ?? lastMenuContent.current}
-      </MenuPopup>
-    </ContextMenuRoot>
-  );
+  return rendered;
 }
 
 function ContributedChannelRow({

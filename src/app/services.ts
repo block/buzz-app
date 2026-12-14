@@ -30,7 +30,10 @@ import {
   createRejectedLinks,
 } from "../features/navigation/deep-links";
 import { bindSearchUsage } from "../features/search/usage";
-import { communityDestination } from "../features/communities/destination";
+import {
+  communityDestination,
+  resolveCommunity,
+} from "../features/communities/destination";
 import { NotificationsService } from "../features/notifications/service";
 import {
   bindMessageNotifications,
@@ -65,11 +68,13 @@ import {
   verifyNativeStored,
 } from "../features/relay/native";
 import { createUpdates } from "../features/updates/updates";
+import { createInstallSchedule } from "../features/updates/schedule";
+import type { HuddleStatus } from "../features/huddle/service";
 import { PanelsService } from "../features/panels/service";
 import { BackdropsService } from "../features/backdrops/service";
 import { NoticesService } from "../features/notices/service";
 import { SubjectLiftService } from "../features/messages/subject-lift";
-import { pluginUi } from "../features/plugin-ui/service";
+import { createPluginUi } from "../features/plugin-ui/service";
 import { Context } from "@deepseek-ai/cordis";
 import { BrowserService } from "../features/browser/service";
 import { PagesService } from "../features/pages/service";
@@ -85,7 +90,11 @@ import { nativeBuilderlab } from "../bundled/builderlab/session";
 import { builderlabPhone } from "../features/identity/builderlab-account";
 import { conversationFeatures } from "./conversation-features";
 import { PluginDevelopmentService } from "../features/plugin-development/service";
-import { createPluginManager } from "../plugins/manager";
+import { createPluginManager, pluginEnabled } from "../plugins/manager";
+import {
+  DRAFTS_AND_SENT,
+  hasUnsentDraft,
+} from "../features/messages/draft-places";
 import {
   createPluginInstallCore,
   createPluginInstallRequests,
@@ -136,7 +145,6 @@ export function createServices() {
   const backdrops = new BackdropsService(ctx);
   const notices = new NoticesService(ctx);
   new SubjectLiftService(ctx);
-  ctx.provide("ui", pluginUi);
   const settings = deviceSettings(appearance);
   provideDeviceSettings(ctx, settings);
   const accountActions = new AccountActionsService(ctx);
@@ -182,6 +190,11 @@ export function createServices() {
     builderlabPhone(firstRunFederatedIdentity, identity),
   );
   const relay = communities.relay;
+  // Views that read a community, such as `UserStatus`, use the host's session.
+  ctx.provide(
+    "ui",
+    createPluginUi(() => relay),
+  );
   const artifactStorage = new ArtifactStorageService(ctx);
   provideArtifactStoreSync(ctx, artifactStorage);
   // Expose v2 only with the complete label/projection/frame/Destination/guard slice.
@@ -203,6 +216,29 @@ export function createServices() {
     decisions,
     undefined,
     settings,
+  );
+  // A scheduled install waits for agents' turns within its window, and skips
+  // the day rather than drop a call: the owner's Huddle, or a phone call whose
+  // agent voice runs here. Unsent drafts hold it the same way while Drafts &
+  // sent, which lists them after the restart, is off.
+  const installSchedule = createInstallSchedule(updates, {
+    agentsWorking: agents.isWorking,
+    draftsAtRisk: () =>
+      !pluginEnabled(plugins.snapshot().configuration, DRAFTS_AND_SENT) &&
+      hasUnsentDraft(relay.snapshot().session),
+    inCall: () =>
+      agents.inVoiceCall() ||
+      ["connecting", "connected"].includes(
+        (
+          ctx.reflect.get("huddleStatus") as HuddleStatus | undefined
+        )?.phase() ?? "idle",
+      ),
+  });
+  ctx.effect(() =>
+    plugins.protectRemoval({
+      protects: (id) => agents.protectedBy(id),
+      release: (id) => agents.releaseProtection(id),
+    }),
   );
   ctx.effect(() =>
     localAgents.bind({
@@ -244,6 +280,7 @@ export function createServices() {
   };
   const invites = {
     subscribe: inviteIntent.subscribe,
+    firstRun: inviteIntent.firstRun,
     /** In-memory state of the join visit `target`, for its viewer only. */
     state(target: OpenTarget, viewer: string | undefined) {
       const state = target.join && inviteIntent.get(target.join.visit);
@@ -277,11 +314,11 @@ export function createServices() {
     // opens its community.
     open(invite: JoinRequest, viewer: string) {
       const { memberships } = communities.snapshot();
-      const id = communityDestination(invite.community).id;
+      const id = resolveCommunity(invite.community).id;
       if (invite.code || !memberships.some((m) => m.id === id)) {
         openJoin(viewer, {
           viewer,
-          community: communityDestination(invite.community).url,
+          community: resolveCommunity(invite.community).url,
           code: invite.code,
           connect: invite.submitted === true,
         });
@@ -395,6 +432,7 @@ export function createServices() {
   const deepLinks = {
     ...navigationHost,
     invite: invites.open,
+    firstRun: invites.firstRun,
     authorize: externalApps.open,
     rejected: rejectedLinks.reject,
     accepted: () => rejectedLinks.clear(),
@@ -450,6 +488,7 @@ export function createServices() {
         communities,
         notifications.indicator.setUnread,
         unreadGates,
+        notifications.indicator.setActivity,
       ),
     );
   const communityUnreads = createCommunityUnreads(communities, unreadGates);
@@ -493,9 +532,11 @@ export function createServices() {
     externalApps,
     appearance,
     updates,
+    installSchedule,
     dispose() {
       identity?.dispose();
       appearance.dispose();
+      installSchedule.dispose();
       updates.dispose();
       shortcutBindings.dispose();
       // Start root cancellation without waiting for plugin-owned cleanup. Cordis

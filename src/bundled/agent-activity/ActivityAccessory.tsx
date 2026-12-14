@@ -563,6 +563,13 @@ function MessageWork(
           picture: avatarMedia(entry.picture, session.media),
         }))}
         picture={avatarMedia(primary.picture, session.media)}
+        responding={
+          shown.length > 0 &&
+          primary.working &&
+          (!primary.lifecycle || !!primary.step)
+            ? { source: primary.picture, media: session.media }
+            : undefined
+        }
         layout={props.messageLayout}
         // Under its agent's own message, the work is the next row of that
         // message's group, and keeps that form while it leaves.

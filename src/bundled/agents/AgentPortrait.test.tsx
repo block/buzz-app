@@ -37,9 +37,14 @@ it("plays an uploaded animation where the portrait is large", async () => {
     <AgentPortrait agent={agent} community={relay} animated />,
   );
   await waitFor(() =>
-    expect(container.querySelector("img")?.getAttribute("src")).toBe(
+    expect(
+      [...container.querySelectorAll("img")].map((img) =>
+        img.getAttribute("src"),
+      ),
+    ).toEqual([
+      proxied(poster.replace(/\.png$/, ".thumb.webp")),
       proxied(animation),
-    ),
+    ]),
   );
 });
 

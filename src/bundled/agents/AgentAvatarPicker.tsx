@@ -1184,6 +1184,7 @@ export function AgentAvatarPicker({
               ) : (
                 <Avatar
                   src={animation ?? shown ?? preview}
+                  fallbackSrc={shown ?? preview}
                   alt="Selected avatar"
                   fallback={name}
                   size="fill"

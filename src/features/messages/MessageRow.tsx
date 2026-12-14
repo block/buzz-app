@@ -166,6 +166,7 @@ import {
 import { useReportMessage } from "./ReportMessageDialog";
 import { messageCopyLink, messageCopyText } from "./message-copy";
 import { avatarMedia, identityPicture } from "../../shared/avatar-source";
+import { useChatAvatar } from "../profiles/use-chat-avatar";
 import { useSavedThreadDraft, useThreadDraft } from "./draft-places";
 import { useMissingThreadRoot } from "./missing-thread-roots";
 import {
@@ -253,6 +254,8 @@ export type MessageRowProps = {
   /** The row it stacks under also owns its surface (see `ownsSurface`), so
    * the two share one ungrouped gap instead of each adding its own. */
   previousOwnsSurface?: boolean;
+  /** This visible group anchors the conversation's current response cue. */
+  responseAvatar?: boolean;
   alignViewer?: boolean;
 
   mediaMode?: "inline" | "thread";
@@ -396,6 +399,7 @@ function MessageRowContent({
   stackPrevious = layout === "continuation",
   stackNext: stacksNext = false,
   previousOwnsSurface = false,
+  responseAvatar = false,
   representedAgents,
   repliedAgents,
   followingAgents,
@@ -722,6 +726,13 @@ function MessageRowContent({
   );
   const agentAuthor = !row.workflowOwnerId && avatarShape === "squircle";
   const latestDetails = latest && row.audience === "details";
+  const playingResponse =
+    responseAvatar && agentAuthor && !(flat ? stackPrevious : stackNext);
+  const responsePicture = useChatAvatar(
+    profile?.picture,
+    media,
+    playingResponse && !clickable,
+  );
   const owner = useProfileOwner(
     session,
     // The latest details message asks even when stacked: the viewer's own
@@ -1244,6 +1255,8 @@ function MessageRowContent({
       viewer={viewer}
       name={name}
       picture={picture}
+      avatarSource={profile?.picture}
+      responding={playingResponse}
       pubkey={row.authorId}
       agent={avatarShape === "squircle"}
       session={session}
@@ -1256,7 +1269,7 @@ function MessageRowContent({
       onFocusChange={(focused) => {
         if (!focused) setAvatarFocused(false);
       }}
-      trigger={
+      trigger={(portrait) => (
         <IconButton
           size={
             avatarSize === "xlarge"
@@ -1271,7 +1284,8 @@ function MessageRowContent({
           icon={
             <>
               <Avatar
-                src={picture}
+                src={portrait}
+                fallbackSrc={picture}
                 alt=""
                 fallback={name}
                 size={avatarSize}
@@ -1286,12 +1300,13 @@ function MessageRowContent({
             </>
           }
         />
-      }
+      )}
     />
   ) : (
     <span className={styles.nestedAvatar}>
       <Avatar
-        src={picture}
+        src={responsePicture ?? picture}
+        fallbackSrc={picture}
         alt={
           presence === "unknown"
             ? ""
@@ -2487,6 +2502,14 @@ function AgentsMessageRow(
         ]}
         stackPrevious={!failure && activity?.container !== "standalone"}
         picture={author.picture}
+        responding={
+          active &&
+          !failure &&
+          !activity?.followed &&
+          author.shape === "squircle"
+            ? { source: props.profile?.picture, media }
+            : undefined
+        }
         layout={props.layout === "thread" ? "thread" : "timeline"}
       >
         <div className={styles.standaloneActivity}>{content}</div>
@@ -2704,6 +2727,14 @@ const titleLine = (
  * still open the thread. The message menu keeps its usual actions. */
 function ThreadTitleRow(props: MessageRowProps) {
   const { row, session, media, agentPubkeys, onOpenThread } = props;
+  const agent = !!(agentPubkeys?.has(row.authorId) || props.profile?.isAgent);
+  const compact = useMessageDensity() === "compact";
+  // In compact mode the joined response cue leaves its portrait on this line.
+  const portrait = useChatAvatar(
+    props.profile?.picture,
+    media,
+    compact && agent && !!props.responseAvatar,
+  );
   const references = props.references ?? session;
   const resolveName = useChannelIdentityNames(references, row.channelId);
   const showTime = useMessageTimeVisible(references?.channels, row.channelId);
@@ -2772,15 +2803,12 @@ function ThreadTitleRow(props: MessageRowProps) {
                   session={session}
                   agentPubkey={row.authorId}
                   channelId={row.channelId}
-                  src={avatarMedia(props.profile?.picture, media)}
+                  src={portrait}
+                  fallbackSrc={avatarMedia(props.profile?.picture, media)}
                   alt=""
                   fallback={name}
                   size="fill"
-                  shape={
-                    agentPubkeys?.has(row.authorId) || props.profile?.isAgent
-                      ? "squircle"
-                      : "circle"
-                  }
+                  shape={agent ? "squircle" : "circle"}
                 />
               </span>
               <span className={styles.relayedName} aria-hidden="true">

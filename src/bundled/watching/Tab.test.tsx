@@ -1827,8 +1827,9 @@ it("shows an uploaded animation through its community's media access, animated o
     );
     await waitFor(() =>
       expect(
-        container
-          .querySelector(".attention-sonar-portrait img")
+        // The animation plays over the still kept beneath it.
+        [...container.querySelectorAll(".attention-sonar-portrait img")]
+          .at(-1)
           ?.getAttribute("src"),
       ).toBe(
         `/api/relay/${encodeURIComponent(relay)}/media?url=${encodeURIComponent(animation)}`,

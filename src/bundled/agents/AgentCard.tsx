@@ -49,6 +49,7 @@ export function AgentPortrait({
   return (
     <Avatar
       src={animation ?? src}
+      fallbackSrc={src}
       alt=""
       fallback={agent.name}
       artworkSurface="transparent"

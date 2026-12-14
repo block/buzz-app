@@ -19,6 +19,8 @@ import { createRelaySession, type RelaySession } from "../relay/session";
 import { PREVIEW_REST_MS } from "../../shared/design-system/ui/hoverIntent";
 import { newMessageLink } from "../direct-messages/message-person";
 import { ProfilePeek } from "./ProfilePeek";
+import { Avatar } from "../../shared/design-system/ui/Avatar";
+import { stubAvatarAnimationFetch } from "./avatar-animation-testing";
 
 beforeEach(() => {
   vi.spyOn(document.documentElement, "clientWidth", "get").mockReturnValue(
@@ -40,6 +42,95 @@ afterEach(() => {
 });
 const person = "a".repeat(64);
 const viewer = "b".repeat(64);
+
+it.each(["escape", "blur", "pointer-leave"])(
+  "plays the conversation portrait and open preview, then restores the still on %s",
+  async (dismissal) => {
+    const owner = createRelaySession(null);
+    const source = `https://community.test/media/${"1".repeat(64)}.webp`;
+    const media = (url: string, size?: "small") =>
+      size ? "still" : `protected:${url}`;
+    stubAvatarAnimationFetch();
+    let reduced = false;
+    const motionListeners = new Set<() => void>();
+    vi.stubGlobal("matchMedia", () => ({
+      get matches() {
+        return reduced;
+      },
+      addEventListener: (_event: string, listener: () => void) =>
+        motionListeners.add(listener),
+      removeEventListener: (_event: string, listener: () => void) =>
+        motionListeners.delete(listener),
+    }));
+    const setReduced = (value: boolean) =>
+      act(() => {
+        reduced = value;
+        for (const listener of motionListeners) listener();
+      });
+    vi.stubGlobal(
+      "Image",
+      class {
+        src = "";
+        decode = () => Promise.resolve();
+      },
+    );
+    const playing = () =>
+      document.querySelectorAll(`img[src="protected:${source}"]`);
+    const view = render(
+      <>
+        <ProfilePeek
+          trigger={(src) => (
+            <button type="button" aria-label="Avatar">
+              <Avatar src={src} fallbackSrc="still" alt="" fallback="Agent" />
+            </button>
+          )}
+          name="Agent"
+          picture="still"
+          avatarSource={source}
+          pubkey={person}
+          agent
+          session={{ ...owner.session, media }}
+          viewer={viewer}
+          channelId="channel"
+          target="profile"
+          onOpen={() => true}
+        />
+        <button type="button">Next</button>
+      </>,
+    );
+    try {
+      const trigger = screen.getByRole("button", { name: "Avatar" });
+      vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(100, 100, 40, 40),
+      );
+      expect(playing()).toHaveLength(0);
+      const user = userEvent.setup();
+      if (dismissal === "pointer-leave") await user.hover(trigger);
+      else await user.tab();
+      await screen.findByRole("dialog", { name: "Agent profile preview" });
+      // The trigger and the open preview both play it.
+      await waitFor(() => expect(playing()).toHaveLength(2));
+      setReduced(true);
+      expect(playing()).toHaveLength(0);
+      setReduced(false);
+      await waitFor(() => expect(playing()).toHaveLength(2));
+      // A missing or failed animation never replaces the still.
+      expect(trigger.querySelector('img[src="still"]')).not.toBeNull();
+      if (dismissal === "escape") await user.keyboard("{Escape}");
+      else if (dismissal === "pointer-leave") await user.unhover(trigger);
+      else {
+        await user.tab();
+        await user.tab();
+      }
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(playing()).toHaveLength(0);
+      expect(trigger.querySelector('img[src="still"]')).not.toBeNull();
+    } finally {
+      view.unmount();
+      owner.dispose();
+    }
+  },
+);
 /** Without `dm`, the viewer has no DM with the person yet. */
 function fixture(
   agent = false,

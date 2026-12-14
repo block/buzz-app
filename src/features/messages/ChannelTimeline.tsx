@@ -6,7 +6,10 @@ import { useThreadTitlePresentation } from "./thread-title-preference";
 import type { DetailsState } from "./DetailsMessage";
 import { AgentConnectionSetup } from "../agents/AgentConnectionSetup";
 import { detailsSheetOverlap, useComposerScope } from "./composer-overlay";
-import { TypingIndicator, useLiveConversationAgents } from "./TypingIndicator";
+import {
+  TypingIndicator,
+  useLiveConversationActivity,
+} from "./TypingIndicator";
 import { useLatestMessageName } from "../conversation/typing-presentation";
 import { ActivityGroupPreview } from "./ActivityGroupPreview";
 import { RelayedRunPreview } from "./RelayedRunPreview";
@@ -58,6 +61,8 @@ import {
   latestConversationMessage,
   publicMessageNeighbor,
   ownsSurface,
+  respondingPortraitAgent,
+  responseAvatarAnchors,
 } from "./message-grouping";
 import { calendarDay } from "../../shared/datetime";
 import { renderedOncePerRender } from "./rendered-once-per-render";
@@ -964,7 +969,11 @@ function Timeline({
   const cueMessageId = latestConversationMessage(rows)?.id;
   // The composer's working status follows the same latest message as the cue.
   useLatestMessageName(queries, channelId, undefined, cueMessageId);
-  const liveAgents = useLiveConversationAgents(
+  const {
+    agents: liveAgents,
+    responding,
+    joined,
+  } = useLiveConversationActivity(
     queries,
     channelId,
     undefined,
@@ -1030,6 +1039,16 @@ function Timeline({
     [...hiddenActivity].filter(
       (id) => id !== focusedMessageId && !pinnedIds.has(id),
     ),
+  );
+  const responseAvatars = responseAvatarAnchors(
+    rows,
+    respondingPortraitAgent(
+      { agents: liveAgents, responding, joined },
+      lastPublicMessage?.authorId,
+    ),
+    (previous, current) =>
+      !foldedActivity.has(previous.id) &&
+      continuesMessageGroup(previous, current),
   );
   useLayoutEffect(() => {
     const element = scroller.current;
@@ -3051,6 +3070,7 @@ function Timeline({
                     presentation.byRow.get(row.id),
                     "history",
                   )}
+                  responseAvatar={!inside && responseAvatars.has(row.id)}
                   stackPrevious={inside || stacksUnderPrevious}
                   previousOwnsSurface={
                     // Only a directly adjacent row: activity or a title line

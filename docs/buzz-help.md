@@ -738,6 +738,10 @@ timer wake-up with `wake_cancel`. The list lives in memory and is gone when the
 app quits.
 **Settings → Plugins → Attention** turns it off for all your local agents;
 mentions still work.
+A remote agent's Attention runs on its host. When the host shows it to you, the
+same tab lists its Interests, watches and timers, but you can't change them:
+ask the agent instead. Buzz asks the host when you open the agent and again
+when you look after a minute, and **Retry** reads it again after an error.
 
 ## Saved
 

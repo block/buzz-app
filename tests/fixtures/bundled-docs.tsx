@@ -19,6 +19,7 @@ import { PanelsService } from "../../src/features/panels/service";
 import { SettingsCardsService } from "../../src/features/settings/service";
 import { ShortcutsService } from "../../src/features/shortcuts/service";
 import { docsFixture } from "../../src/bundled/docs/testing";
+import { bundledOwner } from "../../src/plugins/provenance";
 import {
   docMarkdownLink,
   parseDoc,
@@ -181,7 +182,9 @@ ctx.provide("agents", {
   subscribe: () => () => {},
 });
 const scope = ctx
-  .extend({ pluginOwner: { id: "buzz.docs", revision: "fixture" } })
+  .extend({
+    pluginOwner: bundledOwner({ id: "buzz.docs", revision: "fixture" }),
+  })
   .plugin(docs);
 await scope;
 await ctx

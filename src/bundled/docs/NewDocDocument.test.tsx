@@ -6,6 +6,7 @@ import { StrictMode } from "react";
 import { expect, it, vi } from "vitest";
 import { docKey, MAX_DOC_BYTES } from "./model";
 import type { RelaySession } from "../../features/relay/session";
+import { setDefaultAgent } from "../../features/solo/default-agent";
 import { NewDocDocument, type NewDraft } from "./NewDocDocument";
 
 async function fixture(
@@ -296,4 +297,93 @@ it("cancels first-save authority when the creation surface unmounts", async () =
   } finally {
     pending.release();
   }
+});
+
+it.each([
+  [true, "guest"],
+  [false, undefined],
+])(
+  "with Bestie can read my docs %s, a doc you create gives Bestie %s access",
+  async (reads, role) => {
+    localStorage.setItem("buzz-docs-agent-reads.v1", reads ? "on" : "off");
+    const f = await fixture();
+    setDefaultAgent(f.session.scope, f.carl.pubkey);
+    await advance(100);
+    fireEvent.change(f.title, { target: { value: "Plan" } });
+    await advance(1500);
+    await f.finishCreate();
+    const doc = f.create.mock.results.at(-1)?.value;
+    const channel = (await doc)?.channel;
+    await vi.waitFor(() =>
+      expect(f.channels.get(channel)?.roles[f.carl.pubkey]).toBe(role),
+    );
+    await advance(100);
+    expect(f.channels.get(channel)?.roles[f.carl.pubkey]).toBe(role);
+  },
+);
+
+it("gives no agent access when no Bestie is saved, even with agents to fall back on", async () => {
+  const f = await fixture();
+  fireEvent.change(f.title, { target: { value: "Plan" } });
+  await advance(1500);
+  await f.finishCreate();
+  const channel = (await f.create.mock.results.at(-1)?.value)?.channel;
+  await advance(500);
+  const roles = f.channels.get(channel)?.roles ?? {};
+  expect(roles[f.carl.pubkey]).toBeUndefined();
+  expect(roles[f.ned.pubkey]).toBeUndefined();
+});
+
+it("grants nothing when the setting is turned off while the first save is in flight", async () => {
+  const f = await fixture();
+  setDefaultAgent(f.session.scope, f.carl.pubkey);
+  const held = gate();
+  f.create.mockImplementation(async (...args) => {
+    await held.promise;
+    return f.realCreate(...args);
+  });
+  fireEvent.change(f.title, { target: { value: "Plan" } });
+  await advance(1500);
+  act(() => void f.view.agentAccess.set(false));
+  held.release();
+  await f.finishCreate();
+  const channel = (await f.create.mock.results.at(-1)?.value)?.channel;
+  await advance(500);
+  expect(f.channels.get(channel)?.roles[f.carl.pubkey]).toBeUndefined();
+});
+
+it("shares a doc with your saved Bestie only while the switch still holds at the write", async () => {
+  let hold: Promise<void> | undefined;
+  let resolving = 0;
+  const f = await workspaceFixture(undefined, (session) => ({
+    ...session,
+    channels: {
+      ...session.channels,
+      async resolve(
+        ...args: Parameters<NonNullable<typeof session.channels.resolve>>
+      ) {
+        resolving++;
+        await hold;
+        return session.channels.resolve?.(...args);
+      },
+    },
+  }));
+  const doc = f.seed("Plan", "Private", false),
+    later = f.seed("Later", "Private", false);
+  setDefaultAgent(f.session.scope, f.carl.pubkey);
+  expect(await f.workspace.shareWithBestie(doc, () => true)).toMatchObject({
+    status: "granted",
+  });
+  expect(f.channels.get(doc.channel)?.roles[f.carl.pubkey]).toBe("guest");
+
+  let on = true;
+  const held = gate();
+  hold = held.promise;
+  const before = resolving;
+  const sharing = f.workspace.shareWithBestie(later, () => on);
+  await vi.waitFor(() => expect(resolving).toBeGreaterThan(before));
+  on = false;
+  held.release();
+  expect(await sharing).toMatchObject({ status: "off" });
+  expect(f.channels.get(later.channel)?.roles[f.carl.pubkey]).toBeUndefined();
 });

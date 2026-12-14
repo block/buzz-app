@@ -13,7 +13,10 @@ import { DocsUiProvider } from "./ui";
 import { docsFixture } from "./testing";
 import { createDocsWorkspace } from "./workspace";
 import type { RelaySession } from "../../features/relay/session";
-import { createImagePreference } from "./image-preference";
+import {
+  createAgentAccessPreference,
+  createImagePreference,
+} from "./image-preference";
 
 const contexts: Context[] = [];
 const workspaces: {
@@ -73,7 +76,9 @@ export function render(node: ReactNode, options?: RenderOptions) {
   const conversation = new ConversationService(ctx);
   const panels = new PanelsService(ctx);
   const imagePreference = createImagePreference();
+  const agentAccess = createAgentAccessPreference();
   ctx.effect(() => imagePreference.dispose);
+  ctx.effect(() => agentAccess.dispose);
   return {
     ...renderReact(node, {
       ...options,
@@ -83,6 +88,7 @@ export function render(node: ReactNode, options?: RenderOptions) {
             conversation: conversation.ui,
             panels,
             imagePreference,
+            agentAccess,
             openImageSettings: () => {},
           }}
         >
@@ -91,5 +97,6 @@ export function render(node: ReactNode, options?: RenderOptions) {
       ),
     }),
     imagePreference,
+    agentAccess,
   };
 }

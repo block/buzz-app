@@ -2530,6 +2530,7 @@ function ChannelWorkspace({
     }
     if (!choseSince(held.from, tabState.selection)) return;
     inlineHold.current = undefined;
+    chosenThread.current = undefined;
     spendMessageLinkOffer(inlineLinkNavigation);
   }, [inlineLinkNavigation, tabState.selection, tabState.getSelection]);
   // The inline thread's and the layer's openings and closings, as

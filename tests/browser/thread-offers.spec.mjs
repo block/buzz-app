@@ -274,11 +274,17 @@ test.describe("with a thread tab in the main pane", () => {
     await tab(/Thread root 0/).click();
     await expect(tab(/Thread root 0/)).toHaveAttribute("aria-selected", "true");
     expect(await aborted(page)).toBe(true);
+    // Mark where focus went with the choice, to check nothing takes it later.
+    await page.evaluate(() => {
+      document.activeElement?.setAttribute("data-chosen-focus", "");
+    });
     await page.clock.resume();
     await page.evaluate(() => window.fixtureMessageLinks.release());
     await expect.poll(async () => (await state(page)).status).toBe("opened");
     await expect(destination(page)).toHaveCount(0);
     await expect(tab(/Thread root 0/)).toHaveAttribute("aria-selected", "true");
+    await expect(tab(/Thread root 1/)).toHaveCount(0);
+    await expect(page.locator("[data-chosen-focus]")).toBeFocused();
   });
 });
 

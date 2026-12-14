@@ -383,6 +383,7 @@ it("shows each action's destination host", () => {
 const resolveButton = layout(
   {
     blocks: [
+      { type: "header", text: "PagerDuty", reference: "#PABC123" },
       {
         type: "actions",
         items: [
@@ -408,8 +409,7 @@ it("shows a v2 action button as unavailable without a sign-in server", () => {
   expect(matches({ ...input, forward: {} } as Message)).toBe(false);
   render(<Card message={input} canOpen={() => false} open={() => false} />);
   expect(
-    screen.getByRole<HTMLButtonElement>("button", { name: "Resolve #PABC123" })
-      .disabled,
+    screen.getByRole<HTMLButtonElement>("button", { name: "Resolve" }).disabled,
   ).toBe(true);
 });
 
@@ -467,7 +467,7 @@ it("runs a v2 action on the community's sign-in server, only for a trusted sourc
       open={() => false}
     />,
   );
-  const button = screen.getByRole("button", { name: "Resolve #PABC123" });
+  const button = screen.getByRole("button", { name: "Resolve" });
   fireEvent.click(button);
   expect(request).not.toHaveBeenCalled();
   owned = true;

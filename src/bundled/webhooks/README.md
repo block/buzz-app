@@ -24,7 +24,7 @@ A `card-layout` with `"version": "2"` can put a button in an `actions` block, ne
 }
 ```
 
-Buzz writes the button's text itself from the action and its target, such as **Acknowledge #PABC123**, so a card can't name one operation or incident and submit another. The `label` is not shown, and a button whose action Buzz can't describe is left out. Buzz describes `pagerduty.incident.acknowledge` and `pagerduty.incident.resolve`, each with a payload of only an `incidentId`.
+Buzz writes the button's text itself from the action, such as **Acknowledge**, and shows the button only when its incident is the one in the card header's `reference`, so a card can't name one operation or incident and submit another. The `label` is not shown, and a button whose action Buzz can't describe is left out. Buzz describes `pagerduty.incident.acknowledge` and `pagerduty.incident.resolve`, each with a payload of only an `incidentId`.
 
 Choosing the button sends the action to the sign-in server of the community the card is in, as the person who chose it. The server decides whether that action is allowed and runs it with their own connection to the provider. The card shows whether it was applied, and links to where to connect an account when one is missing.
 

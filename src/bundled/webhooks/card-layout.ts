@@ -14,7 +14,7 @@ export type Accent = (typeof ACCENTS)[number];
 export type UserAction = { id: string; payload: Record<string, unknown> };
 export type ActionItem =
   | { label: string; url: string }
-  | { label: string; action: UserAction };
+  | { label: string; action: UserAction; target: string };
 
 export type CardBlock =
   | {
@@ -118,9 +118,12 @@ const INCIDENT_ACTIONS: Readonly<Record<string, string>> = {
   "pagerduty.incident.resolve": "Resolve",
 };
 
-// A button's text comes from the action itself, never from the card, so a
-// card can't name one operation or incident and submit another.
-export function describeAction(action: UserAction): string | undefined {
+// A button's text comes from the action itself, never from the card, and its
+// target must be the reference the card's header shows, so a card can't name
+// one operation or incident and submit another.
+function describeAction(
+  action: UserAction,
+): { label: string; target: string } | undefined {
   const verb = Object.hasOwn(INCIDENT_ACTIONS, action.id)
     ? INCIDENT_ACTIONS[action.id]
     : undefined;
@@ -131,7 +134,7 @@ export function describeAction(action: UserAction): string | undefined {
     /^[A-Za-z0-9]{1,32}$/.test(incidentId) &&
     Object.keys(rest).length === 0
   )
-    return `${verb} #${incidentId}`;
+    return { label: verb, target: `#${incidentId}` };
 }
 
 function actionItem(
@@ -162,8 +165,8 @@ function actionItem(
     id: action.id,
     payload: payload as Record<string, unknown>,
   };
-  const label = describeAction(described);
-  return label ? { label, action: described } : undefined;
+  const description = describeAction(described);
+  return description && { ...description, action: described };
 }
 
 function block(
@@ -235,7 +238,16 @@ export function validateCardLayout(
     if (!absent(layout.settled) && typeof layout.settled !== "boolean") fail();
     const blocks = list(layout.blocks, MAX_BLOCKS, (entry) =>
       block(entry, version === "2"),
-    ).filter((entry) => entry !== undefined);
+    )
+      .filter((entry) => entry !== undefined)
+      .flatMap((entry, _, all): CardBlock[] => {
+        if (entry.type !== "actions") return [entry];
+        const shown = all.find((b) => b.type === "header")?.reference;
+        const items = entry.items.filter(
+          (item) => !("target" in item) || item.target === shown,
+        );
+        return items.length ? [{ ...entry, items }] : [];
+      });
     if (!blocks.length) fail();
     return {
       label: optionalText(layout.label, 80),

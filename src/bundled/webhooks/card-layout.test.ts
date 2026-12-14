@@ -217,11 +217,23 @@ const button = {
     payload: { incidentId: "PABC123" },
   },
 };
-const actionBlocks = (items: unknown[], version: string) =>
-  validateCardLayout({ blocks: [{ type: "actions", items }] }, version)?.blocks;
+const actionBlocks = (
+  items: unknown[],
+  version: string,
+  reference = "#PABC123",
+) =>
+  validateCardLayout(
+    {
+      blocks: [
+        { type: "header", text: "PagerDuty", reference },
+        { type: "actions", items },
+      ],
+    },
+    version,
+  )?.blocks.slice(1);
 
 it("accepts v2 action buttons alongside links and requires a single destination", () => {
-  const described = { ...button, label: "Acknowledge #PABC123" };
+  const described = { ...button, target: "#PABC123" };
   expect(actionBlocks([link, button], "2")).toEqual([
     { type: "actions", items: [link, described] },
   ]);
@@ -241,7 +253,7 @@ it("accepts v2 action buttons alongside links and requires a single destination"
     expect(actionBlocks([item], version), JSON.stringify(item)).toBeUndefined();
 });
 
-it("names a button by its action and target, and drops one it can't describe", () => {
+it("names a button by its action, and drops one it can't describe or whose target the card doesn't show", () => {
   const resolve = {
     label: "Acknowledge",
     action: {
@@ -249,12 +261,19 @@ it("names a button by its action and target, and drops one it can't describe", (
       payload: { incidentId: "POTHER9" },
     },
   };
-  expect(actionBlocks([link, resolve], "2")).toEqual([
+  expect(actionBlocks([link, resolve], "2", "#POTHER9")).toEqual([
     {
       type: "actions",
-      items: [link, { ...resolve, label: "Resolve #POTHER9" }],
+      items: [link, { ...resolve, label: "Resolve", target: "#POTHER9" }],
     },
   ]);
+  expect(actionBlocks([link, resolve], "2")).toEqual([
+    { type: "actions", items: [link] },
+  ]);
+  expect(actionBlocks([resolve], "2")).toEqual([]);
+  expect(
+    validateCardLayout({ blocks: [{ type: "actions", items: [button] }] }, "2"),
+  ).toBeUndefined();
   for (const action of [
     { id: "pagerduty.incident.delete", payload: { incidentId: "PABC123" } },
     { id: "constructor", payload: { incidentId: "PABC123" } },

@@ -1691,6 +1691,59 @@ it("moves the shared server to a new release once its running turn ends", async 
   await f.runtime.run(f.delivery("again"));
   await vi.waitFor(() => expect(servers(f)).toHaveLength(2));
 });
+it("reads model previews again once the shared server moves to a new release", async () => {
+  const f = fixture();
+  const agent = {
+    key: pubkey,
+    pubkey,
+    config: { workspace: "/tmp/codex-test" },
+  } as Agent;
+  const first = f.runtime.preview(agent);
+  await first;
+  expect(f.runtime.preview(agent)).toBe(first);
+  f.runtime.recycleWhenIdle();
+  await vi.waitFor(() => expect(f.process.end).toHaveBeenCalledTimes(1));
+  const next = f.runtime.preview(agent);
+  // The fixture's one process can't start again; the read is what matters.
+  next.catch(() => {});
+  expect(next).not.toBe(first);
+});
+it("keeps the shared server until a Solo chat's title turn ends", async () => {
+  const f = fixture();
+  asSoloChat(f);
+  const named = vi.fn();
+  await f.runtime.run({ ...f.delivery("@Codex fix the login bug"), named });
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+  await f.complete(0, "FIRST");
+  await vi.waitFor(() =>
+    expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Idle"),
+  );
+  vi.useFakeTimers();
+  try {
+    f.runtime.recycleWhenIdle();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.process.end).not.toHaveBeenCalled();
+    f.emit({
+      method: "item/completed",
+      params: {
+        threadId: "thread-2",
+        item: { type: "agentMessage", text: '{"title":"Fix login bug"}' },
+      },
+    });
+    f.emit({
+      method: "turn/completed",
+      params: {
+        threadId: "thread-2",
+        turn: { id: "turn-2", status: "completed" },
+      },
+    });
+    await vi.waitFor(() => expect(named).toHaveBeenCalledWith("Fix login bug"));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.process.end).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 it("keeps the shared server when a turn runs while it looks for shells", async () => {
   const f = fixture();
   const b = second(f);

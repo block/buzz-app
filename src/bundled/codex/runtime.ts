@@ -708,7 +708,8 @@ export class CodexRuntime {
   private recycling:
     | { timer?: ReturnType<typeof setTimeout>; checking: boolean }
     | undefined;
-  /** Model and config reads on the shared server that hold no lane. */
+  /** Work on the shared server that holds no lane: model and config reads,
+   * and a Solo chat's title turn. */
   private readonly serverReads = new Set<Promise<unknown>>();
   /** Counts each time work takes the shared server, so a retirement decision
    * can tell work started and finished while it looked for shells. */
@@ -1742,6 +1743,9 @@ export class CodexRuntime {
           this.server = undefined;
           this.closingSharedServer = server;
           void this.waitForSharedExit(server).catch(() => {});
+          // Model lists came from the old release; the next read asks the new one.
+          this.previews.clear();
+          for (const listener of this.listeners) listener();
           return;
         }
       }
@@ -5220,8 +5224,8 @@ export class CodexRuntime {
         for (const event of earlyActions) reportAction(event);
         earlyActions.length = 0;
         // A conversation new to this agent: name its Solo chat meanwhile.
-        if (request.named && !saved && !server.protection)
-          void this.offerTitle(
+        if (request.named && !saved && !server.protection) {
+          const title = this.offerTitle(
             rpc,
             request.named,
             textOf(request.event, request.agent.name),
@@ -5231,6 +5235,9 @@ export class CodexRuntime {
             if (!entry.abort.signal.aborted)
               console.warn("Codex could not title the chat", error);
           });
+          this.serverReads.add(title);
+          void title.finally(() => this.serverReads.delete(title));
+        }
         // Empty threads have no resumable rollout until a user turn is accepted.
         await this.save(request, entry, key, {
           threadId,

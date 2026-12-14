@@ -932,6 +932,10 @@ computer running Buzz, then select **Retry upload**.
   minutes it can't be sent, so send a new message instead. An agent that
   can't be made Admin keeps its current role; make it Admin from **Chat
   access**.
+- **Clearing sends too old to retry**: this device had too many unsent
+  changes. Buzz clears old reactions and other changes that carry no text,
+  then you can send again. Failed messages and edits stay until you retry or
+  discard them in their conversation.
 
 Diagnostics and Outbox are developer tools, not available in release builds.
 

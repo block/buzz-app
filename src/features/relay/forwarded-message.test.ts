@@ -513,6 +513,33 @@ it("keeps sender uploads outside snapshot ownership and drops them when flatteni
     "m image/png",
   ]);
 });
+it("keeps a new note image outside a legacy text-only snapshot on re-forward", async () => {
+  const [source] = foldMessages("private-source", forwarder.pubkey, [
+    message(author, "private-source", "Plain text", 100),
+  ]);
+  assert.exists(source);
+  const { attachmentUrls: _urls, ...legacy } = snapshotMessage(
+    source,
+    "Author",
+  );
+  const h = setup([
+    eventDto(
+      message(forwarder, "destination", forwardBody(legacy, ""), 101, [
+        forwardTag(legacy),
+      ]),
+    ),
+  ]);
+  await h.outbox.ready();
+  const image = "https://example.org/mine.png";
+  h.messages.forward("third", h.row, "Forwarder", `![mine](${image})`);
+  await vi.waitFor(() => expect(h.writer.publish).toHaveBeenCalledOnce());
+  const sent = eventDto(h.writer.publish.mock.calls[0]?.[0]);
+  const [received] = foldMessages("third", recipient.pubkey, [sent]);
+  assert.exists(received);
+  expect(received.attachments.map(({ url }) => url)).toEqual([image]);
+  expect(snapshotAttachments(received)).toEqual([]);
+  expect(received.forward?.snapshot.attachmentUrls).toEqual([]);
+});
 
 it.each([
   ["comment", "<!-- @Secret -->", false],

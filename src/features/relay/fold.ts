@@ -1,4 +1,4 @@
-import { forwardQuote, projectForward, readForward } from "./forwarded-message";
+import { forwardQuote, readForward } from "./forwarded-message";
 import { workflowOwner } from "./workflow-attribution";
 import type { CustomEmoji } from "./emoji";
 import { validatedBlurhash } from "./blurhash";
@@ -71,6 +71,20 @@ function attachmentName(url: string): string | undefined {
   }
 }
 
+/** Each part owns its Markdown definitions and attachment labels. */
+export function projectForward(
+  { note, snapshot }: NonNullable<ChannelMessage["forward"]>,
+  urls: ReadonlySet<string>,
+) {
+  const copied = new Set(snapshot.attachmentUrls ?? urls);
+  const noteUrls = new Set([...urls].filter((url) => !copied.has(url)));
+  const snapshotUrls = new Set([...urls].filter((url) => copied.has(url)));
+  return {
+    note: projectMarkdownAttachments(note, noteUrls),
+    snapshot: projectMarkdownAttachments(snapshot.content, snapshotUrls),
+    snapshotUrls,
+  };
+}
 function projectForwardBody(
   forward: NonNullable<ChannelMessage["forward"]>,
   urls: ReadonlySet<string>,

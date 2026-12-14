@@ -137,7 +137,7 @@ import {
 } from "./MessageAttachments";
 import { createMediaSeek, type MediaSeek } from "./collapsed-media";
 import { useComposerScope } from "./composer-overlay";
-import { projectForward } from "../relay/forwarded-message";
+import { projectForward } from "../relay/fold";
 import styles from "./Messages.module.css";
 import { isAttachmentOnly, ownsSurface } from "./message-grouping";
 import { LinkPreviews } from "./LinkPreviews";

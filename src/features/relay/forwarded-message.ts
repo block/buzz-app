@@ -1,4 +1,3 @@
-import { projectMarkdownAttachments } from "./message-content";
 import {
   checkedHandle,
   renderedProfileMentionParts,
@@ -35,6 +34,9 @@ export function snapshotMessage(
     const { edited: _edited, ...unedited } = row;
     return {
       ...snapshot,
+      // Pin legacy ownership so media from the new note stays the sender's.
+      attachmentUrls:
+        snapshot.attachmentUrls ?? row.attachments.map(({ url }) => url),
       mentionLabels: displayedMentionLabels(
         {
           ...unedited,
@@ -98,20 +100,6 @@ export function snapshotAttachments(row: ChannelMessage) {
   return urls
     ? row.attachments.filter(({ url }) => urls.includes(url))
     : row.attachments;
-}
-/** Each part owns its Markdown definitions and attachment labels. */
-export function projectForward(
-  { note, snapshot }: NonNullable<ChannelMessage["forward"]>,
-  urls: ReadonlySet<string>,
-) {
-  const copied = new Set(snapshot.attachmentUrls ?? urls);
-  const noteUrls = new Set([...urls].filter((url) => !copied.has(url)));
-  const snapshotUrls = new Set([...urls].filter((url) => copied.has(url)));
-  return {
-    note: projectMarkdownAttachments(note, noteUrls),
-    snapshot: projectMarkdownAttachments(snapshot.content, snapshotUrls),
-    snapshotUrls,
-  };
 }
 const hex = /^[0-9a-f]{64}$/;
 const literal = (text: string) =>

@@ -2517,6 +2517,11 @@ function ChannelWorkspace({
     offer: NonNullable<ReturnType<typeof messageLinkOffer>>;
     from: TabSelection;
   }>(undefined);
+  // The inline visit a choice superseded: its sheet draws without focus.
+  // Keyed by its opening: a session rebinding the visit keeps it.
+  const [inlineBehind, setInlineBehind] = useState<string>();
+  const inlineBehindChoice =
+    !!navigation && inlineBehind === navigation.openingId;
   useLayoutEffect(() => {
     const offer = messageLinkOffer(inlineLinkNavigation);
     if (!offer || !holdsMessageLinkOffer(inlineLinkNavigation)) {
@@ -2531,6 +2536,8 @@ function ChannelWorkspace({
     if (!choseSince(held.from, tabState.selection)) return;
     inlineHold.current = undefined;
     chosenThread.current = undefined;
+    supersededThread.current = inlineLinkNavigation;
+    setInlineBehind(inlineLinkNavigation?.openingId);
     spendMessageLinkOffer(inlineLinkNavigation);
   }, [inlineLinkNavigation, tabState.selection, tabState.getSelection]);
   // The inline thread's and the layer's openings and closings, as
@@ -3769,8 +3776,12 @@ function ChannelWorkspace({
           rootId={inlineThread}
           messageId={addressed?.inlineMessage}
           linkNavigation={inlineLinkNavigation}
+          // Drawn behind the person's choice, it leaves focus where they put it.
+          revealsFocus={!inlineBehindChoice}
           composerOpening={
-            openingFocus === "composer" && inlineThread === requestedInline
+            openingFocus === "composer" &&
+            inlineThread === requestedInline &&
+            !inlineBehindChoice
               ? navigation
               : undefined
           }

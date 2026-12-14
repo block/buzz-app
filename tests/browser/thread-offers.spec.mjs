@@ -288,6 +288,75 @@ test.describe("with a thread tab in the main pane", () => {
   });
 });
 
+test.describe("with thread tabs in the side pane", () => {
+  test.use({ threadPlacement: "side" });
+
+  test("choosing a side tab while a page decides an inline thread keeps focus in that tab when the sheet draws", async ({
+    page,
+    app,
+  }) => {
+    await open(page, app);
+    const [first, second] = roots(app);
+    const tabs = page.getByRole("tablist", { name: "Panel tabs" });
+    const linked = app.reply(second.id, false, false);
+    const url = `buzz://message?channel=alpha&id=${linked.id}&thread=${second.id}`;
+    app.append("primary", "alpha", `See <${url}>`);
+    const third = app.append("primary", "alpha", "Third root");
+    app.threadSummary(third.id, [app.viewer], 1);
+    await decline(page);
+    await activate(viewThread(page, first));
+    await expect(
+      tabs.getByRole("tab", { name: /Thread root 0/ }),
+    ).toBeVisible();
+    await activate(viewThread(page, third));
+    await expect(tabs.getByRole("tab", { name: /Third root/ })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    // Threads now open inline, beside the side pane's tabs.
+    await page.evaluate(() => {
+      localStorage.setItem("buzz-thread-placement.v1", "inline");
+      window.dispatchEvent(new Event("buzz-thread-placement-changed"));
+    });
+
+    // A thread opened from its row, then a link to one of its replies.
+    for (const [start, shown] of [
+      [() => activate(viewThread(page, second)), second],
+      [
+        () =>
+          activate(page.locator(`[data-channel-timeline] a[href="${url}"]`)),
+        linked,
+      ],
+    ]) {
+      await holdOffer(page, start);
+      await expect(sheet(page)).toHaveCount(0);
+      const chosen = tabs.getByRole("tab", { selected: false });
+      await expect(chosen).toHaveCount(1);
+      const name = (await chosen.textContent()) ?? "";
+      await chosen.click();
+      await expect(
+        tabs.getByRole("tab", { name, exact: true }),
+      ).toHaveAttribute("aria-selected", "true");
+      expect(await aborted(page)).toBe(true);
+      await page.clock.resume();
+      await page.evaluate(() => window.fixtureMessageLinks.release());
+      // The thread draws inline behind the choice, which keeps focus.
+      await expect(
+        sheet(page).locator(`[data-message-id="${shown.id}"]`),
+      ).toBeInViewport();
+      await expect(
+        page.getByRole("tabpanel").getByRole("textbox", {
+          name: "Reply to thread",
+          exact: true,
+        }),
+      ).toBeFocused();
+      await expect(destination(page)).toHaveCount(0);
+      await sheet(page).getByRole("button", { name: /close/i }).first().click();
+      await expect(sheet(page)).toHaveCount(0);
+    }
+  });
+});
+
 test.describe("Side-pane thread placement", () => {
   test.use({ threadPlacement: "side" });
 

@@ -1668,6 +1668,8 @@ export type Agents = {
    * to this request. Feature-detect on older hosts. */
   registerMentionContext?(source: MentionContextSource): void;
   registerExecution(provider: AgentExecutionProvider): void;
+  /** Execution providers receive the resolved channel and thread for thread-scoped Codex sessions. */
+  supportsExecutionThread?(): true;
   /** Select the adapter while the agent is idle. This is write-once. */
   bindExecution(
     agent: AgentKey,

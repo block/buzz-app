@@ -327,6 +327,7 @@ export type {
   AgentExecutionProvider,
   AgentExecutionSession,
   AgentExecutionTarget,
+  AgentExecutionThread,
 } from "../features/agents/execution";
 export type {
   ArtifactCollection,

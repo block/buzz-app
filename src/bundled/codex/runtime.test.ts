@@ -9762,12 +9762,20 @@ it("gives each conversation a durable target key and rotates only its New sessio
   );
   const calls = execution.mock.calls as unknown as [
     string,
-    { key: string; intent: string },
+    {
+      key: string;
+      intent: string;
+      thread?: { channelId: string; root: string };
+    },
   ][];
   const firstKey = calls[0]?.[1].key;
   expect(firstKey).toBeTruthy();
   expect(calls[1]?.[1].key).not.toBe(firstKey);
   expect(calls.map((call) => call[1].intent)).toEqual(["new", "new"]);
+  expect(calls.map((call) => call[1].thread)).toEqual([
+    { channelId: "channel", root },
+    { channelId: "channel", root: otherRoot },
+  ]);
   await vi.waitFor(() =>
     expect(savedPrompts(f.storage).map(([id]) => id)).toEqual([
       JSON.stringify([calls[0]?.[1].key, "thread-1"]),
@@ -9797,7 +9805,10 @@ it("gives each conversation a durable target key and rotates only its New sessio
   expect(listed).toEqual([otherRoot]);
   await f.runtime.run(f.delivery("after new"));
   await vi.waitFor(() => expect(guests[2]?.starts()).toHaveLength(1));
-  expect(calls[2]?.[1]).toMatchObject({ intent: "new" });
+  expect(calls[2]?.[1]).toMatchObject({
+    intent: "new",
+    thread: { channelId: "channel", root },
+  });
   expect(calls[2]?.[1].key).not.toBe(firstKey);
   await guests[2]?.complete();
   await vi.waitFor(() =>
@@ -9840,6 +9851,7 @@ it("gives each conversation a durable target key and rotates only its New sessio
   expect(calls[3]?.[1]).toMatchObject({
     key: calls[2]?.[1].key,
     intent: "existing",
+    thread: { channelId: "channel", root },
   });
   expect(guests[3]?.sent.some((wire) => wire.method === "thread/resume")).toBe(
     true,

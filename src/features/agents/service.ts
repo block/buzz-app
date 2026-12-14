@@ -750,6 +750,9 @@ export class AgentsService extends Service implements Agents {
   registerExecution(provider: AgentExecutionProvider) {
     this.executions.register(this.ctx, provider);
   }
+  supportsExecutionThread(): true {
+    return true;
+  }
   async bindExecution(
     key: AgentKey,
     binding: Readonly<{ id: string; config?: JsonValue }>,

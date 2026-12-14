@@ -660,6 +660,21 @@ Declare in `manifest.json` the commands, processes, network origins and files yo
 
 Other grants (`mcp`, `managedFiles`, `publicImages`, `publicPages`, `agentHooks`, `agentPromptSections`, `deviceSettingWrites`) are in the types. A host that doesn't know a `host` field refuses the whole manifest.
 
+### Thread context for agent execution providers
+
+An `agents` plugin with `host.agentExecution` for the relevant harness can
+register a provider with `ctx.agents.registerExecution`. Check
+`ctx.agents.supportsExecutionThread?.() === true` before offering targets that
+require thread context. On a supported host, Codex passes the resolved
+`session.thread` with `channelId` and `root` when opening or resuming a
+thread-scoped conversation. Shared conversations and standalone calls omit it.
+
+The provider still treats `session.key` as opaque. Buzz rejects a different
+thread joining the same active execution session. `session.thread` describes
+where the host routed the conversation. Providers use their own authorization
+before selecting a workspace or an external resource. Keep targets that require
+thread context unavailable on older hosts and reject a connect without it.
+
 ## UI
 
 - The host supplies the shell, navigation, error boundaries, and the outer surface of panels and Settings. Don't add your own page frame, overlays, global styles or theme. Panels sit in a host card, so render only the body. Pages own their padding and scrolling.

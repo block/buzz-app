@@ -120,17 +120,31 @@ it("keeps a write-once provider selection across restarts and rejects another ha
 
 it("shares each session open, isolates new sessions, and forwards resume after restart", async () => {
   const f = await setup();
+  const thread = { channelId: "example-build", root: "a".repeat(64) };
+  const request = { ...session, thread };
   f.connect.mockImplementation(async (_binding, requested) => ({
     ...f.target,
-    workspace: `/work/${requested.key}`,
+    workspace:
+      requested.thread?.root === thread.root
+        ? "/work/approved"
+        : `/work/${requested.key}`,
   }));
   await f.registry.bind(f.plugin, agent, harness, input);
   const [first, same] = await Promise.all([
-    f.registry.open(f.native, agent, harness, session),
-    f.registry.open(f.native, agent, harness, session),
+    f.registry.open(f.native, agent, harness, request),
+    f.registry.open(f.native, agent, harness, request),
   ]);
   expect(first).toBe(same);
-  expect(first?.workspace).toBe("/work/session-1");
+  expect(first?.workspace).toBe("/work/approved");
+  await expect(
+    f.registry.open(f.native, agent, harness, {
+      ...request,
+      thread: { ...thread, root: "b".repeat(64) },
+    }),
+  ).rejects.toThrow("another thread");
+  await expect(
+    f.registry.open(f.native, agent, harness, session),
+  ).rejects.toThrow("another thread");
   expect(f.connect).toHaveBeenCalledOnce();
   const next = await f.registry.open(f.native, agent, harness, {
     key: "session-2",
@@ -145,12 +159,17 @@ it("shares each session open, isolates new sessions, and forwards resume after r
   );
   const restarted = await setup(f.storage);
   await restarted.registry.open(restarted.native, agent, harness, {
-    ...session,
+    ...request,
     intent: "existing",
   });
   expect(restarted.connect).toHaveBeenCalledWith(
     { provider: "internal/remote", config: input.config },
-    expect.objectContaining({ agent, key: session.key, intent: "existing" }),
+    expect.objectContaining({
+      agent,
+      key: request.key,
+      intent: "existing",
+      thread,
+    }),
   );
 });
 

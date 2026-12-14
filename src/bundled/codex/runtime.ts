@@ -16,6 +16,7 @@ import { isHuddleRoom } from "../../features/huddle/lifecycle";
 import type {
   AgentExecution,
   AgentExecutionSession,
+  AgentExecutionThread,
 } from "../../features/agents/execution";
 import { CodexExecution } from "./execution";
 import { callbackHookArgs, openHookBridge } from "./hook-bridge";
@@ -878,6 +879,7 @@ export class CodexRuntime {
     scope: string,
     conversation: string,
     signal?: AbortSignal,
+    thread?: AgentExecutionThread,
   ): Promise<CodexRuntime> {
     if (this.disposed) throw new Error("Codex runtime is disposed");
     if (!this.execution || !(await this.inspect?.(agent))) return this;
@@ -911,6 +913,7 @@ export class CodexRuntime {
         key: sessionKey,
         intent: stored.intent,
         signal: lifetime,
+        ...(thread && { thread }),
       };
       const execution = await this.execution?.(agent, session);
       if (this.disposed || lifetime.aborted) {
@@ -1113,6 +1116,11 @@ export class CodexRuntime {
         reads.scope,
         conversation,
         lifetime,
+        place.root &&
+          (place.isolated ||
+            this.resolveConfig(agent.config).scope === "thread")
+          ? { channelId: place.channelId, root: place.root }
+          : undefined,
       );
       return runtime.session(agent, place, action);
     }
@@ -2905,6 +2913,9 @@ export class CodexRuntime {
             reads.scope,
             conversationKey,
             deferred ? undefined : delivery.signal,
+            settings.scope === "thread" && root
+              ? { channelId, root }
+              : undefined,
           );
           if (reserved || !deferred) delivery.signal.throwIfAborted();
           const lifetime = deferred ? runtime.target?.signal : delivery.signal;

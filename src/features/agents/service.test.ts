@@ -474,6 +474,7 @@ it("binds a dedicated native agent and preserves its target when a provider chan
     if (current) observed.push(current);
   });
   const binding = { id: "remote", config: { profile: "scratch" } };
+  expect(adapter.agents.supportsExecutionThread?.()).toBe(true);
   native.claim.mockResolvedValueOnce(false);
   await expect(
     adapter.agents.bindExecution(agent.key, binding),

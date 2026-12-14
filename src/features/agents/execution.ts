@@ -11,9 +11,16 @@ export type AgentExecutionBinding = Readonly<{
   config?: JsonValue;
 }>;
 
+export type AgentExecutionThread = Readonly<{
+  channelId: string;
+  root: string;
+}>;
+
 export type AgentExecutionSession = Readonly<{
   key: string;
   intent: "new" | "existing";
+  /** The harness-resolved destination for a thread-scoped session. */
+  thread?: AgentExecutionThread;
   /** Aborting any open for this session ends its shared execution lifetime. */
   signal?: AbortSignal;
 }>;
@@ -39,6 +46,7 @@ export type AgentExecutionProvider = Readonly<{
       agent: AgentKey;
       key: string;
       intent: "new" | "existing";
+      thread?: AgentExecutionThread;
       signal: AbortSignal;
     }>,
   ): Promise<AgentExecutionTarget>;
@@ -53,6 +61,8 @@ const PREFIX = "buzz.agent.execution.v1:";
 const LOCAL = '"local"';
 const ID = /^[a-z0-9][a-z0-9._-]*$/;
 const TYPE = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
+const CHANNEL = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,255}$/;
+const ROOT = /^[a-f0-9]{64}$/;
 function validate(binding: AgentExecutionBinding) {
   if (
     !TYPE.test(binding?.provider) ||
@@ -71,6 +81,7 @@ export function createAgentExecutions(root: Context, storage: AgentStore) {
       harness: string;
       provider: string;
       revision: string;
+      thread: AgentExecutionThread | undefined;
       lifetime: AbortController;
       signal: AbortSignal;
       promise: Promise<AgentExecution>;
@@ -226,12 +237,31 @@ export function createAgentExecutions(root: Context, storage: AgentStore) {
       )
         throw new Error("Invalid execution session");
       session.signal?.throwIfAborted();
+      const thread = session.thread
+        ? Object.freeze({
+            channelId: session.thread.channelId,
+            root: session.thread.root,
+          })
+        : undefined;
+      if (
+        thread &&
+        (typeof thread.channelId !== "string" ||
+          !CHANNEL.test(thread.channelId) ||
+          typeof thread.root !== "string" ||
+          !ROOT.test(thread.root))
+      )
+        throw new Error("Invalid execution thread");
       if (bindingInFlight.has(agent))
         throw new Error("The execution binding is being saved");
       const key = JSON.stringify([agent, session.key]);
       const join = (entry: NonNullable<ReturnType<typeof opened.get>>) => {
         if (entry.harness !== harness)
           throw new Error("The execution session belongs to another harness");
+        if (
+          entry.thread?.channelId !== thread?.channelId ||
+          entry.thread?.root !== thread?.root
+        )
+          throw new Error("The execution session belongs to another thread");
         if (session.signal) {
           const caller = session.signal;
           const abort = () => entry.lifetime.abort(caller.reason);
@@ -261,6 +291,7 @@ export function createAgentExecutions(root: Context, storage: AgentStore) {
         harness,
         provider: provider.key,
         revision: provider.revision,
+        thread,
         lifetime,
         signal,
         promise: undefined as unknown as Promise<AgentExecution>,
@@ -289,6 +320,7 @@ export function createAgentExecutions(root: Context, storage: AgentStore) {
             agent,
             key: session.key,
             intent: session.intent,
+            ...(thread && { thread }),
             signal,
           });
         });

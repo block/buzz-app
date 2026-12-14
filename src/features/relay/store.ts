@@ -486,8 +486,6 @@ export function createChannelStore(
     headMarks.set(events, mark);
     return mark;
   };
-  const foldedWith = (tail: object, head: readonly RelayEvent[] | undefined) =>
-    previewFolds.get(tail)?.head === markHead(head);
   const {
     maxWindows = 3,
     unavailableReason,
@@ -663,14 +661,18 @@ export function createChannelStore(
   function previewOf(id: string) {
     const shown = windows.get(id)?.preview;
     if (shown !== undefined) return shown;
+    // A tail is refolded with whatever head is held now, including none
+    // after an eviction, so its preview never outlives the head it read.
+    refoldTail(id);
     const tail = tails.peek(id);
-    const head = heads.peek(id);
-    if (!tail) return messagePreview(head?.rows);
-    // A tail folded with the current head already saw the head's messages,
-    // and may have deleted them: its empty preview stands.
-    const settled =
-      tail.preview !== undefined || foldedWith(tail, head?.events);
-    return settled ? tail.preview : messagePreview(head?.rows);
+    return tail ? tail.preview : messagePreview(heads.peek(id)?.rows);
+  }
+  function foldCurrent(
+    fold: ReturnType<typeof previewFolds.get>,
+    head: readonly RelayEvent[] | undefined,
+  ) {
+    if (!fold || fold.head !== markHead(head)) return false;
+    return !ownersChanged(fold.owners);
   }
   /** Refold a channel's live tail with its head, so the preview reflects
    * deletions and edits the tail holds for messages the head carries. */
@@ -678,11 +680,7 @@ export function createChannelStore(
     const tail = tails.peek(id);
     if (!tail || !transport) return;
     const head = heads.peek(id)?.events;
-    if (
-      foldedWith(tail, head) &&
-      !ownersChanged(previewFolds.get(tail)?.owners)
-    )
-      return;
+    if (foldCurrent(previewFolds.get(tail), head)) return;
     const rows = foldChannelMessages(id, transport.relayAuthor, [
       ...new Map(
         [...(head ?? []), ...tail.events].map((event) => [event.id, event]),
@@ -698,7 +696,6 @@ export function createChannelStore(
   /** Publish a channel's new head: its own row, or every row when holding it
    * evicted other heads whose previews came from them. */
   function headChanged(id: string, evictions: number) {
-    refoldTail(id);
     if (heads.evictions !== evictions) setList(list);
     else setPreviews(new Set([id]));
   }
@@ -960,6 +957,7 @@ export function createChannelStore(
     notify(windowListeners.get(state.channelId));
   }
   function trim(protectedWindow?: WindowState) {
+    const trimmed = new Set<string>();
     while (windows.size > maxWindows) {
       const oldest = [...windows.values()].find(
         (state) =>
@@ -969,7 +967,9 @@ export function createChannelStore(
       );
       if (!oldest) break; // Never discard a mounted reader's anchor for speculation.
       evict(oldest);
+      trimmed.add(oldest.channelId);
     }
+    if (trimmed.size) setPreviews(trimmed);
   }
   function touch(channelId: string): WindowState {
     let state = windows.get(channelId);

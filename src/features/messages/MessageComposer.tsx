@@ -4637,7 +4637,8 @@ function Composer({
     let releaseAdded = () => {};
     let handedOff = false;
     try {
-      const { tokens, teams } = draftChips(captured);
+      const tokens = draftTokens(captured);
+      messageTokenTags(tokens, composerMarkdown(captured));
       if (command && onCommand) {
         const handled = onCommand(command, attempt.signal);
         if (handled !== false) {

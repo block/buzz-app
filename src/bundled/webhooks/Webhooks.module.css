@@ -154,6 +154,31 @@
 .action:hover {
   background: var(--affordance-subtle-hover);
 }
+.actionButton {
+  min-block-size: 2rem;
+  padding-inline: var(--space-2);
+  border: 1px solid var(--border-prominent);
+  border-radius: 0.25rem;
+  background: var(--surface-panel);
+  font-family: inherit;
+  line-height: var(--text-label-sm--line-height);
+  cursor: pointer;
+}
+.actionButton:enabled:hover {
+  background: var(--affordance-subtle-pressed);
+}
+:root[data-color-mode="dark"] .actionButton:enabled {
+  background: var(--affordance-subtle-pressed);
+}
+:root[data-color-mode="dark"] .actionButton:enabled:hover {
+  background: var(--surface-panel);
+}
+.actionButton:is(:disabled, [aria-busy="true"]) {
+  border-color: var(--border-standard);
+  background: var(--affordance-disabled);
+  color: var(--text-unavailable);
+  cursor: default;
+}
 .actionItem {
   display: flex;
   flex-wrap: wrap;

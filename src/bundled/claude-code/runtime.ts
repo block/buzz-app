@@ -2192,10 +2192,14 @@ export class ClaudeRuntime {
     topLevel: boolean,
     route?: InvocationSubthread,
   ) {
+    const gateway = gatewayFailure(error);
+    if (gateway) console.warn("Claude turn failed at the model gateway", error);
     return agent
       .publish({
         kind: 9,
-        content: `⚠️ I couldn't finish that: ${this.explain(error.slice(0, 500))}`,
+        content: gateway
+          ? "⚠️ Model gateway unavailable; turn dropped. Details are in the agent log."
+          : `⚠️ I couldn't finish that: ${this.explain(error.slice(0, 500))}`,
         tags: [
           ["h", channel],
           ...(topLevel
@@ -2732,3 +2736,9 @@ const controlTurn = (place: SessionPlace, scope: string): TurnContext =>
 /** A notice with no turn in Activity to show on: a compaction's or a
  * standalone turn's. It names no setting's value. */
 const warned = (notice: string) => console.warn(notice);
+
+function gatewayFailure(error: string) {
+  return /\b(?:http\s*)?429\b|no deployments available|try again in\s+\d+(?:\.\d+)?\s*seconds?|cooldown|internalservererror|apiconnectionerror|litellm|error getting agent reply:\s*request failed/i.test(
+    error,
+  );
+}

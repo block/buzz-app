@@ -3146,16 +3146,6 @@ it.each([
     AUTH_REQUIRED,
     `${REFUSED}\n\ngoose said:\n> goose could not start: Authentication required`,
   ],
-  [
-    "failed otherwise, in goose's words",
-    "session/prompt",
-    {
-      code: -32603,
-      message: "Internal error",
-      data: "Error getting agent reply: Request failed: connection refused",
-    },
-    "⚠️ I couldn't finish that: Internal error: Error getting agent reply: Request failed: connection refused",
-  ],
 ])("reports a turn whose goose %s", async (_, method, error, content) => {
   const f = setup({ wrap: failing(method, error) });
   f.runtime.explain = (failure) => explainTurn(failure, GOOSE_SETTINGS);
@@ -3164,6 +3154,24 @@ it.each([
     await vi.waitFor(() =>
       expect(f.published.map((post) => post.content)).toEqual([content]),
     );
+  } finally {
+    f.runtime.dispose();
+  }
+});
+
+it("posts one short notice without a raw gateway error", async () => {
+  const raw = "Error getting agent reply: Request failed: connection refused";
+  const f = setup({
+    wrap: failing("session/prompt", {
+      code: -32603,
+      message: "Internal error",
+      data: raw,
+    }),
+  });
+  try {
+    await f.deliver(message("1", "@Gander hi"));
+    await vi.waitFor(() => expect(f.published).toHaveLength(1));
+    expect(f.published[0]?.content).not.toContain(raw);
   } finally {
     f.runtime.dispose();
   }

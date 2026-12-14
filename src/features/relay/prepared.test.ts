@@ -16,6 +16,7 @@ import type { ReadTransport } from "./transport";
 import { eventDto, type RelayEvent } from "./events";
 import { getLogger, logLevel, setLogLevel } from "../developer/logging";
 import { ByteLru } from "./budget";
+import type { LiveCallbacks } from "./live";
 
 const relay = keypair(),
   viewer = keypair(),
@@ -334,6 +335,18 @@ it("restores the newest saved heads that fit and evicts the oldest first", async
     next().respond(empty("d"));
     await flush();
     expect(pending).toHaveLength(0);
+    // The evicted head takes its preview with it.
+    expect(
+      Object.fromEntries(
+        queries.list().channels.map((row) => [row.id, row.preview]),
+      ),
+    ).toEqual({
+      new: "cached new",
+      mid: "cached mid",
+      old: undefined,
+      oldest: undefined,
+      d: undefined,
+    });
     // Opening a channel paints its held head at once; a missing one waits on its read.
     for (const id of ["new", "mid"]) {
       queries.ensure(id);
@@ -371,6 +384,67 @@ it("shows restored heads' previews in the list without opening their channels", 
         ),
       ).toEqual({ a: "cached a", b: "cached b" }),
     );
+  } finally {
+    store.dispose();
+  }
+});
+it("a delayed restore never brings back a message deleted while it read", async () => {
+  const original = message(alice, "a", "deleted text", 20);
+  const disk = memoryDisk();
+  let release!: () => void;
+  const reading = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  disk.read = vi.fn(async () => {
+    await reading;
+    return [
+      {
+        channelId: "a",
+        savedAt: Date.now(),
+        events: [original, ...empty("a")],
+        profiles: [],
+      },
+    ];
+  });
+  const scripted = scriptedTransport(viewer.pubkey, relay.pubkey);
+  let live!: LiveCallbacks;
+  const store = createRelaySession(
+    {
+      ...scripted.transport,
+      subscribe(callbacks) {
+        live = callbacks;
+        return { update() {}, retry() {}, dispose() {} };
+      },
+    },
+    { prepared: true, maxWindows: 1, persistence: disk },
+  );
+  const queries = store.session.channels;
+  const previews: (string | undefined)[] = [];
+  queries.subscribeList(() =>
+    previews.push(queries.list().channels[0]?.preview),
+  );
+  try {
+    queries.ensureList();
+    scripted.next().respond(discovery(["a"]));
+    await vi.waitFor(() => expect(disk.read).toHaveBeenCalled());
+    live.receive([
+      original,
+      signed(alice, {
+        kind: 5,
+        content: "",
+        created_at: 21,
+        tags: [
+          ["h", "a"],
+          ["e", original.id],
+        ],
+      }),
+    ]);
+    expect(queries.list().channels[0]?.preview).toBeUndefined();
+    release();
+    await vi.waitFor(() => expect(store.diagnostics().heads.entries).toBe(1));
+    await flush();
+    expect(queries.list().channels[0]?.preview).toBeUndefined();
+    expect(previews).not.toContain("deleted text");
   } finally {
     store.dispose();
   }

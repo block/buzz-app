@@ -486,6 +486,8 @@ export function createChannelStore(
     headMarks.set(events, mark);
     return mark;
   };
+  const foldedWith = (tail: object, head: readonly RelayEvent[] | undefined) =>
+    previewFolds.get(tail)?.head === markHead(head);
   const {
     maxWindows = 3,
     unavailableReason,
@@ -659,11 +661,46 @@ export function createChannelStore(
     return pendingMetadata.has(id) ? (true as const) : undefined;
   }
   function previewOf(id: string) {
-    return (
-      windows.get(id)?.preview ??
-      tails.peek(id)?.preview ??
-      messagePreview(heads.peek(id)?.rows)
-    );
+    const shown = windows.get(id)?.preview;
+    if (shown !== undefined) return shown;
+    const tail = tails.peek(id);
+    const head = heads.peek(id);
+    if (!tail) return messagePreview(head?.rows);
+    // A tail folded with the current head already saw the head's messages,
+    // and may have deleted them: its empty preview stands.
+    const settled =
+      tail.preview !== undefined || foldedWith(tail, head?.events);
+    return settled ? tail.preview : messagePreview(head?.rows);
+  }
+  /** Refold a channel's live tail with its head, so the preview reflects
+   * deletions and edits the tail holds for messages the head carries. */
+  function refoldTail(id: string) {
+    const tail = tails.peek(id);
+    if (!tail || !transport) return;
+    const head = heads.peek(id)?.events;
+    if (
+      foldedWith(tail, head) &&
+      !ownersChanged(previewFolds.get(tail)?.owners)
+    )
+      return;
+    const rows = foldChannelMessages(id, transport.relayAuthor, [
+      ...new Map(
+        [...(head ?? []), ...tail.events].map((event) => [event.id, event]),
+      ).values(),
+    ]);
+    const next = { ...tail, preview: messagePreview(rows) };
+    previewFolds.set(next, {
+      owners: foldOwners.get(rows),
+      head: markHead(head),
+    });
+    tails.replace(id, next, tailBytes(next));
+  }
+  /** Publish a channel's new head: its own row, or every row when holding it
+   * evicted other heads whose previews came from them. */
+  function headChanged(id: string, evictions: number) {
+    refoldTail(id);
+    if (heads.evictions !== evictions) setList(list);
+    else setPreviews(new Set([id]));
   }
   /** Live traffic moves only the previews of the channels it reaches. Patch
    * those rows rather than rebuild the list for each message. A changed
@@ -1663,8 +1700,9 @@ export function createChannelStore(
       channelId.slice(0, 8),
       `${head.rows.length} rows ${now() - startedAt}ms ${priority}`,
     );
+    const evictions = heads.evictions;
     heads.set(channelId, head);
-    setPreviews(new Set([channelId]));
+    headChanged(channelId, evictions);
     // Durable message warmth must not wait behind optional name enrichment.
     const savedProfiles =
       generation === epoch ? save(channelId, head) : undefined;
@@ -2195,12 +2233,13 @@ export function createChannelStore(
         // Records arrive newest first, so each is less recent than every head
         // already held. Stopping at the first that does not fit keeps the
         // newest, and skips verifying records that would be evicted.
+        const evictions = heads.evictions;
         if (record.channelId === intent) heads.set(record.channelId, head);
         else if (!heads.setOldest(record.channelId, head)) {
           full = true;
           continue;
         }
-        setPreviews(new Set([record.channelId]));
+        headChanged(record.channelId, evictions);
         const state = windows.get(record.channelId);
         if (
           state &&
@@ -4913,22 +4952,7 @@ export function createChannelStore(
             foldChannelMessages(id, transport.relayAuthor, head.events),
           ),
         });
-    for (const [id, tail] of tails.entries()) {
-      const head = heads.peek(id)?.events;
-      const folded = previewFolds.get(tail);
-      if (folded?.head === markHead(head) && !ownersChanged(folded?.owners))
-        continue;
-      const rows = foldChannelMessages(id, transport.relayAuthor, [
-        ...(head ?? []),
-        ...tail.events,
-      ]);
-      const next = { ...tail, preview: messagePreview(rows) };
-      previewFolds.set(next, {
-        owners: foldOwners.get(rows),
-        head: markHead(head),
-      });
-      tails.replace(id, next, tailBytes(next));
-    }
+    for (const id of tails.keys()) refoldTail(id);
     for (const state of windows.values()) setWindow(state, {});
     setList(list);
     profileSave ??= setTimeout(saveProfiles, 1000);

@@ -49,8 +49,8 @@ it("reads Builderlab's attention, keeping objects that fail their checks as skip
         },
         row("watch/bad", { type: "nope" }),
         { slug: "watch/broken", schema: SCHEMA, value_json: "{" },
-        // A schema this app doesn't know, e.g. a later calendar timer.
-        row("watch/calendar", timer, "agent-attention/v2"),
+        // A schema this app doesn't know.
+        row("watch/future", timer, "agent-attention/v9"),
         // A calendar timer under v1, which the relay reader skips too.
         row("watch/v1-calendar", calendar),
         // The two schemas must agree.
@@ -85,10 +85,10 @@ it("reads Builderlab's attention, keeping objects that fail their checks as skip
         problem: expect.any(String),
       },
       "watch/broken": skip("watch/broken", "{", "Record content is not JSON"),
-      "watch/calendar": skip(
-        "watch/calendar",
+      "watch/future": skip(
+        "watch/future",
         timer,
-        "Unknown schema agent-attention/v2",
+        "Unknown schema agent-attention/v9",
       ),
       "watch/v1-calendar": skip(
         "watch/v1-calendar",

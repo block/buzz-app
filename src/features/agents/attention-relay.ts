@@ -11,6 +11,8 @@ import {
   type AttentionValue,
 } from "./attention";
 import {
+  ATTENTION_SCHEMA_V2,
+  calendar,
   CONTENT_BYTES,
   recordProblem,
   settleRecords,
@@ -37,6 +39,7 @@ import type {
 
 export const ATTENTION_TYPE = "buzz.agent-attention";
 export const ATTENTION_SCHEMA = "agent-attention/v1";
+export { ATTENTION_SCHEMA_V2 };
 /** Heads of the type a writer lets the channel hold, valid or not: the
  * relay's sync limit counts every one. */
 export const HEAD_LIMIT = 2 * OBJECT_LIMIT;
@@ -108,10 +111,19 @@ export const emptySet = (channel: string): AttentionSet => ({
   count: 0,
 });
 
-/** Throws when `value` can't be written as an `agent-attention/v1` record. */
-const assertStorable = (slug: string, value: AttentionValue) => {
-  const problem = unstorable(value);
-  if (problem) throw new AttentionError("invalid", `${slug}: ${problem}`);
+/** Throws when `value` can't be written as an `agent-attention/v1` record.
+ * `existing` says whether the record it replaces is a calendar timer, which
+ * this build can remove or change to an interval timer, but not save. */
+const assertStorable = (
+  slug: string,
+  value: AttentionValue,
+  existing = false,
+) => {
+  if (unstorable(value))
+    throw new AttentionError(
+      "invalid",
+      `${slug}: This build can't save calendar timers in a community yet.${existing ? " Remove it, or change it from a newer build." : ""}`,
+    );
 };
 
 /** The set that `events`, the channel's current heads, describe (Reading
@@ -291,7 +303,9 @@ export async function publishChanges(
     { prior: string | undefined; head: string | undefined }
   >();
   // Every change is checked first, so a refused one leaves none published.
-  for (const { slug, value } of changes) if (value) assertStorable(slug, value);
+  for (const { slug, value } of changes)
+    if (value)
+      assertStorable(slug, value, calendar(set.attention[slug]?.value));
   let current = set;
   for (const change of changes) {
     const prior = current.heads[change.slug];

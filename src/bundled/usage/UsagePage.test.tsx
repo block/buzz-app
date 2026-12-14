@@ -166,7 +166,7 @@ function usageCard(
         Card = card.component;
       },
     },
-    conversation: { registerAccessory: () => {} },
+    conversation: { registerTool: () => {} },
     effect: () => {},
   } as unknown as Parameters<PluginModule["apply"]>[0]);
   return {

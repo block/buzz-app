@@ -31,13 +31,9 @@ const spoken = (total: Total) =>
 export function TodaySpend({
   store,
   openUsage,
-  beside = false,
 }: {
   store: TodayStore;
   openUsage: () => void;
-  /** Beside Send, where the host lays it out; else its own row above the
-   * composer. */
-  beside?: boolean;
 }) {
   const today = useSyncExternalStore(store.subscribe, store.get, store.get);
   const [open, setOpen] = useState(false);
@@ -55,7 +51,7 @@ export function TodaySpend({
     setOpen(false);
     openUsage();
   };
-  const control = (
+  return (
     <PopoverRoot
       open={open}
       onOpenChange={(next) => {
@@ -114,5 +110,4 @@ export function TodaySpend({
       </PopoverPopup>
     </PopoverRoot>
   );
-  return beside ? control : <div className={styles.spendBar}>{control}</div>;
 }

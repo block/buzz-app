@@ -34,24 +34,14 @@ export const apply: PluginModule["apply"] = (ctx) => {
       kind: "settings",
       section: `${ctx.pluginOwner?.id ?? "buzz.usage"}/usage`,
     });
-  // Every composer shows it, a thread's too: an inline thread covers its
-  // channel's. All read one store, so two in view always agree. Beside Send
-  // where the host can put it there; older hosts get a row above the composer.
-  if (ctx.conversation.sendTools)
-    ctx.conversation.registerTool({
-      id: "today",
-      title: "Today’s agent spend",
-      placement: "send",
-      component: () => (
-        <TodaySpend store={today} openUsage={openUsage} beside />
-      ),
-    });
-  else
-    ctx.conversation.registerAccessory({
-      id: "today",
-      title: "Today’s agent spend",
-      component: () => <TodaySpend store={today} openUsage={openUsage} />,
-    });
+  // Every composer shows it beside Send, a thread's too: an inline thread
+  // covers its channel's. All read one store, so two in view always agree.
+  ctx.conversation.registerTool({
+    id: "today",
+    title: "Today’s agent spend",
+    placement: "send",
+    component: () => <TodaySpend store={today} openUsage={openUsage} />,
+  });
 };
 
 /** Each community's filters are its own: a switch shows that community's. */

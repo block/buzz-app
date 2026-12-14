@@ -546,6 +546,8 @@ export function createConfigSync(
       const signed = events.filter((e) => e.pubkey === feed.relayAuthor);
       const metadata = signed.find((e) => e.kind === 39000);
       const members = signed.find((e) => e.kind === 39002);
+      // A complete answer without the channel: deleted or no longer readable.
+      if (!metadata && !members) throw new Denied();
       if (!metadata || !members) throw new Error("Config channel unconfirmed");
       for (const event of [metadata, members]) {
         roster(event);

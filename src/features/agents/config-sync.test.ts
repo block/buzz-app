@@ -416,8 +416,9 @@ describe("config sync over one NIP-AR sync", () => {
     expect(f.roster).not.toHaveBeenCalled();
   });
 
-  it("a channel the relay leaves out of a batched confirm stales only its own binding", async () => {
-    const { a, sync, relayFeed, problem, roster, store } = await synced();
+  it("a channel the relay leaves out of a batched confirm retires only its own binding", async () => {
+    const { a, sync, relayFeed, problem, roster, retired, store } =
+      await synced();
     const other = "5f0c3a5e-1a1b-4c2d-9e8f-001122334455";
     const bound = sync.bind([
       { ...binding, subject: keypair().pubkey, channel: other },
@@ -427,17 +428,17 @@ describe("config sync over one NIP-AR sync", () => {
     );
     relayFeed.set("live", [a]);
     await bound;
-    // The reader lost access: the relay answers 200 without the channel.
+    // Deleted, or the reader lost access: the relay answers 200 without it.
     relayFeed.state.omitted.add(other);
     roster.mockClear();
     relayFeed.reconnect();
     relayFeed.set("loading");
     relayFeed.set("live", [a]);
     await vi.waitFor(() =>
-      expect(problem).toHaveBeenCalledWith(
-        expect.objectContaining({ channel: other, kind: "stale" }),
-      ),
+      expect(problem).toHaveBeenCalledWith({ channel: other, kind: "denied" }),
     );
+    expect(retired).toHaveBeenCalledWith(other);
+    expect(retired).not.toHaveBeenCalledWith(channel);
     // The healthy channel was confirmed again, not just left as it was.
     await vi.waitFor(() => expect(roster).toHaveBeenCalledWith(channel));
     expect(problem).not.toHaveBeenCalledWith(

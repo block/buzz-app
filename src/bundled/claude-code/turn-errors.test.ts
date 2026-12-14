@@ -38,10 +38,10 @@ it.each([
   // Claude suggests `/login` for a refused key too: the refusal wins.
   ["Invalid API key · Please run /login", "auth-rejected"],
   ["Not logged in · Please run /login", "sign-in-required"],
-  ["OAuth token has expired. Please run /login", "sign-in-required"],
-  ["OAuth token has expired", "sign-in-required"],
+  ["OAuth token has expired. Please run /login", "oauth-token-expired"],
+  ["OAuth token has expired", "oauth-token-expired"],
   // An expired token is refused as a key is: the expiry wins.
-  [TOKEN_EXPIRED, "sign-in-required"],
+  [TOKEN_EXPIRED, "oauth-token-expired"],
   ["Error: overloaded", "unknown"],
   ["OAuth session expired", "unknown"],
   // Someone else's sign-in or token, and `/login` as a path.
@@ -78,6 +78,14 @@ it("never says a replaced API key fixes an expired token", () => {
   expect(
     explainClaudeTurnError(TOKEN_EXPIRED, context({ mode: "api-key" })),
   ).not.toMatch(/rejected|replace/i);
+  // Beside the person's own setup a saved key runs protected agents only, and
+  // a Claude started with a key sends no token.
+  const besideKey = context({ mode: "own-setup", savedKey: true });
+  for (const raw of ["OAuth token has expired", TOKEN_EXPIRED]) {
+    const explanation = explainClaudeTurnError(raw, besideKey);
+    expect(explanation).toContain("Claude CLI");
+    expect(explanation).not.toMatch(/key|replace|Settings/i);
+  }
 });
 
 it.each([

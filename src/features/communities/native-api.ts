@@ -290,6 +290,8 @@ async function nativeSignedQuery(
     viewer,
     () => nativeRelayRequest(origin, "/query", filters, signal),
     signal,
+    undefined,
+    "read",
   );
   signal.throwIfAborted();
   if (!response.ok) throw new Error((await readApiFailure(response)).error);

@@ -100,16 +100,20 @@ it("publishes the unchanged signed event bytes through the host's /events reques
     controller.signal,
   );
 });
-it("sends a message while task artifact publications are outstanding", async () => {
-  const started: string[] = [];
+it("sends a message while reads and task writes fill the lane", async () => {
+  let sent = 0;
   let release!: () => void;
   const held = new Promise<void>((resolve) => {
     release = resolve;
   });
   const transport = await connectSignedTransport(
-    hostSigner(key, async (_url, body) => {
+    hostSigner(key, async (url, body) => {
+      sent++;
+      if (url.endsWith("/query")) {
+        await held;
+        return Response.json([]);
+      }
       const event = JSON.parse(body) as { id: string; kind: number };
-      started.push(event.id);
       if (event.kind === ARTIFACT_KIND) await held;
       return Response.json({ accepted: true, event_id: event.id });
     }),
@@ -119,23 +123,30 @@ it("sends a message while task artifact publications are outstanding", async () 
   assert.exists(transport.writer);
   const writer = transport.writer;
   const signal = new AbortController().signal;
-  const artifacts = Array.from({ length: 5 }, (_, index) =>
-    signed(key, { kind: ARTIFACT_KIND, content: String(index), tags: [] }),
+  const reads = Array.from({ length: 100 }, (_, limit) =>
+    transport.query([{ kinds: [0], limit: limit + 1 }], signal),
   );
-  const results = artifacts.map((event) => writer.publish(event, signal));
+  const artifacts = Array.from({ length: 28 }, (_, index) =>
+    writer.publish(
+      signed(key, { kind: ARTIFACT_KIND, content: String(index), tags: [] }),
+      signal,
+    ),
+  );
+  const outstanding = [...reads, ...artifacts];
   try {
+    await vi.waitFor(() => expect(sent).toBe(120));
     const chat = signed(key, {
       kind: 9,
       content: "priority message",
       tags: [["h", "c"]],
     });
     await writer.publish(chat, signal);
-    expect(started).toEqual([...artifacts.map((event) => event.id), chat.id]);
     release();
-    await Promise.all(results);
+    const settled = await Promise.allSettled(outstanding);
+    expect(settled.filter((r) => r.status === "rejected")).toHaveLength(8);
   } finally {
     release();
-    await Promise.allSettled(results);
+    await Promise.allSettled(outstanding);
   }
 });
 

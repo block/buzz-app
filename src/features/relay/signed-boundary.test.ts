@@ -98,13 +98,13 @@ it("host request ownership is bounded across signed constructor recreation", asy
     "relay",
   );
   const controller = new AbortController();
-  const reads = Array.from({ length: 128 }, (_, i) =>
+  const reads = Array.from({ length: 120 }, (_, i) =>
     t
       .query([{ kinds: [0], limit: i + 1 }], controller.signal)
       .catch((error) => error),
   );
   await tick();
-  expect(host.request).toHaveBeenCalledTimes(128);
+  expect(host.request).toHaveBeenCalledTimes(120);
   const replacement = await connectSignedTransport(
     { ...host.signer },
     "https://bounded-sign.test/",
@@ -115,10 +115,10 @@ it("host request ownership is bounded across signed constructor recreation", asy
   controller.abort();
   await tick();
   await expect(
-    replacement.query([{ kinds: [0], limit: 129 }]),
+    replacement.query([{ kinds: [0], limit: 121 }]),
   ).rejects.toBeInstanceOf(ApiCapacity);
   host.release();
   await Promise.all(reads);
   await replacement.query([{ kinds: [0], limit: 1 }]);
-  expect(host.request).toHaveBeenCalledTimes(129);
+  expect(host.request).toHaveBeenCalledTimes(121);
 });

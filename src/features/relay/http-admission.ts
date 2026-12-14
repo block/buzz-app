@@ -17,7 +17,7 @@ export class ApiPaused extends ReadError {
 export class ApiNotSent extends Error {}
 export class ApiCapacity extends ApiNotSent {
   constructor() {
-    super("Relay API queue capacity reached");
+    super("Too many relay requests in progress");
     this.name = "ApiCapacity";
   }
 }
@@ -255,19 +255,18 @@ export async function readApiFailure(
   }
 }
 
-/** What a prepared request is. Artifact publications may hold all but a few
- * signing slots, so a burst of task writes always leaves a message room. */
-export type ApiWork = "request" | "artifact";
+/** What a prepared request is. Reads and artifact publications may hold all
+ * but a few signing slots, so a burst of either always leaves a message room. */
+export type ApiWork = "request" | "read" | "artifact";
 /** One host/principal API lane. It sends every request at once: the relay's
  * own gates and quotas bound load, and the reader orders reads. The lane
  * shares the relay's quota cooldowns and bounds outstanding signing work. */
 export function createApiAdmission() {
   const preparingLimit = 128;
-  const artifactPreparingLimit = 120;
+  const deferrablePreparingLimit = 120;
   let pausedUntil = 0,
     active = 0,
     preparing = 0,
-    preparingArtifacts = 0,
     presenceBusy = false,
     presenceNext = 0;
   const pauseError = () =>
@@ -295,19 +294,16 @@ export function createApiAdmission() {
       kind: ApiWork = "request",
     ): Promise<T> {
       if (performance.now() < pausedUntil) throw pauseError();
-      const artifact = kind === "artifact";
       if (
         preparing >= preparingLimit ||
-        (artifact && preparingArtifacts >= artifactPreparingLimit)
+        (kind !== "request" && preparing >= deferrablePreparingLimit)
       )
         throw new ApiCapacity();
       preparing++;
-      if (artifact) preparingArtifacts++;
       try {
         return await work();
       } finally {
         preparing--;
-        if (artifact) preparingArtifacts--;
       }
     },
     idle: () => !active && !preparing && performance.now() >= pausedUntil,

@@ -1689,18 +1689,6 @@ export async function connectBrokerTransport(
 }
 
 const signedAdmissions = createHostAdmission();
-/** A native purpose-bound read shares signed HTTP capacity and server cooldowns. */
-export function admittedSignedWorkflowRead(
-  origin: string,
-  viewer: string,
-  request: () => Promise<Response>,
-  signal: AbortSignal,
-): Promise<Response> {
-  const lane = signedAdmissions(relayOrigin(origin), viewer).api;
-  return lane.prepare(() =>
-    admitSignedRequest(origin, viewer, request, signal),
-  );
-}
 
 /** The broker's single-segment routes for `/buzz/v1`: the list read keeps
  * its query; the write has none. */
@@ -1710,19 +1698,21 @@ function brokerActivityPath(endpoint: string, path: string) {
   if (query === undefined) throw new Error("Invalid relay read state path");
   return `${endpoint}/activity${query}`;
 }
-export const admitSignedRequest = (
+/** A native signed request shares the principal's signing bound and cooldowns. */
+export function admitSignedRequest(
   origin: string,
   viewer: string,
   request: () => Promise<Response>,
   signal?: AbortSignal,
   reason?: FailureReason,
-) =>
-  admittedApiRequest(
-    signedAdmissions(relayOrigin(origin), viewer).api,
-    request,
-    signal,
-    reason,
+  kind: ApiWork = "request",
+) {
+  const lane = signedAdmissions(relayOrigin(origin), viewer).api;
+  return lane.prepare(
+    () => admittedApiRequest(lane, request, signal, reason),
+    kind,
   );
+}
 /** NIP-98 signed reads and writes through a host that owns the signer and authenticates each HTTP request. Reads and writes use the same identity and relay scope. */
 export async function connectSignedTransport(
   signer: Signer,
@@ -1866,6 +1856,7 @@ export async function connectSignedTransport(
           profiling,
           "profile-search",
           principal().api,
+          "read",
         );
         if (!result.ok) throw await readResponseError(result);
         return parseEvents(
@@ -1884,6 +1875,7 @@ export async function connectSignedTransport(
           profiling,
           requestId,
           principal().api,
+          "read",
         );
         if (!result.ok) throw await relayReadError(result);
         recordServerTiming(result, profiling, requestId);

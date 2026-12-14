@@ -114,9 +114,15 @@ async function setup(
   });
   vi.stubGlobal("fetch", fetcher);
   const transport = await connectBrokerTransport();
+  const windowPriorities: (string | undefined)[] = [];
   let traffic!: LiveCallbacks;
   const owner = createRelaySession({
     ...transport,
+    query(filters, signal, id, priority) {
+      if (filters.some((filter) => filter.thread_window))
+        windowPriorities.push(priority);
+      return transport.query(filters, signal, id, priority);
+    },
     subscribe(callbacks) {
       traffic = callbacks;
       return { update() {}, retry() {}, dispose() {} };
@@ -129,6 +135,7 @@ async function setup(
     traffic,
     requests,
     fetcher,
+    windowPriorities,
     view: owner.session.thread(channel, root.id),
     transport,
   };
@@ -1400,13 +1407,14 @@ it("shows a read view's window, then reads older pages for the parent of a loade
     }),
   );
   // The window shows, and stays ready, while the page that holds the parent
-  // is read behind it.
+  // is read behind it at background priority.
   expect(
     statuses
       .slice(statuses.indexOf("ready 10"))
       .filter((status) => !status.startsWith("ready")),
   ).toEqual([]);
   expect(windows(h.requests.slice(before))).toEqual([10, 50]);
+  expect(h.windowPriorities.slice(-2)).toEqual(["foreground", "background"]);
   expect(view.snapshot().replies.map((row) => row.id)).toContain(parent.id);
   view.dispose();
 });
@@ -1849,6 +1857,7 @@ it("reads a page a person asks for in place of a read view's read for a missing 
   release();
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(windows(h.requests)).toEqual([10, 50, 50]);
+  expect(h.windowPriorities.slice(-2)).toEqual(["background", "foreground"]);
   // The page was read from the cursor the read for the parent had: the
   // oldest reply of the first window.
   const cursors = h.requests

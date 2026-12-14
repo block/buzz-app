@@ -17,6 +17,7 @@ import {
 } from "./AgentResponsePreview";
 import { useChannelActivitySubscription } from "../agents/use-channel-agent-activity";
 import { useSpringLoaded } from "./spring-loaded-drag";
+import { registerRowThread } from "./message-selection";
 import { useActivityIndicator } from "./use-activity-indicator";
 import type { ActivityRowPresentation } from "./activity-presentation";
 import { ShimmerText } from "../../shared/design-system/ui/ShimmerText";
@@ -143,6 +144,7 @@ import { isAttachmentOnly, ownsSurface } from "./message-grouping";
 import { LinkPreviews } from "./LinkPreviews";
 import { LinkDismissalScope } from "./LinkDismissalScope";
 import { previewCards } from "./preview-links";
+import { splitPartition } from "../relay/partition";
 import { usesLargeEmojiPresentation } from "./emoji-size";
 import { MessageReactionControls, MessageReactions } from "./MessageReactions";
 
@@ -186,6 +188,9 @@ export type MessageLinkOrigin = Readonly<{
 }>;
 export type MessageRowProps = {
   row: ChannelMessage;
+  /** The signed thread root for a broadcast shown in the channel timeline. */
+  broadcastRoot?: string | undefined;
+  broadcastExcerpt?: string | undefined;
   /** Floating actions stay below this header while it is mounted. The caller
    * owns the ref and sticky layout; omitted or detached refs use normal bounds. */
   actionHeaderRef?: RefObject<HTMLElement | null> | undefined;
@@ -207,6 +212,9 @@ export type MessageRowProps = {
    * `session`, which would also offer its controls. */
   references?: RelaySession | undefined;
   scope?: string | undefined;
+  /** Community HTTPS origin when rendered without a session or partition scope
+   * (e.g. the Huddle companion window). */
+  communityOrigin?: string | undefined;
   unread?: UnreadCapability | undefined;
   extensions?: ConversationExtensions | undefined;
   profile: Profile | undefined;
@@ -360,6 +368,8 @@ const FullMessageRow = memo(function MessageRow(props: MessageContentProps) {
 });
 function MessageRowContent({
   row,
+  broadcastRoot,
+  broadcastExcerpt,
   actionHeaderRef,
   bodyContent,
   fullWidth = false,
@@ -373,6 +383,7 @@ function MessageRowContent({
   session,
   references = session,
   scope,
+  communityOrigin: explicitCommunityOrigin,
   unread,
   extensions,
   profile,
@@ -417,6 +428,9 @@ function MessageRowContent({
   agentPubkeys,
 }: MessageContentProps) {
   const [avatarFocused, setAvatarFocused] = useState(false);
+  const sentFromThread = broadcastRoot
+    ? { rootId: broadcastRoot, excerpt: broadcastExcerpt }
+    : row.sentFromThread;
   // Work its author still runs, drawn under this row, is the next row of this
   // row's group for as long as it shows, as a second message would be. The
   // group's avatar is this row's, drawn where the group ends.
@@ -776,6 +790,31 @@ function MessageRowContent({
   );
   const rowRef = useRef<HTMLDivElement>(null);
   const menuTrigger = useRef<HTMLButtonElement>(null);
+  const reply =
+    (onReply ? () => onReply(row.id) : undefined) ??
+    (onOpenThread && startsThreads
+      ? () => onOpenThread(openThreadRootId, openThreadRootId, "reply")
+      : undefined);
+  const replyDisabled =
+    !!(row.delivery && !["accepted", "seen"].includes(row.delivery)) ||
+    archived ||
+    (!!session?.channels.get && (!listed || readOnly));
+  // The thread command opens replies as the summary does, else starts or
+  // answers the thread as Reply does, without waiting for the action bar.
+  const openRowThread =
+    row.replyCount > 0 && onOpenThread
+      ? () => onOpenThread(openThreadMessageId, openThreadRootId)
+      : replyDisabled
+        ? undefined
+        : reply;
+  const latestThread = useRef(openRowThread);
+  latestThread.current = openRowThread;
+  // No deps: re-registers whenever the rendered row element may change.
+  useLayoutEffect(() => {
+    const target = rowRef.current;
+    if (!target) return;
+    return registerRowThread(target, { open: () => latestThread.current });
+  });
   // The summary leaves when its thread's last work ends with no reply; a
   // focused one, or a focused accessory on its line, hands focus to the row's
   // menu, as its activity bubble did.
@@ -995,12 +1034,16 @@ function MessageRowContent({
     messageRenderer !== failedRenderer ? messageRenderer : undefined,
   );
   const linkPreviewRegistry = extensions?.linkPreviews;
+  const communityOrigin =
+    explicitCommunityOrigin ??
+    splitPartition(scope ?? session?.scope ?? "")?.communityOrigin;
   const previewed = useMemo(
     () =>
       linkPreviewRegistry && markdownBody && !row.agentEnvelope
         ? previewCards(
             displayRow.content,
             row.attachments.map((attachment) => attachment.url),
+            communityOrigin,
           )
         : [],
     [
@@ -1009,6 +1052,7 @@ function MessageRowContent({
       row.agentEnvelope,
       displayRow.content,
       row.attachments,
+      communityOrigin,
     ],
   );
   const claimed = (attachment: ChannelMessage["attachments"][number]) => {
@@ -1103,6 +1147,7 @@ function MessageRowContent({
             directory={directory}
             session={references}
             scope={scope}
+            communityOrigin={communityOrigin}
             row={{
               ...displayRow,
               content: projectMarkdownAttachments(
@@ -1137,6 +1182,7 @@ function MessageRowContent({
             directory={directory}
             session={references}
             scope={scope}
+            communityOrigin={communityOrigin}
             row={{
               ...forwardDisplayRow,
               content:
@@ -1193,6 +1239,7 @@ function MessageRowContent({
             directory={directory}
             session={references}
             scope={scope}
+            communityOrigin={communityOrigin}
             row={displayRow}
             extensions={extensions}
             media={media}
@@ -1209,6 +1256,7 @@ function MessageRowContent({
           directory={directory}
           session={references}
           scope={scope}
+          communityOrigin={communityOrigin}
           row={displayRow}
           extensions={extensions}
           media={media}
@@ -1323,17 +1371,8 @@ function MessageRowContent({
       menuTriggerRef={menuTrigger}
       messageId={row.id}
       onForward={forward ? () => forward(row) : undefined}
-      onReply={
-        (onReply ? () => onReply(row.id) : undefined) ??
-        (onOpenThread && startsThreads
-          ? () => onOpenThread(openThreadRootId, openThreadRootId, "reply")
-          : undefined)
-      }
-      replyDisabled={
-        !!(row.delivery && !["accepted", "seen"].includes(row.delivery)) ||
-        archived ||
-        (!!session?.channels.get && (!listed || readOnly))
-      }
+      onReply={reply}
+      replyDisabled={replyDisabled}
       onSendToChannel={
         session &&
         !replyHeld &&
@@ -1949,18 +1988,19 @@ function MessageRowContent({
                   <PinnedLineMark session={session} row={row} continuation />
                 )}
             </div>
-            {row.sentFromThread && (
+            {sentFromThread && (
               <div className={styles.sentFromThread}>
                 Sent from{" "}
                 <MessageLink
-                  url={`buzz://message?${new URLSearchParams({ channel: row.channelId, id: row.sentFromThread.rootId, thread: row.sentFromThread.rootId })}`}
+                  url={`buzz://message?${new URLSearchParams({ channel: row.channelId, id: sentFromThread.rootId, thread: sentFromThread.rootId })}`}
                   registry={extensions?.links}
                   session={session}
                   scope={scope}
+                  communityOrigin={communityOrigin}
                   onOpenLink={openLink}
                   label={
-                    row.sentFromThread.excerpt
-                      ? `Thread — ${row.sentFromThread.excerpt}`
+                    sentFromThread.excerpt
+                      ? `Thread — ${sentFromThread.excerpt}`
                       : "Thread"
                   }
                 />

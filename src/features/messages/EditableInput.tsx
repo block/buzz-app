@@ -42,11 +42,7 @@ import {
   selectNodeBackward,
   selectNodeForward,
 } from "prosemirror-commands";
-import {
-  sinkListItem,
-  liftListItem,
-  splitListItemKeepMarks,
-} from "prosemirror-schema-list";
+import { sinkListItem, liftListItem } from "prosemirror-schema-list";
 import {
   Fragment,
   Slice,
@@ -81,6 +77,8 @@ import {
   apply,
   toggleComposerBlock,
   composerBlockLineBreak,
+  inListParagraph,
+  insertListLines,
   composerBlockPrefix,
   composerCodeBlockExit,
   composerCodeFence,
@@ -1267,7 +1265,6 @@ export function EditableInput({
         .filter((mark) => mark.type !== composerSchema.marks.recipient);
       text = text.replace(/\r\n?/g, "\n");
       const tr = closeHistory(editor.state.tr);
-      let selectionSet = false;
       if (recipient) {
         const recipients: readonly MentionRecipient[] = Array.isArray(recipient)
           ? recipient
@@ -1299,78 +1296,23 @@ export function EditableInput({
             ]),
           ),
         );
-      } else if (text) {
-        if (
-          text.includes("\n") &&
-          $from.parent.type === composerSchema.nodes.paragraph &&
-          !current.current.preservePlainTextLineBreaks
-        ) {
-          const { list_item, paragraph } = composerSchema.nodes;
-          const lines = text.split("\n");
-          const makeParagraph = (line: string) =>
-            paragraph.create(
-              null,
-              line ? composerSchema.text(line, marks) : null,
-            );
-          const inListItem =
-            $from.depth >= 2 && $from.node(-1).type === list_item;
-          if (inListItem) {
-            const blankIndex = lines.findIndex(
-              (line, i) => i > 0 && line === "" && i < lines.length - 1,
-            );
-            const listLines =
-              blankIndex >= 0 ? lines.slice(0, blankIndex) : lines;
-            const listItems = listLines.map((line) =>
-              list_item.create(null, makeParagraph(line)),
-            );
-            tr.replace(
-              from,
-              to,
-              new Slice(Fragment.fromArray(listItems), 2, 2),
-            );
-            if (blankIndex >= 0) {
-              tr.setSelection(
-                Selection.near(tr.doc.resolve(tr.mapping.map(to, 1)), -1),
-              );
-              if (tr.selection.$from.parent.content.size > 0)
-                apply(tr, splitListItemKeepMarks(list_item));
-              while (
-                tr.selection.$from.depth >= 2 &&
-                tr.selection.$from.node(-1).type === list_item
-              ) {
-                if (!apply(tr, liftListItem(list_item))) break;
-              }
-              const afterLines = lines.slice(blankIndex + 1);
-              tr.replaceSelection(
-                new Slice(
-                  Fragment.fromArray(afterLines.map(makeParagraph)),
-                  1,
-                  1,
-                ),
-              );
-              selectionSet = true;
-            }
-          } else if (current.current.markdownMode === "chat") {
-            tr.replace(
-              from,
-              to,
-              new Slice(Fragment.fromArray(lines.map(makeParagraph)), 1, 1),
-            );
-          } else {
-            tr.replaceWith(from, to, composerSchema.text(text, marks));
-          }
-        } else {
-          tr.replaceWith(from, to, composerSchema.text(text, marks));
-        }
-      } else tr.delete(from, to);
-      const mappedEnd = selectionSet ? tr.selection.to : tr.mapping.map(to, 1);
-      if (!selectionSet) {
+      } else if (
+        !range &&
+        focus &&
+        current.current.markdownMode === "chat" &&
+        text.includes("\n") &&
+        inListParagraph($from)
+      ) {
+        if (!insertListLines(tr, text, marks)) return false;
+      } else if (text)
+        tr.replaceWith(from, to, composerSchema.text(text, marks));
+      else tr.delete(from, to);
+      if (!tr.selectionSet)
         tr.setSelection(
           focus || !source.draft.text
-            ? Selection.near(tr.doc.resolve(mappedEnd), -1)
+            ? Selection.near(tr.doc.resolve(tr.mapping.map(to, 1)), -1)
             : editor.state.selection.map(tr.doc, tr.mapping),
         );
-      }
       if (
         Array.isArray(recipient) &&
         projectComposerDocument(tr.doc).draft.recipients.length > 32
@@ -1396,7 +1338,7 @@ export function EditableInput({
         text.length >= deferredPasteLength &&
         !text.includes("nostr:")
       )
-        tr.setMeta("composer-defer-tokens", { from, to: mappedEnd });
+        tr.setMeta("composer-defer-tokens", { from, to: tr.selection.to });
       const unconverted = editor.state;
       editor.dispatch(focus ? tr.scrollIntoView() : tr);
       if (terminator && editor.state !== unconverted) separateHistory = true;
@@ -2675,6 +2617,21 @@ export function EditableInput({
       }
       return null;
     };
+    const joinAtBoundary = (backspace: boolean) => {
+      const join =
+        current.current.markdownMode === "chat"
+          ? backspace
+            ? composerJoinBackward
+            : composerJoinForward
+          : backspace
+            ? joinBackward
+            : joinForward;
+      return join(
+        editor.state,
+        (tr) => editor.dispatch(closeHistory(tr)),
+        editor,
+      );
+    };
     editor = new EditorView(
       { mount: mount.current },
       {
@@ -3091,23 +3048,7 @@ export function EditableInput({
               toggleFormat("code_block");
               return true;
             }
-            const join =
-              current.current.markdownMode === "chat"
-                ? backspace
-                  ? composerJoinBackward
-                  : composerJoinForward
-                : backspace
-                  ? joinBackward
-                  : joinForward;
-            if (
-              editable() &&
-              join(
-                editor.state,
-                (tr) => editor.dispatch(closeHistory(tr)),
-                editor,
-              )
-            )
-              return true;
+            return editable() && joinAtBoundary(backspace);
           }
           return false;
         },
@@ -3248,42 +3189,44 @@ export function EditableInput({
               event.preventDefault();
               return true;
             }
-            if (
-              (event.inputType === "insertParagraph" ||
-                event.inputType === "insertLineBreak") &&
+            const canEdit =
               event.cancelable &&
               !event.isComposing &&
               !composing.current &&
-              editable()
+              editable();
+            const chat =
+              current.current.markdownMode === "chat" && !editor.composing;
+            const { inputType } = event;
+            if (
+              canEdit &&
+              chat &&
+              (inputType === "insertParagraph" ||
+                inputType === "insertLineBreak")
             ) {
               event.preventDefault();
-              ref.current?.insertLineBreak(
-                event.inputType === "insertLineBreak" &&
-                  current.current.markdownMode === "document"
-                  ? "hard"
-                  : undefined,
-              );
+              ref.current?.insertLineBreak();
               return true;
             }
-            if (event.inputType.startsWith("delete")) {
+            if (inputType.startsWith("delete")) {
               separateHistory = true;
-              // Some native deletion commands arrive without a keydown. A selected
-              // range still belongs to ProseMirror, especially across block nodes.
+              const backward = inputType.endsWith("Backward");
+              const single =
+                inputType === "deleteContentBackward" ||
+                inputType === "deleteContentForward";
+              // Native deletion can arrive without a keydown.
               if (
-                event.cancelable &&
-                !event.isComposing &&
-                !composing.current &&
-                editable() &&
+                canEdit &&
                 (deleteSelection(editor.state, (tr) =>
                   editor.dispatch(closeHistory(tr)),
                 ) ||
-                  selectAdjacentTable(event.inputType.endsWith("Backward")))
+                  selectAdjacentTable(backward) ||
+                  (chat && single && joinAtBoundary(backward)))
               ) {
                 event.preventDefault();
                 return true;
               }
               if (editor.dom.ownerDocument.getSelection()?.isCollapsed)
-                adjacent(event.inputType.endsWith("Backward"), false, false);
+                adjacent(backward, false, false);
             }
             const format = inlineFormats.find(
               (item) => item.inputType === event.inputType,
@@ -3656,14 +3599,13 @@ export function EditableInput({
                 );
           else {
             tr = composerBlockLineBreak(editor.state);
-            if (!tr) {
+            if (!tr && paragraphBreak) {
               const next = editor.state.tr;
               if (apply(next, splitBlockKeepMarks)) tr = next;
             }
           }
-          const previous = editor.state;
           if (tr) editor.dispatch(closeHistory(tr).scrollIntoView());
-          const inserted = tr ? editor.state !== previous : insert("\n");
+          const inserted = !!tr || insert("\n");
           editor.focus();
           return inserted;
         },

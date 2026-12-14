@@ -24,7 +24,10 @@ import {
 } from "prosemirror-commands";
 import type { Command } from "prosemirror-state";
 import {
+  Fragment,
+  type Mark,
   NodeRange,
+  Slice,
   type Node as EditorNode,
   type NodeType,
   type ResolvedPos,
@@ -135,17 +138,17 @@ function lineAround(
   };
 }
 
-/** Block toggles isolate every whole line the selection touches, or the
- * caret's line, and never the rest of a multi-line paragraph. Splits and the
- * format itself remain a single history transaction, and the selection stays
- * where it was. */
-function isolate(tr: Transaction) {
-  const selection = tr.selection;
-  let { from, to } = selection;
+/** Isolate whole lines while keeping the original selection, which can be
+ * on the other side of a block boundary for forward Delete. */
+function isolate(
+  tr: Transaction,
+  range: { from: number; to: number } = tr.selection,
+) {
+  let { from, to } = range;
+  const { selection } = tr;
   const backward = selection.anchor > selection.head;
   const source = projectComposerDocument(tr.doc);
-  // The range the user selected, kept once the lines around it are isolated.
-  let kept = { from, to };
+  let kept = { from: selection.from, to: selection.to };
   if (tr.doc.resolve(from).parent.type === schema.nodes.paragraph)
     from = lineAround(source, from)?.from ?? from;
   if (tr.doc.resolve(to).parent.type === schema.nodes.paragraph)
@@ -764,9 +767,11 @@ function joinAdjacentLists(tr: Transaction, listDepth: number): void {
  * Backspace on it does, instead of pulling the first item out of its wrapper. */
 function deleteBlankLineBefore(
   state: EditorState,
-  $from: ResolvedPos,
   dispatch?: (tr: Transaction) => void,
 ): boolean {
+  const tr = state.tr;
+  isolate(tr);
+  const { $from } = tr.selection;
   const parent = $from.node(-1);
   const index = $from.index(-1);
   if (
@@ -777,7 +782,7 @@ function deleteBlankLineBefore(
     return false;
   if (dispatch) {
     const from = $from.before();
-    const tr = state.tr.delete(from, $from.after());
+    tr.delete(from, $from.after());
     tr.setSelection(Selection.near(tr.doc.resolve(from)));
     joinListsAt(tr, from);
     dispatch(tr.scrollIntoView());
@@ -794,27 +799,27 @@ function joinAcrossBoundary(
   const $from = atTextblockEdge(state, forward, view);
   if (!$from) return false;
   const $cut = findCut($from, forward);
-  if ($cut?.nodeBefore?.isTextblock && $cut.nodeAfter?.isTextblock) {
+  if (!$cut) return false;
+  if ($cut.nodeBefore?.isTextblock && $cut.nodeAfter?.isTextblock) {
     return (forward ? joinForward : joinBackward)(state, dispatch, view);
   }
   if (
     forward &&
-    $cut &&
     $cut.pos === $from.after() &&
-    deleteBlankLineBefore(state, $from, dispatch)
+    deleteBlankLineBefore(state, dispatch)
   )
     return true;
-  const listDepth = $cut ? $cut.depth + 1 : undefined;
-  return (forward ? joinTextblockForward : joinTextblockBackward)(
-    state,
-    dispatch
-      ? (tr) => {
-          if (listDepth !== undefined) joinAdjacentLists(tr, listDepth);
-          dispatch(tr);
-        }
-      : undefined,
-    view,
-  );
+  const tr = state.tr;
+  if ($cut.nodeAfter?.type === schema.nodes.paragraph) {
+    // Joining a whole paragraph would move every later line into the list or quote.
+    const start = $cut.pos + 1;
+    isolate(tr, { from: start, to: start });
+  }
+  if (!apply(tr, forward ? joinTextblockForward : joinTextblockBackward))
+    return false;
+  joinAdjacentLists(tr, $cut.depth + 1);
+  dispatch?.(tr.scrollIntoView());
+  return true;
 }
 
 const liftBlockAtStart: Command = (state, dispatch, view) => {
@@ -843,6 +848,83 @@ export const composerJoinBackward: Command = (state, dispatch, view) =>
 export const composerJoinForward: Command = (state, dispatch, view) =>
   joinAcrossBoundary(state, true, dispatch, view);
 
+function breakListItem(tr: Transaction) {
+  const { $from } = tr.selection;
+  const item = schema.nodes.list_item;
+  if (apply(tr, splitListItemKeepMarks(item))) {
+    const { $from: caret } = tr.selection;
+    if (
+      caret.depth >= 2 &&
+      caret.node(-1).type === item &&
+      caret.node(-1).attrs.checked === true
+    ) {
+      // Splitting inherits attributes, including for a caret in the middle
+      // of the label. Only the original task keeps its completion state.
+      const itemStart = caret.before(-1);
+      const splitAtStart =
+        $from.parent.content.size > 0 &&
+        $from.parentOffset === 0 &&
+        $from.index(-1) === 0;
+      const previous = splitAtStart
+        ? tr.doc.resolve(itemStart).nodeBefore
+        : null;
+      const newItemStart =
+        previous?.type === item ? itemStart - previous.nodeSize : itemStart;
+      const marks = tr.storedMarks;
+      tr.setNodeAttribute(newItemStart, "checked", false).setStoredMarks(marks);
+    }
+    return true;
+  }
+  return apply(tr, liftListItem(item));
+}
+
+export function inListParagraph($pos: ResolvedPos) {
+  return (
+    $pos.depth >= 2 &&
+    $pos.parent.type === schema.nodes.paragraph &&
+    $pos.node(-1).type === schema.nodes.list_item
+  );
+}
+
+export function insertListLines(
+  tr: Transaction,
+  text: string,
+  marks: readonly Mark[],
+) {
+  tr.deleteSelection();
+  const { list_item, paragraph } = schema.nodes;
+  const lines = text.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    if (!inListParagraph(tr.selection.$from)) {
+      const rest = lines.slice(i).join("\n");
+      if (rest) tr.replaceSelectionWith(schema.text(rest, marks), false);
+      return true;
+    }
+    // Batch consecutive items into one open slice. At an empty line, Enter
+    // decides whether to split, outdent a nested item or exit the list.
+    const start = i;
+    if (lines[i] || tr.selection.$from.parent.content.size) {
+      while (lines[i + 1]) i++;
+    }
+    if (i > start) {
+      const items = lines
+        .slice(start, i + 1)
+        .map((line) =>
+          list_item.create(
+            null,
+            paragraph.create(null, line ? schema.text(line, marks) : null),
+          ),
+        );
+      tr.replaceSelection(new Slice(Fragment.fromArray(items), 2, 2));
+    } else {
+      const line = lines[i];
+      if (line) tr.replaceSelectionWith(schema.text(line, marks), false);
+    }
+    if (i + 1 < lines.length && !breakListItem(tr)) return false;
+  }
+  return true;
+}
+
 /** A line break continues the block; an empty last line exits it. The host
  * owns when Enter sends or requests a line break. */
 export function composerBlockLineBreak(
@@ -865,34 +947,7 @@ export function composerBlockLineBreak(
   if (
     formats.some((name) => name === "bullet_list" || name === "ordered_list")
   ) {
-    const item = schema.nodes.list_item;
-    if (apply(tr, splitListItemKeepMarks(item))) {
-      const { $from: caret } = tr.selection;
-      if (
-        caret.depth >= 2 &&
-        caret.node(-1).type === item &&
-        caret.node(-1).attrs.checked === true
-      ) {
-        // Splitting inherits attributes, including for a caret in the middle
-        // of the label. Only the original task keeps its completion state.
-        const itemStart = caret.before(-1);
-        const splitAtStart =
-          $from.parent.content.size > 0 &&
-          $from.parentOffset === 0 &&
-          $from.index(-1) === 0;
-        const previous = splitAtStart
-          ? tr.doc.resolve(itemStart).nodeBefore
-          : null;
-        const newItemStart =
-          previous?.type === item ? itemStart - previous.nodeSize : itemStart;
-        const marks = tr.storedMarks;
-        tr.setNodeAttribute(newItemStart, "checked", false).setStoredMarks(
-          marks,
-        );
-      }
-      return tr;
-    }
-    return apply(tr, liftListItem(item)) ? tr : undefined;
+    return breakListItem(tr) ? tr : undefined;
   }
   if (formats.includes("blockquote")) {
     return apply(tr, empty && !$from.parent.content.size ? lift : splitBlock)

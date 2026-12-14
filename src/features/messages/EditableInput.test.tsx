@@ -356,7 +356,7 @@ describe("Mac WebKit line breaks", () => {
       expect(h.input).toHaveValue("a\nb");
       expect(h.input.selectionStart).toBe(2);
       expect(h.input.selectionEnd).toBe(2);
-      expect(native()).toEqual(code ? [1, true, "a\nb", 2] : [1, true, "b", 0]);
+      expect(native()).toEqual([1, true, "a\nb", 2]);
     },
   );
 
@@ -444,6 +444,38 @@ describe("Mac WebKit line breaks", () => {
     clear.mockClear();
     act(() => expect(h.input.insertLineBreak()).toBe(true));
     expect(clear).not.toHaveBeenCalled();
+  });
+
+  it("preserves inline Markdown when a line break reaches the length limit", async () => {
+    const h = mount("_abcd_", { maxLength: 11 });
+    act(() => {
+      h.input.setSelectionRange(0, 6);
+      h.input.toggleFormat("bold");
+      h.input.setSelectionRange(3, 3);
+    });
+    clear.mockClear();
+    await h.user.keyboard("{Shift>}{Enter}{/Shift}");
+    expect(clear).toHaveBeenCalledTimes(1);
+    expect(h.input.querySelectorAll(":scope > p")).toHaveLength(1);
+    expect(h.input).toHaveValue("_ab\ncd_");
+    expect(h.markdown()).toBe("**_ab\ncd_**");
+  });
+
+  it("preserves formatted pasted link source across a line break", async () => {
+    const h = mount();
+    const source = "[label](https://example.com)";
+    paste(h.input, source);
+    act(() => {
+      h.input.setSelectionRange(0, source.length);
+      h.input.toggleFormat("bold");
+      h.input.setSelectionRange(4, 4);
+    });
+    clear.mockClear();
+    await h.user.keyboard("{Shift>}{Enter}{/Shift}");
+    expect(clear).toHaveBeenCalledTimes(1);
+    expect(h.input.querySelectorAll(":scope > p")).toHaveLength(1);
+    expect(h.input).toHaveValue("[lab\nel](https://example.com) ");
+    expect(h.markdown()).toBe("**[lab\nel](https://example.com)** ");
   });
 });
 
@@ -2073,7 +2105,7 @@ it("keeps a fence literal that closes a block an earlier sibling paragraph opene
   act(() => h.input.undo(false));
   expect(h.input).toHaveValue("```");
   await h.user.keyboard("{Shift>}{Enter}{/Shift}code{Shift>}{Enter}{/Shift}");
-  splitLastLine(h, 3);
+  splitLastLine(h, 2);
   expect(h.markdown()).toBe("```\ncode\n");
   // The line closes the fence the first paragraph opened; on the wire the two
   // paragraphs are one fenced block, so the third backtick stays literal.
@@ -2086,7 +2118,7 @@ it("keeps a fence literal that closes a block an earlier sibling paragraph opene
   ]);
   // Below the closed block, a fence in a further split paragraph opens one.
   await h.user.keyboard("{Shift>}{Enter}{/Shift}");
-  splitLastLine(h, 4);
+  splitLastLine(h, 3);
   await h.user.keyboard("```more");
   expect(h.input.querySelectorAll("pre")).toHaveLength(1);
   expect(h.input.querySelector("pre > code")).toHaveTextContent("more");
@@ -2107,7 +2139,7 @@ it("keeps a typed opening fence literal when a later sibling paragraph closes it
   act(() => h.input.setSelectionRange(2, 2));
   await h.user.keyboard("`");
   expect(h.input.querySelector("pre")).toBeNull();
-  expect(h.input.querySelectorAll(":scope > p")).toHaveLength(3);
+  expect(h.input.querySelectorAll(":scope > p")).toHaveLength(2);
   expect(h.input).toHaveValue("```\ncode\n```");
   expect(h.markdown()).toBe("```\ncode\n```");
   expect(fromMarkdown(h.markdown()).children).toMatchObject([
@@ -2329,6 +2361,76 @@ it("takes an item out of its list with Backspace at its start instead of merging
   expect(nested.input.querySelector("ul ul")).toBeNull();
   expect(nested.input.querySelectorAll(":scope > ul > li")).toHaveLength(2);
 });
+
+function beforeInput(input: ComposerInputElement, inputType: string) {
+  const event = new InputEvent("beforeinput", {
+    inputType,
+    bubbles: true,
+    cancelable: true,
+  });
+  fireEvent(input, event);
+  return event.defaultPrevented;
+}
+
+it("deletes only the blank line after a list in a restored chat draft", async () => {
+  const h = mount();
+  await h.user.keyboard(
+    "- first{Shift>}{Enter}{Enter}{Enter}{/Shift}follow-up",
+  );
+  const saved = JSON.parse(JSON.stringify(h.draft()));
+  act(() => h.input.reset(saved));
+  for (const [offset, remove] of [
+    ["first\n".length, () => h.user.keyboard("{Backspace}")],
+    ["first".length, () => h.user.keyboard("{Delete}")],
+    ["first\n".length, () => beforeInput(h.input, "deleteContentBackward")],
+    ["first".length, () => beforeInput(h.input, "deleteContentForward")],
+  ] as const) {
+    act(() => h.input.setSelectionRange(offset, offset));
+    await remove();
+    expect(h.markdown()).toBe("- first\n\nfollow-up");
+    expect(h.input.selectionStart).toBe(5);
+    act(() => h.input.undo(false));
+    expect(h.markdown()).toBe("- first\n\n\nfollow-up");
+    expect(h.input.selectionStart).toBe(offset);
+  }
+});
+
+it("splits multi-line plain-text pastes inside a list and exits on a blank line", async () => {
+  const h = mount();
+  await h.user.keyboard("- first");
+  paste(h.input, "\nsecond\n\noutside");
+  expect(
+    [...h.input.querySelectorAll("ul > li")].map((li) => li.textContent),
+  ).toEqual(["first", "second"]);
+  expect(h.input.querySelector(":scope > p")).toHaveTextContent("outside");
+  expect(h.markdown()).toBe("- first\n- second\n\noutside");
+
+  act(() => h.input.undo(false));
+  expect(h.markdown()).toBe("- first");
+
+  paste(h.input, "\n\noutside");
+  expect(h.markdown()).toBe("- first\n\noutside");
+
+  const nested = mount();
+  await nested.user.keyboard("1. one{Shift>}{Enter}{/Shift}two{Tab}");
+  paste(nested.input, "\nthree\n\nfour");
+  expect(nested.markdown()).toBe(
+    "1. one\n   \n   1. two\n   2. three\n2. four",
+  );
+});
+
+it.each(["insertParagraph", "insertLineBreak"] as const)(
+  "routes beforeinput %s inside a list through block line breaks",
+  async (inputType) => {
+    const h = mount();
+    await h.user.keyboard("- first");
+    expect(beforeInput(h.input, inputType)).toBe(true);
+    expect(h.input.querySelectorAll("ul > li")).toHaveLength(2);
+    expect(beforeInput(h.input, inputType)).toBe(true);
+    expect(h.input.querySelectorAll("ul > li")).toHaveLength(1);
+    expect(h.input.querySelectorAll(":scope > p")).toHaveLength(1);
+  },
+);
 
 it("opens a list from a marker typed on the second line, after the first line's paragraph", async () => {
   const h = mount("intro");
@@ -4793,7 +4895,7 @@ it("writes blocks, breaks and spoilers as HTML the paste side reads back", async
   expect(copied).toEqual({
     text: h.markdown(),
     html: copyHtml(
-      `<p>first <span data-spoiler="">${spoilerDelimiter}secret${spoilerDelimiter}</span></p><p>next</p><pre><code>ls\n</code></pre>`,
+      `<p>first <span data-spoiler="">${spoilerDelimiter}secret${spoilerDelimiter}</span><br>next</p><pre><code>ls\n</code></pre>`,
     ),
   });
   expect(readBack(copied.html)).toBe(h.markdown());
@@ -6083,74 +6185,3 @@ describe("pasting while this device opts out of conversion", () => {
     expect(h.markdown()).toBe("read https://example.com/spec ");
   });
 });
-
-it("keeps a paragraph after a blank line outside the list on Backspace or Delete", async () => {
-  const h = mount();
-  await h.user.keyboard(
-    "- first{Shift>}{Enter}{Enter}{Enter}{/Shift}follow-up",
-  );
-  // Caret on the blank line between the list and "follow-up".
-  act(() => h.input.setSelectionRange("first\n".length, "first\n".length));
-  await h.user.keyboard("{Backspace}");
-  expect(h.input.querySelectorAll("ul > li")).toHaveLength(1);
-  expect(h.input.querySelector("ul > li")).toHaveTextContent("first");
-  expect(h.input.querySelectorAll(":scope > p")).toHaveLength(1);
-  expect(h.input.querySelector(":scope > p")).toHaveTextContent("follow-up");
-  expect(h.markdown()).toBe("- first\n\nfollow-up");
-
-  // Same via forward Delete at the end of the list item before a blank line.
-  const h2 = mount();
-  await h2.user.keyboard(
-    "- first{Shift>}{Enter}{Enter}{Enter}{/Shift}follow-up",
-  );
-  act(() => h2.input.setSelectionRange("first".length, "first".length));
-  await h2.user.keyboard("{Delete}");
-  expect(h2.input.querySelectorAll("ul > li")).toHaveLength(1);
-  expect(h2.input.querySelector("ul > li")).toHaveTextContent("first");
-  expect(h2.input.querySelector(":scope > p")).toHaveTextContent("follow-up");
-  expect(h2.markdown()).toBe("- first\n\nfollow-up");
-});
-
-it("splits multi-line plain-text pastes inside a list and exits on a blank line", async () => {
-  const h = mount();
-  await h.user.keyboard("- first");
-  paste(h.input, "\nsecond\n\noutside");
-  expect(
-    [...h.input.querySelectorAll("ul > li")].map((li) => li.textContent),
-  ).toEqual(["first", "second"]);
-  expect(h.input.querySelector(":scope > p")).toHaveTextContent("outside");
-  expect(h.markdown()).toBe("- first\n- second\n\noutside");
-
-  const h2 = mount();
-  await h2.user.keyboard("- first");
-  paste(h2.input, "\n\noutside");
-  expect(
-    [...h2.input.querySelectorAll("ul > li")].map((li) => li.textContent),
-  ).toEqual(["first"]);
-  expect(h2.input.querySelector(":scope > p")).toHaveTextContent("outside");
-  expect(h2.markdown()).toBe("- first\n\noutside");
-});
-
-it.each(["insertParagraph", "insertLineBreak"] as const)(
-  "routes beforeinput %s inside a list through block line breaks",
-  async (inputType) => {
-    const h = mount();
-    await h.user.keyboard("- first");
-    const fire = () => {
-      const event = new InputEvent("beforeinput", {
-        inputType,
-        bubbles: true,
-        cancelable: true,
-      });
-      act(() => {
-        h.input.dispatchEvent(event);
-      });
-      return event;
-    };
-    expect(fire().defaultPrevented).toBe(true);
-    expect(h.input.querySelectorAll("ul > li")).toHaveLength(2);
-    expect(fire().defaultPrevented).toBe(true);
-    expect(h.input.querySelectorAll("ul > li")).toHaveLength(1);
-    expect(h.input.querySelectorAll(":scope > p")).toHaveLength(1);
-  },
-);

@@ -245,6 +245,25 @@ it.each([
   },
 );
 
+it("joins only the first line after a quote and keeps the next line's marks", () => {
+  const quote = blockquote.create(null, prose("quoted"));
+  const tail = schema.text("outside", [schema.marks.bold.create()]);
+  const lines = paragraph.create(null, [
+    text(" more"),
+    schema.nodes.hard_break.create(),
+    tail,
+  ]);
+  const node = doc.create(null, [quote, lines]);
+  const expected = doc.create(null, [
+    blockquote.create(null, prose("quoted more")),
+    paragraph.create(null, tail),
+  ]);
+  const backward = run(at(node, quote.nodeSize + 1), composerJoinBackward);
+  const forward = run(at(node, quote.nodeSize - 2), composerJoinForward);
+  expect(backward?.doc.toJSON()).toEqual(expected.toJSON());
+  expect(forward?.doc.toJSON()).toEqual(expected.toJSON());
+});
+
 it("joins a paragraph after a blockquote into the quote's last paragraph", () => {
   const quote = blockquote.create(null, prose("quoted"));
   const node = doc.create(null, [quote, paragraph.create()]);
@@ -446,8 +465,10 @@ it("deletes a blank line above a list or quote without unwrapping its first bloc
     expect(next?.doc.toJSON()).toEqual(
       doc.create(null, [prose("a"), container]).toJSON(),
     );
-    // The caret moves to the start of the block that followed the blank line,
-    // matching Backspace on that same line.
+    const inline = doc.create(null, [prose("a\n"), container]);
+    expect(run(at(inline, 3), composerJoinForward)?.doc.toJSON()).toEqual(
+      next?.doc.toJSON(),
+    );
     expect(next?.selection.$from.parent.textContent).toBe(
       container === list ? "one" : "quoted",
     );

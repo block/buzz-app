@@ -31,7 +31,7 @@ import type {
 import { headerCreateAction } from "./header-create-action";
 import { placeAfterName } from "./place-after-name";
 import { RegionDestinationContext } from "./SoloDestination";
-import { SoloDisclosure, SoloLeadingAction } from "./SoloDisclosure";
+import { SoloDisclosure } from "./SoloDisclosure";
 import { SpringLoadedNavigationItem } from "./SpringLoadedNavigationItem";
 import { conversationTarget, matchesConversation } from "./routes";
 import rowStyles from "../../bundled/channels/SoloWorkspaces.module.css";
@@ -666,18 +666,20 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
     typeof props.headerAccessory === "boolean"
       ? undefined
       : props.headerAccessory;
-  const disclosure = expandable ? (
-    <SoloDisclosure
-      leading={boundLeading}
-      label={props.disclosureLabel}
-      summary=""
-      expanded={expanded}
-      controls={props.controls}
-      onToggle={() => {
-        if (eligible(current())) props.onToggle();
-      }}
-    />
-  ) : null;
+  const disclosure =
+    expandable || boundLeading ? (
+      <SoloDisclosure
+        leading={boundLeading}
+        expandable={expandable}
+        label={props.disclosureLabel}
+        summary=""
+        expanded={expanded}
+        controls={props.controls}
+        onToggle={() => {
+          if (eligible(current())) props.onToggle();
+        }}
+      />
+    ) : null;
   const select = () => {
     if (eligible(current())) props.onSelect();
   };
@@ -848,8 +850,7 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
           }
         >
           <div className={styles.heading}>
-            {boundLeading &&
-              (disclosure ?? <SoloLeadingAction leading={boundLeading} />)}
+            {boundLeading && disclosure}
             <SpringLoadedNavigationItem
               ref={headingRef}
               label={channel.name}

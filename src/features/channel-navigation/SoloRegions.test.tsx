@@ -3375,6 +3375,20 @@ it("omits disclosure and body on a non-expandable in-region channel group while 
   await user.click(leadingButton);
   expect(openSummary).toHaveBeenCalledOnce();
 
+  // Toggling expandability preserves the leading action element and its focus.
+  leadingButton.focus();
+  expect(leadingButton).toHaveFocus();
+  await act(() => setExpandable?.(true));
+  expect(screen.getByRole("button", { name: "Open Handbook index" })).toBe(
+    leadingButton,
+  );
+  expect(leadingButton).toHaveFocus();
+  await act(() => setExpandable?.(false));
+  expect(screen.getByRole("button", { name: "Open Handbook index" })).toBe(
+    leadingButton,
+  );
+  expect(leadingButton).toHaveFocus();
+
   await user.click(screen.getByRole("button", { name: "New doc in Handbook" }));
   expect(create).toHaveBeenCalledOnce();
 

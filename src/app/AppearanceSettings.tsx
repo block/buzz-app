@@ -365,7 +365,7 @@ export function AppearanceSettings({
           {smoothWheelAvailable && (
             <SwitchPreferenceRow
               label="Smooth mouse-wheel scrolling"
-              description="Mouse-wheel scrolling through messages glides instead of jumping. Trackpad scrolling is unchanged, and Reduce motion turns this off."
+              description="Mouse-wheel scrolling glides instead of jumping. Trackpad scrolling is unchanged, and Reduce motion turns this off."
               checked={smoothWheel}
               onCheckedChange={smoothWheelPreference.set}
             />

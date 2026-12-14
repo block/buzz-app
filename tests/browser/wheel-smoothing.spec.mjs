@@ -1,7 +1,12 @@
 import { finalizeEvent, generateSecretKey } from "nostr-tools";
 import { test, expect } from "./fixture.mjs";
 import { expectAnchor, open, settle, wheel } from "./timeline.mjs";
-import { settlePanelMotion } from "./navigation.mjs";
+import {
+  openSettings,
+  selectSettingsSection,
+  settingsDialog,
+  settlePanelMotion,
+} from "./navigation.mjs";
 
 // Browser-only: real animation frames, each engine's scrollTop clamping and
 // rounding, Virtua's scroll handling, and the panels' own bottom follow. The
@@ -399,5 +404,110 @@ test.describe("thread panel", () => {
     ).toBeVisible();
     await settle(page, thread);
     expect(await landed()).toBeLessThan(4);
+  });
+});
+
+/**
+ * Dispatches one wheel at `target` and runs only the glide's first frame, 16ms
+ * on; later frames run normally. Reports whether it was prevented and the
+ * scrollTop of the scroller it moves (the innermost one with room) before, at
+ * once and after that frame.
+ */
+const glideOver = (target, deltaY) =>
+  target.evaluate((node, deltaY) => {
+    let scroller = node.parentElement;
+    while (
+      scroller &&
+      !(
+        /auto|scroll/.test(getComputedStyle(scroller).overflowY) &&
+        scroller.scrollHeight > scroller.clientHeight + 1
+      )
+    )
+      scroller = scroller.parentElement;
+    const start = scroller.scrollTop;
+    const held = [];
+    const raf = window.requestAnimationFrame;
+    window.requestAnimationFrame = (callback) => held.push(callback);
+    const event = new WheelEvent("wheel", {
+      bubbles: true,
+      cancelable: true,
+      deltaY,
+    });
+    Object.defineProperty(event, "timeStamp", {
+      value: window.__wheelGesture(),
+    });
+    node.dispatchEvent(event);
+    window.requestAnimationFrame = raf;
+    const immediate = scroller.scrollTop;
+    const now = performance.now();
+    for (const callback of held.splice(0)) callback(now + 16);
+    scroller.dataset.glideScroller = "";
+    return {
+      prevented: event.defaultPrevented,
+      start,
+      immediate,
+      frame: scroller.scrollTop,
+    };
+  }, deltaY);
+const glidedTop = (page) =>
+  page.locator("[data-glide-scroller]").evaluate((node) => node.scrollTop);
+
+test.describe("outside the timeline", () => {
+  test.use({ largeSidebar: true });
+
+  test("glides a mouse notch through the sidebar and leaves trackpad deltas alone", async ({
+    page,
+    app,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 600 });
+    await open(page, app);
+    const sidebar = page.getByRole("navigation", {
+      name: "Subscribed channels",
+    });
+    await expect
+      .poll(() =>
+        sidebar.evaluate(
+          (element) => element.scrollHeight - element.clientHeight,
+        ),
+      )
+      .toBeGreaterThan(NOTCH_DOWN + 1);
+    const row = sidebar.getByRole("button", { name: "Beta", exact: true });
+    const notch = await glideOver(row, NOTCH_DOWN);
+    expect(notch.prevented).toBe(true);
+    expect(notch.immediate).toBe(notch.start);
+    expect(notch.frame).toBeGreaterThan(notch.start);
+    expect(notch.frame).toBeLessThan(notch.start + NOTCH_DOWN);
+    await expect
+      .poll(() => glidedTop(page))
+      .toBeCloseTo(notch.start + NOTCH_DOWN, 0);
+    const trackpad = await glideOver(row, 3);
+    expect(trackpad.prevented).toBe(false);
+    expect(trackpad.frame).toBe(trackpad.immediate);
+  });
+
+  test("glides a mouse notch through a settings section", async ({
+    page,
+    app,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 600 });
+    await open(page, app);
+    await openSettings(page);
+    await selectSettingsSection(page, "Appearance");
+    const section = settingsDialog(page).getByRole("region", {
+      name: "Appearance",
+      exact: true,
+    });
+    const control = section.getByRole("combobox", {
+      name: "Mode",
+      exact: true,
+    });
+    const notch = await glideOver(control, NOTCH_DOWN);
+    expect(notch.prevented).toBe(true);
+    expect(notch.immediate).toBe(notch.start);
+    expect(notch.frame).toBeGreaterThan(notch.start);
+    expect(notch.frame).toBeLessThan(notch.start + NOTCH_DOWN);
+    await expect
+      .poll(() => glidedTop(page))
+      .toBeCloseTo(notch.start + NOTCH_DOWN, 0);
   });
 });

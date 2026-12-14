@@ -11,6 +11,7 @@ import "@fontsource-variable/inter/wght-italic.css";
 import "@fontsource/jetbrains-mono/400.css";
 import { useKeyboardFocusVisibility } from "./shared/design-system/useKeyboardFocusVisibility";
 import { useRejectUnclaimedDrops } from "./features/messages/use-file-drop";
+import { useWheelSmoothingEverywhere } from "./features/messages/wheel-smoothing";
 import { TooltipProvider } from "./shared/design-system/ui/Tooltip";
 import { clearReactDevMeasures } from "./features/developer/react-dev-timing";
 import {
@@ -45,6 +46,7 @@ if (!startupUnsupported())
       function HostApp() {
         useKeyboardFocusVisibility();
         useRejectUnclaimedDrops();
+        useWheelSmoothingEverywhere();
         return (
           <TooltipProvider>
             <App services={services} />

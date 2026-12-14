@@ -8,8 +8,11 @@ import {
   glideTarget,
   isMouseWheel,
   smoothWheel,
+  smoothWheelEverywhere,
   toPixels,
   useWheelSmoothing,
+  useWheelSmoothingEverywhere,
+  wheelScroller,
 } from "./wheel-smoothing";
 
 // Deltas Buzz's WebKit reported on macOS. A mouse notch is a 16.16 fixed-point
@@ -111,6 +114,7 @@ function wheel(target: Element, options: WheelOptions) {
   const event = new WheelEvent("wheel", {
     bubbles: true,
     cancelable: true,
+    composed: true,
     ...options,
   });
   Object.defineProperty(event, "timeStamp", { value: eventTime });
@@ -516,6 +520,9 @@ describe("leaving input alone", () => {
     });
     row.append(code);
     expect(wheel(code, { deltaY: NOTCH })).toBe(false);
+    // At its end, the notch moves the timeline, as WebKit chains it.
+    code.scrollTop = 400;
+    expect(wheel(code, { deltaY: NOTCH })).toBe(true);
     // One with nothing to scroll is ordinary content.
     const short = document.createElement("pre");
     short.style.overflowY = "auto";
@@ -624,5 +631,256 @@ describe("useWheelSmoothing", () => {
     expect(wheel(text, { deltaY: NOTCH })).toBe(false);
     expect(wheel(text, { deltaY: 3, deltaMode: 1 })).toBe(false);
     expect(frames.pending()).toBe(0);
+  });
+});
+
+/**
+ * A scroll container outside the timeline, such as the sidebar's channel list
+ * or a settings pane, with the geometry jsdom doesn't lay out.
+ */
+function fakeScroller(
+  parent: ParentNode,
+  {
+    scrollTop = 0,
+    scrollHeight = 3000,
+    clientHeight = 600,
+    style = "overflow-y: auto",
+  } = {},
+) {
+  const scroller = document.createElement("div");
+  scroller.style.cssText = style;
+  const row = document.createElement("button");
+  row.textContent = "Fictional channel";
+  scroller.append(row);
+  let top = scrollTop;
+  Object.defineProperties(scroller, {
+    scrollHeight: { get: () => scrollHeight },
+    clientHeight: { get: () => clientHeight },
+    scrollTop: {
+      get: () => top,
+      set: (value: number) => {
+        top = Math.max(0, Math.min(scrollHeight - clientHeight, value));
+      },
+    },
+  });
+  parent.append(scroller);
+  return { scroller, row };
+}
+
+describe("smoothWheelEverywhere", () => {
+  // Apart from `uninstall`, which the timeline's own glide uses here too.
+  let uninstallEverywhere: (() => void) | undefined;
+  const everywhere = () => {
+    uninstallEverywhere = smoothWheelEverywhere(window);
+  };
+  afterEach(() => {
+    uninstallEverywhere?.();
+    uninstallEverywhere = undefined;
+  });
+
+  it("glides a mouse notch over any scroller and leaves trackpad deltas alone", () => {
+    everywhere();
+    const { scroller, row } = fakeScroller(document.body);
+    expect(wheel(row, { deltaY: NOTCH * 30 })).toBe(true);
+    expect(scroller.scrollTop).toBe(0);
+    frames.tick();
+    const first = scroller.scrollTop;
+    expect(first).toBeGreaterThan(0);
+    expect(first).toBeLessThan(NOTCH * 30);
+    frames.settle();
+    expect(scroller.scrollTop).toBeCloseTo(NOTCH * 30);
+    pause();
+    expect(wheel(row, { deltaY: 3 })).toBe(false);
+    expect(frames.pending()).toBe(0);
+  });
+
+  it("glides the innermost scroller with room, as WebKit chains the wheel", () => {
+    everywhere();
+    const { scroller: outer } = fakeScroller(document.body, {
+      scrollTop: 500,
+    });
+    // A list at its end inside a page that scrolls on.
+    const { scroller: inner, row } = fakeScroller(outer, {
+      scrollTop: 400,
+      scrollHeight: 1000,
+    });
+    expect(wheelScroller(row, NOTCH)).toBe(outer);
+    expect(wheelScroller(row, -NOTCH)).toBe(inner);
+    expect(wheel(row, { deltaY: NOTCH * 30 })).toBe(true);
+    frames.settle();
+    expect(outer.scrollTop).toBeCloseTo(500 + NOTCH * 30);
+    expect(inner.scrollTop).toBe(400);
+    pause();
+    expect(wheel(row, { deltaY: -NOTCH * 30 })).toBe(true);
+    frames.settle();
+    expect(inner.scrollTop).toBeCloseTo(400 - NOTCH * 30);
+    expect(outer.scrollTop).toBeCloseTo(500 + NOTCH * 30);
+    // Once a glide will reach the list's end, the next notch moves the page.
+    pause();
+    expect(wheel(row, { deltaY: NOTCH * 30 })).toBe(true);
+    expect(wheel(row, { deltaY: NOTCH * 30 })).toBe(true);
+    frames.settle();
+    expect(inner.scrollTop).toBe(400);
+    expect(outer.scrollTop).toBeCloseTo(500 + NOTCH * 60);
+  });
+
+  it("stops the chain where WebKit would", () => {
+    const { scroller: outer } = fakeScroller(document.body, {
+      scrollTop: 500,
+    });
+    // Overflow hidden or no overflow to scroll: not a scroller.
+    const { row: clipped } = fakeScroller(outer, {
+      style: "overflow-y: hidden",
+    });
+    expect(wheelScroller(clipped, NOTCH)).toBe(outer);
+    const { row: short } = fakeScroller(outer, { scrollHeight: 600 });
+    expect(wheelScroller(short, NOTCH)).toBe(outer);
+    // A scroller at its end that contains overscroll keeps the wheel, even
+    // with nothing to scroll.
+    const { row: contained } = fakeScroller(outer, {
+      scrollTop: 2400,
+      style: "overflow-y: auto; overscroll-behavior-y: contain",
+    });
+    expect(wheelScroller(contained, NOTCH)).toBeUndefined();
+    const { row: containedShort } = fakeScroller(outer, {
+      scrollHeight: 600,
+      style: "overflow-y: auto; overscroll-behavior-y: contain",
+    });
+    expect(wheelScroller(containedShort, NOTCH)).toBeUndefined();
+    // Gliding a snap container would snap every frame.
+    const { row: snapping } = fakeScroller(outer, {
+      style: "overflow-y: auto; scroll-snap-type: y mandatory",
+    });
+    expect(wheelScroller(snapping, NOTCH)).toBeUndefined();
+    // An open popover is outside its DOM ancestors' scroll chain.
+    const card = document.createElement("div");
+    card.setAttribute("popover", "manual");
+    const link = document.createElement("a");
+    card.append(link);
+    outer.append(card);
+    vi.spyOn(card, "matches").mockReturnValue(true);
+    expect(wheelScroller(link, NOTCH)).toBeUndefined();
+  });
+
+  it("leaves the timeline's own glide and other handlers' wheels alone", () => {
+    everywhere();
+    const { timeline, text } = fakeTimeline();
+    timeline.style.overflowY = "auto";
+    install(timeline);
+    expect(wheel(text, { deltaY: NOTCH * 30 })).toBe(true);
+    frames.settle();
+    // One glide moved it, not two.
+    expect(timeline.scrollTop).toBeCloseTo(1000 + NOTCH * 30);
+    const { scroller, row } = fakeScroller(document.body);
+    row.addEventListener("wheel", (event) => event.preventDefault());
+    pause();
+    wheel(row, { deltaY: NOTCH * 30 });
+    expect(frames.pending()).toBe(0);
+    expect(scroller.scrollTop).toBe(0);
+  });
+
+  it("glides a scroller nested in the timeline, which the timeline leaves native", () => {
+    everywhere();
+    const { timeline, row } = fakeTimeline();
+    timeline.style.overflowY = "auto";
+    install(timeline);
+    const { scroller: code, row: line } = fakeScroller(row, {
+      scrollHeight: 1200,
+      clientHeight: 300,
+    });
+    expect(wheel(line, { deltaY: NOTCH * 30 })).toBe(true);
+    frames.settle();
+    expect(code.scrollTop).toBeCloseTo(NOTCH * 30);
+    expect(timeline.scrollTop).toBe(1000);
+  });
+
+  it("glides a scroller inside a shadow root", () => {
+    everywhere();
+    const host = document.createElement("div");
+    document.body.append(host);
+    const { scroller, row } = fakeScroller(host.attachShadow({ mode: "open" }));
+    expect(wheel(row, { deltaY: NOTCH * 30 })).toBe(true);
+    frames.settle();
+    expect(scroller.scrollTop).toBeCloseTo(NOTCH * 30);
+  });
+
+  it("ends a glide on pointer or key input, or when its scroller leaves", () => {
+    everywhere();
+    const { scroller, row } = fakeScroller(document.body);
+    for (const input of [
+      () =>
+        row.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })),
+      () => row.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true })),
+      () => scroller.remove(),
+    ]) {
+      document.body.append(scroller);
+      pause();
+      expect(wheel(row, { deltaY: NOTCH * 30 })).toBe(true);
+      frames.tick();
+      const partway = scroller.scrollTop;
+      input();
+      frames.settle();
+      expect(scroller.scrollTop).toBe(partway);
+    }
+    // A write it didn't make, such as a send resetting a sheet, ends it there.
+    document.body.append(scroller);
+    pause();
+    expect(wheel(row, { deltaY: NOTCH * 30 })).toBe(true);
+    frames.tick();
+    scroller.scrollTop = 0;
+    frames.settle();
+    expect(scroller.scrollTop).toBe(0);
+  });
+
+  it("stops its glides when uninstalled", () => {
+    everywhere();
+    const { row } = fakeScroller(document.body);
+    expect(wheel(row, { deltaY: NOTCH * 30 })).toBe(true);
+    uninstallEverywhere?.();
+    uninstallEverywhere = undefined;
+    expect(frames.pending()).toBe(0);
+    pause();
+    expect(wheel(row, { deltaY: NOTCH * 30 })).toBe(false);
+  });
+});
+
+describe("useWheelSmoothingEverywhere", () => {
+  function macWebKit(on: boolean) {
+    vi.stubGlobal("navigator", {
+      platform: on ? "MacIntel" : "Linux x86_64",
+      vendor: "Apple Computer, Inc.",
+      maxTouchPoints: 0,
+    });
+  }
+
+  it("smooths on Mac WebKit while the setting is on", () => {
+    macWebKit(true);
+    const { row } = fakeScroller(document.body);
+    const hook = renderHook(() => useWheelSmoothingEverywhere());
+    expect(wheel(row, { deltaY: NOTCH })).toBe(true);
+    act(() => {
+      smoothWheelPreference.set(false);
+    });
+    expect(frames.pending()).toBe(0);
+    pause();
+    expect(wheel(row, { deltaY: NOTCH })).toBe(false);
+    act(() => {
+      smoothWheelPreference.set(true);
+    });
+    expect(wheel(row, { deltaY: NOTCH })).toBe(true);
+    hook.unmount();
+    pause();
+    expect(wheel(row, { deltaY: NOTCH })).toBe(false);
+  });
+
+  it("adds no wheel listener elsewhere", () => {
+    macWebKit(false);
+    const listen = vi.spyOn(window, "addEventListener");
+    renderHook(() => useWheelSmoothingEverywhere());
+    expect(listen).not.toHaveBeenCalledWith(
+      "wheel",
+      expect.anything(),
+      expect.anything(),
+    );
   });
 });

@@ -370,6 +370,7 @@ it.each(["MacIntel", "Win32", "Linux x86_64"])(
               </div>
               <input
                 data-tab-focus=""
+                data-composer-input=""
                 aria-label="Main draft"
                 defaultValue="Keep this draft"
               />
@@ -381,6 +382,7 @@ it.each(["MacIntel", "Win32", "Linux x86_64"])(
               <input aria-label="Tool filter" />
               <input
                 data-tab-focus=""
+                data-composer-input=""
                 aria-label="Side draft"
                 defaultValue="Side draft"
               />
@@ -429,6 +431,45 @@ it.each(["MacIntel", "Win32", "Linux x86_64"])(
         shiftKey: false,
         altKey: false,
       };
+      const textKey = { key: "x", ctrlKey: false, metaKey: false };
+      outside.focus();
+      for (const extra of [
+        { ctrlKey: true },
+        { metaKey: true },
+        { altKey: true },
+        { isComposing: true },
+        { keyCode: 229 },
+        { key: "Dead" },
+        { key: " " },
+        { key: "ArrowDown" },
+      ]) {
+        expect(press(outside, { ...textKey, ...extra }).defaultPrevented).toBe(
+          false,
+        );
+        expect(outside).toHaveFocus();
+      }
+      const handled = vi.fn();
+      const removeHandled = h.shortcuts.registerHost({
+        id: "test-typing-shortcut",
+        title: "Typing shortcut",
+        binding: { key: "x" },
+        run: handled,
+      });
+      press(outside, textKey);
+      expect(handled).toHaveBeenCalledOnce();
+      expect(outside).toHaveFocus();
+      removeHandled();
+      expect(press(outside, textKey).defaultPrevented).toBe(false);
+      expect(main).toHaveFocus();
+      sideTab.focus();
+      press(sideTab, { ...textKey, key: "X", shiftKey: true });
+      expect(side).toHaveFocus();
+      // A tool's tab focus target is not a message composer.
+      side.removeAttribute("data-composer-input");
+      sideTab.focus();
+      press(sideTab, textKey);
+      expect(sideTab).toHaveFocus();
+      side.setAttribute("data-composer-input", "");
       outside.focus();
       for (const extra of [
         // Command+Shift+L is the Mac side-pane action, covered below.
@@ -438,11 +479,13 @@ it.each(["MacIntel", "Win32", "Linux x86_64"])(
         { metaKey: !chord.metaKey },
         { isComposing: true },
       ]) {
-        expect(press(outside, { ...chord, ...extra }).defaultPrevented).toBe(
-          false,
-        );
-        expect(outside).toHaveFocus();
+        outside.focus();
+        const key = { ...chord, ...extra };
+        expect(press(outside, key).defaultPrevented).toBe(false);
+        // Removing the only modifier makes this ordinary typing, not a shortcut.
+        expect(!key.ctrlKey && !key.metaKey ? main : outside).toHaveFocus();
       }
+      outside.focus();
       expect(press(outside, chord).defaultPrevented).toBe(true);
       expect(main).toHaveFocus();
       const terminal = screen.getByRole("textbox", { name: "Drawer terminal" });
@@ -454,6 +497,8 @@ it.each(["MacIntel", "Win32", "Linux x86_64"])(
       });
       expect(forwardTerminalKey(window, terminalKey)).toBe(true);
       expect(terminalKey.defaultPrevented).toBe(false);
+      expect(terminal).toHaveFocus();
+      press(terminal, textKey);
       expect(terminal).toHaveFocus();
       const paneKey = apple
         ? { key: "L", ctrlKey: false, metaKey: true, shiftKey: true }
@@ -511,7 +556,13 @@ it.each(["MacIntel", "Win32", "Linux x86_64"])(
       filter.focus();
       expect(press(filter, chord).defaultPrevented).toBe(false);
       expect(filter).toHaveFocus();
+      press(filter, textKey);
+      expect(filter).toHaveFocus();
+      sideTab.focus();
+      press(sideTab, textKey);
+      expect(sideTab).toHaveFocus();
       side.removeAttribute("aria-disabled");
+      filter.focus();
       side.setAttribute("readonly", "");
       expect(press(filter, chord).defaultPrevented).toBe(false);
       expect(filter).toHaveFocus();
@@ -531,6 +582,7 @@ it.each(["MacIntel", "Win32", "Linux x86_64"])(
       dock.append(cover);
       for (const start of [outside, button]) {
         start.focus();
+        expect(press(start, textKey).defaultPrevented).toBe(false);
         expect(press(start, chord).defaultPrevented).toBe(false);
         expect(press(start, paneKey).defaultPrevented).toBe(false);
         expect(press(start, mainKey).defaultPrevented).toBe(false);
@@ -548,6 +600,10 @@ it.each(["MacIntel", "Win32", "Linux x86_64"])(
       const modal = document.createElement("div");
       modal.setAttribute("aria-modal", "true");
       document.body.append(modal);
+      outside.focus();
+      press(outside, textKey);
+      expect(outside).toHaveFocus();
+      filter.focus();
       expect(press(filter, chord).defaultPrevented).toBe(false);
       expect(press(filter, paneKey).defaultPrevented).toBe(false);
       expect(filter).toHaveFocus();
@@ -561,6 +617,9 @@ it.each(["MacIntel", "Win32", "Linux x86_64"])(
       act(() => h.bindings.set("focus-composer", null));
       h.remove();
       expect(press(filter, paneKey).defaultPrevented).toBe(false);
+      outside.focus();
+      press(outside, textKey);
+      expect(outside).toHaveFocus();
     } finally {
       Reflect.deleteProperty(document, "elementsFromPoint");
       await h.dispose();

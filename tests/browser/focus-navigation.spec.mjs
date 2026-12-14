@@ -54,6 +54,42 @@ test("search opens from a composer that keeps Markdown as typed", async ({
   await expect(alpha).toHaveText("**draft**");
 });
 
+// Only real engines can prove the first key's native editing follows focus
+// into ProseMirror rather than losing or inserting that character twice.
+test("ordinary typing resumes the conversation draft without stealing search input", async ({
+  page,
+  app,
+}) => {
+  await open(page, app);
+  const main = page.locator("[data-main-workspace], [data-solo-focus-pane]");
+  const composer = main.getByRole("textbox", {
+    name: "Message #Alpha",
+    exact: true,
+  });
+  await composer.fill("Saved: ");
+  await composer.press("End");
+  const history = main.locator("[data-message-scroller]");
+  await history.focus();
+  await expect(history).toBeFocused();
+  await page.keyboard.type("Hello!");
+  await expect(composer).toBeFocused();
+  await expect(composer).toHaveText("Saved: Hello!");
+  const { mod } = await focusKeys(page);
+  await page.keyboard.press(`${mod}+k`);
+  const search = page.getByRole("dialog", { name: "Search Buzz", exact: true });
+  const query = search.getByRole("combobox", {
+    name: "Search Buzz",
+    exact: true,
+  });
+  await expect(query).toBeFocused();
+  await page.keyboard.type("Alpha");
+  await expect(query).toHaveValue("Alpha");
+  await expect(query).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(search).toHaveCount(0);
+  await expect(composer).toHaveText("Saved: Hello!");
+});
+
 // Browser focus, modal dismissal and native editor selection require a real
 // browser. The app and broker are real; upstream relay traffic is modeled.
 test("search, composer and split-pane keyboard focus preserve both drafts", async ({

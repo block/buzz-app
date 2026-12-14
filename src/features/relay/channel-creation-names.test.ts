@@ -302,6 +302,30 @@ it.each([
   },
 );
 
+it("keeps concurrent named requests apart when only one asks for a group", async () => {
+  channelTemplates.save({ name: "Daily", teams: [], agents: [], canvas: "" });
+  const f = fixture("kit");
+  const create = (group?: true) =>
+    f.owner.session.channelCreation.create({
+      name: "Release",
+      visibility: "private",
+      ...(group ? { group } : {}),
+      template: "Daily",
+    });
+  // This relay keeps no groups, so a merged request would share one outcome.
+  const grouped = create(true);
+  const plain = create();
+  try {
+    f.release();
+    await expect(grouped).rejects.toThrow("does not support groups");
+    await expect(plain).resolves.toEqual(expect.any(String));
+  } finally {
+    f.release();
+    f.owner.dispose();
+    await Promise.allSettled([grouped, plain]);
+  }
+});
+
 it("tries afresh after a named create rejects", async () => {
   const f = fixture("kit");
   const create = () =>
@@ -338,6 +362,7 @@ it.each([
   { labels: "ab" },
   { labels: 5 },
   { system: null },
+  { group: null },
   { migration: null },
 ])(
   "rejects an invalid named request alone, not with a valid one it would share a key with: %o",

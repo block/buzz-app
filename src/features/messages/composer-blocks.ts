@@ -1,5 +1,5 @@
 import {
-  EditorState,
+  type EditorState,
   AllSelection,
   Selection,
   TextSelection,
@@ -12,17 +12,12 @@ import {
   splitListItemKeepMarks,
 } from "prosemirror-schema-list";
 import {
-  joinBackward,
-  joinForward,
-  joinTextblockBackward,
-  joinTextblockForward,
   lift,
   setBlockType,
   wrapIn,
   splitBlock,
   exitCode,
 } from "prosemirror-commands";
-import type { Command } from "prosemirror-state";
 import {
   Fragment,
   type Mark,
@@ -32,45 +27,18 @@ import {
   type NodeType,
   type ResolvedPos,
 } from "prosemirror-model";
-import type { EditorView } from "prosemirror-view";
+import {
+  apply,
+  blockSelection,
+  isolateLines,
+  splitSelectedLines,
+} from "./composer-lines";
 import {
   composerSchema as schema,
   projectComposerDocument,
 } from "./composer-document";
 import type { BlockFormat } from "./composer-dom";
 import type { ComposerMarkdownMode } from "./composer-markdown";
-
-/** The selection a block toggle formats. One ending at the very start of a
- * line with text selects none of it, so it ends with the line before, or just
- * past a table there, which holds no caret. */
-function blockSelection(doc: EditorNode, current: Selection): Selection {
-  // Select all is the text from the first caret to the last, as a toggle uses.
-  const selection =
-    current instanceof AllSelection
-      ? TextSelection.between(
-          Selection.atStart(doc).$from,
-          Selection.atEnd(doc).$to,
-        )
-      : current;
-  if (selection.empty) return selection;
-  const source = projectComposerDocument(doc);
-  const start = source.source(selection.from),
-    end = source.source(selection.to);
-  const text = source.draft.text;
-  // An empty line holds no text to leave out, so reaching it selects it whole.
-  const empty = end === text.length || text[end] === "\n";
-  if (end <= start || text[end - 1] !== "\n" || empty) return selection;
-  const table = source.tables.find((table) => table.end === end - 1);
-  const to = table
-    ? table.to
-    : Math.max(selection.from, source.position(end - 1, -1));
-  const backward = selection.anchor > selection.head;
-  return TextSelection.create(
-    doc,
-    backward ? to : selection.from,
-    backward ? selection.from : to,
-  );
-}
 
 /** The block formats a toggle would turn off: the formats of the lines it
  * would format. */
@@ -111,110 +79,6 @@ function formatsAt(doc: EditorNode, current: Selection): BlockFormat[] {
       active.push(name as BlockFormat);
   }
   return active;
-}
-
-/** The newline-delimited line holding `position` in its paragraph, as editor
- * positions. A paragraph keeps authored line breaks as raw newlines or hard
- * breaks, so one paragraph can hold several lines. */
-function lineAround(
-  source: ReturnType<typeof projectComposerDocument>,
-  position: number,
-) {
-  const text = source.draft.text,
-    offset = source.source(position);
-  const block = source.blocks.find(
-    (block) => position >= block.from && position <= block.to,
-  );
-  if (!block) return;
-  const start = Math.max(
-    block.start,
-    offset ? text.lastIndexOf("\n", offset - 1) + 1 : 0,
-  );
-  const newline = text.indexOf("\n", offset);
-  return {
-    from: source.position(start),
-    to:
-      newline < 0 ? block.to : Math.min(block.to, source.position(newline, -1)),
-  };
-}
-
-/** Isolate whole lines while keeping the original selection, which can be
- * on the other side of a block boundary for forward Delete. */
-function isolate(
-  tr: Transaction,
-  range: { from: number; to: number } = tr.selection,
-) {
-  let { from, to } = range;
-  const { selection } = tr;
-  const backward = selection.anchor > selection.head;
-  const source = projectComposerDocument(tr.doc);
-  let kept = { from: selection.from, to: selection.to };
-  if (tr.doc.resolve(from).parent.type === schema.nodes.paragraph)
-    from = lineAround(source, from)?.from ?? from;
-  if (tr.doc.resolve(to).parent.type === schema.nodes.paragraph)
-    to = lineAround(source, to)?.to ?? to;
-  // Raw newlines are existing prose, not extra empty paragraphs around a block.
-  const split = (position: number, before: boolean) => {
-    const $pos = tr.doc.resolve(position);
-    if ($pos.parent.type !== schema.nodes.paragraph) return;
-    if (
-      (!before && $pos.parentOffset === $pos.parent.content.size) ||
-      (before && $pos.parentOffset === 0)
-    )
-      return;
-    const adjacent = before ? $pos.nodeBefore : $pos.nodeAfter;
-    if (
-      adjacent?.isText &&
-      (before
-        ? adjacent.textContent.endsWith("\n")
-        : adjacent.textContent.startsWith("\n"))
-    ) {
-      const start = before ? position - 1 : position;
-      tr.delete(start, start + 1);
-      if (before) position--;
-    } else if (adjacent?.type === schema.nodes.hard_break) {
-      const start = before ? position - 1 : position;
-      tr.delete(start, start + 1);
-      if (before) position--;
-    }
-    tr.split(position);
-  };
-  const isolateEdge = (position: number, before: boolean) => {
-    const steps = tr.steps.length;
-    split(position, before);
-    const mapping = tr.mapping.slice(steps),
-      bias = before ? 1 : -1;
-    from = mapping.map(from, bias);
-    to = mapping.map(to, bias);
-    kept = {
-      from: mapping.map(kept.from, bias),
-      to: mapping.map(kept.to, bias),
-    };
-  };
-  isolateEdge(to, false);
-  isolateEdge(from, true);
-  tr.setSelection(
-    TextSelection.create(
-      tr.doc,
-      backward ? kept.to : kept.from,
-      backward ? kept.from : kept.to,
-    ),
-  );
-}
-
-/** Use native ProseMirror block commands, composing their steps into the same
- * transaction as token expansion/selection isolation. No second history owner. */
-export function apply(tr: Transaction, command: Command) {
-  const state = EditorState.create({
-    doc: tr.doc,
-    selection: tr.selection,
-    storedMarks: tr.storedMarks,
-  });
-  return command(state, (next) => {
-    for (const step of next.steps) tr.step(step);
-    tr.setSelection(next.selection.getBookmark().resolve(tr.doc));
-    if (next.storedMarksSet) tr.setStoredMarks(next.storedMarks);
-  });
 }
 
 /** Wrap the selected blocks in a list or quote of `type`. A list or quote
@@ -339,36 +203,19 @@ function toggleBlock(
     return;
   if (format === "blockquote" && active) {
     // Only the touched lines of a multi-line quoted paragraph leave the quote.
-    isolate(tr);
+    isolateLines(tr);
     return apply(tr, lift) ? tr : undefined;
   }
   if (format === "code_block" && active)
     return apply(tr, setBlockType(schema.nodes.paragraph))
       ? tr.setStoredMarks([])
       : undefined;
-  isolate(tr);
+  isolateLines(tr);
   if (list) {
     // Prose keeps authored newlines inside paragraphs. A list command turns
     // those selected lines into separate items without changing source text.
     apply(tr, setBlockType(schema.nodes.paragraph));
-    const breaks: number[] = [];
-    tr.doc.nodesBetween(tr.selection.from, tr.selection.to, (node, pos) => {
-      if (node.type !== schema.nodes.paragraph) return;
-      node.forEach((child, offset) => {
-        if (child.isText)
-          for (let i = 0; i < child.textContent.length; i++) {
-            if (child.textContent[i] === "\n")
-              breaks.push(pos + 1 + offset + i);
-          }
-        else if (child.type === schema.nodes.hard_break)
-          breaks.push(pos + 1 + offset);
-      });
-      return false;
-    });
-    for (const pos of breaks.reverse()) {
-      tr.delete(pos, pos + 1);
-      tr.split(pos);
-    }
+    splitSelectedLines(tr);
     return wrapJoining(tr, schema.nodes[format]) ? tr : undefined;
   }
   if (format === "blockquote")
@@ -538,7 +385,7 @@ export function composerCodeFence(
   });
   if (!plain) return;
   const tr = state.tr.delete(from, to);
-  isolate(tr);
+  isolateLines(tr);
   if (!apply(tr, setBlockType(schema.nodes.code_block))) return;
   return tr.setStoredMarks([]);
 }
@@ -665,7 +512,7 @@ export function composerBlockPrefix(
         order: Number(match[2]),
       });
   } else {
-    isolate(tr);
+    isolateLines(tr);
     const command =
       kind === "heading"
         ? setBlockType(schema.nodes.heading, { level: match[0].length - 1 })
@@ -704,149 +551,6 @@ export function composerCodeBlockExit(
     .setSelection(TextSelection.create(tr.doc, edge + 1))
     .setStoredMarks([]);
 }
-
-function atTextblockEdge(
-  state: EditorState,
-  forward: boolean,
-  view?: EditorView,
-): ResolvedPos | null {
-  const { $from, empty } = state.selection;
-  if (!empty) return null;
-  const atEdge = view
-    ? view.endOfTextblock(forward ? "forward" : "backward", state)
-    : forward
-      ? $from.parentOffset === $from.parent.content.size
-      : $from.parentOffset === 0;
-  return atEdge ? $from : null;
-}
-
-function findCut($pos: ResolvedPos, forward: boolean): ResolvedPos | null {
-  if ($pos.parent.type.spec.isolating) return null;
-  for (let i = $pos.depth - 1; i >= 0; i--) {
-    const parent = $pos.node(i);
-    const hasSibling = forward
-      ? $pos.index(i) + 1 < parent.childCount
-      : $pos.index(i) > 0;
-    if (hasSibling) {
-      return $pos.doc.resolve(forward ? $pos.after(i + 1) : $pos.before(i + 1));
-    }
-    if (parent.type.spec.isolating) break;
-  }
-  return null;
-}
-
-function isListType(type: ResolvedPos["parent"]["type"]): boolean {
-  return (
-    type === schema.nodes.bullet_list || type === schema.nodes.ordered_list
-  );
-}
-
-function joinListsAt(tr: Transaction, pos: number): void {
-  const $join = tr.doc.resolve(pos);
-  const before = $join.nodeBefore;
-  const after = $join.nodeAfter;
-  if (
-    before &&
-    after &&
-    before.type === after.type &&
-    isListType(before.type) &&
-    before.canReplace(before.childCount, before.childCount, after.content) &&
-    $join.parent.canReplace($join.index(), $join.index() + 1)
-  ) {
-    tr.join($join.pos);
-  }
-}
-
-function joinAdjacentLists(tr: Transaction, listDepth: number): void {
-  const { $from } = tr.selection;
-  if ($from.depth < listDepth) return;
-  joinListsAt(tr, $from.after(listDepth));
-}
-
-/** Delete on a blank line directly above a list or quote removes the line, as
- * Backspace on it does, instead of pulling the first item out of its wrapper. */
-function deleteBlankLineBefore(
-  state: EditorState,
-  dispatch?: (tr: Transaction) => void,
-): boolean {
-  const tr = state.tr;
-  isolate(tr);
-  const { $from } = tr.selection;
-  const parent = $from.node(-1);
-  const index = $from.index(-1);
-  if (
-    $from.parent.content.size ||
-    $from.depth < 1 ||
-    !parent.canReplace(index, index + 1)
-  )
-    return false;
-  if (dispatch) {
-    const from = $from.before();
-    tr.delete(from, $from.after());
-    tr.setSelection(Selection.near(tr.doc.resolve(from)));
-    joinListsAt(tr, from);
-    dispatch(tr.scrollIntoView());
-  }
-  return true;
-}
-
-function joinAcrossBoundary(
-  state: EditorState,
-  forward: boolean,
-  dispatch?: (tr: Transaction) => void,
-  view?: EditorView,
-): boolean {
-  const $from = atTextblockEdge(state, forward, view);
-  if (!$from) return false;
-  const $cut = findCut($from, forward);
-  if (!$cut) return false;
-  if ($cut.nodeBefore?.isTextblock && $cut.nodeAfter?.isTextblock) {
-    return (forward ? joinForward : joinBackward)(state, dispatch, view);
-  }
-  if (
-    forward &&
-    $cut.pos === $from.after() &&
-    deleteBlankLineBefore(state, dispatch)
-  )
-    return true;
-  const tr = state.tr;
-  if ($cut.nodeAfter?.type === schema.nodes.paragraph) {
-    // Joining a whole paragraph would move every later line into the list or quote.
-    const start = $cut.pos + 1;
-    isolate(tr, { from: start, to: start });
-  }
-  if (!apply(tr, forward ? joinTextblockForward : joinTextblockBackward))
-    return false;
-  joinAdjacentLists(tr, $cut.depth + 1);
-  dispatch?.(tr.scrollIntoView());
-  return true;
-}
-
-const liftBlockAtStart: Command = (state, dispatch, view) => {
-  const $from = atTextblockEdge(state, false, view);
-  if (!$from || $from.depth < 2) return false;
-  const parent = $from.node(-1);
-  const index = $from.index(-1);
-  if (parent.type === schema.nodes.list_item)
-    return index === 0 && liftListItem(schema.nodes.list_item)(state, dispatch);
-  // A quote's first line leaves the quote. So does a new empty last line, as
-  // in other chat apps, rather than being deleted with the caret moving up.
-  // Other lines join the line above, so Backspace never toggles them.
-  if (
-    parent.type === schema.nodes.blockquote &&
-    (index === 0 ||
-      (index === parent.childCount - 1 && !$from.parent.content.size))
-  )
-    return lift(state, dispatch);
-  return false;
-};
-
-export const composerJoinBackward: Command = (state, dispatch, view) =>
-  liftBlockAtStart(state, dispatch, view) ||
-  joinAcrossBoundary(state, false, dispatch, view);
-
-export const composerJoinForward: Command = (state, dispatch, view) =>
-  joinAcrossBoundary(state, true, dispatch, view);
 
 function breakListItem(tr: Transaction) {
   const { $from } = tr.selection;

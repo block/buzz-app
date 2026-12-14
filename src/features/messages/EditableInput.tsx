@@ -74,7 +74,6 @@ import {
 import { ComposerSkillChip } from "./ComposerSkillChip";
 import {
   activeBlockFormats,
-  apply,
   toggleComposerBlock,
   composerBlockLineBreak,
   inListParagraph,
@@ -84,9 +83,12 @@ import {
   composerCodeFence,
   composerFenceDelimiters,
   composerPrefixDelimiters,
+} from "./composer-blocks";
+import {
+  apply,
   composerJoinBackward,
   composerJoinForward,
-} from "./composer-blocks";
+} from "./composer-lines";
 import { composerLinkLabel } from "./composer-link-label";
 import {
   applyComposerInlineInput,

@@ -10,15 +10,25 @@ const action = {
 
 function server(
   reply: Readonly<{ status: number; body: string }>,
-  apiBasePath: string | null = "/api/",
+  session: Readonly<{
+    apiBasePath?: string | null;
+    status?: string;
+    communityHosts?: readonly string[];
+  }> = {},
 ) {
+  const {
+    apiBasePath = "/api/",
+    status = "signed-in",
+    communityHosts = ["relay.example.org"],
+  } = session;
   const request = vi.fn<SignInServer["request"]>(async () => ({
     ...reply,
     headers: {},
   }));
   const forCommunity = vi.fn(() => ({
     recheck: async () => ({
-      authority: apiBasePath ? { apiBasePath } : null,
+      status,
+      authority: apiBasePath ? { apiBasePath, communityHosts } : null,
     }),
   }));
   return {
@@ -44,13 +54,30 @@ it("posts the action to the community's sign-in server", async () => {
   });
 });
 
-it("sends nothing in a community without a sign-in server", async () => {
-  const { request, identity } = server({ status: 200, body: "" }, null);
+it.each([
+  ["without a sign-in server", { apiBasePath: null }],
+  [
+    "the build's own signed-in server doesn't cover",
+    { communityHosts: ["*.other.example.org"] },
+  ],
+])("sends nothing in a community %s", async (_, session) => {
+  const { request, identity } = server({ status: 200, body: "" }, session);
   await expect(executeUserAction(identity, RELAY, action)).resolves.toEqual({
     message: "Actions aren't available in this community.",
   });
   expect(request).not.toHaveBeenCalled();
 });
+
+it.each(["signed-out", "reauthentication-required", "restoring"])(
+  "asks a %s person to sign in without sending",
+  async (status) => {
+    const { request, identity } = server({ status: 200, body: "" }, { status });
+    await expect(executeUserAction(identity, RELAY, action)).resolves.toEqual({
+      message: "Sign in to your community and try again.",
+    });
+    expect(request).not.toHaveBeenCalled();
+  },
+);
 
 it("reports a build whose sign-in server doesn't grant actions", async () => {
   const { request, identity } = server({ status: 200, body: "" });
@@ -79,6 +106,9 @@ it.each([
   ],
   [401, "", "Sign in to your community and try again."],
   [403, "", "You don't have permission to run this action."],
+  [404, "", "Actions aren't available in this community."],
+  [405, "", "Actions aren't available in this community."],
+  [501, "", "Actions aren't available in this community."],
   [503, "", "This action is currently unavailable. Try again later."],
   [500, "", "The action failed. Try again."],
 ])("explains an HTTP %i reply of %j", async (status, body, message) => {

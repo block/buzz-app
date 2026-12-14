@@ -1,4 +1,5 @@
-import { apiBasePath, type SignInServer } from "./agent-keys";
+import { coversCommunity } from "../../features/federated-identity/community-hosts";
+import type { SignInServer } from "./agent-keys";
 import type { UserAction } from "./card-layout";
 import { httpsOrigin } from "./gateway";
 import { httpsUrl } from "./message-data";
@@ -13,6 +14,13 @@ export type ActionFailure = {
 const unavailable: ActionFailure = {
   message: "Actions aren't available in this community.",
 };
+const signedOut: ActionFailure = {
+  message: "Sign in to your community and try again.",
+};
+export const unconfirmed: ActionFailure = {
+  message:
+    "Couldn't confirm the action. Check the incident before trying again.",
+};
 
 export async function executeUserAction(
   identity: SignInServer,
@@ -20,12 +28,17 @@ export async function executeUserAction(
   action: UserAction,
 ): Promise<ActionFailure | undefined> {
   const relay = httpsOrigin(community);
-  const base = await apiBasePath(identity, relay);
-  if (!base) return unavailable;
+  const session = await identity.forCommunity?.(relay).recheck?.();
+  const authority = session?.authority;
+  // A community no sign-in server covers falls back to the build's own
+  // server, whose account must not act for it.
+  if (!authority || !coversCommunity(authority.communityHosts, relay))
+    return unavailable;
+  if (session.status !== "signed-in") return signedOut;
   let response: Awaited<ReturnType<SignInServer["request"]>>;
   try {
     response = await identity.request({
-      path: `${base}${USER_ACTIONS}`,
+      path: `${authority.apiBasePath}${USER_ACTIONS}`,
       method: "POST",
       headers: {
         Accept: "application/json",
@@ -42,31 +55,33 @@ export async function executeUserAction(
       return unavailable;
     throw error;
   }
-  if (response.status === 200) {
-    try {
-      if (JSON.parse(response.body)?.action === action.id) return;
-    } catch {}
-    return {
-      message:
-        "Couldn't confirm the action. Check the incident before trying again.",
-    };
+  switch (response.status) {
+    case 200:
+      try {
+        if (JSON.parse(response.body)?.action === action.id) return;
+      } catch {}
+      return unconfirmed;
+    case 401:
+      return signedOut;
+    case 403:
+      try {
+        const body = JSON.parse(response.body);
+        if (body?.error === "provider_connection_required")
+          return {
+            message: "Connect your provider account and try again.",
+            connectionUrl: httpsUrl(body.connectionUrl),
+          };
+      } catch {}
+      return { message: "You don't have permission to run this action." };
+    case 404:
+    case 405:
+    case 501:
+      return unavailable;
+    case 503:
+      return {
+        message: "This action is currently unavailable. Try again later.",
+      };
+    default:
+      return { message: "The action failed. Try again." };
   }
-  if (response.status === 401)
-    return { message: "Sign in to your community and try again." };
-  if (response.status === 403) {
-    try {
-      const body = JSON.parse(response.body);
-      if (body?.error === "provider_connection_required")
-        return {
-          message: "Connect your provider account and try again.",
-          connectionUrl: httpsUrl(body.connectionUrl),
-        };
-    } catch {}
-    return { message: "You don't have permission to run this action." };
-  }
-  if (response.status === 503)
-    return {
-      message: "This action is currently unavailable. Try again later.",
-    };
-  return { message: "The action failed. Try again." };
 }

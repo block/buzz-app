@@ -1,42 +1,57 @@
-import { useRef, useState } from "react";
+import { useSyncExternalStore } from "react";
 import { Button } from "../../shared/design-system/ui/Button";
-import type { ActionFailure } from "./user-actions";
+import { type ActionFailure, unconfirmed } from "./user-actions";
 import styles from "./Webhooks.module.css";
 
 /** Resolves to a failure, or to nothing once the action is applied. `false`
  * means the click was refused before anything was sent. */
 export type RunAction = () => Promise<ActionFailure | undefined> | false;
 
+type Progress = Readonly<{
+  state: "idle" | "pending" | "done";
+  error?: ActionFailure | undefined;
+}>;
+
+// One card can be mounted in several places at once (the timeline, a thread),
+// and remounts as it scrolls; they share one action's progress so none of
+// them can send it again while it is pending or once it is applied.
+const idle: Progress = { state: "idle" };
+const progress = new Map<string, Progress>();
+const listeners = new Set<() => void>();
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+function set(id: string, value: Progress) {
+  progress.set(id, value);
+  for (const listener of listeners) listener();
+}
+
+async function activate(id: string, run: RunAction) {
+  if ((progress.get(id) ?? idle).state !== "idle") return;
+  const request = run();
+  if (!request) return;
+  set(id, { state: "pending" });
+  // A request that fails midway may already have been applied.
+  const error = await request.catch(() => unconfirmed);
+  set(id, error ? { state: "idle", error } : { state: "done" });
+}
+
 export function ActionButton({
+  id,
   label,
   run,
 }: {
+  id: string;
   label: string;
   run?: RunAction | undefined;
 }) {
-  const [state, setState] = useState<"idle" | "pending" | "done">("idle");
-  const [error, setError] = useState<ActionFailure>();
-  const locked = useRef(false);
-
-  async function activate() {
-    if (!run || locked.current) return;
-    const request = run();
-    if (!request) return;
-    locked.current = true;
-    setState("pending");
-    setError(undefined);
-    const failure = await request.catch(
-      (): ActionFailure => ({
-        message: "Couldn't reach the sign-in server. Try again.",
-      }),
-    );
-    if (failure) {
-      locked.current = false;
-      setState("idle");
-      setError(failure);
-    } else setState("done");
-  }
-
+  const { state, error } = useSyncExternalStore(
+    subscribe,
+    () => progress.get(id) ?? idle,
+  );
   const status = !run
     ? "Needs Buzz desktop."
     : state === "pending"
@@ -49,9 +64,9 @@ export function ActionButton({
       <Button
         variant="outline-subtle"
         size="sm"
-        disabled={!run || state !== "idle"}
-        aria-busy={state === "pending"}
-        onClick={() => void activate()}
+        loading={state === "pending"}
+        disabled={!run || state === "done"}
+        onClick={() => run && void activate(id, run)}
       >
         {label}
       </Button>

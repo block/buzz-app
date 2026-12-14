@@ -113,18 +113,40 @@ function oneOf<T extends string>(value: unknown, options: readonly T[]) {
   return value as T;
 }
 
-function actionItem(value: unknown, allowUserActions: boolean): ActionItem {
+const INCIDENT_ACTIONS: Readonly<Record<string, string>> = {
+  "pagerduty.incident.acknowledge": "Acknowledge",
+  "pagerduty.incident.resolve": "Resolve",
+};
+
+// A button's text comes from the action itself, never from the card, so a
+// card can't name one operation or incident and submit another.
+export function describeAction(action: UserAction): string | undefined {
+  const verb = INCIDENT_ACTIONS[action.id];
+  const { incidentId, ...rest } = action.payload;
+  if (
+    verb &&
+    typeof incidentId === "string" &&
+    /^[A-Za-z0-9]{1,32}$/.test(incidentId) &&
+    Object.keys(rest).length === 0
+  )
+    return `${verb} #${incidentId}`;
+}
+
+function actionItem(
+  value: unknown,
+  allowUserActions: boolean,
+): ActionItem | undefined {
   const item = object(
     value,
     ["label"],
     allowUserActions ? ["url", "action", "type"] : ["url"],
   );
-  const label = text(item.label, 40);
+  const authored = text(item.label, 40);
   const hasAction = Object.hasOwn(item, "action");
   if (Object.hasOwn(item, "type") && (item.type !== "button" || !hasAction))
     fail();
   if (Object.hasOwn(item, "url") === hasAction) fail();
-  if (!hasAction) return { label, url: link(item.url) };
+  if (!hasAction) return { label: authored, url: link(item.url) };
   const action = object(item.action, ["id", "payload"]);
   if (
     typeof action.id !== "string" ||
@@ -134,10 +156,12 @@ function actionItem(value: unknown, allowUserActions: boolean): ActionItem {
   const payload = action.payload;
   if (payload === null || typeof payload !== "object" || Array.isArray(payload))
     fail();
-  return {
-    label,
-    action: { id: action.id, payload: payload as Record<string, unknown> },
+  const described = {
+    id: action.id,
+    payload: payload as Record<string, unknown>,
   };
+  const label = describeAction(described);
+  return label ? { label, action: described } : undefined;
 }
 
 function block(
@@ -192,7 +216,7 @@ function block(
       const b = object(value, ["type", "items"]);
       const items = list(b.items, 5, (entry) =>
         actionItem(entry, allowUserActions),
-      );
+      ).filter((entry) => entry !== undefined);
       return items.length ? { type, items } : undefined;
     }
     default:

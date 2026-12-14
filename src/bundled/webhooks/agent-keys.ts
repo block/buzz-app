@@ -20,16 +20,6 @@ export type SignInServer = Pick<FederatedIdentity, "request" | "forCommunity">;
 export const REGISTER_AGENT = "v3/beekeeper/register-agent";
 export const ATTEST_AGENT = "v3/beekeeper/attest-agent";
 
-// Sessions are keyed by the https origin the rest of the app uses, and only a
-// recheck loads one nothing has subscribed to yet.
-export async function apiBasePath(
-  identity: SignInServer,
-  relay: string,
-): Promise<string | undefined> {
-  const session = identity.forCommunity?.(relay);
-  return (await session?.recheck?.())?.authority?.apiBasePath;
-}
-
 function relayOrigin(community: string): string {
   const relay = new URL(community);
   if (relay.protocol === "https:") relay.protocol = "wss:";
@@ -63,8 +53,11 @@ export function agentKeys(identity: SignInServer): AgentKeys {
     body: object,
     community: string,
   ): Promise<Record<string, unknown>> {
+    // Sessions are keyed by the https origin the rest of the app uses, and
+    // only a recheck loads one nothing has subscribed to yet.
     const relay = httpsOrigin(community);
-    const base = await apiBasePath(identity, relay);
+    const session = identity.forCommunity?.(relay);
+    const base = (await session?.recheck?.())?.authority?.apiBasePath;
     if (!base)
       throw new Error(
         "Webhooks can't be created in this community: it has no sign-in server.",

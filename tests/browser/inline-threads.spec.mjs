@@ -176,8 +176,18 @@ test.describe("Inline", () => {
     const [root] = roots(app);
     await clickRow(page, viewThread(page, root));
     await expect(reply(sheet(page))).toBeFocused();
-    await threadHeading(page).click({ button: "right" });
-    await page.getByRole("menuitem", { name: "Jump to thread start" }).click();
+    const title = threadHeading(page).getByRole("button", { name: "Thread" });
+    const jump = page.getByRole("menuitem", { name: "Jump to thread start" });
+    await title.click({ button: "right" });
+    await expect(jump).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(jump).toBeHidden();
+    await expect(title).toBeFocused();
+    await title.press("Space");
+    await expect(jump).toBeVisible();
+    await page.keyboard.press("ArrowDown");
+    await expect(jump).toBeFocused();
+    await page.keyboard.press("Enter");
     await expect(sheet(page)).toHaveCount(0);
     await expect(
       history(page).locator(`[data-message-id="${root.id}"]`),

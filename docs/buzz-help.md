@@ -293,10 +293,10 @@ if that desktop app is up and running.
   the link as `<…>`.
 - **Thread replies.** Select **Also send to channel** beside Send when writing a
   direct reply to show it in the channel as well as in the thread.
-- **Jump to a thread’s start.** Right-click its tab or inline title and choose
-  **Jump to thread start** to reveal the original message in its conversation.
-  Use Back to return to the thread.
-- **Solo chat actions.** Right-click the name in a Solo chat's header to open
+- **Jump to a thread’s start.** Right-click its tab, or open the menu on its
+  inline title. Choose **Jump to thread start** to reveal the original message
+  in its conversation. Use Back to return to the thread.
+- **Solo chat actions.** Right-click the name in a Solo chat’s header to open
   the same menu as the **…** button.
 - **Thread titles.** In a channel’s **…** menu, choose **Compact rows** (the
   default) or **Gutter marks** for title-only thread roots. This choice is

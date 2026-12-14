@@ -41,12 +41,51 @@ import type { ChannelSummary } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
 import type { Seen } from "../../features/seen/service";
 import { Button } from "../../shared/design-system/ui/Button";
+import { CaretDownIcon } from "../../shared/design-system/icons";
 import {
   ContextMenuRoot,
   ContextMenuTrigger,
   MenuItem,
   MenuPopup,
 } from "../../shared/design-system/ui/Menu";
+
+function ThreadTitleMenu({ jumpToStart }: { jumpToStart(): void }) {
+  const [open, setOpen] = useState(false);
+  const [buttonAnchor, setButtonAnchor] = useState<HTMLElement>();
+  const trigger = useRef<HTMLButtonElement>(null);
+  return (
+    <ContextMenuRoot open={open} onOpenChange={setOpen}>
+      <ContextMenuTrigger
+        render={
+          <Button
+            ref={trigger}
+            variant="ghost"
+            size="xs"
+            aria-haspopup="menu"
+            aria-expanded={open}
+            onClick={(event) => {
+              setButtonAnchor(event.currentTarget);
+              setOpen(true);
+            }}
+          >
+            Thread
+            <CaretDownIcon aria-hidden="true" />
+          </Button>
+        }
+        onContextMenu={() => setButtonAnchor(undefined)}
+        onTouchStart={() => setButtonAnchor(undefined)}
+      />
+      <MenuPopup
+        aria-label="Thread actions"
+        size="compact"
+        anchor={buttonAnchor}
+        finalFocus={trigger}
+      >
+        <MenuItem onClick={jumpToStart}>Jump to thread start</MenuItem>
+      </MenuPopup>
+    </ContextMenuRoot>
+  );
+}
 
 /** The reply box's placeholder, guessed from the root's row in the
  * view so the view's composer can turn into it as the sheet opens. The reply
@@ -228,16 +267,7 @@ export function InlineThreadSheet({
         host={host}
         leavesFocus={leavesFocus}
         title={
-          jumpToStart ? (
-            <ContextMenuRoot>
-              <ContextMenuTrigger render={<span />}>Thread</ContextMenuTrigger>
-              <MenuPopup size="compact">
-                <MenuItem onClick={jumpToStart}>Jump to thread start</MenuItem>
-              </MenuPopup>
-            </ContextMenuRoot>
-          ) : (
-            "Thread"
-          )
+          jumpToStart ? <ThreadTitleMenu jumpToStart={jumpToStart} /> : "Thread"
         }
         // The reader runs beneath the header, so the header names where the
         // thread lives, as a thread tab does above its history.

@@ -22,7 +22,6 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type MouseEventHandler,
   type PointerEvent,
   type RefObject,
 } from "react";
@@ -479,13 +478,11 @@ export function ChannelMembersButton({
   owner,
   label = "Access",
   conversationName,
-  onContextMenu,
 }: {
   session: RelaySession;
   channelId: string;
   label?: string;
   conversationName?: string;
-  onContextMenu?: MouseEventHandler<HTMLButtonElement> | undefined;
   /** Someone else's Solo chat names its owner on the Access control. */
   owner?: { name: string; picture?: string | undefined } | undefined;
   agents?: Agents | undefined;
@@ -513,7 +510,6 @@ export function ChannelMembersButton({
           detail={owner && soloOwnerLabel(owner)}
           aria-expanded={open}
           onClick={() => setOpen(true)}
-          onContextMenu={onContextMenu}
         />
       ) : (
         <IconButton

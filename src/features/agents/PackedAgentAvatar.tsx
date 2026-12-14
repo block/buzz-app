@@ -15,6 +15,16 @@ function subscribeReducedMotion(change: () => void) {
 const prefersReducedMotion = () =>
   !!window.matchMedia?.(reducedMotionQuery).matches;
 
+/** The system's reduced-motion setting, followed live while mounted. */
+export function usePrefersReducedMotion() {
+  // Markup rendered without a window (static export) stays still.
+  return useSyncExternalStore(
+    subscribeReducedMotion,
+    prefersReducedMotion,
+    () => true,
+  );
+}
+
 // Covered panes stay laid out under `visibility: hidden`, which an
 // IntersectionObserver still reports as intersecting. One observer rechecks
 // mounted avatars whenever a pane is covered or revealed.
@@ -40,6 +50,35 @@ function watchCovering(check: () => void) {
   };
 }
 
+/** Whether an element has been on screen outside any covered pane, so an
+ * animation below the fold or under another pane isn't fetched yet. It stays
+ * true once seen. Without IntersectionObserver it counts as seen. */
+export function useSeenOnScreen<T extends Element>() {
+  const ref = useRef<T>(null);
+  const [seen, setSeen] = useState(
+    () => typeof IntersectionObserver === "undefined",
+  );
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (seen || !element) return;
+    let intersecting = false;
+    const update = () => {
+      if (intersecting && !element.closest("[data-covered]")) setSeen(true);
+    };
+    const observer = new IntersectionObserver(([entry]) => {
+      intersecting = !!entry?.isIntersecting;
+      update();
+    });
+    observer.observe(element);
+    const unwatch = watchCovering(update);
+    return () => {
+      observer.disconnect();
+      unwatch();
+    };
+  }, [seen]);
+  return [ref, seen] as const;
+}
+
 /** Animated avatar with a still fallback for reduced motion or playback failure. */
 export function PackedAgentAvatar({
   avatar,
@@ -48,10 +87,7 @@ export function PackedAgentAvatar({
   avatar: (typeof agentAvatars)[number];
   fit?: "contain" | "cover";
 }) {
-  const reducedMotion = useSyncExternalStore(
-    subscribeReducedMotion,
-    prefersReducedMotion,
-  );
+  const reducedMotion = usePrefersReducedMotion();
   const videoRef = useRef<HTMLVideoElement>(null);
   const synchronizing = useRef(false);
   const visible = useRef(false);

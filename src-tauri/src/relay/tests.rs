@@ -2597,6 +2597,52 @@ async fn a_saved_image_is_served_while_another_read_holds_its_turn() {
     assert_eq!(response.body(), b"saved");
 }
 
+#[tokio::test]
+async fn an_image_checked_by_range_is_saved_and_loaded_without_a_second_download() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = MediaCache::new(Some(dir.path().into()));
+    let host = IdentityHost::fixture();
+    let blob = media_blob(3000);
+    let (base, ranges) = ranged_media_server(blob.clone(), 0);
+    let webp = base
+        .join(&format!("/media/{}.webp", "d".repeat(64)))
+        .unwrap();
+    let request = |range| MediaRequest {
+        url: webp.clone(),
+        channel: Some("c".into()),
+        range,
+        cacheable: true,
+    };
+    // A head probe holds part of the image, so nothing is saved yet.
+    let head = serve_media_request(&cache, &host, None, request(Some((0, 29))))
+        .await
+        .unwrap();
+    assert_eq!(head.body(), &blob[..30]);
+    assert!(cache.get(&webp, Some("c")).is_none());
+    // The check's whole-file read is saved before it answers.
+    let check = serve_media_request(&cache, &host, None, request(Some((0, 99_999))))
+        .await
+        .unwrap();
+    assert_eq!(check.body(), &blob);
+    let fetched = ranges.lock().unwrap().len();
+    // The picture, and later checks, come from disk.
+    let picture = serve_media_request(&cache, &host, None, request(None))
+        .await
+        .unwrap();
+    assert_eq!(picture.body(), &blob);
+    let again = serve_media_request(&cache, &host, None, request(Some((10, 19))))
+        .await
+        .unwrap();
+    assert_eq!(again.status(), 206);
+    assert_eq!(again.body(), &blob[10..20]);
+    assert_eq!(again.headers()["content-range"], "bytes 10-19/3000");
+    let past = serve_media_request(&cache, &host, None, request(Some((3000, 3010))))
+        .await
+        .unwrap();
+    assert_eq!(past.status(), 416);
+    assert_eq!(ranges.lock().unwrap().len(), fetched);
+}
+
 #[test]
 fn media_requests_name_the_channel_that_shows_them() {
     let url = format!("https://relay.test/media/{}.thumb.webp", "a".repeat(64));
@@ -2720,6 +2766,11 @@ pub(super) fn ranged_media_server(
                 bytes.extend_from_slice(&buffer[..count]);
             }
             let headers = String::from_utf8_lossy(&bytes).into_owned();
+            let kind = if headers.split(' ').nth(1).unwrap().ends_with(".webp") {
+                "image/webp"
+            } else {
+                "video/mp4"
+            };
             let range = headers
                 .lines()
                 .find_map(|line| line.strip_prefix("range: bytes="))
@@ -2746,7 +2797,7 @@ pub(super) fn ranged_media_server(
             let last = last.parse::<usize>().unwrap().min(blob.len() - 1);
             let body = &blob[first..=last];
             let head = format!(
-                "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nContent-Range: bytes {first}-{last}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 206 Partial Content\r\nContent-Type: {kind}\r\nContent-Range: bytes {first}-{last}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 blob.len(),
                 body.len()
             );

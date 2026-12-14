@@ -692,9 +692,7 @@ it("draws the matching gutter mark's badge on a thread-title line", () => {
   };
   const none = [] as const;
   const empty = { snapshot: () => none, subscribe: () => () => {} };
-  const TaskBadge = ({ className }: { className?: string }) => (
-    <svg data-testid="task-badge" className={className} />
-  );
+  const TaskBadge = () => <svg data-testid="task-badge" />;
   const marks = [
     {
       id: "task",
@@ -724,11 +722,20 @@ it("draws the matching gutter mark's badge on a thread-title line", () => {
   try {
     const { rerender } = renderDom(<MessageRow row={title} {...props} />);
     expect(screen.getByTestId("task-badge")).toBeInTheDocument();
-    // A title no mark claims keeps the thread badge.
+    // The line is named for the mark's kind.
+    expect(
+      screen.getByRole("button", {
+        name: /^Task by Alex: Fix the login test, /,
+      }),
+    ).toBeInTheDocument();
+    // A title no mark claims keeps the thread badge and name.
     rerender(
       <MessageRow row={{ ...title, content: "Another title" }} {...props} />,
     );
     expect(screen.queryByTestId("task-badge")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: /^Thread by Alex: Another title, / }),
+    ).toBeInTheDocument();
   } finally {
     cleanup();
   }

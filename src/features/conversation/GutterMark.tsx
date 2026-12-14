@@ -28,18 +28,11 @@ export function matchingGutterMark(
 }
 
 type Mark = Contribution<GutterMark> | undefined;
-export function GutterMarkBadge({
-  mark,
-  className,
-}: {
-  mark: Mark;
-  className?: string | undefined;
-}) {
-  const fallback = <ThreadIcon className={className} />;
-  if (!mark) return fallback;
+export function GutterMarkBadge({ mark }: { mark: Mark }) {
+  if (!mark) return <ThreadIcon />;
   return (
-    <ContributionBoundary key={contributionKey(mark)} fallback={fallback}>
-      <mark.badge {...(className ? { className } : {})} />
+    <ContributionBoundary key={contributionKey(mark)} fallback={<ThreadIcon />}>
+      <mark.badge />
     </ContributionBoundary>
   );
 }

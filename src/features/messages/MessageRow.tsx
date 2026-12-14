@@ -2768,7 +2768,7 @@ function ThreadTitleRow(props: MessageRowProps) {
                 type="button"
                 data-buzz-ui=""
                 className={styles.relayedTrigger}
-                aria-label={`${open ? `${open.title}: ` : ""}Thread by ${name}: ${title}${attachmentNotice}${row.edited ? " (edited)" : ""}, ${formatFullTimestamp(row.createdAt)}`}
+                aria-label={`${open ? `${open.title}: ` : ""}${mark?.title ?? "Thread"} by ${name}: ${title}${attachmentNotice}${row.edited ? " (edited)" : ""}, ${formatFullTimestamp(row.createdAt)}`}
                 onClick={(event) => {
                   event.currentTarget.focus({ preventScroll: true });
                   if (open?.activate()) return;
@@ -2795,11 +2795,8 @@ function ThreadTitleRow(props: MessageRowProps) {
               <span className={styles.relayedName} aria-hidden="true">
                 {name}
               </span>
-              <span className={styles.threadTitleBadge} aria-hidden="true">
-                <GutterMarkBadge
-                  mark={mark}
-                  className={styles.threadTitleIcon}
-                />
+              <span className={styles.threadTitleIcon} aria-hidden="true">
+                <GutterMarkBadge mark={mark} />
               </span>
               <span className={styles.threadTitleText} aria-hidden="true">
                 {props.extensions && bodyTitle ? (

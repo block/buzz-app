@@ -281,8 +281,9 @@ test("a single mark whose plugin mark has a destination expands on click and Ent
       name: "Channel message history",
     });
     const mark = history.getByRole("button", { name: /Task: Third title$/ });
+    // The title line is named for its mark's kind.
     const titleRow = history.getByRole("button", {
-      name: /^Thread by .*: Third title/,
+      name: /^Task by .*: Third title/,
     });
     await virtuaIdle(page, history);
     await expect(mark).toHaveAttribute("aria-expanded", "false");

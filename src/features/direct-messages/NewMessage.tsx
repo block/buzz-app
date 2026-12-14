@@ -232,21 +232,31 @@ export function NewMessage({
     { held: holds },
   );
   // Recipients keep the facts they were chosen with; their labels follow the
-  // current verification and otherwise the current profile name, falling back
-  // to those facts.
+  // current verification and otherwise the current profile name, and their
+  // pictures the current profile, falling back to those facts.
   const verified = useVerifiedNames(session, recipients);
   const profiles = useSyncExternalStore(
     session.profiles.subscribe,
     session.profiles.snapshot,
   );
+  // Saved recipients lost their pictures with the rest of the directory's
+  // metadata, so read their profiles again.
+  const [restored] = useState(() => recipients.map((person) => person.pubkey));
+  useEffect(() => {
+    if (restored.length) void session.profiles.ensure(restored).catch(() => {});
+  }, [session, restored]);
   const named = useMemo(
     () =>
       withVerifiedNames(
         recipients.map((person) => {
           const current = profiles.get(person.pubkey);
-          return current && !current.verified
-            ? { ...person, name: current.name }
-            : person;
+          if (!current) return person;
+          const picture = current.picture ?? person.picture;
+          return {
+            ...person,
+            ...(picture ? { picture } : {}),
+            ...(current.verified ? {} : { name: current.name }),
+          };
         }),
         verified,
         profiles,

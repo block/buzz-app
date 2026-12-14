@@ -1045,6 +1045,36 @@ it("shows selected recipient artwork without opening or sending, and updates it 
   expect(t.onOpenThread).not.toHaveBeenCalled();
 });
 
+it("shows the profile picture of a person messaged from their profile and of a restored recipient", async () => {
+  const t = setup();
+  const [person] = people;
+  if (!person) throw new Error("No person");
+  const ensure = vi.spyOn(t.session.profiles, "ensure");
+  t.profiles.set(person.pubkey, {
+    name: person.name,
+    picture: "https://media.example/person-1.png",
+  });
+  const picture = (view: ReturnType<typeof t.mount>) =>
+    view.container.querySelector(
+      '[data-new-message-body] [title="Person 1"] img',
+    );
+  const opened = t.mount(undefined, person.pubkey);
+  await waitFor(() =>
+    expect(picture(opened)).toHaveAttribute(
+      "src",
+      "https://media.example/person-1.png",
+    ),
+  );
+  opened.unmount();
+  ensure.mockClear();
+  const restored = t.mount();
+  expect(ensure).toHaveBeenCalledWith([person.pubkey]);
+  expect(picture(restored)).toHaveAttribute(
+    "src",
+    "https://media.example/person-1.png",
+  );
+});
+
 it("addresses the draft to the person it was opened from, creating the DM only on send", async () => {
   const t = setup();
   const [person] = people;

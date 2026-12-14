@@ -434,10 +434,20 @@ export function ChannelsPage({
 
 /** Recent ordering reads activity, which the workspace's roster ignores. */
 function LiveNewMessage(
-  props: Omit<React.ComponentProps<typeof NewMessage>, "channels">,
+  props: Omit<
+    React.ComponentProps<typeof NewMessage>,
+    "channels" | "channelsReady"
+  >,
 ) {
-  const { channels } = useChannelList(props.session.channels);
-  return <NewMessage {...props} channels={channels} />;
+  const { channels, status, coverage } = useChannelList(props.session.channels);
+  return (
+    <NewMessage
+      {...props}
+      channels={channels}
+      // A partial roster's omissions are not evidence a channel is gone.
+      channelsReady={status === "ready" && coverage !== "partial"}
+    />
+  );
 }
 
 function ChannelWorkspace({

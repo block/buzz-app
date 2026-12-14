@@ -8,6 +8,7 @@ import {
   afterEach,
   assert,
   beforeEach,
+  describe,
   expect,
   it,
   onTestFinished,
@@ -109,7 +110,9 @@ function setup({ archived = [] as string[] } = {}) {
   const empty: never[] = [];
   const emoji = { status: "ready", entries: empty };
   const profiles = new Map();
-  const channels: { channels: ChannelSummary[] } = { channels: [] };
+  const channels: { channels: ChannelSummary[]; ready?: boolean } = {
+    channels: [],
+  };
   const agents = { status: "ready", identities: empty };
   const directMessages = {
     available: true,
@@ -254,15 +257,21 @@ function setup({ archived = [] as string[] } = {}) {
     to?: To,
     at = Date.now(),
     starred?: boolean,
+    toChannel?: string,
   ) => (
     <NewMessage
       intent={
-        to === undefined
+        to === undefined && toChannel === undefined
           ? undefined
-          : { to: typeof to === "string" ? [to] : to, at }
+          : {
+              to: to === undefined ? [] : typeof to === "string" ? [to] : to,
+              ...(toChannel ? { channel: toChannel } : {}),
+              at,
+            }
       }
       starred={starred}
       channels={channels.channels}
+      channelsReady={channels.ready}
       host={
         {
           panels: {
@@ -288,12 +297,13 @@ function setup({ archived = [] as string[] } = {}) {
     to?: To,
     at?: number,
     starred?: boolean,
+    toChannel?: string,
   ) => {
-    const view = render(page(visit, to, at, starred));
+    const view = render(page(visit, to, at, starred, toChannel));
     return {
       ...view,
-      readdress: (next: To, nextAt: number) =>
-        view.rerender(page(visit, next, nextAt)),
+      readdress: (next: To, nextAt: number, toChannel?: string) =>
+        view.rerender(page(visit, next, nextAt, undefined, toChannel)),
     };
   };
   return {
@@ -952,10 +962,6 @@ it("opens blank and focused, adds multiple recipients, deduplicates, and enforce
   expect(
     view.container.querySelector("[data-new-message-body]"),
   ).toBeEmptyDOMElement();
-  expect(screen.getByRole("textbox")).toHaveAttribute(
-    "contenteditable",
-    "false",
-  );
   await screen.findByRole("option", { name: "Person 1" });
   expect(screen.queryByRole("option", { name: "Me" })).not.toBeInTheDocument();
   expect(screen.getAllByRole("option")).toHaveLength(10);
@@ -1261,6 +1267,30 @@ it("moves an earlier build's single draft under its recipients", async () => {
     mentionDraft(readView(scope, `direct-message:draft:${first.pubkey}`, null))
       .text,
   ).toBe("Legacy");
+});
+
+it("leaves this build's draft to nobody where it is, even beside saved recipients", async () => {
+  const t = setup();
+  const first = people[0];
+  if (!first) throw new Error("No people");
+  t.profiles.set(first.pubkey, { name: first.name });
+  // This build names whom each draft is for: Person 1 is chosen in To, but
+  // the kept draft is to nobody yet. A remount must not move it to them.
+  writeView(scope, "direct-message:new-draft", "To nobody yet");
+  writeView(scope, "direct-message:recipients", [
+    { pubkey: first.pubkey, name: first.name },
+  ]);
+  writeView(scope, "direct-message:draft-for", []);
+  t.mount();
+  await screen.findByRole("button", { name: "Remove Person 1" });
+  await waitFor(() =>
+    expect(
+      mentionDraft(readView(scope, "direct-message:new-draft", null)).text,
+    ).toBe("To nobody yet"),
+  );
+  expect(
+    readView(scope, `direct-message:draft:${first.pubkey}`, null),
+  ).toBeNull();
 });
 
 it("addresses an earlier build's draft to nobody, or keeps it for a new message", async () => {
@@ -2573,4 +2603,508 @@ it("searches and labels by profile names on a relay without verified identity", 
     screen.getByRole("option", { name: `jack ${labels.get(imitator.pubkey)}` }),
   );
   screen.getByRole("textbox", { name: "Message jack" });
+});
+
+const ready = () => waitFor(() => expect(recipient()).toBeEnabled());
+
+describe("writing before choosing who it goes to", () => {
+  const unaddressed = "direct-message:new-draft";
+
+  it("accepts a message with no recipient, keeps it, and holds Send with its reason", async () => {
+    const t = setup();
+    t.mount();
+    await ready();
+    const box = screen.getByRole("textbox");
+    expect(box).toHaveAttribute("contenteditable", "true");
+    expect(send()).toBeDisabled();
+    expect(
+      screen.getByText("Choose a person or channel in To to send."),
+    ).toHaveAttribute("role", "status");
+    await t.user.type(box, "Write first");
+    await waitFor(() =>
+      expect(mentionDraft(readView(scope, unaddressed, null)).text).toBe(
+        "Write first",
+      ),
+    );
+    expect(send()).toBeDisabled();
+    expect(t.directMessages.open).not.toHaveBeenCalled();
+    expect(t.messages.send).not.toHaveBeenCalled();
+  });
+
+  it("takes the draft to whoever is chosen, then sends it", async () => {
+    const t = setup();
+    const [first] = people;
+    if (!first) throw new Error("No people");
+    t.mount();
+    await ready();
+    await t.user.type(screen.getByRole("textbox"), "Write first");
+    await t.user.click(recipient());
+    await t.user.click(await screen.findByRole("option", { name: "Person 1" }));
+    await waitFor(() => expect(send()).toBeEnabled());
+    expect(screen.getByRole("textbox")).toHaveTextContent("Write first");
+    expect(
+      screen.queryByText("Choose a person or channel in To to send."),
+    ).not.toBeInTheDocument();
+    expect(readView(scope, unaddressed, null)).toBeNull();
+    expect(
+      mentionDraft(
+        readView(scope, `direct-message:draft:${first.pubkey}`, null),
+      ).text,
+    ).toBe("Write first");
+    await t.user.click(send());
+    await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+    expect(t.messages.send.mock.calls[0]?.[1]).toBe("Write first");
+  });
+
+  it("keeps a draft written first when the person chosen has their own", async () => {
+    const t = setup();
+    const [first] = people;
+    if (!first) throw new Error("No people");
+    writeView(scope, `direct-message:draft:${first.pubkey}`, "Theirs");
+    t.mount();
+    await ready();
+    await t.user.type(screen.getByRole("textbox"), "Mine");
+    await t.user.click(recipient());
+    await t.user.click(await screen.findByRole("option", { name: "Person 1" }));
+    await waitFor(() =>
+      expect(screen.getByRole("textbox")).toHaveTextContent("Theirs"),
+    );
+    expect(mentionDraft(readView(scope, unaddressed, null)).text).toBe("Mine");
+  });
+});
+
+describe("channels in To", () => {
+  const general = {
+    id: "general",
+    name: "general",
+    channelType: "stream",
+  } as ChannelSummary;
+  const secret = {
+    id: "secret",
+    name: "secret",
+    channelType: "stream",
+    private: true,
+  } as ChannelSummary;
+  const withChannels = () => {
+    const t = setup();
+    t.channels.channels.push(
+      general,
+      secret,
+      { id: "old", name: "old", channelType: "stream", archived: true },
+      { id: "preview", name: "preview", channelType: "stream", readOnly: true },
+      { id: "dm-1", name: "Person 1", channelType: "dm" },
+    );
+    return t;
+  };
+  const channelOption = (name: string, kind = "channel") =>
+    screen.findByRole("option", { name: `${name}, ${kind}` });
+
+  it("lists channels you can post in only once something is typed", async () => {
+    const t = withChannels();
+    t.mount();
+    await ready();
+    await screen.findByRole("option", { name: "Person 1" });
+    expect(
+      screen.queryByRole("option", { name: /, channel$/ }),
+    ).not.toBeInTheDocument();
+    await t.user.type(recipient(), "#");
+    await channelOption("general");
+    await channelOption("secret", "private channel");
+    for (const name of ["old", "preview", "Person 1"])
+      expect(
+        screen.queryByRole("option", { name: new RegExp(`^${name},`) }),
+      ).not.toBeInTheDocument();
+  });
+
+  it("notifies everyone a channel draft mentions, with no references", async () => {
+    const t = withChannels();
+    const [first, , third] = people;
+    if (!first || !third) throw new Error("No people");
+    const text = "@Person 1 meet @Person 3";
+    writeView(scope, "direct-message:channel-draft:general", {
+      text,
+      recipients: [
+        { pubkey: first.pubkey, name: first.name, start: 0, end: 9 },
+        { pubkey: third.pubkey, name: third.name, start: 15, end: 24 },
+      ],
+    });
+    t.mount();
+    await ready();
+    await t.user.type(recipient(), "#gen");
+    await t.user.click(await channelOption("general"));
+    await waitFor(() =>
+      expect(screen.getByRole("textbox")).toHaveTextContent(text),
+    );
+    await t.user.click(send());
+    await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+    const call = t.messages.send.mock.calls[0] ?? [];
+    expect(call[0]).toBe("general");
+    expect(call[2]).toEqual([first.pubkey, third.pubkey]);
+    // A DM splits off people outside it; a channel sends no references.
+    expect(call).toHaveLength(5);
+  });
+
+  it("makes the channel the single target, and posts there without creating a DM", async () => {
+    const t = withChannels();
+    t.mount();
+    await ready();
+    await t.user.type(recipient(), "#gen");
+    await t.user.click(await channelOption("general"));
+    expect(
+      screen.getByRole("button", { name: "Remove general" }),
+    ).toBeVisible();
+    expect(recipient()).toHaveAttribute("readonly");
+    screen.getByRole("textbox", { name: "Message #general" });
+    // No one else can be added beside it.
+    await t.user.click(recipient());
+    expect(
+      await screen.findByText(
+        "Remove this channel to choose another destination.",
+      ),
+    ).toBeVisible();
+    expect(screen.queryAllByRole("option")).toHaveLength(0);
+    // Tab moves on to the message, as it does with people chosen.
+    await t.user.keyboard("{Tab}");
+    expect(screen.getByRole("textbox")).toHaveFocus();
+    await t.user.type(screen.getByRole("textbox"), "Hello channel");
+    await t.user.click(send());
+    await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+    expect(t.directMessages.open).not.toHaveBeenCalled();
+    expect(t.messages.send).toHaveBeenCalledExactlyOnceWith(
+      "general",
+      "Hello channel",
+      [],
+      [],
+      expect.objectContaining({ key: "direct-message:new" }),
+    );
+    expect(
+      JSON.parse(t.messages.send.mock.calls[0]?.[4]?.value ?? "{}"),
+    ).toMatchObject({
+      channel: { id: "general", name: "general" },
+      people: [],
+    });
+    expect(t.directMessages.delivered).toHaveBeenCalledWith(
+      "d".repeat(64),
+      "general",
+      expect.any(AbortSignal),
+    );
+    expect(t.onStarted).toHaveBeenCalledWith("general", "d".repeat(64));
+    // Spent: the page opens on a new message.
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Remove general" }),
+      ).not.toBeInTheDocument(),
+    );
+  });
+
+  it("never files an existing channel in the workspace or Favorites it was started from", async () => {
+    const t = withChannels();
+    t.mount(undefined, undefined, undefined, true);
+    await ready();
+    await t.user.type(recipient(), "#gen");
+    await t.user.click(await channelOption("general"));
+    await t.user.type(screen.getByRole("textbox"), "Hello");
+    await t.user.click(send());
+    await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+    expect(t.sidebarPreferences.setStar).not.toHaveBeenCalled();
+  });
+
+  it("keeps people as they were, and a channel and people never mix", async () => {
+    const t = withChannels();
+    t.mount();
+    await ready();
+    await t.user.click(await screen.findByRole("option", { name: "Person 1" }));
+    await t.user.type(recipient(), "#gen");
+    expect(
+      screen.queryByRole("option", { name: "general, channel" }),
+    ).not.toBeInTheDocument();
+    await t.user.clear(recipient());
+    await t.user.type(screen.getByRole("textbox"), "Hi");
+    await t.user.click(send());
+    await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+    expect(t.directMessages.open).toHaveBeenCalledOnce();
+    expect(t.messages.send.mock.calls[0]?.[0]).toBe(channel);
+  });
+
+  it("keeps its own draft, and takes a draft written first", async () => {
+    const t = withChannels();
+    t.mount();
+    await ready();
+    await t.user.type(screen.getByRole("textbox"), "Write first");
+    await t.user.type(recipient(), "#gen");
+    await t.user.click(await channelOption("general"));
+    await waitFor(() =>
+      expect(
+        mentionDraft(
+          readView(scope, "direct-message:channel-draft:general", null),
+        ).text,
+      ).toBe("Write first"),
+    );
+    expect(readView(scope, "direct-message:new-draft", null)).toBeNull();
+    // The channel's own composer never holds it, so it cannot be sent twice.
+    expect(readView(scope, "draft:general", null)).toBeNull();
+    // Emptying To keeps the draft for the channel; replacing it moves it on.
+    await t.user.click(screen.getByRole("button", { name: "Remove general" }));
+    expect(send()).toBeDisabled();
+    expect(screen.getByRole("textbox")).toHaveTextContent("Write first");
+    await t.user.click(await screen.findByRole("option", { name: "Person 1" }));
+    await waitFor(() =>
+      expect(
+        readView(scope, "direct-message:channel-draft:general", null),
+      ).toBeNull(),
+    );
+    expect(screen.getByRole("textbox")).toHaveTextContent("Write first");
+  });
+
+  it("is addressed from a draft, once the channel is listed", async () => {
+    const t = withChannels();
+    writeView(scope, "direct-message:channel-draft:general", "Waiting");
+    t.mount(undefined, undefined, Date.now(), undefined, "general");
+    expect(
+      await screen.findByRole("button", { name: "Remove general" }),
+    ).toBeVisible();
+    await waitFor(() =>
+      expect(screen.getByRole("textbox")).toHaveTextContent("Waiting"),
+    );
+    await waitFor(() => expect(screen.getByRole("textbox")).toHaveFocus());
+  });
+
+  // Opened from Drafts & sent for a channel, the page first restores whoever
+  // it was addressed to before. Until the channel is found, nothing is sent
+  // to them; a channel that is gone or read-only empties To, keeps its draft,
+  // and waits for an explicit choice.
+  it.each([
+    ["is gone", "gone", "That channel isn’t available to you."],
+    ["is read-only", "preview", "You can’t post in #preview right now."],
+  ])(
+    "holds Send for the person shown before when a draft's channel %s",
+    async (_case, target, reason) => {
+      const t = withChannels();
+      const [first] = people;
+      if (!first) throw new Error("No people");
+      t.profiles.set(first.pubkey, { name: first.name });
+      writeView(scope, `direct-message:channel-draft:${target}`, "Kept");
+      const now = Date.now();
+      const view = t.mount(undefined, first.pubkey, now + 1);
+      await screen.findByRole("button", { name: "Remove Person 1" });
+      await t.user.type(screen.getByRole("textbox"), "For one");
+      expect(send()).toBeEnabled();
+      // Still looking the channel up: the previous person stays shown, but
+      // Send is held.
+      view.readdress([], now + 2, target);
+      if (target === "gone") {
+        expect(
+          await screen.findByText(/^Finding the channel for this draft/),
+        ).toBeVisible();
+        expect(send()).toBeDisabled();
+        await t.user.keyboard("{Enter}");
+        expect(t.messages.send).not.toHaveBeenCalled();
+        t.channels.ready = true;
+        view.readdress([], now + 2, target);
+      }
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        `${reason} Its draft is kept in Drafts & sent. Choose a person or channel in To to send.`,
+      );
+      expect(
+        screen.queryByRole("button", { name: "Remove Person 1" }),
+      ).not.toBeInTheDocument();
+      expect(send()).toBeDisabled();
+      expect(t.messages.send).not.toHaveBeenCalled();
+      // Neither draft is lost.
+      expect(
+        readView(scope, `direct-message:channel-draft:${target}`, null),
+      ).toBe("Kept");
+      await t.user.type(recipient(), "Person 1");
+      await t.user.click(
+        await screen.findByRole("option", { name: "Person 1" }),
+      );
+      await waitFor(() =>
+        expect(screen.getByRole("textbox")).toHaveTextContent("For one"),
+      );
+      expect(send()).toBeEnabled();
+    },
+  );
+
+  // A partial roster is not a complete list: a channel it lacks is waited
+  // for, and addresses the draft once it is listed.
+  it("waits for a draft's channel missing from an incomplete list", async () => {
+    const t = withChannels();
+    const [first] = people;
+    if (!first) throw new Error("No people");
+    t.profiles.set(first.pubkey, { name: first.name });
+    writeView(scope, "direct-message:channel-draft:later", "Later draft");
+    const now = Date.now();
+    const view = t.mount(undefined, first.pubkey, now + 1);
+    await screen.findByRole("button", { name: "Remove Person 1" });
+    await t.user.type(screen.getByRole("textbox"), "For one");
+    view.readdress([], now + 2, "later");
+    expect(
+      await screen.findByText(/^Finding the channel for this draft/),
+    ).toBeVisible();
+    expect(send()).toBeDisabled();
+    t.channels.channels.push({
+      id: "later",
+      name: "later",
+      channelType: "stream",
+    } as ChannelSummary);
+    view.readdress([], now + 2, "later");
+    expect(
+      await screen.findByRole("button", { name: "Remove later" }),
+    ).toBeVisible();
+    await waitFor(() =>
+      expect(screen.getByRole("textbox")).toHaveTextContent("Later draft"),
+    );
+    expect(send()).toBeEnabled();
+  });
+
+  // A summary from the cache, or one still loading, may settle into a
+  // postable channel: until the list is complete it is waited for too.
+  it("waits for a draft's channel whose summary is still settling", async () => {
+    const t = withChannels();
+    writeView(scope, "direct-message:channel-draft:later", "Later draft");
+    const now = Date.now();
+    t.channels.channels.push({
+      id: "later",
+      name: "later",
+      channelType: "stream",
+      cached: true,
+    } as ChannelSummary);
+    const view = t.mount(undefined, undefined, now + 1, undefined, "later");
+    expect(
+      await screen.findByText(/^Finding the channel for this draft/),
+    ).toBeVisible();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    const at = t.channels.channels.findIndex((item) => item.id === "later");
+    t.channels.channels[at] = {
+      id: "later",
+      name: "later",
+      channelType: "stream",
+    } as ChannelSummary;
+    view.readdress([], now + 1, "later");
+    expect(
+      await screen.findByRole("button", { name: "Remove later" }),
+    ).toBeVisible();
+    await waitFor(() =>
+      expect(screen.getByRole("textbox")).toHaveTextContent("Later draft"),
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  // A message held for delivery keeps its recipients, so a channel looked
+  // up meanwhile can't hold up its Retry.
+  it("retries a held send while a draft's channel is looked up", async () => {
+    const t = withChannels();
+    const view = t.mount();
+    t.directMessages.delivery.mockReturnValue("unknown");
+    t.directMessages.delivered.mockRejectedValueOnce(
+      new Error("Delivery uncertain"),
+    );
+    await t.user.click(await screen.findByRole("option", { name: "Person 1" }));
+    await t.user.type(screen.getByRole("textbox"), "Held");
+    await t.user.click(send());
+    await screen.findByRole("button", { name: "Retry send" });
+    view.readdress([], Date.now() + 5, "later");
+    await t.user.click(screen.getByRole("button", { name: "Retry send" }));
+    await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+    expect(t.messages.send).toHaveBeenCalledOnce();
+    expect(t.directMessages.delivered).toHaveBeenCalledTimes(2);
+  });
+
+  it("lets To choose elsewhere while a draft's channel is looked up, keeping both drafts", async () => {
+    const t = withChannels();
+    const [first, , third] = people;
+    if (!first || !third) throw new Error("No people");
+    t.profiles.set(first.pubkey, { name: first.name });
+    t.profiles.set(third.pubkey, { name: third.name });
+    writeView(scope, "direct-message:channel-draft:later", "Later draft");
+    const now = Date.now();
+    const view = t.mount(undefined, first.pubkey, now + 1);
+    await screen.findByRole("button", { name: "Remove Person 1" });
+    await t.user.type(screen.getByRole("textbox"), "For one");
+    view.readdress([], now + 2, "later");
+    await screen.findByText(/^Finding the channel for this draft/);
+    // The person before, and their draft, leave To and the message box.
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Remove Person 1" }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(screen.getByRole("textbox")).not.toHaveTextContent("For one");
+    expect(send()).toBeDisabled();
+    await t.user.type(recipient(), "Person 3");
+    await t.user.click(await screen.findByRole("option", { name: "Person 3" }));
+    expect(
+      screen.queryByText(/^Finding the channel for this draft/),
+    ).not.toBeInTheDocument();
+    // Person 3 gets their own (empty) draft, not Person 1's.
+    expect(screen.getByRole("textbox")).not.toHaveTextContent("For one");
+    await t.user.type(screen.getByRole("textbox"), "For three");
+    expect(send()).toBeEnabled();
+    // The channel showing up later no longer takes the page over.
+    t.channels.channels.push({
+      id: "later",
+      name: "later",
+      channelType: "stream",
+    } as ChannelSummary);
+    view.readdress([], now + 2, "later");
+    expect(
+      screen.queryByRole("button", { name: "Remove later" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Remove Person 3" }),
+    ).toBeVisible();
+    // Neither earlier draft moved.
+    expect(readView(scope, "direct-message:channel-draft:later", null)).toBe(
+      "Later draft",
+    );
+    await t.user.click(screen.getByRole("button", { name: "Remove Person 3" }));
+    await t.user.type(recipient(), "Person 1");
+    await t.user.click(await screen.findByRole("option", { name: "Person 1" }));
+    await waitFor(() =>
+      expect(screen.getByRole("textbox")).toHaveTextContent("For one"),
+    );
+  });
+
+  it("will not send to a channel you can no longer post in", async () => {
+    const t = withChannels();
+    t.mount();
+    await ready();
+    await t.user.type(recipient(), "#gen");
+    await t.user.click(await channelOption("general"));
+    await t.user.type(screen.getByRole("textbox"), "Hello");
+    t.channels.channels.splice(t.channels.channels.indexOf(general), 1, {
+      ...general,
+      readOnly: true,
+    });
+    await t.user.click(send());
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "You can no longer post in this channel.",
+    );
+    expect(t.messages.send).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox")).toHaveTextContent("Hello");
+  });
+
+  it("restores a channel message held for delivery, and retries the same one", async () => {
+    const t = withChannels();
+    const view = t.mount();
+    await ready();
+    t.directMessages.delivery.mockReturnValue("unknown");
+    t.directMessages.delivered.mockRejectedValueOnce(new Error("Uncertain"));
+    await t.user.type(recipient(), "#gen");
+    await t.user.click(await channelOption("general"));
+    await t.user.type(screen.getByRole("textbox"), "Hold this");
+    await t.user.click(send());
+    await screen.findByRole("alert");
+    view.unmount();
+    t.mount();
+    expect(
+      await screen.findByRole("button", { name: "Remove general" }),
+    ).toBeVisible();
+    await t.user.click(
+      await screen.findByRole("button", { name: "Retry send" }),
+    );
+    await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+    expect(t.messages.send).toHaveBeenCalledOnce();
+    expect(t.onStarted).toHaveBeenCalledWith("general", "d".repeat(64));
+  });
 });

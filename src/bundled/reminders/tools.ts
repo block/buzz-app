@@ -1,41 +1,59 @@
 import type { AddedTool } from "../../buzz-mcp/session-tools";
 import { parseBuzzLink } from "../../features/navigation/buzz-links";
 import { messagePreview } from "../../features/notifications/content";
-import { channelVisibility } from "../../features/relay/channel-details-protocol";
-import { exactLifecycleTag } from "../../features/relay/channel-lifecycle-protocol";
 import { hasEventProof, type RelayEvent } from "../../features/relay/events";
-import { channelRowChannel } from "../../features/relay/membership";
+import { channelRowChannel, hasMember } from "../../features/relay/membership";
+import type { ChannelSummary } from "../../features/relay/contracts";
+import type { ReminderTarget, Reminders } from "../../features/relay/reminders";
 import type { RelayData } from "../../features/relay/service";
+import type { RelaySession } from "../../features/relay/session";
+import {
+  DEFAULT_LABELS,
+  PREVIEW_LIMIT,
+  closedForMessage,
+  savedForMessages,
+} from "./model";
+import { createFor, savingMessage } from "./saving";
 
 const NOTE_LIMIT = 4096;
 const MAX_DUE_AT = 253_402_300_799; // Last second of year 9999.
+const LABELS = DEFAULT_LABELS.map(({ id }) => id);
 const privateChatRequired =
-  "Save reminders from a private conversation with only you and your owner.";
+  "Save to Saved from a private chat with only you and your owner.";
 
-export function reminderCreateTool(
+/** `saved_create`: an agent saves a note or message to its owner's Saved,
+ * from a private chat with only the two of them. It runs in the owner's app
+ * and writes through the owner's own list, as Save and Remind me do. */
+export function savedCreateTool(
   relayFor: (agent: string) => RelayData | undefined,
 ): AddedTool {
   return {
-    name: "reminder_create",
+    name: "saved_create",
     description:
-      "Save a reminder in your owner's Buzz Reminders when they ask. Run it in a private conversation with just your owner. Give a note, a Buzz message link you can both read in this community, or both. Use one call per item. The reminder is saved now and comes due at due_at. After an uncertain result, have your owner check Reminders before retrying.",
+      "Save a note or a Buzz message to your owner's Saved when they ask, optionally with a due time that reminds them and a label. Only works in a private chat with just your owner. A message keeps one item in Saved: saving one already there gives it the due time and label. Use one call per item. After an uncertain result, have your owner check Saved before retrying.",
     inputSchema: {
       type: "object",
       properties: {
-        due_at: {
-          type: "integer",
-          minimum: 1,
-          maximum: MAX_DUE_AT,
-          description:
-            "Due time in Unix seconds, using the owner's time zone to convert local times.",
-        },
         note: { type: "string", maxLength: NOTE_LIMIT },
         message_url: {
           type: "string",
           description: "A Buzz message link in this community.",
         },
+        due_at: {
+          type: "integer",
+          minimum: 1,
+          maximum: MAX_DUE_AT,
+          description:
+            "When to remind your owner, in Unix seconds; convert local times with your owner's time zone. Omit to save without a reminder.",
+        },
+        label: {
+          type: "string",
+          enum: LABELS,
+          description: `From your owner's side: ${DEFAULT_LABELS.map(
+            ({ id, hint }) => `${id} (${hint.toLowerCase()})`,
+          ).join(", ")}.`,
+        },
       },
-      required: ["due_at"],
       anyOf: [{ required: ["note"] }, { required: ["message_url"] }],
       additionalProperties: false,
     },
@@ -43,89 +61,65 @@ export function reminderCreateTool(
       const { owner, relayAuthor, signal } = client;
       if (!owner || !relayAuthor || !channel)
         throw new Error(privateChatRequired);
-      const { due_at: dueAt, note, message_url: messageUrl } = args;
+      const { due_at: dueAt, note, message_url: messageUrl, label } = args;
       if (
-        typeof dueAt !== "number" ||
-        !Number.isSafeInteger(dueAt) ||
-        dueAt <= Math.floor(Date.now() / 1000) ||
-        dueAt > MAX_DUE_AT
+        dueAt !== undefined &&
+        (typeof dueAt !== "number" ||
+          !Number.isSafeInteger(dueAt) ||
+          dueAt <= Math.floor(Date.now() / 1000) ||
+          dueAt > MAX_DUE_AT)
       )
         throw new Error("due_at must be a future time in Unix seconds.");
       if (
         note !== undefined &&
         (typeof note !== "string" || note.length > NOTE_LIMIT)
       )
-        throw new Error("note must be at most 4096 characters.");
+        throw new Error(`note must be at most ${NOTE_LIMIT} characters.`);
+      if (label !== undefined && !LABELS.includes(label as string))
+        throw new Error(`label must be one of ${LABELS.join(", ")}.`);
       const link =
         typeof messageUrl === "string" ? parseBuzzLink(messageUrl) : null;
-      if (
-        messageUrl !== undefined &&
-        (link?.format !== "legacy" || !link.messageId)
-      )
-        throw new Error("message_url must be a Buzz message link.");
       const message =
         link?.format === "legacy" && link.messageId ? link : undefined;
+      if (messageUrl !== undefined && !message)
+        throw new Error("message_url must be a Buzz message link.");
       if (!message && !note?.trim())
         throw new Error("Provide a note or a Buzz message link.");
 
       const current = () => relayFor(client.key)?.snapshot();
       const connection = current();
-      const session = connection?.session;
+      const session =
+        connection?.status === "ready" ? connection.session : undefined;
+      const reminders = session?.reminders;
       if (
-        connection?.status !== "ready" ||
-        connection.viewer !== owner ||
-        session?.relayAuthor !== relayAuthor ||
-        !session.reminders ||
-        !session.snapshotRead
+        !session ||
+        !reminders ||
+        connection?.viewer !== owner ||
+        session.relayAuthor !== relayAuthor
       )
-        throw new Error(
-          "Reminders need your owner's connected Buzz community.",
-        );
+        throw new Error("Saved needs your owner's connected Buzz community.");
 
-      const read = session.snapshotRead;
-      const channelRecord = async (kind: number, id: string) => {
-        const [record] = await read(
-          [
-            {
-              kinds: [kind],
-              authors: [relayAuthor],
-              "#d": [id],
-              limit: 1,
-              consistency: "strong",
-            },
-          ],
-          { signal },
-        );
-        return record &&
-          hasEventProof(record) &&
-          record.kind === kind &&
-          record.pubkey === relayAuthor &&
-          exactLifecycleTag(record, "d") === id
-          ? record
-          : undefined;
+      // The owner's own view of the chat: private, and only them and this
+      // agent on its relay-confirmed roster, so nobody else can ask for a save.
+      const assertPrivateChat = () => {
+        const chat = confirmed(channelOf(session, channel));
+        const members = new Set(chat?.members);
+        if (
+          chat?.visibility !== "private" ||
+          members.size !== 2 ||
+          !members.has(owner) ||
+          !members.has(client.pubkey)
+        )
+          throw new Error(privateChatRequired);
       };
-      const [metadata, roster] = await Promise.all([
-        channelRecord(39000, channel),
-        channelRecord(39002, channel),
-      ]);
-      const members = rosterMembers(roster);
-      if (
-        !metadata ||
-        channelVisibility(metadata) !== "private" ||
-        members.size !== 2 ||
-        !members.has(owner) ||
-        !members.has(client.pubkey)
-      )
-        throw new Error(privateChatRequired);
+      assertPrivateChat();
 
-      let target: Parameters<typeof session.reminders.create>[0];
+      let target: ReminderTarget | undefined;
       if (message) {
         const { messageId, channelId } = message;
-        const linkedMembers =
-          channelId === channel
-            ? members
-            : rosterMembers(await channelRecord(39002, channelId));
-        if (!linkedMembers.has(owner))
+        // A save shows the message's text, so the owner must be able to read
+        // its channel.
+        if (!ownerReads(channelOf(session, channelId), owner))
           throw new Error("Your owner cannot access that message's channel.");
         const [linked] = await client.query(
           [{ kinds: [9], ids: [messageId], "#h": [channelId], limit: 1 }],
@@ -143,7 +137,7 @@ export function reminderCreateTool(
         target = {
           eventId: event.id,
           channelId,
-          preview: messagePreview(event.content),
+          preview: messagePreview(event.content, { limit: PREVIEW_LIMIT }),
           authorPubkey: event.pubkey,
         };
       }
@@ -156,22 +150,101 @@ export function reminderCreateTool(
         latest.viewer !== owner
       )
         throw new Error(
-          "The owner's Buzz community changed. Ask in the current chat and try again.",
+          "Your owner's Buzz community changed. Ask in the current chat and try again.",
         );
-      const id = await session.reminders.create(
+      // Members may have changed while the message was read.
+      assertPrivateChat();
+      const status = await save(
+        reminders,
         target,
-        dueAt,
-        note,
-        undefined,
+        dueAt as number | undefined,
+        note as string | undefined,
+        label as string | undefined,
         signal,
       );
-      return JSON.stringify({ id, due_at: dueAt, status: "saved" });
+      return JSON.stringify({
+        status,
+        ...(dueAt !== undefined ? { due_at: dueAt } : {}),
+        ...(label !== undefined ? { label } : {}),
+      });
     },
   };
 }
 
-function rosterMembers(roster: RelayEvent | undefined) {
-  return new Set(
-    roster?.tags.filter(([tag]) => tag === "p").map(([, member]) => member),
+function channelOf(session: RelaySession, id: string) {
+  return (
+    session.channels.get?.(id) ??
+    session.channels.list().channels.find((channel) => channel.id === id)
   );
+}
+
+/** A channel whose roster and metadata the relay has confirmed this session.
+ * One only loaded from disk, or not read yet, decides nothing, as for the
+ * agent runtime's own access checks: it may have changed since. */
+const confirmed = (channel: ChannelSummary | undefined) =>
+  channel &&
+  !channel.cached &&
+  !channel.metadataCached &&
+  !channel.metadataPending
+    ? channel
+    : undefined;
+
+/** Whether the owner may read `channel`, decided as the agent runtime decides
+ * it for an agent: a member, or a public channel that is neither hidden nor a
+ * DM. */
+function ownerReads(channel: ChannelSummary | undefined, owner: string) {
+  const known = confirmed(channel);
+  return (
+    !!known &&
+    (hasMember(known.members, owner) ||
+      (known.visibility === "public" &&
+        !known.hidden &&
+        known.channelType !== "dm"))
+  );
+}
+
+/** Saves as Save and Remind me do: a message keeps one item, so one already
+ * saved, done before or still landing takes the due time and label instead
+ * of a second item. A note on its own is always a new item. */
+async function save(
+  reminders: Reminders,
+  target: ReminderTarget | undefined,
+  notBefore: number | undefined,
+  note: string | undefined,
+  label: string | undefined,
+  signal: AbortSignal | undefined,
+) {
+  const create = () => reminders.create(target, notBefore, note, label);
+  if (!target) {
+    await create();
+    return "saved";
+  }
+  const state = reminders.snapshot();
+  const saved = savedForMessages(state).get(target.eventId) ?? [];
+  const closed = closedForMessage(state, target.eventId)?.id;
+  const landing = savingMessage(reminders, target.eventId);
+  const ids = saved.length
+    ? saved.map(({ id }) => id)
+    : closed
+      ? [closed]
+      : landing
+        ? [await landing]
+        : undefined;
+  if (!ids) {
+    await createFor(reminders, target.eventId, create);
+    return "saved";
+  }
+  if (note?.trim())
+    throw new Error(
+      "That message is already in Saved, which keeps one item per message. Save the note without the link.",
+    );
+  for (const id of ids) {
+    signal?.throwIfAborted();
+    // A due time reopens a done or dismissed item in the same write.
+    if (notBefore !== undefined) await reminders.snooze(id, notBefore);
+    else if (id === closed) await reminders.restore(id);
+    signal?.throwIfAborted();
+    if (label !== undefined) await reminders.relabel(id, label);
+  }
+  return "updated";
 }

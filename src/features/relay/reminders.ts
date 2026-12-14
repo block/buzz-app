@@ -60,14 +60,14 @@ export type Reminders = Readonly<{
   subscribe(listener: () => void): () => void;
   refresh(): Promise<void>;
   /** Saves `target`, due at `notBefore` (unix seconds) or undated when it is
-   * undefined, and resolves with the new item's id. Keeps the arguments
-   * existing callers pass, so `label` comes last. */
+   * undefined, and resolves with the new item's id. Without a target the item
+   * is its `note`. Keeps the arguments existing callers pass, so `label` comes
+   * last. */
   create(
     target: ReminderTarget | undefined,
     notBefore?: number,
     note?: string,
     label?: string,
-    signal?: AbortSignal,
   ): Promise<string>;
   /** Makes a reminder pending at this due time, or undated when undefined. */
   snooze(id: string, notBefore: number | undefined): Promise<void>;
@@ -289,11 +289,9 @@ export function createReminders(options: {
       .catch(() => {});
     return run;
   }
-  async function write(intent: ReminderIntent, active = signal) {
-    active.throwIfAborted();
-    const event = await host.sign(intent, active);
-    active.throwIfAborted();
-    await options.publish(event, active);
+  async function write(intent: ReminderIntent) {
+    const event = await host.sign(intent, signal);
+    await options.publish(event, signal);
     if (await accept([event])) publishChange();
   }
   // `label` is explicit: passing undefined removes it.
@@ -389,25 +387,22 @@ export function createReminders(options: {
       loading = read;
       return loading;
     },
-    async create(target, notBefore, note, label, caller) {
+    async create(target, notBefore, note, label) {
       const trimmed = note?.trim();
       if (!target && !trimmed)
-        throw new Error("A reminder needs a message or note");
+        throw new Error("A saved item needs a message or a note");
       const d = randomD();
-      await write(
-        {
-          d,
-          createdAt: now(),
-          ...(notBefore !== undefined ? { notBefore } : {}),
-          content: {
-            ...(target ? { target } : {}),
-            ...(trimmed ? { note: trimmed } : {}),
-            status: "pending",
-            ...(label !== undefined ? { label } : {}),
-          },
+      await write({
+        d,
+        createdAt: now(),
+        ...(notBefore !== undefined ? { notBefore } : {}),
+        content: {
+          ...(target ? { target } : {}),
+          ...(trimmed ? { note: trimmed } : {}),
+          status: "pending",
+          ...(label !== undefined ? { label } : {}),
         },
-        caller ? AbortSignal.any([signal, caller]) : signal,
-      );
+      });
       return d;
     },
     snooze: (id, notBefore) =>

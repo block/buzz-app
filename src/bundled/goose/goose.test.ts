@@ -1111,7 +1111,6 @@ describe("GooseProcess", () => {
     ]);
     // Each turn on its model: the pick's, then the agent's again.
     expect(process.configured).toEqual([
-      "session-1 model=gpt-4.1",
       "session-1 model=o3",
       "session-1 model=gpt-4.1",
     ]);
@@ -1141,7 +1140,6 @@ describe("GooseProcess", () => {
     ]);
     expect(process.turns.map((turn) => turn.text)).toEqual(["one", "three"]);
     expect(process.configured).toEqual([
-      "session-1 model=gpt-4.1",
       "session-1 thinking_effort=low",
       "session-1 thinking_effort=high",
     ]);
@@ -1182,7 +1180,6 @@ describe("GooseProcess", () => {
     });
     expect(process?.turns.map((turn) => turn.text)).toEqual(["one"]);
     expect(process?.configured).toEqual([
-      "session-1 model=o3",
       "session-1 thinking_effort=high",
       "session-1 model=gpt-4.1",
     ]);
@@ -1909,7 +1906,7 @@ describe("GooseProcess", () => {
       systemPrompt: "",
       choice: () => ({ provider: "openai", model: "gpt-4.1" }),
     });
-    const settled = session.send("one");
+    const settled = session.send("one", {}, "o3");
     await flush();
     expect(waiting()).toBe(1);
     session.interrupt();
@@ -1932,7 +1929,7 @@ describe("GooseProcess", () => {
       systemPrompt: "",
       choice: () => ({ provider: "openai", model: "gpt-4.1" }),
     });
-    const settled = session.send("one");
+    const settled = session.send("one", {}, "o3");
     await flush();
     expect(waiting()).toBe(1);
     const closing = goose.close(session);
@@ -2144,7 +2141,11 @@ it("drops a cancelled source after provider selection without cancelling ordinar
     choice: () => ({ provider: "openai", model: "gpt-4.1" }),
   });
   let current = true;
-  const cancelled = session.send("cancelled wake", { current: () => current });
+  const cancelled = session.send(
+    "cancelled wake",
+    { current: () => current },
+    "o3",
+  );
   await flush();
   expect(waiting()).toBe(1);
   current = false;

@@ -246,7 +246,11 @@ describe("a forwarded goose turn", () => {
   it("resumes the saved session it is given, never a new one", async () => {
     const started = vi.fn();
     const { fake, order, run } = setup(
-      { providers: [{ providerId: "databricks", defaultModel: "db-default" }] },
+      {
+        providers: [
+          { providerId: "databricks", configuredModel: "db-default" },
+        ],
+      },
       { load: "s-saved", started },
     );
     await expect(run()).resolves.toMatchObject({ ok: true });
@@ -270,7 +274,11 @@ describe("a forwarded goose turn", () => {
 
   it("puts a resumed session with no pick back on its provider's default model, whatever it was saved on", async () => {
     const { fake, run } = setup(
-      { providers: [{ providerId: "databricks", defaultModel: "db-default" }] },
+      {
+        providers: [
+          { providerId: "databricks", configuredModel: "db-default" },
+        ],
+      },
       { load: "s-saved" },
     );
     await expect(run()).resolves.toMatchObject({ ok: true });

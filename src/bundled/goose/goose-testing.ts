@@ -171,7 +171,6 @@ export function fakeSpawn(
   }> = {},
 ) {
   let defaults = options.defaults;
-  // Stored provider models are distinct from catalog defaultModel metadata.
   const providerModels = new Map<string, string>();
   if (defaults?.providerId && defaults.modelId)
     providerModels.set(defaults.providerId, defaults.modelId);
@@ -334,7 +333,7 @@ export function fakeSpawn(
           if (
             defaults &&
             !meta?.provider &&
-            !(defaults.providerId && defaults.modelId)
+            !(defaults.providerId && (meta?.model || defaults.modelId))
           )
             return send({
               jsonrpc: "2.0",
@@ -345,6 +344,8 @@ export function fakeSpawn(
               },
             });
           const sessionId = `session-${++sessions}`;
+          if (typeof meta?.model === "string")
+            models.set(sessionId, meta.model);
           const extensions = (meta?.enabledExtensions ?? []) as {
             server?: { url?: string };
           }[];
@@ -507,6 +508,9 @@ export function fakeSpawn(
           return reply(id, {
             entries: (options.providers ?? []).map((entry) => ({
               ...entry,
+              configuredModel:
+                providerModels.get(String(entry.providerId)) ??
+                entry.configuredModel,
               configured:
                 Boolean(entry.configured) ||
                 Boolean(options.saved?.get(String(entry.providerId))?.size),
@@ -515,19 +519,15 @@ export function fakeSpawn(
         case "_goose/unstable/config/read":
           return reply(id, {
             value:
-              params.key === "providers"
-                ? Object.fromEntries(
-                    [...providerModels].map(([id, model]) => [id, { model }]),
-                  )
-                : params.key === "GOOSE_DISABLE_SESSION_NAMING"
-                  ? (options.namingDisabled ?? null)
-                  : params.key === "DATABRICKS_MODEL_FILTER"
-                    ? (options.modelFilter ?? null)
-                    : options.config?.has(String(params.key))
-                      ? params.isSecret
-                        ? "********"
-                        : options.config.get(String(params.key))
-                      : null,
+              params.key === "GOOSE_DISABLE_SESSION_NAMING"
+                ? (options.namingDisabled ?? null)
+                : params.key === "DATABRICKS_MODEL_FILTER"
+                  ? (options.modelFilter ?? null)
+                  : options.config?.has(String(params.key))
+                    ? params.isSecret
+                      ? "********"
+                      : options.config.get(String(params.key))
+                    : null,
           });
         case "_goose/unstable/config/upsert":
         case "_goose/unstable/config/remove":

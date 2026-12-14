@@ -2509,6 +2509,29 @@ function ChannelWorkspace({
     messageLinkOffer(navigation)
       ? navigation
       : undefined;
+  // The selection when the inline sheet began holding its visit for pages.
+  // Choosing another tab meanwhile ends the offer, as it does a held tab's:
+  // the conversation stays mounted beneath that tab, so a late claim would
+  // otherwise navigate away from it. The sheet then draws behind the choice.
+  const inlineHold = useRef<{
+    offer: NonNullable<ReturnType<typeof messageLinkOffer>>;
+    from: TabSelection;
+  }>(undefined);
+  useLayoutEffect(() => {
+    const offer = messageLinkOffer(inlineLinkNavigation);
+    if (!offer || !holdsMessageLinkOffer(inlineLinkNavigation)) {
+      inlineHold.current = undefined;
+      return;
+    }
+    const held = inlineHold.current;
+    if (held?.offer !== offer) {
+      inlineHold.current = { offer, from: tabState.getSelection() };
+      return;
+    }
+    if (!choseSince(held.from, tabState.selection)) return;
+    inlineHold.current = undefined;
+    spendMessageLinkOffer(inlineLinkNavigation);
+  }, [inlineLinkNavigation, tabState.selection, tabState.getSelection]);
   // The inline thread's and the layer's openings and closings, as
   // transforms of the visit on screen (inline-address.ts).
   const dismissInline = (

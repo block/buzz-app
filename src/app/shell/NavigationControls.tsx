@@ -1,6 +1,8 @@
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
   Suspense,
+  useCallback,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -34,6 +36,35 @@ import {
   ContributionBoundary,
   contributionKey,
 } from "../../features/conversation/ContributionBoundary";
+
+export function createToolbarRoom() {
+  let snapshot = { available: 0, buttonWidth: 0 };
+  const listeners = new Set<() => void>();
+  return {
+    snapshot: () => snapshot,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    measure(available: number, buttonWidth: number) {
+      if (
+        snapshot.available === available &&
+        snapshot.buttonWidth === buttonWidth
+      )
+        return;
+      snapshot = { available, buttonWidth };
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+type FreezeSlots = () => () => void;
+
+function useFrozenSlots(open: boolean, freezeSlots: FreezeSlots) {
+  useLayoutEffect(() => {
+    if (open) return freezeSlots();
+  }, [open, freezeSlots]);
+}
 
 export function NavigationHistoryControls({
   navigation,
@@ -115,10 +146,13 @@ function ControlContent({
 
 function InlineControl({
   entry,
+  freezeSlots,
 }: {
   entry: RegisteredNavigationToolbarControl;
+  freezeSlots: FreezeSlots;
 }) {
   const [open, setOpen] = useState(false);
+  useFrozenSlots(open, freezeSlots);
   return (
     <PopoverRoot open={open} onOpenChange={setOpen}>
       <PopoverTrigger
@@ -127,7 +161,6 @@ function InlineControl({
             hint="familiar"
             variant="ghost"
             aria-label={entry.title}
-            aria-pressed={open}
             title={entry.title}
             icon={<ControlIcon entry={entry} />}
           />
@@ -146,16 +179,20 @@ const toolbarOrder = new Intl.Collator("en", { numeric: true });
 
 function OverflowControls({
   entries,
+  freezeSlots,
 }: {
   entries: readonly RegisteredNavigationToolbarControl[];
+  freezeSlots: FreezeSlots;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const [selected, setSelected] =
     useState<RegisteredNavigationToolbarControl>();
   const entry = selected && entries.includes(selected) ? selected : undefined;
+  const [menuOpen, setMenuOpen] = useState(false);
+  useFrozenSlots(menuOpen || !!entry, freezeSlots);
   return (
     <>
-      <MenuRoot modal={false}>
+      <MenuRoot modal={false} open={menuOpen} onOpenChange={setMenuOpen}>
         <MenuTrigger
           render={
             <IconButton
@@ -210,11 +247,11 @@ function OverflowControls({
 export function PluginNavigationControls({
   controls,
   ref,
-  slots,
+  room,
 }: {
   controls: NavigationToolbarService;
   ref?: Ref<HTMLDivElement> | undefined;
-  slots: number;
+  room: ReturnType<typeof createToolbarRoom>;
 }) {
   const snapshot = useSyncExternalStore(controls.subscribe, controls.snapshot);
   const entries = useMemo(
@@ -226,6 +263,28 @@ export function PluginNavigationControls({
       ),
     [snapshot],
   );
+  const { available, buttonWidth } = useSyncExternalStore(
+    room.subscribe,
+    room.snapshot,
+  );
+  const fitting = buttonWidth
+    ? Math.max(0, Math.floor(available / buttonWidth))
+    : 0;
+  const [frozen, setFrozen] = useState<{ slots: number; users: number }>();
+  const slots = frozen?.slots ?? fitting;
+  // A resize must not remove the trigger of an open popover or menu.
+  const freezeSlots = useCallback(() => {
+    setFrozen((current) => ({
+      slots: current?.slots ?? slots,
+      users: (current?.users ?? 0) + 1,
+    }));
+    return () =>
+      setFrozen((current) =>
+        current && current.users > 1
+          ? { ...current, users: current.users - 1 }
+          : undefined,
+      );
+  }, [slots]);
   if (entries.length === 0) return null;
   // Count the shared overflow trigger as a slot whenever any control needs it.
   const inline =
@@ -239,10 +298,17 @@ export function PluginNavigationControls({
       className="shell-plugin-navigation flex min-w-0 shrink-0 items-center"
     >
       {entries.slice(0, inline).map((entry) => (
-        <InlineControl key={contributionKey(entry)} entry={entry} />
+        <InlineControl
+          key={contributionKey(entry)}
+          entry={entry}
+          freezeSlots={freezeSlots}
+        />
       ))}
       {inline < entries.length && (
-        <OverflowControls entries={entries.slice(inline)} />
+        <OverflowControls
+          entries={entries.slice(inline)}
+          freezeSlots={freezeSlots}
+        />
       )}
     </div>
   );

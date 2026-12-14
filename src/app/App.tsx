@@ -1020,7 +1020,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
           workspaceRef={setWorkspaceElement}
           sidebar={sidebar}
           navigation={services.navigation}
-          navigationControls={services.navigationControls}
+          navigationToolbar={services.navigationToolbar}
           onCommunitySelect={selectCommunity}
           // A scoped Settings target selects its community on the way.
           onOpenTarget={(target) => void services.navigation.open(target)}

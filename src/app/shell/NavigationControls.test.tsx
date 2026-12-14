@@ -6,7 +6,10 @@ import { expect, it } from "vitest";
 import { NavigationToolbarService } from "../../features/navigation/toolbar";
 import { PluginRuntime } from "../../plugins/runtime";
 import type { PluginInfo } from "../../plugins/types";
-import { PluginNavigationControls } from "./NavigationControls";
+import {
+  createToolbarRoom,
+  PluginNavigationControls,
+} from "./NavigationControls";
 
 it("opens plugin panels inline or from overflow and retires disabled contributions", async () => {
   const root = new Context();
@@ -41,8 +44,10 @@ it("opens plugin panels inline or from overflow and retires disabled contributio
   const recent = plugin("tool-10", "Recently viewed");
   const broken = plugin("tool-2", "Broken plugin");
   const user = userEvent.setup();
-  const { rerender, unmount } = render(
-    <PluginNavigationControls controls={controls} slots={2} />,
+  const room = createToolbarRoom();
+  room.measure(64, 32);
+  const { unmount } = render(
+    <PluginNavigationControls controls={controls} room={room} />,
     { onCaughtError: () => {} },
   );
   try {
@@ -59,10 +64,16 @@ it("opens plugin panels inline or from overflow and retires disabled contributio
     expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
     await user.click(trigger);
     const panel = screen.getByRole("dialog", { name: recent.manifest.name });
-    await user.click(within(panel).getByRole("button", { name: "Done" }));
+    const done = within(panel).getByRole("button", { name: "Done" });
+    done.focus();
+    act(() => room.measure(32, 32));
+    expect(document.activeElement).toBe(done);
+    expect(screen.getByRole("button", { name: recent.manifest.name })).toBe(
+      trigger,
+    );
+    await user.click(done);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-    rerender(<PluginNavigationControls controls={controls} slots={1} />);
     const overflow = screen.getByRole("button", {
       name: "More plugin controls",
     });

@@ -358,9 +358,11 @@ it("explains an expired sign-in for an older auth that signs in interactively, t
   vi.spyOn(ClaudeAuth.prototype, "Settings", "get").mockReturnValue(undefined);
   const settings =
     "buzz://settings?section=agents&provider=buzz.claude-code%2Fclaude-code";
-  expect(pluginRuntime().explain(EXPIRED)).toBe(
-    `Claude Code's sign-in on this computer expired. Head to [Settings](${settings}) to sign in again.\n\nClaude said:\n> ${EXPIRED}`,
-  );
+  const report = pluginRuntime().explain(EXPIRED);
+  // The shared explanation for a sign-in: no key, no CLI, and Claude quoted.
+  expect(report).toContain(`[Settings](${settings}) to sign in`);
+  expect(report).not.toMatch(/key|CLI/i);
+  expect(report).toContain(`\n\nClaude said:\n> ${EXPIRED}`);
 });
 
 it("keeps an older auth's own explanation when it has no interactive sign-in", () => {
@@ -369,8 +371,11 @@ it("keeps an older auth's own explanation when it has no interactive sign-in", (
   const settings =
     "buzz://settings?section=agents&provider=buzz.claude-code%2Fclaude-code";
   const runtime = pluginRuntime();
-  expect(runtime.explain("Not logged in · Please run /login")).toBe(
-    `Add credentials in [Settings](${settings}).\n\nClaude said:\n> Not logged in · Please run /login`,
+  // The older auth's words, which are this file's, then Claude quoted.
+  const own = runtime.explain("Not logged in · Please run /login");
+  expect(own).toContain(`Add credentials in [Settings](${settings})`);
+  expect(own).toContain(
+    "\n\nClaude said:\n> Not logged in · Please run /login",
   );
   expect(runtime.explain(EXPIRED)).toBe(EXPIRED);
 });

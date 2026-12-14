@@ -19,6 +19,9 @@ const context = (recovery: ClaudeTurnRecovery): ClaudeTurnErrorContext => ({
   refusedByBuzz: (raw) => raw.includes(REFUSED),
 });
 const INTERACTIVE = context({ mode: "interactive" });
+/** An expired token as Anthropic refuses it: a failure to authenticate, in
+ * the words a refused key gets, though no key is involved. */
+const TOKEN_EXPIRED = `API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired. Please obtain a new token or refresh your existing token."}} · Please run /login`;
 
 it.each([
   [EXPIRED, "oauth-session-expired"],
@@ -37,24 +40,29 @@ it.each([
   ["Not logged in · Please run /login", "sign-in-required"],
   ["OAuth token has expired. Please run /login", "sign-in-required"],
   ["OAuth token has expired", "sign-in-required"],
+  // An expired token is refused as a key is: the expiry wins.
+  [TOKEN_EXPIRED, "sign-in-required"],
   ["Error: overloaded", "unknown"],
   ["OAuth session expired", "unknown"],
+  // Someone else's sign-in or token, and `/login` as a path.
   ["MCP server example: OAuth token expired, reconnecting", "unknown"],
+  ["MCP server example: OAuth token has expired", "unknown"],
+  ["gh: You are not logged into any GitHub hosts", "unknown"],
+  ["example-cli: not logged in to example.org", "unknown"],
   ["The request expired and could not be retried", "unknown"],
   ["fetch failed: https://example.org/login returned 503", "unknown"],
+  ["POST /login returned 503", "unknown"],
+  ["open /login/config.json", "unknown"],
 ] as const)("reads %j as %s", (raw, kind) => {
   expect(classifyClaudeTurnError(raw)).toBe(kind);
 });
 
 it("sends an interactive sign-in to Settings to sign in again, never to a key", () => {
-  const expired = explainClaudeTurnError(EXPIRED, INTERACTIVE);
-  expect(expired).toBe(
-    `Claude Code's sign-in on this computer expired. Head to [Settings](${settings}) to sign in again.`,
-  );
   const explanations = [
-    expired,
+    explainClaudeTurnError(EXPIRED, INTERACTIVE),
     explainClaudeTurnError("Invalid API key · Please run /login", INTERACTIVE),
     explainClaudeTurnError("Not logged in · Please run /login", INTERACTIVE),
+    explainClaudeTurnError(TOKEN_EXPIRED, INTERACTIVE),
     explainClaudeTurnError(REFUSED, INTERACTIVE),
   ];
   for (const explanation of explanations) {
@@ -64,6 +72,12 @@ it("sends an interactive sign-in to Settings to sign in again, never to a key", 
   expect(explainClaudeTurnError("Error: overloaded", INTERACTIVE)).toBe(
     undefined,
   );
+});
+
+it("never says a replaced API key fixes an expired token", () => {
+  expect(
+    explainClaudeTurnError(TOKEN_EXPIRED, context({ mode: "api-key" })),
+  ).not.toMatch(/rejected|replace/i);
 });
 
 it.each([

@@ -12,6 +12,7 @@ import {
 import { ProviderDialogActions } from "../../features/agents/ProviderDialogActions";
 // Claude's provider controls, New agent choices, and agent settings.
 import {
+  type ComponentType,
   Fragment,
   type ReactNode,
   useContext,
@@ -862,6 +863,17 @@ export function createTabs({
     );
   }
 
+  // A replacement `auth.tsx` written before `onSavingChange` has a ready
+  // form without it: that form still shows, its save untold.
+  const ReadyForm: ComponentType<{
+    setup: ClaudeSetup;
+    onSaved?: (() => void) | undefined;
+    onSavingChange?: ((saving: boolean) => void) | undefined;
+  }> = SignedIn;
+  /** Whether a sign-in begun in a ready provider dialog has yet to be shown
+   * ended: the dialog can go while it runs, and the next one says how. */
+  const signIns = { unshown: false };
+
   function ProviderDialogBody({ onClose }: { onClose(): void }) {
     const state = useSetupCatalog();
     const status = state.status;
@@ -875,13 +887,23 @@ export function createTabs({
     // Credentials pasted here, not an interactive sign-in.
     const keyEntry = !setup.auth.signIn;
     const again = !!setup.auth.signIn && status?.state === "ready";
-    // Whether this dialog has shown a sign-in of a Claude that read as ready:
-    // only then does it say how that ended, as nothing else tells its end
-    // from its start. A dialog opened later starts over.
-    const [signedInAgain, setSignedInAgain] = useState(false);
+    // Whether this dialog has shown a sign-in of a Claude that read as ready,
+    // or opened after one that no dialog saw end: only then does it say how
+    // that ended, as nothing else tells its end from its start. A dialog
+    // opened after that starts over.
+    const [signedInAgain, setSignedInAgain] = useState(signIns.unshown);
     if (reconnecting && again && !signedInAgain) setSignedInAgain(true);
     const ended =
       signedInAgain && ready && !state.running ? state.signIn : undefined;
+    const settled = !state.running && !state.checking;
+    useEffect(() => {
+      if (reconnecting && again) signIns.unshown = true;
+      else if (settled) signIns.unshown = false;
+    }, [reconnecting, again, settled]);
+    // A save from the ready-only form, which Sign in again waits for: the
+    // sign-in would hide the form over it, and the save's end would close
+    // the dialog over the sign-in.
+    const [saving, setSaving] = useState(false);
     const line =
       !status || state.checking
         ? "Checking Claude…"
@@ -997,10 +1019,15 @@ export function createTabs({
         {/* Kept through a routine check, so a paste or save goes on. Saving
             the key closes the dialog while the key is all it edits; once it
             has other settings, saving should leave it open. A sign-in hides
-            it, with what was typed, so nothing else is saved meanwhile. */}
+            it, with what was typed, so nothing else is saved meanwhile, and
+            waits for a save the form tells of. */}
         {status?.state === "ready" && (
           <div className="contents" hidden={reconnecting}>
-            <SignedIn setup={setup} onSaved={onClose} />
+            <ReadyForm
+              setup={setup}
+              onSaved={onClose}
+              onSavingChange={setSaving}
+            />
           </div>
         )}
         <ProviderDialogActions>
@@ -1025,7 +1052,9 @@ export function createTabs({
           {again && (
             <Button
               loading={reconnecting}
-              disabled={!reconnecting && (!!state.running || state.checking)}
+              disabled={
+                !reconnecting && (!!state.running || state.checking || saving)
+              }
               focusableWhenDisabled
               onClick={() => void setup.run("sign-in")}
             >

@@ -33,18 +33,26 @@ export type ClaudeTurnErrorContext = Readonly<{
 
 /** A sign-in that ran out and that Claude could not renew by itself. */
 const SESSION_EXPIRED = /OAuth session expired\b[^\n]*could not be refreshed/i;
+/** Claude's own token ran out. Only as Claude's statement: opening the error
+ * or a line of it, or as the message Anthropic refused it with. Mid-sentence
+ * it is someone else's token, such as an MCP server's. */
+const TOKEN_EXPIRED = /(?:^|["\n])\s*OAuth token has expired\b/i;
 /** Anthropic refused the credentials; turns end with "Invalid API key · Fix
  * external API key". */
 const REJECTED = /authentication_error|invalid x-api-key|invalid api key/i;
-/** Claude has nothing to authenticate with. `/login` counts only as an
- * instruction ("Please run /login"), never as part of a path or URL. */
-const SIGNED_OUT = /not logged in|(?:^|\s)\/login\b|OAuth token has expired/i;
+/** Claude has nothing to authenticate with: it says so, or says to run
+ * `/login`. Not "not logged into" or "not logged in to" something else, and
+ * not `/login` as a path or part of a URL. */
+const SIGNED_OUT = /\bnot logged in\b(?!\s+to\b)|\brun\s+\/login(?![\w/])/i;
 
 /** Which credential failure Claude's error reports. The most specific wins:
- * an expired session is also reported as a failure to authenticate. Anything
- * else is unknown, however much it mentions OAuth or expiry. */
+ * Anthropic refuses an expired session or token as a failure to
+ * authenticate, in the words a refused key gets, and no key replaces
+ * either. Anything else is unknown, however much it mentions OAuth or
+ * expiry. */
 export function classifyClaudeTurnError(raw: string): ClaudeTurnErrorKind {
   if (SESSION_EXPIRED.test(raw)) return "oauth-session-expired";
+  if (TOKEN_EXPIRED.test(raw)) return "sign-in-required";
   if (REJECTED.test(raw)) return "auth-rejected";
   if (SIGNED_OUT.test(raw)) return "sign-in-required";
   return "unknown";

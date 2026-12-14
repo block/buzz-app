@@ -113,7 +113,9 @@ export class ClaudeAuth {
   readonly attentionLabel = "Add Claude API key";
   /** Ends "Claude 2.1.0 …" while Claude cannot run. */
   readonly needs = "needs an Anthropic API key";
-  /** An interactive sign-in setup runs as its step, when there is one. */
+  /** An interactive sign-in setup runs as its step, when there is one. It
+   * must reject unless the person ended up signed in: setup reports one that
+   * resolves as a success and starts running sessions again for it. */
   readonly signIn: ((step: Step) => Promise<void>) | undefined = undefined;
   private saved: Promise<boolean> | undefined;
   /** The person's own setup, asked once until checked again. */
@@ -468,13 +470,16 @@ export function SignIn({
 }
 
 /** Claude's settings once it can run: replacing the key. `onSaved` follows
- * a saved key, so a surface can close. */
+ * a saved key, so a surface can close. `onSavingChange` tells of a save in
+ * flight, so a surface starts nothing else over it. */
 export function SignedIn({
   setup,
   onSaved,
+  onSavingChange,
 }: {
   setup: ClaudeSetup;
   onSaved?: (() => void) | undefined;
+  onSavingChange?: ((saving: boolean) => void) | undefined;
 }) {
   // Claude runs as the person set it up; there is no key to replace here.
   if (setup.auth.usesOwnSetup) return null;
@@ -483,7 +488,12 @@ export function SignedIn({
       <p className="m-0 text-body-sm text-subtle">
         Claude runs with your Anthropic API key.
       </p>
-      <KeyForm setup={setup} replace onSaved={onSaved} />
+      <KeyForm
+        setup={setup}
+        replace
+        onSaved={onSaved}
+        onSavingChange={onSavingChange}
+      />
     </div>
   );
 }

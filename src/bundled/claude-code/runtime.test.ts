@@ -2617,9 +2617,10 @@ it("says so in the thread when a turn fails", async () => {
   expect(settled).toBe(true);
   await expect(done).resolves.toMatchObject({ ok: false, error: expired });
   const report = published.find((event) => event.kind === 9);
-  expect(report?.content).toBe(
-    `⚠️ I couldn't finish that: Claude's connection on this computer expired. Use the Claude CLI to make sure your connection is working, then try again. Open [Settings](${settings}) to review your Claude setup.\n\nClaude said:\n> ${expired}`,
-  );
+  // Where to fix it, then Claude's words, once.
+  expect(report?.content).toContain(`[Settings](${settings})`);
+  expect(report?.content).toMatch(/\n\nClaude said:\n> .*$/);
+  expect(report?.content.split(expired)).toHaveLength(2);
   expect(report?.tags).toEqual([
     ["h", channel],
     ["e", mention.id, "", "reply"],

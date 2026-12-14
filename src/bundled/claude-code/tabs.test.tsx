@@ -3090,19 +3090,58 @@ it("keeps a failed sign-in's output in a ready dialog, to try again or cancel", 
 
 it("shows a sign-in still running when a ready dialog opens again", () =>
   interactively(async () => {
-    const { logins, view, open, again } = await readyDialog(OWN);
+    const { type, logins, view, open, again } = await readyDialog(OWN);
     const user = userEvent.setup();
     await user.click(again);
     await waitFor(() => expect(logins).toHaveLength(1));
     view.unmount();
-    open();
+    const reopened = open();
     // The same sign-in, with its code and Cancel, and how it ends.
     expect(await screen.findByLabelText("Sign-in code")).toBeVisible();
     expect(screen.getByRole("button", { name: "Cancel" })).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "Sign in again" }));
+    const againNow = screen.getByRole("button", { name: "Sign in again" });
+    await user.click(againNow);
     expect(logins).toHaveLength(1);
     act(() => logins[0]?.exit(0));
     expect(await screen.findByText(/Signed in again/)).toBeVisible();
+    // One that fails with no dialog open is shown by the next dialog.
+    await waitFor(() =>
+      expect(againNow).toHaveAttribute("aria-disabled", "false"),
+    );
+    await user.click(againNow);
+    await waitFor(() => expect(logins).toHaveLength(2));
+    reopened.unmount();
+    act(() => {
+      logins[1]?.say("The browser refused the sign-in.\n");
+      logins[1]?.exit(1);
+    });
+    await waitFor(() =>
+      expect(type.provider?.snapshot()).toEqual({ readiness: "ready" }),
+    );
+    open();
+    expect(await screen.findByText(/sign-in didn't finish/)).toBeVisible();
+    expect(screen.getByRole("log")).toHaveTextContent(
+      "The browser refused the sign-in.",
+    );
+  }));
+
+it("starts no sign-in over a save from the ready dialog's form", () =>
+  interactively(async () => {
+    const { logins, onClose, again } = await readyDialog();
+    let settle!: () => void;
+    nativeKey.save = () => new Promise<void>((resolve) => (settle = resolve));
+    const user = userEvent.setup();
+    await user.type(
+      screen.getByLabelText("Replace API key"),
+      "sk-ant-api03-new",
+    );
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(nativeKey.saves).toHaveLength(1));
+    expect(again).toHaveAttribute("aria-disabled", "true");
+    await user.click(again);
+    act(() => settle());
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(logins).toHaveLength(0);
   }));
 
 it("replaces the Claude waiting for a conversation after a sign-in that leaves Claude reading as ready", () =>

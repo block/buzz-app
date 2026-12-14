@@ -11,11 +11,9 @@
 //! Tauri's `on_navigation` callback carries only the URL, and Wry invokes it
 //! for subframes as well as the main frame on macOS and Linux. macOS wraps
 //! Wry's `WKNavigationDelegate` to check `targetFrame` pre-request, falling
-//! back to URL-only page blocking if wrapping fails. On Linux, because the
-//! `webkit2gtk` bindings do not expose WebKitGTK 2.56's
-//! `webkit_navigation_action_get_target_frame_info`, an unhandled page link
-//! always sends one GET and waits for response headers (or load failure) before
-//! cancelling pre-commit and opening the system browser.
+//! back to URL-only page blocking if wrapping fails. Linux keeps the URL-only
+//! page policy and has no `frame-src` allowlist because the `webkit2gtk`
+//! bindings do not expose the target frame.
 
 use tauri::plugin::{Builder, TauriPlugin};
 use tauri::Manager;
@@ -23,9 +21,7 @@ use tauri_plugin_opener::OpenerExt;
 use url::Url;
 
 pub(crate) fn init() -> TauriPlugin<tauri::Wry> {
-    let builder = Builder::new("app-navigation");
-    #[cfg(not(target_os = "linux"))]
-    let builder = builder.on_navigation(|webview, url| {
+    let builder = Builder::new("app-navigation").on_navigation(|webview, url| {
         #[cfg(target_os = "macos")]
         if !macos::fallback_active() {
             return true;
@@ -43,18 +39,6 @@ pub(crate) fn init() -> TauriPlugin<tauri::Wry> {
         let app = webview.app_handle().clone();
         if let Err(error) = webview.with_webview(move |platform| {
             macos::install(&platform, development, move |url| {
-                open_in_browser(&app, url);
-            });
-        }) {
-            eprintln!("Could not install app navigation guard: {error}");
-        }
-    });
-    #[cfg(target_os = "linux")]
-    let builder = builder.on_webview_ready(|webview| {
-        let development = development_origin(&webview);
-        let app = webview.app_handle().clone();
-        if let Err(error) = webview.with_webview(move |platform| {
-            linux::install(&platform, development, move |url| {
                 open_in_browser(&app, url);
             });
         }) {
@@ -83,10 +67,7 @@ fn open_in_browser(app: &tauri::AppHandle<tauri::Wry>, url: &str) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NavigationTarget {
     Page,
-    #[cfg_attr(
-        not(any(target_os = "macos", target_os = "linux", test)),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
     Subframe,
 }
 
@@ -108,96 +89,6 @@ fn stays_in_app(url: &Url, development: Option<&Url>) -> bool {
     // Windows serves the app from `http(s)://tauri.localhost`.
     (url.host_str() == Some("tauri.localhost") && url.port().is_none())
         || development.is_some_and(|development| development.origin() == url.origin())
-}
-
-#[cfg(target_os = "linux")]
-mod linux {
-    use std::rc::Rc;
-
-    use url::Url;
-    use webkit2gtk::glib::object::Cast;
-    use webkit2gtk::{
-        NavigationPolicyDecision, NavigationPolicyDecisionExt, PolicyDecisionExt,
-        PolicyDecisionType, PolicyError, ResponsePolicyDecision, ResponsePolicyDecisionExt,
-        URIRequestExt, WebViewExt,
-    };
-
-    use super::{allows_navigation, NavigationTarget};
-
-    pub(super) fn install(
-        platform: &tauri::webview::PlatformWebview,
-        development: Option<Url>,
-        open_external: impl Fn(&str) + 'static,
-    ) {
-        let webview = platform.inner();
-        let open_external = Rc::new(open_external);
-
-        {
-            let open_external = Rc::clone(&open_external);
-            let development = development.clone();
-            webview.connect_decide_policy(move |_wv, decision, policy_type| match policy_type {
-                PolicyDecisionType::NewWindowAction => {
-                    let Some(nav) = decision.dynamic_cast_ref::<NavigationPolicyDecision>() else {
-                        return false;
-                    };
-                    let Some(url) = nav
-                        .navigation_action()
-                        .and_then(|action| action.request())
-                        .and_then(|request| request.uri())
-                        .and_then(|raw| Url::parse(raw.as_str()).ok())
-                    else {
-                        return false;
-                    };
-                    if allows_navigation(&url, development.as_ref(), NavigationTarget::Page) {
-                        return false;
-                    }
-                    decision.ignore();
-                    open_external(url.as_str());
-                    true
-                }
-                PolicyDecisionType::Response => {
-                    let Some(resp) = decision.dynamic_cast_ref::<ResponsePolicyDecision>() else {
-                        return false;
-                    };
-                    let Some(url) = resp
-                        .request()
-                        .and_then(|request| request.uri())
-                        .and_then(|raw| Url::parse(raw.as_str()).ok())
-                    else {
-                        return false;
-                    };
-                    let target = if resp.is_main_frame_main_resource() {
-                        NavigationTarget::Page
-                    } else {
-                        NavigationTarget::Subframe
-                    };
-                    if allows_navigation(&url, development.as_ref(), target) {
-                        return false;
-                    }
-                    decision.ignore();
-                    open_external(url.as_str());
-                    true
-                }
-                _ => false,
-            });
-        }
-
-        webview.connect_load_failed(move |_wv, _event, failing_uri, error| {
-            // `decision.ignore()` above interrupts the load with this error, and
-            // WebKitGTK's default handler shows no error page for it.
-            if error.matches(PolicyError::FrameLoadInterruptedByPolicyChange) {
-                return false;
-            }
-            let Ok(failing_url) = Url::parse(failing_uri) else {
-                return false;
-            };
-            if allows_navigation(&failing_url, development.as_ref(), NavigationTarget::Page) {
-                return false;
-            }
-            open_external(failing_url.as_str());
-            true
-        });
-    }
 }
 
 #[cfg(target_os = "macos")]

@@ -18,19 +18,23 @@ const parseCsp = (policy) => {
   return directives;
 };
 
-it("pins Windows CSP to the base policy minus frame-src", () => {
-  const base = parseCsp(
-    readJson("../../src-tauri/tauri.conf.json").app?.security?.csp,
-  );
-  const windows = parseCsp(
-    readJson("../../src-tauri/tauri.windows.conf.json").app?.security?.csp,
-  );
+it.each([
+  ["Windows", "../../src-tauri/tauri.windows.conf.json"],
+  ["Linux", "../../src-tauri/tauri.linux.conf.json"],
+])(
+  "pins %s CSP to the base policy minus frame-src",
+  (_platform, configPath) => {
+    const base = parseCsp(
+      readJson("../../src-tauri/tauri.conf.json").app?.security?.csp,
+    );
+    const override = parseCsp(readJson(configPath).app?.security?.csp);
 
-  expect(base.get("frame-src")).toEqual(
-    new Set(["'self'", "https://block.github.io/buzz/embed/"]),
-  );
-  expect(windows.has("frame-src")).toBe(false);
+    expect(base.get("frame-src")).toEqual(
+      new Set(["'self'", "https://block.github.io/buzz/embed/"]),
+    );
+    expect(override.has("frame-src")).toBe(false);
 
-  base.delete("frame-src");
-  expect(windows).toEqual(base);
-});
+    base.delete("frame-src");
+    expect(override).toEqual(base);
+  },
+);

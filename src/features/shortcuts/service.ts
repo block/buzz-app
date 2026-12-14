@@ -1,4 +1,5 @@
 // FOUNDATION: One dispatcher; plugin readiness/lifetime remain owned by Cordis.
+import { formatBinding, type FormattedBinding } from "./format";
 import { TERMINAL_KEY_EVENT } from "./terminal-key-event";
 import { Service, type Context } from "@deepseek-ai/cordis";
 import {
@@ -30,6 +31,9 @@ export type HostShortcut = NormalizedShortcut &
   Readonly<{ local: boolean }>;
 export type Shortcuts = {
   register(shortcut: Shortcut): void;
+  /** Effective first binding of the calling plugin's own shortcut. */
+  hint?(id: string): FormattedBinding | undefined;
+  subscribeBindings?(listener: () => void): () => void;
   snapshot(): readonly RegisteredShortcut[];
   subscribe(listener: () => void): () => void;
   /** Observes ordinary Reload Buzz without consuming it; absent on older hosts. */
@@ -39,6 +43,7 @@ export type Shortcuts = {
 export type BindingOverrides = {
   /** A stored override is a nonempty alias list; anything else means the default. */
   resolve(key: string): readonly KeyBinding[] | undefined;
+  subscribe?(listener: () => void): () => void;
 };
 declare module "@deepseek-ai/cordis" {
   interface Context {
@@ -69,10 +74,10 @@ function eligibleIn(
     return false;
   }
 }
-function runShortcut(shortcut: Shortcut) {
+function runShortcut(shortcut: Shortcut, event?: KeyboardEvent) {
   try {
-    void Promise.resolve(shortcut.run()).catch((error) =>
-      console.error(`Shortcut failed: ${shortcut.id}`, error),
+    void Promise.resolve(event ? shortcut.run(event) : shortcut.run()).catch(
+      (error) => console.error(`Shortcut failed: ${shortcut.id}`, error),
     );
   } catch (error) {
     console.error(`Shortcut failed: ${shortcut.id}`, error);
@@ -107,6 +112,11 @@ export class ShortcutsService extends Service implements Shortcuts {
       const override = overrides?.resolve(key);
       return isBindingList(override) ? override : shortcut.binding;
     };
+    this.formatShortcut = (shortcut, key) => {
+      const binding = bindingsFor(shortcut, key)[0];
+      return binding && formatBinding(binding, apple);
+    };
+    this.bindingOverrides = overrides;
     const dispatch = (event: KeyboardEvent) => {
       if (
         event.defaultPrevented ||
@@ -164,7 +174,7 @@ export class ShortcutsService extends Service implements Shortcuts {
       if (!shortcut) return;
       event.preventDefault();
       if (event.repeat && !shortcut.repeat) return;
-      runShortcut(shortcut);
+      runShortcut(shortcut, reserved ? undefined : event);
     };
     const modalOpen = (): Modal => {
       if (!host?.document.querySelector(MODAL)) return false;
@@ -205,6 +215,31 @@ export class ShortcutsService extends Service implements Shortcuts {
   }
   /** Host composition only: runs a host shortcut if it is eligible now. */
   readonly runHost: (id: string) => boolean;
+  private readonly formatShortcut: (
+    shortcut: NormalizedShortcut,
+    key: string,
+  ) => FormattedBinding | undefined;
+  private readonly bindingOverrides: BindingOverrides | undefined;
+  subscribeBindings(listener: () => void) {
+    const overrides = this.bindingOverrides;
+    if (!overrides?.subscribe) return () => {};
+    const stop = this.ctx.effect(
+      () => overrides.subscribe?.(listener) ?? (() => {}),
+    );
+    return () => void stop();
+  }
+  hint(id: string) {
+    const owner = this.ctx.pluginOwner;
+    const shortcut = this.contributions
+      .snapshot()
+      .find(
+        (entry) =>
+          entry.pluginId === owner?.id &&
+          entry.revision === owner.revision &&
+          entry.id === id,
+      );
+    return shortcut && this.formatShortcut(shortcut, shortcut.key);
+  }
   snapshot = () => this.contributions.snapshot();
   subscribe = (listener: () => void) => this.contributions.subscribe(listener);
   register(shortcut: Shortcut) {

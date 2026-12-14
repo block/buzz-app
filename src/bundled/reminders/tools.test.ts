@@ -39,7 +39,7 @@ const edit = (content: string, createdAt: number, key = agentKey) =>
 const link = (channel = "c") =>
   `buzz://message?channel=${channel}&id=${message.id}`;
 
-function reminders() {
+function reminders(publish: (event: RelayEvent) => Promise<void>) {
   return createReminders({
     viewer: owner,
     signal: new AbortController().signal,
@@ -63,7 +63,7 @@ function reminders() {
         }) as unknown as RelayEvent,
     },
     query: async () => [],
-    publish: async () => {},
+    publish,
   });
 }
 
@@ -72,11 +72,13 @@ function setup(
   query: (
     channels: Record<string, unknown>[],
   ) => Promise<unknown[]> = async () => [message],
+  publish: (event: RelayEvent) => Promise<void> = async () => {},
 ) {
-  const model = reminders();
+  const model = reminders(publish);
   // The owner's app has loaded Saved by the time the agent asks.
   const loaded = model.recover();
   const list = model.capability;
+  const turn = new AbortController();
   const channels: Record<string, unknown>[] = [
     { id: "chat", visibility: "private", members: [owner, agent] },
     {
@@ -117,6 +119,7 @@ function setup(
     pubkey: agent,
     key: agent,
     relayAuthor,
+    signal: turn.signal,
     query: () => query(channels),
   } as unknown as BuzzClient;
   const save = async (args: Record<string, unknown>, channel = "chat") => {
@@ -124,7 +127,7 @@ function setup(
     const reply = await tool.call(client, { channel }, args);
     return JSON.parse(String(reply));
   };
-  return { model, list, save };
+  return { model, list, save, stop: () => turn.abort() };
 }
 
 beforeEach(() => {
@@ -237,4 +240,31 @@ it("waits for the whole Saved list before saving a message, so it can't save a t
   expect(list.snapshot().reminders).toMatchObject([
     { note: "Send the update" },
   ]);
+});
+
+it("publishes nothing after Stop, even from an edit queued behind the owner's", async () => {
+  const published: string[] = [];
+  let hold: Promise<void> | undefined;
+  let release = () => {};
+  const { list, save, stop } = setup(undefined, async (event) => {
+    await hold;
+    published.push(JSON.parse(event.content).status);
+  });
+  await save({ message_url: link() });
+  const [item] = list.snapshot().reminders;
+
+  // The owner marks it done; that write is still publishing when the agent
+  // queues a due time behind it, and then the owner presses Stop.
+  hold = new Promise((resolve) => {
+    release = resolve;
+  });
+  const done = list.complete(item?.id ?? "");
+  const queued = save({ message_url: link(), due_at: 120 });
+  await vi.advanceTimersByTimeAsync(0);
+  stop();
+  release();
+  await done;
+  await expect(queued).rejects.toThrow();
+  expect(published).toEqual(["pending", "done"]);
+  expect(list.snapshot().reminders).toMatchObject([{ status: "done" }]);
 });

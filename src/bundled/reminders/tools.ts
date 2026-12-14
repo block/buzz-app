@@ -4,7 +4,11 @@ import { messagePreview } from "../../features/notifications/content";
 import { hasEventProof, type RelayEvent } from "../../features/relay/events";
 import { channelRowChannel, hasMember } from "../../features/relay/membership";
 import type { ChannelSummary } from "../../features/relay/contracts";
-import type { ReminderTarget, Reminders } from "../../features/relay/reminders";
+import type {
+  ReminderTarget,
+  Reminders,
+  WriteGuard,
+} from "../../features/relay/reminders";
 import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
 import {
@@ -150,28 +154,34 @@ export function savedItemAddTool(
         };
       }
 
-      signal?.throwIfAborted();
-      const latest = current();
-      if (
-        latest?.status !== "ready" ||
-        latest.session !== session ||
-        latest.viewer !== owner
-      )
-        throw new Error(
-          "Your owner's Buzz community changed. Ask in the current chat and try again.",
-        );
-      // Members, and the owner's access to the linked channel, may have
-      // changed while the message was read.
-      assertPrivateChat();
-      if (target && !ownerReads(channelOf(session, target.channelId), owner))
-        throw new Error("Your owner cannot access that message's channel.");
+      // Stop, the community, members and the owner's access to the linked
+      // channel can all change while the message is read or an edit waits
+      // behind the owner's own, so each write checks them again before it
+      // signs and before it publishes.
+      const linked = target;
+      const guard = () => {
+        signal?.throwIfAborted();
+        const latest = current();
+        if (
+          latest?.status !== "ready" ||
+          latest.session !== session ||
+          latest.viewer !== owner
+        )
+          throw new Error(
+            "Your owner's Buzz community changed. Ask in the current chat and try again.",
+          );
+        assertPrivateChat();
+        if (linked && !ownerReads(channelOf(session, linked.channelId), owner))
+          throw new Error("Your owner cannot access that message's channel.");
+      };
+      guard();
       const status = await save(
         reminders,
         target,
         dueAt as number | undefined,
         note as string | undefined,
         label as string | undefined,
-        signal,
+        guard,
       );
       return JSON.stringify({
         status,
@@ -238,9 +248,9 @@ async function save(
   notBefore: number | undefined,
   note: string | undefined,
   label: string | undefined,
-  signal: AbortSignal | undefined,
+  guard: WriteGuard,
 ) {
-  const create = () => reminders.create(target, notBefore, note, label);
+  const create = () => reminders.create(target, notBefore, note, label, guard);
   if (!target) {
     await create();
     return "saved";
@@ -271,12 +281,10 @@ async function save(
       "That message is already in Saved, which keeps one item per message. Save the note without the link.",
     );
   for (const id of ids) {
-    signal?.throwIfAborted();
     // A due time reopens a done or dismissed item in the same write.
-    if (notBefore !== undefined) await reminders.snooze(id, notBefore);
-    else if (id === closed) await reminders.restore(id);
-    signal?.throwIfAborted();
-    if (label !== undefined) await reminders.relabel(id, label);
+    if (notBefore !== undefined) await reminders.snooze(id, notBefore, guard);
+    else if (id === closed) await reminders.restore(id, guard);
+    if (label !== undefined) await reminders.relabel(id, label, guard);
   }
   return "updated";
 }

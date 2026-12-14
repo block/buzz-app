@@ -75,7 +75,15 @@ function openLinkToBuzzHref(
   href: string,
   communityOrigin: string | undefined,
 ): string | null {
-  if (!communityOrigin || href.length > 32768) return null;
+  // `URL` drops tabs and newlines before resolving dot segments, so they could
+  // make the raw path read differently than the URL that actually opens.
+  if (
+    !communityOrigin ||
+    href.length > 32768 ||
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: rejecting them is the point.
+    /[\u0000-\u001f\u007f\s#]/.test(href)
+  )
+    return null;
   const expectedOrigin = normalizedOrigin(communityOrigin);
   if (!expectedOrigin) return null;
   let url: URL;
@@ -94,10 +102,10 @@ function openLinkToBuzzHref(
     return null;
   // Read the raw path so dot-segment or backslash normalization cannot smuggle
   // a non-canonical path past the `/open/` prefix check.
-  const raw = /^https:\/\/[^/?#\\]+(\/[^?#\\]*)(?:\?|$)/i.exec(href);
+  const raw = /^https:\/\/[^/?#\\@]+(\/[^?#\\]*)(?:\?|$)/i.exec(href);
   if (!raw) return null;
   const rawPath = raw[1] ?? "";
-  if (!rawPath.startsWith(OPEN_PREFIX)) return null;
+  if (!rawPath.startsWith(OPEN_PREFIX) || url.pathname !== rawPath) return null;
   const rest = rawPath.slice(OPEN_PREFIX.length);
   const [host = "", ...segments] = rest.split("/");
   if (!OPEN_NAVIGATION_HOSTS.has(host)) return null;

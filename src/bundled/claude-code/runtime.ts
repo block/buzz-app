@@ -2467,6 +2467,7 @@ export class ClaudeRuntime {
           handle &&
           appClient(handle, {
             attentionSession: conversation,
+            workspaceContext: conversation === COMMUNITY_SESSION ? {} : context,
             // Each message it posts carries its session's context size.
             contextTokens: () => contextTokens,
             // Its PreToolUse hook reviews every tool, Buzz's included.

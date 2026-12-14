@@ -505,14 +505,13 @@ ctx.conversation.registerGutterMark?.({
 Among active matching contributions, the lowest contribution key
 (`pluginId/id`) wins, regardless of activation order. The viewer must choose
 **Gutter marks** in the channel menu; contributions do not make other messages eligible.
-Single marks and each hover row show the kind badge. `open` runs when the
-viewer clicks a single mark, clicks a hover row, or clicks a title line in the
-expanded tray. Return `true` after opening the destination. Other results, or
-a thrown error, fall back to the host: a single mark expands (a
-Command/Control-click opens its thread), and rows open their thread. Marks
-for several threads always expand. Reply and the reply count always open the
-host thread. Without a matching
-contribution, the host uses its thread badge and thread destination.
+Single marks and each hover row show the kind badge. A plain click or Enter
+on any mark, single or not, expands it. `open` runs when the viewer clicks a
+hover row, clicks a title line in the expanded tray, or Command/Control-clicks
+a single mark. Return `true` after opening the destination. Other results, or
+a thrown error, open the host thread. Reply and the reply count always open
+the host thread. Without a matching contribution, the host uses its thread
+badge and thread destination.
 
 Ship your own artwork for `badge`, such as an inline `svg` drawn in
 `currentColor` at `1em`, as you do for other icons. The host doesn't supply

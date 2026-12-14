@@ -23,30 +23,30 @@ vi.mock("@tauri-apps/api/core", () => ({
   isTauri: () => true,
   invoke: vi.fn(),
 }));
-/** A build's replacement `auth.tsx` from before turn errors were shared: no
- * `turnRecovery`, and its own explanation, which misses an expired session.
- * `signIn` makes it one that signs in interactively. */
-const older = vi.hoisted(() => ({ auth: false, signIn: false }));
+/** `auth` makes `ClaudeAuth` one without `turnRecovery`, with its own
+ * explanation, which misses an expired session. `signIn` makes it one that
+ * signs in interactively. */
+const custom = vi.hoisted(() => ({ auth: false, signIn: false }));
 vi.mock("./auth", async (actual) => {
   const real = await actual<typeof import("./auth")>();
   class ClaudeAuth extends real.ClaudeAuth {
-    override readonly signIn = older.signIn ? async () => {} : undefined;
+    override readonly signIn = custom.signIn ? async () => {} : undefined;
     override explainTurn(error: string, settings: string) {
-      if (!older.auth) return super.explainTurn(error, settings);
+      if (!custom.auth) return super.explainTurn(error, settings);
       return /not logged in/i.test(error)
         ? `Add credentials in [Settings](${settings}).`
         : error;
     }
   }
-  // Hidden rather than overridden: this file also typechecks beside an auth
-  // that has no such getter.
+  // Hidden rather than overridden: an override would need the getter in
+  // `ClaudeAuth`'s type.
   const policy = Object.getOwnPropertyDescriptor(
     real.ClaudeAuth.prototype,
     "turnRecovery",
   );
   Object.defineProperty(ClaudeAuth.prototype, "turnRecovery", {
     get(this: object): unknown {
-      return older.auth ? undefined : policy?.get?.call(this);
+      return custom.auth ? undefined : policy?.get?.call(this);
     },
   });
   return { ...real, ClaudeAuth };
@@ -64,7 +64,7 @@ vi.mock("./runtime", async (original) => {
 });
 afterEach(() => {
   vi.restoreAllMocks();
-  Object.assign(older, { auth: false, signIn: false });
+  Object.assign(custom, { auth: false, signIn: false });
 });
 
 it.each([true, false])(
@@ -353,8 +353,8 @@ it.each([true, false])(
   },
 );
 
-it("explains an expired sign-in for an older auth that signs in interactively, though its own explanation misses it", () => {
-  Object.assign(older, { auth: true, signIn: true });
+it("explains an expired sign-in for an auth without turnRecovery that signs in interactively, though its own explanation misses it", () => {
+  Object.assign(custom, { auth: true, signIn: true });
   vi.spyOn(ClaudeAuth.prototype, "Settings", "get").mockReturnValue(undefined);
   const settings =
     "buzz://settings?section=agents&provider=buzz.claude-code%2Fclaude-code";
@@ -365,13 +365,13 @@ it("explains an expired sign-in for an older auth that signs in interactively, t
   expect(report).toContain(`\n\nClaude said:\n> ${EXPIRED}`);
 });
 
-it("keeps an older auth's own explanation when it has no interactive sign-in", () => {
-  older.auth = true;
+it("keeps the own explanation of an auth with neither turnRecovery nor an interactive sign-in", () => {
+  custom.auth = true;
   vi.spyOn(ClaudeAuth.prototype, "Settings", "get").mockReturnValue(undefined);
   const settings =
     "buzz://settings?section=agents&provider=buzz.claude-code%2Fclaude-code";
   const runtime = pluginRuntime();
-  // The older auth's words, which are this file's, then Claude quoted.
+  // That auth's own words, which are this file's, then Claude quoted.
   const own = runtime.explain("Not logged in · Please run /login");
   expect(own).toContain(`Add credentials in [Settings](${settings})`);
   expect(own).toContain(

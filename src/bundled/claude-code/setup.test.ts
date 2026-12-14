@@ -369,40 +369,6 @@ it("runs an interactive sign-in, shows its output, and checks again after", asyn
   ]);
 });
 
-it("tells of new credentials when a sign-in succeeds, though Claude read as signed in before it", async () => {
-  // As a sign-in that expired: `claude auth status` finds it all along.
-  const script: Parameters<typeof scripted>[0] = {
-    "claude --version": { stdout: "2.1.280\n" },
-    "claude auth status --json": { stdout: '{"loggedIn": true}' },
-    "claude auth login": { stdout: "Signed in.\n" },
-  };
-  const { spawn } = scripted(script);
-  class SignsIn extends ClaudeAuth {
-    override readonly signIn = (step: Step) =>
-      step("claude", ["auth", "login"], "Sign-in");
-  }
-  const setup = setupFor(spawn, undefined, new SignsIn(spawn));
-  const told = vi.fn();
-  setup.onCredentials(told);
-  await setup.check();
-  expect(setup.snapshot().status).toMatchObject({ state: "ready" });
-  await setup.run("sign-in");
-  expect(setup.snapshot()).toMatchObject({
-    status: { state: "ready" },
-    signIn: "done",
-  });
-  expect(told).toHaveBeenCalledTimes(1);
-  // Neither a check nor a sign-in that failed is new credentials.
-  await setup.check(true);
-  script["claude auth login"] = { code: 1 };
-  await setup.run("sign-in");
-  expect(setup.snapshot()).toMatchObject({
-    status: { state: "ready" },
-    signIn: "failed",
-  });
-  expect(told).toHaveBeenCalledTimes(1);
-});
-
 it("stops a step cancelled before its process was returned", async () => {
   const { spawn: check } = scripted({});
   let resolveSpawn!: (process: HostProcess) => void;

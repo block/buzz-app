@@ -1,8 +1,8 @@
 // What a failed Claude turn's report says when the failure is about
 // credentials: which of Claude's errors those are, and how the person
-// recovers, in Markdown. Builds can replace `auth.tsx`, so none of this lives
-// there: every way of authenticating gets the same recognition, and says only
-// how its credentials are recovered (`ClaudeTurnRecovery`). Security reviews'
+// recovers, in Markdown. None of this lives in `auth.tsx`: every way of
+// authenticating gets the same recognition, and says only how its
+// credentials are recovered (`ClaudeTurnRecovery`). Security reviews'
 // failures are not turns' and stay with `ClaudeAuth.explain`.
 import { withProviderWords } from "../../features/agents/failure-words";
 
@@ -14,7 +14,7 @@ export type ClaudeTurnErrorKind =
   | "sign-in-required"
   | "unknown";
 
-/** How this build's Claude credentials are recovered, as last known:
+/** How Claude's credentials are recovered, as last known:
  * `interactive` signs in again in setup; `own-setup` is the person's own
  * Claude setup, fixed with the Claude CLI, beside a saved API key or not;
  * `api-key` is a key added or replaced in setup. */

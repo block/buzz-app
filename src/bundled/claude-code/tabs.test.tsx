@@ -130,8 +130,8 @@ vi.mock("./auth", async (actual) => {
       : undefined;
   }
   type SignInProps = Parameters<typeof real.SignIn>[0];
-  /** Such a build's own ask: no key, and while its sign-in runs, the code
-   * the browser may give, sent to the step. */
+  /** An interactive sign-in's own ask: no key, and while its sign-in runs,
+   * the code the browser may give, sent to the step. */
   function Code({ setup }: Pick<SignInProps, "setup">) {
     const state = useSyncExternalStore(setup.subscribe, setup.snapshot);
     const [code, setCode] = useState("");
@@ -2989,8 +2989,8 @@ it("restores pending sign-in controls after unmount and can cancel and retry", a
   }
 });
 
-/** As a build that signs in interactively, whose sign-in is a process the
- * test ends. */
+/** With an auth that signs in interactively, whose sign-in is a process
+ * the test ends. */
 async function interactively(work: () => Promise<void>) {
   interactive.signIn = true;
   interactive.process = true;
@@ -3144,30 +3144,42 @@ it("starts no sign-in over a save from the ready dialog's form", () =>
     expect(logins).toHaveLength(0);
   }));
 
-it("replaces the Claude waiting for a conversation after a sign-in that leaves Claude reading as ready", () =>
+it("replaces the Claude waiting for a conversation after a sign-in that leaves Claude reading as ready, and keeps it after one that fails", () =>
   interactively(async () => {
     const { spawn, logins, agentsChanged, again } = await readyDialog({
       ...OWN,
       running: [agent()],
     });
-    /** Each Claude started ahead of need for the agent's next conversation;
-     * a model listing (`--safe-mode`) is not one. */
+    /** The index of each Claude started ahead of need for the agent's next
+     * conversation; a model listing (`--safe-mode`) is not one. */
     const waiting = () =>
-      spawn.mock.results.filter((_, index) => {
-        const args = spawn.mock.calls[index]?.[1]?.args ?? [];
-        return args.includes("stream-json") && !args.includes("--safe-mode");
+      spawn.mock.calls.flatMap(([, options], index) => {
+        const args = options?.args ?? [];
+        return args.includes("stream-json") && !args.includes("--safe-mode")
+          ? [index]
+          : [];
       });
     await waitFor(() => expect(waiting()).toHaveLength(1));
-    const first = await waiting()[0]?.value;
+    const first = await spawn.mock.results[waiting()[0] ?? -1]?.value;
     const user = userEvent.setup();
+    // A sign-in that fails leaves the Claude that was waiting.
     await user.click(again);
     await waitFor(() => expect(logins).toHaveLength(1));
-    act(() => logins[0]?.exit(0));
+    act(() => logins[0]?.exit(1));
+    expect(await screen.findByText(/sign-in didn't finish/)).toBeVisible();
+    agentsChanged();
+    await waitFor(() => expect(again).toBeEnabled());
+    const signingIn = spawn.mock.calls.length;
+    await user.click(again);
+    await waitFor(() => expect(logins).toHaveLength(2));
+    act(() => logins[1]?.exit(0));
     expect(await screen.findByText(/Signed in again/)).toBeVisible();
     // It started with the sign-in that was replaced, which nothing in
-    // Claude's status shows: the agents' next change starts another.
+    // Claude's status shows: the agents' next change starts another, and
+    // only now.
     agentsChanged();
     await waitFor(() => expect(waiting()).toHaveLength(2));
+    expect(waiting()[1]).toBeGreaterThan(signingIn);
     await expect(first?.exited).resolves.toBeNull();
   }));
 

@@ -292,10 +292,10 @@ export const apply: PluginModule["apply"] = (ctx) => {
   // The plugin explains them itself, asking authentication only how its
   // credentials are recovered, and each time: the answer changes with setup.
   runtime.explain = (error) => {
-    // A replacement `auth.tsx` written before `turnRecovery` has none. One
-    // that signs in interactively (`signIn`) recovers by signing in again.
-    // Any other keeps its own explanation, whose credentials Buzz can't
-    // guess, until it says how they are recovered.
+    // A `ClaudeAuth` without `turnRecovery` that signs in interactively
+    // (`signIn`) recovers by signing in again. Any other keeps its own
+    // explanation (`explainTurn`): Buzz can't guess how its credentials are
+    // recovered.
     const auth: {
       turnRecovery?: ClaudeTurnRecovery;
       signIn?: unknown;

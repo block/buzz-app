@@ -863,8 +863,8 @@ export function createTabs({
     );
   }
 
-  // A replacement `auth.tsx` written before `onSavingChange` has a ready
-  // form without it: that form still shows, its save untold.
+  // `onSavingChange` is optional: a ready form without it still shows, its
+  // save untold.
   const ReadyForm: ComponentType<{
     setup: ClaudeSetup;
     onSaved?: (() => void) | undefined;
@@ -878,7 +878,7 @@ export function createTabs({
     const state = useSetupCatalog();
     const status = state.status;
     // A sign-in takes the dialog over even while Claude reads as ready: one
-    // whose sign-in expired still reads as signed in, so a build that signs
+    // whose sign-in expired still reads as signed in, so an auth that signs
     // in interactively (`auth.signIn`) offers Sign in again there.
     const reconnecting = state.running === "sign-in";
     const ready = status?.state === "ready" && !state.checking && !reconnecting;

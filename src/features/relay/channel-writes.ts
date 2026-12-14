@@ -337,15 +337,21 @@ export function createChannelWrites(
       reject: (error: DOMException) => void;
     };
   };
-  /** The reader and these batches belong to one relay session. */
+  /** The reader and these batches belong to one relay session. A read is
+   * keyed by the channel and by who signs its roster (NIP-MA: its membership
+   * authority, else the relay). */
   const rosterReads = new Map<string, RosterRead>();
   /** A strong roster read that starts after this call. A read already in
    * flight started too early to count, so callers that arrive during it
    * share the next read instead of each starting their own. */
-  function strongRoster(id: string, author: string): Promise<Roster> {
-    const key = `${author}:${id}`;
+  function strongRoster(
+    id: string,
+    author: string,
+    signer: string,
+  ): Promise<Roster> {
+    const key = `${author}:${signer}:${id}`;
     const held = rosterReads.get(key);
-    if (!held) return startRoster(key, id, author);
+    if (!held) return startRoster(key, id, author, signer);
     if (!held.started) return held.running;
     if (!held.next) {
       let settle!: (read: Promise<Roster>) => void;
@@ -358,17 +364,22 @@ export function createChannelWrites(
     }
     return held.next.promise;
   }
-  function startRoster(key: string, id: string, author: string) {
+  function startRoster(
+    key: string,
+    id: string,
+    author: string,
+    signer: string,
+  ) {
     const held: RosterRead = {
       started: false,
-      running: batchedRoster(id, author, () => {
+      running: batchedRoster(id, author, signer, () => {
         held.started = true;
       }),
     };
     rosterReads.set(key, held);
     const ended = () => {
       if (rosterReads.get(key) !== held) return;
-      if (held.next) held.next.settle(startRoster(key, id, author));
+      if (held.next) held.next.settle(startRoster(key, id, author, signer));
       else rosterReads.delete(key);
     };
     held.running.then(ended, ended);
@@ -383,32 +394,50 @@ export function createChannelWrites(
   type RosterBatch = {
     entries: RosterBatchEntry[];
     author: string;
+    /** Who signs the rosters of every channel in the batch. */
+    signer: string;
     started: boolean;
   };
-  /** A microtask lets concurrent callers join without waiting on a timer. */
-  let rosterBatch: RosterBatch | undefined;
+  /** The batch still taking channels for each author and roster signer: a
+   * channel joins only the batch of its own signer, which the caller has
+   * settled. A microtask lets concurrent callers join without a timer. */
+  const openBatches = new Map<string, RosterBatch>();
   const rosterBatches = new Set<RosterBatch>();
-  function batchedRoster(id: string, author: string, start: () => void) {
-    if (!rosterBatch || rosterBatch.author !== author) {
-      const batch: RosterBatch = {
+  function batchedRoster(
+    id: string,
+    author: string,
+    signer: string,
+    start: () => void,
+  ) {
+    const key = `${author}:${signer}`;
+    let batch = openBatches.get(key);
+    if (!batch) {
+      const created: RosterBatch = {
         entries: [],
         author,
+        signer,
         started: false,
       };
-      rosterBatch = batch;
-      rosterBatches.add(batch);
+      batch = created;
+      openBatches.set(key, created);
+      rosterBatches.add(created);
       queueMicrotask(() => {
-        if (rosterBatches.has(batch)) void startBatch(batch);
+        if (rosterBatches.has(created)) void startBatch(created);
       });
     }
-    const batch = rosterBatch;
+    const joined = batch;
     return new Promise<Roster>((resolve, reject) => {
-      batch.entries.push({ id, start, resolve, reject });
-      if (batch.entries.length >= ROSTER_BATCH) rosterBatch = undefined;
+      joined.entries.push({ id, start, resolve, reject });
+      if (
+        joined.entries.length >= ROSTER_BATCH &&
+        openBatches.get(key) === joined
+      )
+        openBatches.delete(key);
     });
   }
   async function startBatch(batch: RosterBatch) {
-    if (rosterBatch === batch) rosterBatch = undefined;
+    const key = `${batch.author}:${batch.signer}`;
+    if (openBatches.get(key) === batch) openBatches.delete(key);
     batch.started = true;
     for (const entry of batch.entries) entry.start();
     const deadline = new AbortController();
@@ -428,6 +457,7 @@ export function createChannelWrites(
         const events = await readRoster(
           entries.map(({ id }) => id),
           batch.author,
+          batch.signer,
           bounded,
         );
         for (const entry of entries) entry.resolve(events);
@@ -454,9 +484,12 @@ export function createChannelWrites(
       }
     }
   }
+  /** `signer` signs the rosters: the channels' membership authority (NIP-MA),
+   * else the relay (`author`). */
   async function readRoster(
     ids: readonly string[],
     author: string,
+    signer: string,
     signal: AbortSignal,
   ) {
     // Read metadata alongside the roster to catch missed archive or unarchive
@@ -464,7 +497,7 @@ export function createChannelWrites(
     return reader.read(
       [39000, 39002].map((kind) => ({
         kinds: [kind],
-        authors: [author],
+        authors: [kind === 39002 ? signer : author],
         "#d": [...ids],
         limit: ids.length,
         consistency: "strong" as const,
@@ -476,7 +509,7 @@ export function createChannelWrites(
   // cannot reach them. Retire them with the reads already in the reader.
   function cancelPendingRosterReads() {
     const error = new DOMException("Relay read cancelled", "AbortError");
-    rosterBatch = undefined;
+    openBatches.clear();
     for (const batch of rosterBatches) {
       if (batch.started) continue;
       for (const entry of batch.entries) entry.reject(error);
@@ -492,20 +525,30 @@ export function createChannelWrites(
     // A chat this device is starting has no roster until its create lands.
     await starts.get(id);
     signal.throwIfAborted();
+    const known = () =>
+      channels.list().channels.find((item) => item.id === id) ??
+      channels.get?.(id);
+    // Ask the authority discovery reached before the read. Right after a
+    // handoff, the next authority has no list yet, so the write asks for a
+    // retry until it publishes.
+    const signer = known()?.membershipAuthority ?? relayAuthor;
     // A write already spends its delivery deadline here. Start its fresh read
     // immediately so it cannot spend that deadline waiting for a prior read.
     const events = await (writeSignal
-      ? readRoster([id], relayAuthor, AbortSignal.any([signal, writeSignal]))
-      : strongRoster(id, relayAuthor));
-    const channel =
-      channels.list().channels.find((item) => item.id === id) ??
-      channels.get?.(id);
+      ? readRoster(
+          [id],
+          relayAuthor,
+          signer,
+          AbortSignal.any([signal, writeSignal]),
+        )
+      : strongRoster(id, relayAuthor, signer));
+    const channel = known();
     if (
       ![39000, 39002].every((kind) =>
         events.some(
           (event) =>
             event.kind === kind &&
-            event.pubkey === relayAuthor &&
+            event.pubkey === (kind === 39002 ? signer : relayAuthor) &&
             event.tags.some(([name, value]) => name === "d" && value === id),
         ),
       ) ||

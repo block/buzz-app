@@ -6,6 +6,31 @@ import type {
 } from "./solo-navigation-contract";
 import styles from "./SoloDestination.module.css";
 
+function LeadingActionButton({ leading }: { leading: SoloHeaderLeading }) {
+  return (
+    <Button
+      variant="plain"
+      size="text"
+      data-solo-leading-action=""
+      aria-label={leading.label}
+      onPointerDown={(event) => event.stopPropagation()}
+      onClick={leading.onActivate}
+    >
+      {leading.icon}
+    </Button>
+  );
+}
+
+/** A standalone leading action when a group has no disclosure control. */
+export function SoloLeadingAction({ leading }: { leading: SoloHeaderLeading }) {
+  const controls = (
+    <span className={styles.leading}>
+      <LeadingActionButton leading={leading} />
+    </span>
+  );
+  return leading.wrapControls?.(controls) ?? controls;
+}
+
 /** The host owns the disclosure icon, button states and disappearing-content focus. */
 export function SoloDisclosure(
   props: SoloDisclosureProps & { leading?: SoloHeaderLeading | undefined },
@@ -35,21 +60,11 @@ export function SoloDisclosure(
     </Button>
   );
   if (!props.leading) return disclosure;
-  const { icon, label, onActivate, wrapControls } = props.leading;
   const controls = (
     <span className={styles.leading}>
-      <Button
-        variant="plain"
-        size="text"
-        data-solo-leading-action=""
-        aria-label={label}
-        onPointerDown={(event) => event.stopPropagation()}
-        onClick={onActivate}
-      >
-        {icon}
-      </Button>
+      <LeadingActionButton leading={props.leading} />
       {disclosure}
     </span>
   );
-  return wrapControls?.(controls) ?? controls;
+  return props.leading.wrapControls?.(controls) ?? controls;
 }

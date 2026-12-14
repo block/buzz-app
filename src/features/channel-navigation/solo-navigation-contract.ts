@@ -139,6 +139,8 @@ export type SoloRegionProps = Readonly<{
     Workspace?: ComponentType<SoloWorkspaceProps>;
     /** A joined channel's native heading and actions around source-owned content. */
     ChannelGroup?: ComponentType<SoloChannelGroupProps>;
+    /** `ui.ChannelGroup` accepts `expandable: false` to omit its disclosure and body. */
+    channelGroupExpandable?: true;
     /** Workspace and ChannelGroup accept entries for their Solo overflow menus. */
     headerMenuActions?: true;
     /** Workspace and ChannelGroup accept `headerCreateAction`. Older hosts take
@@ -192,6 +194,13 @@ export type SoloChannelGroupProps = Readonly<{
   channelId: string;
   selected?: boolean;
   onSelect(): void;
+  /** Whether the group can expand to reveal `children`; defaults to `true`.
+   * The plugin decides when a group has content to reveal. When `false`, the
+   * host omits the disclosure control, leaves the body unmounted even if
+   * `expanded` is `true`, does not call `onToggle`, and keeps header and row
+   * controls. Older hosts without `ui.channelGroupExpandable` ignore this prop
+   * and still render the disclosure control. */
+  expandable?: boolean | undefined;
   expanded: boolean;
   controls: string;
   disclosureLabel: string;

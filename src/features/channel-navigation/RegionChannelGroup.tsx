@@ -31,7 +31,7 @@ import type {
 import { headerCreateAction } from "./header-create-action";
 import { placeAfterName } from "./place-after-name";
 import { RegionDestinationContext } from "./SoloDestination";
-import { SoloDisclosure } from "./SoloDisclosure";
+import { SoloDisclosure, SoloLeadingAction } from "./SoloDisclosure";
 import { SpringLoadedNavigationItem } from "./SpringLoadedNavigationItem";
 import { conversationTarget, matchesConversation } from "./routes";
 import rowStyles from "../../bundled/channels/SoloWorkspaces.module.css";
@@ -425,7 +425,11 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
   const context = useContext(RegionDestinationContext);
   const channels = useContext(ChannelGroupsContext);
   const trigger = useRef<HTMLButtonElement>(null);
+  const groupRef = useRef<HTMLDivElement>(null);
+  const headingRef = useRef<HTMLButtonElement>(null);
   const channel = channels.get(props.channelId);
+  const expandable = props.expandable !== false;
+  const expanded = expandable && props.expanded;
   const eligible = (item: ChannelSummary | undefined) =>
     !!(
       context?.active() &&
@@ -486,13 +490,13 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
   useLayoutEffect(() => {
     owner.activate = rowControls.length ? activateControl : undefined;
   });
-  const portalSlot =
-    teamRows && (!teamRow?.owner || teamRow.owner === owner)
-      ? teamRow?.slot
-      : undefined;
+  const inTeamRow = !!teamRows && (!teamRow?.owner || teamRow.owner === owner);
+  const portalSlot = inTeamRow ? teamRow?.slot : undefined;
   // The disclosure and create action leave with the group: return focus to its row.
   // A move to the region removes them before this cleanup runs, so track focus.
-  const slotFocus = useRef<{ destination: boolean }>(undefined);
+  const slotFocus = useRef<{ destination: boolean; collapsible: boolean }>(
+    undefined,
+  );
   useLayoutEffect(() => {
     if (!portalSlot) return;
     const channelId = props.channelId;
@@ -501,12 +505,20 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
       portalSlot
         .closest("[data-sidebar-section]")
         ?.getAttribute("data-sidebar-section") ?? "";
+    const classify = (target: EventTarget | null) =>
+      target instanceof Element
+        ? {
+            destination: !!target.closest("[data-solo-destination-root]"),
+            collapsible: !!target.closest(
+              "[data-solo-disclosure], [data-team-row-body]",
+            ),
+          }
+        : undefined;
+    if (document.activeElement && portalSlot.contains(document.activeElement)) {
+      slotFocus.current = classify(document.activeElement);
+    }
     const enter = (event: FocusEvent) => {
-      const target = event.target;
-      slotFocus.current =
-        target instanceof Element
-          ? { destination: !!target.closest("[data-solo-destination-root]") }
-          : undefined;
+      slotFocus.current = classify(event.target);
     };
     const leave = (event: FocusEvent) => {
       const next = event.relatedTarget;
@@ -539,6 +551,76 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
       });
     };
   }, [portalSlot, props.channelId]);
+  // When a Team-row group becomes non-expandable while its slot stays mounted,
+  // focus inside the removed disclosure or body returns to the row.
+  useLayoutEffect(() => {
+    if (!portalSlot || !expandable) return;
+    const channelId = props.channelId;
+    const section =
+      portalSlot
+        .closest("[data-sidebar-section]")
+        ?.getAttribute("data-sidebar-section") ?? "";
+    return () => {
+      const focus = slotFocus.current;
+      if (!focus || focus.destination || !focus.collapsible) return;
+      slotFocus.current = undefined;
+      queueMicrotask(() => {
+        if (document.activeElement !== document.body) return;
+        focusTeamRow(channelId, section);
+      });
+    };
+  }, [portalSlot, expandable, props.channelId]);
+  // When an in-region group becomes non-expandable, focus inside the removed
+  // disclosure or body returns to the group's channel heading button.
+  const regionFocus = useRef<{ destination: boolean; collapsible: boolean }>(
+    undefined,
+  );
+  useLayoutEffect(() => {
+    const node = groupRef.current;
+    if (!node || !shown || inTeamRow || !expandable) return;
+    const classify = (target: EventTarget | null) =>
+      target instanceof Element
+        ? {
+            destination: !!target.closest("[data-solo-destination-root]"),
+            collapsible: !!target.closest(
+              "[data-solo-disclosure], .navigation-card-body",
+            ),
+          }
+        : undefined;
+    if (document.activeElement && node.contains(document.activeElement)) {
+      regionFocus.current = classify(document.activeElement);
+    }
+    const enter = (event: FocusEvent) => {
+      regionFocus.current = classify(event.target);
+    };
+    const leave = (event: FocusEvent) => {
+      const next = event.relatedTarget;
+      if (next instanceof Node && node.contains(next)) return;
+      if (next) regionFocus.current = undefined;
+      else if (event.target instanceof Node) {
+        const target = event.target;
+        queueMicrotask(() => {
+          if (target.isConnected) regionFocus.current = undefined;
+        });
+      }
+    };
+    node.addEventListener("focusin", enter);
+    node.addEventListener("focusout", leave);
+    return () => {
+      node.removeEventListener("focusin", enter);
+      node.removeEventListener("focusout", leave);
+      const focus = regionFocus.current;
+      regionFocus.current = undefined;
+      if (!focus || focus.destination || !focus.collapsible) return;
+      queueMicrotask(() => {
+        if (document.activeElement !== document.body) return;
+        const heading = headingRef.current;
+        if (heading?.isConnected && !heading.closest("[hidden], [inert]")) {
+          heading.focus();
+        }
+      });
+    };
+  }, [shown, inTeamRow, expandable]);
   if (!context || !shown || !channel) return null;
   const { session, navigator, scope, active } = context;
   const current = () =>
@@ -574,36 +656,36 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
       onClick={() => createAction.onActivate()}
     />
   );
-  const inTeamRow = !!teamRows && (!teamRow?.owner || teamRow.owner === owner);
   // The Team row's own icon is its leading slot: header extras stay in the region.
   const leading = inTeamRow ? undefined : props.headerLeading;
   const activateLeading = () => {
     if (eligible(current())) leading?.onActivate();
   };
+  const boundLeading = leading && { ...leading, onActivate: activateLeading };
   const accessory =
     typeof props.headerAccessory === "boolean"
       ? undefined
       : props.headerAccessory;
-  const disclosure = (
+  const disclosure = expandable ? (
     <SoloDisclosure
-      leading={leading && { ...leading, onActivate: activateLeading }}
+      leading={boundLeading}
       label={props.disclosureLabel}
       summary=""
-      expanded={props.expanded}
+      expanded={expanded}
       controls={props.controls}
       onToggle={() => {
         if (eligible(current())) props.onToggle();
       }}
     />
-  );
+  ) : null;
   const select = () => {
     if (eligible(current())) props.onSelect();
   };
-  const body = (
-    <div id={props.controls} hidden={!props.expanded}>
+  const body = expandable ? (
+    <div id={props.controls} hidden={!expanded}>
       {props.children}
     </div>
-  );
+  ) : undefined;
   // A second group asking for the same row renders in place.
   if (inTeamRow) {
     const controlSlot =
@@ -629,12 +711,15 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
             <>
               {disclosure}
               {createButton}
-              {/* Rows read the region's sidebar measurements. */}
-              <div
-                className={`${styles.teamRowBody} ${rowStyles.sidebarContents}`}
-              >
-                {body}
-              </div>
+              {body && (
+                /* Rows read the region's sidebar measurements. */
+                <div
+                  className={`${styles.teamRowBody} ${rowStyles.sidebarContents}`}
+                  data-team-row-body=""
+                >
+                  {body}
+                </div>
+              )}
             </>,
             portalSlot,
           )}
@@ -660,10 +745,14 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
     channelTabs(session).openSettings(channel.id, attempt.id);
   };
   return (
-    <div className={styles.group} data-solo-channel-group={channel.id}>
+    <div
+      ref={groupRef}
+      className={styles.group}
+      data-solo-channel-group={channel.id}
+    >
       <NavigationCard tone="tonal" body={body}>
         <NavigationSectionHeading
-          disclosure
+          disclosure={expandable}
           revealActions="in-flow"
           trailing={{
             metadata: props.headerMetadata,
@@ -759,8 +848,10 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
           }
         >
           <div className={styles.heading}>
-            {leading && disclosure}
+            {boundLeading &&
+              (disclosure ?? <SoloLeadingAction leading={boundLeading} />)}
             <SpringLoadedNavigationItem
+              ref={headingRef}
               label={channel.name}
               title={channel.name}
               icon={<Icon size={14} />}
@@ -768,7 +859,7 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
               onClick={select}
               onSpring={select}
             />
-            {!leading && disclosure}
+            {!boundLeading && disclosure}
           </div>
         </NavigationSectionHeading>
       </NavigationCard>

@@ -226,6 +226,17 @@ passing `tileAttention`, short text such as "3 items to review". While it is
 set, the tile shows a dot and gives that text in its hint and accessible
 description. Older hosts omit the marker and ignore `tileAttention`.
 
+Check `ui.channelGroupExpandable === true` before passing `expandable: false`
+to `ui.ChannelGroup` (default `true`). Use it when a group has nothing to
+reveal, such as a channel with no open cases or linked docs yet, while keeping
+its heading or Team-row controls (`headerCreateAction`, `rowControls`,
+`tileAttention`, `headerLeading`). When `expandable` is `false`, the host omits
+the disclosure control, leaves the group's body unmounted even if `expanded` is
+`true`, and does not call `onToggle`; in Team-row placement the row keeps its
+channel icon visible on hover and focus. Older hosts omit the marker and ignore
+`expandable`, so they still show a disclosure button; plugins targeting older
+hosts should keep `expanded` `false` and ignore `onToggle` when not expandable.
+
 Check `ctx.conversation.workspaceSlots?.headerActions === true` when you
 render, before passing `headerActions` to `ui.Workspace`. The Channels
 workspace renders those controls in the main tab's toolbar, before the

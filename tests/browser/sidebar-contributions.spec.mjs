@@ -1432,6 +1432,123 @@ appTest.describe("Solo header accessories", () => {
     });
   });
 
+  appTest.describe("Non-expandable Team rows", () => {
+    appTest.use({
+      savedSidebar: false,
+      channelNames: { alpha: "accounts", beta: "Beta", gamma: "handbook" },
+    });
+
+    appTest(
+      "keeps the channel icon visible on hover while retaining create and row controls",
+      async ({ page, app }, testInfo) => {
+        await admitChatStarts(page);
+        await page.goto(
+          `${app.origin}/?solo-region-fixture&team-row-channel-group&team-row-controls&team-row-non-expandable`,
+        );
+        await openPage(page, "Messages");
+
+        const expandable = page.locator(
+          '[data-team-row-channel-group="alpha"]',
+        );
+        const nonExpandable = page.locator(
+          '[data-team-row-channel-group="gamma"]',
+        );
+        const accountsRow = expandable.getByRole("button", {
+          name: "accounts",
+          exact: true,
+        });
+        const handbookRow = nonExpandable.getByRole("button", {
+          name: "handbook",
+          exact: true,
+        });
+        const accountsIcon = expandable.locator("[data-channel-row-icon]");
+        const handbookIcon = nonExpandable.locator("[data-channel-row-icon]");
+        const accountsDisclosure = expandable.locator("[data-solo-disclosure]");
+        const handbookCreate = nonExpandable.getByRole("button", {
+          name: "New doc in handbook",
+        });
+        const handbookOwner = nonExpandable.getByRole("button", {
+          name: "Open owner: gamma",
+        });
+        const handbookActions = nonExpandable.getByRole("button", {
+          name: "Actions for handbook",
+        });
+
+        // Move selection off the Team rows so both rest unselected.
+        await page.getByRole("button", { name: "Beta", exact: true }).click();
+        await page.mouse.move(0, 0);
+
+        // Non-expandable row has no disclosure and no body even when expanded={true}.
+        await expect(
+          nonExpandable.locator("[data-solo-disclosure]"),
+        ).toHaveCount(0);
+        await expect(
+          nonExpandable.getByRole("button", { name: "Linked doc" }),
+        ).toHaveCount(0);
+
+        // Hovering the non-expandable row keeps its channel icon visible while
+        // revealing + and keeping its row control clickable (both themes).
+        const teamCard = page.locator('[data-sidebar-section="channels"]');
+        for (const mode of ["light", "dark"]) {
+          await page.evaluate(
+            (next) =>
+              document.documentElement.setAttribute("data-color-mode", next),
+            mode,
+          );
+          await handbookRow.hover({ position: { x: 40, y: 8 } });
+          await expect(handbookIcon).toBeVisible();
+          await expect(handbookCreate).toBeVisible();
+          await expect(handbookOwner).toBeVisible();
+          await teamCard.screenshot({
+            path: testInfo.outputPath(
+              `team-row-non-expandable-hover-${mode}-${testInfo.project.name}.png`,
+            ),
+          });
+
+          // Hovering the expandable sibling still swaps its icon for the chevron.
+          await accountsRow.hover({ position: { x: 40, y: 8 } });
+          await expect(accountsIcon).toBeHidden();
+          await expect(accountsDisclosure).toBeVisible();
+          await teamCard.screenshot({
+            path: testInfo.outputPath(
+              `team-row-expandable-hover-${mode}-${testInfo.project.name}.png`,
+            ),
+          });
+        }
+
+        // Actions menu and keyboard focus on the non-expandable row also keep its icon visible.
+        await handbookRow.hover({ position: { x: 40, y: 8 } });
+        await handbookActions.click();
+        const menu = page.getByRole("menu", { name: "Actions for handbook" });
+        await expect(menu).toBeVisible();
+        await expect(handbookIcon).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(menu).toBeHidden();
+
+        await handbookRow.focus();
+        await expect(handbookIcon).toBeVisible();
+
+        // Create action and row control both work on the non-expandable row.
+        await handbookRow.hover({ position: { x: 40, y: 8 } });
+        await handbookCreate.click();
+        await expect(page.getByLabel("Created docs")).toHaveText("1");
+        await handbookOwner.click();
+        await expect(handbookOwner).toHaveAttribute("aria-current", "page");
+
+        // Expandable sibling still expands and collapses normally.
+        await accountsRow.hover({ position: { x: 40, y: 8 } });
+        await accountsDisclosure.click();
+        await expect(
+          expandable.getByRole("button", { name: "Open case" }),
+        ).toBeVisible();
+        await accountsDisclosure.click();
+        await expect(
+          expandable.getByRole("button", { name: "Open case" }),
+        ).toBeHidden();
+      },
+    );
+  });
+
   // Real hit testing catches an accessory covered by the workspace selection
   // target. Text truncation, the trailing swap and focus use browser layout.
   appTest(

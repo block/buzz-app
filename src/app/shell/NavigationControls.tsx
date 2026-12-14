@@ -14,9 +14,9 @@ import {
 } from "../../shared/design-system/icons/index";
 import type { Navigation } from "../../features/navigation/controller";
 import type {
-  NavigationControlsService,
-  RegisteredNavigationControl,
-} from "../../features/navigation/controls";
+  NavigationToolbarService,
+  RegisteredNavigationToolbarControl,
+} from "../../features/navigation/toolbar";
 import {
   MenuItem,
   MenuPopup,
@@ -73,7 +73,7 @@ export function NavigationHistoryControls({
   );
 }
 
-function ControlIcon({ entry }: { entry: RegisteredNavigationControl }) {
+function ControlIcon({ entry }: { entry: RegisteredNavigationToolbarControl }) {
   return (
     <span
       aria-hidden="true"
@@ -91,7 +91,7 @@ function ControlContent({
   entry,
   close,
 }: {
-  entry: RegisteredNavigationControl;
+  entry: RegisteredNavigationToolbarControl;
   close(): void;
 }) {
   return (
@@ -113,7 +113,11 @@ function ControlContent({
   );
 }
 
-function InlineControl({ entry }: { entry: RegisteredNavigationControl }) {
+function InlineControl({
+  entry,
+}: {
+  entry: RegisteredNavigationToolbarControl;
+}) {
   const [open, setOpen] = useState(false);
   return (
     <PopoverRoot open={open} onOpenChange={setOpen}>
@@ -142,10 +146,11 @@ const overflowLabel = "More plugin controls";
 function OverflowControls({
   entries,
 }: {
-  entries: readonly RegisteredNavigationControl[];
+  entries: readonly RegisteredNavigationToolbarControl[];
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
-  const [selected, setSelected] = useState<RegisteredNavigationControl>();
+  const [selected, setSelected] =
+    useState<RegisteredNavigationToolbarControl>();
   const entry = selected && entries.includes(selected) ? selected : undefined;
   return (
     <>
@@ -206,13 +211,16 @@ export function PluginNavigationControls({
   ref,
   slots,
 }: {
-  controls: NavigationControlsService;
+  controls: NavigationToolbarService;
   ref?: Ref<HTMLDivElement> | undefined;
   slots: number;
 }) {
   const snapshot = useSyncExternalStore(controls.subscribe, controls.snapshot);
   const entries = useMemo(
-    () => [...snapshot].sort((a, b) => a.key.localeCompare(b.key, "en")),
+    () =>
+      [...snapshot].sort((a, b) =>
+        a.key.localeCompare(b.key, "en", { numeric: true }),
+      ),
     [snapshot],
   );
   if (entries.length === 0) return null;

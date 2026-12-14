@@ -11,7 +11,11 @@ import {
 // Browser-only boundaries: painted focus, native insets, resize geometry, and
 // real App wiring between Messages, Solo chats and the pages listed in its
 // sidebar. Contract matrices stay in RTL.
-test.use({ pluginFixtures: true, enabledPlugins: ["buzz.drafts-and-sent"] });
+test.use({
+  video: "on",
+  pluginFixtures: true,
+  enabledPlugins: ["buzz.drafts-and-sent"],
+});
 
 test("dropping outside All plugins leaves pins alone", async ({
   page,
@@ -605,6 +609,77 @@ test.describe("failed page sidebar recovery", () => {
       await expect(
         page.getByRole("button", { name: "Fixture sidebar action" }),
       ).toBeVisible();
+    }
+  });
+});
+
+test.describe("Plugin toolbar", () => {
+  test.use({ enabledPlugins: ["fixture.toolbar"] });
+
+  test("keeps Search readable and opens overflow controls after resizing", async ({
+    page,
+    app,
+  }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
+    await page.goto(app.origin);
+    await openPage(page, "Messages");
+    const controls = page.getByRole("group", { name: "Plugin controls" });
+    const search = page.getByRole("button", {
+      name: "Search Buzz",
+      exact: true,
+    });
+    const tenth = controls.getByRole("button", {
+      name: "Tool 10",
+      exact: true,
+    });
+    const readableSearch = async () => {
+      await expect(search.getByText("Search", { exact: true })).toBeVisible();
+      await expect
+        .poll(async () => {
+          const [toolbar, capsule] = await Promise.all([
+            controls.boundingBox(),
+            search.boundingBox(),
+          ]);
+          if (!toolbar || !capsule) return null;
+          const min = await search.evaluate((button) =>
+            parseFloat(getComputedStyle(button.parentElement).minWidth),
+          );
+          return {
+            readable: capsule.width >= min,
+            firstRow:
+              Math.abs(
+                toolbar.y + toolbar.height / 2 - capsule.y - capsule.height / 2,
+              ) < 2,
+            clearOfControls: toolbar.x + toolbar.width <= capsule.x,
+          };
+        })
+        .toEqual({ readable: true, firstRow: true, clearOfControls: true });
+    };
+    await expect(tenth).toBeVisible();
+    await readableSearch();
+
+    await page.setViewportSize({ width: 480, height: 800 });
+    await expect(tenth).toHaveCount(0);
+    await readableSearch();
+    const overflow = controls.getByRole("button", {
+      name: "More plugin controls",
+    });
+    const menu = page.getByRole("menu", { name: "More plugin controls" });
+    await overflow.click();
+    await expect(
+      menu.getByRole("menuitem", { name: "Tool 24", exact: true }),
+    ).toBeVisible();
+    const titles = await menu.getByRole("menuitem").allTextContents();
+    expect(titles.length).toBeGreaterThan(1);
+    for (const [index, title] of titles.entries()) {
+      if (index > 0) await overflow.click();
+      await menu.getByRole("menuitem", { name: title, exact: true }).click();
+      const panel = page.getByRole("dialog", { name: title, exact: true });
+      await expect(
+        panel.getByText(title.replace("Tool", "Plugin panel")),
+      ).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(overflow).toBeFocused();
     }
   });
 });

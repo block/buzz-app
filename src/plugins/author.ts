@@ -222,8 +222,16 @@ export type {
   Shortcuts,
   Shortcut,
   KeyBinding,
+  KeymapScopeHandler,
   RegisteredShortcut,
 } from "../features/shortcuts/service";
+
+export type { CommandId, Commands } from "../features/commands/service";
+export type {
+  ActivePane,
+  UiContext,
+  UiContextSnapshot,
+} from "../features/commands/ui-context";
 
 export type {
   UnreadCapability,
@@ -270,10 +278,10 @@ export type {
   OpenFailure,
 } from "../features/navigation/controller";
 export type {
-  NavigationControl,
-  NavigationControlContentProps,
-  NavigationControls,
-} from "../features/navigation/controls";
+  NavigationToolbarControl,
+  NavigationToolbarContentProps,
+  NavigationToolbar,
+} from "../features/navigation/toolbar";
 export type {
   OpenTarget,
   NavigationScope,

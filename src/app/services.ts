@@ -23,7 +23,7 @@ import {
   createCommunityUnreads,
   type UnreadGates,
 } from "../features/notifications/community-unread";
-import { NavigationControlsService } from "../features/navigation/controls";
+import { NavigationToolbarService } from "../features/navigation/toolbar";
 import { provideNavigation } from "../features/navigation/service";
 import { openPluginsForRequest } from "./plugin-request-settings";
 import {
@@ -42,6 +42,8 @@ import {
 } from "../features/notifications/messages";
 import { AccountActionsService } from "../features/account-actions/service";
 import { ShortcutsService } from "../features/shortcuts/service";
+import { CommandsService } from "../features/commands/service";
+import { UiContextService } from "../features/commands/ui-context";
 import { DecisionsService } from "../features/decisions/service";
 import { SpeechService } from "../features/speech/service";
 import { AgentsService } from "../features/agents/service";
@@ -127,9 +129,11 @@ export function createServices() {
   const localActivity = createLocalAgentActivity();
   const navigationHost = provideNavigation(ctx);
   const navigation = navigationHost.navigation;
-  const navigationControls = new NavigationControlsService(ctx);
+  const navigationControls = new NavigationToolbarService(ctx);
   const browser = new BrowserService(ctx);
   const shortcuts = new ShortcutsService(ctx, undefined, shortcutBindings);
+  const commands = new CommandsService(ctx);
+  const uiContext = new UiContextService(ctx);
   const decisions = new DecisionsService(ctx);
   const speech = new SpeechService(ctx);
   const pages = new PagesService(ctx);
@@ -505,6 +509,8 @@ export function createServices() {
     navigationHost,
     navigationControls,
     shortcuts,
+    commands,
+    uiContext,
     decisions,
     speech,
     agents,

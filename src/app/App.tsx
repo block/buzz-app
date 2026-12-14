@@ -515,6 +515,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
           services.communities.reload();
         },
         services.shortcutBindings,
+        services.commands,
       ),
     [services, launcher.panelRef],
   );
@@ -1013,6 +1014,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
               relay={services.relay}
               navigator={services.navigation}
               agents={services.agents}
+              commands={services.commands}
             />
           )}
           workspaceRef={setWorkspaceElement}

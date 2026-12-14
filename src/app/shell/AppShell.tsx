@@ -46,7 +46,7 @@ import type {
   Navigation,
   NavigationOpenOptions,
 } from "../../features/navigation/controller";
-import type { NavigationControlsService } from "../../features/navigation/controls";
+import type { NavigationToolbarService } from "../../features/navigation/toolbar";
 import {
   NavigationHistoryControls,
   PluginNavigationControls,
@@ -148,7 +148,7 @@ function AppShellContent({
   pluginRecommendations?: number;
   searchServices?: SearchServices;
   navigation?: Navigation;
-  navigationControls?: NavigationControlsService;
+  navigationControls?: NavigationToolbarService;
   onCommunitySelect?: (id: string | null) => void;
   /** Community menu destinations, opened through the host's navigation. */
   onOpenTarget?: (target: OpenTarget) => void;
@@ -205,7 +205,7 @@ function AppShellContent({
       }
       const controls = historyWidth + rightWidth + gaps;
       element.dataset.searchFluid = String(
-        available < controls + parseFloat(searchStyle.maxWidth),
+        available < 2 * wing + gaps + parseFloat(searchStyle.maxWidth),
       );
       element.style.setProperty("--shell-header-wing", `${wing}px`);
       element.dataset.searchWrapped = String(available < controls + searchMin);

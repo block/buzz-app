@@ -3,7 +3,7 @@ import { Context } from "@deepseek-ai/cordis";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it } from "vitest";
-import { NavigationControlsService } from "../../features/navigation/controls";
+import { NavigationToolbarService } from "../../features/navigation/toolbar";
 import { PluginRuntime } from "../../plugins/runtime";
 import type { PluginInfo } from "../../plugins/types";
 import { PluginNavigationControls } from "./NavigationControls";
@@ -18,7 +18,7 @@ it("opens plugin panels inline or from overflow and retires disabled contributio
         title: manifest.name,
         icon: <svg />,
         content({ close }) {
-          if (manifest.id === "broken") throw new Error("Panel failed");
+          if (manifest.id === "tool-2") throw new Error("Panel failed");
           return (
             <button type="button" onClick={close}>
               Done
@@ -28,7 +28,7 @@ it("opens plugin panels inline or from overflow and retires disabled contributio
       });
     },
   }));
-  const controls = new NavigationControlsService(root);
+  const controls = new NavigationToolbarService(root);
   const plugin = (id: string, name: string): PluginInfo => ({
     manifest: { id, name, apiVersion: 1 },
     enabled: true,
@@ -38,8 +38,8 @@ it("opens plugin panels inline or from overflow and retires disabled contributio
     reloadable: true,
     error: null,
   });
-  const recent = plugin("recent", "Recently viewed");
-  const broken = plugin("broken", "Broken plugin");
+  const recent = plugin("tool-10", "Recently viewed");
+  const broken = plugin("tool-2", "Broken plugin");
   const user = userEvent.setup();
   const { rerender, unmount } = render(
     <PluginNavigationControls controls={controls} slots={2} />,
@@ -51,6 +51,11 @@ it("opens plugin panels inline or from overflow and retires disabled contributio
     const trigger = await screen.findByRole("button", {
       name: recent.manifest.name,
     });
+    const toolbar = screen.getByRole("group", { name: "Plugin controls" });
+    expect(within(toolbar).getAllByRole("button")).toEqual([
+      screen.getByRole("button", { name: broken.manifest.name }),
+      trigger,
+    ]);
     expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
     await user.click(trigger);
     const panel = screen.getByRole("dialog", { name: recent.manifest.name });

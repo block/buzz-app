@@ -291,6 +291,8 @@ if that desktop app is up and running.
   Previews that support drafts appear above the message box once you pause
   typing, in one row with the draft's attachments, links first; their × sends
   the link as `<…>`.
+- **Thread replies.** Select **Also send to channel** beside Send when writing a
+  direct reply to show it in the channel as well as in the thread.
 - **Thread titles.** In a channel’s **…** menu, choose **Compact rows** (the
   default) or **Gutter marks** for title-only thread roots. This choice is
   local to your device and channel. Hover a mark to preview its title rows.
@@ -308,6 +310,9 @@ if that desktop app is up and running.
   A plugin that asks for them can also open a thread you open from a
   message's replies, the channel activity card, Activity, a notification or
   search; Back returns to where you opened it.
+  **Copy link** on a message, channel, huddle, or repository copies an
+  `https://<community>/open/…` link that opens the destination in Buzz and
+  renders inline inside that community.
 - **Web links.** Right-click a link in a message to open or copy it. When a
   plugin offers a panel action, it appears below **Copy link**.
 - **Pins.** **Pin to channel** (**Pin to DM** in a DM) in a message's More
@@ -615,7 +620,9 @@ if that desktop app is up and running.
   A Codex agent in a Huddle voice seat on that session leaves the Huddle; add
   it again to talk to it there.
 - **Your default agent** (your Bestie) answers new chats and `ask:` searches.
-  Set it with **Make my bestie** in an agent's menu.
+  Set it with **Make my bestie** in an agent's menu. Without a Bestie, new
+  chats and `ask:` searches use the agent you last started a new chat with;
+  make one your Bestie to keep it fixed.
 - **Who agents answer.** An agent acts for its owner, the owner's other agents
   and the owner's workflows. Other people can talk to it, but it won't do work
   for them. Its owner's watches hear their messages the same whether or not
@@ -839,6 +846,16 @@ the decision; agents can read recent decisions with `smart_routing_log`.
   community to have a sign-in server.
 
 ## Troubleshooting
+
+### Inspect the Buzz window on macOS
+
+On macOS 13.3 or later, local development builds and tagged beta releases
+(`-beta.N`) can opt in to Safari Web Inspector. The **Beta** update channel
+serves preview builds (`-preview.N`), where the switch is unavailable.
+
+Open **Settings → Security** and turn on **Allow Safari Web Inspector**.
+Select the main Buzz window from Safari's **Develop** menu. Turn the switch
+off or quit Buzz to end access.
 
 ### Buzz asks for FFmpeg when I upload a file
 

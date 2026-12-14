@@ -57,6 +57,10 @@ it("reads Builderlab's attention, keeping objects that fail their checks as skip
         { ...row("watch/mismatch", timer), schema: "agent-attention/v2" },
         // The record must name the row's slug.
         { ...row("watch/other", timer), slug: "watch/elsewhere" },
+        // An Interest that fails its checks takes its watch down with it.
+        row("interest/p", { ...interest, paused: "yes" }),
+        row("watch/of-p", { ...timer, interest_id: "p" }),
+
         // A bare value, without the record envelope.
         {
           slug: "watch/bare",
@@ -106,6 +110,15 @@ it("reads Builderlab's attention, keeping objects that fail their checks as skip
         JSON.stringify(timer),
         "Record identity does not match its slug",
       ),
+      "interest/p": {
+        ...skip("interest/p", { ...interest, paused: "yes" }, ""),
+        problem: expect.any(String),
+      },
+      "watch/of-p": skip(
+        "watch/of-p",
+        { ...timer, interest_id: "p" },
+        "Its Interest interest/p is skipped",
+      ),
     },
     timers: {
       "watch/daily": {
@@ -115,6 +128,21 @@ it("reads Builderlab's attention, keeping objects that fail their checks as skip
       },
     },
   });
+});
+
+it("keeps the first 250 Interests by slug and skips the rest", () => {
+  const slugs = Array.from(
+    { length: 251 },
+    (_, n) => `interest/i${String(n).padStart(3, "0")}`,
+  );
+  const { attention, skipped } = hostedAttention({
+    shown: true,
+    objects: slugs.map((slug) => row(slug, interest)),
+  }) as { attention: object; skipped: Record<string, { problem: string }> };
+  expect(Object.keys(attention)).toHaveLength(250);
+  expect(skipped["interest/i250"]?.problem).toBe(
+    "Over the limit of 250 Interests",
+  );
 });
 
 it("reads whether Builderlab shows attention", () => {

@@ -472,3 +472,36 @@ it("replies keep their thread and its read state after the root leaves the windo
     }),
   ).toMatchObject({ observedCount: null, coverage: "unknown" });
 });
+
+it("a reply whose arrival evicts its own root keeps its thread", async () => {
+  const root = event(peer, 9, 10, []);
+  const replies = [20, 22].map((time) =>
+    event(peer, 9, time, [
+      ["e", root.id, "", "reply"],
+      ["p", viewer],
+    ]),
+  );
+  const { owner } = await setup({
+    ...newReadJournal(),
+    state: { frontiers: { [`thread:${root.id}`]: 21 }, overrides: {} },
+  });
+  owner.accept([
+    root,
+    ...Array.from({ length: 4095 }, () => event(peer, 9, 15, [])),
+  ]);
+  // The first reply fills the window: its arrival evicts the root.
+  for (const reply of replies) owner.accept([reply]);
+  const rows = owner.capability
+    .inbox()
+    .items.filter((item) =>
+      item.messageIds.some((id) => replies.some((r) => r.id === id)),
+    )
+    .map(({ rootId, messageIds, unreadCount }) => ({
+      rootId,
+      messageIds,
+      unreadCount,
+    }));
+  expect(rows).toEqual([
+    { rootId: root.id, messageIds: replies.map((r) => r.id), unreadCount: 1 },
+  ]);
+});

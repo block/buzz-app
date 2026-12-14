@@ -708,15 +708,19 @@ export function createUnread({
    * or deleted, and their roots with the last of them. */
   const verifiedRoots = new Map<string, string>();
   const rootChannels = new Map<string, string>();
+  /** Records a held reply's verified root, in the reply's channel. */
+  function recordRoot(event: RelayEvent, rootId: string) {
+    const channel = channelOf(event);
+    if (!channel || !events.has(event.id)) return;
+    verifiedRoots.set(event.id, rootId);
+    rootChannels.set(rootId, channel);
+  }
   function root(event: RelayEvent): string | undefined {
     const known = verifiedRoots.get(event.id);
     if (known !== undefined) return known;
     const channel = channelOf(event);
     const verified = (rootId: string) => {
-      if (channel && events.has(event.id)) {
-        verifiedRoots.set(event.id, rootId);
-        rootChannels.set(rootId, channel);
-      }
+      recordRoot(event, rootId);
       return rootId;
     };
     let current = event;
@@ -3081,12 +3085,19 @@ export function createUnread({
         publish();
         return false;
       }
+      // Resolved before eviction, which may drop the root this event's walk
+      // needs, and recorded once the event is held.
+      let incomingRoot: string | undefined;
       if (events.size >= EVIDENCE_EVENTS || bytes + size > EVIDENCE_BYTES) {
         verifyHeldRoots();
+        if (contentKind(event) && threadReference(event))
+          incomingRoot = root(event);
         evictOldest(size);
         evicted = true;
       }
       events.set(event.id, event);
+      if (incomingRoot !== undefined && incomingRoot !== event.id)
+        recordRoot(event, incomingRoot);
       bytes += size;
       if (indexed && !extendIndex(event)) indexed = false;
       for (const channel of channels) {

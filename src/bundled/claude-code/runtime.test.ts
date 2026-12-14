@@ -61,6 +61,7 @@ import {
   TOP_LEVEL_PROMPT,
 } from "../../buzz-mcp/prompt";
 import { ClaudeRuntime, config, DEFAULT_CONFIG, modelName } from "./runtime";
+import { formatClaudeTurnError } from "./turn-errors";
 import type { AddedTool } from "../../buzz-mcp/session-tools";
 import {
   AgentSessions,
@@ -2585,6 +2586,14 @@ it("says so in the thread when a turn fails", async () => {
     ],
   });
   const { runtime, deliver, published, claudes, workingUntil } = setup();
+  // As the plugin words credential failures, for the person's own setup.
+  const settings = "buzz://settings?section=agents";
+  runtime.explain = (error) =>
+    formatClaudeTurnError(error, {
+      settings,
+      recovery: { mode: "own-setup", savedKey: false },
+      refusedByBuzz: () => false,
+    });
   runtime.sync([{ key: self, pubkey: self, config: DEFAULT_CONFIG } as Agent]);
   await flush(10);
   const [spare] = claudes();
@@ -2600,16 +2609,16 @@ it("says so in the thread when a turn fails", async () => {
   void Promise.resolve(done).then(() => (settled = true));
   await flush(10);
   expect(settled).toBe(false);
-  spare.exit(1, "Error: Invalid API key\n");
+  // A sign-in that ran out, which setup's check of it does not notice.
+  const expired =
+    "Failed to authenticate: OAuth session expired and could not be refreshed";
+  spare.exit(1, `${expired}\n`);
   await flush(10);
   expect(settled).toBe(true);
-  await expect(done).resolves.toMatchObject({
-    ok: false,
-    error: "Error: Invalid API key",
-  });
+  await expect(done).resolves.toMatchObject({ ok: false, error: expired });
   const report = published.find((event) => event.kind === 9);
   expect(report?.content).toBe(
-    "⚠️ I couldn't finish that: Error: Invalid API key",
+    `⚠️ I couldn't finish that: Claude's connection on this computer expired. Use the Claude CLI to make sure your connection is working, then try again. Open [Settings](${settings}) to review your Claude setup.\n\nClaude said:\n> ${expired}`,
   );
   expect(report?.tags).toEqual([
     ["h", channel],

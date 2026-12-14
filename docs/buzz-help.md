@@ -428,6 +428,10 @@ if that desktop app is up and running.
 - **Claude Code** runs from Buzz's own copy, which Buzz downloads, checks and
   updates on macOS, Windows and Linux. Windows needs nothing installed beyond
   Buzz: no Git for Windows or bash.
+  If a turn reports that Claude's OAuth session expired and couldn't refresh,
+  use the Claude CLI to restore the connection, then try again. The error's
+  **Settings** link opens the local Claude setup; it isn't a promise of an
+  in-app sign-in or a shortcut to a remote agent's computer.
 - **A refused Builderlab identity link** means this device’s identity is linked
   to another Builderlab account or was previously unlinked. Creating an agent
   or finishing its setup then offers **Open Builderlab settings**, which keeps

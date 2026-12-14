@@ -9,6 +9,8 @@
 // of the plugin reaches authentication only through its exports: keep their
 // names and shapes when changing it. The optional ClaudeAuth.Settings surface
 // belongs to this authentication method; other implementations may omit it.
+// Which of a turn's errors are about credentials is not this file's to say
+// (`turn-errors.ts`): it says only how they are recovered (`turnRecovery`).
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { type ComponentType, type ReactNode, useEffect, useState } from "react";
 import { ClaudeSettings, type ClaudeConnection } from "./ClaudeSettings";
@@ -19,6 +21,7 @@ import { ENV, type Spawn } from "./claude";
 import type { ClaudeNative } from "./native";
 import { PROCESS_LIMIT } from "./sessions";
 import type { ClaudeSetup } from "./setup";
+import { type ClaudeTurnRecovery, explainClaudeTurnError } from "./turn-errors";
 
 const NO_KEY =
   "Claude needs an Anthropic API key. Add one in Settings → Claude.";
@@ -373,23 +376,26 @@ export class ClaudeAuth {
     return rejected(error) ? REJECTED_KEY : error;
   }
 
-  /** A failed turn's error as its report in the conversation says it, in
-   * Markdown: a missing or rejected key links to `settings`, where it is
-   * added once for every Claude agent. */
+  /** How a failed turn's credentials are recovered, as last checked: read
+   * when a failure is reported, and checking nothing itself. A saved key
+   * beside the person's own setup is still what protected launches use. */
+  get turnRecovery(): ClaudeTurnRecovery {
+    return this.usesOwnSetup
+      ? { mode: "own-setup", savedKey: this.keySaved }
+      : { mode: "api-key" };
+  }
+
+  /** A failed turn's error as the person can act on it, linking `settings`,
+   * without Claude's words. Kept so this file's exports stay as they were:
+   * the plugin explains failed turns itself, from `turnRecovery`. */
   explainTurn(error: string, settings: string) {
-    if (/OAuth session expired\b[^\n]*could not be refreshed/i.test(error))
-      return "Claude's connection on this computer expired. Use the Claude CLI to make sure your connection is working, then try again.";
-    // Claude's words don't say which credential failed. Beside the person's
-    // own setup, a saved key is still what protected launches use.
-    if (this.usesOwnSetup && (rejected(error) || /\/login\b/.test(error)))
-      return this.keySaved
-        ? `Claude could not authenticate. Protected agents use the API key in [Settings](${settings}): replace it there if it was revoked or ran out of credit. Other agents use your own Claude setup: fix it with the Claude CLI. Then try again.`
-        : "Claude could not authenticate with your own Claude setup. Fix it with the Claude CLI, then try again.";
-    if (error.includes(NO_KEY))
-      return `Claude is missing an API key. Head to [Settings](${settings}) to add one.`;
-    return rejected(error)
-      ? `Anthropic rejected Claude's API key. It may have been revoked or run out of credit. Head to [Settings](${settings}) to replace it.`
-      : error;
+    return (
+      explainClaudeTurnError(error, {
+        settings,
+        recovery: this.turnRecovery,
+        refusedByBuzz,
+      }) ?? error
+    );
   }
 }
 

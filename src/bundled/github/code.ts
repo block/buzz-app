@@ -91,6 +91,9 @@ function candidates(segments: readonly string[]) {
 type Blob = { byteSize: number; isBinary: boolean | null; text: string | null };
 const blobFields = "... on Blob { byteSize isBinary text }";
 
+/** A file that exists, but can't be previewed as text (binary or too large). */
+export class CodeUnpreviewable extends Error {}
+
 /** A body's bytes, refused once they pass MAX_BYTES, whatever its headers
  * say. */
 async function cappedBytes(response: Response) {
@@ -103,7 +106,7 @@ async function cappedBytes(response: Response) {
     size += chunk.value.byteLength;
     if (size > MAX_BYTES) {
       void reader?.cancel();
-      throw new Error("This file is too large to show here.");
+      throw new CodeUnpreviewable("This file is too large to show here.");
     }
     chunks.push(chunk.value);
   }
@@ -121,9 +124,11 @@ class PublicMissing extends Error {}
 
 function blobText(blob: Blob) {
   if (blob.byteSize > MAX_BYTES)
-    throw new Error("This file is too large to show here.");
+    throw new CodeUnpreviewable("This file is too large to show here.");
   if (blob.isBinary || blob.text === null)
-    throw new Error("This is a binary file, so it can’t be shown here.");
+    throw new CodeUnpreviewable(
+      "This is a binary file, so it can’t be shown here.",
+    );
   return blob.text;
 }
 

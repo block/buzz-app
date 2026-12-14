@@ -26,6 +26,7 @@ import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { LinkLabel } from "../links/InlineLink";
 import {
+  CodeUnpreviewable,
   isCommit,
   parseCodeLink,
   type Code,
@@ -175,7 +176,13 @@ function RailCard({
   const code = useCode(reader, link);
   const notify = useToastNotification();
   useLayoutEffect(() => {
-    report?.(code === undefined ? "loading" : "found");
+    report?.(
+      code === undefined
+        ? "loading"
+        : code instanceof CodeUnpreviewable
+          ? "empty"
+          : "found",
+    );
   }, [report, code]);
   const read = code instanceof Error ? undefined : code;
   // Until it is read, a blob link's last segment is its file name.

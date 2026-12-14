@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { Code, CodeReader } from "./code";
+import { CodeUnpreviewable, type Code, type CodeReader } from "./code";
 import {
   CodeLinkLabel,
   CodePanel,
@@ -64,12 +64,14 @@ const card = (
   code: CodeReader,
   size: "small" | "large" = "large",
   open = vi.fn(() => true),
+  report?: (state: "loading" | "found" | "empty") => void,
 ) =>
   render(
     <CodeRailCard
       url={url}
       messageId="m"
       open={open}
+      report={report}
       size={size}
       reader={code}
     />,
@@ -137,18 +139,36 @@ it("shows the whole file in the panel with the linked lines marked", async () =>
   ).toBe(`${base}/blob/main/src/a.ts#L12-L14`);
 });
 
-it("says when the lines are gone, or why a file can't be read", async () => {
+it("says when the lines are gone, or why a file can't be read, and drops unpreviewable files from the rail", async () => {
   card(`${base}/blob/main/src/a.ts#L99`, reader());
   expect(
     await screen.findByText("This file no longer has line 99."),
   ).toBeTruthy();
   cleanup();
+  const unpreviewable = vi.fn();
   card(
     `${base}/blob/main/big.ts#L1`,
-    reader(new Error("This file is too large to show here.")),
+    reader(new CodeUnpreviewable("This file is too large to show here.")),
+    "large",
+    vi.fn(() => true),
+    unpreviewable,
+  );
+  await vi.waitFor(() =>
+    expect(unpreviewable).toHaveBeenLastCalledWith("empty"),
+  );
+  cleanup();
+  const privateFile = vi.fn();
+  card(
+    `${base}/blob/main/secret.ts#L1`,
+    reader(new Error("Sign in to the gh CLI to see private repositories.")),
     "small",
+    vi.fn(() => true),
+    privateFile,
   );
   expect(
-    await screen.findByText("This file is too large to show here."),
+    await screen.findByText(
+      "Sign in to the gh CLI to see private repositories.",
+    ),
   ).toBeTruthy();
+  expect(privateFile).toHaveBeenLastCalledWith("found");
 });

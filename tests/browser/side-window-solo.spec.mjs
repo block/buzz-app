@@ -68,5 +68,7 @@ appTest(
     );
     await expect(side.getByRole("textbox", { name: /message/i })).toBeVisible();
     expect(page.url()).toBe(mainUrl);
+    // The window ends with its opener; close it first so teardown finds it gone.
+    await side.close();
   },
 );

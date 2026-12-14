@@ -209,24 +209,28 @@ export const TeamRowTileAttentionContext = createContext<string | undefined>(
 
 /** Returns focus to a channel's Team row, or to a surviving heading when a
  * contribution hid the row. */
-function focusTeamRow(channelId: string, section: string) {
-  const candidates = [
-    document.querySelector<HTMLElement>(
+/** Focuses the row's own control in `doc`, the window that drew it, falling
+ * back to a surviving heading there; a row moved out of that window is looked
+ * for in this one. */
+function focusTeamRow(channelId: string, section: string, doc = document) {
+  const candidates = (from: Document) => [
+    from.querySelector<HTMLElement>(
       `button[data-channel-id="${CSS.escape(channelId)}"]`,
     ),
-    document.querySelector<HTMLElement>(
+    from.querySelector<HTMLElement>(
       `[data-sidebar-section="${CSS.escape(section)}"] summary`,
     ),
-    document.querySelector<HTMLElement>("[data-solo-heading]"),
-    ...document.querySelectorAll<HTMLElement>(
+    from.querySelector<HTMLElement>("[data-solo-heading]"),
+    ...from.querySelectorAll<HTMLElement>(
       '[data-sidebar-section^="solo-region:"] summary',
     ),
   ];
-  for (const candidate of candidates) {
-    if (!candidate || candidate.closest("[hidden], [inert]")) continue;
-    candidate.focus();
-    if (document.activeElement === candidate) return;
-  }
+  for (const from of doc === document ? [doc] : [doc, document])
+    for (const candidate of candidates(from)) {
+      if (!candidate || candidate.closest("[hidden], [inert]")) continue;
+      candidate.focus();
+      if (from.activeElement === candidate) return;
+    }
 }
 
 /** Frames a Team channel row with the region group that asked for its place. */
@@ -355,7 +359,8 @@ function TeamRowControl({
       node
         .closest("[data-sidebar-section]")
         ?.getAttribute("data-sidebar-section") ?? "";
-    let held = document.activeElement === node;
+    const doc = node.ownerDocument;
+    let held = doc.activeElement === node;
     const enter = () => {
       held = true;
     };
@@ -372,11 +377,10 @@ function TeamRowControl({
     return () => {
       node.removeEventListener("focus", enter);
       node.removeEventListener("blur", leave);
-      if (!held && document.activeElement !== node) return;
+      if (!held && doc.activeElement !== node) return;
       queueMicrotask(() => {
-        if (document.activeElement !== document.body || node.isConnected)
-          return;
-        focusTeamRow(channelId, section);
+        if (doc.activeElement !== doc.body || node.isConnected) return;
+        focusTeamRow(channelId, section, doc);
       });
     };
   }, [channelId]);
@@ -550,7 +554,7 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
       queueMicrotask(() => {
         const current = doc.activeElement;
         if (current !== doc.body && !portalSlot.contains(current)) return;
-        focusTeamRow(channelId, section);
+        focusTeamRow(channelId, section, doc);
       });
     };
   }, [portalSlot, props.channelId]);
@@ -570,7 +574,7 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
       slotFocus.current = undefined;
       queueMicrotask(() => {
         if (doc.activeElement !== doc.body) return;
-        focusTeamRow(channelId, section);
+        focusTeamRow(channelId, section, doc);
       });
     };
   }, [portalSlot, expandable, props.channelId]);

@@ -2993,6 +2993,7 @@ export function ChannelInventory({
                   <SidebarCard
                     key={entry.key}
                     entry={entry}
+                    scope={scope}
                     registry={contributedSections ?? emptySidebarSections}
                     navigator={navigator}
                     target={target}

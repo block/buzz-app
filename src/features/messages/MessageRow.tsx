@@ -1,4 +1,8 @@
-import { isThreadTitleLine, threadTitleText } from "./thread-title-line";
+import {
+  isAttachmentFilenameTitle,
+  isThreadTitleLine,
+  threadTitleText,
+} from "./thread-title-line";
 import { ForwardedMessage } from "./ForwardedMessage";
 import { DownloadImagesMenuItem } from "./MediaDownloadAction";
 import { requestWork, isSettledWork } from "../agents/request-work";
@@ -34,6 +38,7 @@ import {
   CaretRightIcon,
   DotsThreeIcon,
   LightningIcon,
+  PaperclipIcon,
   RobotIcon,
   InfoIcon,
 } from "../../shared/design-system/icons";
@@ -100,6 +105,11 @@ import referenceStyles from "../../shared/InlineReference.module.css";
 import { MessageCard, useMessageRenderer } from "../conversation/MessageBody";
 import { TargetOpenerProvider, WithTargetOpener } from "../conversation/opener";
 import { InlineText } from "../conversation/InlineText";
+import {
+  GutterMarkBadge,
+  matchingGutterMark,
+  useGutterMarks,
+} from "../conversation/GutterMark";
 import type {
   ConversationExtensions,
   ConversationKind,
@@ -127,11 +137,9 @@ import {
 } from "./MessageAttachments";
 import { createMediaSeek, type MediaSeek } from "./collapsed-media";
 import { useComposerScope } from "./composer-overlay";
-import {
-  safeMessageUrl,
-  projectMarkdownAttachments,
-} from "../relay/message-content";
+import { projectMarkdownAttachments } from "../relay/message-content";
 import styles from "./Messages.module.css";
+import { isAttachmentOnly, ownsSurface } from "./message-grouping";
 import { LinkPreviews } from "./LinkPreviews";
 import { LinkDismissalScope } from "./LinkDismissalScope";
 import { previewCards } from "./preview-links";
@@ -149,7 +157,6 @@ import {
   FlagIcon,
   ListBulletsIcon,
   PinIcon,
-  ThreadIcon,
 } from "../../shared/design-system/icons";
 import { OpenPinnedMessagesContext, usePinnedMessages } from "./use-pins";
 import {
@@ -165,6 +172,7 @@ import { messageCopyLink, messageCopyText } from "./message-copy";
 import { avatarMedia, identityPicture } from "../../shared/avatar-source";
 import { useSavedThreadDraft, useThreadDraft } from "./draft-places";
 import { useMissingThreadRoot } from "./missing-thread-roots";
+import type { MediaSize } from "../relay/transport";
 import {
   channelTyping,
   useChannelTypingSubscription,
@@ -181,6 +189,9 @@ export type MessageRowProps = {
   /** The signed thread root for a broadcast shown in the channel timeline. */
   broadcastRoot?: string | undefined;
   broadcastExcerpt?: string | undefined;
+  /** Floating actions stay below this header while it is mounted. The caller
+   * owns the ref and sticky layout; omitted or detached refs use normal bounds. */
+  actionHeaderRef?: RefObject<HTMLElement | null> | undefined;
   /** Read-only presentations can retain their own prose highlighting. */
   bodyContent?: ReactNode;
   /** Narrow previews use the available width without opposite-avatar clearance. */
@@ -205,7 +216,7 @@ export type MessageRowProps = {
   participantProfiles?: ReadonlyMap<string, Profile> | undefined;
   agentPubkeys?: ReadonlySet<string> | undefined;
   canOpenLink?: ((target: string) => boolean) | undefined;
-  media(url: string, size?: "small", channel?: string): string | undefined;
+  media(url: string, size?: MediaSize, channel?: string): string | undefined;
   /** Receives the thread the link was opened from: the row’s root, or the row. */
   onOpenLink(url: string, origin?: MessageLinkOrigin): boolean;
   day: boolean;
@@ -247,6 +258,9 @@ export type MessageRowProps = {
   viewer?: string | undefined;
   stackPrevious?: boolean;
   stackNext?: boolean;
+  /** The row it stacks under also owns its surface (see `ownsSurface`), so
+   * the two share one ungrouped gap instead of each adding its own. */
+  previousOwnsSurface?: boolean;
   alignViewer?: boolean;
 
   mediaMode?: "inline" | "thread";
@@ -351,6 +365,7 @@ function MessageRowContent({
   row,
   broadcastRoot,
   broadcastExcerpt,
+  actionHeaderRef,
   bodyContent,
   fullWidth = false,
   shownRow,
@@ -390,6 +405,7 @@ function MessageRowContent({
   viewer = session?.viewer,
   stackPrevious = layout === "continuation",
   stackNext: stacksNext = false,
+  previousOwnsSurface = false,
   representedAgents,
   repliedAgents,
   followingAgents,
@@ -744,12 +760,7 @@ function MessageRowContent({
     timeReply && !row.forward
       ? { ...shown, content: timeReply.content }
       : shown;
-  const attachmentOnly =
-    !row.content.trim() &&
-    !row.diff &&
-    !row.agentEnvelope &&
-    row.attachments.length > 0 &&
-    row.attachments.every((attachment) => !!safeMessageUrl(attachment.url));
+  const attachmentOnly = isAttachmentOnly(row);
   // Own-message surface colours apply to a bubble, never to a shown thread root.
   const ownBubble =
     !flat &&
@@ -987,11 +998,10 @@ function MessageRowContent({
   const editedInBody = markdownBody && !row.forward;
   // A renderer that draws the whole message owns its surface, like a diff;
   // its fallback text goes back in the bubble.
-  const unboxed =
-    !!row.diff ||
-    (bodyShown &&
-      !!messageRenderer?.ownsSurface &&
-      messageRenderer !== failedRenderer);
+  const unboxed = ownsSurface(
+    row,
+    messageRenderer !== failedRenderer ? messageRenderer : undefined,
+  );
   const linkPreviewRegistry = extensions?.linkPreviews;
   const previewed = useMemo(
     () =>
@@ -1036,7 +1046,7 @@ function MessageRowContent({
     extensions,
     // A message's images are saved with its channel, so losing the channel
     // forgets them.
-    media: (url: string, size?: "small") => media(url, size, row.channelId),
+    media: (url: string, size?: MediaSize) => media(url, size, row.channelId),
     onOpenLink: openLink,
     canOpenLink,
     cached,
@@ -1317,6 +1327,7 @@ function MessageRowContent({
     <MessageActionBar
       withToolbar={withToolbar}
       rowRef={rowRef}
+      actionHeaderRef={actionHeaderRef}
       menuTriggerRef={menuTrigger}
       messageId={row.id}
       onForward={forward ? () => forward(row) : undefined}
@@ -1769,6 +1780,7 @@ function MessageRowContent({
         data-stack-previous={stackPrevious || undefined}
         data-stack-next={stackNext || undefined}
         data-unboxed-row={unboxed || undefined}
+        data-previous-unboxed={previousOwnsSurface || undefined}
         data-viewer-message={viewerAligned ? "" : undefined}
         data-own={(!attachmentOnly && !row.huddle && ownBubble) || undefined}
       >
@@ -2682,9 +2694,8 @@ function RelayedMessageRow(props: InternalMessageRowProps) {
 
 /** A thread title is one line only in the timeline, where it can open its
  * thread, and only while the title is all there is to show: a failed send
- * keeps its Retry; a body an edit added, a message renderer's card,
- * attachments, forwards and agent or workflow rows keep their own
- * presentation. */
+ * keeps its Retry; a body an edit added, a message renderer's card, forwards
+ * and agent or workflow rows keep their own presentation. */
 const titleLine = (
   {
     row,
@@ -2715,7 +2726,20 @@ function ThreadTitleRow(props: MessageRowProps) {
     row.authorId,
     props.profile?.name ?? row.authorId.slice(0, 10),
   );
-  const title = threadTitleText(row.content);
+  const bodyTitle = threadTitleText(row.content);
+  const title = bodyTitle || threadTitleText(row.content, row.attachments);
+  // The line shows the kind badge its gutter mark and hover row show.
+  const mark = matchingGutterMark(
+    useGutterMarks(props.extensions?.gutterMarks),
+    row,
+  );
+  const attachmentCount = row.attachments.length;
+  const attachmentNotice =
+    bodyTitle && attachmentCount
+      ? `, ${attachmentCount === 1 ? "1 attachment" : `${attachmentCount} attachments`}`
+      : !bodyTitle && isAttachmentFilenameTitle(row.attachments)
+        ? ", 1 attachment"
+        : "";
   return (
     <FullMessageRow
       {...props}
@@ -2753,7 +2777,7 @@ function ThreadTitleRow(props: MessageRowProps) {
                 type="button"
                 data-buzz-ui=""
                 className={styles.relayedTrigger}
-                aria-label={`${open ? `${open.title}: ` : ""}Thread by ${name}: ${title}${row.edited ? " (edited)" : ""}, ${formatFullTimestamp(row.createdAt)}`}
+                aria-label={`${open ? `${open.title}: ` : ""}${mark?.title ?? "Thread"} by ${name}: ${title}${attachmentNotice}${row.edited ? " (edited)" : ""}, ${formatFullTimestamp(row.createdAt)}`}
                 onClick={(event) => {
                   event.currentTarget.focus({ preventScroll: true });
                   if (open?.activate()) return;
@@ -2780,12 +2804,11 @@ function ThreadTitleRow(props: MessageRowProps) {
               <span className={styles.relayedName} aria-hidden="true">
                 {name}
               </span>
-              <ThreadIcon
-                className={styles.threadTitleIcon}
-                aria-hidden="true"
-              />
+              <span className={styles.threadTitleIcon} aria-hidden="true">
+                <GutterMarkBadge mark={mark} />
+              </span>
               <span className={styles.threadTitleText} aria-hidden="true">
-                {props.extensions ? (
+                {props.extensions && bodyTitle ? (
                   <InlineText
                     registry={props.extensions.inline}
                     content={{ text: title, message: row }}
@@ -2795,6 +2818,15 @@ function ThreadTitleRow(props: MessageRowProps) {
                   title
                 )}
               </span>
+              {attachmentCount > 0 && (
+                <span
+                  className={styles.threadTitleAttachments}
+                  aria-hidden="true"
+                >
+                  <PaperclipIcon className={styles.threadTitleAttachmentIcon} />
+                  {bodyTitle && attachmentCount > 1 && attachmentCount}
+                </span>
+              )}
               {row.edited && (
                 <span aria-hidden="true">
                   <EditedMarker />

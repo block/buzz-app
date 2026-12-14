@@ -706,8 +706,14 @@ export class CodexRuntime {
   /** Set once Buzz switched its Codex release, until the shared server
    * started on the old one has closed. */
   private recycling:
-    | { timer?: ReturnType<typeof setTimeout>; checking: boolean }
+    | {
+        target: Server;
+        timer?: ReturnType<typeof setTimeout>;
+        checking: boolean;
+      }
     | undefined;
+  /** Model previews that finished reading, which a release switch makes stale. */
+  private readonly settledPreviews = new WeakSet<object>();
   /** Work on the shared server that holds no lane: model and config reads,
    * and a Solo chat's title turn. */
   private readonly serverReads = new Set<Promise<unknown>>();
@@ -1345,7 +1351,10 @@ export class CodexRuntime {
     const entry = { key, ready };
     this.previews.set(agent.key, entry);
     this.serverReads.add(ready);
-    const settled = () => this.serverReads.delete(ready);
+    const settled = () => {
+      this.serverReads.delete(ready);
+      this.settledPreviews.add(entry);
+    };
     void ready.then(settled, settled);
     void ready.catch(() => {
       if (this.previews.get(agent.key) === entry)
@@ -1704,8 +1713,36 @@ export class CodexRuntime {
    * closing the server would end it. */
   recycleWhenIdle() {
     if (this.disposed) return;
-    this.recycling ??= { checking: false };
+    const target = this.server;
+    if (!target) {
+      this.dropStalePreviews();
+      return;
+    }
+    if (this.recycling?.target !== target) {
+      clearTimeout(this.recycling?.timer);
+      this.recycling = { target, checking: false };
+    }
     void this.tryRecycle();
+  }
+  /** Drops finished previews, read from the old release; one still reading
+   * is left to finish rather than fail as retired. */
+  private dropStalePreviews() {
+    let dropped = false;
+    for (const [agent, preview] of this.previews)
+      if (this.settledPreviews.has(preview)) {
+        this.previews.delete(agent);
+        dropped = true;
+      }
+    if (dropped) for (const listener of this.listeners) listener();
+  }
+  /** Whether the server due to move is gone: one started since runs the
+   * release in use. */
+  private recycleEnded(state: NonNullable<CodexRuntime["recycling"]>) {
+    if (this.recycling !== state) return true;
+    if (this.server === state.target) return false;
+    this.recycling = undefined;
+    this.dropStalePreviews();
+    return true;
   }
   private busy() {
     for (const entry of this.entries.values())
@@ -1721,11 +1758,8 @@ export class CodexRuntime {
     const state = this.recycling;
     if (!state || state.checking) return;
     clearTimeout(state.timer);
-    const server = this.server;
-    if (!server) {
-      this.recycling = undefined;
-      return;
-    }
+    if (this.recycleEnded(state)) return;
+    const server = state.target;
     state.checking = true;
     try {
       const takes = this.sharedTakes;
@@ -1743,9 +1777,7 @@ export class CodexRuntime {
           this.server = undefined;
           this.closingSharedServer = server;
           void this.waitForSharedExit(server).catch(() => {});
-          // Model lists came from the old release; the next read asks the new one.
-          this.previews.clear();
-          for (const listener of this.listeners) listener();
+          this.dropStalePreviews();
           return;
         }
       }
@@ -1754,7 +1786,7 @@ export class CodexRuntime {
     } finally {
       state.checking = false;
     }
-    if (this.recycling === state && !this.disposed)
+    if (!this.recycleEnded(state) && !this.disposed)
       state.timer = setTimeout(() => void this.tryRecycle(), RECYCLE_RETRY_MS);
   }
   private async hasShells(server: Server) {

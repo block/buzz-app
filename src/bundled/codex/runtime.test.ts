@@ -1744,6 +1744,28 @@ it("keeps the shared server until a Solo chat's title turn ends", async () => {
     vi.useRealTimers();
   }
 });
+it("leaves a shared server started after the switch on the release in use", async () => {
+  const f = fixture();
+  await f.runtime.run(f.delivery("work"));
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  vi.useFakeTimers();
+  try {
+    f.runtime.recycleWhenIdle();
+    await vi.advanceTimersByTimeAsync(0);
+    f.runtime.sync([]);
+    const replacement = fixture();
+    f.spawn.mockImplementationOnce(replacement.spawn);
+    f.runtime.sync([{ key: pubkey, pubkey } as Agent]);
+    f.runtime.warm();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(replacement.spawn).toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(replacement.process.end).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+    f.runtime.dispose();
+  }
+});
 it("keeps the shared server when a turn runs while it looks for shells", async () => {
   const f = fixture();
   const b = second(f);

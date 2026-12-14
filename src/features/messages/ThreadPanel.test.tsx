@@ -2051,6 +2051,31 @@ it.each([
     );
   },
 );
+it("never seeds from the viewer's nested reply, even before its parent loads", () => {
+  const h = messagesHarness();
+  const nested = {
+    ...row,
+    id: "r2",
+    createdAt: 3,
+    authorId: viewer,
+    mentions: ["f".repeat(64)],
+    replyParentId: "r1",
+  };
+  // The first page lands without the parent, so the reply sits at the top.
+  h.snapshot.seeking = true;
+  h.snapshot.canLoadMore = true;
+  h.snapshot.replies = [nested];
+  h.render();
+  expect(composerSeed()).toBeNull();
+  h.snapshot.seeking = undefined;
+  h.snapshot.canLoadMore = false;
+  h.snapshot.replies = [
+    { ...row, id: "r1", createdAt: 2, replyParentId: row.id },
+    nested,
+  ];
+  h.render();
+  expect(composerSeed()).toBeNull();
+});
 it.each([
   { case: "another author has replied", other: "e".repeat(64), mine: true },
   { case: "the agent is someone else's", mine: false },

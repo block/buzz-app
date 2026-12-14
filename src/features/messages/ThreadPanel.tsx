@@ -973,11 +973,15 @@ function ThreadMessages({
     session.agentChoices.snapshot,
   );
   // Only this level seeds the reply box: the root and the replies directly
-  // under it. A branch's nested replies are its own level, as on mobile.
+  // under it. A branch's nested replies are its own level, as on mobile, even
+  // before their parent's page loads.
   const levelRows = useMemo(() => {
-    const level = tree.children.get(undefined) ?? [];
-    return snapshot.root ? [snapshot.root, ...level] : level;
-  }, [snapshot.root, tree]);
+    const root = snapshot.root;
+    const level = snapshot.replies.filter(
+      (row) => !row.replyParentId || row.replyParentId === root?.id,
+    );
+    return root ? [root, ...level] : level;
+  }, [snapshot.root, snapshot.replies]);
   // Remembered agents follow the viewer's latest message here, not the root.
   // Before the viewer writes, a level that only one of their own agents has
   // written in is addressed to that agent; any other author ends that. Rows

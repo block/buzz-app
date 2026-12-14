@@ -39,9 +39,11 @@
 [data-sent] > .slot:not([hidden], :not([hidden]) ~ *, :has(~ :not([hidden]))) {
   flex-shrink: 1;
   max-width: 40rem;
-  /* SmallCard is a fixed-width size container, which hides its text from the
+  /* Only SmallCard grows to its text. A card that draws itself, such as a
+     voice note sizing its waveform to the slot, would measure its own width.
+     SmallCard is a fixed-width size container, which hides its text from the
      slot, so it is neither here; below the tile's width cutoff the tile stays. */
-  &[data-rail-slot="small"] {
+  &[data-rail-slot="small"]:has([data-small-card]) {
     width: max-content;
     & [data-small-card],
     & [data-small-card] > a {

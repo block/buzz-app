@@ -41,7 +41,11 @@ import { ChannelLifecycleMenu } from "./ChannelLifecycleMenu";
 import { lifecycleNoun } from "./ChannelLifecycleDialog";
 import type { ChannelLifecycleAction } from "../../features/relay/channel-lifecycle-protocol";
 import { useSoloNavigation } from "../../features/channel-navigation/solo-navigation-react";
-import { prepareSoloMove } from "../../features/channel-navigation/solo-navigation";
+import {
+  prepareSoloMove,
+  type RegisteredCreateAction,
+  soloNavigationFor,
+} from "../../features/channel-navigation/solo-navigation";
 import { eligibleSolo } from "../../features/solo/labels";
 import { WorkspaceSettings } from "../../features/solo/WorkspaceSettings";
 import { PortalContainer } from "../../shared/design-system/ui/portal-container";
@@ -117,7 +121,11 @@ import {
 } from "../../shared/design-system/ui/Menu";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import { useChannelRowMenu } from "./useChannelRowMenu";
-import { ToastNotice } from "../../shared/design-system/ui/Toast";
+import {
+  ToastNotice,
+  useToastNotification,
+} from "../../shared/design-system/ui/Toast";
+import { MarkAllReadItem } from "../../features/communities/CommunityPickerItem";
 import { useRecoveryOwns } from "../../features/relay/RecoveryNotice";
 import { ComposerRecoveryNotice } from "../../features/messages/ComposerRecoveryNotice";
 import { rosterRecovering } from "../../features/relay/live-recovery";
@@ -228,6 +236,8 @@ type Inventory = {
 };
 
 const noSubscription = () => () => {};
+const emptyCreateActions: readonly RegisteredCreateAction[] = [];
+const noCreateActions = () => emptyCreateActions;
 const sameOrder = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((key, index) => key === b[index]);
 const emptyContributions: readonly RegisteredSidebarCard[] = [];
@@ -584,6 +594,11 @@ export function ChannelInventory({
     newMessage(target.route?.params) !== undefined;
   const preparingDm = composingMessage ? handoff?.preparingDm : undefined;
   const regions = useSoloNavigation(queries);
+  const soloNavigation = soloNavigationFor(queries);
+  const createActions = useSyncExternalStore(
+    soloNavigation?.subscribeCreateActions ?? noSubscription,
+    soloNavigation?.createActions ?? noCreateActions,
+  );
   const contributions = useMemo(
     () =>
       regionContributions.filter((entry) => {
@@ -1019,6 +1034,7 @@ export function ChannelInventory({
       void queries.unread.ensure();
     }
   }, [queries, list.status]);
+  const notify = useToastNotification();
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -1097,7 +1113,10 @@ export function ChannelInventory({
         kind: "conversation",
         channelId,
         ...(messageId ? { messageId } : {}),
-        ...(threadRootId ? { threadRootId } : {}),
+        // A page may claim the thread, as it may a link to it.
+        ...(messageId && threadRootId
+          ? { threadRootId, messageLink: "thread" as const }
+          : {}),
         scope: {
           viewer,
           communityOrigin: scope.slice(0, -(viewer.length + 1)),
@@ -1814,7 +1833,11 @@ export function ChannelInventory({
         />,
       );
     actions.push(
-      <ChannelCopyLinkMenuItem key="copy-link" channelId={channel.id} />,
+      <ChannelCopyLinkMenuItem
+        key="copy-link"
+        channelId={channel.id}
+        communityOrigin={splitPartition(queries.scope)?.communityOrigin}
+      />,
     );
     if (!surface && !channel.archived) {
       actions.push(
@@ -2194,7 +2217,11 @@ export function ChannelInventory({
       // A not-joined preview has no sidebar row to place, mute or mark read.
       if (channel.readOnly && channel.viewerRole !== "guest")
         return [
-          <ChannelCopyLinkMenuItem key="copy-link" channelId={channel.id} />,
+          <ChannelCopyLinkMenuItem
+            key="copy-link"
+            channelId={channel.id}
+            communityOrigin={splitPartition(queries.scope)?.communityOrigin}
+          />,
         ];
       const placement = sections.find((section) =>
         section.rows.some((row) => row.id === channel.id),
@@ -2349,10 +2376,33 @@ export function ChannelInventory({
       name={name}
       channelAvailable={queries.channelCreation.available}
       dmAvailable={queries.directMessages.available}
+      // Contributed items need a Solo binding, which a cached or offline
+      // connection lacks; the host's own items stay.
+      createItems={
+        placement.project && regions.binding ? createActions : undefined
+      }
       menuAnchor={menuAnchor}
       choose={(action, trigger) => {
         if (relay.snapshot().session !== queries) return;
-        if (action === "chat") newChat(placement, trigger);
+        const contributed = createActions.find((item) => item.key === action);
+        if (contributed) {
+          const binding = regions.binding;
+          if (!binding || !placement.project) return;
+          const place = {
+            kind: "workspace",
+            id: placement.project,
+            name,
+          } as const;
+          const report = (error: unknown) =>
+            console.error(`Create action ${contributed.key} failed`, error);
+          try {
+            void Promise.resolve(
+              contributed.run({ binding, place, trigger }),
+            ).catch(report);
+          } catch (error) {
+            report(error);
+          }
+        } else if (action === "chat") newChat(placement, trigger);
         else if (action === "channel") {
           createChannelTrigger.current = trigger;
           setInitialStarred(!!placement.starred);
@@ -2631,26 +2681,37 @@ export function ChannelInventory({
                         menuActions={
                           section.key.startsWith("group:")
                             ? (dismiss, trigger) => (
-                                <MenuItem
-                                  onClick={() => {
-                                    dismiss();
-                                    requestAnimationFrame(() => {
-                                      if (mounted.current)
-                                        setWorkspaceSettings({
-                                          id: section.key.slice(6),
-                                          name: section.title,
-                                          icon: section.icon,
-                                          trigger,
-                                          // Opens in the side window when its menu was there.
-                                          container:
-                                            trigger.current?.ownerDocument
-                                              .body ?? null,
-                                        });
-                                    });
-                                  }}
-                                >
-                                  Workspace settings
-                                </MenuItem>
+                                <>
+                                  <MarkAllReadItem
+                                    unread={queries.unread}
+                                    channelIds={
+                                      new Set(
+                                        section.allRows.map(({ id }) => id),
+                                      )
+                                    }
+                                    notify={notify}
+                                  />
+                                  <MenuItem
+                                    onClick={() => {
+                                      dismiss();
+                                      requestAnimationFrame(() => {
+                                        if (mounted.current)
+                                          setWorkspaceSettings({
+                                            id: section.key.slice(6),
+                                            name: section.title,
+                                            icon: section.icon,
+                                            trigger,
+                                            // Opens in the side window when its menu was there.
+                                            container:
+                                              trigger.current?.ownerDocument
+                                                .body ?? null,
+                                          });
+                                      });
+                                    }}
+                                  >
+                                    Workspace settings
+                                  </MenuItem>
+                                </>
                               )
                             : undefined
                         }
@@ -2985,6 +3046,7 @@ export function ChannelInventory({
                   <SidebarCard
                     key={entry.key}
                     entry={entry}
+                    scope={scope}
                     registry={contributedSections ?? emptySidebarSections}
                     navigator={navigator}
                     target={target}

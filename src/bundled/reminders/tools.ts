@@ -160,8 +160,11 @@ export function savedItemAddTool(
         throw new Error(
           "Your owner's Buzz community changed. Ask in the current chat and try again.",
         );
-      // Members may have changed while the message was read.
+      // Members, and the owner's access to the linked channel, may have
+      // changed while the message was read.
       assertPrivateChat();
+      if (target && !ownerReads(channelOf(session, target.channelId), owner))
+        throw new Error("Your owner cannot access that message's channel.");
       const status = await save(
         reminders,
         target,

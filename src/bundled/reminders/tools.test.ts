@@ -218,3 +218,13 @@ it("previews a linked message as its author last edited it", async () => {
     { target: { eventId: message.id, preview: "Review the final draft" } },
   ]);
 });
+
+it("refuses a linked message the owner lost access to while it was read", async () => {
+  const { list, save } = setup(async (channels) => {
+    const open = channels.find(({ id }) => id === "c");
+    if (open) open.visibility = "private";
+    return [message];
+  });
+  await expect(save({ message_url: link() })).rejects.toThrow(/cannot access/);
+  expect(list.snapshot().reminders).toEqual([]);
+});

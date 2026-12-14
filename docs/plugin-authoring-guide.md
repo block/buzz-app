@@ -1018,8 +1018,11 @@ reads them.
   in the community stay the same. Cache what `read` answers by `key`, and drop
   anything cached under another key.
 - Ask `hostedAttention` again for each read instead of keeping a handle. Once
-  the key would differ, `read` of an old handle rejects with an `AbortError` and calls the provider no more. Treat
-  that as a dropped read, not a failure.
+  the handle is no longer current (the key would differ, the connection
+  reconnected, or the provider registered again), `read` of an old handle
+  rejects with an `AbortError` and calls the provider no more. Treat that as a
+  dropped read, not a failure.
+- A provider's `session()` that throws counts as no session.
 - Older hosts ignore `remote.attention` and lack `hostedAttention`. Call it as
   `ctx.agents.hostedAttention?.(agentKey)` and treat a missing method as no
   attention.

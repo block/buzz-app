@@ -371,6 +371,16 @@ const CONVERSATION_INSTRUCTIONS_LIMIT = 8 * 1024;
 /** A hosted agent's instructions changed since the caller read them. */
 export const HOSTED_INSTRUCTIONS_CHANGED =
   "Its instructions were changed elsewhere. Check the latest, then try again.";
+/** The provider's session name; undefined when it has none or throws. */
+function attentionSession(provider: NonNullable<RemoteAgentType["attention"]>) {
+  if (!provider.session) return "";
+  try {
+    return provider.session();
+  } catch (error) {
+    console.warn("A hosted agent type's attention session failed", error);
+    return undefined;
+  }
+}
 /** Whether the binding's owner owns the agent, by the partition Yours uses. */
 function ownedBy({ owner }: Pick<AgentIdentity, "owner">, binding: Binding) {
   return binding.scope === relayPartition(binding.origin, owner);
@@ -2003,14 +2013,16 @@ export class AgentsService extends Service implements Agents {
       throw new Error(
         "A hosted agent type has provision, activate, profile and remove, and no run, models or timeoutMs",
       );
-    const sessionChanged = remote?.attention?.subscribe?.bind(remote.attention);
-    if (sessionChanged)
-      // A new state object, so views asking `hostedAttention` ask again.
-      this.ctx.effect(() =>
-        sessionChanged(() => {
-          this.state = Object.freeze({ ...this.state });
-          this.notify();
-        }),
+    const attention = remote?.attention;
+    if (
+      attention !== undefined &&
+      (typeof attention?.read !== "function" ||
+        [attention.session, attention.subscribe].some(
+          (step) => step !== undefined && typeof step !== "function",
+        ))
+    )
+      throw new Error(
+        "Hosted attention needs a read function, and session and subscribe must be functions when given",
       );
     const voice = (type as unknown as AgentType).voice;
     const models = type.models;
@@ -2046,6 +2058,15 @@ export class AgentsService extends Service implements Agents {
           }
         : {}),
     } as unknown as HostedAgentType);
+    const sessionChanged = attention?.subscribe?.bind(attention);
+    if (sessionChanged)
+      // A new state object, so views asking `hostedAttention` ask again.
+      this.ctx.effect(() =>
+        sessionChanged(() => {
+          this.state = Object.freeze({ ...this.state });
+          this.notify();
+        }),
+      );
   }
   types = () => this.contributions.snapshot();
   registerTab(tab: AgentAddedTab) {
@@ -5285,30 +5306,23 @@ export class AgentsService extends Service implements Agents {
       },
     };
   }
-  hostedAttention(key: AgentKey): HostedAttentionRead | undefined {
-    const agent = this.hostedEntry(key);
-    if (!agent || agent.unfinished) return undefined;
-    const provider = this.types().find((entry) => entry.key === agent.type)
-      ?.remote?.attention;
-    const binding = this.bindingOf(agent);
-    const sessionOf = () => (provider?.session ? provider.session() : "");
-    const session = sessionOf();
-    if (!provider || !binding || session === undefined) return undefined;
+  hostedAttention(pubkey: AgentKey): HostedAttentionRead | undefined {
+    const target = this.attentionTarget(pubkey);
+    const session = target && attentionSession(target.provider);
+    if (!target || session === undefined) return undefined;
+    const { agent, provider, binding } = target;
     // Whether the agent, its provider and session, and its community's
     // connection are still the ones this handle was made for.
-    const current = () =>
-      sessionOf() === session &&
-      this.types().find((entry) => entry.key === agent.type)?.remote
-        ?.attention === provider &&
-      this.state.agents.some(
-        (entry) =>
-          entry.place === "hosted" &&
-          !entry.unfinished &&
-          entry.key === agent.key &&
-          entry.relay === agent.relay &&
-          entry.type === agent.type &&
-          this.bindingOf(entry) === binding,
+    const current = () => {
+      const now = this.attentionTarget(pubkey);
+      return (
+        now?.provider === provider &&
+        now.binding === binding &&
+        now.agent.relay === agent.relay &&
+        now.agent.type === agent.type &&
+        attentionSession(provider) === session
       );
+    };
     const stale = () =>
       new DOMException(
         "The agent's attention is no longer current",
@@ -5407,21 +5421,24 @@ export class AgentsService extends Service implements Agents {
     if (!remote) throw new Error("No such agent on this device");
     return { agent, remote, origin, binding };
   }
-  /** The hosted agent shown now with this membership key, else with this
-   * pubkey. */
-  private hostedEntry(key: string) {
-    const hosted = this.state.agents.filter(
-      (entry) => entry.place === "hosted",
+  /** A set-up hosted agent shown now, with its attention provider and community session. */
+  private attentionTarget(pubkey: string) {
+    const agent = this.state.agents.find(
+      (entry) => entry.pubkey === pubkey && entry.place === "hosted",
     );
-    return (
-      hosted.find((entry) => entry.key === key) ??
-      hosted.find((entry) => entry.pubkey === key)
-    );
+    const provider = this.types().find((entry) => entry.key === agent?.type)
+      ?.remote?.attention;
+    const binding = agent && this.bindingOf(agent);
+    return agent && !agent.unfinished && provider && binding
+      ? { agent, provider, binding }
+      : undefined;
   }
   /** A hosted agent shown now, finished or not, and its provider when its
    * type is installed: an unfinished setup's may not be. */
   private hostedListing(pubkey: string) {
-    const agent = this.hostedEntry(pubkey);
+    const agent = this.state.agents.find(
+      (entry) => entry.pubkey === pubkey && entry.place === "hosted",
+    );
     const origin = agent && originOf(agent.relay);
     const binding = agent && this.bindingOf(agent);
     if (!agent || !origin || !binding)

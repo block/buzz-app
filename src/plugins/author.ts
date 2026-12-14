@@ -100,6 +100,7 @@ export type {
   PluginSwitchProps,
   PluginTab,
   PluginTabsProps,
+  PluginToastOptions,
   PluginTooltipProps,
   PluginUi,
   PluginUserStatusProps,
@@ -130,6 +131,10 @@ export type {
   PluginReleaseComparison,
 } from "./installer";
 export type {
+  UrlPluginUpdateOffer,
+  PluginUpdateBatchOutcome,
+} from "./url-update-batch";
+export type {
   SidebarRestriction,
   SidebarScope,
 } from "../features/channel-navigation/sidebar-scope-service";
@@ -144,6 +149,7 @@ export type {
 export type { PanelSplit } from "../features/panels/usePanelSplit";
 export type { MarkdownProps } from "../features/messages/PluginMarkdown";
 export type { MessageBodyProps } from "../features/messages/PluginMessageBody";
+export type { SmallCardProps } from "../features/messages/SmallCard";
 export type { ImageViewerProps } from "../features/messages/ImageViewer";
 export type { Conversation } from "../features/conversation/service";
 export type { ChannelMembersDialogProps } from "../bundled/channels/ChannelMembersDialog";
@@ -160,6 +166,8 @@ export type {
 export type {
   NewChatProps,
   ConversationWorkspaceProps,
+  ConversationWorkspaceHandle,
+  WorkspaceMessageTarget,
   WorkspaceSlots,
   WorkspaceAsideWidth,
   PageTabTarget,
@@ -190,12 +198,14 @@ export type {
   InlineRange,
   InlineRenderer,
   LinkRenderer,
+  GutterMark,
   MessageRenderer,
   MessageAction,
   IdentityContextAction,
   IdentityContextTarget,
   IdentityMark,
   ConversationKind,
+  ComposerDefault,
   DetailsPolicy,
   DetailsPolicyContext,
   OutgoingMessage,
@@ -340,6 +350,7 @@ export type {
   SoloWorkspaceProps,
   SoloChannelGroupProps,
   SoloHeaderMenuAction,
+  SoloHeaderCreateAction,
   SoloRegionBinding,
   SoloRegionSnapshot,
   SoloRegionAction,
@@ -353,6 +364,8 @@ export type {
   SoloCardProps,
   SoloDisclosureProps,
   SoloDraftStart,
+  SoloWorkspaceCreateAction,
+  SoloWorkspaceCreatePlace,
 } from "../features/channel-navigation/solo-navigation-contract";
 
 export type {

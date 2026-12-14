@@ -76,10 +76,15 @@ import {
 import {
   type GooseSetup,
   keyLabel,
+  NONE_ALLOWED,
+  NOT_ALLOWED as POLICY_NOTICE,
+  policyAllows,
   type Provider,
   type Providers,
   type Tested,
 } from "./setup";
+import type { AgentKey } from "../../features/agents/membership";
+
 import {
   type GooseHistory,
   type Place,
@@ -275,6 +280,15 @@ export function createTabs({
   /** What agents on Recommended run on; the plugin shares its runtime's. */
   recommended?: RecommendedRun;
 }>) {
+  /** The model policy for the agent with membership `key`, or, without one,
+   * for an agent created in the selected community, as a key that changes
+   * when it does, so reads that depend on it run again. */
+  function usePolicy(key?: AgentKey) {
+    return useSyncExternalStore(setup.subscribePolicy, () =>
+      JSON.stringify(setup.policyFor(key) ?? null),
+    );
+  }
+
   /** What an agent on Recommended runs on, found once it is shown on it. */
   function useRecommended(on: boolean) {
     const resolved = useSyncExternalStore(
@@ -306,16 +320,17 @@ export function createTabs({
 
   function DefaultControl({ onConfigure }: { onConfigure(): void }) {
     const state = useSyncExternalStore(setup.subscribe, setup.snapshot);
+    const policy = usePolicy();
     const [listing, reload] = useRead(
       () => setup.providers(),
-      `${state.readiness}:${!!state.blocking}`,
+      `${state.readiness}:${!!state.blocking}:${policy}`,
       "providers",
     );
     const current = listing.value?.defaults;
     const id = current?.provider ?? "";
     const [models, reloadModels, reloadModelsInBackground] = useRead(
       () => (id ? setup.models(id) : Promise.resolve([] as ModelChoice[])),
-      `${id}:${state.readiness}:${!!state.blocking}`,
+      `${id}:${state.readiness}:${!!state.blocking}:${policy}`,
       id,
     );
     useModelRefresh(id, reloadModelsInBackground);
@@ -461,7 +476,11 @@ export function createTabs({
     keyDraft,
     rows = false,
     revision = 0,
+    agentKey,
   }: Readonly<{
+    /** The agent's membership, whose model policy it follows; without one,
+     * an agent created in the selected community's. */
+    agentKey?: AgentKey | undefined;
     deviceDefaults?: boolean;
     hideModel?: boolean;
     keyDraft?: {
@@ -474,9 +493,10 @@ export function createTabs({
     rows?: boolean;
     revision?: number;
   }>) {
+    const policyKey = usePolicy(agentKey);
     const [listing, reload] = useRead(
-      () => setup.providers(),
-      `providers:${revision}`,
+      () => setup.providers(agentKey),
+      `providers:${revision}:${policyKey}`,
       "providers",
     );
     // A new key or host can offer other models, so each save reads them again.
@@ -489,9 +509,9 @@ export function createTabs({
     const [models, , reloadModelsInBackground] = useRead(
       () =>
         provider?.configured
-          ? setup.models(id)
+          ? setup.models(id, agentKey)
           : Promise.resolve([] as ModelChoice[]),
-      `${id}:${provider?.configured ?? false}:${saves}:${revision}`,
+      `${id}:${provider?.configured ?? false}:${saves}:${revision}:${policyKey}`,
       id,
     );
     useModelRefresh(
@@ -503,8 +523,35 @@ export function createTabs({
     const modelDefault = value.provider
       ? provider?.defaultModel
       : (providers?.defaults.model ?? provider?.defaultModel);
+    // Under a model policy, goose's config is offered only where the policy
+    // allows what it runs on, and a saved choice it doesn't allow is kept,
+    // shown as not allowed, until another is chosen.
+    const policy = providers?.policy;
+    const configAllowed =
+      !policy ||
+      policyAllows(
+        policy,
+        fallback ?? "",
+        providers?.defaults.model ||
+          providers?.providers.find((item) => item.id === fallback)
+            ?.defaultModel ||
+          "",
+      );
+    const offPolicy =
+      !!policy &&
+      (value.provider
+        ? !policyAllows(
+            policy,
+            value.provider,
+            value.model || modelDefault || "",
+          )
+        : !deviceDefaults && !configAllowed);
+    const savedOffList =
+      !!policy &&
+      !!value.provider &&
+      !providers?.providers.some((item) => item.id === value.provider);
     const providerChoices = [
-      ...(!deviceDefaults
+      ...(!deviceDefaults && configAllowed
         ? [
             {
               id: "",
@@ -513,6 +560,10 @@ export function createTabs({
                 : "From goose config",
             },
           ]
+        : []),
+      // A saved provider its model policy doesn't allow, named as such.
+      ...(savedOffList
+        ? [{ id: value.provider, name: `${value.provider} (not allowed)` }]
         : []),
       ...(providers?.providers ?? []).map(({ id, name }) => ({ id, name })),
     ];
@@ -531,11 +582,15 @@ export function createTabs({
               ? { error: listing.error }
               : listing.status === "loading" && !providers
                 ? { description: "Loading goose's providers…" }
-                : rows && provider && !provider.configured
-                  ? {
-                      description: `Set up ${provider.name} on the Settings tab.`,
-                    }
-                  : {})}
+                : policy && !providers?.providers.length
+                  ? { description: NONE_ALLOWED }
+                  : offPolicy && !provider
+                    ? { description: POLICY_NOTICE }
+                    : rows && provider && !provider.configured
+                      ? {
+                          description: `Set up ${provider.name} on the Settings tab.`,
+                        }
+                      : {})}
             groups={[
               {
                 label: "",
@@ -545,7 +600,17 @@ export function createTabs({
                     label: fallback
                       ? `From goose config (${named(fallback)})`
                       : "From goose config",
+                    ...(!configAllowed && { disabled: true }),
                   },
+                  ...(savedOffList
+                    ? [
+                        {
+                          value: value.provider,
+                          label: `${value.provider} (not allowed)`,
+                          disabled: true,
+                        },
+                      ]
+                    : []),
                   ...(providers?.providers ?? []).map((item) => ({
                     value: item.id,
                     label: item.name,
@@ -577,7 +642,13 @@ export function createTabs({
             <Combobox.Trigger
               label="Provider"
               disabled={disabled || !providers}
-              {...(listing.status === "error" ? { error: listing.error } : {})}
+              {...(listing.status === "error"
+                ? { error: listing.error }
+                : policy && !providers?.providers.length
+                  ? { description: NONE_ALLOWED }
+                  : offPolicy && !provider
+                    ? { description: POLICY_NOTICE }
+                    : {})}
             >
               {providerChoices.find((item) => item.id === value.provider)
                 ?.name ?? "Choose a provider"}
@@ -622,7 +693,8 @@ export function createTabs({
                 : undefined
             }
             label="Model"
-            allowCustomModel
+            // A model policy allows only the models it lists.
+            allowCustomModel={!policy}
             models={models.value ?? []}
             loading={models.status === "loading"}
             value={value.model}
@@ -632,7 +704,11 @@ export function createTabs({
               ? { description: `Available once ${provider.name} is set up.` }
               : models.status === "error"
                 ? { description: `Could not list models: ${models.error}` }
-                : {})}
+                : offPolicy
+                  ? { description: POLICY_NOTICE }
+                  : policy && models.status === "ready" && !models.value.length
+                    ? { description: NONE_ALLOWED }
+                    : {})}
             disabled={disabled || !provider.configured}
             onChange={(model) => onChange({ ...value, model })}
           />
@@ -645,8 +721,18 @@ export function createTabs({
   function ProviderSetup({
     choice,
     onSaved,
-  }: Readonly<{ choice: Choice; onSaved(): void }>) {
-    const [listing, reload] = useRead(() => setup.providers(), "providers");
+    agentKey,
+  }: Readonly<{
+    choice: Choice;
+    onSaved(): void;
+    /** The agent's membership, whose model policy it follows. */
+    agentKey: AgentKey;
+  }>) {
+    const policyKey = usePolicy(agentKey);
+    const [listing, reload] = useRead(
+      () => setup.providers(agentKey),
+      `providers:${policyKey}`,
+    );
     const id = choice.provider || listing.value?.defaults.provider;
     const provider = listing.value?.providers.find((item) => item.id === id);
     return (
@@ -1210,7 +1296,9 @@ export function createTabs({
     value,
     onChange,
     onClose,
+    agentKey,
   }: Readonly<{
+    agentKey?: AgentKey | undefined;
     value: Choice;
     onChange(choice: Choice): void;
     onClose(): void;
@@ -1242,7 +1330,7 @@ export function createTabs({
                 setSaving(true);
                 setError("");
                 try {
-                  const listing = await setup.providers();
+                  const listing = await setup.providers(agentKey);
                   const provider = draft.provider || listing.defaults.provider;
                   const entered = Object.fromEntries(
                     Object.entries(keys).filter(([, text]) => text.trim()),
@@ -1265,6 +1353,7 @@ export function createTabs({
         <div className="grid gap-4">
           <ProviderFields
             hideModel
+            agentKey={agentKey}
             value={draft}
             disabled={saving}
             keyDraft={{ value: keys, onChange: setKeys }}
@@ -1298,13 +1387,19 @@ export function createTabs({
       (model) => onChange({ ...current, model, effort: "" }),
     );
     const [open, setOpen] = useState(false);
-    const [listing, reload] = useRead(() => setup.providers(), "providers");
+    const policyKey = usePolicy(agent?.key);
+    const [listing, reload] = useRead(
+      () => setup.providers(agent?.key),
+      `providers:${policyKey}`,
+    );
     const provider = current.provider || listing.value?.defaults.provider || "";
     const [models, reloadModels, reloadModelsInBackground] = useRead(
-      () => (provider ? setup.models(provider) : Promise.resolve([])),
-      provider,
+      () =>
+        provider ? setup.models(provider, agent?.key) : Promise.resolve([]),
+      `${provider}:${policyKey}`,
     );
     useModelRefresh(provider, reloadModelsInBackground);
+    const policy = listing.value?.policy;
     const refresh = () => {
       reload();
       reloadModels();
@@ -1315,10 +1410,13 @@ export function createTabs({
             ?.defaultModel
         : listing.value?.defaults.model) || "";
     const selectedModel = current.model || fallback;
+    // A model policy allows only what it lists, goose's config included.
+    const allowed = policyAllows(policy, provider, selectedModel);
     const ready =
       listing.status === "ready" &&
       !!listing.value.providers.find((item) => item.id === provider) &&
-      !!selectedModel.trim();
+      !!selectedModel.trim() &&
+      allowed;
     useEffect(() => onReadyChange?.(ready), [onReadyChange, ready]);
     const [thinking] = useRead(
       () =>
@@ -1361,7 +1459,15 @@ export function createTabs({
             groupByFamily
             includeDefault={false}
             resetLabel="Use Goose default"
-            allowCustomModel
+            allowCustomModel={!policy}
+            {...(listing.status === "ready" &&
+              policy &&
+              (!listing.value.providers.length ||
+              (models.status === "ready" && !models.value.length)
+                ? { description: NONE_ALLOWED }
+                : !allowed
+                  ? { description: POLICY_NOTICE }
+                  : {}))}
             label="Goose model"
             appearance={modelAppearance ?? "outlined"}
             // A card names its harness before the model, as Pi's does.
@@ -1403,6 +1509,7 @@ export function createTabs({
         </ModelDiscoveryRecovery>
         {open && (
           <ChooseDialog
+            agentKey={agent?.key}
             value={current}
             onClose={() => setOpen(false)}
             onChange={(choice) => {
@@ -1482,6 +1589,7 @@ export function createTabs({
         <ProviderFields
           revision={providerRevision}
           rows
+          agentKey={agent.key}
           value={draft}
           onChange={(choice) =>
             setDraft(
@@ -1510,6 +1618,28 @@ export function createTabs({
         if (!validWorkspace(workspace))
           throw new Error("Enter an absolute or ~/… workspace path.");
         const next = { ...draft, model: draft.model.trim(), workspace };
+        // A new choice must be one its model policy allows; an unchanged
+        // saved one stays, so the rest of its settings still save.
+        const policy = setup.policyFor(agent.key);
+        if (
+          policy &&
+          !onRecommended(next) &&
+          !routeOf(next.model) &&
+          (next.provider !== saved.provider || next.model !== saved.model)
+        ) {
+          const { defaults, providers } = await setup.providers(agent.key);
+          const provider = next.provider || defaults.provider || "";
+          const model =
+            next.model ||
+            (next.provider
+              ? providers.find((item) => item.id === provider)?.defaultModel
+              : defaults.model) ||
+            "";
+          if (!policyAllows(policy, provider, model))
+            throw new Error(
+              "Choose a provider and model this community's model policy allows.",
+            );
+        }
         if (
           settingsHost?.proposedModelOrEffort &&
           (next.model || next.effort)
@@ -1518,12 +1648,19 @@ export function createTabs({
             throw new Error(
               "Clear the model and thinking overrides to use the target’s defaults.",
             );
-          if (next.model && !routeOf(next.model)) {
+          // Under a model policy, an unchanged saved model stays, even one
+          // the policy doesn't allow, so the rest of its settings still save.
+          const unchanged =
+            !!setup.policyFor(agent.key) &&
+            next.provider === saved.provider &&
+            next.model === saved.model;
+          if (next.model && !routeOf(next.model) && !unchanged) {
             const provider =
-              next.provider || (await setup.providers()).defaults.provider;
+              next.provider ||
+              (await setup.providers(agent.key)).defaults.provider;
             if (
               !provider ||
-              !(await setup.models(provider)).some(
+              !(await setup.models(provider, agent.key)).some(
                 (model) => model.id === next.model,
               )
             )
@@ -1618,6 +1755,7 @@ export function createTabs({
         {settingsSection !== "identity" && (
           <>
             <ProviderSetup
+              agentKey={agent.key}
               choice={running(draft, resolved)}
               onSaved={() => setProviderRevision((value) => value + 1)}
             />

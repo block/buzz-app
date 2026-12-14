@@ -538,6 +538,8 @@ function setup(
     deleteMemory: async () => ({ deleted: false, problem: "unreadable" }),
     recommend: () => {},
     gatewayHarnesses: () => {},
+    modelPolicy: () => {},
+    modelPolicyFor: () => undefined,
     registerModelRouter: () => {},
     registerSessionRouter: () => {},
     registerExecution: () => {},

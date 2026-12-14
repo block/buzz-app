@@ -211,6 +211,8 @@ export async function setup({
           ],
         },
         { id: "deep", label: "Deep", efforts: [{ id: "max", label: "Max" }] },
+        // Listed only as what an agent runs on: it can't be picked.
+        { id: "kept", label: "Kept", efforts: [], unavailable: "Not allowed" },
       ],
     }),
     run,

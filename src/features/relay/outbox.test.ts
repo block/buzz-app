@@ -336,6 +336,38 @@ it("drops duplicate reaction refusals that an earlier version saved, and keeps o
   ]);
   expect(records.map((item) => item.event.id)).toEqual([message.id]);
 });
+it("at the pending limit, drops sends too old to retry and keeps drafts and recent failures", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const saved = (content: string, created_at: number) =>
+    signed(viewer, { kind: 9, content, tags: [["h", "c"]], created_at });
+  const draft = saved("draft", now - 3600);
+  const recent = saved("recent", now);
+  let records: readonly OutgoingEvent[] = [
+    ...Array.from({ length: 254 }, (_, index) => ({
+      event: saved(`expired ${index}`, now - 3600),
+      delivery: (index % 2 ? "failed" : "unknown") as OutgoingEvent["delivery"],
+      error: "Delivery timed out; check or retry this message",
+    })),
+    {
+      event: draft,
+      delivery: "failed",
+      recovery: { key: "follow-up:c", value: "draft" },
+    },
+    { event: recent, delivery: "failed" },
+  ];
+  const h = setup({
+    load: () => structuredClone(records),
+    save: (next) => {
+      records = structuredClone(next);
+    },
+  });
+  await h.outbox.ready();
+  const id = h.send();
+  await flush();
+  const kept = [draft.id, recent.id, id];
+  expect(h.outbox.snapshot().map((item) => item.event.id)).toEqual(kept);
+  expect(records.map((item) => item.event.id)).toEqual(kept);
+});
 it("persists before publish, restores uncertain writes without auto-sending, and retries using the same event ID", async () => {
   const storage = memoryStorage();
   const first = setup(storage);

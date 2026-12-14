@@ -451,6 +451,33 @@ export function createOutbox(
       for (const listener of dismissListeners)
         notifyListener(() => listener(dismissed));
   };
+  /** Drops unresolved entries the relay now refuses as too old (15 minutes),
+   * that are not sending and hold no caller's draft. A retry could only
+   * confirm them, and removing one never undoes its send. */
+  const dropExpired = (keep: ReadonlySet<string>) => {
+    const cutoff = Math.floor(Date.now() / 1000) - 15 * 60;
+    const expired = snapshot
+      .filter(
+        ({ event, delivery, recovery }) =>
+          (delivery === "failed" ||
+            delivery === "unknown" ||
+            delivery === "accepted") &&
+          !recovery &&
+          event.created_at < cutoff &&
+          !keep.has(event.id) &&
+          !attempts.has(event.id) &&
+          !dismissing.has(event.id) &&
+          !swaps.has(event.id),
+      )
+      .map(({ event }) => event.id);
+    for (const id of expired) {
+      restoredReceipts.delete(id);
+      admissionGates.delete(id);
+      sendHolds.delete(id);
+      drop(id);
+    }
+    return new Set(expired);
+  };
   /** Drop entries another window already removed, so a retry stops naming them. */
   const forgetRemoved = async (ids: ReadonlySet<string>) => {
     const present = new Set(
@@ -954,7 +981,7 @@ export function createOutbox(
       )
         throw new Error(EARLIER_SAVE_SENDING);
     }
-    const kept = [
+    let kept = [
       ...snapshot.filter((item) => !retired.has(item.event.id)),
       ...new Set(swaps.values()),
     ];
@@ -994,6 +1021,11 @@ export function createOutbox(
           : byteSize(input) > OUTBOX_INPUT_MAX_BYTES)
     )
       throw new Error("Message is empty or too large");
+    if (kept.length >= MAX_PENDING) {
+      // The next save commits the removal.
+      const expired = dropExpired(retired);
+      kept = kept.filter((item) => !expired.has(item.event.id));
+    }
     if (kept.length >= MAX_PENDING)
       throw new Error(
         "Too many outstanding operations; resolve a pending operation",

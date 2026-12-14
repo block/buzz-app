@@ -3053,6 +3053,19 @@ function ThreadMessages({
       void view.loadMore();
     } else void view.refresh();
   };
+  const readStatus = (historyError ||
+    (snapshot.recovering && !showOlderPageStatus)) && (
+    <div className={styles.threadStatus} {...statusFocusHandlers}>
+      <LoadStatusIndicator
+        key={historyError ? "error" : "reconnecting"}
+        buttonRef={retryButton}
+        state={historyError ? "error" : "reconnecting"}
+        label={historyError ? "Retry thread" : "Refresh thread"}
+        reason={historyError ? (snapshot.error as string) : THREAD_RECONNECTING}
+        onRetry={retryThread}
+      />
+    </div>
+  );
   return (
     <MessageEditScope>
       {!body && (
@@ -3081,6 +3094,7 @@ function ThreadMessages({
         />
       )}
       {body?.(snapshot.replies.slice(-WORKSPACE_BODY_RECENT_ROWS))}
+      {body && readStatus}
 
       {/* The reader's scrollport, with its edge material for a sheet. */}
       <div
@@ -3370,22 +3384,7 @@ function ThreadMessages({
               )}
             </div>
           )}
-          {(historyError || (snapshot.recovering && !showOlderPageStatus)) && (
-            <div className={styles.threadStatus} {...statusFocusHandlers}>
-              <LoadStatusIndicator
-                key={historyError ? "error" : "reconnecting"}
-                buttonRef={retryButton}
-                state={historyError ? "error" : "reconnecting"}
-                label={historyError ? "Retry thread" : "Refresh thread"}
-                reason={
-                  historyError
-                    ? (snapshot.error as string)
-                    : THREAD_RECONNECTING
-                }
-                onRetry={retryThread}
-              />
-            </div>
-          )}
+          {!body && readStatus}
           {/* Its resize keeps a reader at the latest reply there, as the
               card's rest space changes too. */}
           <div data-thread-end="">

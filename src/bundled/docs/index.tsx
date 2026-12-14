@@ -94,6 +94,21 @@ export const apply: PluginModule["apply"] = (ctx) => {
     className: styles.link,
     component: ({ url }) => <DocLink url={url} getWorkspace={getWorkspace} />,
   });
+  const sourceDoc = (source: { channelId: string; link: string }) => {
+    const address = parseDocUrl(source.link);
+    if (!address || address.channel !== source.channelId)
+      throw new Error("This doc link is unavailable.");
+    return address;
+  };
+  ctx.conversation.registerLinkedSource({
+    id: "doc",
+    label: "this doc",
+    matches: (source) => parseDocUrl(source.link)?.channel === source.channelId,
+    access: (session, source, agent, signal) =>
+      getWorkspace(session).agentAccess(sourceDoc(source), agent, signal),
+    share: (session, source, agent, proceed) =>
+      getWorkspace(session).shareWithAgent(sourceDoc(source), agent, proceed),
+  });
   ctx.panels.register({
     id: "doc",
     addressable: true,

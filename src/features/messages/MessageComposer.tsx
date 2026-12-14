@@ -429,6 +429,11 @@ export type MessageComposerProps = {
   requireMention?: boolean | undefined;
   chatPresentation?: boolean | undefined;
   trailingTool?: ReactNode;
+  /** A line above the composer about who this draft addresses, given the
+   * agents it addresses now and its text; a submission draft only. */
+  addressedNotice?:
+    | ((addressed: readonly MentionRecipient[], text: string) => ReactNode)
+    | undefined;
   /** Only while the chat is new: `#` then offers its workspaces first. */
   workspace?: WorkspaceCompletionTarget | undefined;
   inviteAgents?: boolean | undefined;
@@ -760,6 +765,7 @@ function Composer({
   chatPresentation = false,
   inviteAgents = false,
   trailingTool,
+  addressedNotice,
   workspace,
   ownerProvenance,
 }: OwnedComposerProps) {
@@ -5022,6 +5028,9 @@ function Composer({
         {active && outsidePlace !== "channel" ? (
           <OutsideReferenceNotice people={namedOnly} place={outsidePlace} />
         ) : null}
+        {active && submission && !editing.target
+          ? addressedNotice?.(addressed, draft)
+          : null}
         {active && <ComposerRecoveryNotice recovery={session.recovery} />}
         {active &&
           !editing.target &&

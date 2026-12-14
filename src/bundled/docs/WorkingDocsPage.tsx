@@ -535,6 +535,7 @@ export function WorkingDocsCommunity({
                   onOpenLink={(url) =>
                     openBuzzLink(navigator, workspace.session, url)
                   }
+                  navigator={navigator}
                   onUnavailable={(missing) => {
                     newDocHandoffs.current.delete(key);
                     remove([missing.channel]);
@@ -662,6 +663,7 @@ function DocPanelContents({
         onOpen={open}
         onOpenInDocs={showInDocs}
         onOpenLink={(url) => openBuzzLink(navigator, workspace.session, url)}
+        navigator={navigator}
       />
     </div>
   );

@@ -1,6 +1,10 @@
 import { expect, it } from "vitest";
 import type { ChannelMessage } from "../relay/contracts";
-import { separateChatCards } from "./chat-cards";
+import {
+  buzzLinkDestinations,
+  chatLinkIds,
+  separateChatCards,
+} from "./chat-cards";
 
 const link = "[Session: PR 45 fixes](buzz://channel/session-id)";
 const row = (content: string): ChannelMessage => ({
@@ -69,4 +73,29 @@ it("retains existing mention seams and adds a boundary where a card was removed"
   const { caption } = separateChatCards(source, []);
   expect(caption.content).toBe("@Al ex suffix");
   expect(caption.attachmentSeams).toEqual(expect.arrayContaining([0, 3, 6]));
+});
+
+it("finds link destinations next to a spoiler, but makes no chat card from hidden content", () => {
+  const content = "buzz://channel/session-id ||spoiler||";
+  expect(buzzLinkDestinations(content)).toEqual(["buzz://channel/session-id"]);
+  expect(
+    chatLinkIds(content, [
+      {
+        id: "session-id",
+        name: "Session",
+        channelType: "solo",
+        private: true,
+      },
+    ]),
+  ).toEqual([]);
+  expect(
+    chatLinkIds("buzz://channel/session-id", [
+      {
+        id: "session-id",
+        name: "Session",
+        channelType: "solo",
+        private: true,
+      },
+    ]),
+  ).toEqual(["session-id"]);
 });

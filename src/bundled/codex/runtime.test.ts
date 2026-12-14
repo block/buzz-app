@@ -1698,15 +1698,24 @@ it("reads model previews again once the shared server moves to a new release", a
     pubkey,
     config: { workspace: "/tmp/codex-test" },
   } as Agent;
-  const first = f.runtime.preview(agent);
-  await first;
-  expect(f.runtime.preview(agent)).toBe(first);
-  f.runtime.recycleWhenIdle();
-  await vi.waitFor(() => expect(f.process.end).toHaveBeenCalledTimes(1));
-  const next = f.runtime.preview(agent);
-  // The fixture's one process can't start again; the read is what matters.
-  next.catch(() => {});
-  expect(next).not.toBe(first);
+  const replacement = fixture();
+  replacement.modelIds[0] = "new-release-default";
+  try {
+    await expect(f.runtime.preview(agent)).resolves.toMatchObject({
+      current: "test-model",
+    });
+    f.runtime.recycleWhenIdle();
+    await vi.waitFor(() => expect(f.process.end).toHaveBeenCalledTimes(1));
+    f.spawn.mockImplementationOnce(replacement.spawn);
+    await expect(f.runtime.preview(agent)).resolves.toMatchObject({
+      current: "new-release-default",
+      models: expect.arrayContaining([
+        expect.objectContaining({ id: "new-release-default" }),
+      ]),
+    });
+  } finally {
+    f.runtime.dispose();
+  }
 });
 it("keeps the shared server until a Solo chat's title turn ends", async () => {
   const f = fixture();

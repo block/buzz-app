@@ -22,7 +22,9 @@ it("runs once across every view of the card, keeps focus while pending, and stay
     finish = () => resolve(undefined);
   });
   const run = vi.fn<RunAction>(() => pending);
-  const view = <ActionButton id="once" label="Acknowledge" run={run} />;
+  const view = (
+    <ActionButton id="once" revision="1" label="Acknowledge" run={run} />
+  );
   render(view);
   render(view);
   const [first, second] = buttons();
@@ -46,6 +48,40 @@ it("runs once across every view of the card, keeps focus while pending, and stay
   expect(run).toHaveBeenCalledTimes(1);
 });
 
+it("offers the action again once the card is updated, but not while it is pending", async () => {
+  let finish!: () => void;
+  const run = vi
+    .fn<RunAction>()
+    .mockReturnValueOnce(Promise.resolve(undefined))
+    .mockReturnValueOnce(
+      new Promise<undefined>((resolve) => {
+        finish = () => resolve(undefined);
+      }),
+    );
+  const at = (revision: string) => (
+    <ActionButton
+      id="again"
+      revision={revision}
+      label="Acknowledge"
+      run={run}
+    />
+  );
+  const { rerender } = render(at("1"));
+  await act(async () => fireEvent.click(buttons()[0] as HTMLElement));
+  expect(statuses()).toEqual(["Action applied."]);
+  rerender(at("2"));
+  expect(statuses()).toEqual([""]);
+  fireEvent.click(buttons()[0] as HTMLElement);
+  expect(run).toHaveBeenCalledTimes(2);
+  rerender(at("3"));
+  expect(statuses()).toEqual(["Applying action…"]);
+  fireEvent.click(buttons()[0] as HTMLElement);
+  expect(run).toHaveBeenCalledTimes(2);
+  await act(async () => finish());
+  rerender(at("2"));
+  expect(statuses()).toEqual(["Action applied."]);
+});
+
 it("does nothing when the click is refused, and retries after a failure", async () => {
   const connectionUrl = "https://identity.example.org/connections";
   const failure: ActionFailure = {
@@ -57,7 +93,9 @@ it("does nothing when the click is refused, and retries after a failure", async 
     .mockReturnValueOnce(false)
     .mockReturnValueOnce(Promise.resolve(failure))
     .mockReturnValueOnce(Promise.resolve(undefined));
-  render(<ActionButton id="retry" label="Acknowledge" run={run} />);
+  render(
+    <ActionButton id="retry" revision="1" label="Acknowledge" run={run} />,
+  );
   const [button] = buttons();
   if (!button) throw new Error("The button did not render");
   fireEvent.click(button);
@@ -74,7 +112,9 @@ it("does nothing when the click is refused, and retries after a failure", async 
 
 it("doesn't invite a blind retry when the request fails midway", async () => {
   const run = vi.fn<RunAction>(() => Promise.reject(new Error("offline")));
-  render(<ActionButton id="midway" label="Acknowledge" run={run} />);
+  render(
+    <ActionButton id="midway" revision="1" label="Acknowledge" run={run} />,
+  );
   await act(async () => fireEvent.click(buttons()[0] as HTMLElement));
   expect(statuses()).toEqual([
     "Couldn't confirm the action. Check the incident before trying again.",
@@ -82,7 +122,7 @@ it("doesn't invite a blind retry when the request fails midway", async () => {
 });
 
 it("is unavailable without a way to run", () => {
-  render(<ActionButton id="unavailable" label="Acknowledge" />);
+  render(<ActionButton id="unavailable" revision="1" label="Acknowledge" />);
   expect(buttons()[0]?.disabled).toBe(true);
   expect(statuses()).toEqual(["Needs Buzz desktop."]);
 });

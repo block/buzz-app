@@ -17,6 +17,18 @@ const unavailable: ActionFailure = {
 const signedOut: ActionFailure = {
   message: "Sign in to your community and try again.",
 };
+const unsupportedSession: ActionFailure = {
+  message: "Actions aren't supported with this sign-in.",
+};
+// What native answers when it refuses a call before sending anything.
+const refusals: Readonly<Record<string, ActionFailure>> = {
+  "Authenticated operation is not granted": unavailable,
+  "Sign in to your community first": signedOut,
+  "Federated session changed": {
+    message: "Your account changed. Try again.",
+  },
+  "This operation does not support a device-bound session": unsupportedSession,
+};
 export const unconfirmed: ActionFailure = {
   message:
     "Couldn't confirm the action. Check the incident before trying again.",
@@ -35,6 +47,7 @@ export async function executeUserAction(
   if (!authority || !coversCommunity(authority.communityHosts, relay))
     return unavailable;
   if (session.status !== "signed-in") return signedOut;
+  if (session.deviceBound) return unsupportedSession;
   let response: Awaited<ReturnType<SignInServer["request"]>>;
   try {
     response = await identity.request({
@@ -48,11 +61,8 @@ export async function executeUserAction(
       relay,
     });
   } catch (error) {
-    if (
-      error instanceof Error &&
-      error.message === "Authenticated operation is not granted"
-    )
-      return unavailable;
+    if (error instanceof Error && Object.hasOwn(refusals, error.message))
+      return refusals[error.message];
     throw error;
   }
   switch (response.status) {
@@ -60,6 +70,9 @@ export async function executeUserAction(
       try {
         if (JSON.parse(response.body)?.action === action.id) return;
       } catch {}
+      return unconfirmed;
+    case 202:
+    case 504:
       return unconfirmed;
     case 401:
       return signedOut;

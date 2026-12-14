@@ -10,11 +10,14 @@ export type RunAction = () => Promise<ActionFailure | undefined> | false;
 type Progress = Readonly<{
   state: "idle" | "pending" | "done";
   error?: ActionFailure | undefined;
+  revision?: string | undefined;
 }>;
 
 // One card can be mounted in several places at once (the timeline, a thread),
 // and remounts as it scrolls; they share one action's progress so none of
-// them can send it again while it is pending or once it is applied.
+// them can send it again while it is pending or once it is applied. An
+// outcome belongs to the card's revision: an incident that is triggered again
+// offers its action again.
 const idle: Progress = { state: "idle" };
 const progress = new Map<string, Progress>();
 const listeners = new Set<() => void>();
@@ -29,28 +32,36 @@ function set(id: string, value: Progress) {
   for (const listener of listeners) listener();
 }
 
-async function activate(id: string, run: RunAction) {
-  if ((progress.get(id) ?? idle).state !== "idle") return;
+function read(id: string, revision: string): Progress {
+  const entry = progress.get(id);
+  return entry && (entry.state === "pending" || entry.revision === revision)
+    ? entry
+    : idle;
+}
+
+async function activate(id: string, revision: string, run: RunAction) {
+  if (read(id, revision).state !== "idle") return;
   const request = run();
   if (!request) return;
   set(id, { state: "pending" });
   // A request that fails midway may already have been applied.
   const error = await request.catch(() => unconfirmed);
-  set(id, error ? { state: "idle", error } : { state: "done" });
+  set(id, { state: error ? "idle" : "done", error, revision });
 }
 
 export function ActionButton({
   id,
+  revision,
   label,
   run,
 }: {
   id: string;
+  revision: string;
   label: string;
   run?: RunAction | undefined;
 }) {
-  const { state, error } = useSyncExternalStore(
-    subscribe,
-    () => progress.get(id) ?? idle,
+  const { state, error } = useSyncExternalStore(subscribe, () =>
+    read(id, revision),
   );
   const status = !run
     ? "Needs Buzz desktop."
@@ -66,7 +77,7 @@ export function ActionButton({
         size="sm"
         loading={state === "pending"}
         disabled={!run || state === "done"}
-        onClick={() => run && void activate(id, run)}
+        onClick={() => run && void activate(id, revision, run)}
       >
         {label}
       </Button>

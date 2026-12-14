@@ -14,12 +14,14 @@ function server(
     apiBasePath?: string | null;
     status?: string;
     communityHosts?: readonly string[];
+    deviceBound?: boolean;
   }> = {},
 ) {
   const {
     apiBasePath = "/api/",
     status = "signed-in",
     communityHosts = ["relay.example.org"],
+    deviceBound,
   } = session;
   const request = vi.fn<SignInServer["request"]>(async () => ({
     ...reply,
@@ -28,6 +30,7 @@ function server(
   const forCommunity = vi.fn(() => ({
     recheck: async () => ({
       status,
+      deviceBound,
       authority: apiBasePath ? { apiBasePath, communityHosts } : null,
     }),
   }));
@@ -79,18 +82,45 @@ it.each(["signed-out", "reauthentication-required", "restoring"])(
   },
 );
 
-it("reports a build whose sign-in server doesn't grant actions", async () => {
+it.each([
+  [
+    "Authenticated operation is not granted",
+    "Actions aren't available in this community.",
+  ],
+  [
+    "Sign in to your community first",
+    "Sign in to your community and try again.",
+  ],
+  ["Federated session changed", "Your account changed. Try again."],
+  [
+    "This operation does not support a device-bound session",
+    "Actions aren't supported with this sign-in.",
+  ],
+])("explains native's refusal to send (%s)", async (refusal, message) => {
   const { request, identity } = server({ status: 200, body: "" });
-  request.mockRejectedValueOnce(
-    new Error("Authenticated operation is not granted"),
+  request.mockRejectedValueOnce(new Error(refusal));
+  await expect(executeUserAction(identity, RELAY, action)).resolves.toEqual({
+    message,
+  });
+});
+
+it("rethrows a failure that may have followed sending", async () => {
+  const { request, identity } = server({ status: 200, body: "" });
+  request.mockRejectedValueOnce(new Error("constructor"));
+  await expect(executeUserAction(identity, RELAY, action)).rejects.toThrow(
+    "constructor",
+  );
+});
+
+it("sends nothing from a device-bound session", async () => {
+  const { request, identity } = server(
+    { status: 200, body: "" },
+    { deviceBound: true },
   );
   await expect(executeUserAction(identity, RELAY, action)).resolves.toEqual({
-    message: "Actions aren't available in this community.",
+    message: "Actions aren't supported with this sign-in.",
   });
-  request.mockRejectedValueOnce(new Error("offline"));
-  await expect(executeUserAction(identity, RELAY, action)).rejects.toThrow(
-    "offline",
-  );
+  expect(request).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -106,6 +136,16 @@ it.each([
   ],
   [401, "", "Sign in to your community and try again."],
   [403, "", "You don't have permission to run this action."],
+  [
+    202,
+    "",
+    "Couldn't confirm the action. Check the incident before trying again.",
+  ],
+  [
+    504,
+    "",
+    "Couldn't confirm the action. Check the incident before trying again.",
+  ],
   [404, "", "Actions aren't available in this community."],
   [405, "", "Actions aren't available in this community."],
   [501, "", "Actions aren't available in this community."],

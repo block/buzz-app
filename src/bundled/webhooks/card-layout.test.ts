@@ -257,6 +257,7 @@ it("names a button by its action and target, and drops one it can't describe", (
   ]);
   for (const action of [
     { id: "pagerduty.incident.delete", payload: { incidentId: "PABC123" } },
+    { id: "constructor", payload: { incidentId: "PABC123" } },
     { id: button.action.id, payload: {} },
     { id: button.action.id, payload: { incidentId: "PABC123", extra: 1 } },
     { id: button.action.id, payload: { incidentId: "P 1" } },

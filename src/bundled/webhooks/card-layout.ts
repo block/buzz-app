@@ -121,7 +121,9 @@ const INCIDENT_ACTIONS: Readonly<Record<string, string>> = {
 // A button's text comes from the action itself, never from the card, so a
 // card can't name one operation or incident and submit another.
 export function describeAction(action: UserAction): string | undefined {
-  const verb = INCIDENT_ACTIONS[action.id];
+  const verb = Object.hasOwn(INCIDENT_ACTIONS, action.id)
+    ? INCIDENT_ACTIONS[action.id]
+    : undefined;
   const { incidentId, ...rest } = action.payload;
   if (
     verb &&

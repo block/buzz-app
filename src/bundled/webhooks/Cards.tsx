@@ -318,6 +318,7 @@ function LayoutBlock({
                 // biome-ignore lint/suspicious/noArrayIndexKey: Actions have no identity beyond position.
                 key={index + JSON.stringify(item.action)}
                 id={`${message.id}:${JSON.stringify(item.action)}`}
+                revision={message.editId ?? message.id}
                 label={item.label}
                 run={run && (() => run(message, item.action))}
               />

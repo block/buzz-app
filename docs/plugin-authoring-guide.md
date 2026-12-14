@@ -528,11 +528,12 @@ be writable here and everyone addressed must be a member, both in what this
 device knows and in a membership list read from the relay for this attempt.
 While the relay cannot answer, the message stays `sending`, the host asks
 again with backoff, and nothing is published. It becomes `failed` only on a
-definite answer: someone addressed is not a member, this device cannot tell
-that the channel is writable, the relay refuses the event, or `active()`
-returns false. `dismiss` removes a message that is still waiting, and it is
-never published after that. Once the checks pass, the message is published
-once and follows the outbox like any send.
+definite answer, such as: someone addressed is not a member, this device
+cannot tell that the channel is writable, the relay denies the read or
+refuses the event, or `active()` returns false. `dismiss` removes a message
+that is still waiting, and it is never published after that; pass the
+message's `recovery` when it has one. Once the checks pass, the message is
+published once and follows the outbox like any send.
 
 After a reload the entry is restored like any unconfirmed send and does not
 publish by itself; `retry` makes it wait again. The event keeps the time it

@@ -94,7 +94,12 @@ function setup(restored?: {
   const sign = vi.fn(async (template: EventTemplate) =>
     signed(viewer, template),
   );
-  const save = vi.fn((_records: readonly OutgoingEvent[]) => {});
+  let stored: readonly OutgoingEvent[] = restored?.records ?? [];
+  let onSave: ((records: readonly OutgoingEvent[]) => void) | undefined;
+  const save = (records: readonly OutgoingEvent[]) => {
+    stored = [...records];
+    onSave?.(records);
+  };
   const profiling = createRelayProfiler();
   let afterPreparation: (() => Promise<void>) | undefined;
   const owner = createRelaySession(
@@ -120,7 +125,7 @@ function setup(restored?: {
       },
     },
     {
-      outboxStorage: { load: () => restored?.records ?? [], save },
+      outboxStorage: { load: () => stored, save },
       profiling: {
         ...profiling,
         async measureAsync(stage, id, work) {
@@ -158,7 +163,9 @@ function setup(restored?: {
       for (const read of preflights.splice(0))
         read.resolve([roster(relay, "c", members, time)]);
     },
-    save,
+    onSave(listener: (records: readonly OutgoingEvent[]) => void) {
+      onSave = listener;
+    },
     afterPreparation(action: () => Promise<void>) {
       afterPreparation = action;
     },
@@ -595,7 +602,7 @@ it("a waiting send is saved without a relay call, outlasts a stalled membership 
   const before = h.query.mock.calls.length;
   const id = waitingSend(h);
   let atSave: ReturnType<typeof reads> | undefined;
-  h.save.mockImplementation((records) => {
+  h.onSave((records) => {
     if (records.some((item) => item.event.id === id))
       atSave ??= reads(h, before);
   });
@@ -674,11 +681,13 @@ it.each(["a false guard", "a dismissal"] as const)(
     const id = waitingSend(h, () => active);
     await vi.advanceTimersByTimeAsync(11_000);
     if (ending === "a false guard") active = false;
-    else {
-      await h.session.outbox?.dismiss(id, recovery);
-      expect(entry(h, id)).toBeUndefined();
-    }
+    // The relay answers while the removal is still being saved.
+    const dismissed =
+      ending === "a dismissal"
+        ? h.session.outbox?.dismiss(id, recovery)
+        : undefined;
     h.releasePreflights();
+    await dismissed;
     await vi.advanceTimersByTimeAsync(40_000);
     expect(h.publish).not.toHaveBeenCalled();
     if (ending === "a false guard")

@@ -1968,7 +1968,7 @@ export function createRelaySession(
       channel.archived
     )
       throw new Error(refresh);
-    // The stream returns on its own, so a waiting send checks again then.
+    // The stream returns on its own, so a waiting send can check again later.
     if (
       transport?.subscribe &&
       liveSnapshot.status !== "connected" &&

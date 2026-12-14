@@ -922,15 +922,23 @@ export function createOutbox(
         delete attempt.held;
         if (closed || signal.aborted || !find(id)) return;
       }
-      const receipt = await answered(async () => {
-        const check = preparePublish
-          ? await profiling.measureAsync("send.prepare", id, () =>
+      const prepare = () =>
+        preparePublish
+          ? profiling.measureAsync("send.prepare", id, () =>
               Promise.race([preparePublish(signed, signal, waits), aborted]),
             )
           : undefined;
+      const receipt = await answered(async () => {
+        let check = await prepare();
         if (waits) {
-          while (inflight() >= 3) await Promise.race([nextSlot(), aborted]);
+          let queued = false;
+          while (inflight() >= 3) {
+            queued = true;
+            await Promise.race([nextSlot(), aborted]);
+          }
           delete attempt.held;
+          // The answer aged in the queue, so ask again with the slot in hand.
+          if (queued) check = await prepare();
         }
         // Preparation cannot make delivery uncertain. Only entering the actual
         // transport publisher crosses that boundary, including for signed retries.
@@ -947,9 +955,10 @@ export function createOutbox(
             publishing = true;
             return Promise.race([writer.publish(signed, signal), aborted]);
           });
-        return storage.lock && RETIRABLE_KINDS.has(signed.kind)
+        return storage.lock && (waits || RETIRABLE_KINDS.has(signed.kind))
           ? storage.lock(id, async () => {
-              // Another window may have replaced this save before it took the lock.
+              // Another window may have replaced this save, or removed this
+              // waiting send, before it took the lock.
               await forgetRemoved(new Set([id]));
               if (closed || !find(id)) throw abortError();
               signal.throwIfAborted();
@@ -1617,20 +1626,16 @@ export function createOutbox(
               : "Confirm this message in New message before removing it",
           ),
         );
-      let published = false;
-      const remove = async () => {
-        const current = attempts.get(id);
-        // It reached the publisher while this removal waited its turn.
-        published = !!current && !current.waiting;
-        if (published) return;
-        current?.controller?.abort(abortError());
-        await persist(id, "dismiss");
-      };
+      // Before any await, so the attempt cannot reach the publisher while the
+      // removal waits its turn.
+      attempt?.controller?.abort(
+        new DOMException("Removed before it was sent", "AbortError"),
+      );
+      const remove = () => persist(id, "dismiss");
       const work = (
         owner ? withRecovery(id, owner, remove, true) : locked(id, remove)
       )
         .then(() => {
-          if (published) return;
           admissionGates.delete(id);
           sendHolds.delete(id);
         })

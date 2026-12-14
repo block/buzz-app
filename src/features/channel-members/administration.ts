@@ -354,6 +354,7 @@ export function createMemberAdministration({
               emit(id, {
                 ...previous,
                 status: "ready",
+                error: undefined,
                 operation: { change, status: "requested" },
               });
             return;

@@ -388,20 +388,24 @@ it("at the pending limit, clears expired sends that hold no unsent text", async 
   const clearing = "Clearing sends too old to retry. Try again in a moment.";
   expect(() => h.send()).toThrow(clearing);
   await flush();
-  // Nothing was removed from storage. The taken row is left to its window,
-  // which frees one place; the next send at the limit clears the rest.
+  // Nothing was removed from storage, and the taken row still counts.
   expect(records).toHaveLength(256);
-  const first = h.send();
-  await flush();
   expect(() => h.send()).toThrow(clearing);
   await flush();
   const id = h.send();
   await flush();
-  const kept = [unsent.id, draft.id, recent.id, first, id];
+  const kept = [unsent.id, draft.id, recent.id, id];
   expect(h.outbox.snapshot().map((item) => item.event.id)).toEqual(kept);
   expect(records.map((item) => item.event.id)).toEqual([...kept, taken]);
+  // A restart loads the journal.
+  const reopened = setup({
+    load: () => structuredClone(records),
+    save: () => {},
+  });
+  await reopened.outbox.ready();
+  expect(reopened.outbox.snapshot()).toHaveLength(5);
   expect(records[0]?.event.content).toBe("unsent text");
-  expect(records[5]?.recovery).toEqual({ key: "other", value: "window" });
+  expect(records[4]?.recovery).toEqual({ key: "other", value: "window" });
 });
 it("persists before publish, restores uncertain writes without auto-sending, and retries using the same event ID", async () => {
   const storage = memoryStorage();

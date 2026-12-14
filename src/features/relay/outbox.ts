@@ -458,6 +458,9 @@ export function createOutbox(
    * since taken for recovery is lost. A retry could only confirm them, and
    * removing one never undoes its send. False when there are none. */
   let clearing: Promise<void> | undefined;
+  /** Rows left to the window that took them. They stay pending on disk, so
+   * they keep counting toward the limit. */
+  const handedBack = new Set<string>();
   const clearExpired = () => {
     if (clearing) return true;
     const cutoff = Math.floor(Date.now() / 1000) - 15 * 60;
@@ -485,6 +488,7 @@ export function createOutbox(
         for (const item of await storage.load({ readOnly: true }))
           if (item.recovery && expired.has(item.event.id)) {
             storage.forget?.(item.event.id);
+            handedBack.add(item.event.id);
             restoredReceipts.delete(item.event.id);
             drop(item.event.id);
           }
@@ -1038,7 +1042,7 @@ export function createOutbox(
           : byteSize(input) > OUTBOX_INPUT_MAX_BYTES)
     )
       throw new Error("Message is empty or too large");
-    if (kept.length >= MAX_PENDING)
+    if (kept.length + handedBack.size >= MAX_PENDING)
       throw new Error(
         clearExpired()
           ? "Clearing sends too old to retry. Try again in a moment."

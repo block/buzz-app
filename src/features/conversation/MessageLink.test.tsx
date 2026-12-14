@@ -332,6 +332,68 @@ it("keeps ordinary desktop clicks in the pane", () => {
   expect(invoke).not.toHaveBeenCalled();
 });
 
+const relayMedia = `https://relay.test/media/${"a".repeat(64)}.pdf`;
+function mountMedia(source: string) {
+  const onOpenLink = vi.fn(() => false);
+  render(
+    <ToastProvider>
+      <MessageLink
+        url={relayMedia}
+        registry={undefined}
+        onOpenLink={onOpenLink}
+        label="Final report"
+        media={(target) => (target === relayMedia ? source : undefined)}
+      />
+    </ToastProvider>,
+  );
+  return { anchor: screen.getByRole("link"), onOpenLink };
+}
+
+it("opens relay media through the desktop's signed download, not the browser", async () => {
+  const invoke = desktopOpener();
+  invoke.mockImplementation(async (command: string) =>
+    command === "media_download_status" ? false : undefined,
+  );
+  const source = `http://buzz-media.localhost/${encodeURIComponent(relayMedia)}`;
+  const { anchor, onOpenLink } = mountMedia(source);
+  const event = new MouseEvent("click", { bubbles: true, cancelable: true });
+  fireEvent(anchor, event);
+  expect(event.defaultPrevented).toBe(true);
+  await waitFor(() =>
+    expect(invoke).toHaveBeenLastCalledWith(
+      "media_download_open",
+      { source, name: "", reveal: false },
+      undefined,
+    ),
+  );
+  expect(invoke).toHaveBeenCalledWith(
+    "media_download",
+    { source, name: "" },
+    undefined,
+  );
+  expect(onOpenLink).not.toHaveBeenCalled();
+});
+
+it("reports relay media the desktop could not download", async () => {
+  const invoke = desktopOpener();
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "media_download") throw "authentication failed";
+    return false;
+  });
+  const { anchor } = mountMedia(
+    `http://buzz-media.localhost/${encodeURIComponent(relayMedia)}`,
+  );
+  fireEvent.click(anchor);
+  expect(
+    await screen.findByText("Couldn’t open the file. Try again."),
+  ).toBeInTheDocument();
+});
+
+it("links relay media to the web host's signed proxy", () => {
+  const proxy = `/api/relay/media?url=${encodeURIComponent(relayMedia)}`;
+  expect(mountMedia(proxy).anchor).toHaveAttribute("href", proxy);
+});
+
 it("reports a failed desktop browser open and clears the error on retry", async () => {
   const invoke = desktopOpener();
   invoke.mockRejectedValueOnce("Browser unavailable");

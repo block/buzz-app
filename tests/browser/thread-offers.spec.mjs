@@ -173,6 +173,58 @@ test("a held inline thread counts only after it draws, and the base conversation
   });
 });
 
+test("a bare reply address never publishes the reply as its thread root", async ({
+  page,
+  app,
+}) => {
+  await open(page, app);
+  const root = app.append("primary", "beta", "Linked thread root");
+  const reply = app.append(
+    "primary",
+    "beta",
+    "Linked reply",
+    true,
+    true,
+    root.id,
+  );
+  const scope = {
+    viewer: app.viewer,
+    communityOrigin: "https://primary.example",
+  };
+  const published = await page.evaluate(
+    async ({ scope, replyId }) => {
+      const focus = window.fixtureConversationFocus;
+      const updates = [];
+      const stop = focus.subscribe(() => updates.push(focus.snapshot()));
+      window.readThreadFocus = () => {
+        stop();
+        return updates;
+      };
+      return window.fixtureNavigation.open({
+        version: 1,
+        kind: "conversation",
+        scope,
+        channelId: "alpha",
+        inline: replyId,
+        inlineMessage: replyId,
+        inlineChannel: "beta",
+      });
+    },
+    { scope, replyId: reply.id },
+  );
+  expect(published.status).toBe("opened");
+  await expect(
+    sheet(page).getByText("Linked reply", { exact: true }),
+  ).toBeVisible();
+  const actual = { scope, channelId: "beta", pane: "main", threadId: root.id };
+  await expect
+    .poll(() => page.evaluate(() => window.fixtureConversationFocus.snapshot()))
+    .toEqual(actual);
+  const updates = await page.evaluate(() => window.readThreadFocus());
+  expect(updates).toContainEqual(actual);
+  expect(updates.map((entry) => entry?.threadId)).not.toContain(reply.id);
+});
+
 test("a page claims a thread opened from the channel's activity card", async ({
   page,
   app,

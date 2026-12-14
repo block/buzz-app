@@ -2492,7 +2492,8 @@ function ChannelWorkspace({
       : undefined;
   const [shownInline, setShownInline] = useState<{
     channelId: string;
-    threadId: string;
+    addressId: string;
+    threadId?: string;
   }>();
   useConversationFocus(
     focus,
@@ -2508,8 +2509,13 @@ function ChannelWorkspace({
       ? {
           shown:
             shownInline?.channelId === inlineChannelId &&
-            shownInline.threadId === inlineThread
-              ? shownInline
+            shownInline.addressId === inlineThread
+              ? {
+                  channelId: inlineChannelId,
+                  ...(shownInline.threadId && {
+                    threadId: shownInline.threadId,
+                  }),
+                }
               : undefined,
         }
       : undefined,

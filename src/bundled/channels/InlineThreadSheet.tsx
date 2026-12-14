@@ -164,7 +164,9 @@ export function InlineThreadSheet({
   onResolvedRoot?: ((rootId: string) => void) | undefined;
   /** Reports the sheet once the host can draw it, including after an offer. */
   onShownThreadChange?: (
-    target: { channelId: string; threadId: string } | undefined,
+    target:
+      | { channelId: string; addressId: string; threadId?: string }
+      | undefined,
   ) => void;
 }) {
   const view = useComposerScope();
@@ -202,11 +204,29 @@ export function InlineThreadSheet({
   }, [held]);
   const host = !held && dock ? composerHost(view?.handle) : null;
   const shown = !!host;
+  // A bare message link uses the linked message as its address hint. It can
+  // name a reply, so publish the thread only once the reader reports its root.
+  const [verifiedRoot, setVerifiedRoot] = useState<{
+    channelId: string;
+    addressId: string;
+    root: string;
+  }>();
+  const threadId =
+    messageId !== rootId
+      ? rootId
+      : verifiedRoot?.channelId === channelId &&
+          verifiedRoot.addressId === rootId
+        ? verifiedRoot.root
+        : undefined;
   useLayoutEffect(() => {
     if (!shown || !onShownThreadChange) return;
-    onShownThreadChange({ channelId, threadId: rootId });
+    onShownThreadChange({
+      channelId,
+      addressId: rootId,
+      ...(threadId && { threadId }),
+    });
     return () => onShownThreadChange(undefined);
-  }, [shown, channelId, rootId, onShownThreadChange]);
+  }, [shown, channelId, rootId, threadId, onShownThreadChange]);
   if (held)
     return (
       <ThreadLinkOffer
@@ -278,7 +298,11 @@ export function InlineThreadSheet({
                     linkNavigation={linkNavigation}
                     composerOpening={composerOpening}
                     focusRequest={focusRequest}
-                    onResolvedRoot={onResolvedRoot}
+                    onResolvedRoot={(root) => {
+                      if (messageId === rootId)
+                        setVerifiedRoot({ channelId, addressId: rootId, root });
+                      onResolvedRoot?.(root);
+                    }}
                     threadRootId={rootId}
                   />
                   <LayerReader channelId={confirmed.id} />

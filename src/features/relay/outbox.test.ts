@@ -336,7 +336,7 @@ it("drops duplicate reaction refusals that an earlier version saved, and keeps o
   ]);
   expect(records.map((item) => item.event.id)).toEqual([message.id]);
 });
-it("at the pending limit, drops sends too old to retry and keeps drafts and recent failures", async () => {
+it("at the pending limit, clears sends too old to retry and keeps drafts and recent failures", async () => {
   const now = Math.floor(Date.now() / 1000);
   const saved = (content: string, created_at: number) =>
     signed(viewer, { kind: 9, content, tags: [["h", "c"]], created_at });
@@ -367,12 +367,14 @@ it("at the pending limit, drops sends too old to retry and keeps drafts and rece
     },
   });
   await h.outbox.ready();
-  h.send("refused");
+  const clearing = "Clearing sends too old to retry. Try again in a moment.";
+  expect(() => h.send()).toThrow(clearing);
   await flush();
-  // Never more pending entries than a restart can load.
   expect(h.outbox.snapshot()).toHaveLength(256);
   expect(records).toHaveLength(256);
   taken = false;
+  expect(() => h.send()).toThrow(clearing);
+  await flush();
   const id = h.send();
   await flush();
   const kept = [draft.id, recent.id, id];

@@ -95,6 +95,15 @@ it("prices a gateway's endpoint name at the model it names", () => {
   );
   // No name of it is listed: unknown, not some other model's price.
   expect(estimateCost("example.serving.acme-7-1", full(1e6))).toBeUndefined();
+  // An unknown prefix is part of the name, not a gateway's: an alias that
+  // only ends with a listed model's name stays unpriced.
+  for (const alias of [
+    "azure-openai-gpt-6-luna",
+    "custom-endpoint-gpt-6-luna",
+    "example.serving.custom-glm-5-3-flash",
+  ]) {
+    expect(estimateCost(alias, full(1e6))).toBeUndefined();
+  }
 });
 
 it("prices OpenAI models, at their long-prompt rates past 272K tokens", () => {

@@ -21,19 +21,22 @@ export async function loadPrices() {
 export const claudeModel = (model: string) =>
   model.slice(Math.max(0, model.indexOf("claude-"))).replace(/-\d{8}$/, "");
 
+/** Name prefixes that gateways add to the model an endpoint serves:
+ * `databricks-glm-5-3-flash`, `gateway-gpt-6-luna`. Only these are
+ * removed; any other leading segment could be part of a different model's
+ * name (`azure-openai-gpt-6-luna` is not known to be OpenAI's `gpt-6-luna`). */
+const GATEWAY_PREFIX = /^(?:databricks|gateway)-/;
+
 /** The names a model ID may be listed under, most literal first: the ID as
  * `claudeModel` leaves it, then without a gateway's dotted namespaces
- * (`catalog.schema.`) or its leading name segments (`gateway-`), each also
- * with dash-separated version numbers as dots (`5-3` as `5.3`). Every name
- * keeps a letter, a digit and two segments, so no bare number or family name
- * is priced. */
+ * (`catalog.schema.`), then also without a known gateway prefix
+ * (`GATEWAY_PREFIX`), each also with dash-separated version numbers as dots
+ * (`5-3` as `5.3`). No other segment is stripped, so an unknown alias stays
+ * unpriced rather than taking the price of a model its name ends with. */
 export function modelNames(model: string): string[] {
   const names = new Set([claudeModel(model)]);
   const bare = model.replace(/^(?:[A-Za-z_]\w*\.)+(?=[A-Za-z])/, "");
-  const segments = bare.split("-");
-  for (let start = 0; start < segments.length - 1; start++) {
-    const name = segments.slice(start).join("-");
-    if (!/[a-z]/i.test(name) || !/\d/.test(name)) continue;
+  for (const name of [model, bare, bare.replace(GATEWAY_PREFIX, "")]) {
     names.add(name);
     names.add(name.replace(/(\d)-(?=\d)/g, "$1."));
   }

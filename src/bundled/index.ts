@@ -1,6 +1,8 @@
 import meshManifest from "./mesh-compute/manifest.json";
 import voiceNotesManifest from "./voice-notes/manifest.json";
 import * as voiceNotes from "./voice-notes";
+import appleSpeechManifest from "./apple-speech/manifest.json";
+import * as appleSpeech from "./apple-speech";
 
 import draftsSentManifest from "./drafts-sent/manifest.json";
 import huddlesManifest from "./huddles/manifest.json";
@@ -302,6 +304,13 @@ export const bundledPlugins: readonly BundledPlugin[] = [
   {
     manifest: { ...pluginDevelopmentManifest, apiVersion: 1 },
     module: pluginDevelopment,
+    enabledByDefault: true,
+  },
+  {
+    manifest: { ...appleSpeechManifest, apiVersion: 1 },
+    module: appleSpeech,
+    // It offers a choice in Settings > Speech to text and listens only once
+    // chosen.
     enabledByDefault: true,
   },
   {

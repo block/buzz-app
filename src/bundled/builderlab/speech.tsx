@@ -85,7 +85,8 @@ export function builderlabSpeechProvider(
   return {
     id: "builderlab",
     label: "Builderlab",
-    description: "Use your Builderlab account. Billed to the community.",
+    description:
+      "Sends audio to Builderlab with your account. Billed to the community.",
     status: (): SpeechProviderStatus => {
       const state = session.snapshot();
       const credential = signedIn();

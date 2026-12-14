@@ -138,8 +138,13 @@ declare module "@deepseek-ai/cordis" {
 }
 
 export const SPEECH_PROVIDER_KEY = "buzz-speech-provider.v1";
-/** The provider that listens while the user has not chosen one. */
-export const DEFAULT_SPEECH_PROVIDER = "block.builderlab/builderlab";
+/** The providers that listen while the user has not chosen one: the first
+ * that is offered. Each is bundled, so audio only goes where Buzz itself
+ * sends it. Apple's on-device speech is offered only where it can listen. */
+export const DEFAULT_SPEECH_PROVIDERS: readonly string[] = [
+  "buzz.apple-speech/on-device",
+  "block.builderlab/builderlab",
+];
 const CONNECT_TIMEOUT_MS = 20_000;
 
 const orderOf = (provider: SpeechProvider) =>
@@ -229,9 +234,12 @@ export class SpeechService extends Service implements Speech {
   private route():
     | Readonly<{ key: string; status: SpeechProviderStatus }>
     | undefined {
-    const key = this.chosen ?? DEFAULT_SPEECH_PROVIDER;
-    const status = this.statusOf(key);
-    return status === undefined ? undefined : { key, status };
+    const keys = this.chosen ? [this.chosen] : DEFAULT_SPEECH_PROVIDERS;
+    for (const key of keys) {
+      const status = this.statusOf(key);
+      if (status !== undefined) return { key, status };
+    }
+    return undefined;
   }
   backend = (): string | undefined => this.route()?.key;
   status = (): SpeechProviderStatus | "unavailable" =>

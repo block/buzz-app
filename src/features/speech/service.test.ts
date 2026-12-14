@@ -95,6 +95,22 @@ it("listens with Builderlab by default, and reports none without it", async () =
   expect(listenHosted).toHaveBeenCalledOnce();
 });
 
+it("listens on the device by default where Apple's speech is offered", async () => {
+  const { service, plugin } = await setup();
+  await plugin("block.builderlab", { id: "builderlab" });
+  expect(service.backend()).toBe(BUILDERLAB);
+  const apple = await plugin("buzz.apple-speech", { id: "on-device" });
+  expect(service.backend()).toBe("buzz.apple-speech/on-device");
+
+  // A choice holds even when the default is offered.
+  service.setBackend(BUILDERLAB);
+  expect(service.backend()).toBe(BUILDERLAB);
+  service.setBackend("buzz.apple-speech/on-device");
+  apple.dispose();
+  await flush();
+  expect(service.backend()).toBeUndefined();
+});
+
 it("follows the default provider's status", async () => {
   let status: SpeechProviderStatus = "checking";
   const listeners = new Set<() => void>();

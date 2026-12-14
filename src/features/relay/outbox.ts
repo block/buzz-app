@@ -354,6 +354,8 @@ export function createOutbox(
    * outcome of its write can exceed an allowance. */
   const swaps = new Map<string, OutgoingEvent>();
   const dismissing = new Map<string, Promise<void>>();
+  /** Expired entries a pending save retires to make room at the limit. */
+  const expiring = new Set<string>();
   const lifetime = new AbortController();
   const sendListeners = new Set<SendObserver>();
   const deliveryWork = new Map<
@@ -451,32 +453,28 @@ export function createOutbox(
       for (const listener of dismissListeners)
         notifyListener(() => listener(dismissed));
   };
-  /** Drops unresolved entries the relay now refuses as too old (15 minutes),
-   * that are not sending and hold no caller's draft. A retry could only
-   * confirm them, and removing one never undoes its send. */
-  const dropExpired = (keep: ReadonlySet<string>) => {
+  /** Unresolved entries the relay now refuses as too old (15 minutes), that
+   * are not sending and hold no caller's draft. A retry could only confirm
+   * them, and removing one never undoes its send. */
+  const expiredIds = (keep: ReadonlySet<string>) => {
     const cutoff = Math.floor(Date.now() / 1000) - 15 * 60;
-    const expired = snapshot
-      .filter(
-        ({ event, delivery, recovery }) =>
-          (delivery === "failed" ||
-            delivery === "unknown" ||
-            delivery === "accepted") &&
-          !recovery &&
-          event.created_at < cutoff &&
-          !keep.has(event.id) &&
-          !attempts.has(event.id) &&
-          !dismissing.has(event.id) &&
-          !swaps.has(event.id),
-      )
-      .map(({ event }) => event.id);
-    for (const id of expired) {
-      restoredReceipts.delete(id);
-      admissionGates.delete(id);
-      sendHolds.delete(id);
-      drop(id);
-    }
-    return new Set(expired);
+    return new Set(
+      snapshot
+        .filter(
+          ({ event, delivery, recovery }) =>
+            (delivery === "failed" ||
+              delivery === "unknown" ||
+              delivery === "accepted") &&
+            !recovery &&
+            event.created_at < cutoff &&
+            !keep.has(event.id) &&
+            !expiring.has(event.id) &&
+            !attempts.has(event.id) &&
+            !dismissing.has(event.id) &&
+            !swaps.has(event.id),
+        )
+        .map(({ event }) => event.id),
+    );
   };
   /** Drop entries another window already removed, so a retry stops naming them. */
   const forgetRemoved = async (ids: ReadonlySet<string>) => {
@@ -1021,10 +1019,15 @@ export function createOutbox(
           : byteSize(input) > OUTBOX_INPUT_MAX_BYTES)
     )
       throw new Error("Message is empty or too large");
+    // At the limit, this send's save retires expired entries in the same
+    // guarded transaction a replacement uses, so none another window has
+    // since taken for recovery is lost.
+    let expired = new Set<string>();
     if (kept.length >= MAX_PENDING) {
-      // The next save commits the removal.
-      const expired = dropExpired(retired);
-      kept = kept.filter((item) => !expired.has(item.event.id));
+      expired = expiredIds(retired);
+      kept = kept.filter(
+        (item) => !expired.has(item.event.id) && !expiring.has(item.event.id),
+      );
     }
     if (kept.length >= MAX_PENDING)
       throw new Error(
@@ -1121,6 +1124,7 @@ export function createOutbox(
     // predecessors, so no save ever holds both.
     const deferred = !!replacing || retired.size > 0;
     for (const id of retired) swaps.set(id, operation);
+    for (const id of expired) expiring.add(id);
     if (!deferred)
       profiling.measure("send.local", event.id, () => {
         snapshot = freezeArray([...snapshot, operation]);
@@ -1132,7 +1136,7 @@ export function createOutbox(
         replacing ?? event.id,
         replacing ? "acknowledge" : undefined,
         deferred ? operation : undefined,
-        retired,
+        expired.size ? new Set([...retired, ...expired]) : retired,
       );
     });
     void intent.catch(() => {
@@ -1141,6 +1145,7 @@ export function createOutbox(
     // Committed into the snapshot, or failed and released.
     const release = () => {
       for (const id of retired) swaps.delete(id);
+      for (const id of expired) expiring.delete(id);
     };
     void intent.then(release, release);
     if (deferred)

@@ -355,10 +355,13 @@ it("at the pending limit, drops sends too old to retry and keeps drafts and rece
     },
     { event: recent, delivery: "failed" },
   ];
+  const expired = records.slice(0, 254).map((item) => item.event.id);
+  let retired: readonly string[] | undefined;
   const h = setup({
     load: () => structuredClone(records),
-    save: (next) => {
+    save: (next, options) => {
       records = structuredClone(next);
+      retired = options?.retired;
     },
   });
   await h.outbox.ready();
@@ -367,6 +370,9 @@ it("at the pending limit, drops sends too old to retry and keeps drafts and rece
   const kept = [draft.id, recent.id, id];
   expect(h.outbox.snapshot().map((item) => item.event.id)).toEqual(kept);
   expect(records.map((item) => item.event.id)).toEqual(kept);
+  // Storage checks each retired row, so one another window has since taken
+  // for recovery refuses the save instead of being deleted.
+  expect(retired).toEqual(expired);
 });
 it("persists before publish, restores uncertain writes without auto-sending, and retries using the same event ID", async () => {
   const storage = memoryStorage();

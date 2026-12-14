@@ -431,7 +431,9 @@ if that desktop app is up and running.
   If a turn reports that Claude's OAuth session expired and couldn't refresh,
   use the Claude CLI to restore the connection, then try again. The error's
   **Settings** link opens the local Claude setup; it isn't a promise of an
-  in-app sign-in or a shortcut to a remote agent's computer.
+  in-app sign-in or a shortcut to a remote agent's computer. A build that
+  signs in to Claude in the app offers **Sign in again** there, even while
+  Claude still reads as signed in.
 - **A refused Builderlab identity link** means this device’s identity is linked
   to another Builderlab account or was previously unlinked. Creating an agent
   or finishing its setup then offers **Open Builderlab settings**, which keeps

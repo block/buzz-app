@@ -865,12 +865,23 @@ export function createTabs({
   function ProviderDialogBody({ onClose }: { onClose(): void }) {
     const state = useSetupCatalog();
     const status = state.status;
-    const ready = status?.state === "ready" && !state.checking;
+    // A sign-in takes the dialog over even while Claude reads as ready: one
+    // whose sign-in expired still reads as signed in, so a build that signs
+    // in interactively (`auth.signIn`) offers Sign in again there.
+    const reconnecting = state.running === "sign-in";
+    const ready = status?.state === "ready" && !state.checking && !reconnecting;
     const signingIn =
-      state.running === "sign-in" ||
-      (status?.state === "signed-out" && !state.running);
+      reconnecting || (status?.state === "signed-out" && !state.running);
     // Credentials pasted here, not an interactive sign-in.
     const keyEntry = !setup.auth.signIn;
+    const again = !!setup.auth.signIn && status?.state === "ready";
+    // Whether this dialog has shown a sign-in of a Claude that read as ready:
+    // only then does it say how that ended, as nothing else tells its end
+    // from its start. A dialog opened later starts over.
+    const [signedInAgain, setSignedInAgain] = useState(false);
+    if (reconnecting && again && !signedInAgain) setSignedInAgain(true);
+    const ended =
+      signedInAgain && ready && !state.running ? state.signIn : undefined;
     const line =
       !status || state.checking
         ? "Checking Claude…"
@@ -882,7 +893,11 @@ export function createTabs({
               ? `Claude ${status.version} ${setup.auth.needs}.`
               : status.state === "error"
                 ? status.message
-                : undefined;
+                : ended === "done"
+                  ? "Signed in again. Claude agents use the new sign-in from their next turn."
+                  : ended === "failed"
+                    ? "The sign-in didn't finish, so Claude keeps the sign-in it had."
+                    : undefined;
     const action =
       status?.state === "missing"
         ? ({ step: "install", label: "Install integration" } as const)
@@ -904,6 +919,18 @@ export function createTabs({
       const active = document.activeElement;
       if (!active || active === document.body) done.current?.focus();
     }, [refreshing]);
+    // So does a sign-in's end, which removes the controls it showed.
+    const reconnected = useRef(false);
+    useEffect(() => {
+      if (reconnecting) {
+        reconnected.current = true;
+        return;
+      }
+      if (!reconnected.current) return;
+      reconnected.current = false;
+      const active = document.activeElement;
+      if (!active || active === document.body) done.current?.focus();
+    }, [reconnecting]);
     const latestOutputLine = state.output
       .replaceAll("\r", "\n")
       .split("\n")
@@ -917,7 +944,7 @@ export function createTabs({
             {state.notice}
           </p>
         )}
-        <div className="grid gap-2" hidden={ready}>
+        <div className="grid gap-2" hidden={ready && !ended}>
           {/* A key's own form takes the dialog over: it says what is missing. */}
           {!state.running && !(keyEntry && status?.state === "signed-out") && (
             <p
@@ -949,7 +976,8 @@ export function createTabs({
               unaffected, and uses the same settings.
             </p>
           )}
-          {state.output && state.running !== "install" && (
+          {/* A sign-in that worked needs none of what it printed. */}
+          {state.output && state.running !== "install" && ended !== "done" && (
             <div
               role="log"
               aria-label="Setup output"
@@ -968,9 +996,12 @@ export function createTabs({
         </div>
         {/* Kept through a routine check, so a paste or save goes on. Saving
             the key closes the dialog while the key is all it edits; once it
-            has other settings, saving should leave it open. */}
+            has other settings, saving should leave it open. A sign-in hides
+            it, with what was typed, so nothing else is saved meanwhile. */}
         {status?.state === "ready" && (
-          <SignedIn setup={setup} onSaved={onClose} />
+          <div className="contents" hidden={reconnecting}>
+            <SignedIn setup={setup} onSaved={onClose} />
+          </div>
         )}
         <ProviderDialogActions>
           {refreshing && (
@@ -988,6 +1019,17 @@ export function createTabs({
               onClick={() => void setup.check()}
             >
               Refresh
+            </Button>
+          )}
+          {/* Stays through its own sign-in, so focus does too. */}
+          {again && (
+            <Button
+              loading={reconnecting}
+              disabled={!reconnecting && (!!state.running || state.checking)}
+              focusableWhenDisabled
+              onClick={() => void setup.run("sign-in")}
+            >
+              Sign in again
             </Button>
           )}
           <Button

@@ -265,7 +265,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
   if (spawn) {
     const unsubscribe = agents.subscribe(sync);
     const unsubscribeDefaults = providerDefaults.subscribe(sync);
-    const unsubscribeAuth = setup.auth.subscribe(() => runtime.restart());
+    const unsubscribeAuth = setup.onCredentials(() => runtime.restart());
     sync();
     const timer = setInterval(
       () => void setup.update(needed ?? false),

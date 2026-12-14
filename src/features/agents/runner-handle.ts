@@ -425,6 +425,10 @@ export function createRunnerHandle(
   const settings = run ? host.settings?.() : undefined;
   const workspaces = run ? host.workspaces?.(agent) : undefined;
   const creations = new Map<string, (event: RelayEvent) => void>();
+  const isRoutedSubthread = (channelId: string, root: string) => {
+    lifetime.throwIfAborted();
+    return host.isRoutedSubthread?.(agent, channelId, root) ?? false;
+  };
   const handle = guarded(
     {
       protection: protection && {
@@ -592,10 +596,9 @@ export function createRunnerHandle(
           lifetime.throwIfAborted();
           return host.threadsApart?.(agent, channelId);
         },
-        isRoutedSubthread: (channelId: string, root: string) => {
-          lifetime.throwIfAborted();
-          return host.isRoutedSubthread?.(agent, channelId, root) ?? false;
-        },
+        isRoutedSubthread,
+        // Deprecated name, kept for plugins written against older hosts.
+        isTaskThread: isRoutedSubthread,
         quietOwnerMentions: (channelId: string, root?: string) => {
           lifetime.throwIfAborted();
           return host.quietOwnerMentions?.(agent, channelId, root);

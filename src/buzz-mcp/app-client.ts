@@ -103,7 +103,7 @@ export function appClient(
   };
   const handoff = agent.handoff;
   const threadsApart = agent.threadsApart;
-  const isRoutedSubthread = agent.isRoutedSubthread;
+  const routedSubthread = agent.isRoutedSubthread ?? agent.isTaskThread;
   const quietOwnerMentions = agent.quietOwnerMentions;
   const plugins = agent.plugins;
   const { settings, workspaces } = agent;
@@ -498,13 +498,14 @@ export function appClient(
           },
         }
       : {}),
-    ...(isRoutedSubthread
-      ? {
-          isRoutedSubthread: (channel: string, root: string) => {
+    ...(routedSubthread
+      ? (() => {
+          const isRoutedSubthread = (channel: string, root: string) => {
             check();
-            return isRoutedSubthread(channel, root);
-          },
-        }
+            return routedSubthread(channel, root);
+          };
+          return { isRoutedSubthread, isTaskThread: isRoutedSubthread };
+        })()
       : {}),
     ...(quietOwnerMentions
       ? {

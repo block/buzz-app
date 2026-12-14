@@ -124,6 +124,55 @@ test("a page claims a thread opened from its row, and Back returns to the channe
   await expect.poll(() => offers(page)).toHaveLength(3);
 });
 
+test("a held inline thread counts only after it draws, and the base conversation can open beside it", async ({
+  page,
+  app,
+}) => {
+  await open(page, app);
+  const [root] = roots(app);
+  const focus = () =>
+    page.evaluate(() => window.fixtureConversationFocus.snapshot());
+  await expect.poll(focus).toMatchObject({ channelId: "alpha", pane: "main" });
+
+  await holdOffer(page, () => activate(viewThread(page, root)));
+  await expect(sheet(page)).toHaveCount(0);
+  expect(await focus()).toEqual({
+    scope: { viewer: app.viewer, communityOrigin: "https://primary.example" },
+    channelId: "alpha",
+    pane: "main",
+  });
+
+  // Let the hold expire so the thread draws without a page taking the link.
+  await page.clock.runFor(1100);
+  await page.clock.resume();
+  await page.evaluate(() => window.fixtureMessageLinks.release());
+  await expect(
+    sheet(page).getByText(root.content, { exact: true }),
+  ).toBeVisible();
+  await expect.poll(focus).toMatchObject({
+    channelId: "alpha",
+    threadId: root.id,
+    pane: "main",
+  });
+
+  const opened = await page.evaluate(() => {
+    const service = window.fixtureConversationFocus;
+    return service.openInSide({
+      scope: service.snapshot().scope,
+      channelId: "alpha",
+    });
+  });
+  expect(opened).toBe(true);
+  await expect(
+    page.getByRole("tab", { name: "Alpha", selected: true }),
+  ).toBeVisible();
+  await expect.poll(focus).toEqual({
+    scope: { viewer: app.viewer, communityOrigin: "https://primary.example" },
+    channelId: "alpha",
+    pane: "side",
+  });
+});
+
 test("a page claims a thread opened from the channel's activity card", async ({
   page,
   app,

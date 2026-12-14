@@ -100,7 +100,9 @@ export function useConversationFocus(
   currentId: string | undefined,
   tabs: Tabs,
   page?: PageFocus,
-  inline?: Pick<FocusedConversation, "channelId" | "threadId">,
+  inline?: Readonly<{
+    shown?: Pick<FocusedConversation, "channelId" | "threadId"> | undefined;
+  }>,
 ) {
   const latest = useRef({ navigation, scope, currentId, tabs, page, inline });
   latest.current = { navigation, scope, currentId, tabs, page, inline };
@@ -121,13 +123,21 @@ export function useConversationFocus(
           !coversWorkspace(navigator.snapshot().entry.target)
           ? page
             ? focusedPageConversation(scope, tabs, pane.current, page.available)
-            : focusedConversation(scope, currentId, tabs, pane.current, inline)
+            : focusedConversation(
+                scope,
+                currentId,
+                tabs,
+                pane.current,
+                inline?.shown,
+              )
           : undefined;
       },
       openInSide: (channelId) => {
         if (latest.current.page || !source.focus()) return false;
-        const { currentId, tabs } = latest.current;
-        if (channelId === currentId) {
+        const { currentId, tabs, inline } = latest.current;
+        // The base channel is already available in main unless an inline
+        // thread is there or about to reveal. In that case select a side tab.
+        if (channelId === currentId && !inline) {
           pane.current = "main";
           // A thread moved to main covers the conversation; show it instead.
           if (tabs.mainSelected) tabs.selectMain(undefined);

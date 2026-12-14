@@ -28,6 +28,7 @@ import { ModelPicker } from "../../src/features/agents/ModelPicker";
 import { PanelSubview } from "../../src/features/panels/PanelSubview";
 import { FolderOpenIcon } from "../../src/shared/design-system/icons";
 import type { PanelProps } from "../../src/features/panels/service";
+import type { ConversationFocus } from "../../src/bundled/channels/conversation-focus";
 import type { NotificationInput } from "../../src/features/notifications/service";
 
 function DrillInFixture({ target, context }: PanelProps) {
@@ -89,6 +90,7 @@ declare global {
     fixtureLinkSetup?: (status: "checking" | "ready" | "needs-setup") => void;
     stalePanelClose?: () => void;
     fixtureNavigation?: Navigation;
+    fixtureConversationFocus?: ConversationFocus;
     fixtureNotify?: (input: NotificationInput) => Promise<boolean>;
     /** Adds or removes the reader's aside in place; undefined follows the route. */
     fixtureAside?: (size: AsideSize | null | undefined) => void;
@@ -211,13 +213,14 @@ function messageLinkFixture(
     },
     enabledByDefault: false,
     module: {
-      inject: ["pages"],
+      inject: ["pages", "conversationFocus"],
       apply(ctx) {
         const control: NonNullable<Window["fixtureMessageLinks"]> = {
           mode: "match",
           seen: [],
         };
         window.fixtureMessageLinks = control;
+        window.fixtureConversationFocus = ctx.conversationFocus;
         ctx.pages.register({
           id: "message",
           title: "Message link fixture",

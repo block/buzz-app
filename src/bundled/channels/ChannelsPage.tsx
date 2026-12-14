@@ -2490,6 +2490,10 @@ function ChannelWorkspace({
           addressed?.inlineMessage,
         )
       : undefined;
+  const [shownInline, setShownInline] = useState<{
+    channelId: string;
+    threadId: string;
+  }>();
   useConversationFocus(
     focus,
     navigation,
@@ -2501,7 +2505,13 @@ function ChannelWorkspace({
     tabState,
     undefined,
     !composingMessage && inlineThread && inlineChannelId
-      ? { channelId: inlineChannelId, threadId: inlineThread }
+      ? {
+          shown:
+            shownInline?.channelId === inlineChannelId &&
+            shownInline.threadId === inlineThread
+              ? shownInline
+              : undefined,
+        }
       : undefined,
   );
   // The inline reader owns this link's acknowledgement while it verifies the
@@ -3799,6 +3809,7 @@ function ChannelWorkspace({
           close={() => closeInline(inlineThread)}
           moveToTab={() => moveInlineToTab(inlineThread)}
           onResolvedRoot={(root) => resolveInlineRoot(inlineThread, root)}
+          onShownThreadChange={setShownInline}
         />
       )}
       {current && <LayerReader channelId={current.id} />}

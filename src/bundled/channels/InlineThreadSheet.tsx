@@ -128,6 +128,7 @@ export function InlineThreadSheet({
   leavesFocus,
   moveToTab,
   onResolvedRoot,
+  onShownThreadChange,
 }: {
   session: RelaySession;
   /** The thread's conversation. */
@@ -161,6 +162,10 @@ export function InlineThreadSheet({
   /** The thread's verified root, which a link to one of its replies names
    * only once the reply is read. */
   onResolvedRoot?: ((rootId: string) => void) | undefined;
+  /** Reports the sheet once the host can draw it, including after an offer. */
+  onShownThreadChange?: (
+    target: { channelId: string; threadId: string } | undefined,
+  ) => void;
 }) {
   const view = useComposerScope();
   const dock = useComposerDock(view?.handle);
@@ -195,6 +200,13 @@ export function InlineThreadSheet({
       if (timer) clearTimeout(timer);
     };
   }, [held]);
+  const host = !held && dock ? composerHost(view?.handle) : null;
+  const shown = !!host;
+  useLayoutEffect(() => {
+    if (!shown || !onShownThreadChange) return;
+    onShownThreadChange({ channelId, threadId: rootId });
+    return () => onShownThreadChange(undefined);
+  }, [shown, channelId, rootId, onShownThreadChange]);
   if (held)
     return (
       <ThreadLinkOffer
@@ -208,7 +220,6 @@ export function InlineThreadSheet({
         onSettled={release}
       />
     );
-  const host = dock ? composerHost(view?.handle) : null;
   if (!host) return null;
   return (
     <>

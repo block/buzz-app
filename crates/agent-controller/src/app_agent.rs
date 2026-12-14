@@ -264,6 +264,13 @@ impl AppAgent {
     }
     /// Its profile as this row describes it, replacing the last one accepted.
     pub fn profile_event(&self, key: &Secret) -> Result<serde_json::Value> {
+        self.profile_event_with_pronouns(key, None)
+    }
+    pub fn profile_event_with_pronouns(
+        &self,
+        key: &Secret,
+        pronouns: Option<&str>,
+    ) -> Result<serde_json::Value> {
         valid_name(&self.name)?;
         let mut content = serde_json::json!({ "name": self.name, "bot": true });
         if let Some(picture) = &self.picture {
@@ -271,6 +278,9 @@ impl AppAgent {
         }
         if let Some(about) = &self.about {
             content["about"] = about.as_str().into();
+        }
+        if let Some(pronouns) = pronouns {
+            content["pronouns"] = pronouns.into();
         }
         let content = content.to_string();
         let tags = self.attested(key, vec![])?;
@@ -455,6 +465,22 @@ impl NewAppAgent {
 #[derive(Clone)]
 pub struct AppAgents {
     path: PathBuf,
+}
+
+/// Stored apart from identities, whose Stable reader rejects unknown fields.
+#[derive(Default, Deserialize, Serialize)]
+pub struct ProfilePronouns {
+    pub value: Option<String>,
+    published: std::collections::BTreeMap<String, u64>,
+}
+
+impl ProfilePronouns {
+    pub fn is_current(&self, agent: &AppAgent) -> bool {
+        agent
+            .profile
+            .as_ref()
+            .is_some_and(|profile| self.published.get(&agent.relay) == Some(&profile.created_at))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1172,6 +1198,66 @@ impl AppAgents {
         }
         self.edit(pubkey, relay, |agent| agent.picture = picture)
     }
+    fn pronouns_path(&self) -> PathBuf {
+        self.path.with_file_name("agent-pronouns.json")
+    }
+
+    pub fn profile_pronouns(&self) -> Result<std::collections::BTreeMap<String, ProfilePronouns>> {
+        read_rows(&self.pronouns_path())?
+            .map(serde_json::from_value)
+            .transpose()
+            .map(|saved| saved.unwrap_or_default())
+            .map_err(|_| "Saved agent pronouns are malformed".into())
+    }
+
+    pub fn set_pronouns(&self, pubkey: &str, value: &str) -> Result<()> {
+        let value = value.trim();
+        if value.encode_utf16().count() > 40
+            || value.chars().any(|c| {
+                c.is_control()
+                    || matches!(c, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            })
+        {
+            return Err("Enter pronouns on one line, up to 40 characters".into());
+        }
+        self.locked(|| {
+            if !self.list()?.iter().any(|agent| {
+                agent.pubkey == pubkey && !agent.deleted && !agent.deleting && !agent.joining
+            }) {
+                return Err("No such agent on this device".into());
+            }
+            let mut saved = self.profile_pronouns()?;
+            let entry = saved.entry(pubkey.into()).or_default();
+            let value = (!value.is_empty()).then(|| value.to_owned());
+            if entry.value != value {
+                entry.value = value;
+                entry.published.clear();
+            }
+            save_rows(&self.pronouns_path(), &saved)
+        })
+    }
+
+    pub fn pronouns_published(
+        &self,
+        pubkey: &str,
+        relay: &str,
+        value: Option<&str>,
+        created_at: u64,
+    ) -> Result<()> {
+        self.locked(|| {
+            let mut saved = self.profile_pronouns()?;
+            if let Some(entry) = saved.get_mut(pubkey) {
+                // An edit made while this event was in flight still needs publication.
+                if entry.value.as_deref() == value {
+                    let last = entry.published.entry(relay.into()).or_default();
+                    *last = (*last).max(created_at);
+                    return save_rows(&self.pronouns_path(), &saved);
+                }
+            }
+            Ok(())
+        })
+    }
+
     /// Records a profile the community at `relay` accepted, unless a newer one
     /// already is.
     pub fn published(&self, pubkey: &str, relay: &str, profile: Published) -> Result<()> {

@@ -76,6 +76,7 @@ import {
 } from "../../shared/identity/public-key";
 import { AgentPortrait, useAgentPortraitSource } from "./AgentCard";
 import { AgentIdentityDialog } from "./AgentIdentityDialog";
+import { AgentPronounsDialog } from "./AgentPronounsDialog";
 import { useNamePrompt, useShake } from "./useNamePrompt";
 import { AgentTabs } from "./AgentTabs";
 import type { HistoryPresentation } from "../../features/agents/history-presentation";
@@ -236,9 +237,11 @@ export function AgentDetails({
   const [editingIdentity, setEditingIdentity] = useState(false);
   const identityMenu = useRef<HTMLButtonElement>(null);
   const [editingName, setEditingName] = useState(false);
+  const [editingPronouns, setEditingPronouns] = useState(false);
   const closeIdentityEditors = useCallback(() => {
     setEditingName(false);
     setEditingIdentity(false);
+    setEditingPronouns(false);
   }, []);
   useLayoutEffect(() => {
     if (signInVisible) closeIdentityEditors();
@@ -470,6 +473,11 @@ export function AgentDetails({
                       <MenuItem onClick={() => openIdentity("name")}>
                         Change name
                       </MenuItem>
+                      {agent.place === "here" && (
+                        <MenuItem onClick={() => setEditingPronouns(true)}>
+                          Change pronouns
+                        </MenuItem>
+                      )}
                     </MenuPopup>
                   </MenuRoot>
                 )}
@@ -483,6 +491,14 @@ export function AgentDetails({
               >
                 {nameMessage}
               </p>
+            )}
+            {editingPronouns && (
+              <AgentPronounsDialog
+                agent={agent}
+                agents={agents}
+                finalFocus={identityMenu}
+                onClose={() => setEditingPronouns(false)}
+              />
             )}
             {editingIdentity && (
               <AgentIdentityDialog

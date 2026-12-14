@@ -5905,6 +5905,26 @@ it("reads users by id without the name search", async () => {
   expect(client.searchProfiles).not.toHaveBeenCalled();
 });
 
+it("reads stated pronouns from the current profile", async () => {
+  const profile = (created_at: number, content: object) =>
+    event({
+      kind: 0,
+      pubkey: bob,
+      created_at,
+      content: JSON.stringify(content),
+    });
+  const stated = profile(1_000, { name: "Bob", pronouns: " she/they " });
+  const { client } = fake([...community, stated]);
+  expect(await callTool(client, {}, "users", { ids: [bob] })).toContain(
+    '(pronouns: "she/they")',
+  );
+  const cleared = profile(1_001, { name: "Bob" });
+  const next = fake([...community, stated, cleared]);
+  expect(await callTool(next.client, {}, "users", { ids: [bob] })).toBe(
+    bob + ' "Bob"',
+  );
+});
+
 function archivedPeople(forge = false, extra: readonly BuzzEvent[] = []) {
   const relay = keypair();
   const list = {

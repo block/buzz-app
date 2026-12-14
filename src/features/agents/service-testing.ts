@@ -550,6 +550,14 @@ export function fakeNative(identities: AgentIdentity[] = []) {
       const { picture: _, ...identity } = identities[index] as AgentIdentity;
       identities[index] = picture ? { ...identity, picture } : identity;
     }),
+    setPronouns: vi.fn(async (pubkey: string, value: string) => {
+      for (const [index, identity] of identities.entries()) {
+        if (identity.pubkey !== pubkey) continue;
+        const { pronouns: _, ...rest } = identity;
+        const pronouns = value.trim();
+        identities[index] = pronouns ? { ...rest, pronouns } : rest;
+      }
+    }),
     setType: vi.fn(async (pubkey: string, type: string) => {
       change(pubkey, { type });
     }),

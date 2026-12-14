@@ -191,6 +191,7 @@ export async function bestieFixture(
       rename: vi.fn(),
       setType: vi.fn(),
       setPicture: vi.fn(),
+      setPronouns: vi.fn(),
       remove: vi.fn(),
       beginDelete: vi.fn(),
       forget: vi.fn(),

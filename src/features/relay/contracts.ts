@@ -90,6 +90,7 @@ export type Profile = Readonly<{
   username?: string;
   picture?: string;
   about?: string;
+  pronouns?: string;
   /** Self-declared NIP-05 identifier; not proof of DNS verification. */
   nip05?: string;
   /** Self-declared IANA time zone, already checked to be one this runtime knows. */

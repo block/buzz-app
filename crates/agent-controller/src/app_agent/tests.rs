@@ -294,6 +294,66 @@ fn renames_and_profiles_replace_the_last_accepted_profile() {
 }
 
 #[test]
+fn pronouns_survive_identity_writes_and_are_removed_by_a_new_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let credentials = Memory::default();
+    let (agents, agent) = created(dir.path(), &credentials);
+    let key = agent.read_key(&credentials).unwrap();
+    agents.set_pronouns(&agent.pubkey, " she/they ").unwrap();
+    agents.rename(&agent.pubkey, "Bea").unwrap();
+
+    let current = agents.get(&agent.pubkey, RELAY).unwrap();
+    let entry = agents
+        .profile_pronouns()
+        .unwrap()
+        .remove(&agent.pubkey)
+        .unwrap();
+    assert!(!entry.is_current(&current));
+    let signed = current
+        .profile_event_with_pronouns(&key, entry.value.as_deref())
+        .unwrap();
+    let content: serde_json::Value =
+        serde_json::from_str(signed["content"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        content,
+        serde_json::json!({"bot": true, "name": "Bea", "pronouns": "she/they"})
+    );
+    let created_at = signed["created_at"].as_u64().unwrap();
+    agents
+        .published(
+            &agent.pubkey,
+            RELAY,
+            Published {
+                name: current.name,
+                picture: None,
+                about: None,
+                created_at,
+            },
+        )
+        .unwrap();
+    agents
+        .pronouns_published(&agent.pubkey, RELAY, entry.value.as_deref(), created_at)
+        .unwrap();
+    let current = agents.get(&agent.pubkey, RELAY).unwrap();
+    assert!(agents.profile_pronouns().unwrap()[&agent.pubkey].is_current(&current));
+
+    agents.set_pronouns(&agent.pubkey, "").unwrap();
+    let entry = agents
+        .profile_pronouns()
+        .unwrap()
+        .remove(&agent.pubkey)
+        .unwrap();
+    assert!(!entry.is_current(&current));
+    let cleared = current
+        .profile_event_with_pronouns(&key, entry.value.as_deref())
+        .unwrap();
+    let content: serde_json::Value =
+        serde_json::from_str(cleared["content"].as_str().unwrap()).unwrap();
+    assert!(content.get("pronouns").is_none());
+    assert_eq!(cleared["created_at"], created_at + 1);
+}
+
+#[test]
 fn a_set_picture_is_published_and_can_be_cleared() {
     let dir = tempfile::tempdir().unwrap();
     let credentials = Memory::default();

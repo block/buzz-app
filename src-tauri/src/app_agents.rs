@@ -675,6 +675,8 @@ pub(crate) struct AppAgentSummary {
     name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     picture: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pronouns: Option<String>,
     deleted: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     deleting: bool,
@@ -695,6 +697,7 @@ impl From<AppAgent> for AppAgentSummary {
             agent_type: agent.agent_type,
             name: agent.name,
             picture: agent.picture,
+            pronouns: None,
             deleted: agent.deleted,
             deleting: agent.deleting,
             home: agent.home,
@@ -720,7 +723,21 @@ pub(crate) async fn app_agent_list(
     state: tauri::State<'_, AppAgentHost>,
 ) -> Result<Vec<AppAgentSummary>, String> {
     let agents = state.agents.clone()?;
-    blocking(move || Ok(agents.list()?.into_iter().map(Into::into).collect())).await
+    blocking(move || {
+        let pronouns = agents.profile_pronouns()?;
+        Ok(agents
+            .list()?
+            .into_iter()
+            .map(|agent| {
+                let mut summary = AppAgentSummary::from(agent);
+                summary.pronouns = pronouns
+                    .get(&summary.pubkey)
+                    .and_then(|entry| entry.value.clone());
+                summary
+            })
+            .collect())
+    })
+    .await
 }
 
 /// Generates a key for `owner` in `destination`, has the signed-in owner attest
@@ -921,6 +938,16 @@ pub(crate) async fn app_agent_rename(
 ) -> Result<(), String> {
     let agents = state.agents.clone()?;
     blocking(move || agents.rename(&pubkey, &name)).await
+}
+
+#[tauri::command]
+pub(crate) async fn app_agent_set_pronouns(
+    state: tauri::State<'_, AppAgentHost>,
+    pubkey: String,
+    pronouns: String,
+) -> Result<(), String> {
+    let agents = state.agents.clone()?;
+    blocking(move || agents.set_pronouns(&pubkey, &pronouns)).await
 }
 
 #[tauri::command]
@@ -1180,7 +1207,7 @@ fn publish_error(event_id: &str, error: String) -> String {
 /// Publishes changed public metadata. Safe to call any time; one publication
 /// runs per agent at a time and records only what its community accepted.
 /// `force` republishes it even when unchanged. It is always the app's own
-/// profile (name, bot, picture, about and the saved owner proof), so it
+/// profile (name, bot, picture, about, pronouns and the saved owner proof), so it
 /// replaces any other fields or tags the relay's latest profile has.
 #[tauri::command]
 pub(crate) async fn app_agent_publish_profile(
@@ -1193,22 +1220,28 @@ pub(crate) async fn app_agent_publish_profile(
     let _turn = turn.lock().await;
     let incarnation = state.tokens.stamp(&pubkey, &relay)?;
     let agent = state.agent(pubkey, relay).await?;
-    if !agent.profile_due(force.unwrap_or(false)) {
+    let agents = state.agents.clone()?;
+    let store = agents.clone();
+    let key = agent.pubkey.clone();
+    let pronouns = blocking(move || Ok(store.profile_pronouns()?.remove(&key))).await?;
+    if !agent.profile_due(force.unwrap_or(false))
+        && pronouns
+            .as_ref()
+            .is_none_or(|entry| entry.is_current(&agent))
+    {
         return Ok(());
     }
     let (agent, key) = state.key(agent).await?;
+    let value = pronouns.as_ref().and_then(|entry| entry.value.as_deref());
+    let profile = agent.profile_event_with_pronouns(&key, value)?;
     let evidence = state.tokens.authorize(&agent, &key, incarnation).await?;
     let signed = evidence
-        .run(
-            true,
-            post(&agent, &key, evidence.header(), agent.profile_event(&key)?),
-        )
+        .run(true, post(&agent, &key, evidence.header(), profile))
         .await?;
     let created_at = signed
         .get("created_at")
         .and_then(Value::as_u64)
         .ok_or("Invalid agent event")?;
-    let agents = state.agents.clone()?;
     blocking(move || {
         evidence.commit(true, || {
             agents.published(
@@ -1220,7 +1253,16 @@ pub(crate) async fn app_agent_publish_profile(
                     about: agent.about,
                     created_at,
                 },
-            )
+            )?;
+            if let Some(entry) = pronouns {
+                agents.pronouns_published(
+                    &agent.pubkey,
+                    &agent.relay,
+                    entry.value.as_deref(),
+                    created_at,
+                )?;
+            }
+            Ok(())
         })
     })
     .await

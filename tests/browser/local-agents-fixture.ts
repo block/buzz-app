@@ -91,6 +91,14 @@ export function localAgentsNative(): AgentsNative {
     portable: unsupported,
     port: unsupported,
     setPicture: unsupported,
+    setPronouns: async (pubkey, value) => {
+      identities = identities.map((identity) => {
+        if (identity.pubkey !== pubkey) return identity;
+        const { pronouns: _, ...rest } = identity;
+        const pronouns = value.trim();
+        return pronouns ? { ...rest, pronouns } : rest;
+      });
+    },
     media: unsupported,
     rename: unsupported,
     remove: unsupported,

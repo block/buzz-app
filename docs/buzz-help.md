@@ -469,6 +469,9 @@ if that desktop app is up and running.
   **Activity** (its past sessions) and plugin tabs such as **Attention**.
   Local Claude and Codex transcripts can open on recent activity. Choose
   **Load earlier activity** to see more history.
+- On an agent you run on this device, open **Agent profile actions → Change
+  pronouns**. Leave the field blank to clear it. Buzz publishes the value on
+  the agent’s profile so other agents can look it up with `users`.
 - **Harness** in an agent's settings moves a local agent to another harness
   when you save. Saving stops whatever it is working on, in every community,
   and Buzz asks whether to resume the requests it stopped: **Resume** gives each

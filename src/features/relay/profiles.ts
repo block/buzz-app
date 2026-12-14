@@ -18,6 +18,19 @@ function profileName(value: unknown): string | undefined {
   return name;
 }
 
+/** Self-described profile text used by both the directory and agent lookup. */
+export function profilePronouns(value: unknown): string | undefined {
+  if (typeof value !== "string") return;
+  const pronouns = value.trim();
+  if (
+    !pronouns ||
+    pronouns.length > 40 ||
+    /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/u.test(pronouns)
+  )
+    return;
+  return pronouns;
+}
+
 /** Kind 0 metadata. Only the author's own latest event counts. */
 export function foldProfiles(
   events: readonly EventData[],
@@ -51,6 +64,7 @@ export function foldProfiles(
         name?: unknown;
         picture?: unknown;
         about?: unknown;
+        pronouns?: unknown;
         nip05?: unknown;
         tz?: unknown;
         is_agent?: unknown;
@@ -60,6 +74,7 @@ export function foldProfiles(
       const name = profileName(body.display_name) ?? handle;
       const picture = avatarSource(body.picture);
       const tz = profileTimeZone(body.tz);
+      const pronouns = profilePronouns(body.pronouns);
       profiles.set(
         pubkey,
         Object.freeze({
@@ -68,6 +83,7 @@ export function foldProfiles(
           ...(handle && handle !== name ? { username: handle } : {}),
           ...agent,
           ...(picture ? { picture } : {}),
+          ...(pronouns ? { pronouns } : {}),
           ...(typeof body.about === "string" && body.about.trim()
             ? { about: body.about.trim() }
             : {}),

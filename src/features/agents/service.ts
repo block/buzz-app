@@ -4636,8 +4636,15 @@ export class AgentsService extends Service implements Agents {
       picture !== undefined && picture !== (identity.picture ?? null);
     if (renamed) await this.native.rename(pubkey, name);
     if (repictured) await this.native.setPicture(identity, picture);
-    // Shows the new name or picture and publishes it as the agent's profile.
-    if (renamed || repictured) await this.refresh();
+    if (change.pronouns !== undefined) {
+      await this.native.setPronouns(pubkey, change.pronouns);
+      try {
+        await this.native.publishProfile(identity);
+      } finally {
+        // Other memberships use the normal profile sync, as with a rename.
+        await this.refresh();
+      }
+    } else if (renamed || repictured) await this.refresh();
   }
 
   /** Why `identity`'s synced settings can't be revised here: their head
@@ -4730,6 +4737,8 @@ export class AgentsService extends Service implements Agents {
    * then lists it under them. Its settings are the provider's, not saved here. */
   private async saveHosted(pubkey: string, change: AgentChange) {
     const { agent, remote, origin, binding } = this.hosted(pubkey);
+    if (change.pronouns !== undefined)
+      throw new Error("Pronouns can be edited for agents on this device");
     if (
       change.config !== undefined ||
       change.attention ||
@@ -7731,6 +7740,7 @@ export class AgentsService extends Service implements Agents {
       pubkey: identity.pubkey,
       name: identity.name,
       ...(identity.picture && { picture: identity.picture }),
+      ...(identity.pronouns && { pronouns: identity.pronouns }),
       type: identity.type,
       owner: identity.owner,
       relay: identity.relay,
@@ -8432,6 +8442,7 @@ export class AgentsService extends Service implements Agents {
         prior &&
           prior.name === identity.name &&
           prior.picture === identity.picture &&
+          prior.pronouns === identity.pronouns &&
           prior.type === identity.type &&
           prior.protectionRevision === (identity.protectionRevision ?? 0) &&
           JSON.stringify(prior.executionBinding) ===

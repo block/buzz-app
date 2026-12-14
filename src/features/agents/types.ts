@@ -125,6 +125,7 @@ export type Agent<Config = unknown> = Readonly<{
   /** Its identity, the same in each of its communities. */
   pubkey: string;
   name: string;
+  pronouns?: string;
   /** Its picture in this community. */
   picture?: string;
   /** The agent type's key, `pluginId/typeId`. */
@@ -178,6 +179,8 @@ export type AgentChange<Config = unknown> = Readonly<{
   name?: string;
   /** An HTTPS image URL; `null` or empty removes the picture. */
   picture?: string | null;
+  /** An empty value clears the public profile field. */
+  pronouns?: string;
   config?: Config;
   /** @deprecated A no-op: Attention runs for every agent while a plugin
    * shows it. Still stored, but nothing reads it. */

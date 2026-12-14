@@ -85,6 +85,45 @@ test.describe("Inline agent profiles", () => {
   });
 });
 
+test("an owner can set and clear agent pronouns", async ({ page, app }) => {
+  await open(page, app);
+  await page.waitForFunction(
+    (key) => !!window.localAgentFixture?.services().agents.find(key),
+    localAgentKey,
+  );
+  app.append(
+    "primary",
+    "alpha",
+    `[@Local tester](nostr:${npubEncode(localAgentKey)})`,
+  );
+  await activate(
+    page.getByRole("button", {
+      name: "View Local tester profile",
+      exact: true,
+    }),
+  );
+  const edit = async () => {
+    await page.getByRole("button", { name: "Agent profile actions" }).click();
+    await page.getByRole("menuitem", { name: "Change pronouns" }).click();
+    return page.getByRole("dialog", { name: "Change pronouns" });
+  };
+  const save = async (dialog, value) => {
+    await dialog.getByRole("textbox", { name: "Pronouns" }).fill(value);
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+  };
+
+  await save(await edit(), "she/they");
+  const reopened = await edit();
+  await expect(reopened.getByRole("textbox", { name: "Pronouns" })).toHaveValue(
+    "she/they",
+  );
+  await save(reopened, "");
+  await expect(
+    (await edit()).getByRole("textbox", { name: "Pronouns" }),
+  ).toHaveValue("");
+});
+
 test("local agent receipt, work and failure agree across sidebar, thread and exact message", async ({
   page,
   app,

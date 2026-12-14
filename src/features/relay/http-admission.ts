@@ -255,18 +255,22 @@ export async function readApiFailure(
   }
 }
 
-/** What a prepared request is. Reads and artifact publications may hold all
- * but a few signing slots, so a burst of either always leaves a message room. */
+/** What a prepared request is. Reads are never refused here: the reader bounds
+ * its own jobs, and a refused read would only fail something a person waits on.
+ * Artifact publications may hold all but a few write slots, so a burst of task
+ * writes always leaves a message room. */
 export type ApiWork = "request" | "read" | "artifact";
 /** One host/principal API lane. It sends every request at once: the relay's
  * own gates and quotas bound load, and the reader orders reads. The lane
  * shares the relay's quota cooldowns and bounds outstanding signing work. */
 export function createApiAdmission() {
   const preparingLimit = 128;
-  const deferrablePreparingLimit = 120;
+  const artifactPreparingLimit = 120;
   let pausedUntil = 0,
     active = 0,
     preparing = 0,
+    preparingWrites = 0,
+    preparingArtifacts = 0,
     presenceBusy = false,
     presenceNext = 0;
   const pauseError = () =>
@@ -286,24 +290,30 @@ export function createApiAdmission() {
       };
     },
     presenceIdle: () => !presenceBusy && performance.now() >= presenceNext,
-    /** Retain bounded ownership across asynchronous auth and its final dispatch.
-     * A cancelled unabortable signer keeps its slot until it settles: repeatedly
-     * cancelling must not admit an unbounded number of outstanding sign prompts. */
+    /** Retain ownership across asynchronous auth and its final dispatch. A
+     * cancelled unabortable write keeps its slot until it settles: repeatedly
+     * cancelling must not admit an unbounded number of outstanding writes. */
     async prepare<T>(
       work: () => Promise<T>,
       kind: ApiWork = "request",
     ): Promise<T> {
       if (performance.now() < pausedUntil) throw pauseError();
+      const write = kind !== "read";
+      const artifact = kind === "artifact";
       if (
-        preparing >= preparingLimit ||
-        (kind !== "request" && preparing >= deferrablePreparingLimit)
+        (write && preparingWrites >= preparingLimit) ||
+        (artifact && preparingArtifacts >= artifactPreparingLimit)
       )
         throw new ApiCapacity();
       preparing++;
+      if (write) preparingWrites++;
+      if (artifact) preparingArtifacts++;
       try {
         return await work();
       } finally {
         preparing--;
+        if (write) preparingWrites--;
+        if (artifact) preparingArtifacts--;
       }
     },
     idle: () => !active && !preparing && performance.now() >= pausedUntil,

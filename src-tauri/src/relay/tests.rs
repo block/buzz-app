@@ -5154,6 +5154,22 @@ async fn finished_native_reads_release_their_cancel_slot() {
 
 #[tokio::test]
 async fn native_reads_beyond_the_upload_limit_run_together_and_cancel() {
+    // A disposed reader can cancel a whole burst before native registers it.
+    let overtaken: Vec<String> = (0..65)
+        .map(|read| format!("{read:08}-6666-4666-8666-666666666666"))
+        .collect();
+    for id in &overtaken {
+        relay_http_cancel(id.clone()).unwrap();
+    }
+    for id in &overtaken {
+        let response = cancellable(Some(id), "POST", "/query", async {
+            unreachable!("an already cancelled read must not be sent")
+        })
+        .await
+        .unwrap();
+        assert_eq!(response.status, CANCELLED_READ);
+    }
+
     // The renderer no longer queues reads, so a burst exceeds the 64 upload slots.
     let ids: Vec<String> = (0..65)
         .map(|read| format!("{read:08}-5555-4555-8555-555555555555"))
@@ -5187,6 +5203,21 @@ async fn native_reads_beyond_the_upload_limit_run_together_and_cancel() {
     for read in reads {
         assert_eq!(read.await.unwrap().unwrap().status, CANCELLED_READ);
     }
+
+    // A read whose future is dropped, as on IPC teardown, releases its entry.
+    let dropped = "77777777-7777-4777-8777-777777777777";
+    let read = tokio::spawn(cancellable(
+        Some(dropped),
+        "POST",
+        "/query",
+        std::future::pending(),
+    ));
+    while !read_cancels().lock().active.contains_key(dropped) {
+        tokio::task::yield_now().await;
+    }
+    read.abort();
+    let _ = read.await;
+    assert!(!read_cancels().lock().active.contains_key(dropped));
 }
 
 #[test]

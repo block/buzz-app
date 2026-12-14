@@ -100,7 +100,7 @@ it("publishes the unchanged signed event bytes through the host's /events reques
     controller.signal,
   );
 });
-it("sends a message while reads and task writes fill the lane", async () => {
+it("starts every read and still sends a message while task writes fill the lane", async () => {
   let sent = 0;
   let release!: () => void;
   const held = new Promise<void>((resolve) => {
@@ -123,10 +123,10 @@ it("sends a message while reads and task writes fill the lane", async () => {
   assert.exists(transport.writer);
   const writer = transport.writer;
   const signal = new AbortController().signal;
-  const reads = Array.from({ length: 100 }, (_, limit) =>
+  const reads = Array.from({ length: 150 }, (_, limit) =>
     transport.query([{ kinds: [0], limit: limit + 1 }], signal),
   );
-  const artifacts = Array.from({ length: 28 }, (_, index) =>
+  const artifacts = Array.from({ length: 121 }, (_, index) =>
     writer.publish(
       signed(key, { kind: ARTIFACT_KIND, content: String(index), tags: [] }),
       signal,
@@ -134,7 +134,7 @@ it("sends a message while reads and task writes fill the lane", async () => {
   );
   const outstanding = [...reads, ...artifacts];
   try {
-    await vi.waitFor(() => expect(sent).toBe(120));
+    await vi.waitFor(() => expect(sent).toBe(270));
     const chat = signed(key, {
       kind: 9,
       content: "priority message",
@@ -143,7 +143,10 @@ it("sends a message while reads and task writes fill the lane", async () => {
     await writer.publish(chat, signal);
     release();
     const settled = await Promise.allSettled(outstanding);
-    expect(settled.filter((r) => r.status === "rejected")).toHaveLength(8);
+    // Only the task write past its share is refused, unsent.
+    expect(
+      settled.flatMap((r, i) => (r.status === "rejected" ? [i] : [])),
+    ).toEqual([270]);
   } finally {
     release();
     await Promise.allSettled(outstanding);

@@ -693,11 +693,24 @@ fn cancellable_read(method: &str, path: &str) -> bool {
 }
 
 /// The upload registry's semantics: a cancel may overtake its read IPC.
-/// Uncapped because each entry already holds an IPC call and a relay request
-/// the renderer admitted; a cap here would fail reads instead of bounding them.
+/// The renderer does not queue reads, so the limit sits far above any burst of
+/// reads or overtaking cancels; it only stops a misbehaving page growing the maps.
 fn read_cancels() -> &'static Uploads {
     static CANCELS: OnceLock<Uploads> = OnceLock::new();
-    CANCELS.get_or_init(|| Uploads::with_limit(usize::MAX))
+    CANCELS.get_or_init(|| Uploads::with_limit(4096))
+}
+
+/// Reads belong to the page that started them.
+pub(crate) fn cancel_reads() {
+    read_cancels().cancel_all();
+}
+
+/// Releases a registered read however it ends, including when its future is dropped.
+struct ReadEntry<'a>(&'a str);
+impl Drop for ReadEntry<'_> {
+    fn drop(&mut self) {
+        read_cancels().finish(self.0);
+    }
 }
 
 /// The relay narrows `kind` to `u16`, so 94472 would alias 28936 there:
@@ -793,14 +806,13 @@ async fn cancellable(
     else {
         return Ok(cancelled_read());
     };
+    let _entry = ReadEntry(id);
     // Dropping the request future closes its connection.
-    let result = tokio::select! {
+    tokio::select! {
         biased;
         _ = cancelled => Ok(cancelled_read()),
         result = request => result,
-    };
-    read_cancels().finish(id);
-    result
+    }
 }
 
 #[tauri::command]
@@ -1213,7 +1225,7 @@ impl Uploads {
             uploads.pending.insert(id.into(), now);
             return;
         }
-        if uploads.pending.len() >= 64 {
+        if uploads.pending.len() >= self.limit {
             // With independent IPC calls we cannot distinguish an old cancel
             // from one that overtook its upload. Retire an arbitrary old pending
             // ID so a new cancellation still has a bounded chance to win.

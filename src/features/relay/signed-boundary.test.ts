@@ -2,7 +2,7 @@
 
 import { assert, afterEach, expect, it, vi } from "vitest";
 import { connectSignedTransport } from "./transport";
-import { ApiCapacity, ApiPaused } from "./http-admission";
+import { ApiPaused } from "./http-admission";
 import { PublishRejected } from "./outbox";
 import { hostSigner, signed } from "./testing";
 const tick = async () => {
@@ -89,7 +89,7 @@ it("a learned shared cooldown refuses later work as unsent, and a manual retry r
   expect(host.bodies.at(-1)).toBe(JSON.stringify(event));
 });
 
-it("host request ownership is bounded across signed constructor recreation", async () => {
+it("host write ownership is bounded across signed constructor recreation", async () => {
   vi.useFakeTimers();
   const host = heldHost();
   const t = await connectSignedTransport(
@@ -97,28 +97,36 @@ it("host request ownership is bounded across signed constructor recreation", asy
     "https://bounded-sign.test",
     "relay",
   );
+  assert.exists(t.writer);
+  const message = (content: string) =>
+    signed(host.signer.key, { kind: 9, content, tags: [["h", "c"]] });
   const controller = new AbortController();
-  const reads = Array.from({ length: 120 }, (_, i) =>
-    t
-      .query([{ kinds: [0], limit: i + 1 }], controller.signal)
+  const writes = Array.from({ length: 128 }, (_, i) =>
+    t.writer
+      ?.publish(message(String(i)), controller.signal)
       .catch((error) => error),
   );
   await tick();
-  expect(host.request).toHaveBeenCalledTimes(120);
+  expect(host.request).toHaveBeenCalledTimes(128);
   const replacement = await connectSignedTransport(
     { ...host.signer },
     "https://bounded-sign.test/",
     "relay",
   );
+  assert.exists(replacement.writer);
   // In-flight host requests cannot be aborted, so they keep their slots
-  // until they settle.
+  // until they settle. Reads are not refused.
   controller.abort();
   await tick();
+  const signal = new AbortController().signal;
   await expect(
-    replacement.query([{ kinds: [0], limit: 121 }]),
-  ).rejects.toBeInstanceOf(ApiCapacity);
+    replacement.writer.publish(message("overflow"), signal),
+  ).rejects.toThrow("Too many relay requests in progress");
+  const read = replacement.query([{ kinds: [0], limit: 1 }]);
+  await tick();
+  expect(host.request).toHaveBeenCalledTimes(129);
   host.release();
-  await Promise.all(reads);
-  await replacement.query([{ kinds: [0], limit: 1 }]);
-  expect(host.request).toHaveBeenCalledTimes(121);
+  await Promise.all([...writes, read]);
+  await replacement.writer.publish(message("after"), signal);
+  expect(host.request).toHaveBeenCalledTimes(130);
 });

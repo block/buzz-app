@@ -5365,13 +5365,17 @@ async fn each_webview_cancels_only_its_own_reads() {
             unreachable!("the side window's read must end by its own cleanup")
         },
     ));
-    while !read_cancels("isolation-side")
-        .lock()
-        .active
-        .contains_key(id)
-    {
-        tokio::task::yield_now().await;
-    }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !read_cancels("isolation-side")
+            .lock()
+            .active
+            .contains_key(id)
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the side read never registered");
     // Labels of their own: other tests share "main" and run alongside.
     // Main's reload, destroy or cancel by the same ID leaves the side read alone.
     cancel_reads("isolation-main");

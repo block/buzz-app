@@ -1575,9 +1575,35 @@ it("a relayed counted mention alerts once its agent's attestation verifies", asy
   );
   await flush();
   expect(h.show).not.toHaveBeenCalled();
+  // A relayed reply whose root is outside the window waits on the same
+  // attestation, and still opens its reply once it alerts.
+  const root = "a".repeat(64);
+  h.emit(
+    [
+      message(
+        h.viewer,
+        "room",
+        "@you in thread",
+        Math.floor(Date.now() / 1000),
+        [
+          ["e", root, "", "root"],
+          ["e", root, "", "reply"],
+          ["p", h.viewer.pubkey],
+          ["relayed-from", mine.pubkey],
+        ],
+      ),
+    ],
+    "live",
+  );
+  await flush();
+  expect(h.show).not.toHaveBeenCalled();
   h.emit([agentProfile(mine, h.viewer, "Mine")]);
-  await vi.waitFor(() => expect(h.show).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledTimes(2));
   expect(h.show.mock.calls[0]?.[0].title).toContain("Mine mentioned you");
+  h.show.mock.calls.find(([item]) => item.body?.includes("in thread"))?.[1]();
+  expect(h.navigation.navigation.snapshot().entry.target).not.toHaveProperty(
+    "context",
+  );
 });
 
 it("quieting mentions cancels the viewer's relay waiting on its agent's attestation, even after counting again", async () => {

@@ -1546,6 +1546,7 @@ export function createUnread({
         pending: true,
         mentioned: true,
         ...(entry.rootId ? { rootId: entry.rootId } : {}),
+        ...(entry.parentId ? { reply: true as const } : {}),
         unread: false,
         viewing: false,
       });

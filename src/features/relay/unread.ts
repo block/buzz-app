@@ -734,6 +734,14 @@ export function createUnread({
       current = next;
     }
   }
+  /** Records the verified root of every held reply while its root can still
+   * be walked to: before the evidence window or the structural cache drops
+   * what a root walk needs. An index rebuild would do the same, but none may
+   * have run since these replies arrived. */
+  function verifyHeldRoots() {
+    for (const event of events.values())
+      if (contentKind(event) && threadReference(event)) root(event);
+  }
   function pruneRoots() {
     for (const id of verifiedRoots.keys())
       if (!events.has(id) || tombstones.has(id)) verifiedRoots.delete(id);
@@ -2707,6 +2715,8 @@ export function createUnread({
           channelOf(event) === channelId &&
           !removed.has(`${event.pubkey}:${event.id}`) &&
           !(event.pubkey === viewer && retracted.has(event.id));
+        // Once per batch, before the cache can drop a root a held reply needs.
+        if (lookupEvents.size + fetched.length > 1024) verifyHeldRoots();
         for (const event of fetched) if (live(event)) keep(event);
         const mine = replies.filter(
           (event) => event.pubkey === viewer && live(event),
@@ -3072,6 +3082,7 @@ export function createUnread({
         return false;
       }
       if (events.size >= EVIDENCE_EVENTS || bytes + size > EVIDENCE_BYTES) {
+        verifyHeldRoots();
         evictOldest(size);
         evicted = true;
       }

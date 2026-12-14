@@ -425,9 +425,8 @@ it("replies keep their thread and its read state after the root leaves the windo
       unreadCount: 1,
     },
   ];
-  expect(rows()).toEqual(thread);
-  // Older chatter fills the window: eviction drops the root, which the relay
-  // cannot return, and keeps the replies.
+  // Older chatter fills the window before anything reads the Inbox: eviction
+  // drops the root, which the relay cannot return, and keeps the replies.
   owner.accept(Array.from({ length: 4093 }, () => event(peer, 9, 15, [])));
   expect(rows()).toEqual(thread);
   // A reply arriving after the eviction joins the same read thread, and

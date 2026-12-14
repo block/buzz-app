@@ -180,6 +180,9 @@ test.describe("Inline", () => {
     const jump = page.getByRole("menuitem", { name: "Jump to thread start" });
     await title.click({ button: "right" });
     await expect(jump).toBeVisible();
+    expect(await page.evaluate(() => document.getSelection()?.toString())).toBe(
+      "",
+    );
     await page.keyboard.press("Escape");
     await expect(jump).toBeHidden();
     await expect(title).toBeFocused();

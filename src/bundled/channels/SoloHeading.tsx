@@ -253,18 +253,7 @@ export function SoloToolbar({
       <ContextMenuRoot key={regions.binding?.incarnation ?? "recovery"}>
         <ContextMenuTrigger
           render={<span className="contents" />}
-          onContextMenu={(event) => {
-            // WebKit selects the word under the pointer before this event.
-            const trigger = event.currentTarget;
-            const selection = trigger.ownerDocument.getSelection();
-            if (
-              selection &&
-              !selection.isCollapsed &&
-              trigger.contains(selection.anchorNode) &&
-              trigger.contains(selection.focusNode)
-            )
-              selection.removeAllRanges();
-          }}
+          clearTextSelection
         >
           {title}
         </ContextMenuTrigger>

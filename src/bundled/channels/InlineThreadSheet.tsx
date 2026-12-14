@@ -72,6 +72,7 @@ function ThreadTitleMenu({ jumpToStart }: { jumpToStart(): void }) {
             <CaretDownIcon aria-hidden="true" />
           </Button>
         }
+        clearTextSelection
         onContextMenu={() => setButtonAnchor(undefined)}
         onTouchStart={() => setButtonAnchor(undefined)}
       />

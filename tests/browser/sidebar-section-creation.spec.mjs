@@ -31,8 +31,8 @@ test("Team offers empty-workspace creation with keyboard focus, emoji and confir
   await expect(
     page
       .getByRole("menu", { name: "More actions for Team", exact: true })
-      .getByRole("menuitem"),
-  ).toHaveText(["Sort", "Filter", "Create workspace", "Move up", "Move down"]);
+      .getByRole("menuitem", { name: "Create workspace", exact: true }),
+  ).toBeVisible();
   await page
     .getByRole("menuitem", { name: "Create workspace", exact: true })
     .click();

@@ -821,6 +821,9 @@ tall and as wide as `aspect`, its width over its height held between 0.6 and
 this renderer claimed, where `matches` returned true and it won on `order`,
 once per link before the card renders, so it must be synchronous and
 side-effect free; the card is its final size on the first frame.
+A large card alone in its row takes the row's full width at the same height,
+so fill the slot rather than assuming `aspect`: crop an image to it, with
+`object-fit: cover`, rather than adding bars.
 
 A card draws large when it can only be large or prefers large, and small
 otherwise, whatever the cards beside it draw. Large cards get a rail of their

@@ -5,10 +5,20 @@ export const CONVERSATION_LIST_LABEL = "Subscribed channels";
  * channel backlog is not among them; it only makes the row bold. */
 export const NEEDS_YOU = "[data-channel-needs-you]";
 
-/** Whether a row needs you. Every scan over rendered rows asks this. */
+/** Whether a row needs you. Cues and pills over rendered rows ask this. */
 export function needsYou(row: Element) {
   return row.querySelector(NEEDS_YOU) !== null;
 }
+
+/** Whether a row shows an unread cue: it needs you, its label is bold, or its
+ * tile has a dot. Unread stepping stops at any of these. A muted row or a plain
+ * tile can still carry the spoken unread status, so that status is not read. */
+const showsUnread = (row: Element) =>
+  needsYou(row) ||
+  !!row.closest("[data-channel-sidebar-row]")?.hasAttribute("data-ordinary") ||
+  row.querySelector(
+    '[data-channel-unread-title="true"], [data-tile-unread-dot]',
+  ) !== null;
 
 /** Team rows and Solo rows carry different id attributes; both are buttons. */
 const ROWS = "button[data-channel-id], button[data-solo-channel-id]";
@@ -81,7 +91,7 @@ export function adjacentConversation(
       : rows;
   const nearest = (from: HTMLButtonElement[]) => {
     const eligible = from.filter(
-      (row) => rowId(row) !== currentId && (!unreadOnly || needsYou(row)),
+      (row) => rowId(row) !== currentId && (!unreadOnly || showsUnread(row)),
     );
     return direction === "next" ? eligible[0] : eligible[eligible.length - 1];
   };

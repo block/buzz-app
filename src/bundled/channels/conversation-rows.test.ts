@@ -11,8 +11,10 @@ import {
 afterEach(() => {
   document.body.innerHTML = "";
 });
-/** Ordinary backlog: bold only, never a destination. */
-const unread = '<span data-channel-unread=""></span>';
+/** Ordinary backlog: the row's label is bold. */
+const bold = "<bold>";
+/** A muted row with new messages: it keeps the spoken status but shows no cue. */
+const quiet = '<span data-channel-unread="" data-channel-muted=""></span>';
 /** A DM, mention or followed-thread reply: the row needs you. */
 const needs = '<span data-channel-needs-you=""></span>';
 /** Rows are `id` or `id:` plus markup; `*id` is the open one; `s-id` is Solo. */
@@ -26,7 +28,8 @@ function sidebar(rows: string[], wrap = (html: string) => html) {
         const attr = id.startsWith("s-")
           ? `data-solo-channel-id="${id}"`
           : `data-channel-id="${id}"`;
-        return `<button type="button" ${attr} ${open ? 'aria-current="page"' : ""}>${id}${markup}</button>`;
+        const ordinary = markup.includes(bold) ? "data-ordinary" : "";
+        return `<div data-channel-sidebar-row="" ${ordinary}><button type="button" ${attr} ${open ? 'aria-current="page"' : ""}>${id}${markup.replace(bold, "")}</button></div>`;
       })
       .join(""),
   )}</nav></aside>`;
@@ -55,26 +58,37 @@ it("starts from the top for next and the bottom for previous when the open conve
   expect(step("previous")).toBe("c");
 });
 
-it("skips to the nearest conversation that needs you, passing ordinary unread", () => {
+it("skips to the nearest conversation that shows an unread cue", () => {
   sidebar([
     `a:${needs}`,
-    `b:${unread}`,
-    "*c",
-    `d:${unread}`,
-    `e:${needs}`,
-    `f:${needs}`,
+    `b:${bold}`,
+    `c:${quiet}`,
+    "*d",
+    `e:${quiet}`,
+    `f:${bold}${quiet}`,
+    `g:${needs}`,
   ]);
-  expect(step("next", true)).toBe("e");
-  expect(step("previous", true)).toBe("a");
+  // A muted row marked unread is bold, so it is a stop; a muted row is not.
+  expect(step("next", true)).toBe("f");
+  expect(step("previous", true)).toBe("b");
+  // A Solo label is bold on its own, and a tile shows a dot.
+  sidebar([
+    "*a",
+    `b:${quiet}`,
+    's-c:<span data-channel-unread-title="true"></span>',
+    `d:${quiet}<span data-tile-unread-dot=""></span>`,
+  ]);
+  expect(step("next", true)).toBe("s-c");
+  expect(step("previous", true)).toBe("d");
   sidebar(["a", "*b", "c"]);
   expect(step("next", true)).toBeUndefined();
   expect(step("previous", true)).toBeUndefined();
 });
 
 it("wraps unread stepping past either end", () => {
-  sidebar([`a:${needs}`, `b:${unread}`, `c:${needs}`, "*d", "e"]);
+  sidebar([`a:${needs}`, `b:${bold}`, `c:${needs}`, "*d", "e"]);
   expect(step("next", true)).toBe("a");
-  sidebar(["a", "*b", "c", `d:${needs}`, `e:${needs}`, `f:${unread}`]);
+  sidebar(["a", "*b", "c", `d:${needs}`, `e:${bold}`, "f"]);
   expect(step("previous", true)).toBe("e");
   // The open conversation alone is not a destination, even when unread.
   sidebar(["a", `*b:${needs}`, "c"]);

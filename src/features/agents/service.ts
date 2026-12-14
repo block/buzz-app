@@ -3173,15 +3173,21 @@ export class AgentsService extends Service implements Agents {
    * runner finds old or from someone who can no longer direct the agent
    * (`resumeInterrupted`'s `automatic`). */
   private autoResume(held: readonly Agent[]) {
-    const fresh = held.filter((agent) => !this.autoTried.has(agent.key));
-    for (const agent of fresh) this.autoTried.add(agent.key);
+    const tried = held.filter((agent) => !this.autoTried.has(agent.key));
+    for (const agent of tried) this.autoTried.add(agent.key);
     const runners = runnersOf(this);
-    if (fresh.length && !autoResumes(this.storage))
+    // The setting is for turns Buzz closing stopped: one a change of harness
+    // stopped always asks.
+    const fresh = autoResumes(this.storage)
+      ? tried.filter((agent) => !runners.interruptedBySwitch(agent.key))
+      : [];
+    const asking = tried.filter((agent) => !fresh.includes(agent));
+    if (asking.length)
       runners.pauseFollowUps(
-        fresh.map((agent) => agent.key),
+        asking.map((agent) => agent.key),
         this.autoChats,
       );
-    if (!fresh.length || !autoResumes(this.storage)) return;
+    if (!fresh.length) return;
     for (const agent of fresh) this.autoSaving.add(agent.key);
     const turns = (agent: Agent) =>
       Object.keys(runners.interruptedTurns(agent.key));
@@ -3244,7 +3250,14 @@ export class AgentsService extends Service implements Agents {
       const still = runners.interrupted();
       const keys = resuming
         .map((agent) => agent.key)
-        .filter((key) => still.has(key) && runners.runs(key) && !moved(key));
+        .filter(
+          (key) =>
+            still.has(key) &&
+            runners.runs(key) &&
+            !moved(key) &&
+            // A change of harness stopped a turn during the check: it asks.
+            !runners.interruptedBySwitch(key),
+        );
       if (on && keys.length && autoResumes(this.storage)) {
         // Follow-ups in a chat these agents resume in, shared with an agent
         // that asks, wait for the owner's Send rather than for these turns.

@@ -78,6 +78,30 @@ export const switchedEntry = (entry: InterruptedEntry): InterruptedEntry =>
 export const interruptedMentionOf = (entry: InterruptedEntry | undefined) =>
   typeof entry === "object" ? entry.mention : undefined;
 
+/** A switch-stopped turn is saved wrapped, without a top-level channel, so a
+ * client that predates it skips the turn rather than taking it for one Buzz
+ * closing stopped, which it may resume without asking. */
+function savedEntry(entry: InterruptedEntry) {
+  if (!interruptedBySwitch(entry) || typeof entry !== "object") return entry;
+  const { switched: _, ...turn } = entry;
+  return { switched: turn };
+}
+function readEntry(value: unknown): InterruptedEntry | undefined {
+  if (
+    value &&
+    typeof value === "object" &&
+    "switched" in value &&
+    value.switched &&
+    typeof value.switched === "object"
+  ) {
+    const turn = value.switched;
+    return interruptedEntry(turn) && typeof turn === "object"
+      ? switchedEntry(turn)
+      : undefined;
+  }
+  return interruptedEntry(value) ? value : undefined;
+}
+
 export function interruptedChannels(turns: InterruptedTurns = {}) {
   return Object.fromEntries(
     Object.entries(turns).map(([id, turn]) => [
@@ -116,10 +140,10 @@ function interruptedOf(
     }
     if (!AGENT_KEY.test(agent) || !stored || typeof stored !== "object")
       continue;
-    const ids = Object.entries(stored).filter(
-      (entry): entry is [string, InterruptedEntry] =>
-        ID.test(entry[0]) && interruptedEntry(entry[1]),
-    );
+    const ids = Object.entries(stored).flatMap(([id, value]) => {
+      const entry = ID.test(id) ? readEntry(value) : undefined;
+      return entry === undefined ? [] : [[id, entry] as const];
+    });
     if (ids.length) turns[agent] = Object.fromEntries(ids);
   }
   return turns;
@@ -134,6 +158,12 @@ export function writeInterrupted(
 ) {
   return storage.set(
     `${INTERRUPTED_PREFIX}${agent}`,
-    Object.keys(turns).length ? JSON.stringify(turns) : null,
+    Object.keys(turns).length
+      ? JSON.stringify(
+          Object.fromEntries(
+            Object.entries(turns).map(([id, entry]) => [id, savedEntry(entry)]),
+          ),
+        )
+      : null,
   );
 }

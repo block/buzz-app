@@ -8519,6 +8519,29 @@ describe("an agent in several communities", () => {
     expect(f.run).toHaveBeenCalledTimes(2);
   });
 
+  it("asks about the mentions a first and a repeated switch stopped, even when resuming without asking", async () => {
+    const f = await answering();
+    await f.storage.set(AUTO_RESUME_KEY, "on");
+    await f.service.retype(bot, "other/relay");
+    await settle();
+    expect(interruptedKeys(f.service)).toEqual([bot, away].sort());
+    expect(f.relay).not.toHaveBeenCalled();
+    expect(f.service.snapshot().resumedAutomatically ?? []).toEqual([]);
+    f.service.resumeInterrupted();
+    await vi.waitFor(() => expect(f.relay).toHaveBeenCalledTimes(2));
+    const later = signedMention("Relay, go on");
+    f.relay.mockImplementationOnce(async ({ workingUntil }) =>
+      workingUntil(new Promise<void>(() => {})),
+    );
+    f.second.emit({ events: [later] });
+    await vi.waitFor(() => expect(f.relay).toHaveBeenCalledTimes(3));
+    await f.service.retype(bot, "example/echo");
+    await settle();
+    expect(interruptedKeys(f.service)).toEqual([away]);
+    expect(f.run).toHaveBeenCalledTimes(2);
+    expect(f.service.snapshot().resumedAutomatically ?? []).toEqual([]);
+  });
+
   it("gives the mentions a switch stopped to a harness that can't resume, as new turns, once", async () => {
     const f = await answering();
     const plain = vi.fn<NonNullable<AgentType<{ prompt: string }>["run"]>>(
@@ -13096,6 +13119,96 @@ describe("a turn closing or reloading the app stopped", () => {
       );
       expect(resumedOf(app.run)).toEqual(["Echo, go on (resumed)"]);
       expect(app.service.snapshot().resumedAutomatically ?? []).toEqual([]);
+    });
+
+    it("asks about a mention a switch stopped while the check before resuming was pending", async () => {
+      const asked = mention();
+      const local = auto(await stopped(asked));
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const storage: AgentStore = {
+        keys: local.keys,
+        get: local.get,
+        set: local.set,
+        add: local.add,
+        read: local.read,
+        scan: async (prefix) => {
+          await held;
+          return local.scan(prefix);
+        },
+      };
+      const relay = vi.fn<NonNullable<AgentType<Config>["run"]>>(
+        async () => {},
+      );
+      const app = await setup({
+        storage,
+        identities: [echo],
+        resumes: true,
+        history: [asked],
+      });
+      app.ctx
+        .extend({
+          pluginOwner: Object.freeze({ id: "other", revision: "one" }),
+        })
+        .agents.register<Config>({
+          id: "relay",
+          title: "Relay",
+          defaults: () => ({ config: { reply: "" } }),
+          resumes: true,
+          run: relay,
+        });
+      const next = ownerMessage(channel, "Echo, go on next", nowSeconds(), [
+        ["p", bot],
+      ]);
+      app.history.push(next);
+      app.run.mockImplementationOnce(async ({ workingUntil }) =>
+        workingUntil(working()),
+      );
+      app.emit({ events: [next], channelId: channel });
+      await vi.waitFor(() => expect(app.run).toHaveBeenCalledOnce());
+      await app.service.retype(bot, "other/relay");
+      release();
+      await vi.waitFor(() =>
+        expect(names(app.service.snapshot().interrupted)).toEqual(["Echo"]),
+      );
+      await settle();
+      expect(relay).not.toHaveBeenCalled();
+      expect(app.service.snapshot().resumedAutomatically ?? []).toEqual([]);
+      expect(
+        app.service
+          .interruptedTurns(app.service.snapshot().interrupted[0] as Agent)
+          .map(({ id }) => id)
+          .sort(),
+      ).toEqual([asked.id, next.id].sort());
+      app.service.resumeInterrupted();
+      await vi.waitFor(() => expect(relay).toHaveBeenCalledTimes(2));
+    });
+
+    it("saves a switch-stopped turn where a client without switch recovery skips it, and keeps the rest readable", async () => {
+      const ordinary = "a".repeat(64);
+      const switched = "b".repeat(64);
+      const storage = memoryStorage() as AgentStore;
+      await writeInterrupted(storage, bot, {
+        [ordinary]: channel,
+        [switched]: { channel, switched: true },
+      });
+      const raw = JSON.parse(
+        storage.get(`${INTERRUPTED_PREFIX}${bot}`) ?? "{}",
+      ) as Record<string, unknown>;
+      // As an older client reads it: only entries with a top-level channel.
+      const older = Object.entries(raw).filter(
+        ([, entry]) =>
+          typeof entry === "string" ||
+          (!!entry &&
+            typeof entry === "object" &&
+            typeof (entry as { channel?: unknown }).channel === "string"),
+      );
+      expect(older.map(([id]) => id)).toEqual([ordinary]);
+      expect(readInterrupted(storage)).toEqual({
+        [bot]: { [ordinary]: channel, [switched]: { channel, switched: true } },
+      });
     });
 
     it("asks when another copy finished the turn after this one started", async () => {

@@ -2457,16 +2457,20 @@ export class AgentRunners {
             a.created_at - b.created_at ||
             (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
         );
-        // Turns that may not resume without asking stay saved, for the owner.
+        // Turns that may not resume without asking stay saved, for the owner:
+        // those a change of harness stopped, found or not, always do.
         const asks = new Set(
           automatic
-            ? proven
-                .filter(
-                  (event) =>
-                    channels[event.id] !== undefined &&
-                    !this.autoResumable(agent, event),
-                )
-                .map(({ id }) => id)
+            ? [
+                ...ids.filter((id) => switched.has(id)),
+                ...proven
+                  .filter(
+                    (event) =>
+                      channels[event.id] !== undefined &&
+                      !this.autoResumable(agent, event),
+                  )
+                  .map(({ id }) => id),
+              ]
             : [],
         );
         const back = [...new Set([...retry, ...asks])];

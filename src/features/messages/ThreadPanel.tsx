@@ -972,8 +972,14 @@ function ThreadMessages({
     session.agentChoices.snapshot,
     session.agentChoices.snapshot,
   );
+  // Only this level seeds the reply box: the root and the replies directly
+  // under it. A branch's nested replies are its own level, as on mobile.
+  const levelRows = useMemo(() => {
+    const level = tree.children.get(undefined) ?? [];
+    return snapshot.root ? [snapshot.root, ...level] : level;
+  }, [snapshot.root, tree]);
   // Remembered agents follow the viewer's latest message here, not the root.
-  // Before the viewer writes, a thread that only one of their own agents has
+  // Before the viewer writes, a level that only one of their own agents has
   // written in is addressed to that agent; any other author ends that. Rows
   // resumed from a closed view, or missing older pages, may not be the whole
   // thread, so they never seed it. Keyed by the root, so the agent's next
@@ -981,7 +987,9 @@ function ThreadMessages({
   // first page lands: the seeded root is not yet the thread.
   const threadSeed = useMemo(() => {
     if (snapshot.status !== "ready") return undefined;
-    const own = rows.filter((row) => row.authorId === session.viewer).at(-1);
+    const own = levelRows
+      .filter((row) => row.authorId === session.viewer)
+      .at(-1);
     const root = snapshot.root;
     if (
       own ||
@@ -991,7 +999,7 @@ function ThreadMessages({
       snapshot.resumed
     )
       return own;
-    return rows.every((row) => row.authorId === root.authorId) &&
+    return levelRows.every((row) => row.authorId === root.authorId) &&
       agentChoices.identities.some(
         (choice) => choice.pubkey === root.authorId && !choice.deleting,
       )
@@ -1003,7 +1011,7 @@ function ThreadMessages({
     snapshot.canLoadMore,
     snapshot.limited,
     snapshot.resumed,
-    rows,
+    levelRows,
     session.viewer,
     agentChoices,
   ]);

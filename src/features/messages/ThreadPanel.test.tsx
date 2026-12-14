@@ -2023,6 +2023,35 @@ it("seeds with the viewer's own agent in a thread only that agent wrote in, keye
   expect(composer).toHaveAttribute("data-seed-id", row.id);
 });
 it.each([
+  { case: "another author", author: "e".repeat(64) },
+  { case: "the viewer", author: viewer },
+])(
+  "keeps the agent seed when $case replied only under a reply, a level down",
+  ({ author }) => {
+    const h = messagesHarness();
+    h.agents.snapshot = readyAgentChoices([
+      { pubkey: row.authorId, name: "Agent" },
+    ]);
+    h.snapshot.replies = [
+      { ...row, id: "r1", createdAt: 2, replyParentId: row.id },
+      {
+        ...row,
+        id: "r2",
+        createdAt: 3,
+        authorId: author,
+        mentions: ["f".repeat(64)],
+        replyParentId: "r1",
+      },
+    ];
+    h.render();
+    expect(composerSeed()).toBe(row.authorId);
+    expect(screen.getByRole("region", { name: "Composer" })).toHaveAttribute(
+      "data-seed-id",
+      row.id,
+    );
+  },
+);
+it.each([
   { case: "another author has replied", other: "e".repeat(64), mine: true },
   { case: "the agent is someone else's", mine: false },
   { case: "older replies are not loaded", mine: true, more: true },

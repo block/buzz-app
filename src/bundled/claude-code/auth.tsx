@@ -21,7 +21,11 @@ import { ENV, type Spawn } from "./claude";
 import type { ClaudeNative } from "./native";
 import { PROCESS_LIMIT } from "./sessions";
 import type { ClaudeSetup } from "./setup";
-import { type ClaudeTurnRecovery, explainClaudeTurnError } from "./turn-errors";
+import {
+  type ClaudeTurnRecovery,
+  explainClaudeTurnError,
+  REJECTED,
+} from "./turn-errors";
 
 const NO_KEY =
   "Claude needs an Anthropic API key. Add one in Settings → Claude.";
@@ -375,7 +379,7 @@ export class ClaudeAuth {
 
   /** A failed review's error, as the person can act on it. */
   explain(error: string) {
-    return rejected(error) ? REJECTED_KEY : error;
+    return REJECTED.test(error) ? REJECTED_KEY : error;
   }
 
   /** How a failed turn's credentials are recovered, as last checked: read
@@ -419,11 +423,6 @@ const agentSetsKey = async (options: Parameters<Spawn>[1]) =>
 /** Whether a turn's error is Buzz's own refusal to start Claude without a
  * key, rather than anything Claude said. */
 export const refusedByBuzz = (error: string) => error.includes(NO_KEY);
-
-/** Whether Claude's error says Anthropic refused the key; turns end with
- * "Invalid API key · Fix external API key". */
-const rejected = (error: string) =>
-  /authentication_error|invalid x-api-key|invalid api key/i.test(error);
 
 const message = (error: unknown) =>
   error instanceof Error ? error.message : String(error);

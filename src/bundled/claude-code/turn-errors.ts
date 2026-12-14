@@ -40,7 +40,8 @@ const SESSION_EXPIRED = /OAuth session expired\b[^\n]*could not be refreshed/i;
 const TOKEN_EXPIRED = /(?:^|["\n])\s*OAuth token has expired\b/i;
 /** Anthropic refused the credentials; turns end with "Invalid API key · Fix
  * external API key". */
-const REJECTED = /authentication_error|invalid x-api-key|invalid api key/i;
+export const REJECTED =
+  /authentication_error|invalid x-api-key|invalid api key/i;
 /** Claude has nothing to authenticate with: it says so, or says to run
  * `/login`. Not "not logged into" or "not logged in to" something else, and
  * not `/login` as a path or part of a URL. */

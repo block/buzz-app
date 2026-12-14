@@ -870,9 +870,9 @@ export function createTabs({
     onSaved?: (() => void) | undefined;
     onSavingChange?: ((saving: boolean) => void) | undefined;
   }> = SignedIn;
-  /** Whether a sign-in begun in a ready provider dialog has yet to be shown
-   * ended: the dialog can go while it runs, and the next one says how. */
-  const signIns = { unshown: false };
+  /** Whether a Sign in again has yet to be shown ended: its dialog can go
+   * while it runs, and the next one says how. */
+  let signInUnseen = false;
 
   function ProviderDialogBody({ onClose }: { onClose(): void }) {
     const state = useSetupCatalog();
@@ -887,19 +887,16 @@ export function createTabs({
     // Credentials pasted here, not an interactive sign-in.
     const keyEntry = !setup.auth.signIn;
     const again = !!setup.auth.signIn && status?.state === "ready";
-    // Whether this dialog has shown a sign-in of a Claude that read as ready,
-    // or opened after one that no dialog saw end: only then does it say how
-    // that ended, as nothing else tells its end from its start. A dialog
-    // opened after that starts over.
-    const [signedInAgain, setSignedInAgain] = useState(signIns.unshown);
-    if (reconnecting && again && !signedInAgain) setSignedInAgain(true);
+    // Whether this dialog says how a Sign in again ended: one it started, or
+    // one no dialog has shown ended. Claude reads as ready before and after,
+    // so nothing else tells its end from its start.
+    const [tellsSignIn, setTellsSignIn] = useState(signInUnseen);
     const ended =
-      signedInAgain && ready && !state.running ? state.signIn : undefined;
+      tellsSignIn && ready && !state.running ? state.signIn : undefined;
     const settled = !state.running && !state.checking;
     useEffect(() => {
-      if (reconnecting && again) signIns.unshown = true;
-      else if (settled) signIns.unshown = false;
-    }, [reconnecting, again, settled]);
+      if (settled) signInUnseen = false;
+    }, [settled]);
     // A save from the ready-only form, which Sign in again waits for: the
     // sign-in would hide the form over it, and the save's end would close
     // the dialog over the sign-in.
@@ -1056,7 +1053,11 @@ export function createTabs({
                 !reconnecting && (!!state.running || state.checking || saving)
               }
               focusableWhenDisabled
-              onClick={() => void setup.run("sign-in")}
+              onClick={() => {
+                signInUnseen = true;
+                setTellsSignIn(true);
+                void setup.run("sign-in");
+              }}
             >
               Sign in again
             </Button>

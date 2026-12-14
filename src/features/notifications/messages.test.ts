@@ -1113,6 +1113,53 @@ it("explicit thread choices decide reply alerts; mentions still alert", async ()
   }
 });
 
+it.each([
+  { starred: true, on: true, muted: false, alerts: true },
+  { starred: true, on: false, muted: false, alerts: false },
+  { starred: false, on: true, muted: false, alerts: false },
+  { starred: true, on: true, muted: true, alerts: false },
+])(
+  "alerts for a new post in Favorites only when it is turned on (%o)",
+  async ({ starred, on, muted, alerts }) => {
+    vi.spyOn(Date, "now").mockReturnValue(1_780_000_000_000);
+    const h = await setup(Promise.resolve(), undefined, undefined, {
+      decode: async () => ({
+        sections: [],
+        assignments: {},
+        starred: starred ? ["room"] : [],
+        muted: muted ? ["room"] : [],
+      }),
+    });
+    await h.owner.session.sidebarPreferences.ensure();
+    if (on)
+      h.notifications.updatePreferences({
+        categories: {
+          ...h.notifications.snapshot().preferences.categories,
+          favorite: true,
+        },
+      });
+    const post = message(h.peer, "room", "new post", 1_780_000_000);
+    const reply = message(h.peer, "room", "a reply", 1_780_000_000, [
+      ["e", post.id, "", "root"],
+      ["e", post.id, "", "reply"],
+    ]);
+    h.emit([post, reply], "live");
+    // A mention alerts in every case, so it orders the assertion.
+    h.emit([h.make("barrier")], "live");
+    await vi.waitFor(() =>
+      expect(h.show).toHaveBeenCalledTimes(alerts ? 2 : 1),
+    );
+    expect(h.show.mock.calls.map(([alert]) => alert.body)).toEqual(
+      alerts ? ["new post", "barrier"] : ["barrier"],
+    );
+    if (alerts)
+      expect(h.show.mock.calls[0]?.[0].title).toBe(
+        // No profile is held, so the sender shows as its key's first 10 characters.
+        `${h.peer.pubkey.slice(0, 10)} posted in #Room`,
+      );
+  },
+);
+
 it("suppresses ordinary notifications after a channel is marked as a Huddle", async () => {
   const h = await setup();
   h.emit([h.make("ordinary mention")], "live");

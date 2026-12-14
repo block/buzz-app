@@ -291,7 +291,8 @@ it("desktop settings expose app-owned sounds and collapse them when alerts are d
   expect(html).toContain("@Mentions");
   expect(html).toContain("Thread replies");
   expect(html).toContain("Solo chat completions");
-  expect(html.match(/role="combobox"/g)).toHaveLength(4);
+  expect(html).toContain("New posts in Favorites");
+  expect(html.match(/role="combobox"/g)).toHaveLength(5);
   expect(html).not.toContain("Preview flutter");
   expect(html).not.toContain("Check permission");
   expect(html).not.toContain("Allow notifications");

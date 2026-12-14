@@ -1207,6 +1207,7 @@ it("plays the selected per-category sound once delivery is accepted", async () =
       mention: "ping",
       direct: "unison",
       thread: "doop",
+      favorite: "soft",
       agent: "doodone",
     },
   });

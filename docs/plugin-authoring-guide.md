@@ -754,8 +754,11 @@ A link preview renderer that sets `rail: true` opts its cards into the
 message's preview rail, the way strict mode works. The host then draws every
 card in the same small slot, 58px tall at the default text size and growing
 with it, 24rem wide or narrower when the column is, clips anything past it,
-and passes `size: "small"`. Hosts that predate it ignore `rail` and pass no
-`size`. Renderers without `rail` keep the size they draw for now. Once a renderer opts in:
+and passes `size: "small"`. In a sent message, a `ui.SmallCard` alone in its
+row widens to fit its text, up to 40rem, so its width can change as the text
+loads; its height doesn't. A small card that draws itself keeps the slot's
+width, and drafts in the composer keep it too. Hosts that predate it ignore
+`rail` and pass no `size`. Renderers without `rail` keep the size they draw for now. Once a renderer opts in:
 
 1. **Fill the slot.** Use `width: 100%` and `height: 100%`; don't set your
    own width or maximum width.
@@ -832,6 +835,10 @@ tall and as wide as `aspect`, its width over its height held between 0.6 and
 this renderer claimed, where `matches` returned true and it won on `order`,
 once per link before the card renders, so it must be synchronous and
 side-effect free; the card is its final size on the first frame.
+In a sent message, a large card alone in its row grows to 40rem wide, or the
+row's width if that is less, at the same height, so fill the slot rather than
+assuming `aspect`: crop an image to it, with `object-fit: cover`, rather than
+adding bars. A draft's large card in the composer keeps its `aspect` width.
 
 A card draws large when it can only be large or prefers large, and small
 otherwise, whatever the cards beside it draw. Large cards get a rail of their

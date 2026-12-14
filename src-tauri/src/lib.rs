@@ -1479,6 +1479,7 @@ pub fn run() {
                 webview.state::<pairing::Pairing>().cancel_all();
                 webview.state::<NsecBackupHost>().document_load();
                 webview.state::<relay::Spools>().cancel_all(&webview.state::<relay::Uploads>());
+                relay::cancel_reads();
                 // Processes belong to the page that started them.
                 webview.state::<Huddles>().stop_all();
                 input_mute::release();
@@ -1503,7 +1504,7 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed | tauri::WindowEvent::CloseRequested { .. }) { window.state::<pairing::Pairing>().cancel_all(); }
-            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) { window.state::<relay::Spools>().cancel_all(&window.state::<relay::Uploads>()); }
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) { window.state::<relay::Spools>().cancel_all(&window.state::<relay::Uploads>()); relay::cancel_reads(); }
             // The side window leans on main for agents, notifications and Stop, so it closes with it.
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
                 if let Some(side) = window.app_handle().get_webview_window(popout_window::SIDE_LABEL) { let _ = side.close(); }

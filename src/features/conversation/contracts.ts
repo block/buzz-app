@@ -220,7 +220,13 @@ export type LinkPreviewProps = Readonly<{
    * tile, a one-line title and one caption line, as `ui.SmallCard` draws
    * them.
    * `large` is 15rem tall and as wide as the declared aspect, narrowed to
-   * the column. Absent on hosts that predate it. */
+   * the column.
+   * In a sent message, a card alone in its row widens up to 40rem, narrowed
+   * the same way, at the same height: a `ui.SmallCard` to fit its text, so
+   * its width can change as the text loads, and a large card to the full
+   * 40rem, so fill it, cropping rather than letterboxing. A small card that
+   * draws itself keeps the 24rem slot. Drafts in the composer keep these
+   * sizes. Absent on hosts that predate it. */
   size?: "small" | "large" | undefined;
 }>;
 /** What a link's card can draw, from `LinkPreviewRenderer.sizes`. */

@@ -336,18 +336,21 @@ it("drops duplicate reaction refusals that an earlier version saved, and keeps o
   ]);
   expect(records.map((item) => item.event.id)).toEqual([message.id]);
 });
-it("at the pending limit, clears sends too old to retry and keeps drafts and recent failures", async () => {
+it("at the pending limit, clears expired sends that hold no unsent text", async () => {
   const now = Math.floor(Date.now() / 1000);
-  const saved = (content: string, created_at: number) =>
-    signed(viewer, { kind: 9, content, tags: [["h", "c"]], created_at });
-  const draft = saved("draft", now - 3600);
-  const recent = saved("recent", now);
+  const saved = (kind: number, content: string, created_at = now - 3600) =>
+    signed(viewer, { kind, content, tags: [["h", "c"]], created_at });
+  const reactions = Array.from({ length: 253 }, (_, index) => ({
+    event: saved(7, `+${index}`),
+    delivery: (index % 2 ? "failed" : "unknown") as OutgoingEvent["delivery"],
+    error: "Delivery timed out; check or retry this message",
+  }));
+  const unsent = saved(9, "unsent text");
+  const draft = saved(9, "draft");
+  const recent = saved(9, "recent", now);
   let records: readonly OutgoingEvent[] = [
-    ...Array.from({ length: 254 }, (_, index) => ({
-      event: saved(`expired ${index}`, now - 3600),
-      delivery: (index % 2 ? "failed" : "unknown") as OutgoingEvent["delivery"],
-      error: "Delivery timed out; check or retry this message",
-    })),
+    ...reactions,
+    { event: unsent, delivery: "failed", error: "Signing failed" },
     {
       event: draft,
       delivery: "failed",
@@ -355,31 +358,36 @@ it("at the pending limit, clears sends too old to retry and keeps drafts and rec
     },
     { event: recent, delivery: "failed" },
   ];
-  // Another window has taken one of them for recovery, so storage refuses
-  // the save that retires them.
-  let taken = true;
+  // Another window takes one reaction for recovery after this one loads it,
+  // so storage refuses any save that retires it.
+  const taken = reactions[0]?.event.id;
+  assert.exists(taken);
   const h = setup({
     load: () => structuredClone(records),
     save: (next, options) => {
-      if (taken && options?.retired?.length)
+      if (taken && options?.retired?.includes(taken))
         throw new Error("This save is in progress in another window.");
       records = structuredClone(next);
     },
   });
   await h.outbox.ready();
+  records = records.map((item) =>
+    item.event.id === taken
+      ? { ...item, recovery: { key: "other", value: "window" } }
+      : item,
+  );
   const clearing = "Clearing sends too old to retry. Try again in a moment.";
   expect(() => h.send()).toThrow(clearing);
   await flush();
   expect(h.outbox.snapshot()).toHaveLength(256);
-  expect(records).toHaveLength(256);
-  taken = false;
   expect(() => h.send()).toThrow(clearing);
   await flush();
   const id = h.send();
   await flush();
-  const kept = [draft.id, recent.id, id];
+  const kept = [taken, unsent.id, draft.id, recent.id, id];
   expect(h.outbox.snapshot().map((item) => item.event.id)).toEqual(kept);
   expect(records.map((item) => item.event.id)).toEqual(kept);
+  expect(records[1]?.event.content).toBe("unsent text");
 });
 it("persists before publish, restores uncertain writes without auto-sending, and retries using the same event ID", async () => {
   const storage = memoryStorage();

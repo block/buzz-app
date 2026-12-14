@@ -452,11 +452,14 @@ export function createOutbox(
         notifyListener(() => listener(dismissed));
   };
   /** Retires unresolved entries the relay now refuses as too old (15
-   * minutes), that are not sending and hold no caller's draft, through the
-   * guarded save a replacement uses, so none another window has since taken
-   * for recovery is lost. A retry could only confirm them, and removing one
-   * never undoes its send. False when there are none. */
+   * minutes), that are not sending, hold no caller's draft and carry no text
+   * only this device has: accepted by the relay, a reaction, or empty. It
+   * uses the guarded save a replacement uses, so none another window has
+   * since taken for recovery is lost. A retry could only confirm them, and
+   * removing one never undoes its send. False when there are none. */
   let clearing: Promise<void> | undefined;
+  /** Entries another window took for recovery after this one loaded them. */
+  const shared = new Set<string>();
   const clearExpired = () => {
     if (clearing) return true;
     const cutoff = Math.floor(Date.now() / 1000) - 15 * 60;
@@ -467,8 +470,10 @@ export function createOutbox(
             (delivery === "failed" ||
               delivery === "unknown" ||
               delivery === "accepted") &&
+            (delivery === "accepted" || event.kind === 7 || !event.content) &&
             !recovery &&
             event.created_at < cutoff &&
+            !shared.has(event.id) &&
             !attempts.has(event.id) &&
             !dismissing.has(event.id) &&
             !swaps.has(event.id),
@@ -477,6 +482,12 @@ export function createOutbox(
     );
     if (!expired.size) return false;
     clearing = persist("expired", undefined, undefined, expired)
+      .catch(async () => {
+        // Storage refuses to retire a row another window has taken.
+        for (const item of await storage.load({ readOnly: true }))
+          if (item.recovery && expired.has(item.event.id))
+            shared.add(item.event.id);
+      })
       .catch(() => {})
       .finally(() => {
         clearing = undefined;

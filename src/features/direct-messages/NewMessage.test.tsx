@@ -1075,22 +1075,38 @@ it("shows the profile picture of a person messaged from their profile and of a r
   );
 });
 
-it("follows a loaded profile without a picture over the picture a recipient was chosen with", async () => {
+it.each([
+  ["keeps the search photo while only a verified name is loaded", false, true],
+  ["clears the search photo once a loaded profile has none", true, false],
+])("%s", async (_case, described, photo) => {
   const t = setup();
   const [person] = people;
   if (!person) throw new Error("No person");
   t.directMessages.people.mockResolvedValue({
-    people: [{ ...person, picture: "https://media.example/old.png" }],
+    people: [{ ...person, picture: "https://media.example/search.png" }],
     hasMore: false,
   });
-  t.profiles.set(person.pubkey, { name: person.name });
+  t.profiles.set(person.pubkey, {
+    name: "person1",
+    verified: verifiedAs("person1", "person1", "Person One"),
+  });
+  Object.assign(t.session.profiles, {
+    event: (pubkey: string) =>
+      described && pubkey === person.pubkey ? {} : undefined,
+  });
   const view = t.mount();
-  await t.user.click(await screen.findByRole("option", { name: "Person 1" }));
-  const artwork = view.container.querySelector(
-    '[data-new-message-body] [title="Person 1"]',
+  await t.user.click(await screen.findByRole("option", { name: /^person1/ }));
+  const artwork = () =>
+    [
+      ...view.container.querySelectorAll(
+        '[data-new-message-body] [title="person1"], button[aria-label="Remove person1"]',
+      ),
+    ].map((avatar) => avatar.querySelector("img")?.getAttribute("src"));
+  expect(artwork()).toEqual(
+    photo
+      ? ["https://media.example/search.png", "https://media.example/search.png"]
+      : [undefined, undefined],
   );
-  expect(artwork).toBeInTheDocument();
-  expect(artwork?.querySelector("img")).toBeNull();
 });
 
 it("addresses the draft to the person it was opened from, creating the DM only on send", async () => {

@@ -4,7 +4,7 @@ import { AvatarStack } from "../../shared/design-system/ui/AvatarStack";
 import { agentUnavailable } from "../agents/choices";
 import { avatarMedia } from "../../shared/avatar-source";
 import { useChannelWindow } from "../relay/react";
-import type { ChannelSummary } from "../relay/contracts";
+import type { ChannelSummary, Profile } from "../relay/contracts";
 import { sameDirectMessage } from "../relay/direct-message-policy";
 import {
   ConversationChannel,
@@ -97,6 +97,24 @@ function savedRecipients(scope: string, viewer?: string) {
 function untaken(scope: string, intent: MessageIntent | undefined) {
   const taken = readView<unknown>(scope, "direct-message:addressed-at", 0);
   return !!intent && !(typeof taken === "number" && intent.at <= taken);
+}
+/** A recipient as their loaded profile describes them. A verified name can
+ * arrive before the kind 0 that says whether they have a picture; until then,
+ * the picture they were chosen with stays. */
+function profiled(
+  person: Recipient,
+  current: Profile | undefined,
+  queries: Pick<RelaySession["profiles"], "event">,
+): Recipient {
+  if (!current) return person;
+  const described = !current.verified || !!queries.event?.(person.pubkey);
+  const { picture: chosenPicture, ...chosen } = person;
+  const picture = described ? current.picture : chosenPicture;
+  return {
+    ...chosen,
+    ...(picture ? { picture } : {}),
+    ...(current.verified ? {} : { name: current.name }),
+  };
 }
 function validRecipients(saved: unknown, viewer?: string) {
   if (!Array.isArray(saved)) return [];
@@ -248,20 +266,13 @@ export function NewMessage({
   const named = useMemo(
     () =>
       withVerifiedNames(
-        recipients.map((person) => {
-          const current = profiles.get(person.pubkey);
-          if (!current) return person;
-          const { picture: _chosen, ...chosen } = person;
-          return {
-            ...chosen,
-            ...(current.picture ? { picture: current.picture } : {}),
-            ...(current.verified ? {} : { name: current.name }),
-          };
-        }),
+        recipients.map((person) =>
+          profiled(person, profiles.get(person.pubkey), session.profiles),
+        ),
         verified,
         profiles,
       ),
-    [recipients, verified, profiles],
+    [recipients, verified, profiles, session.profiles],
   );
   const recipientNames = named.map((person) => person.name).join(", ");
   const roster = useMemo(() => ({ recipients }), [recipients]);

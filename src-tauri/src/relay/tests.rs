@@ -5352,6 +5352,38 @@ async fn cancelled_native_reads_close_their_connection_and_writes_refuse_an_id()
 }
 
 #[tokio::test]
+async fn each_webview_cancels_only_its_own_reads() {
+    let id = "44444444-4444-4444-8444-444444444444";
+    let (_held, waiting) = tokio::sync::oneshot::channel::<()>();
+    let read = tokio::spawn(cancellable(
+        "isolation-side",
+        Some(id),
+        "POST",
+        "/query",
+        async move {
+            let _ = waiting.await;
+            unreachable!("the side window's read must end by its own cleanup")
+        },
+    ));
+    while !read_cancels("isolation-side")
+        .lock()
+        .active
+        .contains_key(id)
+    {
+        tokio::task::yield_now().await;
+    }
+    // Labels of their own: other tests share "main" and run alongside.
+    // Main's reload, destroy or cancel by the same ID leaves the side read alone.
+    cancel_reads("isolation-main");
+    cancel_read("isolation-main", id).unwrap();
+    tokio::task::yield_now().await;
+    assert!(!read.is_finished());
+    // The side window's own cleanup ends it.
+    cancel_reads("isolation-side");
+    assert_eq!(read.await.unwrap().unwrap().status, CANCELLED_READ);
+}
+
+#[tokio::test]
 async fn native_signature_checks_reject_tampered_and_malformed_claims() {
     let keys = secp256k1::Keypair::from_secret_key(
         &secp256k1::SecretKey::from_secret_bytes([7; 32]).unwrap(),

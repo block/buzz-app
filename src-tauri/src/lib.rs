@@ -1512,6 +1512,7 @@ pub fn run() {
             }
             if window.label() == popout_window::SIDE_LABEL && matches!(event, tauri::WindowEvent::Destroyed) {
                 window.state::<federated_identity::socket::Sockets>().clear_for(popout_window::SIDE_LABEL);
+                relay::cancel_reads(popout_window::SIDE_LABEL);
             }
             // The plugin updates its cached geometry here, for its next file save.
             window_state::window_event(window, event);

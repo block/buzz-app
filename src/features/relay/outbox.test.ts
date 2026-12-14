@@ -355,24 +355,29 @@ it("at the pending limit, drops sends too old to retry and keeps drafts and rece
     },
     { event: recent, delivery: "failed" },
   ];
-  const expired = records.slice(0, 254).map((item) => item.event.id);
-  let retired: readonly string[] | undefined;
+  // Another window has taken one of them for recovery, so storage refuses
+  // the save that retires them.
+  let taken = true;
   const h = setup({
     load: () => structuredClone(records),
     save: (next, options) => {
+      if (taken && options?.retired?.length)
+        throw new Error("This save is in progress in another window.");
       records = structuredClone(next);
-      retired = options?.retired;
     },
   });
   await h.outbox.ready();
+  h.send("refused");
+  await flush();
+  // Never more pending entries than a restart can load.
+  expect(h.outbox.snapshot()).toHaveLength(256);
+  expect(records).toHaveLength(256);
+  taken = false;
   const id = h.send();
   await flush();
   const kept = [draft.id, recent.id, id];
   expect(h.outbox.snapshot().map((item) => item.event.id)).toEqual(kept);
   expect(records.map((item) => item.event.id)).toEqual(kept);
-  // Storage checks each retired row, so one another window has since taken
-  // for recovery refuses the save instead of being deleted.
-  expect(retired).toEqual(expired);
 });
 it("persists before publish, restores uncertain writes without auto-sending, and retries using the same event ID", async () => {
   const storage = memoryStorage();

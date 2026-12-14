@@ -309,6 +309,8 @@ export class ShortcutsService extends Service implements Shortcuts {
   }
   /** Host composition only: queue observers without delaying ordinary dispatch. */
   notifyReload() {
+    if (this.ctx.pluginOwner)
+      throw new Error("Only Buzz can notify reload observers");
     for (const entry of this.reloadObservers.snapshot()) {
       void Promise.resolve()
         .then(() => {
@@ -343,13 +345,19 @@ export class ShortcutsService extends Service implements Shortcuts {
     };
   }
   /** Host-only read path for Settings; plugins keep seeing only contributions. */
-  hostSnapshot = () => this.hostReady;
-  hostSubscribe = (listener: () => void) => {
+  hostSnapshot() {
+    if (this.ctx.pluginOwner)
+      throw new Error("Only Buzz can read host shortcuts");
+    return this.hostReady;
+  }
+  hostSubscribe(listener: () => void) {
+    if (this.ctx.pluginOwner)
+      throw new Error("Only Buzz can subscribe to host shortcuts");
     this.hostListeners.add(listener);
     return () => {
       this.hostListeners.delete(listener);
     };
-  };
+  }
   private publishHost() {
     this.hostReady = Object.freeze([...this.hostBindings.values()]);
     for (const listener of this.hostListeners) listener();

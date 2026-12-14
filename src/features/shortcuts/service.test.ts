@@ -572,30 +572,54 @@ it("keeps dispatching when a host id shadows an Object.prototype name or a resol
   expect(b.listeners.size).toBe(0);
 });
 
-it("keeps registerHost and runHost to Buzz", async () => {
+it("keeps host shortcut methods to Buzz", async () => {
   const b = browser(),
     root = new Context(),
-    restart = vi.fn();
+    restart = vi.fn(),
+    onReload = vi.fn(),
+    hostListener = vi.fn();
   let kept: ShortcutsService | undefined;
-  const runtime = new PluginRuntime(root, async () => ({
+  let observerReady = false;
+  const runtime = new PluginRuntime(root, async (info) => ({
     inject: ["shortcuts"],
     apply(ctx) {
-      kept = ctx.shortcuts as unknown as ShortcutsService;
+      if (info.manifest.id === "vim") {
+        kept = ctx.shortcuts as unknown as ShortcutsService;
+      } else {
+        ctx.shortcuts.onReload?.(onReload);
+        observerReady = true;
+      }
     },
   }));
   const service = new ShortcutsService(root, b.host);
   service.registerHost({ ...shortcut(restart), id: "app-restart" });
-  try {
-    runtime.reconcile([plugin("vim")]);
-    await vi.waitFor(() => expect(kept).toBeDefined());
+  const assertBlocked = () => {
     expect(() =>
       kept?.registerHost({ ...shortcut(), protectFromScopes: true }),
     ).toThrow(/Only Buzz/);
     expect(() => kept?.runHost("app-restart")).toThrow(/Only Buzz/);
+    expect(() => kept?.hostSnapshot()).toThrow(/Only Buzz/);
+    expect(() => kept?.hostSubscribe(hostListener)).toThrow(/Only Buzz/);
+    expect(() => kept?.notifyReload()).toThrow(/Only Buzz/);
+  };
+  try {
+    runtime.reconcile([plugin("vim"), plugin("observer")]);
+    await vi.waitFor(() => expect(kept && observerReady).toBe(true));
+    assertBlocked();
+    // Same guarantee from a stopped plugin's kept handle.
+    runtime.reconcile([plugin("observer")]);
+    await vi.waitFor(() => expect(runtime.snapshot().vim).toBeUndefined());
+    assertBlocked();
+    await Promise.resolve();
     expect(restart).not.toHaveBeenCalled();
+    expect(onReload).not.toHaveBeenCalled();
+    expect(hostListener).not.toHaveBeenCalled();
     expect(service.hostSnapshot().map(({ id }) => id)).toEqual(["app-restart"]);
     expect(service.runHost("app-restart")).toBe(true);
     expect(restart).toHaveBeenCalledOnce();
+    service.notifyReload();
+    await Promise.resolve();
+    expect(onReload).toHaveBeenCalledOnce();
   } finally {
     await root.fiber.dispose();
   }

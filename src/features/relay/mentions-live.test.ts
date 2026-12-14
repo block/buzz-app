@@ -65,22 +65,29 @@ function setup(restored?: {
     reject(error: Error): void;
   }[] = [];
   let holdPreflight = false;
-  const query = vi.fn(async (filters: readonly ReadFilter[]) => {
-    if (
-      holdPreflight &&
-      filters[0]?.authors?.includes(relay.pubkey) &&
-      filters[0]?.kinds?.includes(39002)
-    )
-      return new Promise<RelayEvent[]>((resolve, reject) =>
-        preflights.push({ resolve, reject }),
-      );
-    if (failMetadata && filters.some((f) => f.kinds?.includes(39000)))
-      throw new Error("optional metadata unavailable");
-    return [
-      roster(relay, "c", members, time),
-      metadata(relay, "c", "General"),
-    ].filter((e) => filters.some((f) => matchesEvent(e, f)));
-  });
+  const query = vi.fn(
+    async (
+      filters: readonly ReadFilter[],
+      _signal?: AbortSignal,
+      _id?: string,
+      _priority?: "foreground" | "background",
+    ) => {
+      if (
+        holdPreflight &&
+        filters[0]?.authors?.includes(relay.pubkey) &&
+        filters[0]?.kinds?.includes(39002)
+      )
+        return new Promise<RelayEvent[]>((resolve, reject) =>
+          preflights.push({ resolve, reject }),
+        );
+      if (failMetadata && filters.some((f) => f.kinds?.includes(39000)))
+        throw new Error("optional metadata unavailable");
+      return [
+        roster(relay, "c", members, time),
+        metadata(relay, "c", "General"),
+      ].filter((e) => filters.some((f) => matchesEvent(e, f)));
+    },
+  );
   const publish = vi.fn(async (_event: RelayEvent) => {
     if (loseAck) throw new Error("ACK connection lost");
   });

@@ -1,4 +1,5 @@
 import { viewerMember } from "../../features/relay/membership";
+import { splitPartition } from "../../features/relay/partition";
 import { useChannelHistoryFocus } from "./useChannelHistoryFocus";
 import type { Conversation } from "../../features/conversation/service";
 import { StartLinkedChat, canStartLinkedChat } from "./StartLinkedChat";
@@ -595,12 +596,17 @@ function ChannelWorkspace({
   );
   const threadTrigger = useRef<HTMLElement | null>(null);
   const [sent, setSent] = useState<{ channelId: string; id: string }>();
+  const roster = useMemo(
+    () =>
+      list.channels.filter(
+        (channel) =>
+          // Wait for metadata so temporary rooms never flash as unnamed channels.
+          !channel.huddle && !channel.metadataPending,
+      ),
+    [list.channels],
+  );
   const { channels, joined, profiles } = useChannelLabels(
-    list.channels.filter(
-      (channel) =>
-        // Wait for metadata so temporary rooms never flash as unnamed channels.
-        !channel.huddle && !channel.metadataPending,
-    ),
+    roster,
     queries.profiles,
     queries.names,
   );
@@ -1259,7 +1265,15 @@ function ChannelWorkspace({
     const choose = () => {
       if (selected || navigation.signal.aborted) return;
       const window = queries.channels.window(currentId);
-      if (window.status === "idle" || window.status === "loading") return;
+      // A reply that names its root opens its thread at once rather than wait
+      // for the channel head; the thread reads its own root and reports the
+      // real one. A loaded head still places a top-level message in the
+      // timeline.
+      if (
+        (window.status === "idle" || window.status === "loading") &&
+        !requestedThread
+      )
+        return;
       selected = true;
       // Freeze the presentation for this attempt. An isolated lookup or later
       // live event must not move an already-opened thread into the timeline.
@@ -2501,6 +2515,37 @@ function ChannelWorkspace({
     messageLinkOffer(navigation)
       ? navigation
       : undefined;
+  // The selection when the inline sheet began holding its visit for pages.
+  // Choosing another tab meanwhile ends the offer, as it does a held tab's:
+  // the conversation stays mounted beneath that tab, so a late claim would
+  // otherwise navigate away from it. The sheet then draws behind the choice.
+  const inlineHold = useRef<{
+    offer: NonNullable<ReturnType<typeof messageLinkOffer>>;
+    from: TabSelection;
+  }>(undefined);
+  // The inline visit a choice superseded: its sheet draws without focus.
+  // Keyed by its opening: a session rebinding the visit keeps it.
+  const [inlineBehind, setInlineBehind] = useState<string>();
+  const inlineBehindChoice =
+    !!navigation && inlineBehind === navigation.openingId;
+  useLayoutEffect(() => {
+    const offer = messageLinkOffer(inlineLinkNavigation);
+    if (!offer || !holdsMessageLinkOffer(inlineLinkNavigation)) {
+      inlineHold.current = undefined;
+      return;
+    }
+    const held = inlineHold.current;
+    if (held?.offer !== offer) {
+      inlineHold.current = { offer, from: tabState.getSelection() };
+      return;
+    }
+    if (!choseSince(held.from, tabState.selection)) return;
+    inlineHold.current = undefined;
+    chosenThread.current = undefined;
+    supersededThread.current = inlineLinkNavigation;
+    setInlineBehind(inlineLinkNavigation?.openingId);
+    spendMessageLinkOffer(inlineLinkNavigation);
+  }, [inlineLinkNavigation, tabState.selection, tabState.getSelection]);
   // The inline thread's and the layer's openings and closings, as
   // transforms of the visit on screen (inline-address.ts).
   const dismissInline = (
@@ -2883,7 +2928,8 @@ function ChannelWorkspace({
         navigation?.signal.aborted
       )
         return false;
-      const parsed = parseBuzzLink(url);
+      const communityOrigin = splitPartition(scope)?.communityOrigin;
+      const parsed = parseBuzzLink(url, communityOrigin);
       const linkedChat =
         parsed?.format === "legacy" &&
         !parsed.messageId &&
@@ -2938,10 +2984,16 @@ function ChannelWorkspace({
         parsed?.format === "plugin" &&
         linkedPanel?.pluginId === parsed.pluginId &&
         linkedPanel.addressable;
-      if (isBuzzLink(url) && navigator && viewer && !pluginPanel) {
+      if (
+        isBuzzLink(url, communityOrigin) &&
+        navigator &&
+        viewer &&
+        communityOrigin &&
+        !pluginPanel
+      ) {
         const target = buzzLinkTarget(url, {
           viewer,
-          communityOrigin: scope.slice(0, -(viewer.length + 1)),
+          communityOrigin,
         });
         // Internal panel targets also use buzz:. Only routable links belong
         // to the navigator; registered panels handle the remaining targets.
@@ -3737,8 +3789,12 @@ function ChannelWorkspace({
           rootId={inlineThread}
           messageId={addressed?.inlineMessage}
           linkNavigation={inlineLinkNavigation}
+          // Drawn behind the person's choice, it leaves focus where they put it.
+          revealsFocus={!inlineBehindChoice}
           composerOpening={
-            openingFocus === "composer" && inlineThread === requestedInline
+            openingFocus === "composer" &&
+            inlineThread === requestedInline &&
+            !inlineBehindChoice
               ? navigation
               : undefined
           }

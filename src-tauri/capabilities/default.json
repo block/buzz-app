@@ -3,6 +3,7 @@
   "identifier": "main-window",
   "description": "Main-window-only commands: identity changes, sign-out, agents, plugin host and installs, updates, notifications and other device-wide work. Grants both windows use are in shared-window.json.",
   "permissions": [
+    "allow-clipboard-read-pasted-image",
     "allow-huddle-window-reset-incoming",
     "allow-side-window-open",
     "allow-side-window-close",
@@ -35,6 +36,8 @@
     "allow-sign-out",
     "allow-sign-out-wipe-refusal",
     "allow-federated-identity-sign-out",
+    "allow-federated-identity-relink-candidates",
+    "allow-federated-identity-relink-agents",
     "allow-credential-pair-answer",
     "allow-credential-pair-prompt",
     "allow-credential-pairings-list",
@@ -192,5 +195,7 @@
     "allow-update-channels",
     "allow-update-channel-check"
   ],
-  "webviews": ["main"]
+  "webviews": [
+    "main"
+  ]
 }

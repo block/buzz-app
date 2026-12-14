@@ -618,7 +618,7 @@ export function SoloWorkspaces({
     );
     const header = (
       primary: ReactNode,
-      newTask?: ReactNode,
+      createAction?: ReactNode,
       actions?: ReactNode,
       trailing?: WorkspaceHeaderTrailing,
     ) => (
@@ -715,7 +715,7 @@ export function SoloWorkspaces({
             actions={
               <>
                 {overflow}
-                {newTask == null &&
+                {createAction == null &&
                   (trailing?.metadata == null ||
                     typeof trailing.metadata === "boolean") && (
                     <>
@@ -737,7 +737,7 @@ export function SoloWorkspaces({
                         )}
                     </>
                   )}
-                {newTask}
+                {createAction}
               </>
             }
           >

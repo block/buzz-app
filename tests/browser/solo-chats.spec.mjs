@@ -102,6 +102,35 @@ test("chat row menus open Share with the chat's people and restore focus", async
   await expect(row).toBeFocused();
 });
 
+test("the Solo header name opens the same Chat actions as the ellipsis", async ({
+  page,
+  app,
+}) => {
+  await page.goto(app.origin);
+  await newChat(page);
+  await page
+    .getByRole("navigation", { name: "Subscribed channels" })
+    .getByRole("button", { name: "Alpha", exact: true })
+    .click();
+  const title = page.getByRole("button", { name: "Share access to Alpha" });
+  const menu = page.getByRole("menu", { name: "Chat actions" });
+  const actions = page.getByRole("button", {
+    name: "Chat actions",
+    exact: true,
+  });
+  await actions.click();
+  await expect(menu).toBeVisible();
+  const items = await menu.getByRole("menuitem").allTextContents();
+  await page.keyboard.press("Escape");
+  await title.click({ button: "right" });
+  await expect(menu).toBeVisible();
+  expect(await menu.getByRole("menuitem").allTextContents()).toEqual(items);
+  await menu
+    .getByRole("menuitem", { name: "Chat settings", exact: true })
+    .click();
+  await expect(page.getByRole("dialog", { name: "Edit chat" })).toBeVisible();
+});
+
 test.describe("Berd-style Solo project organization", () => {
   test.use({ soloAgentNames: ["Owned Honey"] });
   // Native editor identity and focus after menu dismissal require the real app.

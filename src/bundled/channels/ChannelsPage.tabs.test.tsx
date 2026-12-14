@@ -1837,7 +1837,7 @@ it("keeps another channel's tabs resolved after that channel is archived", async
   ).not.toBeInTheDocument();
 });
 
-it("opens another conversation's tab in its channel, but not the current channel's threads", async () => {
+it("opens conversation tabs in Channels and jumps from thread tabs to their roots", async () => {
   const open = vi.fn(async () => ({ status: "opened" as const }));
   const h = await page("stream", {
     open,
@@ -1860,19 +1860,26 @@ it("opens another conversation's tab in its channel, but not the current channel
     });
     return within(await screen.findByRole("menu"));
   };
-  expect(
-    (await menu("Thread · Alpha")).queryByRole("menuitem", {
-      name: "Open in channel",
-    }),
-  ).not.toBeInTheDocument();
-  await h.user.keyboard("{Escape}");
-  await h.user.click(
-    (await menu("Beta")).getByRole("menuitem", { name: "Open in channel" }),
-  );
   const scope = {
     viewer: h.viewer,
     communityOrigin: h.scope.slice(0, -(h.viewer.length + 1)),
   };
+  await h.user.click(
+    (await menu("Thread · Alpha")).getByRole("menuitem", {
+      name: "Jump to thread start",
+    }),
+  );
+  expect(open).toHaveBeenLastCalledWith({
+    version: 1,
+    kind: "conversation",
+    scope,
+    channelId: "alpha",
+    messageId: root,
+    context: "channel",
+  });
+  await h.user.click(
+    (await menu("Beta")).getByRole("menuitem", { name: "Open in channel" }),
+  );
   await vi.waitFor(() =>
     expect(open).toHaveBeenLastCalledWith({
       version: 1,
@@ -1896,7 +1903,7 @@ it("opens another conversation's tab in its channel, but not the current channel
   );
   await h.user.click(
     (await menu("Thread · Beta")).getByRole("menuitem", {
-      name: "Open in channel",
+      name: "Jump to thread start",
     }),
   );
   await vi.waitFor(() =>

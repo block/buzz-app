@@ -41,6 +41,12 @@ import type { ChannelSummary } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
 import type { Seen } from "../../features/seen/service";
 import { Button } from "../../shared/design-system/ui/Button";
+import {
+  ContextMenuRoot,
+  ContextMenuTrigger,
+  MenuItem,
+  MenuPopup,
+} from "../../shared/design-system/ui/Menu";
 
 /** The reply box's placeholder, guessed from the root's row in the
  * view so the view's composer can turn into it as the sheet opens. The reply
@@ -117,6 +123,7 @@ export function InlineThreadSheet({
   channel,
   linked,
   parent,
+  jumpToStart,
   rootId,
   messageId,
   linkNavigation,
@@ -139,6 +146,7 @@ export function InlineThreadSheet({
   linked?: LinkedConversation | undefined;
   /** Where the thread lives, when that is not the conversation on screen. */
   parent?: ThreadPanelProps["parent"];
+  jumpToStart?: (() => void) | undefined;
   rootId: string;
   /** The reply a link named, which the thread opens at. */
   messageId?: string | undefined;
@@ -219,7 +227,18 @@ export function InlineThreadSheet({
         }}
         host={host}
         leavesFocus={leavesFocus}
-        title="Thread"
+        title={
+          jumpToStart ? (
+            <ContextMenuRoot>
+              <ContextMenuTrigger render={<span />}>Thread</ContextMenuTrigger>
+              <MenuPopup size="compact">
+                <MenuItem onClick={jumpToStart}>Jump to thread start</MenuItem>
+              </MenuPopup>
+            </ContextMenuRoot>
+          ) : (
+            "Thread"
+          )
+        }
         // The reader runs beneath the header, so the header names where the
         // thread lives, as a thread tab does above its history.
         // A long name ends in an ellipsis inside its own button, which keeps

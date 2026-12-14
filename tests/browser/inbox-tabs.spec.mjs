@@ -179,7 +179,7 @@ test.describe("with the thread's root beyond the channel's newest page", () => {
       .getByRole("tablist", { name: "Panel tabs" })
       .getByRole("tab", { name: /^Thread/ })
       .click({ button: "right" });
-    await page.getByRole("menuitem", { name: "Open in channel" }).click();
+    await page.getByRole("menuitem", { name: "Jump to thread start" }).click();
     await expect(inbox).toHaveCount(0);
     const target = await page.evaluate(
       () => history.state.buzzNavigationV1.entry.target,

@@ -3,7 +3,7 @@ import {
   PanelHeaderLabel,
 } from "../../shared/design-system/ui/PanelHeader";
 import { ChatCircleIcon } from "../../shared/design-system/icons";
-import type { ReactNode } from "react";
+import type { MouseEventHandler, ReactNode } from "react";
 import type { ChannelSummary } from "../relay/contracts";
 import type {
   SoloDraftStart,
@@ -107,15 +107,29 @@ export function SoloColumn({
 export function SoloTitle({
   channel,
   children,
+  onContextMenu,
 }: {
   channel: Pick<ChannelSummary, "name">;
   children?: ReactNode;
+  onContextMenu?: MouseEventHandler<HTMLElement> | undefined;
 }) {
-  const Icon = ChatCircleIcon;
+  const label = (
+    <PanelHeaderLabel
+      title={channel.name}
+      icon={<ChatCircleIcon size="1rem" />}
+    />
+  );
   return (
     <PanelHeader
       title={
-        <PanelHeaderLabel title={channel.name} icon={<Icon size="1rem" />} />
+        onContextMenu ? (
+          // biome-ignore lint/a11y/noStaticElementInteractions: The title also opens the accessible Chat actions menu on right-click.
+          <span className="contents" onContextMenu={onContextMenu}>
+            {label}
+          </span>
+        ) : (
+          label
+        )
       }
       actions={children}
     />

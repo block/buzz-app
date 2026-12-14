@@ -5,9 +5,11 @@ import { soloNavigationFor } from "../../features/channel-navigation/solo-naviga
 import {
   useCallback,
   useEffect,
+  useId,
   useRef,
   useState,
   useSyncExternalStore,
+  type MouseEvent,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -22,6 +24,8 @@ import type { Navigation } from "../../features/navigation/controller";
 import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
+  createMenuHandle,
+  type MenuHandle,
   MenuIcon,
   MenuItem,
   MenuPopup,
@@ -64,12 +68,27 @@ type SoloToolbarProps = {
   onMove(move: Promise<unknown>): void;
 };
 
+function hasChatActions(channel: ChannelSummary) {
+  return (
+    !channel.cached && (!channel.readOnly || channel.viewerRole === "guest")
+  );
+}
+
 /** The header of a conversation shown with the Solo treatment. */
 export function SoloHeading(props: SoloToolbarProps) {
   const owner = useSoloOwner(props.session, props.channel);
+  const [menuHandle] = useState(() => createMenuHandle());
+  const triggerId = useId();
+  const menu = { handle: menuHandle, triggerId };
+  const openChatActions = hasChatActions(props.channel)
+    ? (event: MouseEvent<HTMLElement>) => {
+        event.preventDefault();
+        menuHandle.open(triggerId);
+      }
+    : undefined;
   return props.channel.archived ? (
-    <SoloTitle channel={props.channel}>
-      <SoloToolbar {...props} />
+    <SoloTitle channel={props.channel} onContextMenu={openChatActions}>
+      <SoloToolbar {...props} menu={menu} />
     </SoloTitle>
   ) : (
     <div className={identityStyles.soloHeader}>
@@ -79,12 +98,13 @@ export function SoloHeading(props: SoloToolbarProps) {
             session={props.session}
             channelId={props.channel.id}
             conversationName={props.channel.name}
+            onContextMenu={openChatActions}
             owner={owner}
             navigator={props.navigator}
             signal={props.signal}
           />
         }
-        actions={<SoloToolbar {...props} membershipInHeader />}
+        actions={<SoloToolbar {...props} menu={menu} membershipInHeader />}
       />
     </div>
   );
@@ -105,7 +125,11 @@ export function SoloToolbar({
   onLifecycle,
   onMove,
   membershipInHeader = false,
-}: SoloToolbarProps & { membershipInHeader?: boolean }) {
+  menu,
+}: SoloToolbarProps & {
+  membershipInHeader?: boolean;
+  menu?: { handle: MenuHandle; triggerId: string };
+}) {
   const menus = useSyncExternalStore(
     chatMenus?.subscribe ?? noSubscription,
     () => chatMenus?.snapshot(),
@@ -127,8 +151,6 @@ export function SoloToolbar({
   const owner = useSoloOwner(session, channel);
   const [readError, setReadError] = useState<string>();
   const preferences = session.sidebarPreferences;
-  const canOpenActions =
-    !channel.cached && (!channel.readOnly || channel.viewerRole === "guest");
   return (
     <>
       {region && !region.hidden && (
@@ -159,9 +181,14 @@ export function SoloToolbar({
         </>
       )}
       {/* Archived chats keep their lifecycle actions, including Unarchive. */}
-      {canOpenActions && (
-        <MenuRoot key={regions.binding?.incarnation ?? "recovery"}>
+      {hasChatActions(channel) && (
+        <MenuRoot
+          key={regions.binding?.incarnation ?? "recovery"}
+          handle={menu?.handle}
+        >
           <MenuTrigger
+            id={menu?.triggerId}
+            handle={menu?.handle}
             render={
               <IconButton
                 hint="familiar"

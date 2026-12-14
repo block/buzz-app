@@ -2022,6 +2022,7 @@ function ChannelWorkspace({
   } = secondary;
   // The repeated opening whose thread was last reselected: once each.
   const reselected = useRef<string>(undefined);
+  const shownSource = useRef<string>(undefined);
   // Read as a visit is applied, so tab changes don't reapply it.
   const routingTabs = useRef(tabState.tabs);
   // A thread a page may claim is offered before its tab opens, as the inline
@@ -2200,6 +2201,16 @@ function ChannelWorkspace({
           : undefined,
         over,
       );
+      // Jumping to the same root starts a new opening of the current visit.
+      // The main pane may have switched to a tab since it showed the root.
+      if (
+        requestedInChannel &&
+        !navigation.traversal &&
+        shownSource.current !== navigation.openingId
+      ) {
+        shownSource.current = navigation.openingId;
+        tabState.selectMain(undefined);
+      }
       // A thread chosen here, which no page took, opens as a choice does:
       // its reply box takes focus, so Escape closes its tab.
       const chosen = chosenThread.current;
@@ -2316,6 +2327,7 @@ function ChannelWorkspace({
     navigator,
     requestedChannel,
     open,
+    requestedInChannel,
     handoff?.activityThread,
     exact?.request,
     exact?.inTimeline,
@@ -3790,6 +3802,7 @@ function ChannelWorkspace({
               : undefined
           }
           parent={(linkedInlineThread && inlineView?.parent) || undefined}
+          jumpToStart={inlineView?.jumpToStart}
           rootId={inlineThread}
           messageId={addressed?.inlineMessage}
           linkNavigation={inlineLinkNavigation}

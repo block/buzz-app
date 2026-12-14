@@ -1,3 +1,4 @@
+import { projectMarkdownAttachments } from "./message-content";
 import {
   checkedHandle,
   renderedProfileMentionParts,
@@ -98,6 +99,20 @@ export function snapshotAttachments(row: ChannelMessage) {
     ? row.attachments.filter(({ url }) => urls.includes(url))
     : row.attachments;
 }
+/** Each part owns its Markdown definitions and attachment labels. */
+export function projectForward(
+  { note, snapshot }: NonNullable<ChannelMessage["forward"]>,
+  urls: ReadonlySet<string>,
+) {
+  const copied = new Set(snapshot.attachmentUrls ?? urls);
+  const noteUrls = new Set([...urls].filter((url) => !copied.has(url)));
+  const snapshotUrls = new Set([...urls].filter((url) => copied.has(url)));
+  return {
+    note: projectMarkdownAttachments(note, noteUrls),
+    snapshot: projectMarkdownAttachments(snapshot.content, snapshotUrls),
+    snapshotUrls,
+  };
+}
 const hex = /^[0-9a-f]{64}$/;
 const literal = (text: string) =>
   text.replace(/[\\`*_{}[\]<>()#+\-.!|~]/g, "\\$&");
@@ -108,9 +123,7 @@ export function forwardQuote(snapshot: ForwardSnapshot): string {
     .join("\n")}`;
 }
 export function forwardBody(snapshot: ForwardSnapshot, note: string): string {
-  return [literal(note.trim()), forwardQuote(snapshot)]
-    .filter(Boolean)
-    .join("\n\n");
+  return [note.trim(), forwardQuote(snapshot)].filter(Boolean).join("\n\n");
 }
 export function forwardTag(snapshot: ForwardSnapshot): string[] {
   return [FORWARD_TAG, "1", JSON.stringify(snapshot)];

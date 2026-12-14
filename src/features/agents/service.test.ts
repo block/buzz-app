@@ -13024,6 +13024,181 @@ describe("a turn closing or reloading the app stopped", () => {
     });
   });
 
+  it.each([false, true])(
+    "resumes accepted steers together after the original settles: %s",
+    async (settled) => {
+      const first = await setup({ identities: [echo], resumes: true });
+      const asked = mention();
+      const original = deferred<void>();
+      const steers = [1, 2].map((index) =>
+        ownerMessage(
+          channel,
+          `Echo, change ${index}`,
+          asked.created_at + index,
+          [["p", bot]],
+        ),
+      );
+      first.run.mockImplementation(
+        ({ trigger, acknowledged, workingUntil }) => {
+          if (trigger.type !== "mention") return;
+          workingUntil(
+            trigger.event.id === asked.id ? original.promise : working(),
+          );
+          if (trigger.event.id !== asked.id)
+            acknowledged?.({ steering: true, steeredInto: asked.id });
+        },
+      );
+      for (const event of [asked, ...steers]) {
+        first.emit({ events: [event], channelId: channel });
+        await vi.waitFor(() =>
+          expect(first.run.mock.calls.at(-1)?.[0].trigger).toMatchObject({
+            event: { id: event.id },
+          }),
+        );
+      }
+      if (settled) {
+        original.resolve();
+        await vi.waitFor(() =>
+          expect(readInterrupted(first.storage)[bot]).not.toHaveProperty(
+            asked.id,
+          ),
+        );
+      }
+      const second = await setup({
+        storage: reopen(first.storage),
+        identities: [echo],
+        resumes: true,
+        history: [asked, ...steers],
+        answer: ({ workingUntil }) =>
+          workingUntil(
+            Promise.resolve({ ok: false, error: "Could not start" }),
+          ),
+      });
+      await settle();
+      second.service.resumeInterrupted();
+      await vi.waitFor(() => expect(second.run).toHaveBeenCalled());
+      await settle();
+      expect(resumedOf(second.run)).toEqual([
+        settled ? "Echo, change 1 (resumed)" : "Echo, go on (resumed)",
+      ]);
+      expect(second.run.mock.calls[0]?.[0].trigger).toMatchObject({
+        resumeSteers: settled ? steers.slice(1) : steers,
+      });
+      await vi.waitFor(() =>
+        expect(second.activity.reader.work()[0]?.state).toBe("error"),
+      );
+      const failed = second.activity.reader.work()[0];
+      if (!failed) throw new Error("Missing failed activity");
+      second.activity.reader.retry?.(failed);
+      await vi.waitFor(() => expect(second.run).toHaveBeenCalledTimes(2));
+      expect(second.run.mock.calls[1]?.[0].trigger).toMatchObject({
+        resumeSteers: settled ? steers.slice(1) : steers,
+      });
+      expect(second.run.mock.calls[1]?.[0].trigger).not.toHaveProperty(
+        "resumed",
+      );
+    },
+  );
+
+  it("holds recovery when it can read the original but an accepted steer needs a retry", async () => {
+    const asked = mention();
+    const steer = ownerMessage(
+      channel,
+      "Echo, use the new input",
+      asked.created_at + 1,
+      [["p", bot]],
+    );
+    const storage = memoryStorage();
+    const records = {
+      [asked.id]: channel,
+      [steer.id]: { channel, steeredInto: asked.id },
+    };
+    await writeInterrupted(storage, bot, records);
+    const app = await setup({
+      storage,
+      identities: [echo],
+      resumes: true,
+      history: [asked, steer],
+    });
+    Object.assign(app.session, { relayAuthor: "c".repeat(64) });
+    await settle();
+    const read = vi.mocked(app.session.readRemote);
+    const original = read.getMockImplementation();
+    if (!original) throw new Error("Missing relay read");
+    read.mockImplementation(async (filters, options) =>
+      filters[0]?.ids?.includes(steer.id)
+        ? [asked]
+        : original(filters, options),
+    );
+    const query = app.native.query.getMockImplementation();
+    if (!query) throw new Error("Missing agent relay read");
+    let failed = false;
+    app.native.query.mockImplementation(async (agent, filters) => {
+      if ((filters[0] as ReadFilter | undefined)?.ids?.includes(steer.id)) {
+        failed = true;
+        throw new Error("Could not read the steer");
+      }
+      return query(agent, filters);
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      app.service.resumeInterrupted();
+      await vi.waitFor(() => expect(failed).toBe(true));
+      await settle();
+      expect(app.run).not.toHaveBeenCalled();
+      expect(readInterrupted(storage)).toEqual({ [bot]: records });
+      read.mockImplementation(original);
+      app.native.query.mockImplementation(query);
+      app.recover();
+      await vi.waitFor(() => expect(app.run).toHaveBeenCalledOnce());
+      expect(app.run.mock.calls[0]?.[0].trigger).toMatchObject({
+        event: { id: asked.id },
+        resumeSteers: [{ id: steer.id }],
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("forgets every saved steer when a queued Resume is discarded", async () => {
+    const asked = mention();
+    const steer = ownerMessage(
+      channel,
+      "Echo, change the request",
+      asked.created_at + 1,
+      [["p", bot]],
+    );
+    const storage = memoryStorage();
+    await writeInterrupted(storage, bot, {
+      [asked.id]: channel,
+      [steer.id]: { channel, steeredInto: asked.id },
+    });
+    const app = await setup({
+      storage,
+      identities: [echo],
+      resumes: true,
+      history: [asked, steer],
+      answer: working,
+    });
+    const busy = ownerMessage(
+      channel,
+      "Echo, stay busy",
+      asked.created_at + 2,
+      [["p", bot]],
+    );
+    app.emit({ events: [busy], channelId: channel });
+    await vi.waitFor(() => expect(app.run).toHaveBeenCalledOnce());
+    app.service.resumeInterrupted();
+    await vi.waitFor(() =>
+      expect(app.activity.reader.work()).toContainEqual(
+        expect.objectContaining({ messageId: asked.id, state: "waiting" }),
+      ),
+    );
+    await app.service.remove(bot);
+    expect(readInterrupted(storage)).toEqual({});
+    expect(app.run).toHaveBeenCalledOnce();
+  });
+
   it("resumes a placed mention in the place, and with the notes, its first turn was given", async () => {
     const first = await setup({ identities: [echo], resumes: true });
     await first.ctx

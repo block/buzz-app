@@ -119,8 +119,8 @@ const INCIDENT_ACTIONS: Readonly<Record<string, string>> = {
 };
 
 // A button's text comes from the action itself, never from the card, and its
-// target must be the reference the card's header shows, so a card can't name
-// one operation or incident and submit another.
+// target must be the reference the card's only header shows, so a card can't
+// name one operation or incident and submit another.
 function describeAction(
   action: UserAction,
 ): { label: string; target: string } | undefined {
@@ -242,7 +242,8 @@ export function validateCardLayout(
       .filter((entry) => entry !== undefined)
       .flatMap((entry, _, all): CardBlock[] => {
         if (entry.type !== "actions") return [entry];
-        const shown = all.find((b) => b.type === "header")?.reference;
+        const headers = all.filter((b) => b.type === "header");
+        const shown = headers.length === 1 ? headers[0]?.reference : undefined;
         const items = entry.items.filter(
           (item) => !("target" in item) || item.target === shown,
         );

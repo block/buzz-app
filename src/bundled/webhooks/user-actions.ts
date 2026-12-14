@@ -20,13 +20,15 @@ const signedOut: ActionFailure = {
 const unsupportedSession: ActionFailure = {
   message: "Actions aren't supported with this sign-in.",
 };
+const accountChanged: ActionFailure = {
+  message: "Your account changed. Try again.",
+};
+const rejected: ActionFailure = { message: "The action failed. Try again." };
 // What native answers when it refuses a call before sending anything.
 const refusals: Readonly<Record<string, ActionFailure>> = {
   "Authenticated operation is not granted": unavailable,
   "Sign in to your community first": signedOut,
-  "Federated session changed": {
-    message: "Your account changed. Try again.",
-  },
+  "Federated session changed": accountChanged,
   "This operation does not support a device-bound session": unsupportedSession,
 };
 export const unconfirmed: ActionFailure = {
@@ -40,7 +42,10 @@ export async function executeUserAction(
   action: UserAction,
 ): Promise<ActionFailure | undefined> {
   const relay = httpsOrigin(community);
-  const session = await identity.forCommunity?.(relay).recheck?.();
+  const account = identity.forCommunity?.(relay);
+  const session = await account?.recheck?.()?.catch(() => null);
+  if (session === null)
+    return { message: "Couldn't check your sign-in. Try again." };
   const authority = session?.authority;
   // A community no sign-in server covers falls back to the build's own
   // server, whose account must not act for it.
@@ -48,6 +53,9 @@ export async function executeUserAction(
     return unavailable;
   if (session.status !== "signed-in") return signedOut;
   if (session.deviceBound) return unsupportedSession;
+  // A recheck can answer for one account after another has replaced it. The
+  // request binds to the live session, so it must be the one just checked.
+  if (account?.snapshot().revision !== session.revision) return accountChanged;
   let response: Awaited<ReturnType<SignInServer["request"]>>;
   try {
     response = await identity.request({
@@ -71,9 +79,11 @@ export async function executeUserAction(
         if (JSON.parse(response.body)?.action === action.id) return;
       } catch {}
       return unconfirmed;
-    case 202:
-    case 504:
-      return unconfirmed;
+    case 400:
+    case 409:
+    case 422:
+    case 429:
+      return rejected;
     case 401:
       return signedOut;
     case 403:
@@ -94,7 +104,8 @@ export async function executeUserAction(
       return {
         message: "This action is currently unavailable. Try again later.",
       };
+    // Any other reply, such as a gateway's, can follow an applied action.
     default:
-      return { message: "The action failed. Try again." };
+      return unconfirmed;
   }
 }

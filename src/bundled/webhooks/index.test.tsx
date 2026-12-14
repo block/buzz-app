@@ -409,7 +409,8 @@ it("shows a v2 action button as unavailable without a sign-in server", () => {
   expect(matches({ ...input, forward: {} } as Message)).toBe(false);
   render(<Card message={input} canOpen={() => false} open={() => false} />);
   expect(
-    screen.getByRole<HTMLButtonElement>("button", { name: "Resolve" }).disabled,
+    screen.getByRole<HTMLButtonElement>("button", { name: "Resolve #PABC123" })
+      .disabled,
   ).toBe(true);
 });
 
@@ -433,7 +434,9 @@ it("runs a v2 action on the community's sign-in server, only for a trusted sourc
       apiAvailable: true,
       request,
       forCommunity: () => ({
+        snapshot: () => ({ revision: "a" }),
         recheck: async () => ({
+          revision: "a",
           status: "signed-in",
           authority: {
             apiBasePath: "/api/",
@@ -467,7 +470,7 @@ it("runs a v2 action on the community's sign-in server, only for a trusted sourc
       open={() => false}
     />,
   );
-  const button = screen.getByRole("button", { name: "Resolve" });
+  const button = screen.getByRole("button", { name: "Resolve #PABC123" });
   fireEvent.click(button);
   expect(request).not.toHaveBeenCalled();
   owned = true;

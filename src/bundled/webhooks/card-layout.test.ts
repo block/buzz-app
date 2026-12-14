@@ -271,6 +271,23 @@ it("names a button by its action, and drops one it can't describe or whose targe
     { type: "actions", items: [link] },
   ]);
   expect(actionBlocks([resolve], "2")).toEqual([]);
+  const header = (reference: string) => ({
+    type: "header",
+    text: "PagerDuty",
+    reference,
+  });
+  expect(
+    validateCardLayout(
+      {
+        blocks: [
+          header("#POTHER9"),
+          header("#PABC123"),
+          { type: "actions", items: [resolve] },
+        ],
+      },
+      "2",
+    )?.blocks.map((b) => b.type),
+  ).toEqual(["header", "header"]);
   expect(
     validateCardLayout({ blocks: [{ type: "actions", items: [button] }] }, "2"),
   ).toBeUndefined();

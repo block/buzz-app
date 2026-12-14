@@ -320,6 +320,7 @@ function LayoutBlock({
                 id={`${message.id}:${JSON.stringify(item.action)}`}
                 revision={message.editId ?? message.id}
                 label={item.label}
+                name={`${item.label} ${item.target}`}
                 run={run && (() => run(message, item.action))}
               />
             ),

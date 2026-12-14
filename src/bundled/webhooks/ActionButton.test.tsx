@@ -121,6 +121,26 @@ it("doesn't invite a blind retry when the request fails midway", async () => {
   ]);
 });
 
+it("keeps a failure that lands after the card was edited", async () => {
+  let fail!: () => void;
+  const run = vi.fn<RunAction>(
+    () =>
+      new Promise((_, reject) => {
+        fail = () => reject(new Error("timeout"));
+      }),
+  );
+  const at = (revision: string) => (
+    <ActionButton id="edited" revision={revision} label="Resolve" run={run} />
+  );
+  const { rerender } = render(at("1"));
+  fireEvent.click(buttons()[0] as HTMLElement);
+  rerender(at("2"));
+  await act(async () => fail());
+  expect(statuses()).toEqual([
+    "Couldn't confirm the action. Check the incident before trying again.",
+  ]);
+});
+
 it("is unavailable without a way to run", () => {
   render(<ActionButton id="unavailable" revision="1" label="Acknowledge" />);
   expect(buttons()[0]?.disabled).toBe(true);

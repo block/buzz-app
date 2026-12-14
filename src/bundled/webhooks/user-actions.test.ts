@@ -15,6 +15,8 @@ function server(
     status?: string;
     communityHosts?: readonly string[];
     deviceBound?: boolean;
+    live?: string;
+    recheck?: () => Promise<never>;
   }> = {},
 ) {
   const {
@@ -22,17 +24,23 @@ function server(
     status = "signed-in",
     communityHosts = ["relay.example.org"],
     deviceBound,
+    live = "a",
+    recheck,
   } = session;
   const request = vi.fn<SignInServer["request"]>(async () => ({
     ...reply,
     headers: {},
   }));
   const forCommunity = vi.fn(() => ({
-    recheck: async () => ({
-      status,
-      deviceBound,
-      authority: apiBasePath ? { apiBasePath, communityHosts } : null,
-    }),
+    snapshot: () => ({ revision: live }),
+    recheck:
+      recheck ??
+      (async () => ({
+        status,
+        deviceBound,
+        revision: "a",
+        authority: apiBasePath ? { apiBasePath, communityHosts } : null,
+      })),
   }));
   return {
     request,
@@ -112,6 +120,28 @@ it("rethrows a failure that may have followed sending", async () => {
   );
 });
 
+it("sends nothing when another account signs in during the check", async () => {
+  const { request, identity } = server(
+    { status: 200, body: "" },
+    { live: "b" },
+  );
+  await expect(executeUserAction(identity, RELAY, action)).resolves.toEqual({
+    message: "Your account changed. Try again.",
+  });
+  expect(request).not.toHaveBeenCalled();
+});
+
+it("offers a retry when the sign-in check itself fails", async () => {
+  const { request, identity } = server(
+    { status: 200, body: "" },
+    { recheck: () => Promise.reject(new Error("offline")) },
+  );
+  await expect(executeUserAction(identity, RELAY, action)).resolves.toEqual({
+    message: "Couldn't check your sign-in. Try again.",
+  });
+  expect(request).not.toHaveBeenCalled();
+});
+
 it("sends nothing from a device-bound session", async () => {
   const { request, identity } = server(
     { status: 200, body: "" },
@@ -150,7 +180,23 @@ it.each([
   [405, "", "Actions aren't available in this community."],
   [501, "", "Actions aren't available in this community."],
   [503, "", "This action is currently unavailable. Try again later."],
-  [500, "", "The action failed. Try again."],
+  [400, "", "The action failed. Try again."],
+  [429, "", "The action failed. Try again."],
+  [
+    500,
+    "",
+    "Couldn't confirm the action. Check the incident before trying again.",
+  ],
+  [
+    502,
+    "",
+    "Couldn't confirm the action. Check the incident before trying again.",
+  ],
+  [
+    204,
+    "",
+    "Couldn't confirm the action. Check the incident before trying again.",
+  ],
 ])("explains an HTTP %i reply of %j", async (status, body, message) => {
   const { identity } = server({ status, body });
   await expect(executeUserAction(identity, RELAY, action)).resolves.toEqual({

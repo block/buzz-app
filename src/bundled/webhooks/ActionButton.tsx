@@ -15,8 +15,9 @@ type Progress = Readonly<{
 // One card can be mounted in several places at once (the timeline, a thread),
 // and remounts as it scrolls; they share one action's progress so none of
 // them can send it again while it is pending or once it is applied. An
-// outcome belongs to the card's revision: an incident that is triggered again
-// offers its action again.
+// applied action belongs to the card's revision: an incident that is
+// triggered again offers its action again. A failure stays until the next
+// try, so an edit that lands while a request is out can't hide its outcome.
 const idle: Progress = { state: "idle" };
 const progress = new Map<string, Progress>();
 const listeners = new Set<() => void>();
@@ -33,7 +34,8 @@ function set(id: string, value: Progress) {
 
 function read(id: string, revision: string): Progress {
   const entry = progress.get(id);
-  return entry && (entry.state === "pending" || entry.revision === revision)
+  return entry &&
+    (entry.state === "pending" || entry.error || entry.revision === revision)
     ? entry
     : idle;
 }
@@ -52,11 +54,14 @@ export function ActionButton({
   id,
   revision,
   label,
+  name,
   run,
 }: {
   id: string;
   revision: string;
   label: string;
+  /** The accessible name, where the label alone doesn't say what it acts on. */
+  name?: string | undefined;
   run?: RunAction | undefined;
 }) {
   const { state, error } = useSyncExternalStore(subscribe, () =>
@@ -74,6 +79,7 @@ export function ActionButton({
       <button
         type="button"
         className={`${styles.action} ${styles.actionButton}`}
+        aria-label={name}
         aria-busy={state === "pending"}
         disabled={!run || state === "done"}
         onClick={() => run && void activate(id, revision, run)}

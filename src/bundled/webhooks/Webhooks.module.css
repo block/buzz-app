@@ -7,8 +7,12 @@
   min-inline-size: 0;
   position: relative;
   box-sizing: border-box;
+  overflow: hidden;
   overflow-wrap: anywhere;
-  padding-inline-start: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border-standard);
+  border-radius: var(--radius-chip);
+  background: var(--surface-panel);
   color: var(--text-standard);
   font-size: var(--text-body);
   line-height: var(--text-body--line-height);
@@ -19,7 +23,6 @@
   inset-block: 0;
   inset-inline-start: 0;
   inline-size: 0.25rem;
-  border-radius: var(--radius-pill);
   background: var(--webhooks-tone);
 }
 .card[data-tone="danger"] {

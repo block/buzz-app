@@ -45,18 +45,21 @@ export function apply(ctx: Context) {
     title: "PagerDuty incident",
     matches: (message) => !!parseIncidentMessage(message) && trusted(message),
     component: PagerDutyMessage,
+    ownsSurface: true,
   });
   ctx.conversation.registerMessage({
     id: "datadog-monitor",
     title: "Datadog monitor",
     matches: (message) => !!parseMonitorMessage(message) && trusted(message),
     component: DatadogMessage,
+    ownsSurface: true,
   });
   ctx.conversation.registerMessage({
     id: "card-layout",
     title: "Integration card",
     matches: (message) => !!parseCardLayout(message) && trusted(message),
     component: layoutMessage(runAction),
+    ownsSurface: true,
   });
   const subscriptions = channelSubscriptions({
     relay: ctx.relay,

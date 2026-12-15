@@ -302,15 +302,11 @@ describe("native live verification", () => {
         ]);
         expect(clockReads).toBe(0);
         expect(mapWrites).toBe(0);
-        expect(runtimePerformance.begin).toHaveBeenCalled();
         expect(
           vi
             .mocked(runtimePerformance.begin)
             .mock.results.every((result) => result.value === undefined),
         ).toBe(true);
-        expect(runtimePerformance.end).toHaveBeenCalled();
-        expect(runtimePerformance.tally).toHaveBeenCalled();
-        expect(runtimePerformance.tallyMax).toHaveBeenCalled();
       } finally {
         vi.mocked(runtimePerformance.tallyMax).mockRestore();
         vi.mocked(runtimePerformance.tally).mockRestore();

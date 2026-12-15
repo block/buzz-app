@@ -207,13 +207,11 @@ it("reads once the agents load, when a composer asked before they had", async ()
   const reads = vi.fn(async () => [session("s", noon, 1)]);
   const host = live(reads);
   const store = todayStore(host.agents, () => noon);
-  const stop = store.subscribe(() => {});
+  store.subscribe(() => {});
   expect(store.refresh()).toBeUndefined();
   host.set([agent("Pixel")]);
   await vi.waitFor(() => expect(store.get()?.agents).toBe(1));
   expect(reads).toHaveBeenCalledTimes(1);
-  stop();
-  expect(host.listeners.size).toBe(0);
 });
 
 it("reads a new agent at once, even while the last read is fresh", async () => {
@@ -242,13 +240,91 @@ it("turns over at local midnight without another trigger", async () => {
   );
 });
 
-it("stops watching when no composer shows it", async () => {
-  const host = live(async () => []);
+it("stops showing yesterday's total at midnight, before the next read ends", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(noon);
+  let answer: ((sessions: SessionUsage[]) => void) | undefined;
+  let held = false;
+  const store = todayStore(
+    host([agent("Pixel")], async () =>
+      held
+        ? new Promise<SessionUsage[]>((resolve) => {
+            answer = resolve;
+          })
+        : [session("s", noon, 3)],
+    ),
+  );
+  const heard = vi.fn();
+  store.subscribe(heard);
+  await store.refresh();
+  expect(store.get()?.result.cost).toEqual({ value: 3, partial: false });
+  held = true;
+  heard.mockClear();
+  await vi.advanceTimersByTimeAsync(dayStart(noon, -1) - noon);
+  // A composer hears at once and finds no total while the read runs.
+  expect(heard).toHaveBeenCalled();
+  expect(store.get()).toBeUndefined();
+  await vi.waitFor(() => expect(answer).toBeDefined());
+  answer?.([]);
+  await vi.waitFor(() =>
+    expect(store.get()?.result.cost).toEqual({ value: 0, partial: false }),
+  );
+});
+
+it("stops a slow read for another community and reads the one now selected", async () => {
+  const signals = new Map<string, AbortSignal>();
+  const host = live(async (agent, { signal }) => {
+    signals.set(agent.name, signal);
+    // Pixel's reader never answers.
+    if (agent.name === "Pixel") return new Promise<SessionUsage[]>(() => {});
+    return [session("s", noon, 2)];
+  });
+  const store = todayStore(host.agents, () => noon);
+  store.subscribe(() => {});
+  host.set([agent("Pixel")]);
+  await vi.waitFor(() => expect(signals.has("Pixel")).toBe(true));
+  host.set([agent("Fizz")]);
+  await vi.waitFor(() => expect(store.get()?.agents).toBe(1));
+  expect(store.get()?.result.cost).toEqual({ value: 2, partial: false });
+  expect(signals.get("Pixel")?.aborted).toBe(true);
+});
+
+it("reads the agents now here when a composer comes back during a read for others", async () => {
+  const host = live(async (agent) =>
+    agent.name === "Pixel"
+      ? new Promise<SessionUsage[]>(() => {})
+      : [session("s", noon, 2)],
+  );
   const store = todayStore(host.agents, () => noon);
   const stop = store.subscribe(() => {});
-  expect(host.listeners.size).toBe(1);
+  host.set([agent("Pixel")]);
+  await vi.waitFor(() => expect(store.refresh()).toBeDefined());
   stop();
-  expect(host.listeners.size).toBe(0);
+  // The community changes while no composer shows the total.
+  host.set([agent("Fizz")]);
+  store.subscribe(() => {});
+  void store.refresh();
+  await vi.waitFor(() =>
+    expect(store.get()?.result.agents.map((entry) => entry.agent.name)).toEqual(
+      ["Fizz"],
+    ),
+  );
+});
+
+it("reads nothing for agent changes once no composer shows it", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(noon);
+  const reads = vi.fn(async () => [session("s", noon, 1)]);
+  const host = live(reads);
+  const store = todayStore(host.agents);
+  const stop = store.subscribe(() => {});
+  host.set([agent("Pixel")]);
+  await vi.waitFor(() => expect(store.get()?.agents).toBe(1));
+  expect(reads).toHaveBeenCalledTimes(1);
+  stop();
+  host.set([agent("Pixel"), agent("Fizz")]);
+  await vi.advanceTimersByTimeAsync(FRESH_MS);
+  expect(reads).toHaveBeenCalledTimes(1);
 });
 
 it("shows no other community's total while it reads the one now selected", async () => {
@@ -357,6 +433,8 @@ function working(usage: RegisteredAgentType["usage"], { late = false } = {}) {
   } as unknown as RegisteredAgentType;
   const types: RegisteredAgentType[] = late ? [] : [type];
   const agentListeners = new Set<() => void>();
+  let busy = false;
+  const workingListeners = new Set<() => void>();
   const tell = (next: typeof report) => {
     report = next;
     for (const listener of listeners) listener();
@@ -369,7 +447,18 @@ function working(usage: RegisteredAgentType["usage"], { late = false } = {}) {
         agentListeners.add(listener);
         return () => agentListeners.delete(listener);
       },
+      isWorking: () => busy,
+      subscribeWorking(listener: () => void) {
+        workingListeners.add(listener);
+        return () => workingListeners.delete(listener);
+      },
     } as unknown as Agents,
+    /** Whether any local agent works, as the app reports it: a watch's or a
+     * timer's turn shows in no session report. */
+    busy(next: boolean) {
+      busy = next;
+      for (const listener of workingListeners) listener();
+    },
     /** The type's plugin activates. */
     register() {
       types.push(type);
@@ -539,12 +628,85 @@ it("ignores session reports that end no turn", async () => {
 
 it("stops hearing sessions, and reads nothing pending, when no composer shows it", async () => {
   const { reads, host, stop } = await watched();
-  expect(host.listeners.size).toBe(1);
   host.start();
   host.end();
   stop();
-  expect(host.listeners.size).toBe(0);
   await vi.advanceTimersByTimeAsync(TURN_GAP_MS);
+  expect(reads).toHaveBeenCalledTimes(1);
+  host.start();
+  await vi.advanceTimersByTimeAsync(WORKING_MS * 3);
+  host.end();
+  host.busy(true);
+  host.busy(false);
+  await vi.advanceTimersByTimeAsync(TURN_GAP_MS);
+  expect(reads).toHaveBeenCalledTimes(1);
+});
+
+it("reads after a watch's or a timer's turn ends, which no session shows", async () => {
+  let usd = 1;
+  const { reads, host, store } = await watched(() => usd);
+  host.busy(true);
+  await vi.advanceTimersByTimeAsync(5_000);
+  usd = 4;
+  host.busy(false);
+  await vi.advanceTimersByTimeAsync(SETTLE_MS - 1);
+  expect(reads).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(reads).toHaveBeenCalledTimes(2);
+  await vi.waitFor(() =>
+    expect(store.get()?.result.cost).toEqual({ value: 4, partial: false }),
+  );
+});
+
+it("reads once for a turn its session and the app both report ending", async () => {
+  const { reads, host } = await watched();
+  host.start();
+  host.busy(true);
+  await vi.advanceTimersByTimeAsync(1_000);
+  host.end();
+  host.busy(false);
+  await vi.advanceTimersByTimeAsync(SETTLE_MS);
+  expect(reads).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(TURN_GAP_MS * 3);
+  expect(reads).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  ["a turn that was running", "running"],
+  ["a whole turn", "whole"],
+  ["a watch's or a timer's turn that was running", "alone"],
+] as const)(
+  "reads %s that ended while no composer showed the total",
+  async (_what, kind) => {
+    let usd = 1;
+    const { reads, host, store, stop } = await watched(() => usd);
+    if (kind === "running") host.start();
+    if (kind === "alone") host.busy(true);
+    stop();
+    await vi.advanceTimersByTimeAsync(1_000);
+    usd = 5;
+    if (kind === "whole") host.start();
+    if (kind === "alone") host.busy(false);
+    else host.end();
+    // Back within FRESH_MS: the composer's own refresh reads nothing.
+    store.subscribe(() => {});
+    await store.refresh();
+    expect(reads).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(SETTLE_MS);
+    expect(reads).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() =>
+      expect(store.get()?.result.cost).toEqual({ value: 5, partial: false }),
+    );
+  },
+);
+
+it("reads nothing on coming back when no turn ended meanwhile", async () => {
+  const { reads, store, stop } = await watched();
+  stop();
+  await vi.advanceTimersByTimeAsync(1_000);
+  store.subscribe(() => {});
+  await store.refresh();
+  await vi.advanceTimersByTimeAsync(TURN_GAP_MS * 3);
   expect(reads).toHaveBeenCalledTimes(1);
 });
 
@@ -554,7 +716,7 @@ it("hears the sessions of a type that registers while it watches", async () => {
   const reads = vi.fn(async () => [session("s", noon, 1)]);
   const host = working(reads, { late: true });
   const store = todayStore(host.agents);
-  const stop = store.subscribe(() => {});
+  store.subscribe(() => {});
   host.register();
   await vi.waitFor(() => expect(store.get()?.agents).toBe(1));
   expect(reads).toHaveBeenCalledTimes(1);
@@ -562,8 +724,6 @@ it("hears the sessions of a type that registers while it watches", async () => {
   host.end();
   await vi.advanceTimersByTimeAsync(SETTLE_MS);
   expect(reads).toHaveBeenCalledTimes(2);
-  stop();
-  expect(host.listeners.size).toBe(0);
 });
 
 it("reads when a turn ends that was running as its type registered", async () => {
@@ -595,6 +755,32 @@ it("shows nothing it read before the usage cache was cleared", async () => {
   expect(store.get()).toBeUndefined();
   usd = 1;
   await store.refresh();
+  expect(store.get()?.result.cost).toEqual({ value: 1, partial: false });
+});
+
+it("keeps nothing a stopped read finds, even when its reader answers late", async () => {
+  const answers: ((sessions: SessionUsage[]) => void)[] = [];
+  const pixel = agent("Pixel");
+  const store = todayStore(
+    host(
+      [pixel],
+      () =>
+        new Promise<SessionUsage[]>((resolve) => {
+          answers.push(resolve);
+        }),
+    ),
+    () => noon,
+  );
+  void store.refresh();
+  await vi.waitFor(() => expect(answers).toHaveLength(1));
+  await purgeUsageCache(relayPartition(relayOrigin(pixel.relay), pixel.owner));
+  // Read again after the clear: the first read stops.
+  const reading = store.refresh();
+  await vi.waitFor(() => expect(answers).toHaveLength(2));
+  answers[0]?.([session("before the clear", noon, 9)]);
+  await Promise.resolve();
+  answers[1]?.([session("after", noon, 1)]);
+  await reading;
   expect(store.get()?.result.cost).toEqual({ value: 1, partial: false });
 });
 

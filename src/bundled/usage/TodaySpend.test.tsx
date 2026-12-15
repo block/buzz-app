@@ -85,10 +85,16 @@ it("shows today's total, and each agent's share when opened", async () => {
       name: "Estimated agent spend today: $4.28",
     }),
   );
-  const rows = within(await screen.findByRole("list", { name: "By agent" }))
-    .getAllByRole("listitem")
-    .map((row) => row.getAttribute("aria-label"));
+  const items = within(
+    await screen.findByRole("list", { name: "By agent" }),
+  ).getAllByRole("listitem");
+  const rows = items.map((row) => row.getAttribute("aria-label"));
   expect(rows).toEqual(["Pixel, $2.90", "Fizz, $1.38"]);
+  // Agents are squircles; circles are people.
+  for (const row of items)
+    expect(row.querySelector("[data-shape]")?.getAttribute("data-shape")).toBe(
+      "squircle",
+    );
   await user.click(screen.getByRole("button", { name: "Open Usage" }));
   expect(openUsage).toHaveBeenCalledOnce();
 });

@@ -127,7 +127,12 @@ export const localAgentPlugin: BundledPlugin = {
         // Today's harness usage for the Usage plugin: one request whose cost
         // the harness recorded, one priced from its tokens at list price.
         usage: async () => {
-          const at = Date.now() - 60_000;
+          // A minute ago, but never before local midnight: a run in a day's
+          // first minute still finds it today.
+          const at = Math.max(
+            new Date().setHours(0, 0, 0, 0),
+            Date.now() - 60_000,
+          );
           return [
             {
               id: "fixture-session",

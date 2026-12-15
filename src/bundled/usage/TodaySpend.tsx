@@ -89,6 +89,7 @@ export function TodaySpend({
                   alt=""
                   fallback={entry.agent.name}
                   size="small"
+                  shape="squircle"
                 />
                 <span className={styles.name}>{entry.agent.name}</span>
                 <span className={styles.spendAmount}>{shown(entry.cost)}</span>

@@ -17,10 +17,10 @@ export const BRAND_GRADIENTS = [
   {
     name: "Search & catch up",
     category: "catch-up",
-    start: "blue-9",
-    end: "cyan-9",
+    start: "paint-aqua",
+    end: "paint-azure",
     compromise:
-      "Blue to cyan separates search from the teal Communication icons.",
+      "Aqua light on blue keeps search distinct from the teal chat icons.",
   },
   {
     name: "Communication",
@@ -33,18 +33,18 @@ export const BRAND_GRADIENTS = [
   {
     name: "Documents",
     category: "docs-files",
-    start: "green-9",
-    end: "jade-9",
+    start: "paint-mist",
+    end: "paint-slate",
     compromise:
-      "Green to jade gives documents a cooler color than Work management.",
+      "A pale blue highlight keeps the slate background distinct from Agents.",
   },
   {
     name: "Work management",
     category: "productivity",
     start: "amber-9",
-    end: "flame-9",
+    end: "orange-9",
     compromise:
-      "Golden amber to Flame gives Work management a warm sunset identity.",
+      "Amber light keeps the familiar gold while orange separates it from Engineering.",
   },
   {
     name: "Agents",
@@ -65,10 +65,9 @@ export const BRAND_GRADIENTS = [
   {
     name: "Analytics",
     category: "data-insights",
-    start: "citrus-9",
-    end: "jade-9",
-    compromise:
-      "Citrus to jade separates charts from the darker green Documents icons.",
+    start: "paint-lime",
+    end: "paint-leaf",
+    compromise: "Lime light on green separates charts from Communication.",
   },
   {
     name: "Community",
@@ -81,17 +80,17 @@ export const BRAND_GRADIENTS = [
   {
     name: "Customization",
     category: "customize",
-    start: "iris-9",
-    end: "purple-9",
+    start: "paint-periwinkle",
+    end: "paint-violet",
     compromise:
-      "Iris to purple keeps customization distinct from the pink in Just for fun.",
+      "Periwinkle light on violet separates Customization from Agents.",
   },
   {
     name: "Just for fun",
     category: "agent-tools",
-    start: "purple-9",
-    end: "magenta-9",
+    start: "paint-orchid",
+    end: "paint-pink",
     compromise:
-      "Purple to the existing Magenta fill gives Just for fun a violet-to-rose identity.",
+      "Orchid light over pink distinguishes Just for fun from Community.",
   },
 ] as const;

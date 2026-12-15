@@ -335,7 +335,7 @@
 }
 
 .pluginIcon[data-branded][data-category="catch-up"] {
-  --plugin-icon-tint: hue-rotate(-8deg);
+  --plugin-icon-tint: hue-rotate(-6deg);
   --plugin-icon-gradient: var(--art-plugin-catch-up-gradient);
 }
 
@@ -346,14 +346,14 @@
 }
 
 .pluginIcon[data-branded][data-category="docs-files"] {
-  --plugin-icon-tint: hue-rotate(-66deg);
+  --plugin-icon-tint: hue-rotate(12deg) saturate(0.48);
   --plugin-icon-gradient: var(--art-plugin-docs-files-gradient);
 }
 
 .pluginIcon[data-branded][data-category="tasks-projects"],
 .pluginIcon[data-branded][data-category="other"],
 .pluginIcon[data-branded][data-category="productivity"] {
-  --plugin-icon-tint: hue-rotate(-165deg);
+  --plugin-icon-tint: hue-rotate(-155deg);
   --plugin-icon-gradient: var(--art-plugin-productivity-gradient);
 }
 
@@ -371,7 +371,7 @@
 }
 
 .pluginIcon[data-branded][data-category="data-insights"] {
-  --plugin-icon-tint: hue-rotate(-95deg);
+  --plugin-icon-tint: hue-rotate(-100deg);
   --plugin-icon-gradient: var(--art-plugin-data-insights-gradient);
 }
 
@@ -382,13 +382,13 @@
 }
 
 .pluginIcon[data-branded][data-category="customize"] {
-  --plugin-icon-tint: hue-rotate(48deg);
+  --plugin-icon-tint: hue-rotate(58deg);
   --plugin-icon-gradient: var(--art-plugin-customize-gradient);
 }
 
 .pluginIcon[data-branded][data-category="just-for-fun"],
 .pluginIcon[data-branded][data-category="agent-tools"] {
-  --plugin-icon-tint: hue-rotate(75deg);
+  --plugin-icon-tint: hue-rotate(94deg);
   --plugin-icon-gradient: var(--art-plugin-agent-tools-gradient);
 }
 

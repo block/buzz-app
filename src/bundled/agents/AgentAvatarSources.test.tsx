@@ -107,15 +107,15 @@ function faces() {
           >
             Blue face
           </button>
-          {props.seed && (
-            <button
-              type="button"
-              disabled={props.disabled}
-              onClick={() => props.choose(null)}
-            >
-              Back to picks
-            </button>
-          )}
+          {/* One element for both, as React reuses it: Animate is disabled
+              until there is something to animate. */}
+          <button
+            type="button"
+            disabled={props.disabled || !props.seed}
+            onClick={() => props.choose(null)}
+          >
+            {props.seed ? "Back to picks" : "Animate"}
+          </button>
         </>
       );
     },
@@ -552,11 +552,37 @@ it("retires a slow pick's offer that lands after a newer upload's offer and a ta
     ).toBeInTheDocument(),
   );
   expect(screen.queryByRole("button", { name: /^Use still/ })).toBeNull();
-  // The focused control went with the pick: focus moves to the source's tab.
-  expect(back).not.toBeInTheDocument();
+  // The focused control turned disabled with the pick, so focus moves to the
+  // source's tab.
+  expect(back).toBeDisabled();
   expect(document.activeElement).toBe(
     screen.getByRole("tab", { name: "Faces" }),
   );
+});
+
+it("leaves focus where the user moved it when a retired pick disables the control they left", async () => {
+  const { user, setDraw } = setup();
+  const drawing = later();
+  setDraw(() => drawing.promise as Promise<Blob>);
+  vi.mocked(readAnimatedAvatarImage).mockResolvedValue("still-only");
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  await user.click(screen.getByRole("button", { name: /Red face/ }));
+  await user.click(screen.getByRole("tab", { name: "Gloopies" }));
+  await user.upload(
+    screen.getByLabelText("Upload an image"),
+    new File(["big"], "big.webp", { type: "image/webp" }),
+  );
+  expect(
+    await screen.findByRole("button", { name: "Use still from upload" }),
+  ).toBeEnabled();
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  const back = screen.getByRole("button", { name: "Back to picks" });
+  act(() => back.focus());
+  // The user moves focus off to the page, as a click on plain text does.
+  act(() => back.blur());
+  drawing.resolve(bigWebp());
+  await waitFor(() => expect(back).toBeDisabled());
+  expect(document.activeElement).toBe(document.body);
 });
 
 it("draws a pick again when it is chosen again while a render older than an upload's offer runs", async () => {

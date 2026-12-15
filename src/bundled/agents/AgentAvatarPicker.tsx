@@ -455,13 +455,28 @@ export function AgentAvatarPicker({
   const noteFocus = (event: { target: EventTarget | null }) => {
     if (event.target instanceof Element) lastFocus.current = event.target;
   };
+  // Focus the user moves away from a control that stays usable is theirs to
+  // keep: nothing pulls it back when that control later goes. A control
+  // going or turning disabled loses focus too, and that one is restored.
+  const dropFocus = (event: { target: EventTarget | null }) => {
+    const left = event.target;
+    if (
+      left instanceof Element &&
+      left === lastFocus.current &&
+      left.isConnected &&
+      !left.matches(":disabled")
+    )
+      lastFocus.current = null;
+  };
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the listeners read only refs.
   useEffect(() => {
     const tabs = tabList.current;
-    const note = (event: FocusEvent) => {
-      if (event.target instanceof Element) lastFocus.current = event.target;
+    tabs?.addEventListener("focusin", noteFocus);
+    tabs?.addEventListener("focusout", dropFocus);
+    return () => {
+      tabs?.removeEventListener("focusin", noteFocus);
+      tabs?.removeEventListener("focusout", dropFocus);
     };
-    tabs?.addEventListener("focusin", note);
-    return () => tabs?.removeEventListener("focusin", note);
   }, []);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a Save waiting on a render stops when its source goes.
   useEffect(() => {
@@ -472,13 +487,16 @@ export function AgentAvatarPicker({
   }, [sources]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a sources or pick change may remove the focused tab or control.
   useEffect(() => {
-    // Focus on a tab or control that went away returns to the selected tab,
-    // as when a retired render clears the pick its source's controls showed.
+    // Focus on a tab or control that went away or turned disabled returns to
+    // the selected tab, as when a retired render clears the pick its source's
+    // controls showed. React may reuse the focused button as a disabled one,
+    // and a browser then drops focus to the page.
     const focused = lastFocus.current;
+    const active = document.activeElement;
     if (
       !focused ||
-      focused.isConnected ||
-      (document.activeElement && document.activeElement !== document.body)
+      (focused.isConnected && !focused.matches(":disabled")) ||
+      (active && active !== document.body && active !== focused)
     )
       return;
     lastFocus.current = null;
@@ -1629,6 +1647,7 @@ export function AgentAvatarPicker({
                 aria-label={source.title}
                 disabled={locked}
                 onFocus={noteFocus}
+                onBlur={dropFocus}
               >
                 <OwnedContribution
                   entry={source}

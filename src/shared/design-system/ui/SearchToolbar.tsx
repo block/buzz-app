@@ -8,6 +8,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
+import { flushSync } from "react-dom";
 import { MagnifyingGlassIcon } from "../icons";
 import { IconButton } from "./IconButton";
 import { SearchField } from "./SearchField";
@@ -74,8 +75,11 @@ export function SearchToolbar({
     ref,
     () => ({
       focus() {
-        // Returning from an item should focus the visible control without opening it.
-        const target = !expanded && compact ? trigger : input;
+        // A newly revealed toolbar can receive focus before ResizeObserver runs.
+        // Enable the visible control before trying to focus it.
+        const narrow = !!triggerBox.current?.offsetWidth;
+        if (narrow !== compact) flushSync(() => setCompact(narrow));
+        const target = !expanded && narrow ? trigger : input;
         target.current?.focus();
       },
     }),

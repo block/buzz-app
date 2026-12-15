@@ -1017,6 +1017,13 @@ recordedTest(
     const create = page.getByRole("button", { name: "New doc" });
     const heading = page.getByRole("heading", { name: "Docs", exact: true });
 
+    await page.getByRole("link", { name: "Connected docs plan" }).click();
+    await expect(
+      page.getByRole("article", { name: "Connected docs plan" }),
+    ).toBeVisible();
+    await backCrumb(page).click();
+    await expect(trigger).toBeFocused();
+
     await trigger.click();
     await expect(field).toBeFocused();
     await expect(views).toBeHidden();

@@ -223,7 +223,7 @@ async function list(rpc: AppServer, params: Json) {
 }
 
 /** The subagent threads `parent` spawned, and theirs. */
-async function spawned(rpc: AppServer, parent: string): Promise<Thread[]> {
+export async function spawned(rpc: AppServer, parent: string): Promise<Thread[]> {
   const children = await list(rpc, { parentThreadId: parent });
   const nested = await Promise.all(
     children.map((child) => spawned(rpc, child.id)),

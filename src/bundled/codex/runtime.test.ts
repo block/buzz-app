@@ -212,6 +212,10 @@ function fixture(
   const delayedInterruptCompletions = new Set<string>();
   /** Methods the server answers only once their promise settles. */
   const held = new Map<string, Promise<void>>();
+  /** Native subagent threads, by the thread that spawned them. */
+  const subagents = new Map<string, string[]>();
+  /** Background terminals of particular threads; others report `terminals`. */
+  const shells = new Map<string, unknown[]>();
   const toolCalls = new Map<
     number | string,
     { threadId: string | undefined; turnId: string; callId: string }
@@ -319,6 +323,15 @@ function fixture(
       if (request.method === "turn/start")
         result = { turn: { id: `turn-${starts().indexOf(request) + 1}` } };
       if (request.method === "thread/unsubscribe") result = { ...release };
+      if (request.method === "thread/list")
+        result = {
+          data: (subagents.get(params.parentThreadId as string) ?? []).map((id) => ({
+            id,
+            path: null,
+            updatedAt: 0,
+          })),
+          nextCursor: null,
+        };
       if (
         request.method === "turn/interrupt" &&
         !delayedInterruptCompletions.has(String(params.turnId))
@@ -331,7 +344,10 @@ function fixture(
           },
         });
       if (request.method === "thread/backgroundTerminals/list")
-        result = { data: terminals, nextCursor: null };
+        result = {
+          data: shells.get(params.threadId as string) ?? terminals,
+          nextCursor: null,
+        };
       if (
         request.method === "thread/backgroundTerminals/terminate" &&
         termination
@@ -858,6 +874,8 @@ function fixture(
     mcpStartup,
     delayedInterruptCompletions,
     held,
+    subagents,
+    shells,
     emit,
     emitBatch,
     publish,
@@ -1807,6 +1825,26 @@ it("keeps the shared server when a turn runs while it looks for shells", async (
   await new Promise((resolve) => setTimeout(resolve, 10));
   expect(f.process.end).not.toHaveBeenCalled();
   f.runtime.dispose();
+});
+it("keeps the shared server on its release while a subagent's shell runs", async () => {
+  const f = fixture();
+  await f.runtime.run(f.delivery("delegate a dev server"));
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  await f.complete(0, "DELEGATED");
+  await vi.waitFor(() =>
+    expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Idle"),
+  );
+  f.subagents.set("thread-1", ["child-1"]);
+  f.shells.set("child-1", [{ processId: "dev-server" }]);
+  vi.useFakeTimers();
+  try {
+    f.runtime.recycleWhenIdle();
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(f.process.end).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+    f.runtime.dispose();
+  }
 });
 it("keeps the shared server on its release while a finished turn's shell runs", async () => {
   const f = fixture([{ processId: "dev-server" }]);

@@ -157,6 +157,7 @@ import {
   type ToolReply,
 } from "./rpc";
 import { findConversation } from "./transcript";
+import { spawned } from "./usage";
 import {
   bindSession,
   inferenceBundle,
@@ -1812,9 +1813,19 @@ export class CodexRuntime {
     if (!this.recycleEnded(state) && !this.disposed)
       state.timer = setTimeout(() => void this.tryRecycle(), RECYCLE_RETRY_MS);
   }
+  /** A tracked thread's native subagents count too: one can keep a shell
+   * after its parent turn ends. */
   private async hasShells(server: Server) {
     const rpc = await server.opening;
-    for (const threadId of [...server.threads.keys()]) {
+    const tracked = [...server.threads.keys()];
+    const descendants = await Promise.all(
+      tracked.map((parent) => spawned(rpc, parent)),
+    );
+    const threads = [
+      ...tracked,
+      ...descendants.flat().map((thread) => thread.id),
+    ];
+    for (const threadId of threads) {
       const page = await rpc
         .request<{ data: unknown[] }>("thread/backgroundTerminals/list", {
           threadId,

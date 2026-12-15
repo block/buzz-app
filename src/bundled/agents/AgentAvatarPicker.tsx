@@ -134,7 +134,7 @@ export type AvatarSelection =
        * that render lands or another avatar is chosen. Present means failed,
        * whatever its text. The picker shows it while this pick is selected,
        * unless `reported`: a Save that refused with it shows it instead. */
-      failed?: { message: string; reported?: true };
+      failed?: { message: string; reported?: true; still?: File };
     };
 /** What a Save of a source's pick uploads: one image, or an animation and
  * its still, as the Upload tab takes them. */
@@ -209,6 +209,17 @@ const uploadTabLabel = "Upload image";
 const maxPickBytes = 380 * 1024;
 const pickError = "Choose a PNG, JPEG, GIF or WebP image under 380 KiB.";
 const pickSizeError = "This picture is over 380 KiB. Choose a smaller one.";
+const animateSizeError =
+  "Too large to animate. Animations can be up to 512 × 512 pixels, 3.5 MB and 64 frames at full size; smaller ones can have more frames.";
+/** A source's animation over the playback cap: Save refuses it, and the
+ * picker offers its still instead. */
+class StillOnly extends Error {
+  readonly still: File;
+  constructor(still: File) {
+    super(animateSizeError);
+    this.still = still;
+  }
+}
 const pickDecodeError = "This picture didn't open. Choose another one.";
 /** How long Save waits for a source's newest render to land and decode. */
 export const PICK_WAIT_MS = 8_000;
@@ -252,14 +263,18 @@ async function sourcePicture(image: unknown): Promise<SourcePick> {
     file,
     new AbortController().signal,
   );
-  if (parts === "still-only") throw new Error(pickSizeError);
-  const still = parts?.poster ?? file;
+  if (parts === "still-only") throw new StillOnly(file);
+  return pickOf(parts?.poster ?? file, parts ?? file);
+}
+/** A still as a preview every avatar surface displays, with what Save
+ * uploads for it, or why not. */
+async function pickOf(still: Blob, file: SourceFile): Promise<SourcePick> {
   if (!still.size || still.size > maxPickBytes) throw new Error(pickSizeError);
   const picture = await dataUrl(still);
   if (!sourceImage.test(picture)) throw new Error(pickError);
   if (!avatarSource(picture)) throw new Error(pickSizeError);
   if (!(await decodes(picture))) throw new Error(pickDecodeError);
-  return { picture, file: parts ?? file };
+  return { picture, file };
 }
 const validSeed = (seed: unknown): seed is string =>
   typeof seed === "string" && seed.length > 0 && seed.length <= 256;
@@ -338,9 +353,14 @@ export function AgentAvatarPicker({
     const now = latest.current;
     if (now.kind !== "source" || now.entry !== entry || now.render !== render)
       return;
+    const still = now.failed?.still;
     const next = {
       ...now,
-      failed: reported ? { message, reported } : { message },
+      failed: {
+        message,
+        ...(reported ? { reported } : {}),
+        ...(still ? { still } : {}),
+      },
     };
     keepPick(next);
     latest.current = next;
@@ -466,8 +486,10 @@ export function AgentAvatarPicker({
   const [error, setError] = useState<
     string | { file: File; retry(): void } | { still: File }
   >("");
+  const sourceStill =
+    selection.kind === "source" ? selection.failed?.still : undefined;
   const sourceAlert =
-    selection.kind === "source" && !selection.failed?.reported
+    selection.kind === "source" && !selection.failed?.reported && !sourceStill
       ? (selection.failed?.message ?? "")
       : "";
   const input = useRef<HTMLInputElement>(null);
@@ -880,7 +902,13 @@ export function AgentAvatarPicker({
     if (closed.current || !live().includes(entry)) return;
     const settle = (pick: SourceSelection): SourceSelection => {
       if (outcome instanceof Error)
-        return { ...pick, failed: { message: outcome.message } };
+        return {
+          ...pick,
+          failed: {
+            message: outcome.message,
+            ...(outcome instanceof StillOnly ? { still: outcome.still } : {}),
+          },
+        };
       const { failed: _failed, ...rest } = pick;
       return { ...rest, ...outcome };
     };
@@ -894,6 +922,25 @@ export function AgentAvatarPicker({
       next.failed = { ...next.failed, reported: true };
     latest.current = next;
     onChange(next);
+  };
+  /** Renders an over-cap pick again as its still, which Save then uploads. */
+  const takeSourceStill = () => {
+    const now = latest.current;
+    const still = now.kind === "source" && now.failed?.still;
+    if (now.kind !== "source" || !now.render || !still) return;
+    const { entry } = now;
+    const render: SourceRender = Object.freeze({
+      seed: now.render.seed,
+      done: prepareAvatarStill(still, new AbortController().signal)
+        .then((still) => pickOf(still, still))
+        .catch((reason: unknown) => new Error(reasonText(reason, pickError))),
+    });
+    const { failed: _failed, ...rest } = now;
+    const next: SourceSelection = { ...rest, render };
+    keepPick(next);
+    latest.current = next;
+    onChange(next);
+    void render.done.then((outcome) => land(entry, render, outcome));
   };
   const chooseFrom =
     (entry: RegisteredAgentAvatarSource, active: () => boolean) =>
@@ -945,7 +992,11 @@ export function AgentAvatarPicker({
         done: Promise.resolve()
           .then(() => entry.image(seed))
           .then(sourcePicture)
-          .catch((reason: unknown) => new Error(reasonText(reason, pickError))),
+          .catch((reason: unknown) =>
+            reason instanceof StillOnly
+              ? reason
+              : new Error(reasonText(reason, pickError)),
+          ),
       });
       // The seed is the pick at once; its picture follows when it lands.
       const next: SourceSelection = {
@@ -1075,7 +1126,12 @@ export function AgentAvatarPicker({
                           ? // Back on its tab, a failed pick says why again.
                             {
                               ...kept,
-                              failed: { message: kept.failed.message },
+                              failed: {
+                                message: kept.failed.message,
+                                ...(kept.failed.still
+                                  ? { still: kept.failed.still }
+                                  : {}),
+                              },
                             }
                           : kept
                         : { kind: "source", entry: picked, picture: "" }),
@@ -1430,18 +1486,17 @@ export function AgentAvatarPicker({
             Uploading image…
           </p>
         )}
-        {typeof error !== "string" ? (
-          "still" in error ? (
+        {typeof error !== "string" || sourceStill ? (
+          typeof error === "string" || "still" in error ? (
             <div className="flex flex-wrap items-center gap-2">
               <p role="status" className="m-0 text-body-sm text-secondary">
-                Too large to animate. Animations can be up to 512 × 512 pixels,
-                3.5 MB and 64 frames at full size; smaller ones can have more
-                frames.
+                {animateSizeError}
               </p>
               <Button
                 size="sm"
                 disabled={locked}
                 onClick={() => {
+                  if (typeof error === "string") return takeSourceStill();
                   focusUpload.current = true;
                   void upload(error.still, true);
                 }}

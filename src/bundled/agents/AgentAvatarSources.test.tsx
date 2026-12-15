@@ -20,6 +20,7 @@ import type {
   RegisteredAgentAvatarSource,
 } from "../../features/agents/service";
 import {
+  prepareAvatarStill,
   readAnimatedAvatarImage,
   uploadAnimatedAvatar,
   uploadAvatar,
@@ -34,6 +35,7 @@ import {
 vi.mock("../../features/profiles/avatar-upload", async (actual) => ({
   ...(await actual<typeof import("../../features/profiles/avatar-upload")>()),
   readAnimatedAvatarImage: vi.fn(),
+  prepareAvatarStill: vi.fn(),
   uploadAvatar: vi.fn(),
   uploadAnimatedAvatar: vi.fn(),
 }));
@@ -44,6 +46,7 @@ afterEach(() => {
   vi.mocked(uploadAvatar).mockReset();
   vi.mocked(uploadAnimatedAvatar).mockReset();
   vi.mocked(readAnimatedAvatarImage).mockReset();
+  vi.mocked(prepareAvatarStill).mockReset();
 });
 
 const picture = "https://images.example/current.png";
@@ -244,6 +247,36 @@ it.each(["Blob", "data URL"])(
     expect(uploadAvatar).not.toHaveBeenCalled();
   },
 );
+
+it("offers a source's over-cap animation as its still, saved only once chosen", async () => {
+  const { agents, user, save, setDraw } = setup();
+  setDraw(
+    async () =>
+      new Blob([new Uint8Array(4 * 1024 * 1024)], { type: "image/webp" }),
+  );
+  vi.mocked(readAnimatedAvatarImage).mockResolvedValue("still-only");
+  vi.mocked(prepareAvatarStill).mockResolvedValue(
+    new File(["still"], "avatar.png", { type: "image/png" }),
+  );
+  vi.mocked(uploadAvatar).mockResolvedValueOnce("https://images.example/still");
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  await user.click(screen.getByRole("button", { name: /Red face/ }));
+  expect(await screen.findByText(/Too large to animate/)).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Use still picture" }));
+  await waitFor(() => expect(showing("still")).not.toBeNull());
+  // Taking the still saves nothing yet.
+  expect(uploadAvatar).not.toHaveBeenCalled();
+  expect(screen.queryByText(/Too large to animate/)).toBeNull();
+  await user.click(save());
+  await waitFor(() =>
+    expect(agents.save).toHaveBeenCalledExactlyOnceWith("a".repeat(64), {
+      picture: "https://images.example/still",
+    }),
+  );
+  const [file] = vi.mocked(uploadAvatar).mock.calls[0] ?? [];
+  expect(await file?.text()).toBe("still");
+  expect(uploadAnimatedAvatar).not.toHaveBeenCalled();
+});
 
 it("leaves the avatar unchanged on a source's tab until it picks", async () => {
   const { user, save } = setup();

@@ -1,3 +1,8 @@
+import {
+  EveryoneComposer,
+  EveryoneAvatar,
+  matchesEveryone,
+} from "../../features/messages/everyone-composer";
 import { useProfileGeneration } from "../../features/relay/react";
 import { TeamMentionAvatars } from "./TeamMentionAvatars";
 import {
@@ -65,8 +70,10 @@ export function MentionPicker({
   /** Return typing to the draft when the agent menu closes. */
   focusDraft?: ComposerToolProps["focus"];
 }) {
+  const everyone = useContext(EveryoneComposer);
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const everyoneShown = everyone && matchesEveryone(search);
   const [error, setError] = useState<string>();
   const trigger = useRef<HTMLButtonElement>(null);
   const controls = useRef<HTMLFieldSetElement>(null);
@@ -175,12 +182,15 @@ export function MentionPicker({
   const personKey = (pubkey: string) => `person:${pubkey}`;
   const teamKey = (id: string) => `team:${id}`;
   type Row =
+    | { everyone: true }
     | { choice: (typeof candidates)[number] }
     | { team: (typeof teams.choices)[number] };
   const rowKey = (row: Row) =>
-    "team" in row
-      ? teamKey(row.team.id)
-      : personKey(row.choice.recipient.pubkey);
+    "everyone" in row
+      ? "channel:everyone"
+      : "team" in row
+        ? teamKey(row.team.id)
+        : personKey(row.choice.recipient.pubkey);
   // Agents addressed at opening stay first while browsing the agent menu;
   // saved teams take their ranked place among the rest.
   let lead = 0;
@@ -199,6 +209,7 @@ export function MentionPicker({
       search,
     ),
   ];
+
   // Shown rows never move for one search (README section 6): later rows,
   // such as teams that load after the choices, are added below them.
   // A search with no rows drops the kept order, so returning to an earlier
@@ -219,18 +230,34 @@ export function MentionPicker({
     setOrder({ session, key: orderKey, ids });
   const byRow = new Map(ranked.map((row) => [rowKey(row), row]));
   const rows = ids.flatMap((id) => byRow.get(id) ?? []);
+  // This channel-wide action never joins the pinned people/team order.
+  if (everyoneShown) rows.push({ everyone: true });
+  const everyonePending = model.pending || model.directory.loading;
   // Highlight follows the shown order, including addressed-first rows.
   // The highlight skips rows that cannot be chosen, as the arrow keys did.
   const highlight = useSearchHighlight({
     query: search,
+    followFirst: true,
+    passOver: (key) =>
+      key === "channel:everyone" &&
+      !!(everyonePending || model.missingNames || model.directory.error),
     keys: disabled
       ? []
       : rows
-          .filter((row) =>
-            "team" in row ? !row.team.disabled : !row.choice.disabled,
+          .filter(
+            (row) =>
+              "everyone" in row ||
+              ("team" in row ? !row.team.disabled : !row.choice.disabled),
           )
           .map(rowKey),
     onChoose: (key) => {
+      if (key === "channel:everyone") {
+        if (!everyonePending && !everyone?.disabled && everyone?.insert()) {
+          accepted.current = true;
+          setOpen(false);
+        }
+        return;
+      }
       const person = candidates.find(
         (choice) => personKey(choice.recipient.pubkey) === key,
       );
@@ -484,6 +511,47 @@ export function MentionPicker({
               {...highlight.listProps}
             >
               {rows.map((row) => {
+                if ("everyone" in row)
+                  return (
+                    <NavigationItem
+                      key="channel:everyone"
+                      variant="option"
+                      {...highlight.rowProps("channel:everyone")}
+                      onKeyDown={(event) => {
+                        if (event.key === " ") {
+                          event.preventDefault();
+                          return;
+                        }
+                        highlight.rowProps("channel:everyone").onKeyDown(event);
+                      }}
+                      selected={highlight.active === "channel:everyone"}
+                      aria-disabled={everyonePending || !!everyone?.disabled}
+                      multiline
+                      aria-current={false}
+                      label={
+                        <span className="flex flex-col whitespace-normal">
+                          <span>@everyone</span>
+                          <small className="text-caption text-subtle">
+                            {everyone?.disabled ??
+                              (everyonePending
+                                ? "Loading recipients…"
+                                : everyone?.detail)}
+                          </small>
+                        </span>
+                      }
+                      icon={<EveryoneAvatar />}
+                      onClick={() => {
+                        if (
+                          !everyonePending &&
+                          !everyone?.disabled &&
+                          everyone?.insert()
+                        ) {
+                          accepted.current = true;
+                          setOpen(false);
+                        }
+                      }}
+                    />
+                  );
                 if ("team" in row) return teamRow(row.team);
                 const {
                   recipient,
@@ -595,9 +663,10 @@ export function MentionPicker({
                   />
                 );
               })}
-              {members && !candidates.length && !teams.choices.length && (
-                <p>No matching channel members.</p>
-              )}
+              {members &&
+                !candidates.length &&
+                !teams.choices.length &&
+                !everyoneShown && <p>No matching channel members.</p>}
               {audience?.named && (
                 <p className="text-caption text-subtle">
                   Your message tags{" "}

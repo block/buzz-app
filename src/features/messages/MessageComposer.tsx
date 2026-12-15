@@ -5807,6 +5807,9 @@ function Composer({
                 <ComposerTools
                   registry={extensions.tools}
                   placement="send"
+                  {...(canAttach && !replyHeld
+                    ? { capture: voiceCommands.capture }
+                    : {})}
                   session={session}
                   scope={scope}
                   channelId={channelId}

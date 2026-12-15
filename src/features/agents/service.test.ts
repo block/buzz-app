@@ -22464,7 +22464,7 @@ it("refuses Remove unreadable when the record was repaired while the removal wai
     attention: { "interest/other": { type: "interest", instructions: "Hi." } },
   });
   try {
-    await publishEntered.promise;
+    await Promise.race([publishEntered.promise, saving]);
     // The owner confirms removing the unreadable record it was shown; then
     // another member repairs it, and the live view shows that, while the
     // removal waits its turn.
@@ -22485,7 +22485,7 @@ it("refuses Remove unreadable when the record was repaired while the removal wai
   } finally {
     gate.resolve();
     writer.publish = publish;
-    await saving;
+    await saving.catch(() => {});
   }
 });
 
@@ -22531,15 +22531,19 @@ it("runs nothing from a relay set dropped while it waited to be applied", async 
     attention: { "watch/chat": chat["watch/chat"] },
   });
   try {
-    await publishEntered.promise;
-    // A new set waits behind it, then access may have changed.
-    await f.seed("interest/other", { type: "interest", instructions: "Hey." });
-    // Decoding includes async hashes. Wait for delivery of this set, which
-    // queues its application behind the held owner write, before dropping it.
+    await Promise.race([publishEntered.promise, saving]);
+    // Inspect private relayAttention/changes: a dropped apply has no observable
+    // effect, and a public no-op save would read fresh and copy interest/other in.
     const pending = f.service as unknown as {
       relayAttention: Map<string, { relay: RelayAttention }>;
       changes: Map<string, Promise<unknown>>;
     };
+    const held = pending.changes.get(bot);
+    expect(held).toBeDefined();
+    // A new set waits behind it, then access may have changed.
+    await f.seed("interest/other", { type: "interest", instructions: "Hey." });
+    // Decoding includes async hashes. Wait for delivery of this set, which
+    // queues its application behind the held owner write, before dropping it.
     const relay = pending.relayAttention.get(bot)?.relay;
     assert(relay);
     await vi.waitFor(() =>
@@ -22547,6 +22551,7 @@ it("runs nothing from a relay set dropped while it waited to be applied", async 
     );
     const applied = pending.changes.get(bot);
     expect(applied).toBeDefined();
+    expect(applied).not.toBe(held);
     f.resync();
     expect(f.service.find(bot)?.attentionEnabled).toBe(false);
     gate.resolve();
@@ -22559,7 +22564,7 @@ it("runs nothing from a relay set dropped while it waited to be applied", async 
   } finally {
     gate.resolve();
     writer.publish = publish;
-    await saving;
+    await saving.catch(() => {});
   }
 });
 

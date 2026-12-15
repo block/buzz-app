@@ -543,24 +543,21 @@ export function createMessages(
       throw new Error(
         "This message contains an attachment that can’t be forwarded. Copy its link instead.",
       );
-    // The note's own custom emoji come first: a reader keeps the first tag
-    // for a shortcode, and the quote reads its emoji from the snapshot. Every
-    // shortcode in the note counts, so one it can't resolve stays text.
-    const noteEmoji = resolveEmoji ? emojiTags(note) : [];
-    const noteCodes = new Set(referencedEmoji(note));
+    const content = forwardBody(snapshot, note);
     const event = {
       kind: 9,
-      content: forwardBody(snapshot, note),
+      content,
       tags: [
         ["h", channelId],
         forwardTag(snapshot),
         ...mentionTags(channelId, withDmAgents(channelId, [])),
         ...mediaTags,
-        ...noteEmoji,
-        ...(snapshot.emoji ?? [])
-          .filter(({ shortcode }) => !noteCodes.has(shortcode.toLowerCase()))
-          .map(({ shortcode, url }) => ["emoji", shortcode, url]),
-        ...signedMessageTokenTags(),
+        ...(snapshot.emoji ?? []).map(({ shortcode, url }) => [
+          "emoji",
+          shortcode,
+          url,
+        ]),
+        ...signedMessageTokenTags(content),
       ],
     };
     // Reserve the outbox's client-id and millisecond tags as well.
@@ -592,7 +589,7 @@ export function createMessages(
         ...pickTags(channelId, mentions, picks),
         ...emojiTags(content),
         ...message.tags,
-        ...signedMessageTokenTags(),
+        ...signedMessageTokenTags(text(message.content)),
       ],
     };
   };
@@ -638,7 +635,7 @@ export function createMessages(
         ...(mediaTarget ? [[MEDIA_TARGET_TAG, mediaTarget]] : []),
         ...emojiTags(content),
         ...message.tags,
-        ...signedMessageTokenTags(),
+        ...signedMessageTokenTags(text(message.content)),
       ],
     };
   };

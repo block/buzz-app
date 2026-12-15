@@ -134,3 +134,19 @@ test("previews a source's animation as a still and saves it animated", async ({
     /\/media\/[0-9a-f]{64}#buzz-anim=https%3A%2F%2F.+%2Fmedia%2F[0-9a-f]{64}$/,
   );
 });
+
+// The recorded walkthrough skips the Back step; it is covered here.
+test("a chosen animation can be taken back and chosen again", async ({
+  page,
+}) => {
+  await page.goto("/tests/fixtures/agent-avatar-picker.html?creator");
+  await page.getByRole("tab", { name: "Creator", exact: true }).click();
+  await page.getByRole("button", { name: "Design 1" }).click();
+  await page.getByRole("button", { name: "Animate" }).click();
+  await page.getByRole("button", { name: "Use animation" }).click();
+  await expect(page.getByRole("img", { name: "Chosen design" })).toBeVisible();
+  await page.getByRole("button", { name: "Back to picks" }).click();
+  await page.getByRole("button", { name: "Animate" }).click();
+  await page.getByRole("button", { name: "Use animation" }).click();
+  await expect(page.getByRole("img", { name: "Chosen design" })).toBeVisible();
+});

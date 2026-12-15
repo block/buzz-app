@@ -47,6 +47,10 @@ test("walks a creator source from prompt to an animated avatar in use", async ({
   });
 
   await page.goto("/tests/fixtures/agent-avatar-picker.html?creator");
+  // Zoom in so the card and the preview read well at video size.
+  await page.evaluate(() => {
+    document.documentElement.style.zoom = "1.5";
+  });
   await page.getByRole("tab", { name: "Creator", exact: true }).click();
   await page
     .getByRole("textbox", { name: "Describe your avatar" })
@@ -70,10 +74,8 @@ test("walks a creator source from prompt to an animated avatar in use", async ({
 
   await page.getByRole("button", { name: "Use animation" }).click();
   await expect(page.getByRole("img", { name: "Chosen design" })).toBeVisible();
-  await page.getByRole("button", { name: "Back to picks" }).click();
-  await page.getByRole("button", { name: "Animate" }).click();
-  await page.getByRole("button", { name: "Use animation" }).click();
-  await expect(page.getByRole("img", { name: "Chosen design" })).toBeVisible();
+  // Hold the confirmation so a viewer can read it before Save.
+  await page.evaluate(() => new Promise((r) => setTimeout(r, 2500)));
 
   await page.getByRole("button", { name: "Save", exact: true }).click();
   // The real agent card plays the saved animation once it is on screen.
@@ -84,4 +86,6 @@ test("walks a creator source from prompt to an animated avatar in use", async ({
   await expect(portrait).toBeVisible();
   await expect.poll(() => frames(portrait)).toBeGreaterThan(3);
   await page.screenshot({ path: test.info().outputPath("4-in-use.png") });
+  // Keep the saved card on screen, still moving, before the clip ends.
+  await page.evaluate(() => new Promise((r) => setTimeout(r, 3000)));
 });

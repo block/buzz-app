@@ -989,6 +989,19 @@ it("asks before another Settings section hides unsaved profile edits", async () 
   );
   await answer("Keep editing");
   stillEditing();
+  // Focus returns to the section that was chosen, and Escape keeps editing
+  // without closing Settings.
+  const notifications = within(settings).getByRole("button", {
+    name: "Notifications",
+  });
+  expect(notifications).toHaveFocus();
+  await user.click(notifications);
+  await screen.findByRole("alertdialog", { name: "Discard changes?" });
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(prompt()).toBeNull());
+  expect(settings).toBeInTheDocument();
+  stillEditing();
+  expect(notifications).toHaveFocus();
   act(() => current.navigation.back());
   await answer("Keep editing");
   stillEditing();

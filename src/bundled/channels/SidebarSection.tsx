@@ -507,7 +507,6 @@ export function SidebarSection({
   );
   // The side window shows only the sections moved into it.
   if (secondaryWindow ? !inSide : moved) return null;
-  const sized = heightScope;
   return (
     <SidebarCardFrame
       sectionKey={sectionKey}
@@ -576,8 +575,13 @@ export function SidebarSection({
           // Tiles keep the list's size, rounded up to fill their last row.
           <div className={styles.cardTiles} data-card-display="icons">
             <SidebarCardDisplayContext.Provider value="icons">
-              {sized ? (
-                <ResizableRows scope={sized} card={sectionKey} label={title}>
+              {heightScope ? (
+                <ResizableRows
+                  scope={heightScope}
+                  card={sectionKey}
+                  label={title}
+                  windowable={false}
+                >
                   {children}
                 </ResizableRows>
               ) : (
@@ -585,15 +589,20 @@ export function SidebarSection({
               )}
             </SidebarCardDisplayContext.Provider>
           </div>
-        ) : sized ? (
-          <ResizableRows scope={sized} card={sectionKey} label={title}>
+        ) : heightScope ? (
+          <ResizableRows
+            scope={heightScope}
+            card={sectionKey}
+            label={title}
+            windowable={sectionKey !== "solo"}
+          >
             {children}
           </ResizableRows>
         ) : (
           <div>{children}</div>
         )}
       </div>
-      {sized && open && (
+      {heightScope && open && (
         <SidebarSectionSubnav
           card={sectionKey}
           title={title}
@@ -620,11 +629,13 @@ function ResizableRows({
   scope,
   card,
   label,
+  windowable = false,
   children,
 }: {
   scope: string;
   card: string;
   label: string;
+  windowable?: boolean;
   children: ReactNode;
 }) {
   const [size, resize, toggle, tidy] = useSidebarCardSize(scope, card);
@@ -638,6 +649,7 @@ function ResizableRows({
       tidy={tidy}
       onSeeMore={subnav && ((opener) => subnav.show(card, opener))}
       away={subnav?.card === card}
+      windowable={windowable}
     >
       {children}
     </SidebarCardResize>

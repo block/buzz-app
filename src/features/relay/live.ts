@@ -610,6 +610,8 @@ export function subscribeRelayTraffic(
   // A `check` waiting for a probe answer, and when a probe was last answered.
   // Only a probe answer proves the socket: other frames may predate a sleep.
   let checkDeadline: ReturnType<typeof setTimeout> | undefined;
+  /** A check a relay cooldown postponed: no probe's answer ends it. */
+  let checkDelay: ReturnType<typeof setTimeout> | undefined;
   let answeredAt = 0;
   let unresponsive: ((reason: string) => void) | undefined;
   // A policy close (1008) gets one fresh-evidence reconnect; only NIP-42
@@ -829,7 +831,12 @@ export function subscribeRelayTraffic(
         routes: freezeArray([...next.values()]),
         ...(connectionError ? { error: connectionError } : {}),
         ...(federated ? { federated: true as const } : {}),
-        ...(checkDeadline ? { checking: true as const } : {}),
+        // A renewal's replacement socket is unproven until it authenticates.
+        ...(checkDeadline ||
+        checkDelay ||
+        (renewing && connection === "connecting")
+          ? { checking: true as const }
+          : {}),
       }),
     );
     // A history replay that ended without its EOSE (it failed, stopped or no
@@ -1683,6 +1690,8 @@ export function subscribeRelayTraffic(
     clearTimeout(deadline);
     clearTimeout(checkDeadline);
     checkDeadline = undefined;
+    clearTimeout(checkDelay);
+    checkDelay = undefined;
     for (const route of routes.values()) clearTimeout(route.deadline);
     awaitingReplay.clear();
     replayQueue.clear();
@@ -2734,14 +2743,14 @@ export function subscribeRelayTraffic(
     },
     check(network = false) {
       // A socket not yet admitted has its own deadline.
-      if (closed || !authenticated || checkDeadline) return;
+      if (closed || !authenticated || checkDeadline || checkDelay) return;
       if (!network && Date.now() - answeredAt < LIVE_CHECK_FRESH_MS) return;
       // A cooldown forbids the probe, not the doubt: the socket stays
       // unproven (`checking`) until the cooldown lets it ask.
       const delay = admission.delay();
       if (delay > 0) {
-        checkDeadline = setTimeout(() => {
-          checkDeadline = undefined;
+        checkDelay = setTimeout(() => {
+          checkDelay = undefined;
           live.check?.(true);
         }, delay);
         notify();

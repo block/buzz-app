@@ -1416,6 +1416,38 @@ it("replaces a socket that looks open but does not answer a wake check", async (
   expect(vi.getTimerCount()).toBe(0);
 });
 
+it("keeps a cooldown's check waiting when an earlier probe answers", async () => {
+  vi.useFakeTimers();
+  const admission = createLiveAdmission();
+  const h = setup(["a"], admission);
+  try {
+    await h.first.auth();
+    for (const [, id] of h.first.requests())
+      await h.first.receive(["EOSE", id]);
+    // A minute of silence leaves a probe outstanding.
+    h.first.silent = true;
+    await vi.advanceTimersByTimeAsync(120_000);
+    const [earlier] = h.first.probes();
+    assert.exists(earlier);
+    h.first.silent = false;
+    admission.pause(10);
+    h.owner.check?.(true);
+    expect(h.callbacks.state.mock.lastCall?.[0].checking).toBe(true);
+    // The earlier probe's answer is no answer to the check still to come.
+    await h.first.receive(["EOSE", earlier[1]]);
+    expect(h.callbacks.state.mock.lastCall?.[0].checking).toBe(true);
+    expect(h.first.probes()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(h.first.probes()).toHaveLength(2);
+    await vi.waitFor(() =>
+      expect(h.callbacks.state.mock.lastCall?.[0].checking).toBeUndefined(),
+    );
+  } finally {
+    h.owner.dispose();
+  }
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it("keeps a socket that answers a wake check, and skips one it just heard", async () => {
   vi.useFakeTimers();
   const admission = createLiveAdmission();
@@ -6492,7 +6524,13 @@ it("keeps a planned renewal connected and skips catch-up for carried routes", as
     renew(h.first);
     const second = h.sockets[1];
     assert.exists(second);
+    // Still shown connected, but unproven until the replacement authenticates.
+    expect(h.callbacks.state.mock.lastCall?.[0]).toMatchObject({
+      status: "connected",
+      checking: true,
+    });
     await second.auth();
+    expect(h.callbacks.state.mock.lastCall?.[0].checking).toBeUndefined();
     await vi.advanceTimersByTimeAsync(750);
     const batch = second.requests().find((r) => scopeOf(r).includes("a"));
     assert.exists(batch);

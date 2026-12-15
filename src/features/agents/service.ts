@@ -907,6 +907,8 @@ export class AgentsService extends Service implements Agents {
   private state: AgentsSnapshot;
   /** By origin, so each agent listens in its own community, selected or not. */
   private bound = new Map<string, Bound>();
+  /** True on the first call after the machine slept. */
+  private woke = wakeGap();
   /** Agents whose community a reload made ready, with that session, until
    * their first wait sees its gateway access check answer or time out. */
   private reloaded = new Map<AgentKey, RelaySession>();
@@ -1224,6 +1226,8 @@ export class AgentsService extends Service implements Agents {
       ready: (key) => this.ready(key),
       reloading: (key) => this.reloading(key),
       online: (agent) => {
+        // A save or a turn ending can drain before the tick sees the sleep.
+        this.probeAfterSleep();
         const live = this.bindingOf(agent)?.session.live.snapshot();
         return live?.status === "connected" && !live.checking;
       },
@@ -1947,11 +1951,9 @@ export class AgentsService extends Service implements Agents {
       // Wakes each runner, which starts any timer that is due. After a sleep,
       // each live socket must answer a probe first (`online`), whichever of
       // this tick and the relay's own wake tick runs first.
-      const woke = wakeGap();
+      this.woke = wakeGap();
       const tick = setInterval(() => {
-        if (woke())
-          for (const { binding } of this.bound.values())
-            binding?.session.checkLive();
+        this.probeAfterSleep();
         runnersOf(this).tick();
         this.reconnect();
         this.announce();
@@ -8196,34 +8198,58 @@ export class AgentsService extends Service implements Agents {
       (snapshot.status !== "error" || !!snapshot.retrying)
     );
   }
-  /** The agent, while its community's session is live to run it in. */
   /** Asks the agent's live socket to prove itself now, even if a probe
    * answered moments ago, and resolves once it is connected and answered, or
-   * rejects when `signal` aborts. */
+   * rejects when `signal` aborts. Across an in-place reload it follows the
+   * replacement session; with no session, and no reload to bring one, it
+   * rejects. */
   private recheck(agent: Agent, signal: AbortSignal) {
-    const session = this.bindingOf(agent)?.session;
-    if (!session) return Promise.resolve();
+    const origin = originOf(agent.relay);
+    const relay = origin ? this.bound.get(origin)?.relay : undefined;
     return new Promise<void>((resolve, reject) => {
-      const online = () => {
-        const live = session.live.snapshot();
-        return live.status === "connected" && !live.checking;
-      };
+      let session: RelaySession | undefined;
+      let stopLive: (() => void) | undefined;
+      let done = false;
       const end = (settle: () => void) => {
-        stop();
+        if (done) return;
+        done = true;
+        stopLive?.();
+        stopRelay?.();
         signal.removeEventListener("abort", aborted);
         settle();
       };
       const aborted = () => end(() => reject(signal.reason));
-      // Subscribed first, so an answer that comes at once is not missed.
-      const stop = session.live.subscribe(() => {
-        if (online()) end(resolve);
-      });
+      const update = () => {
+        const next = this.bindingOf(agent)?.session;
+        if (!next) {
+          if (!this.reloading(agent.key))
+            end(() => reject(new Error("No live session to recheck")));
+          return;
+        }
+        if (next !== session) {
+          stopLive?.();
+          session = next;
+          // Subscribed first, so an answer that comes at once is not missed.
+          stopLive = next.live.subscribe(update);
+          next.checkLive(true);
+        }
+        const live = next.live.snapshot();
+        if (live.status === "connected" && !live.checking) end(resolve);
+      };
+      // Runs after the community's own listener rebinds it.
+      const stopRelay = relay?.subscribe(update);
       if (signal.aborted) return aborted();
       signal.addEventListener("abort", aborted, { once: true });
-      session.checkLive(true);
-      if (online()) end(resolve);
+      update();
     });
   }
+  /** Sends each live socket a probe on the first call after a sleep. */
+  private probeAfterSleep() {
+    if (this.woke())
+      for (const { binding } of this.bound.values())
+        binding?.session.checkLive();
+  }
+  /** The agent, while its community's session is live to run it in. */
   private ready(key: AgentKey) {
     const agent = this.agent(key);
     return agent && this.bindingOf(agent) ? agent : undefined;

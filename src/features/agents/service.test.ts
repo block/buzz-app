@@ -24814,6 +24814,22 @@ describe("a timer turn that fails before it starts", () => {
       expect(run).not.toHaveBeenCalled();
     });
 
+    it("follows an in-place reload to its replacement session", async () => {
+      const { run, live, reload, connect, session } = await failOnce();
+      reload();
+      // The reloading session's answer proves nothing about its replacement.
+      live({ checking: false });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(run).not.toHaveBeenCalled();
+      vi.mocked(session.checkLive).mockClear();
+      connect(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(session.checkLive).toHaveBeenCalledWith(true);
+      expect(run).not.toHaveBeenCalled();
+      live({ checking: false });
+      await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+    });
+
     it("does not run when the timer is removed while it waits", async () => {
       const { service, run, native, live } = await failOnce();
       await service.save(bot, { attention: { "watch/weekly": null } });
@@ -24877,6 +24893,23 @@ describe("a due timer after the machine sleeps", () => {
 
   it("waits for the socket to answer its probe", async () => {
     const { run, live } = await asleep();
+    live({ checking: false });
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+  });
+
+  it("waits for the probe when a save drains it before any tick", async () => {
+    const { service, run, live, session } = await setup();
+    await service.create({ type: "example/echo", name: "Echo" });
+    await service.save(bot, {
+      attentionEnabled: true,
+      attention: { "watch/weekly": weekly },
+    });
+    vi.setSystemTime(Date.now() + 120_000);
+    await service.save(bot, { attentionEnabled: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.checkLive).toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+    expect(service.find(bot)?.timers["watch/weekly"]?.used ?? 0).toBe(0);
     live({ checking: false });
     await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
   });

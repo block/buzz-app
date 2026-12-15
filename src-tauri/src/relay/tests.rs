@@ -2666,6 +2666,23 @@ fn assert_strict(event: &serde_json::Value, verb: &str, server: &str) {
 }
 
 /// A whole, cacheable image read with no channel.
+/// `url`'s request as the webview sends it: a 30-byte `Range` and `query`,
+/// parsed by `media_request`, then pointed at `url`'s local server.
+fn ranged_request(url: &Url, query: &str) -> MediaRequest {
+    let file = url.path_segments().unwrap().next_back().unwrap();
+    let target = format!("https://relay.test/media/{file}");
+    let encoded =
+        percent_encoding::utf8_percent_encode(&target, percent_encoding::NON_ALPHANUMERIC);
+    let request = tauri::http::Request::get(format!("buzz-media://localhost/{encoded}{query}"))
+        .header("range", "bytes=0-29")
+        .body(Vec::new())
+        .unwrap();
+    let mut request = media_request(&request).unwrap();
+    // Use the local server after validating the request against an HTTPS relay URL.
+    request.url = url.clone();
+    request
+}
+
 fn image(url: Url, original: Option<Url>) -> MediaRequest {
     MediaRequest {
         url,
@@ -3248,17 +3265,15 @@ async fn range_ignoring_upstreams_send_an_avatar_check_only_its_animation_budget
     let dir = tempfile::tempdir().unwrap();
     let cache = MediaCache::new(Some(dir.path().into()));
     let host = IdentityHost::fixture();
-    // A served read is 200, or 206 once the cache holds the blob.
-    let status = |read: std::result::Result<tauri::http::Response<Vec<u8>>, u16>| match read
-        .map_or_else(|status| status, |response| response.status().as_u16())
-    {
-        206 => 200,
-        status => status,
+    let status = |read: std::result::Result<tauri::http::Response<Vec<u8>>, u16>| {
+        read.map_or_else(|status| status, |response| response.status().as_u16())
     };
-    for (name, length, kind, check) in [
-        ("1", cap, "Content-Type: image/webp\r\n", 200),
-        ("2", cap + 1, "Content-Type: image/webp\r\n", 413),
-        ("3", cap + 1, "", 413),
+    // A check within budget saves the whole image, so the next cacheable read
+    // is served from the cache as a 206; a refused one saves nothing.
+    for (name, length, kind, check, after) in [
+        ("1", cap, "Content-Type: image/webp\r\n", 200, 206),
+        ("2", cap + 1, "Content-Type: image/webp\r\n", 413, 200),
+        ("3", cap + 1, "", 413, 200),
     ] {
         let response = String::from_utf8_lossy(&media_response(
             "200 OK",
@@ -3272,20 +3287,16 @@ async fn range_ignoring_upstreams_send_an_avatar_check_only_its_animation_budget
         let url = base
             .join(&format!("/media/{}.webp", name.repeat(64)))
             .unwrap();
-        for (cacheable, probe, expected) in [
-            (true, true, check),
-            (false, true, check),
-            (true, false, 200),
-            (false, false, 200),
+        for (query, expected) in [
+            ("?probe=avatar", check),
+            ("?probe=avatar&cache=no-store", check),
+            ("", after),
+            ("?cache=no-store", 200),
         ] {
-            let request = MediaRequest {
-                range: Some((0, 29)),
-                cacheable,
-                probe,
-                ..image(url.clone(), None)
-            };
+            let request = ranged_request(&url, query);
+            assert_eq!(request.probe, query.contains("probe=avatar"));
             let read = serve_media_request(&cache, &host, None, request).await;
-            assert_eq!(status(read), expected, "{name} {cacheable} {probe}");
+            assert_eq!(status(read), expected, "{name} {query}");
         }
     }
 }
@@ -3307,12 +3318,8 @@ async fn an_avatar_check_refuses_a_whole_video_past_its_budget_without_spooling(
         .join(&format!("/media/{}.mp4", "7".repeat(64)))
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let request = MediaRequest {
-        range: Some((0, 29)),
-        cacheable: false,
-        probe: true,
-        ..image(url.clone(), None)
-    };
+    let request = ranged_request(&url, "?probe=avatar&cache=no-store");
+    assert!(request.probe && !request.cacheable);
     let read = serve_media_request(
         &MediaCache::new(Some(dir.path().into())),
         &IdentityHost::fixture(),

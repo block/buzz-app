@@ -1888,7 +1888,14 @@ export class ClaudeRuntime {
     if (this.titled.has(once)) return;
     this.titled.add(once);
     let settled: Settled | undefined;
-    const ended = done.then((result) => (settled = result));
+    // Cancels a read still waiting on the host when the turn ends, so a
+    // failed turn frees the chat for a retry at once.
+    const over = new AbortController();
+    const ended = done.then((result) => {
+      settled = result;
+      over.abort();
+      return result;
+    });
     // Waits `ms`, or less when the turn ends first.
     const pause = (ms: number) =>
       new Promise<void>((resolve) => {
@@ -1915,10 +1922,13 @@ export class ClaudeRuntime {
       await pause(wait);
       if (settled || this.disposed) break;
       try {
-        const title = await read(AbortSignal.timeout(30_000));
+        const title = await read(
+          AbortSignal.any([over.signal, AbortSignal.timeout(30_000)]),
+        );
         if (title) return named(title);
       } catch (error) {
-        console.warn("Claude could not read its session title", error);
+        if (!settled)
+          console.warn("Claude could not read its session title", error);
       }
     }
     if (!(await ended).ok) {

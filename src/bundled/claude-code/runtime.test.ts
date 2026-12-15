@@ -3877,7 +3877,8 @@ it("offers Claude's title for a Solo chat while its first turn is still running,
   }
 });
 
-it("a failed first Solo chat turn releases naming so a successful retry can offer Claude's title", async () => {
+it("a failed first Solo chat turn releases naming so a successful retry can offer Claude's title, even while a title read waits on the host", async () => {
+  vi.useFakeTimers();
   const named = vi.fn();
   const f = setup([], {
     hold: true,
@@ -3885,27 +3886,41 @@ it("a failed first Solo chat turn releases naming so a successful retry can offe
     named,
     title: "A useful title",
   });
-  await f.deliver({ type: "mention", event: message("1", "Name this chat") });
-  await flush();
-  const first = f.claudes().find((process) => process.prompts.length);
-  if (!first) throw new Error("No Claude turn started");
-  first.finish({ error: "Try again" });
-  await flush();
-  expect(named).not.toHaveBeenCalled();
-  await f.deliver({
-    type: "mention",
-    event: message("2", "Try again", { created_at: 101 }),
-  });
-  await flush();
-  const retry = f
-    .claudes()
-    .filter((process) => process.prompts.length)
-    .at(-1);
-  if (!retry) throw new Error("No Claude retry started");
-  retry.finish();
-  await flush();
-  expect(named).toHaveBeenCalledExactlyOnceWith("A useful title");
-  f.runtime.dispose();
+  try {
+    await f.deliver({ type: "mention", event: message("1", "Name this chat") });
+    await vi.advanceTimersByTimeAsync(0);
+    const first = f.claudes().find((process) => process.prompts.length);
+    if (!first) throw new Error("No Claude turn started");
+    // The first title read is still waiting on the host when the turn fails.
+    let answer = (_bytes: Uint8Array) => {};
+    f.native.readFile.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    await vi.advanceTimersByTimeAsync(2_000);
+    first.finish({ error: "Try again" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(named).not.toHaveBeenCalled();
+    await f.deliver({
+      type: "mention",
+      event: message("2", "Try again", { created_at: 101 }),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    answer(new Uint8Array());
+    const retry = f
+      .claudes()
+      .filter((process) => process.prompts.length)
+      .at(-1);
+    if (!retry) throw new Error("No Claude retry started");
+    retry.finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(named).toHaveBeenCalledExactlyOnceWith("A useful title");
+  } finally {
+    f.runtime.dispose();
+    vi.useRealTimers();
+  }
 });
 
 it("hands a Solo chat's Canvas to each turn and lets its session stay in the workspace's folders", async () => {

@@ -18,9 +18,11 @@ import {
   observeOverlays,
 } from "../../shared/design-system/overlayLayer";
 
+// A rail keeps a blank card mounted but hidden, with no box to place from.
+const attachmentSelector = "[data-message-attachments] > :not([hidden])";
+
 /** A row's rendered message content, without its byline or day divider. */
-export const contentSelector =
-  "[data-message-action-anchor], [data-message-attachments] > *";
+export const contentSelector = `[data-message-action-anchor], ${attachmentSelector}`;
 
 const floatingQuery = "(hover: hover) and (pointer: fine)";
 // One MediaQueryList for every row: `matchMedia` allocates and evaluates the
@@ -387,10 +389,7 @@ export function useFloatingActionBar(
       // Resolve the painted message again when edits replace text with media.
       const visual =
         row.querySelector<HTMLElement>("[data-message-action-anchor]") ??
-        // A rail keeps a blank card mounted but hidden, with no box to place from.
-        row.querySelector<HTMLElement>(
-          "[data-message-attachments] > :not([hidden])",
-        ) ??
+        row.querySelector<HTMLElement>(attachmentSelector) ??
         slot;
       // Read every rect before writing any style. A write between reads forces
       // a synchronous layout of the whole timeline on each positioning frame.

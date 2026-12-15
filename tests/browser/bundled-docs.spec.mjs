@@ -1026,22 +1026,41 @@ recordedTest(
     await expect(views).toBeVisible();
     await expect(create).toBeVisible();
 
+    await page.setViewportSize({ width: 940, height: 680 });
+    await expect(field).toBeFocused();
+    await page.setViewportSize({ width: 390, height: 680 });
+    await expect(create).toBeHidden();
+    await field.press("Escape");
+    await expect(trigger).toBeFocused();
     await trigger.press("Enter");
     await expect(field).toBeFocused();
     await heading.click();
     await expect(trigger).toBeVisible();
     await trigger.click();
     await field.fill("Connected");
-    await heading.click();
+    const outside = page.getByRole("button", { name: "Docs browser" });
+    await outside.focus();
     await expect(field).toBeVisible();
     await expect(create).toBeHidden();
 
     await page.setViewportSize({ width: 940, height: 680 });
     await expect(field).toHaveValue("Connected");
     await expect(create).toBeVisible();
+    await expect(outside).toBeFocused();
     await expect(views).toBeVisible();
-    await page.setViewportSize({ width: 390, height: 680 });
-    await expect(create).toBeHidden();
+    for (const action of [
+      create,
+      views.getByRole("tab", { name: "Grid view" }),
+    ]) {
+      await action.focus();
+      await page.setViewportSize({ width: 390, height: 680 });
+      await expect(create).toBeHidden();
+      await expect(field).toBeFocused();
+      if (action === create) {
+        await page.emulateMedia({ reducedMotion: "reduce" });
+        await page.setViewportSize({ width: 940, height: 680 });
+      }
+    }
     await page.getByRole("button", { name: "Clear search docs" }).click();
     await expect(field).toBeFocused();
     await page.getByRole("button", { name: "Shared", exact: true }).click();

@@ -1,4 +1,5 @@
 import {
+  useEffectEvent,
   useImperativeHandle,
   useLayoutEffect,
   useRef,
@@ -39,20 +40,33 @@ export function SearchToolbar({
 }) {
   const input = useRef<HTMLElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-
+  const triggerBox = useRef<HTMLDivElement>(null);
+  const actions = useRef<HTMLDivElement>(null);
   const [compact, setCompact] = useState(false);
   const [open, setOpen] = useState(false);
   const expanded = open || value.length > 0;
 
-  // The container query gives the trigger a box only in compact mode.
-  // Keep fading controls out of the tab order as soon as the transition starts.
+  // Measure the breakpoint before hiding controls so the browser hasn't
+  // discarded the focused element when we decide where focus should go.
+  const resize = useEffectEvent((next: boolean) => {
+    if (next === compact) return;
+    const focused = document.activeElement;
+    if (
+      next
+        ? expanded && actions.current?.contains(focused)
+        : focused === trigger.current
+    )
+      setOpen(true);
+    setCompact(next);
+  });
+
   useLayoutEffect(() => {
-    const button = trigger.current;
-    if (!button || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
-      setCompact(button.getClientRects().length > 0);
-    });
-    observer.observe(button);
+    const box = triggerBox.current;
+    if (!box || typeof ResizeObserver === "undefined") return;
+    const measure = () => resize(box.offsetWidth > 0);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(box);
     return () => observer.disconnect();
   }, []);
 
@@ -61,14 +75,11 @@ export function SearchToolbar({
     () => ({
       focus() {
         // Returning from an item should focus the visible control without opening it.
-        const target =
-          !expanded && trigger.current?.getClientRects().length
-            ? trigger
-            : input;
+        const target = !expanded && compact ? trigger : input;
         target.current?.focus();
       },
     }),
-    [expanded],
+    [compact, expanded],
   );
 
   useLayoutEffect(() => {
@@ -77,7 +88,11 @@ export function SearchToolbar({
 
   return (
     <div className={styles.toolbar} data-expanded={expanded || undefined}>
-      <div className={styles.trigger} inert={expanded}>
+      <div
+        ref={triggerBox}
+        className={styles.trigger}
+        inert={!compact || expanded}
+      >
         <IconButton
           ref={trigger}
           aria-label={label}
@@ -116,7 +131,7 @@ export function SearchToolbar({
           }}
         />
       </div>
-      <div className={styles.actions} inert={compact && expanded}>
+      <div ref={actions} className={styles.actions} inert={compact && expanded}>
         {children}
       </div>
     </div>

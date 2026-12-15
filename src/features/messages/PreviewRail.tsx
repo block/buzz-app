@@ -77,7 +77,11 @@ function railLabel(large: boolean, items: readonly RailItem[]) {
 /** Whether a card's wrapper holds anything but hidden elements. */
 function draws(card: Element) {
   return [...card.childNodes].some((node) =>
-    node instanceof HTMLElement ? !node.hidden : !!node.textContent?.trim(),
+    // An element draws unless hidden, whatever its text: a bare <svg> is a
+    // picture with none.
+    node instanceof Element
+      ? !node.hasAttribute("hidden")
+      : !!node.textContent?.trim(),
   );
 }
 

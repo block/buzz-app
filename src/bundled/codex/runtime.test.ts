@@ -11381,15 +11381,35 @@ describe("a conversation given its own folder", () => {
         scenario === "different thread" ? "b".repeat(64) : root,
       );
       const run = f.runtime.run(prompt);
-      if (scenario === "different thread")
-        await expect(run).rejects.toThrow("conversation changed");
-      else await run;
+      if (scenario === "different thread") {
+        await expect(run).rejects.toMatchObject({ code: errorCode });
+        expect(f.starts()).toHaveLength(0);
+        return;
+      }
+      await run;
       const outcome = await f.workingUntil.mock.calls[0]?.[0];
       expect(outcome).toMatchObject({ ok: false, errorCode });
       expect(JSON.stringify(outcome)).not.toContain(folder);
       expect(f.starts()).toHaveLength(0);
     },
   );
+
+  it("requires verified owner message evidence to use a saved folder fallback", async () => {
+    const folder = "/repos/worktree";
+    const f = await withFolder(
+      folders(new Set([folder])),
+      folder,
+      undefined,
+      async (path) => (path === folder ? null : path),
+    );
+    const prompt = await scopedPrompt(f, "Collect evidence");
+    await f.runtime.run({
+      ...prompt,
+      trigger: { ...prompt.trigger, event: { ...prompt.trigger.event } },
+    });
+    await vi.waitFor(() => expect(f.publish).toHaveBeenCalledTimes(1));
+    expect(f.starts()).toHaveLength(0);
+  });
 
   it("leaves other conversations in the workspace", async () => {
     const resolveDirectory = folders();

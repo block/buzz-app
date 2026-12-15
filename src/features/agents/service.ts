@@ -237,6 +237,7 @@ import {
   addressesFallbackAgent,
   folderFallbackAdmissions,
   saveFolderFallback,
+  TurnFolderError,
   type MissingFolderFallback,
 } from "./turn-folder-fallback";
 import { INVOCATION_INTENT_VERSION } from "../relay/contracts";
@@ -8563,7 +8564,9 @@ export class AgentsService extends Service implements Agents {
             live.scope,
             event,
             target,
-          );
+          ).catch(() => {
+            throw new TurnFolderError("fallback-session-unavailable");
+          });
       },
     );
     signal.addEventListener(

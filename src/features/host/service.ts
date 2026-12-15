@@ -398,6 +398,8 @@ export interface Host {
     path: string,
     options?: Readonly<{ create?: boolean }>,
   ) => Promise<string>;
+  /** Bundled desktop harnesses can distinguish absence from a failed check. */
+  probeDirectory?: (path: string) => Promise<string | null>;
   /** The immediate folders, sorted by name, of the repositories folder that
    * `binding`'s community and account configured, for a plugin whose manifest
    * declares `host.files`. Never creates it or follows a linked child. Rejects

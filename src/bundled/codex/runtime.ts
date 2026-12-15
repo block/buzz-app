@@ -2881,6 +2881,17 @@ export class CodexRuntime {
       channel?.dm || topLevel ? undefined : (route?.parent ?? rootOf(event));
     const root =
       route?.parent ?? (settings.scope === "channel" ? undefined : toolRoot);
+    const conversation = { channelId, ...(root ? { root } : {}) };
+    const folderFallback =
+      trigger.type === "mention" &&
+      this.probeDirectory &&
+      (await hasFolderFallback(
+        this.storage,
+        { scope: reads.scope, event: trigger.event, owner: agent.owner },
+        { agent: agent.key, conversation },
+      ));
+    if (folderFallback && (huddle || settings.scope === "community"))
+      throw new TurnFolderError("folder-fallback-target-changed");
     delivery.signal.throwIfAborted();
     const conversationKey = scopedKey(settings.scope, channelId, root);
     await rememberCommunitySource(
@@ -2910,6 +2921,8 @@ export class CodexRuntime {
       );
 
     if (await this.inspect?.(agent.key)) {
+      if (folderFallback)
+        throw new TurnFolderError("folder-fallback-target-changed");
       if (
         settings.scope !== "community" &&
         this.folder(reads.scope, agent.key, channelId, root)
@@ -2989,14 +3002,14 @@ export class CodexRuntime {
           threadReference(event)?.rootId ??
           (channel?.dm ? channelId : event.id)),
       conversation: {
-        channelId,
+        ...conversation,
         name: channel?.name ?? channelId,
         ...(settings.scope === "community" ? { community: true } : {}),
-        ...(root ? { root } : {}),
         ...(route ? { sourceRoot: route.root } : {}),
         ...(topLevel ? { topLevel } : {}),
         ...(topLevel && !solo && !huddle ? { threadReplies: true } : {}),
       },
+      ...(folderFallback ? { folderFallback: true } : {}),
       team: delivery.team ?? "",
       ...(delivery.session ? { session: delivery.session } : {}),
       ...(delivery.sessionContext
@@ -3026,6 +3039,11 @@ export class CodexRuntime {
         : {}),
     };
     if (!validWorkspace(settings.workspace)) {
+      if (folderFallback) {
+        const failure = new TurnFolderError("fallback-workspace-unavailable");
+        failActivity(failure.message, failure.code);
+        return;
+      }
       failActivity(
         "Choose an absolute workspace path or ~/.buzz in Codex settings first.",
       );
@@ -3098,24 +3116,6 @@ export class CodexRuntime {
           if (admitted.context !== undefined)
             request.sessionContext = admitted.context;
           else delete request.sessionContext;
-        }
-        if (trigger.type === "mention" && this.probeDirectory) {
-          const scoped = await hasFolderFallback(
-            this.storage,
-            reads.scope,
-            trigger.event,
-            agent.owner,
-            {
-              agent: agent.key,
-              conversation: request.conversation,
-            },
-          );
-          if (scoped) {
-            if (huddle || settings.scope === "community")
-              throw new TurnFolderError("folder-fallback-target-changed");
-            request.folderFallback = true;
-          }
-          entry.abort.signal.throwIfAborted();
         }
         const admittedProject = projectOf();
         if (admittedProject) request.project = `${admittedProject}\n`;

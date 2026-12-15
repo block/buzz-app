@@ -72,9 +72,11 @@ export async function saveFolderFallback(
 
 export async function hasFolderFallback(
   store: AgentStore,
-  scope: string,
-  event: EventData,
-  owner: string,
+  {
+    scope,
+    event,
+    owner,
+  }: Readonly<{ scope: string; event: EventData; owner: string }>,
   target: MissingFolderFallback,
 ) {
   if (
@@ -98,12 +100,6 @@ export async function hasFolderFallback(
   return true;
 }
 
-export type TurnFolderErrorCode =
-  | "assigned-folder-unavailable"
-  | "fallback-workspace-unavailable"
-  | "fallback-session-unavailable"
-  | "folder-fallback-target-changed";
-
 const failureMessage = {
   "assigned-folder-unavailable":
     "The assigned conversation folder could not be verified. Check it and retry.",
@@ -113,7 +109,8 @@ const failureMessage = {
     "The agent could not start this turn. Check its configuration and retry.",
   "folder-fallback-target-changed":
     "The message's agent conversation changed. Review it and send a new message.",
-} satisfies Record<TurnFolderErrorCode, string>;
+} as const;
+export type TurnFolderErrorCode = keyof typeof failureMessage;
 
 export function isTurnFolderErrorCode(
   value: unknown,
@@ -141,10 +138,12 @@ export async function resolveTurnFolder(
 ): Promise<TurnFolder> {
   const check = async (path: string, code: TurnFolderErrorCode) => {
     try {
-      return await probe(path);
+      const found = await probe(path);
+      if (found === null || (typeof found === "string" && found)) return found;
     } catch {
-      throw new TurnFolderError(code);
+      // Errors from this boundary can contain a filesystem path.
     }
+    throw new TurnFolderError(code);
   };
   const folder = await check(assigned, "assigned-folder-unavailable");
   if (folder !== null) return { cwd: folder, home: workspace };

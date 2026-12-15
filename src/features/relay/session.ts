@@ -488,8 +488,8 @@ export function createRelaySession(
             onReceipt: (event, message, refusal) =>
               workflows.receipt(event, message, refusal),
             folderFallback: {
-              available: () => folderFallbackAdmissions.has(session),
-              admit: (event, target) => {
+              available: (): boolean => folderFallbackAdmissions.has(session),
+              admit: (event, target): (() => Promise<void>) => {
                 const admit = folderFallbackAdmissions.get(session);
                 const { channelId } = target.conversation;
                 const channel = channels.queries.get?.(channelId);

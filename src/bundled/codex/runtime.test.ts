@@ -216,6 +216,8 @@ function fixture(
   const subagents = new Map<string, string[]>();
   /** Background terminals of particular threads; others report `terminals`. */
   const shells = new Map<string, unknown[]>();
+  /** Subagent threads Codex reports as running a turn. */
+  const activeSubagents = new Set<string>();
   const toolCalls = new Map<
     number | string,
     { threadId: string | undefined; turnId: string; callId: string }
@@ -325,11 +327,14 @@ function fixture(
       if (request.method === "thread/unsubscribe") result = { ...release };
       if (request.method === "thread/list")
         result = {
-          data: (subagents.get(params.parentThreadId as string) ?? []).map((id) => ({
-            id,
-            path: null,
-            updatedAt: 0,
-          })),
+          data: (subagents.get(params.parentThreadId as string) ?? []).map(
+            (id) => ({
+              id,
+              path: null,
+              updatedAt: 0,
+              status: { type: activeSubagents.has(id) ? "active" : "idle" },
+            }),
+          ),
           nextCursor: null,
         };
       if (
@@ -876,6 +881,7 @@ function fixture(
     held,
     subagents,
     shells,
+    activeSubagents,
     emit,
     emitBatch,
     publish,
@@ -1844,6 +1850,28 @@ it("keeps the shared server on its release while a subagent's shell runs", async
   } finally {
     vi.useRealTimers();
     f.runtime.dispose();
+  }
+});
+it("keeps the shared server on its release while a subagent's turn runs", async () => {
+  const f = fixture();
+  await f.runtime.run(f.delivery("delegate a review"));
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  await f.complete(0, "DELEGATED");
+  await vi.waitFor(() =>
+    expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Idle"),
+  );
+  f.subagents.set("thread-1", ["child-1"]);
+  f.activeSubagents.add("child-1");
+  vi.useFakeTimers();
+  try {
+    f.runtime.recycleWhenIdle();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.process.end).not.toHaveBeenCalled();
+    f.activeSubagents.delete("child-1");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.process.end).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
   }
 });
 it("keeps the shared server on its release while a finished turn's shell runs", async () => {

@@ -1814,17 +1814,16 @@ export class CodexRuntime {
       state.timer = setTimeout(() => void this.tryRecycle(), RECYCLE_RETRY_MS);
   }
   /** A tracked thread's native subagents count too: one can keep a shell
-   * after its parent turn ends. */
+   * after its parent turn ends, or still be running a turn of its own. */
   private async hasShells(server: Server) {
     const rpc = await server.opening;
     const tracked = [...server.threads.keys()];
     const descendants = await Promise.all(
       tracked.map((parent) => spawned(rpc, parent)),
     );
-    const threads = [
-      ...tracked,
-      ...descendants.flat().map((thread) => thread.id),
-    ];
+    const children = descendants.flat();
+    if (children.some((child) => child.status?.type === "active")) return true;
+    const threads = [...tracked, ...children.map((child) => child.id)];
     for (const threadId of threads) {
       const page = await rpc
         .request<{ data: unknown[] }>("thread/backgroundTerminals/list", {

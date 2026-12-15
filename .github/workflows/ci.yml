@@ -125,6 +125,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Check native Rust changes
+        id: rust-changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$REF" = "refs/heads/main" ] || ! git rev-parse --verify --quiet HEAD^1 >/dev/null; then
+            echo native=true >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] && [ "$(git rev-parse HEAD^1)" != "$BEFORE" ]; then
+            echo native=true >> "$GITHUB_OUTPUT"
+          elif git diff --name-only HEAD^1 HEAD | grep -qE '^(src-tauri|crates|vendor|src/bundled/mesh-compute/compute)/|^(\.cargo/config\.toml|Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|\.github/workflows/ci\.yml)$'; then
+            echo native=true >> "$GITHUB_OUTPUT"
+          else
+            echo native=false >> "$GITHUB_OUTPUT"
+          fi
       - uses: $/.github/actions/setup
       # The install takes about 8 s. npm waits 5 minutes on an idle registry
       # connection before it fails, so bound each try and retry it.
@@ -145,10 +162,12 @@ jobs:
           CLAUDE_PROTECTION_BIN: ${{ github.workspace }}/target/protected-claude-test/claude
         run: ./bin/node scripts/ci-test-report.mjs kind=vitest report=test-results/protection/native-vitest.json evidence=test-results/protection/native-timing.json title="Native security hooks" -- ./bin/pnpm exec vitest run src/bundled/claude-code/protection.live.test.ts --reporter=default --reporter=json --outputFile=test-results/protection/native-vitest.json
       - uses: $/.github/actions/rust-cache
+        if: steps.rust-changes.outputs.native == 'true'
         with:
           key: agent-protection
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Native approval-state, window-state, Writing Tools and device-bound tests
+        if: steps.rust-changes.outputs.native == 'true'
         run: |
           mkdir -p test-results/protection
           set -o pipefail

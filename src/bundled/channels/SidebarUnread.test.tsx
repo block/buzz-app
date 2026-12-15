@@ -116,11 +116,16 @@ it.each([
   ).toBeVisible();
 });
 
-it("corrects a burst of row changes with one geometry pass before the next paint", async () => {
-  const adjustScrollAnchor = vi.fn();
+it("keeps the visible row in place at the next frame after a burst of row changes", async () => {
+  const listRef = { current: null as HTMLElement | null };
   render(
-    <SidebarUnread adjustScrollAnchor={adjustScrollAnchor}>
-      {[120, 140, 160, 240].map((top) => (
+    <SidebarUnread
+      listRef={listRef}
+      adjustScrollAnchor={(top) => {
+        if (listRef.current) listRef.current.scrollTop = top;
+      }}
+    >
+      {[220, 240, 260, 340].map((top) => (
         <button key={top} type="button" data-variant="row" data-top={top}>
           {top}
         </button>
@@ -128,20 +133,23 @@ it("corrects a burst of row changes with one geometry pass before the next paint
     </SidebarUnread>,
   );
   const sidebar = screen.getByRole("navigation");
-  let scrollTopReads = 0;
-  Object.defineProperty(sidebar, "scrollTop", {
-    configurable: true,
-    get: () => {
-      scrollTopReads++;
-      return 100;
-    },
-  });
+  const rows = screen.getAllByRole("button");
+  for (const row of rows) {
+    vi.spyOn(row, "getBoundingClientRect").mockImplementation(
+      () =>
+        new DOMRect(0, Number(row.dataset.top) - sidebar.scrollTop, 240, 20),
+    );
+  }
+  const visibleRow = screen.getByRole("button", { name: "220" });
+  const viewportOffset = () =>
+    visibleRow.getBoundingClientRect().top -
+    sidebar.getBoundingClientRect().top;
+  sidebar.scrollTop = 100;
   fireEvent.scroll(sidebar);
   await measure();
-  scrollTopReads = 0;
+  const initialOffset = viewportOffset();
 
-  // Each finished row animation is its own observer delivery.
-  const rows = screen.getAllByRole("button");
+  // Simulate separate row mutation deliveries before the next frame.
   for (let step = 1; step <= 5; step++) {
     await act(async () => {
       for (const row of rows) {
@@ -150,11 +158,9 @@ it("corrects a burst of row changes with one geometry pass before the next paint
       }
     });
   }
-  expect(scrollTopReads).toBe(0);
+  expect(viewportOffset()).toBe(initialOffset + 20);
   await measure();
-  // One read to compare, one to sample the corrected rows.
-  expect(scrollTopReads).toBe(2);
-  expect(adjustScrollAnchor.mock.calls).toEqual([[120]]);
+  expect(viewportOffset()).toBe(initialOffset);
 });
 
 it("reveals the heading for an unread chat in a closed Solo workspace", async () => {

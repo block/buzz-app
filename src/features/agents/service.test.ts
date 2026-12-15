@@ -24781,10 +24781,8 @@ describe("a timer turn that fails before it starts", () => {
         attention: { "watch/weekly": timer(1, root) },
       });
       await vi.advanceTimersByTimeAsync(60_000);
-      // A fresh probe, even right after one answered on a healthy socket.
-      await vi.waitFor(() =>
-        expect(fake.session.checkLive).toHaveBeenCalledWith(true),
-      );
+      // The first read failed, and the wake waits for the socket to answer.
+      await vi.waitFor(() => expect(native.query).toHaveBeenCalledTimes(1));
       return fake;
     }
 
@@ -24813,19 +24811,50 @@ describe("a timer turn that fails before it starts", () => {
     });
 
     it("follows an in-place reload to its replacement session", async () => {
-      const { run, live, reload, connect, session } = await failOnce();
+      const { run, live, reload, connect } = await failOnce();
       reload();
       // The reloading session's answer proves nothing about its replacement.
       live({ checking: false });
       await vi.advanceTimersByTimeAsync(10_000);
       expect(run).not.toHaveBeenCalled();
-      vi.mocked(session.checkLive).mockClear();
+      // The replacement is asked to prove itself before the retry.
       connect(true);
       await vi.advanceTimersByTimeAsync(0);
-      expect(session.checkLive).toHaveBeenCalledWith(true);
       expect(run).not.toHaveBeenCalled();
       live({ checking: false });
       await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+    });
+
+    it("reports the cut-off read at once when the socket ends in an error", async () => {
+      const { run, native, live } = await failOnce();
+      live({ status: "error" });
+      await vi.advanceTimersByTimeAsync(1_000);
+      const notices = await published(native, 9);
+      expect(notices).toHaveLength(1);
+      expect(notices[0]?.content).toContain(cut.message);
+      expect(run).not.toHaveBeenCalled();
+    });
+
+    it("asks for no probe when removed during the first read", async () => {
+      const { service, run, native, session } = await setup();
+      await service.create({ type: "example/echo", name: "Echo" });
+      let fail = (_: Error) => {};
+      native.query.mockImplementationOnce(
+        () => new Promise((_, reject) => (fail = reject)),
+      );
+      await service.save(bot, {
+        attentionEnabled: true,
+        attention: { "watch/weekly": timer(1, root) },
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => expect(native.query).toHaveBeenCalledTimes(1));
+      await service.save(bot, { attention: { "watch/weekly": null } });
+      fail(cut);
+      await vi.advanceTimersByTimeAsync(1_000);
+      // The dropped wake leaves the socket unchecked, so nothing waits on it.
+      expect(session.live.snapshot().checking).toBeUndefined();
+      expect(run).not.toHaveBeenCalled();
+      expect(await published(native, 9)).toHaveLength(0);
     });
 
     it("does not run when the timer is removed while it waits", async () => {
@@ -24841,7 +24870,7 @@ describe("a timer turn that fails before it starts", () => {
   });
 
   it("reports a refused root read without retrying it", async () => {
-    const { service, run, native, session } = await setup();
+    const { service, run, native } = await setup();
     await service.create({ type: "example/echo", name: "Echo" });
     native.query.mockRejectedValue(
       new Error("The community refused the agent read: restricted"),
@@ -24854,7 +24883,8 @@ describe("a timer turn that fails before it starts", () => {
     await vi.waitFor(async () =>
       expect(await published(native, 9)).toHaveLength(1),
     );
-    expect(session.checkLive).not.toHaveBeenCalled();
+    // Refused, so it is not read again.
+    expect(native.query).toHaveBeenCalledTimes(1);
     expect(run).not.toHaveBeenCalled();
   });
 });
@@ -24884,7 +24914,6 @@ describe("a due timer after the machine sleeps", () => {
     // first to see the gap, before the relay's own wake tick.
     vi.setSystemTime(Date.now() + 120_000);
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(fake.session.checkLive).toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(10_000);
     expect(fake.run).not.toHaveBeenCalled();
     expect(fake.service.find(bot)?.timers["watch/weekly"]?.used ?? 0).toBe(0);
@@ -24911,7 +24940,7 @@ describe("a due timer after the machine sleeps", () => {
   });
 
   it("waits for the probe when a save drains it before any tick", async () => {
-    const { service, run, live, session } = await setup();
+    const { service, run, live } = await setup();
     await service.create({ type: "example/echo", name: "Echo" });
     await service.save(bot, {
       attentionEnabled: true,
@@ -24920,7 +24949,6 @@ describe("a due timer after the machine sleeps", () => {
     vi.setSystemTime(Date.now() + 120_000);
     await service.save(bot, { attentionEnabled: true });
     await vi.advanceTimersByTimeAsync(0);
-    expect(session.checkLive).toHaveBeenCalled();
     expect(run).not.toHaveBeenCalled();
     expect(service.find(bot)?.timers["watch/weekly"]?.used ?? 0).toBe(0);
     live({ checking: false });

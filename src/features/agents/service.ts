@@ -8241,6 +8241,9 @@ export class AgentsService extends Service implements Agents {
         }
         const live = next.live.snapshot();
         if (live.status === "connected" && !live.checking) end(resolve);
+        // A socket that ended for good will not prove itself.
+        else if (live.status === "error" || live.status === "unavailable")
+          end(() => reject(new Error("The live connection is down")));
       };
       // Runs after the community's own listener rebinds it.
       const stopRelay = relay?.subscribe(update);

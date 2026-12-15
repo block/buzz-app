@@ -5145,10 +5145,11 @@ export class AgentRunners {
     } catch (error) {
       if (!this.host.recheck || !message(error).startsWith("Agent read failed"))
         throw error;
+      // A wake no longer current reads nothing more; its caller drops it.
+      if (!current()) return true;
       await this.host.recheck(agent, signal).catch(() => {
         throw error;
       });
-      // A wake no longer current reads nothing more; its caller drops it.
       if (!current()) return true;
       return this.rootInChannel(agent, channel, root);
     }

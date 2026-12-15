@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools";
 import { expect, it, vi } from "vitest";
+import { appClient } from "../../buzz-mcp/app-client";
+import { callSessionTool } from "../../buzz-mcp/session-tools";
 import type { AttentionValue } from "./attention";
 import { attentionD, revision } from "./attention-relay";
 import type { AgentReads, MemoryListing } from "./reads";
-import { readyAgentReads } from "./reads";
+import { ownerReads, readyAgentReads } from "./reads";
+import { connectAgent } from "./service";
 import { setup } from "./service-setup";
 import {
   bot,
@@ -63,11 +66,13 @@ it("gives two agents of one community their own connections and reads", async ()
   const mine = own(bot);
   const theirs = own(sibling);
   const memory = vi.fn(async () => listing("mine"));
-  const stopMine = service.connectAgent(
+  const stopMine = connectAgent(
+    service,
     { key: bot, owner: viewer, pubkey: bot },
     { ...mine, memoryListing: memory },
   );
-  service.connectAgent(
+  connectAgent(
+    service,
     { key: sibling, owner: viewer, pubkey: sibling },
     { ...theirs, memoryListing: async () => listing("theirs") },
   );
@@ -85,6 +90,19 @@ it("gives two agents of one community their own connections and reads", async ()
   expect(service.snapshot().running.map((agent) => agent.pubkey)).toEqual([
     sibling,
   ]);
+});
+
+it("says the owner reads a channel only through a session signed in as the owner", () => {
+  const owners = fakeRelay(origin);
+  const id = channel;
+  expect(ownerReads(owners.relay, bot, viewer)?.ownerReadable(id)).toBe(true);
+  // A sibling agent's session is not the owner's, though it isn't the agent's.
+  expect(ownerReads(own(sibling).relay, bot, viewer)?.ownerReadable(id)).toBe(
+    false,
+  );
+  expect(ownerReads(own(bot).relay, bot, viewer)?.ownerReadable(id)).toBe(
+    false,
+  );
 });
 
 it("reads a session signed in as the agent itself", async () => {
@@ -141,7 +159,7 @@ it("starts an agent's turn only from its own connection once it has one", async 
   });
   await vi.waitFor(() => expect(f.service.snapshot().running).toHaveLength(1));
   const mine = own(bot);
-  f.service.connectAgent({ key: bot, owner: viewer, pubkey: bot }, mine);
+  connectAgent(f.service, { key: bot, owner: viewer, pubkey: bot }, mine);
   f.emit(mention("owner"));
   mine.fake.emit(mention("mine"));
   await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
@@ -159,7 +177,7 @@ it("keeps an agent's watched channels live on its own connection", async () => {
   });
   await vi.waitFor(() => expect(f.service.snapshot().running).toHaveLength(1));
   const mine = own(bot);
-  f.service.connectAgent({ key: bot, owner: viewer, pubkey: bot }, mine);
+  connectAgent(f.service, { key: bot, owner: viewer, pubkey: bot }, mine);
   await f.service.save(bot, {
     attentionEnabled: true,
     attention: {
@@ -188,11 +206,13 @@ it("refreshes only the reconnecting agent's memory on its own connection", async
   const theirs = own(sibling);
   const memory = vi.fn(async () => listing("mine"));
   const other = vi.fn(async () => listing("theirs"));
-  service.connectAgent(
+  connectAgent(
+    service,
     { key: bot, owner: viewer, pubkey: bot },
     { ...mine, memoryListing: memory },
   );
-  service.connectAgent(
+  connectAgent(
+    service,
     { key: sibling, owner: viewer, pubkey: sibling },
     { ...theirs, memoryListing: other },
   );
@@ -214,7 +234,7 @@ it("says the owner can read a channel only through the owner's session", async (
   await vi.waitFor(() => expect(service.snapshot().running).toHaveLength(1));
   expect(service.conversationReads(bot)?.ownerReadable(channel)).toBe(true);
   const mine = own(bot);
-  service.connectAgent({ key: bot, owner: viewer, pubkey: bot }, mine);
+  connectAgent(service, { key: bot, owner: viewer, pubkey: bot }, mine);
   const reads = service.conversationReads(bot);
   expect(reads?.channelLabel(channel)).toBeDefined();
   expect(reads?.ownerReadable(channel)).toBe(false);
@@ -247,7 +267,7 @@ it.each([
         }),
       },
     });
-    f.service.connectAgent({ key: bot, owner: viewer, pubkey: bot }, mine);
+    connectAgent(f.service, { key: bot, owner: viewer, pubkey: bot }, mine);
     mine.fake.emit({
       events: [
         event("asked", {
@@ -271,7 +291,7 @@ it("clears an agent's activity on its own connection when it is removed", async 
   });
   await vi.waitFor(() => expect(f.service.snapshot().running).toHaveLength(1));
   const mine = own(bot);
-  f.service.connectAgent({ key: bot, owner: viewer, pubkey: bot }, mine);
+  connectAgent(f.service, { key: bot, owner: viewer, pubkey: bot }, mine);
   f.run.mockImplementationOnce((delivery) =>
     delivery.workingUntil(Promise.resolve({ ok: false, error: "Failed" })),
   );
@@ -294,12 +314,12 @@ it("refreshes an agent's memory when its connection is replaced", async () => {
   });
   await vi.waitFor(() => expect(service.snapshot().running).toHaveLength(1));
   const agent = { key: bot, owner: viewer, pubkey: bot };
-  service.connectAgent(agent, {
+  connectAgent(service, agent, {
     ...own(bot),
     memoryListing: async () => listing("old"),
   });
   await expect(service.core(bot)).resolves.toBe("old");
-  service.connectAgent(agent, {
+  connectAgent(service, agent, {
     ...own(bot),
     memoryListing: async () => listing("new"),
   });
@@ -333,7 +353,8 @@ it("hears Stop from another device on the agent's own connection", async () => {
     delivery.interruptible?.(stop);
     return delivery.workingUntil(new Promise(() => {}));
   });
-  const disconnect = f.service.connectAgent(
+  const disconnect = connectAgent(
+    f.service,
     { key: bot, owner: viewer, pubkey: bot },
     mine,
   );
@@ -366,7 +387,7 @@ it("keeps an agent's turn running when its connection is replaced", async () => 
   await vi.waitFor(() => expect(f.service.snapshot().running).toHaveLength(1));
   const agent = { key: bot, owner: viewer, pubkey: bot };
   const first = own(bot);
-  f.service.connectAgent(agent, first);
+  connectAgent(f.service, agent, first);
   let signal: AbortSignal | undefined;
   f.run.mockImplementationOnce((delivery) => {
     signal = delivery.signal;
@@ -382,7 +403,7 @@ it("keeps an agent's turn running when its connection is replaced", async () => 
     }),
   );
   const second = own(bot);
-  f.service.connectAgent(agent, second);
+  connectAgent(f.service, agent, second);
   unsubscribe();
   expect(seen.length).toBeGreaterThan(0);
   for (const view of seen)
@@ -397,7 +418,7 @@ it("answers a mention posted while its connection was replaced, once", async () 
   await vi.waitFor(() => expect(f.service.snapshot().running).toHaveLength(1));
   const agent = { key: bot, owner: viewer, pubkey: bot };
   const before = Math.floor(Date.now() / 1000);
-  f.service.connectAgent(agent, own(bot));
+  connectAgent(f.service, agent, own(bot));
   const gap = event("gap", {
     pubkey: viewer,
     created_at: before + 5,
@@ -410,7 +431,7 @@ it("answers a mention posted while its connection was replaced, once", async () 
   const now = vi.spyOn(Date, "now").mockReturnValue((before + 60) * 1000);
   try {
     const second = own(bot);
-    f.service.connectAgent(agent, second);
+    connectAgent(f.service, agent, second);
     // Replay sends it again, as each resubscription does; it runs once.
     second.fake.emit({ events: [gap], replay: true });
     second.fake.emit({ events: [gap], replay: true });
@@ -479,7 +500,10 @@ it("loads attention stored on the relay through its own connection, and runs its
     },
   ]);
   Object.assign(mine.session.channels, { findLabeled });
+  // Its session could sign config artifacts, but never the owner's.
+  const signed = vi.fn();
   Object.assign(mine.session, {
+    configArtifactWriter: { kinds: [45010], sign: signed, publish: signed },
     relayAuthor: getPublicKey(generateSecretKey()),
     snapshotRead: async () => [],
     artifactSync: true,
@@ -499,7 +523,7 @@ it("loads attention stored on the relay through its own connection, and runs its
       runs++;
     },
   });
-  f.service.connectAgent({ key: bot, owner: viewer, pubkey: bot }, mine);
+  connectAgent(f.service, { key: bot, owner: viewer, pubkey: bot }, mine);
   // Its owner made the channel, so it is found from them, and the watch
   // stored there runs.
   await vi.waitFor(() => expect(runs).toBe(1));
@@ -508,4 +532,180 @@ it("loads attention stored on the relay through its own connection, and runs its
     expect.anything(),
   );
   expect(f.service.find(bot)?.attention["interest/pr"]).toBeDefined();
+  // An owner's edit is never signed through the agent's connection.
+  await expect(
+    f.service.save(bot, {
+      attention: {
+        "interest/other": { type: "interest", instructions: "Also." },
+      },
+    }),
+  ).rejects.toThrow();
+  expect(signed).not.toHaveBeenCalled();
+});
+
+it("is no method a plugin scope can reach on the agents service", async () => {
+  const f = await setup({
+    identities: agents.slice(0, 1).map((a) => ({ ...a })),
+  });
+  const plugin = f.ctx
+    .extend({ pluginOwner: { id: "outsider", revision: "one" } })
+    .plugin(() => {});
+  await plugin.await();
+  for (const agents of [plugin.ctx.agents, f.plugin.agents, f.service])
+    expect(Reflect.get(agents, "connectAgent")).toBeUndefined();
+  // Through the plugin's proxy, the host's own call still binds the service.
+  connectAgent(
+    plugin.ctx.agents as never,
+    { key: bot, owner: viewer, pubkey: bot },
+    own(bot),
+  );
+  expect(f.service.relay(bot)?.snapshot().viewer).toBe(bot);
+});
+
+it("refuses a connection not signed in as the agent, in its own partition", async () => {
+  const f = await setup({
+    identities: agents.map((a) => ({ ...a })),
+  });
+  const agent = { key: bot, owner: viewer, pubkey: bot };
+  const owners = fakeRelay(origin);
+  const ownerLive = owners.relay.snapshot();
+  const sibling_ = own(sibling);
+  const mine = own(bot);
+  for (const [who, live] of [
+    [
+      agent,
+      {
+        ...ownerLive,
+        session: ownerLive.session,
+        scope: ownerLive.scope ?? "",
+        relay: owners.relay,
+        origin,
+      },
+    ],
+    [agent, sibling_],
+    [agent, { ...mine, session: sibling_.session }],
+    [agent, { ...mine, scope: `${origin}:${viewer}` }],
+    [{ ...agent, owner: bot }, mine],
+  ] as const)
+    expect(() => connectAgent(f.service, who, live)).toThrow(
+      "must be signed in as it",
+    );
+  expect(f.service.relay(bot)?.snapshot().viewer).toBe(viewer);
+});
+
+it("stops an agent whose own relay disconnects", async () => {
+  const f = await setup({
+    identities: agents.slice(0, 1).map((a) => ({ ...a })),
+  });
+  await vi.waitFor(() => expect(f.service.snapshot().running).toHaveLength(1));
+  const mine = own(bot);
+  connectAgent(f.service, { key: bot, owner: viewer, pubkey: bot }, mine);
+  expect(f.service.snapshot().running).toHaveLength(1);
+  mine.fake.connect(false);
+  expect(f.service.snapshot().running).toHaveLength(0);
+});
+
+it("tears down a replaced connection, and its stale stop leaves the new one", async () => {
+  const f = await setup({
+    identities: agents.slice(0, 1).map((a) => ({ ...a })),
+  });
+  await vi.waitFor(() => expect(f.service.snapshot().running).toHaveLength(1));
+  const first = own(bot);
+  const attend = vi.spyOn(first.session, "attend");
+  const stopFirst = connectAgent(
+    f.service,
+    { key: bot, owner: viewer, pubkey: bot },
+    first,
+  );
+  const second = own(bot);
+  connectAgent(f.service, { key: bot, owner: viewer, pubkey: bot }, second);
+  stopFirst();
+  expect(f.service.snapshot().running).toHaveLength(1);
+  expect(f.service.relay(bot)).toBe(second.relay);
+  // The replaced session no longer reaches the agent.
+  first.fake.emit(mention("stale"));
+  await new Promise((done) => setTimeout(done, 20));
+  expect(f.run).not.toHaveBeenCalled();
+  second.fake.emit(mention("live"));
+  await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
+  for (const { value } of attend.mock.results) expect(value).toBeDefined();
+});
+
+/** Runs one tool operation of the agent on its own connection, holding it
+ * inside its call until `during` has run. */
+async function ownOperation(during: (mine: ReturnType<typeof own>) => void) {
+  const f = await setup({
+    identities: agents.slice(0, 1).map((a) => ({ ...a })),
+  });
+  await vi.waitFor(() => expect(f.service.snapshot().running).toHaveLength(1));
+  const mine = own(bot);
+  connectAgent(f.service, { key: bot, owner: viewer, pubkey: bot }, mine);
+  const handle = f.plugin.agents.handle(bot);
+  if (!handle) throw new Error("Expected running agent");
+  const provider = f.plugin.agents.createToolOperation("proposal");
+  const consumer = f.ctx
+    .extend({ pluginOwner: { id: "consumer", revision: "one" } })
+    .plugin(() => {});
+  await consumer.await();
+  const controller = new AbortController();
+  const client = appClient(handle, {
+    nativeCall: () => {},
+    signal: controller.signal,
+    callSignal: controller.signal,
+    read: vi.fn(),
+    memories: async () => ({ entries: [], partial: false }),
+  });
+  let entered = () => {};
+  const inside = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  let release = () => {};
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const viewers: string[] = [];
+  consumer.ctx.agents.addTool({
+    name: "consumer_propose",
+    description: "Propose a question.",
+    inputSchema: { type: "object" },
+    operation: provider.operation,
+    async call(_client, _context, args, proof) {
+      if (!proof) throw new Error("Expected operation proof");
+      const authority = provider.resolve(proof, args);
+      viewers.push(authority.viewer);
+      entered();
+      await released;
+      authority.check();
+      return "accepted";
+    },
+  });
+  const call = callSessionTool(
+    client,
+    { channel },
+    "consumer_propose",
+    { question: "Question" },
+    f.service.tools(),
+  );
+  await inside;
+  during(mine);
+  release();
+  return { call, viewers };
+}
+
+it("runs an operation on an agent's own connection for its owner", async () => {
+  // As a token redial does: the socket drops and comes back, same session.
+  const { call, viewers } = await ownOperation((mine) => mine.fake.recover());
+  await expect(call).resolves.toBe("accepted");
+  expect(viewers).toEqual([viewer]);
+});
+
+it("ends an operation on an agent's own connection once its owner can't read the channel", async () => {
+  const { call } = await ownOperation((mine) => {
+    // Revoked while the socket is down, then back: it stays ended.
+    mine.fake.socket("retrying");
+    mine.fake.confirm(channel, [bot]);
+    mine.fake.confirm(channel, [viewer, bot]);
+    mine.fake.socket("connected");
+  });
+  await expect(call).rejects.toThrow();
 });

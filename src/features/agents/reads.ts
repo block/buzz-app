@@ -120,6 +120,9 @@ function listedChannel<T extends { id: string }>(
 export function ownerReads(
   relay: RelayData | undefined,
   pubkey: string,
+  /** Who must be signed in for the owner's reads; unknown, any session not
+   * the agent's own. */
+  owner?: string,
 ): AgentReads | undefined {
   const snapshot = relay?.snapshot();
   if (snapshot?.status !== "ready") return undefined;
@@ -167,7 +170,9 @@ export function ownerReads(
     // lists channels the owner may not be in.
     ownerReadable: (id: string) =>
       Boolean(snapshot.viewer) &&
-      snapshot.viewer !== pubkey &&
+      (owner === undefined
+        ? snapshot.viewer !== pubkey
+        : snapshot.viewer === owner) &&
       (!!listedChannel(session.channels.list().channels, id) ||
         !!session.channels.get?.(id)),
     subscribeChannels: (listener: () => void) =>

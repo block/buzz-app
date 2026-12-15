@@ -104,6 +104,7 @@ import {
   type StandaloneTurn,
   type Trigger,
   type TurnResult,
+  connectAgent,
   fromOwner,
   HOSTED_INSTRUCTIONS_CHANGED,
   teamPrompt,
@@ -26429,12 +26430,12 @@ it("releases a held watch once its own connection is replaced by one that confir
   });
   const agent = { key: bot, owner: viewer, pubkey: bot };
   const first = own(true);
-  service.connectAgent(agent, first);
+  connectAgent(service, agent, first);
   first.fake.emit({ channelId: channel, events: [deploy("held")] });
   await settle();
   expect(run).not.toHaveBeenCalled();
   // The replacement already knows the roster, so no roster change comes.
-  service.connectAgent(agent, own(false));
+  connectAgent(service, agent, own(false));
   await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
   await settle();
   expect(run).toHaveBeenCalledTimes(1);

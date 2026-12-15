@@ -43,7 +43,7 @@ export function agentBinding(
     scope: community.scope,
     relay,
     reads: () => {
-      const reads = ownerReads(relay, agent.pubkey);
+      const reads = ownerReads(relay, agent.pubkey, agent.owner);
       return reads && memoryListing
         ? Object.freeze({ ...reads, memoryListing })
         : reads;

@@ -755,7 +755,40 @@ const runnersOf = (service: object): AgentRunners => {
   return runners;
 };
 
+/** What an agent's own connection is made from: a live session signed in as
+ * the agent, in its own partition of its community. */
+type OwnLive = Readonly<{
+  origin: string;
+  scope: string;
+  session: RelaySession;
+  relay: RelayData;
+  memoryListing?: AgentReads["memoryListing"];
+}>;
+type OwnAgent = Pick<Member, "key" | "owner" | "pubkey">;
+let bindOwn: (
+  service: AgentsService,
+  agent: OwnAgent,
+  live: OwnLive,
+) => () => void;
+/** Runs the agent on `live`, a session signed in as the agent itself, rather
+ * than on its owner's, until the returned stop. A host that connects each
+ * agent as itself calls it; it is no method of the service, which cordis
+ * hands to every plugin. */
+export function connectAgent(
+  service: AgentsService,
+  agent: OwnAgent,
+  live: OwnLive,
+) {
+  const self =
+    (Reflect.get(service, symbols.original) as AgentsService | undefined) ??
+    service;
+  return bindOwn(self, agent, live);
+}
+
 export class AgentsService extends Service implements Agents {
+  static {
+    bindOwn = (service, agent, live) => service.#connectAgent(agent, live);
+  }
   private readonly sessionAdmissions;
   readonly invocationSubthreads = true as const;
   readonly invocationTurnContext = true as const;
@@ -2621,41 +2654,40 @@ export class AgentsService extends Service implements Agents {
       // community view or its connection. Signed in as itself, it outlives a
       // reconnect inside the same session, as a token redial is.
       const owned = binding.viewer === binding.owner;
-      const viewer = { ...agent, pubkey: binding.viewer };
+      // The operation acts for the owner, who must read its channel.
+      const viewer = { ...agent, pubkey: binding.owner };
       let invalid = false;
+      /** Whatever ends the operation for good; a dropped socket on the
+       * agent's own session is the only check that may pass again. */
+      const revoked = () =>
+        invalid ||
+        (owned &&
+          (connection.epoch !== epoch ||
+            connection.since === undefined ||
+            this.communities.snapshot().viewer !== binding.viewer)) ||
+        !active ||
+        !ctx.pluginStatus.isActive(owner.id, owner.revision) ||
+        !this.addedTools
+          .snapshot()
+          .includes(tool as Contribution<AddedTool & { id: string }>) ||
+        controller.signal.aborted ||
+        this.connectionOf(agent) !== binding ||
+        this.ready(client.key)?.pubkey !== agent.pubkey ||
+        client.pubkey !== agent.pubkey ||
+        client.owner !== binding.owner ||
+        !context.channel ||
+        this.reads(agent, { tags: [["h", context.channel]] }) !== true ||
+        this.reads(viewer, { tags: [["h", context.channel]] }) !== true;
       const check = () => {
-        if (
-          invalid ||
-          (owned &&
-            (connection.epoch !== epoch ||
-              this.communities.snapshot().viewer !== binding.viewer)) ||
-          !active ||
-          !ctx.pluginStatus.isActive(owner.id, owner.revision) ||
-          !this.addedTools
-            .snapshot()
-            .includes(tool as Contribution<AddedTool & { id: string }>) ||
-          controller.signal.aborted ||
-          this.connectionOf(agent) !== binding ||
-          connection.since === undefined ||
-          this.ready(client.key)?.pubkey !== agent.pubkey ||
-          client.pubkey !== agent.pubkey ||
-          client.owner !== binding.owner ||
-          !context.channel ||
-          this.reads(agent, { tags: [["h", context.channel]] }) !== true ||
-          this.reads(viewer, { tags: [["h", context.channel]] }) !== true
-        )
+        if (revoked() || connection.since === undefined)
           throw new Error("The agent operation binding is no longer active");
       };
       check();
       const release = binding.subscribeRoster(() => {
-        try {
-          check();
-        } catch {
-          if (owned || connection.since !== undefined) invalid = true;
-        }
+        if (revoked()) invalid = true;
       });
       return {
-        viewer: binding.viewer,
+        viewer: binding.owner,
         community: binding.origin,
         check,
         release,
@@ -8000,7 +8032,14 @@ export class AgentsService extends Service implements Agents {
       throw new Error(
         "This agent's attention is on its community; connect to change it",
       );
-    const { session, controller } = entry.binding;
+    // The owner signs only through the owner's own session, never through
+    // an agent's connection.
+    const owners = writer === "owner" ? this.bindingOf(identity) : undefined;
+    if (writer === "owner" && owners?.viewer !== identity.owner)
+      throw new Error(
+        "Only the owner's session can save the owner's attention",
+      );
+    const { session, controller } = owners ?? entry.binding;
     const read = session.snapshotRead;
     const artifacts = session.configArtifactWriter;
     if (!read || (writer === "owner" && !artifacts))
@@ -8417,16 +8456,17 @@ export class AgentsService extends Service implements Agents {
   /** Runs the agent on `live`, a session signed in as the agent itself,
    * rather than on its owner's; `memoryListing` lists its memory, which that
    * session cannot decrypt as the owner. Returns the disconnect. */
-  connectAgent(
-    agent: Pick<Member, "key" | "owner" | "pubkey">,
-    live: Readonly<{
-      origin: string;
-      scope: string;
-      session: RelaySession;
-      relay: RelayData;
-      memoryListing?: AgentReads["memoryListing"];
-    }>,
-  ) {
+  #connectAgent(agent: OwnAgent, live: OwnLive) {
+    const snapshot = live.relay.snapshot();
+    if (
+      snapshot.session !== live.session ||
+      snapshot.viewer !== agent.pubkey ||
+      (live.session.viewer !== undefined &&
+        live.session.viewer !== agent.pubkey) ||
+      agent.pubkey === agent.owner ||
+      live.scope !== relayPartition(live.origin, agent.pubkey)
+    )
+      throw new Error("An agent's own connection must be signed in as it");
     if (!this.own) {
       const own = new Map();
       this.own = own;
@@ -8467,7 +8507,10 @@ export class AgentsService extends Service implements Agents {
       connection,
       (heard) => heard.key === agent.key,
     );
+    // Its relay disconnecting stops it, as `alive` reads.
+    const stopRelay = live.relay.subscribe(() => this.update());
     const close = () => {
+      stopRelay();
       stopLive();
       entry.attending?.stop();
       entry.controlling?.stop();

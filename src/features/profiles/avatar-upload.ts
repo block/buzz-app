@@ -1,5 +1,10 @@
 import { prepareAttachment } from "../messages/prepare-attachment";
-import { cleanWebp, readGif, webpChunks } from "../messages/image-metadata";
+import {
+  cleanWebp,
+  headerDimensions,
+  readGif,
+  webpChunks,
+} from "../messages/image-metadata";
 import { mediaUrl } from "../relay/transport";
 import { UploadError, type UploadProgress } from "../relay/attachments";
 import { nativeIdentityEnabled } from "../identity/service";
@@ -14,7 +19,11 @@ import {
   avatarSource,
   legacyEmojiPicture,
 } from "../../shared/avatar-source";
-import { imageType, mediaByteLimit } from "../relay/attachment-limits";
+import {
+  IMAGE_MAX_PIXELS,
+  imageType,
+  mediaByteLimit,
+} from "../relay/attachment-limits";
 import { playsAsAvatarAnimation } from "./avatar-animation";
 
 /** Shared save policy; display-only inherited artwork may still fail validation. */
@@ -112,11 +121,26 @@ export async function readAnimatedAvatarImage(
   return { poster, animation: new File([clean], file.name, { type }) };
 }
 
-/** Save an animated image's default frame as a regular avatar. */
+/** Save an animated GIF or WebP's default frame as a regular avatar. */
 export async function prepareAvatarStill(
   source: Blob,
   signal: AbortSignal,
 ): Promise<File> {
+  // Size it from its header and frames first: decoding allocates every pixel.
+  const bytes = new Uint8Array(await source.arrayBuffer());
+  const type = imageType(bytes.subarray(0, 32));
+  const size =
+    type === "image/gif"
+      ? readGif(bytes)
+      : type === "image/webp"
+        ? headerDimensions(type, webpChunks(bytes))
+        : undefined;
+  if (
+    !size?.width ||
+    !size.height ||
+    size.width * size.height > IMAGE_MAX_PIXELS
+  )
+    throw new UploadError("dimensions");
   signal.throwIfAborted();
   const image = await createImageBitmap(source);
   const canvas = document.createElement("canvas");

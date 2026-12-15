@@ -16,6 +16,7 @@ import {
   avatarCropBox,
   avatarPictureError,
   avatarPreview,
+  prepareAvatarStill,
   profilePictureError,
   readAnimatedAvatarImage,
   uploadAnimatedAvatar,
@@ -200,6 +201,49 @@ describe("an animated avatar", () => {
       await readAnimatedAvatarImage(file, new AbortController().signal),
     ).toBe("still-only");
   });
+
+  const huge = [0x6f, 0x17, 0x00]; // 6000 pixels, one less, in 24 bits.
+  it.each([
+    [
+      "WebP canvas",
+      (() => {
+        const bytes = new Uint8Array(
+          readFileSync(
+            new FileURL(
+              "../../../tests/fixtures/attachment-media/animated.webp",
+              import.meta.url,
+            ),
+          ),
+        );
+        const canvas = webpChunks(bytes).find(
+          ({ kind }) => kind === "VP8X",
+        )?.payload;
+        canvas?.set([...huge, ...huge], 4);
+        return bytes;
+      })(),
+    ],
+    [
+      // A 1 × 1 screen whose one frame is 6000 × 6000.
+      "GIF frame",
+      Uint8Array.from([
+        ...new TextEncoder().encode("GIF89a"),
+        ...[1, 0, 1, 0, 0, 0, 0],
+        ...[0x2c, 0, 0, 0, 0, 0x70, 0x17, 0x70, 0x17, 0, 2, 0],
+        0x3b,
+      ]),
+    ],
+  ])(
+    "refuses a still of a %s over 25 megapixels before decoding it",
+    async (_, bytes) => {
+      const decode = vi.fn();
+      vi.stubGlobal("createImageBitmap", decode);
+      onTestFinished(() => vi.unstubAllGlobals());
+      await expect(
+        prepareAvatarStill(new Blob([bytes]), new AbortController().signal),
+      ).rejects.toMatchObject({ code: "dimensions" });
+      expect(decode).not.toHaveBeenCalled();
+    },
+  );
 
   it("keeps a still WebP on the ordinary image path", async () => {
     const bytes = readFileSync(

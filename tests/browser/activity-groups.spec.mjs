@@ -1,5 +1,4 @@
-import { test, expect } from "./playwright-test.mjs";
-import { createServer } from "./vite-server.mjs";
+import { test, expect } from "./source-fixture.mjs";
 import { activate } from "./navigation.mjs";
 import { clickRow, virtuaIdle } from "./timeline.mjs";
 
@@ -161,18 +160,9 @@ async function toggleActivity(element) {
 test("Solo activity folds, stays expanded on append/prepend, and reveals exact visits", async ({
   page,
 }) => {
-  const server = await createServer({
-    configFile: false,
-    envFile: false,
-    logLevel: "error",
-    server: { host: "127.0.0.1", port: 0, strictPort: false },
-  });
-  await server.listen();
   try {
     await page.setViewportSize({ width: 1280, height: 500 });
-    await page.goto(
-      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/activity-groups.html`,
-    );
+    await page.goto(`/tests/fixtures/activity-groups.html`);
     const history = page.locator("[data-channel-timeline]");
     const messages = history.locator('[data-audience="agents"]');
     const toggle = history
@@ -401,25 +391,15 @@ test("Solo activity folds, stays expanded on append/prepend, and reveals exact v
       await detailsToggle.click();
     }
   } finally {
-    await server.close();
   }
 });
 
 test("activity details keep readable text through both handoffs and survive new updates", async ({
   page,
 }) => {
-  const server = await createServer({
-    configFile: false,
-    envFile: false,
-    logLevel: "error",
-    server: { host: "127.0.0.1", port: 0, strictPort: false },
-  });
-  await server.listen();
   try {
     await page.setViewportSize({ width: 1280, height: 1000 });
-    await page.goto(
-      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/activity-groups.html`,
-    );
+    await page.goto(`/tests/fixtures/activity-groups.html`);
     await page.getByRole("button", { name: /^Show activity history:/ }).click();
     const step = page
       .locator('[data-audience="agents"]')
@@ -452,6 +432,5 @@ test("activity details keep readable text through both handoffs and survive new 
     ).toHaveAttribute("aria-expanded", "true");
     await expect(step.locator('[class*="audienceBody"]')).toBeVisible();
   } finally {
-    await server.close();
   }
 });

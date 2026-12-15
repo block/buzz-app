@@ -1,7 +1,4 @@
-import { test, expect } from "./playwright-test.mjs";
-import { createServer } from "./vite-server.mjs";
-import react from "@vitejs/plugin-react";
-import { fileURLToPath } from "node:url";
+import { test, expect } from "./source-fixture.mjs";
 import { anchor, expectAnchor, settle, wheel } from "./timeline.mjs";
 
 const history = (page) =>
@@ -65,19 +62,8 @@ async function releaseAndHold(page) {
 test("link previews never move the reader in the real timeline", async ({
   page,
 }) => {
-  const server = await createServer({
-    root: fileURLToPath(new URL("../../", import.meta.url)),
-    configFile: false,
-    envFile: false,
-    plugins: [react()],
-    logLevel: "error",
-    server: { host: "127.0.0.1", port: 0 },
-  });
-  await server.listen();
   try {
-    await page.goto(
-      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/link-preview-scroll.html`,
-    );
+    await page.goto(`/tests/fixtures/link-preview-scroll.html`);
     const feed = history(page);
     await expect(feed.locator("[data-message-id]").first()).toBeVisible();
     await feed.hover();
@@ -162,6 +148,5 @@ test("link previews never move the reader in the real timeline", async ({
     await settle(page);
     await releaseAndHold(page);
   } finally {
-    await server.close();
   }
 });

@@ -1,7 +1,5 @@
-import { test, expect } from "./playwright-test.mjs";
-import react from "@vitejs/plugin-react";
+import { test, expect } from "./source-fixture.mjs";
 import { crc32, deflateSync } from "node:zlib";
-import { createServer } from "./vite-server.mjs";
 import { seedThreadPlacement } from "./thread-placement.mjs";
 
 // The fullscreen viewer: inline media reads in a sheet (inline-media.spec).
@@ -65,19 +63,9 @@ const geometry = (image) =>
 test("clicking a gallery image zooms in and out without closing or navigating", async ({
   page,
 }) => {
-  const server = await createServer({
-    configFile: false,
-    envFile: false,
-    plugins: [react()],
-    logLevel: "error",
-    server: { host: "127.0.0.1", port: 0 },
-  });
-  await server.listen();
   try {
     await page.setViewportSize({ width: 1280, height: 900 });
-    await page.goto(
-      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/relay-composer.html?attachments`,
-    );
+    await page.goto(`/tests/fixtures/relay-composer.html?attachments`);
     const form = page.getByRole("form", {
       name: "Send a message to General",
       exact: true,
@@ -193,6 +181,5 @@ test("clicking a gallery image zooms in and out without closing or navigating", 
     await expect(viewer).toHaveCount(0);
     await expect(links.first()).toBeFocused();
   } finally {
-    await server.close();
   }
 });

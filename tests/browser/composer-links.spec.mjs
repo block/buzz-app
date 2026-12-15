@@ -1,7 +1,4 @@
-import { test, expect } from "./playwright-test.mjs";
-import { createServer } from "./vite-server.mjs";
-import react from "@vitejs/plugin-react";
-import { fileURLToPath } from "node:url";
+import { test, expect } from "./source-fixture.mjs";
 
 test("editable composer renders links and mentions while preserving source and notification intent", async ({
   page,
@@ -12,19 +9,8 @@ test("editable composer renders links and mentions while preserving source and n
   await page.addInitScript(() => {
     localStorage.setItem("buzz-remember-mentioned-agents.v1", "off");
   });
-  const server = await createServer({
-    root: fileURLToPath(new URL("../../", import.meta.url)),
-    configFile: false,
-    envFile: false,
-    plugins: [react()],
-    logLevel: "error",
-    server: { host: "127.0.0.1", port: 0 },
-  });
-  await server.listen();
   try {
-    await page.goto(
-      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/link-messages.html`,
-    );
+    await page.goto(`/tests/fixtures/link-messages.html`);
     const input = page.getByRole("textbox", {
       name: "Message #design",
       exact: true,
@@ -566,7 +552,6 @@ test("editable composer renders links and mentions while preserving source and n
     await expect(preview).toContainText("Drive");
     await expect(input).toHaveJSProperty("value", pasted);
   } finally {
-    await server.close();
   }
 });
 
@@ -582,19 +567,8 @@ test("Up and Down move one line at a time through links that wrap", async ({
   await page.addInitScript(() => {
     localStorage.setItem("buzz-remember-mentioned-agents.v1", "off");
   });
-  const server = await createServer({
-    root: fileURLToPath(new URL("../../", import.meta.url)),
-    configFile: false,
-    envFile: false,
-    plugins: [react()],
-    logLevel: "error",
-    server: { host: "127.0.0.1", port: 0 },
-  });
-  await server.listen();
   try {
-    await page.goto(
-      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/link-messages.html`,
-    );
+    await page.goto(`/tests/fixtures/link-messages.html`);
     const input = page.getByRole("textbox", {
       name: "Message #design",
       exact: true,
@@ -1091,7 +1065,6 @@ test("Up and Down move one line at a time through links that wrap", async ({
         }
       }
   } finally {
-    await server.close();
   }
 });
 
@@ -1105,19 +1078,8 @@ test("Apple paragraph commands cross a link instead of stopping at it", async ({
   await page.addInitScript(() => {
     localStorage.setItem("buzz-remember-mentioned-agents.v1", "off");
   });
-  const server = await createServer({
-    root: fileURLToPath(new URL("../../", import.meta.url)),
-    configFile: false,
-    envFile: false,
-    plugins: [react()],
-    logLevel: "error",
-    server: { host: "127.0.0.1", port: 0 },
-  });
-  await server.listen();
   try {
-    await page.goto(
-      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/link-messages.html`,
-    );
+    await page.goto(`/tests/fixtures/link-messages.html`);
     const input = page.getByRole("textbox", {
       name: "Message #design",
       exact: true,
@@ -1150,6 +1112,5 @@ test("Apple paragraph commands cross a link instead of stopping at it", async ({
     expect(await press(start, "Control+k")).toEqual([start, start]);
     await expect(input).toHaveJSProperty("value", "top line\n\nend line");
   } finally {
-    await server.close();
   }
 });

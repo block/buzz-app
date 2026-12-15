@@ -1,18 +1,10 @@
-import { test, expect } from "./playwright-test.mjs";
-import { createServer } from "./vite-server.mjs";
+import { test, expect } from "./source-fixture.mjs";
 
 // Real overflow measurement and keyboard scrolling cannot be proved in jsdom.
 test("long Identity details expose a focusable scroll region that keeps Remove reachable", async ({
   page,
 }) => {
-  const server = await createServer({
-    configFile: false,
-    envFile: false,
-    logLevel: "error",
-    server: { host: "127.0.0.1", port: 0 },
-  });
-  await server.listen();
-  const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
+  const origin = ``;
   try {
     await page.goto(`${origin}/tests/fixtures/identity-badge.html`);
     const badge = page.getByRole("region", { name: "Your Buzz ID" });
@@ -57,6 +49,5 @@ test("long Identity details expose a focusable scroll region that keeps Remove r
       )
       .toBe(true);
   } finally {
-    await server.close();
   }
 });

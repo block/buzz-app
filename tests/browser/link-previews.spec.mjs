@@ -1,25 +1,11 @@
-import { test, expect } from "./playwright-test.mjs";
-import { createServer } from "./vite-server.mjs";
-import react from "@vitejs/plugin-react";
-import { fileURLToPath } from "node:url";
+import { test, expect } from "./source-fixture.mjs";
 
 test("link previews draw web cards below messages and let a plugin claim its own links", async ({
   page,
   browserName,
 }) => {
-  const server = await createServer({
-    root: fileURLToPath(new URL("../../", import.meta.url)),
-    configFile: false,
-    envFile: false,
-    plugins: [react()],
-    logLevel: "error",
-    server: { host: "127.0.0.1", port: 0 },
-  });
-  await server.listen();
   try {
-    await page.goto(
-      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/link-previews.html`,
-    );
+    await page.goto(`/tests/fixtures/link-previews.html`);
     const rows = page.locator("[data-link-previews]");
     const first = rows.nth(0);
     const launch = first.getByRole("link", {
@@ -371,26 +357,14 @@ test("link previews draw web cards below messages and let a plugin claim its own
     expect(await clipped(launch)).toEqual([]);
     expect(await clipped(report)).toEqual([]);
   } finally {
-    await server.close();
   }
 });
 
 test("the viewer's own link previews end at the bubble's edge and scroll from the first card", async ({
   page,
 }) => {
-  const server = await createServer({
-    root: fileURLToPath(new URL("../../", import.meta.url)),
-    configFile: false,
-    envFile: false,
-    plugins: [react()],
-    logLevel: "error",
-    server: { host: "127.0.0.1", port: 0 },
-  });
-  await server.listen();
   try {
-    await page.goto(
-      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/link-previews.html`,
-    );
+    await page.goto(`/tests/fixtures/link-previews.html`);
     // The slot insets its card for the focus ring, so measure the card.
     const edges = (id) =>
       page.locator(`[data-message-id="${id}"]`).evaluate((row) => {
@@ -428,6 +402,5 @@ test("the viewer's own link previews end at the bubble's edge and scroll from th
     expect(wide.scrolled).toBe(0);
     expect(wide.first).toBeGreaterThanOrEqual(wide.rail);
   } finally {
-    await server.close();
   }
 });

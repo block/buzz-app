@@ -1,7 +1,4 @@
-import { expect, test } from "./playwright-test.mjs";
-import { createServer } from "./vite-server.mjs";
-import react from "@vitejs/plugin-react";
-import { fileURLToPath } from "node:url";
+import { expect, test } from "./source-fixture.mjs";
 import { watchPageErrors } from "./page-errors.mjs";
 
 // Browser boundary for first run's held invite: the real Welcome on mocked
@@ -43,14 +40,6 @@ async function caption(page, text) {
 test("an invite link opened before an identity exists is held through first run: its own page, Let's find your account, a failed sign-in, a relaunch and the join", async ({
   page,
 }) => {
-  const server = await createServer({
-    root: fileURLToPath(new URL("../../", import.meta.url)),
-    configFile: false,
-    envFile: false,
-    plugins: [react()],
-    define: { "import.meta.env.VITE_BUZZ_LIVE": '"0"' },
-    server: { host: "127.0.0.1", port: 0 },
-  });
   const errors = watchPageErrors(page);
   await page.addInitScript(() => {
     window.isTauri = true;
@@ -62,10 +51,7 @@ test("an invite link opened before an identity exists is held through first run:
   const invited = () => page.getByRole("heading", { name: "You’re invited" });
   const button = (name) => page.getByRole("button", { name, exact: true });
   try {
-    await server.listen();
-    await page.goto(
-      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/first-run-invite.html`,
-    );
+    await page.goto(`/tests/fixtures/first-run-invite.html`);
     await expect(button("I’m new to Buzz")).toBeVisible();
     await caption(
       page,
@@ -155,6 +141,5 @@ test("an invite link opened before an identity exists is held through first run:
     ).toBeNull();
     expect(errors.unexplained()).toEqual([]);
   } finally {
-    await server.close();
   }
 });

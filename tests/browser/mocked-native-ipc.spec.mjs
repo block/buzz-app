@@ -1,7 +1,4 @@
-import { test, expect } from "./playwright-test.mjs";
-import { createServer } from "./vite-server.mjs";
-import react from "@vitejs/plugin-react";
-import { fileURLToPath } from "node:url";
+import { test, expect } from "./source-fixture.mjs";
 import { watchPageErrors } from "./page-errors.mjs";
 import {
   finalizeEvent,
@@ -17,14 +14,6 @@ import { schnorr } from "@noble/curves/secp256k1.js";
 test("mocked native IPC admission and uncertain delivery survive page reload without the broker", async ({
   page,
 }) => {
-  const server = await createServer({
-    root: fileURLToPath(new URL("../../", import.meta.url)),
-    configFile: false,
-    envFile: false,
-    plugins: [react()],
-    define: { "import.meta.env.VITE_BUZZ_LIVE": '"0"' },
-    server: { host: "127.0.0.1", port: 0 },
-  });
   const key = generateSecretKey();
   const viewer = getPublicKey(key);
   const community = "https://packaged-fixture.test";
@@ -104,10 +93,7 @@ test("mocked native IPC admission and uncertain delivery survive page reload wit
     },
   );
   try {
-    await server.listen();
-    await page.goto(
-      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/mocked-native-ipc.html`,
-    );
+    await page.goto(`/tests/fixtures/mocked-native-ipc.html`);
     await page.getByRole("button", { name: "Add a community" }).click();
     await page.getByLabel("Community URL").fill(community);
     await page.getByRole("button", { name: "Continue", exact: true }).click();
@@ -178,6 +164,5 @@ test("mocked native IPC admission and uncertain delivery survive page reload wit
       path: test.info().outputPath("mocked-native-ipc-recovery.png"),
     });
   } finally {
-    await server.close();
   }
 });

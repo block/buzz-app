@@ -1,6 +1,4 @@
-import { test, expect } from "./playwright-test.mjs";
-import react from "@vitejs/plugin-react";
-import { createServer } from "./vite-server.mjs";
+import { test, expect } from "./source-fixture.mjs";
 
 // Browser boundary: native caret/focus and undo in the real decorated composer,
 // plus channel/session wiring and responsive edit-header geometry. State and
@@ -8,18 +6,8 @@ import { createServer } from "./vite-server.mjs";
 test("Cmd+Up edits in the existing composer and restores native focus, draft history and attachments", async ({
   page,
 }) => {
-  const server = await createServer({
-    configFile: false,
-    envFile: false,
-    plugins: [react()],
-    logLevel: "error",
-    server: { host: "127.0.0.1", port: 0 },
-  });
-  await server.listen();
   try {
-    await page.goto(
-      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/relay-composer.html?attachments`,
-    );
+    await page.goto(`/tests/fixtures/relay-composer.html?attachments`);
     const input = page.getByRole("textbox", {
       name: "Message #General",
       exact: true,
@@ -136,6 +124,5 @@ test("Cmd+Up edits in the existing composer and restores native focus, draft his
       .click();
     await expect(input).toBeFocused();
   } finally {
-    await server.close();
   }
 });

@@ -1,22 +1,10 @@
-import { test, expect } from "./playwright-test.mjs";
-import { createServer } from "./vite-server.mjs";
-import react from "@vitejs/plugin-react";
-import { fileURLToPath } from "node:url";
+import { test, expect } from "./source-fixture.mjs";
 import { watchPageErrors } from "./page-errors.mjs";
 
 test("statuses edit, synchronize, clear, reject stale traffic and retain failed drafts", async ({
   page,
 }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
-  const server = await createServer({
-    root: fileURLToPath(new URL("../../", import.meta.url)),
-    configFile: false,
-    envFile: false,
-    plugins: [react()],
-    logLevel: "error",
-    server: { host: "127.0.0.1", port: 0, open: false },
-    preview: { open: false },
-  });
   const errors = watchPageErrors(page);
   try {
     await page.route("https://emoji.test/**", (route) =>
@@ -25,10 +13,7 @@ test("statuses edit, synchronize, clear, reject stale traffic and retain failed 
         body: '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><circle cx="10" cy="10" r="9" fill="purple"/></svg>',
       }),
     );
-    await server.listen();
-    await page.goto(
-      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/user-status.html`,
-    );
+    await page.goto(`/tests/fixtures/user-status.html`);
     const navigation = page.getByRole("region", {
       name: "Navigation",
       exact: true,
@@ -526,6 +511,5 @@ test("statuses edit, synchronize, clear, reject stale traffic and retain failed 
     }
     expect(errors.unexplained()).toEqual([]);
   } finally {
-    await server.close();
   }
 });

@@ -1,27 +1,15 @@
-import { test, expect } from "./playwright-test.mjs";
-import { createServer } from "./vite-server.mjs";
-import react from "@vitejs/plugin-react";
-import { fileURLToPath } from "node:url";
+import { test, expect } from "./source-fixture.mjs";
 import { watchPageErrors } from "./page-errors.mjs";
 
 test("community picker uses keyboard, proxy thumbnails, event-local history and scoped send/reply tags", async ({
   browserName,
   page,
 }) => {
-  let server;
   let releaseHistoric;
   const historicFailure = new Promise((resolve) => {
     releaseHistoric = resolve;
   });
   try {
-    server = await createServer({
-      root: fileURLToPath(new URL("../../", import.meta.url)),
-      configFile: false,
-      envFile: false,
-      plugins: [react()],
-      logLevel: "error",
-      server: { host: "127.0.0.1", port: 0, strictPort: false },
-    });
     const errors = watchPageErrors(page);
     let historicRequests = 0;
     await page.route("**/emoji-media/**", async (route) => {
@@ -39,12 +27,9 @@ test("community picker uses keyboard, proxy thumbnails, event-local history and 
         body: '<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22"><circle cx="11" cy="11" r="10" fill="purple"/></svg>',
       });
     });
-    await server.listen();
     // The host selection, not the operating system, chooses the widget mode.
     await page.emulateMedia({ colorScheme: "dark" });
-    await page.goto(
-      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/emoji.html`,
-    );
+    await page.goto(`/tests/fixtures/emoji.html`);
     const draft = () =>
       page.getByRole("textbox", { name: /Message #general|Reply to thread/ });
     const picker = page.getByRole("button", {
@@ -888,7 +873,7 @@ test("community picker uses keyboard, proxy thumbnails, event-local history and 
       ),
     ).toBe("😀 🙏 👏 hello");
     // A failed passive warm-up must recover when the user requests custom emoji.
-    const cold = `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/emoji.html?cold-error`;
+    const cold = `/tests/fixtures/emoji.html?cold-error`;
     await page.goto(cold);
     await expect
       .poll(() => page.evaluate(() => window.emojiFixture.status("a")))
@@ -938,23 +923,13 @@ test("community picker uses keyboard, proxy thumbnails, event-local history and 
     expect(errors.unexplained()).toEqual([]);
   } finally {
     releaseHistoric();
-    await server?.close();
   }
 });
 
 test("emoji picker recovers from repeated catalog timeouts in place and across reopening", async ({
   page,
 }) => {
-  let server;
   try {
-    server = await createServer({
-      root: fileURLToPath(new URL("../../", import.meta.url)),
-      configFile: false,
-      envFile: false,
-      plugins: [react()],
-      logLevel: "error",
-      server: { host: "127.0.0.1", port: 0, strictPort: false },
-    });
     const errors = watchPageErrors(page);
     await page.route("**/emoji-media/**", (route) =>
       route.fulfill({
@@ -962,11 +937,10 @@ test("emoji picker recovers from repeated catalog timeouts in place and across r
         body: '<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22"><circle cx="11" cy="11" r="10" fill="purple"/></svg>',
       }),
     );
-    await server.listen();
     // The passive read and its foreground promotion are held, then time out;
     // the automatic retry is held until the close/reopen assertions finish.
     await page.goto(
-      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/emoji.html?catalog-timeouts=2&hold-catalog`,
+      `/tests/fixtures/emoji.html?catalog-timeouts=2&hold-catalog`,
     );
     await page.evaluate(() => {
       window.sawTimeout = false;
@@ -1019,26 +993,13 @@ test("emoji picker recovers from repeated catalog timeouts in place and across r
     expect(await page.evaluate(() => window.sawTimeout)).toBe(false);
     expect(errors.unexplained()).toEqual([]);
   } finally {
-    await server?.close();
   }
 });
 
 test("the first toned pick asks for a default skin tone", async ({ page }) => {
-  let server;
   try {
-    server = await createServer({
-      root: fileURLToPath(new URL("../../", import.meta.url)),
-      configFile: false,
-      envFile: false,
-      plugins: [react()],
-      logLevel: "error",
-      server: { host: "127.0.0.1", port: 0, strictPort: false },
-    });
     const errors = watchPageErrors(page);
-    await server.listen();
-    await page.goto(
-      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/emoji.html`,
-    );
+    await page.goto(`/tests/fixtures/emoji.html`);
     const draft = page
       .getByRole("textbox", { name: /Message #general/ })
       .first();
@@ -1109,25 +1070,14 @@ test("the first toned pick asks for a default skin tone", async ({ page }) => {
     await expect(draft).toContainText("👍🏽");
     expect(errors.unexplained()).toEqual([]);
   } finally {
-    await server?.close();
   }
 });
 
 test("a tone chosen at the first toned pick inserts even when it cannot be saved", async ({
   page,
 }) => {
-  let server;
   try {
-    server = await createServer({
-      root: fileURLToPath(new URL("../../", import.meta.url)),
-      configFile: false,
-      envFile: false,
-      plugins: [react()],
-      logLevel: "error",
-      server: { host: "127.0.0.1", port: 0, strictPort: false },
-    });
     const errors = watchPageErrors(page);
-    await server.listen();
     // Storage reads work, but saving the tone is refused (a full quota).
     await page.addInitScript(() => {
       const storage = window.localStorage;
@@ -1153,9 +1103,7 @@ test("a tone chosen at the first toned pick inserts even when it cannot be saved
       });
       Object.defineProperty(window, "localStorage", { value: proxy });
     });
-    await page.goto(
-      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/emoji.html`,
-    );
+    await page.goto(`/tests/fixtures/emoji.html`);
     const draft = page
       .getByRole("textbox", { name: /Message #general/ })
       .first();
@@ -1194,6 +1142,5 @@ test("a tone chosen at the first toned pick inserts even when it cannot be saved
     await expect(draft).toContainText("👍🏽");
     expect(errors.unexplained()).toEqual([]);
   } finally {
-    await server?.close();
   }
 });

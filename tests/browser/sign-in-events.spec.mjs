@@ -1,18 +1,10 @@
-import { test, expect } from "./playwright-test.mjs";
-import { createServer } from "./vite-server.mjs";
+import { test, expect } from "./source-fixture.mjs";
 
 // jsdom has no keyboard activation for a native summary.
 test("recent sign-in events open and close from the keyboard, in place, keeping focus", async ({
   page,
 }) => {
-  const server = await createServer({
-    configFile: false,
-    envFile: false,
-    logLevel: "error",
-    server: { host: "127.0.0.1", port: 0 },
-  });
-  await server.listen();
-  const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
+  const origin = ``;
   try {
     await page.goto(
       `${origin}/tests/fixtures/identity-badge.html?accounts&events`,
@@ -39,7 +31,6 @@ test("recent sign-in events open and close from the keyboard, in place, keeping 
     await expect(summary).toBeFocused();
     expect(await gap()).toBe(closed);
   } finally {
-    await server.close();
   }
 });
 
@@ -48,14 +39,7 @@ test("recent sign-in events open and close from the keyboard, in place, keeping 
 test("an unfinished sign-out keeps its server's recent sign-in events", async ({
   page,
 }) => {
-  const server = await createServer({
-    configFile: false,
-    envFile: false,
-    logLevel: "error",
-    server: { host: "127.0.0.1", port: 0 },
-  });
-  await server.listen();
-  const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
+  const origin = ``;
   try {
     await page.goto(
       `${origin}/tests/fixtures/identity-badge.html?accounts&events&cleanup`,
@@ -72,6 +56,5 @@ test("an unfinished sign-out keeps its server's recent sign-in events", async ({
     await expect(events.getByRole("listitem")).toHaveCount(10);
     await expect(events.getByRole("listitem").last()).toBeVisible();
   } finally {
-    await server.close();
   }
 });

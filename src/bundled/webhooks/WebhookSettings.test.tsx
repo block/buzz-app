@@ -196,6 +196,13 @@ async function setup({
     return next !== "fail";
   };
   const profileListeners = new Set<() => void>();
+  let known: ReadonlyMap<string, object> = knownProfiles;
+  /** The profile directory learns a new name for `pubkey`. */
+  const rename = (pubkey: string, name: string) =>
+    act(async () => {
+      known = new Map(known).set(pubkey, { pubkey, name });
+      for (const listener of profileListeners) listener();
+    });
   let ownersLoaded = false;
   const archiveListeners = new Set<() => void>();
   let archiveSnapshot: Record<string, unknown> = {
@@ -235,7 +242,7 @@ async function setup({
     outbox,
     archives,
     profiles: {
-      snapshot: () => knownProfiles,
+      snapshot: () => known,
       subscribe: (listener: () => void) => {
         profileListeners.add(listener);
         return () => profileListeners.delete(listener);
@@ -378,6 +385,7 @@ async function setup({
     session,
     profiles,
     release,
+    rename,
     rerender,
   };
 }
@@ -1012,19 +1020,25 @@ it("tells apart same-provider integrations whose source profiles have no name", 
   const missing = "b".repeat(64);
   const alsoMissing = "c".repeat(64);
   const nameless = "d".repeat(64);
+  const unshown = "e".repeat(64);
   await setup({
     creating: false,
-    profiles: [profile(nameless, " ", VIEWER)],
+    profiles: [
+      profile(nameless, " ", VIEWER),
+      // The profile directory doesn't display a name with reordering controls.
+      profile(unshown, "GitHub\u202e", VIEWER),
+    ],
     registrations: [
       registration("one", missing, "github"),
       registration("two", alsoMissing, "github"),
       registration("three", nameless, "github"),
+      registration("four", unshown, "github"),
     ],
   });
   await within(integrations()).findByRole("heading", {
-    name: "3 integrations",
+    name: "4 integrations",
   });
-  const keys = [missing, alsoMissing, nameless]
+  const keys = [missing, alsoMissing, nameless, unshown]
     .map((agent) => must(abbreviatedPublicKey(agent)))
     .sort((a, b) => a.localeCompare(b));
   expect(listedRows()).toEqual(keys.map((key) => `${key}Yours`));
@@ -1574,6 +1588,31 @@ it("keeps typed expressions when the secret is reset while they are being edited
     revision: 6,
     message_expr: "payload.typed",
   });
+});
+
+it("keeps editing the integration opened by default when a rename reorders the list", async () => {
+  const BETA = "b".repeat(64);
+  const { rename } = await setup({
+    creating: false,
+    profiles: [profile(AGENT, "Alpha", VIEWER), profile(BETA, "Beta", VIEWER)],
+    registrations: [AGENT, BETA].map((agent) => ({
+      ...registration(agent.slice(0, 8), agent, "github"),
+      settings: { revision: 1, config: savedConfig },
+    })),
+  });
+  const detail = await detailPane();
+  await detail.findByRole("heading", { name: "Alpha" });
+  fireEvent.click(detail.getByRole("button", { name: "Edit expressions" }));
+  fireEvent.change(detail.getByLabelText("Message expression"), {
+    target: { value: "payload.typed" },
+  });
+  await rename(AGENT, "Zulu");
+  expect(listedRows()).toEqual(["BetaYours", "ZuluYours"]);
+  const after = await detailPane();
+  expect(after.getByRole("heading", { name: "Zulu" })).toBeTruthy();
+  expect(
+    after.getByLabelText<HTMLTextAreaElement>("Message expression").value,
+  ).toBe("payload.typed");
 });
 
 it("doesn't reload the list when the page renders again", async () => {

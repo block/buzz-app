@@ -6,6 +6,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useIdentityNames } from "../../features/identity-names/react";
+import { profileName } from "../../features/relay/profiles";
 import { useProfileGeneration } from "../../features/relay/react";
 import type { RelaySession } from "../../features/relay/session";
 import { avatarMedia } from "../../shared/avatar-source";
@@ -16,13 +17,11 @@ type Session = RelaySession;
 
 export type Integration = Readonly<{
   agent: string;
-  /** The source profile's name; absent when the profile has none. */
+  /** The source profile's name; absent when the profile has none the
+   * profile directory would display. */
   name: string | undefined;
   owner?: string;
 }>;
-
-const profileName = (value: unknown) =>
-  typeof value === "string" && value.trim() ? value.trim() : undefined;
 
 export function parseIntegration(
   event: Readonly<{

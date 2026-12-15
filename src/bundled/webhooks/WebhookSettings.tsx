@@ -1239,8 +1239,17 @@ function Webhooks({
       source(a).name.localeCompare(source(b).name),
   );
   const creating = selected === CREATE;
-  const chosen =
-    selected ?? sorted.find((entry) => listed.has(entry.agent))?.id;
+  // The integration opened by default stays open while it's listed, so a
+  // rename that reorders the list doesn't swap the pane and drop its draft.
+  const [opening, setOpening] = useState<string>();
+  const open =
+    selected !== undefined
+      ? undefined
+      : mine.some((entry) => entry.id === opening)
+        ? opening
+        : sorted.find((entry) => listed.has(entry.agent))?.id;
+  if (open !== opening) setOpening(open);
+  const chosen = selected ?? open;
   const current = sorted.find((entry) => entry.id === chosen);
 
   function updateSettings(id: string, saved: unknown) {

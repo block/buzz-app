@@ -4312,6 +4312,29 @@ it("gives the workflow reason for its owner's workflow mention that doesn't name
   expect(f.spawn).not.toHaveBeenCalled();
 });
 
+/** A fixture whose `readyReads`, passed to its constructor, a test sets
+ * once the runtime exists. */
+function readyFixture() {
+  type ReadyReads = NonNullable<ConstructorParameters<typeof CodexRuntime>[15]>;
+  let ready: ReadyReads = async () => undefined;
+  const f = fixture(
+    [],
+    undefined,
+    false,
+    {},
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    (...args) => ready(...args),
+  );
+  return Object.assign(f, { ready: (next: ReadyReads) => (ready = next) });
+}
+
 it("waits for a workflow mention's community, not for its owner's", async () => {
   const relay = keypair();
   const replacement = {
@@ -4365,7 +4388,7 @@ it("waits for a workflow mention's community, not for its owner's", async () => 
 });
 
 it("waits after a reconnect until a workflow mention's DM is typed, then answers in the DM's session", async () => {
-  const f = fixture();
+  const f = readyFixture();
   const relay = keypair();
   const origin = "https://relay.example";
   // The community the turn later reads through is the one the wait ended on.
@@ -4397,19 +4420,15 @@ it("waits after a reconnect until a workflow mention's DM is typed, then answers
       return () => void services.delete(listener);
     },
   } as unknown as RelayData;
-  Object.assign(f.runtime, {
-    readyReads: (
-      agent: AgentHandle,
-      signal: AbortSignal,
-      channelId: string | undefined,
-    ) =>
+  f.ready(
+    (agent: AgentHandle, signal: AbortSignal, channelId: string | undefined) =>
       readyAgentReads(
         community,
         { ...agent, relay: "wss://relay.example" },
         signal,
         channelId,
       ),
-  });
+  );
   const prepare: NonNullable<Delivery["prepareSession"]> = vi.fn(
     async () => undefined,
   );
@@ -4480,7 +4499,7 @@ it("waits after a reconnect until a workflow mention's DM is typed, then answers
 });
 
 it("ignores a workflow mention whose agent was replaced during the wait", async () => {
-  const f = fixture();
+  const f = readyFixture();
   const relay = keypair();
   const ask = f.delivery("@Codex workflow");
   const event = eventDto(
@@ -4496,11 +4515,9 @@ it("ignores a workflow mention whose agent was replaced during the wait", async 
     }),
   );
   let live = true;
-  Object.assign(f.runtime, {
-    readyReads: async () => {
-      live = false;
-      return f.runtime["reads"](pubkey);
-    },
+  f.ready(async () => {
+    live = false;
+    return f.runtime["reads"](pubkey);
   });
   const ignored = vi.fn();
   await f.runtime.run({

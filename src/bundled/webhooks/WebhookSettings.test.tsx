@@ -526,6 +526,7 @@ it("previews the draft card with local sample data and only sends the expression
   fireEvent.click(preview.getByRole("button", { name: "Edit sample payload" }));
   const sample = preview.getByRole<HTMLTextAreaElement>("textbox");
   const payload = JSON.parse(sample.value);
+  payload.event.event_type = "incident.acknowledged";
   payload.event.data.title = "Sample only";
   fireEvent.change(sample, { target: { value: JSON.stringify(payload) } });
   await preview.findByText("Sample only");
@@ -533,12 +534,12 @@ it("previews the draft card with local sample data and only sends the expression
   const expression = `{
     "schema": "card-layout",
     "version": "1",
-    "payload": {"blocks": [{"type": "title", "text": "Alert - " + payload.event.data.title}]}
+    "payload": {"blocks": [{"type": "title", "text": event.type + " - " + payload.event.data.title}]}
   }`;
   fireEvent.change(screen.getByLabelText("Message data expression"), {
     target: { value: expression },
   });
-  await preview.findByText("Alert - Sample only");
+  await preview.findByText("incident.acknowledged - Sample only");
   expect(webhookGateway.createIntegration).not.toHaveBeenCalled();
   create();
   await screen.findByText("Webhook created");

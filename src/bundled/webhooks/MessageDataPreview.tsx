@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Field } from "../../shared/design-system/ui/Field";
 import { InlineHeader } from "../../shared/design-system/ui/Header";
+import { Input } from "../../shared/design-system/ui/Input";
 import { Textarea } from "../../shared/design-system/ui/Textarea";
 import { CardPreview } from "./Cards";
 import type { PreviewInput, PreviewResult } from "./preview";
@@ -39,7 +40,7 @@ function samplePayload(provider: string) {
   return { message: "Deployment complete", data: { channel: "releases" } };
 }
 
-function Preview({ expression, provider, sample }: PreviewInput) {
+function Preview({ expression, provider, sample, githubEvent }: PreviewInput) {
   const [result, setResult] = useState<PreviewResult>();
   useEffect(() => {
     // A draft can be expensive to evaluate. Keep it off the UI thread and
@@ -76,6 +77,7 @@ function Preview({ expression, provider, sample }: PreviewInput) {
           expression,
           provider,
           sample,
+          githubEvent,
         } satisfies PreviewInput);
       } catch {
         unavailable();
@@ -85,7 +87,7 @@ function Preview({ expression, provider, sample }: PreviewInput) {
       clearTimeout(timer);
       stop();
     };
-  }, [expression, provider, sample]);
+  }, [expression, provider, sample, githubEvent]);
 
   if (!result) return null;
   return "error" in result ? (
@@ -108,6 +110,7 @@ export function MessageDataPreview({
     JSON.stringify(samplePayload(provider), null, 2),
   );
   const [editing, setEditing] = useState(false);
+  const [githubEvent, setGithubEvent] = useState("pull_request");
   if (!active || !expression.trim()) return null;
   return (
     <section className={styles.cardPreview} aria-label="Card preview">
@@ -126,6 +129,14 @@ export function MessageDataPreview({
         }
       />
       <div className={styles.section}>
+        {editing && provider === "github" && (
+          <Field
+            label="GitHub event name"
+            description="Use the X-GitHub-Event header value. The preview adds the action from the sample payload."
+          >
+            <Input value={githubEvent} onValueChange={setGithubEvent} />
+          </Field>
+        )}
         {editing && (
           <Field
             label="Sample payload (JSON)"
@@ -144,6 +155,7 @@ export function MessageDataPreview({
             expression={expression}
             provider={provider}
             sample={sample}
+            githubEvent={githubEvent}
           />
         </div>
       </div>

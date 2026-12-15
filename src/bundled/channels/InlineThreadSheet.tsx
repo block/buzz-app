@@ -206,20 +206,18 @@ export function InlineThreadSheet({
   }, [held]);
   const host = !held && dock ? composerHost(view?.handle) : null;
   const shown = !!host;
-  // A bare message link uses the linked message as its address hint. It can
-  // name a reply, so publish the thread only once the reader reports its root.
+  // A link can name a reply or carry an incorrect thread hint. Keep the
+  // reader's result across canonicalization of the same selected message.
+  const targetId = messageId ?? rootId;
   const [verifiedRoot, setVerifiedRoot] = useState<{
     channelId: string;
-    addressId: string;
+    targetId: string;
     root: string;
   }>();
   const threadId =
-    messageId !== rootId
-      ? rootId
-      : verifiedRoot?.channelId === channelId &&
-          verifiedRoot.addressId === rootId
-        ? verifiedRoot.root
-        : undefined;
+    verifiedRoot?.channelId === channelId && verifiedRoot.targetId === targetId
+      ? verifiedRoot.root
+      : undefined;
   useLayoutEffect(() => {
     if (!shown || !onShownThreadChange) return;
     onShownThreadChange({
@@ -238,7 +236,7 @@ export function InlineThreadSheet({
         session={session}
         confirmed={!!confirmedChannel("thread", channel, session.viewer)}
         channelId={channelId}
-        messageId={messageId ?? rootId}
+        messageId={targetId}
         threadRootId={rootId}
         navigation={linkNavigation}
         onSettled={release}
@@ -296,15 +294,14 @@ export function InlineThreadSheet({
                 // The thread's own view, for the details and panels its rows open.
                 <ComposerScopeProvider rootId={rootId}>
                   <ConversationThread
-                    messageId={messageId ?? rootId}
+                    messageId={targetId}
                     revealSelected={messageId !== undefined}
                     revealFocus={revealsFocus}
                     linkNavigation={linkNavigation}
                     composerOpening={composerOpening}
                     focusRequest={focusRequest}
                     onResolvedRoot={(root) => {
-                      if (messageId === rootId)
-                        setVerifiedRoot({ channelId, addressId: rootId, root });
+                      setVerifiedRoot({ channelId, targetId, root });
                       onResolvedRoot?.(root);
                     }}
                     threadRootId={rootId}

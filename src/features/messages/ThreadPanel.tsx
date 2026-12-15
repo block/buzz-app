@@ -1380,10 +1380,12 @@ function ThreadMessages({
     )
       linkNavigation.complete({ status: "opened" });
   }, [linkNavigation, offeringLink, snapshot.status, snapshot.targetStatus]);
-  // Inline links keep their navigation handle after the offer ends.
-  const reportableRoot = linkNavigation
-    ? !offeringLink && verifiedRoot()
-    : resolvedRoot;
+  // Exact inline opens may have only an address hint. Report the root after
+  // verifying the selected message and, when present, settling its offer.
+  const reportableRoot =
+    linkNavigation || revealSelected
+      ? !(linkNavigation && offeringLink) && verifiedRoot()
+      : resolvedRoot;
   useEffect(() => {
     if (reportableRoot) reportRoot.current?.(reportableRoot);
   }, [reportableRoot]);

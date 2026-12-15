@@ -174,8 +174,8 @@ test("a held inline thread counts only after it draws, and the base conversation
   });
 });
 
-for (const viaOffer of [false, true]) {
-  test(`a cross-channel bare reply keeps focus stable (${viaOffer ? "declined offer" : "inline address"})`, async ({
+for (const opening of ["inline address", "declined offer", "wrong hint"]) {
+  test(`a cross-channel reply keeps focus stable (${opening})`, async ({
     page,
     app,
   }) => {
@@ -193,6 +193,11 @@ for (const viaOffer of [false, true]) {
       viewer: app.viewer,
       communityOrigin: "https://primary.example",
     };
+    const viaOffer = opening === "declined offer";
+    const hint =
+      opening === "wrong hint"
+        ? app.append("primary", "beta", "Unrelated thread root").id
+        : reply.id;
     const url = `buzz://message?channel=beta&id=${reply.id}`;
     const link = page.locator(`[data-channel-timeline] a[href="${url}"]`);
     if (viaOffer) {
@@ -201,7 +206,7 @@ for (const viaOffer of [false, true]) {
       await expect(link).toBeVisible();
     }
     const published = await page.evaluate(
-      async ({ scope, replyId, viaOffer }) => {
+      async ({ scope, replyId, hint, viaOffer }) => {
         const focus = window.fixtureConversationFocus;
         const updates = [];
         const stop = focus.subscribe(() => updates.push(focus.snapshot()));
@@ -215,12 +220,12 @@ for (const viaOffer of [false, true]) {
           kind: "conversation",
           scope,
           channelId: "alpha",
-          inline: replyId,
+          inline: hint,
           inlineMessage: replyId,
           inlineChannel: "beta",
         });
       },
-      { scope, replyId: reply.id, viaOffer },
+      { scope, replyId: reply.id, hint, viaOffer },
     );
     if (viaOffer) {
       await activate(link);

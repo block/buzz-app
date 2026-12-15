@@ -120,6 +120,26 @@ export function notificationAuthorized(
   );
 }
 
+/** Explicit mentions and followed-thread replies bypass channel mute —
+ * including p-tagged messages in DM channels, whose category is "direct".
+ * Unfollowed thread replies are ineligible before this check. Unknown
+ * preferences must not briefly release ordinary alerts at startup; a
+ * display-only saved copy cannot cancel them. */
+function muteAllowance(
+  owned: RelaySession,
+  channelId: string,
+  mentioned: boolean | undefined,
+  category: keyof typeof labels,
+): true | false | "wait" {
+  if (mentioned || category === "thread") return true;
+  const preferences = owned.sidebarPreferences.snapshot();
+  if (!preferences.cached && preferences.data?.muted.includes(channelId))
+    return false;
+  if (preferences.status !== "ready" && preferences.status !== "unsupported")
+    return "wait";
+  return true;
+}
+
 /** Message alerts for every community a session is already held for, selected
  * or not. It follows those sessions and never opens, promotes or keeps one,
  * so a community with no session gets no alert. */
@@ -289,23 +309,13 @@ export function bindMessageNotifications(
             )
               return false;
             const sync = owned.unread.sync();
-            // Explicit mentions bypass channel mute, as in the legacy policy —
-            // including p-tagged messages in DM channels, whose category is
-            // "direct". Unknown preferences must not briefly release ordinary
-            // alerts at startup; a display-only saved copy cannot cancel them.
-            if (!attention.mentioned) {
-              const preferences = owned.sidebarPreferences.snapshot();
-              if (
-                !preferences.cached &&
-                preferences.data?.muted.includes(message.channelId)
-              )
-                return false;
-              if (
-                preferences.status !== "ready" &&
-                preferences.status !== "unsupported"
-              )
-                return "wait";
-            }
+            const muted = muteAllowance(
+              owned,
+              message.channelId,
+              attention.mentioned,
+              category,
+            );
+            if (muted !== true) return muted;
             const whileViewing =
               notifications.snapshot().preferences.notifyWhileViewing;
             if (

@@ -423,7 +423,7 @@ it.each([
   ["reads", false],
   ["retries a failed read of", true],
 ])(
-  "a thread reply from a held community that was never selected alerts once its own connection %s its preferences",
+  "a DM from a held community that was never selected alerts once its own connection %s its preferences",
   async (_, fails) => {
     const decode = vi.fn<SidebarDecoder>().mockResolvedValue({
       sections: [],
@@ -444,11 +444,8 @@ it.each([
     other.connect();
     await vi.advanceTimersByTimeAsync(0);
     const now = Math.floor(Date.now() / 1000);
-    const root = message(h.viewer, "room", "root", now - 1);
-    other.emit([root], "replay");
-    other.emit([
-      message(h.peer, "room", "reply", now, [["e", root.id, "", "reply"]]),
-    ]);
+    other.emit([dmMetadata(h.relay)], "replay");
+    other.emit([message(h.peer, "room", "direct", now, [])]);
     await vi.advanceTimersByTimeAsync(0);
     if (fails) {
       expect(preferences.snapshot()).toMatchObject({
@@ -459,10 +456,10 @@ it.each([
       await vi.advanceTimersByTimeAsync(RECOVERY_DELAYS_MS[0] ?? 0);
     }
     await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
-    expect(h.show.mock.calls[0]?.[0].body).toBe("reply");
+    expect(h.show.mock.calls[0]?.[0].body).toBe("direct");
   },
 );
-it("a thread reply alerts for a community selected after its session was held, before its connection is established", async () => {
+it("a DM alerts for a community selected after its session was held, before its connection is established", async () => {
   const h = await setup();
   const other = h.other({
     decode: async () => ({
@@ -476,13 +473,10 @@ it("a thread reply alerts for a community selected after its session was held, b
   expect(other.session.sidebarPreferences.snapshot().status).toBe("idle");
   other.select();
   const now = Math.floor(Date.now() / 1000);
-  const root = message(h.viewer, "room", "root", now - 1);
-  other.emit([root], "replay");
-  other.emit([
-    message(h.peer, "room", "reply", now, [["e", root.id, "", "reply"]]),
-  ]);
+  other.emit([dmMetadata(h.relay)], "replay");
+  other.emit([message(h.peer, "room", "direct", now, [])]);
   await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
-  expect(h.show.mock.calls[0]?.[0].body).toBe("reply");
+  expect(h.show.mock.calls[0]?.[0].body).toBe("direct");
 });
 it("revalidates the plugin Dock count on access and selected-session changes", async () => {
   const h = await setup();
@@ -918,62 +912,90 @@ it("scopes notification author collisions to the message channel", async () => {
   expect(h.show.mock.calls[1]?.[0].title).toContain("Pinky · ");
 });
 
-it.each(["direct", "thread"] as const)(
-  "confirmed mute suppresses %s alerts but preserves unread and explicit mentions",
-  async (category) => {
-    vi.spyOn(Date, "now").mockReturnValue(1_780_000_000_000);
-    const write = vi.fn<SidebarMuteMutator>(async ({ muted }) =>
-      muted ? ["room"] : [],
-    );
+function dmMetadata(relay: ReturnType<typeof keypair>) {
+  return signed(relay, {
+    kind: 39000,
+    created_at: 1_780_000_000,
+    content: JSON.stringify({ name: "Room", channel_type: "dm" }),
+    tags: [
+      ["d", "room"],
+      ["name", "Room"],
+      ["t", "dm"],
+    ],
+  });
+}
+
+it("confirmed mute suppresses DM alerts but preserves unread and explicit mentions", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(1_780_000_000_000);
+  const write = vi.fn<SidebarMuteMutator>(async ({ muted }) =>
+    muted ? ["room"] : [],
+  );
+  const h = await setup(Promise.resolve(), undefined, undefined, {
+    decode: async () => ({
+      sections: [],
+      assignments: {},
+      starred: [],
+      muted: [],
+    }),
+    write,
+  });
+  await h.owner.session.sidebarPreferences.ensure();
+  h.emit([dmMetadata(h.relay)]);
+  const make = (text: string) =>
+    message(h.peer, "room", text, 1_780_000_000, []);
+  await h.owner.session.sidebarPreferences.setMute("room", true);
+  const quiet = make("quiet");
+  h.emit([quiet], "live");
+  // Mention is an observable presentation barrier behind the muted candidate.
+  h.emit([h.make("mention")], "live");
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
+  expect(h.show.mock.calls[0]?.[0].body).toBe("mention");
+  expect(h.owner.session.unread.attention("room", quiet.id).unread).toBe(true);
+  await h.owner.session.sidebarPreferences.setMute("room", false);
+  h.emit([make("audible")], "live");
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledTimes(2));
+  expect(h.show.mock.calls[1]?.[0].body).toBe("audible");
+});
+
+it("followed thread replies alert in a muted channel, while unfollowed threads stay silent except for mentions", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(1_780_000_000_000);
+  const saved = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => saved.get(key) ?? null,
+    setItem: (key: string, value: string) => saved.set(key, value),
+    removeItem: (key: string) => saved.delete(key),
+  });
+  try {
     const h = await setup(Promise.resolve(), undefined, undefined, {
       decode: async () => ({
         sections: [],
         assignments: {},
         starred: [],
-        muted: [],
+        muted: ["room"],
       }),
-      write,
+      write: async ({ muted }) => (muted ? ["room"] : []),
     });
     await h.owner.session.sidebarPreferences.ensure();
     const root = message(h.viewer, "room", "root", 1_779_999_999);
-    if (category === "direct")
-      h.emit([
-        signed(h.relay, {
-          kind: 39000,
-          created_at: 1_780_000_000,
-          content: JSON.stringify({ name: "Room", channel_type: "dm" }),
-          tags: [
-            ["d", "room"],
-            ["name", "Room"],
-            ["t", "dm"],
-          ],
-        }),
+    h.emit([root], "replay");
+    const reply = (text: string, tags: string[][] = []) =>
+      message(h.peer, "room", text, 1_780_000_000, [
+        ["e", root.id, "", "reply"],
+        ...tags,
       ]);
-    else h.emit([root], "replay");
-    const make = (text: string) =>
-      message(
-        h.peer,
-        "room",
-        text,
-        1_780_000_000,
-        category === "thread" ? [["e", root.id, "", "reply"]] : [],
-      );
-    await h.owner.session.sidebarPreferences.setMute("room", true);
-    const quiet = make("quiet");
-    h.emit([quiet], "live");
-    // Mention is an observable presentation barrier behind the muted candidate.
-    h.emit([h.make("mention")], "live");
+    h.emit([reply("followed reply")], "live");
     await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
-    expect(h.show.mock.calls[0]?.[0].body).toBe("mention");
-    expect(h.owner.session.unread.attention("room", quiet.id).unread).toBe(
-      true,
-    );
-    await h.owner.session.sidebarPreferences.setMute("room", false);
-    h.emit([make("audible")], "live");
+    expect(h.show.mock.calls[0]?.[0].body).toBe("followed reply");
+
+    await h.owner.session.unread.follow("room", root.id, false);
+    h.emit([reply("unfollowed reply")], "live");
+    h.emit([reply("mention in unfollowed", [["p", h.viewer.pubkey]])], "live");
     await vi.waitFor(() => expect(h.show).toHaveBeenCalledTimes(2));
-    expect(h.show.mock.calls[1]?.[0].body).toBe("audible");
-  },
-);
+    expect(h.show.mock.calls[1]?.[0].body).toBe("mention in unfollowed");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 it("a confirmed mute cancels an alert waiting on permission, even after unmute", async () => {
   vi.spyOn(Date, "now").mockReturnValue(1_780_000_000_000);
@@ -987,6 +1009,7 @@ it("a confirmed mute cancels an alert waiting on permission, even after unmute",
     write: async ({ muted }) => (muted ? ["room"] : []),
   });
   await h.owner.session.sidebarPreferences.ensure();
+  h.emit([dmMetadata(h.relay)]);
   let release!: (permission: "granted") => void;
   h.permission.mockImplementationOnce(
     () =>
@@ -994,12 +1017,8 @@ it("a confirmed mute cancels an alert waiting on permission, even after unmute",
         release = resolve;
       }),
   );
-  const root = message(h.viewer, "room", "root", 1_779_999_999);
-  const reply = message(h.peer, "room", "cancelled reply", 1_780_000_000, [
-    ["e", root.id, "", "reply"],
-  ]);
-  h.emit([root], "replay");
-  h.emit([reply], "live");
+  const direct = message(h.peer, "room", "cancelled dm", 1_780_000_000, []);
+  h.emit([direct], "live");
   await vi.waitFor(() => expect(release).toBeTypeOf("function"));
   try {
     await h.owner.session.sidebarPreferences.setMute("room", true);
@@ -1011,7 +1030,7 @@ it("a confirmed mute cancels an alert waiting on permission, even after unmute",
   h.emit([h.make("fresh mention")], "live");
   await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
   expect(h.show.mock.calls[0]?.[0].body).toBe("fresh mention");
-  expect(h.owner.session.unread.attention("room", reply.id).unread).toBe(true);
+  expect(h.owner.session.unread.attention("room", direct.id).unread).toBe(true);
 });
 
 it.each([true, false])(
@@ -1030,12 +1049,9 @@ it.each([true, false])(
     const h = await setup(Promise.resolve(), undefined, undefined, { decode });
     await h.owner.session.sidebarPreferences.ensure();
     expect(h.owner.session.sidebarPreferences.snapshot().status).toBe("error");
-    const root = message(h.viewer, "room", "root", 1_779_999_999);
-    h.emit([root], "replay");
-    const reply = message(h.peer, "room", "waiting", 1_780_000_000, [
-      ["e", root.id, "", "reply"],
-    ]);
-    h.emit([reply], "live");
+    h.emit([dmMetadata(h.relay)]);
+    const direct = message(h.peer, "room", "waiting", 1_780_000_000, []);
+    h.emit([direct], "live");
     // A mention bypasses only mute readiness, not existing read/permission policy.
     h.emit([h.make("mention")], "live");
     await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
@@ -1083,13 +1099,10 @@ it.each([true, false])(
           data: { muted: saved ? ["room"] : [] },
         });
       });
-      const root = message(h.viewer, "room", "root", 1_779_999_999);
-      h.emit([root], "replay");
-      const reply = message(h.peer, "room", "waiting", 1_780_000_000, [
-        ["e", root.id, "", "reply"],
-      ]);
-      h.emit([reply], "live");
-      // Mention is an observable presentation barrier behind the reply.
+      h.emit([dmMetadata(h.relay)]);
+      const direct = message(h.peer, "room", "waiting", 1_780_000_000, []);
+      h.emit([direct], "live");
+      // Mention is an observable presentation barrier behind the DM.
       h.emit([h.make("mention")], "live");
       await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
       expect(h.show.mock.calls[0]?.[0].body).toBe("mention");

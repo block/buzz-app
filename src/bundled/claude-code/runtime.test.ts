@@ -3846,7 +3846,7 @@ it("method calls: a session launch makes no call on the relay session (launch-bo
   expect(rest).toEqual({});
 });
 
-it("offers Claude's title for a Solo chat while its first turn is still running, once", async () => {
+it("offers Claude's title for a Solo chat while its first turn is still running, once, past a failed read", async () => {
   vi.useFakeTimers();
   const named = vi.fn();
   const f = setup([], {
@@ -3860,7 +3860,13 @@ it("offers Claude's title for a Solo chat while its first turn is still running,
     await vi.advanceTimersByTimeAsync(0);
     const turn = f.claudes().find((process) => process.prompts.length);
     if (!turn) throw new Error("No Claude turn started");
+    // The host refuses a file read while too many are under way.
+    f.native.readFile.mockRejectedValueOnce(
+      new Error("Too many file operations are under way; try again soon"),
+    );
     await vi.advanceTimersByTimeAsync(2_000);
+    expect(named).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(3_000);
     expect(named).toHaveBeenCalledExactlyOnceWith("A useful title");
     turn.finish();
     await vi.advanceTimersByTimeAsync(15_000);

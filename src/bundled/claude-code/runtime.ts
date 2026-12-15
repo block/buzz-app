@@ -1909,20 +1909,25 @@ export class ClaudeRuntime {
           )
         : undefined;
     };
-    try {
-      // While the turn runs: about 2, 5, 10 and 30 seconds after it starts.
-      for (const wait of [2_000, 3_000, 5_000, 20_000]) {
-        await pause(wait);
-        if (settled || this.disposed) break;
+    // While the turn runs: about 2, 5, 10 and 30 seconds after it starts. A
+    // failed read leaves the next one, and the reads after the turn, to try.
+    for (const wait of [2_000, 3_000, 5_000, 20_000]) {
+      await pause(wait);
+      if (settled || this.disposed) break;
+      try {
         const title = await read(AbortSignal.timeout(30_000));
         if (title) return named(title);
+      } catch (error) {
+        console.warn("Claude could not read its session title", error);
       }
-      if (!(await ended).ok) {
-        // A turn that failed before Claude saved a title offered none; a
-        // successful retry may still name the chat.
-        this.titled.delete(once);
-        return;
-      }
+    }
+    if (!(await ended).ok) {
+      // A turn that failed before Claude saved a title offered none; a
+      // successful retry may still name the chat.
+      this.titled.delete(once);
+      return;
+    }
+    try {
       // After the turn, in case Claude saved the title late.
       const signal = AbortSignal.timeout(30_000);
       for (const wait of [0, 3_000, 10_000]) {

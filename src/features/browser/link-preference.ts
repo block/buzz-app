@@ -1,9 +1,15 @@
 import { useSyncExternalStore } from "react";
-import type { DeviceSetting } from "../../shared/device-settings";
 
 const preferenceKey = "buzz.links.open-in-browser.v1";
 const changedEvent = "buzz-links-open-in-browser-changed";
 let unsavedPreference: boolean | undefined;
+
+// Another window's save replaces an unsaved choice even when nothing here is subscribed.
+if (typeof window !== "undefined")
+  window.addEventListener("storage", (event) => {
+    if (event.key === preferenceKey || event.key === null)
+      unsavedPreference = undefined;
+  });
 
 /** Device-local choice to open web links a plugin would show in a panel,
  * such as GitHub pages and apps, in the default browser instead. */
@@ -17,9 +23,7 @@ export function openLinksInBrowser(): boolean {
 }
 function subscribe(listener: () => void) {
   const storage = (event: StorageEvent) => {
-    if (event.key !== preferenceKey && event.key !== null) return;
-    unsavedPreference = undefined;
-    listener();
+    if (event.key === preferenceKey || event.key === null) listener();
   };
   window.addEventListener(changedEvent, listener);
   window.addEventListener("storage", storage);
@@ -47,20 +51,3 @@ export function setOpenLinksInBrowser(enabled: boolean): void {
   if (typeof window !== "undefined")
     window.dispatchEvent(new Event(changedEvent));
 }
-
-export const openLinksInBrowserSetting = {
-  key: "links.open_in_browser",
-  description:
-    "Open web links, such as GitHub pages and apps, in your default browser instead of a panel in Buzz.",
-  schema: { type: "boolean" },
-  applies: "Buzz message links still open in Buzz.",
-  read: () => ({
-    value: openLinksInBrowser(),
-    unsaved:
-      unsavedPreference === undefined
-        ? null
-        : "This choice is active, but could not be saved on this device.",
-  }),
-  write: (value) => setOpenLinksInBrowser(value as boolean),
-  subscribe,
-} as const satisfies DeviceSetting;

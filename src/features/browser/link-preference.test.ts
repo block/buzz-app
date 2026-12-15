@@ -1,10 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  openLinksInBrowser,
-  openLinksInBrowserSetting,
-  setOpenLinksInBrowser,
-} from "./link-preference";
+import { openLinksInBrowser, setOpenLinksInBrowser } from "./link-preference";
+
+const key = "buzz.links.open-in-browser.v1";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -12,21 +10,14 @@ afterEach(() => {
   localStorage.clear();
 });
 
-it("defaults to Buzz panels and saves browser opening as a device setting", () => {
-  const listener = vi.fn();
-  const unsubscribe = openLinksInBrowserSetting.subscribe(listener);
+it("defaults to Buzz panels and saves browser opening on this device", () => {
   expect(openLinksInBrowser()).toBe(false);
-  openLinksInBrowserSetting.write(true);
+  setOpenLinksInBrowser(true);
   expect(openLinksInBrowser()).toBe(true);
-  expect(openLinksInBrowserSetting.read()).toEqual({
-    value: true,
-    unsaved: null,
-  });
-  expect(listener).toHaveBeenCalledTimes(1);
-  unsubscribe();
+  expect(localStorage.getItem(key)).toBe("on");
 });
 
-it("keeps an unsaved choice active and follows another window's change", () => {
+it("keeps an unsaved choice active until another window saves one", () => {
   const write = vi
     .spyOn(Storage.prototype, "setItem")
     .mockImplementation(() => {
@@ -34,18 +25,10 @@ it("keeps an unsaved choice active and follows another window's change", () => {
     });
   setOpenLinksInBrowser(true);
   expect(openLinksInBrowser()).toBe(true);
-  expect(openLinksInBrowserSetting.read().unsaved).toMatch(
-    /could not be saved/,
-  );
   write.mockRestore();
-  const unsubscribe = openLinksInBrowserSetting.subscribe(() => {});
-  localStorage.setItem("buzz.links.open-in-browser.v1", "off");
+  localStorage.setItem(key, "off");
   window.dispatchEvent(
-    new StorageEvent("storage", {
-      key: "buzz.links.open-in-browser.v1",
-      storageArea: localStorage,
-    }),
+    new StorageEvent("storage", { key, storageArea: localStorage }),
   );
   expect(openLinksInBrowser()).toBe(false);
-  unsubscribe();
 });

@@ -1,3 +1,4 @@
+import { ActionKeyHints } from "../features/shortcuts/ActionKeyHints";
 import { navigationOwner } from "./shell/presentation";
 import { resolveSidebarContext } from "../features/sidebar/contracts";
 // FOUNDATION: Startup, navigation, contributed pages, and built-in Settings.
@@ -111,6 +112,7 @@ export function App({ services }: { services: AppServices }) {
       <ModalWindowDragProvider
         value={isTauri() ? modalWindowDragHandlers : undefined}
       >
+        <ActionKeyHints />
         <LaunchWindowControls />
         {services.identity ? (
           <Welcome

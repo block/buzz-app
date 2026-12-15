@@ -148,6 +148,9 @@ export type Conversation = {
   registerIdentityMark(mark: IdentityMark): void;
   /** Lets a plugin keep messages a composer is about to publish; see `SendGate`. */
   registerSendGate(gate: SendGate): void;
+  /** A send gate may answer `{ rewrite }`. Absent on older hosts, which
+   * publish the message unchanged on that answer. */
+  readonly sendGateRewrites?: true;
   detailsPolicies: ContributionReader<DetailsPolicy>;
   /** Opens details messages in full where they first show; see `DetailsPolicy`. */
   registerDetailsPolicy(policy: DetailsPolicy): void;
@@ -278,6 +281,7 @@ const settingsCardId = /^[a-z0-9][a-z0-9._-]{0,127}$/;
 export class ConversationService extends Service implements Conversation {
   readonly messageOpenActions = true as const;
   readonly summaryAccessories = true as const;
+  readonly sendGateRewrites = true as const;
   readonly attachments;
   private readonly attachmentEntries;
   // An accessor defined in the constructor: it reads its caller's context, and

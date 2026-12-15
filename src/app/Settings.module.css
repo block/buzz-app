@@ -464,6 +464,7 @@
 }
 
 .publisherMediaCaption {
+  --bg-media-glass: var(--bg-media-caption);
   @apply text-caption;
   display: flex;
   align-items: center;

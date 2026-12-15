@@ -19,7 +19,15 @@ const restored = new Promise<null>((resolve) => {
   restore = () => resolve(null);
 });
 mockWindows("main");
-mockIPC((command) => {
+mockIPC((command, args) => {
+  // Main listens for the side window closing; that's not window chrome.
+  if (
+    command === "plugin:event|listen" &&
+    args &&
+    "event" in args &&
+    args.event === "side-window-closed"
+  )
+    return 1;
   calls.push(command);
   if (command === "identity_restore") return restored;
   if (command === "identity_legacy_available") return false;

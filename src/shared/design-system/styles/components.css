@@ -3358,13 +3358,13 @@
      percentage width there is circular, and WebKit keeps a wider earlier
      width. The list stretches its rows as a column instead, which also
      stretches buttons that would otherwise shrink to their label. It hugs
-     its content between the compact and wide widths; longer text wraps or
-     truncates. */
+     its content from the compact width up to a menu's widest, 32rem, so
+     full addresses fit; longer text wraps or truncates. */
   .buzz-popover-popup[data-size="fit"][data-padding="list"] {
     display: flex;
     flex-direction: column;
     min-width: min(14rem, var(--available-width));
-    max-width: min(24rem, var(--available-width), calc(100vw - var(--space-4)));
+    max-width: min(32rem, var(--available-width), calc(100vw - var(--space-4)));
   }
   .buzz-popover-popup[data-size="fit"][data-padding="list"] .navigation-item {
     flex: 1 1 auto;

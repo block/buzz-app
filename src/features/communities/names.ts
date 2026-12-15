@@ -79,7 +79,7 @@ export function saveLocalCommunityName(
 }
 
 /** The community's address as a person reads it: host and any port. */
-function communityAddress(id: string) {
+export function communityAddress(id: string) {
   try {
     return new URL(communityDestination(id).url).host;
   } catch {

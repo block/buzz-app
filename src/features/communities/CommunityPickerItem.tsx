@@ -34,6 +34,7 @@ import {
 } from "../../shared/design-system/ui/Menu";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { communityDestination } from "./destination";
+import { communityAddress } from "./names";
 import type { Membership } from "./service";
 import styles from "./Communities.module.css";
 import { writeClipboardText } from "../../shared/clipboard";
@@ -168,6 +169,8 @@ export function CommunityPickerItem({
   });
   const notify = useToastNotification();
   const origin = communityDestination(membership.id).url;
+  // The system tooltip spells out the address a cut-off row hides.
+  const address = communityAddress(membership.id);
   const scope = viewer ? { viewer, communityOrigin: origin } : undefined;
   /** Both entry points open here, so the roster refresh runs for each. */
   const openMenu = (anchor?: HTMLElement) => {
@@ -231,6 +234,7 @@ export function CommunityPickerItem({
             button.current = node;
           }}
           label={name}
+          title={name === address ? address : `${name} — ${address}`}
           aria-label={`Switch to ${name}${unread ? unreadLabel(unread) : ""}`}
           aria-current={selected ? "true" : undefined}
           selected={selected}

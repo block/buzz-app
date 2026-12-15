@@ -1,15 +1,26 @@
 import { useRef, useState } from "react";
-import { bundledPluginScreenshots } from "../bundled/screenshots";
+import { useMediaCorners } from "../features/messages/use-media-corners";
+import videoStyles from "../features/messages/VideoPlayer.module.css";
 import { ImageViewerFrame } from "../features/messages/ImageViewer";
 import { CaretLeftIcon, CaretRightIcon } from "../shared/design-system/icons";
 import { IconButton } from "../shared/design-system/ui/IconButton";
 import styles from "./Settings.module.css";
 
-export function PluginGallery({ id, name }: { id: string; name: string }) {
+type PluginMedia = {
+  name: string;
+  screenshots: readonly { url: string; caption: string }[];
+};
+
+export function MarketplaceMediaCarousel({
+  listing,
+}: {
+  listing: PluginMedia;
+}) {
   const [index, setIndex] = useState(0);
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
-  const shots = bundledPluginScreenshots(id);
+  const captionCorners = useMediaCorners();
+  const { name, screenshots: shots } = listing;
   const shot = shots[index];
   if (!shot) return null;
   const count = shots.length;
@@ -18,7 +29,7 @@ export function PluginGallery({ id, name }: { id: string; name: string }) {
   return (
     <section
       aria-label={`${name} screenshots`}
-      className="grid min-w-0 gap-1"
+      className={`grid min-w-0 gap-1 ${styles.publisherMediaCarousel}`}
       onKeyDown={(event) => {
         // The viewer is portalled out of Settings, but React still bubbles
         // Escape through both the plugin pane and the Settings dialog.
@@ -32,7 +43,8 @@ export function PluginGallery({ id, name }: { id: string; name: string }) {
         ref={trigger}
         type="button"
         aria-label={`Enlarge screenshot: ${shot.caption}`}
-        className="dark relative block w-full cursor-pointer overflow-hidden rounded-lg bg-transparent p-0"
+        data-color-mode="dark"
+        className={`relative block w-full cursor-pointer overflow-hidden p-0 ${styles.pluginMediaImage}`}
         onClick={() => setOpen(true)}
       >
         <img
@@ -41,9 +53,16 @@ export function PluginGallery({ id, name }: { id: string; name: string }) {
           alt=""
           width={960}
           height={600}
-          className="block h-auto w-full"
+          className="block w-full"
         />
-        <span className={styles.pluginScreenshotCaption}>{shot.caption}</span>
+        <span
+          ref={captionCorners}
+          className={`${videoStyles.inlineOverlay} ${styles.publisherMediaCaption}`}
+          title={shot.caption}
+          aria-hidden="true"
+        >
+          <span className="truncate">{shot.caption}</span>
+        </span>
       </button>
       {count > 1 && (
         <div className="flex items-center justify-center gap-2">

@@ -98,7 +98,8 @@ import {
   pluginToggleDisabled,
   restrictedPlugin,
 } from "./plugin-rules";
-import { PluginGallery } from "./PluginGallery";
+import { MarketplaceMediaCarousel } from "./MarketplaceDemo";
+import { bundledPluginScreenshots } from "../bundled/screenshots";
 import { bundledReadmes } from "../bundled/readmes";
 import { bundledIcons } from "../bundled/icons";
 import type { Identity } from "../features/identity/service";
@@ -592,10 +593,12 @@ function PluginDetails({
         </p>
       )}
       {plugin.source === "bundled" && (
-        <PluginGallery
+        <MarketplaceMediaCarousel
           key={plugin.manifest.id}
-          id={plugin.manifest.id}
-          name={plugin.manifest.name}
+          listing={{
+            name: plugin.manifest.name,
+            screenshots: bundledPluginScreenshots(plugin.manifest.id),
+          }}
         />
       )}
       {readme && (

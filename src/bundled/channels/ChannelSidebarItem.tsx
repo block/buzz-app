@@ -20,6 +20,7 @@ import {
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import type { ChannelSummary, Profile } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
+import type { ThreadActivityItem } from "../../features/relay/unread";
 import {
   sameRosterChannel,
   useLiveChannelSummary,
@@ -81,11 +82,7 @@ type ItemProps = {
   pendingClick?:
     | RefObject<ReturnType<typeof setTimeout> | undefined>
     | undefined;
-  onOpenThread: (
-    channelId: string,
-    rootId: string,
-    mentionId: string | undefined,
-  ) => void;
+  onOpenThread: (item: ThreadActivityItem) => void;
   onOpenMessage: (channelId: string, messageId: string) => void;
   onOpenWorkingAgent?: (
     channelId: string,
@@ -438,9 +435,7 @@ function ChannelSidebarItemCore({
             agentProfiles={agentProfiles}
             {...(onOpenWorkingAgent ? { onOpenWorkingAgent } : {})}
             {...(onOpenAgentActivity ? { onOpenAgentActivity } : {})}
-            onOpenThread={(item) =>
-              onOpenThread(item.channelId, item.rootId, item.mention?.messageId)
-            }
+            onOpenThread={onOpenThread}
             onOpenMention={(item) =>
               onOpenMessage(item.channelId, item.messageId)
             }

@@ -1860,7 +1860,15 @@ function Composer({
       return;
     valueRef.current = next;
     updateDraft(next);
-    if (source === "prefill" || editing.target || replacingRef.current) return;
+    // An edit's draft never saves over the message draft. The edit marker is
+    // set before an edit's first change, while its target is still pending.
+    if (
+      source === "prefill" ||
+      editing.target ||
+      replacingRef.current ||
+      beforeEdit.current
+    )
+      return;
     const stored = saved ?? next;
 
     if (submission) {
@@ -2890,6 +2898,8 @@ function Composer({
       caret.current = next.text.length;
       setError(undefined);
     } catch (reason) {
+      // An edit that never opened mustn't keep the draft from saving.
+      beforeEdit.current = undefined;
       setError(reason instanceof Error ? reason.message : String(reason));
     }
   };

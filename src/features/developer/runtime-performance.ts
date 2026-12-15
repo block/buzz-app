@@ -215,6 +215,7 @@ export function createRuntimePerformance() {
             "storage.relayOutbox",
             "storage.readState",
             "storage.agentMessageDelivery",
+            "storage.agentSessionUsage",
             "storage.soloModelPicks",
             "relay.queueWait",
             "relay.transport",

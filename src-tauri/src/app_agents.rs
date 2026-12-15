@@ -2662,11 +2662,11 @@ mod tests {
     /// the length it declared, as a network dropped mid-body does.
     async fn answer_cut(
         status: &'static str,
-        body: &'static str,
+        body: impl Into<String>,
         missing: usize,
     ) -> (String, tokio::task::JoinHandle<String>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let body = body.into();
+        let body: String = body.into();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let served = tokio::spawn(async move {

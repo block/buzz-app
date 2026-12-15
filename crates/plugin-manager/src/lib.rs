@@ -1502,6 +1502,22 @@ impl Manager {
             _ => None,
         }
     }
+    /// Whether the policy has an entry for `id` right now, read afresh; `None` while Buzz
+    /// can't tell, because the policy is loading, unavailable or invalid.
+    fn managed_names(&self, id: &str) -> Option<bool> {
+        let empty = Catalog {
+            profile: self.profile.clone(),
+            location: String::new(),
+            plugins: vec![],
+        };
+        match self.managed(&empty) {
+            managed::Managed::Ready { plugins, .. } => {
+                Some(plugins.iter().any(|entry| entry.plugin.id == id))
+            }
+            managed::Managed::Absent => Some(false),
+            _ => None,
+        }
+    }
     /// Installs and updates the policy's automatic entries that this run has not tried.
     /// Blocks on downloads and Git; another apply in progress makes this a no-op.
     pub fn apply_automatic(&self) -> Result<Vec<automatic::Change>> {

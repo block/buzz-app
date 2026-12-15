@@ -176,7 +176,19 @@ impl PreparedImport {
             .artifacts
             .get(path)
             .ok_or("Choose a listed plugin folder")?;
-        manager.install_artifact(release, self.source(path)?)
+        let source = self.source(path)?;
+        let id = release.artifact()?.manifest.id;
+        let commit = self.preview.commit.as_deref();
+        manager.install_artifact_if(
+            release,
+            source.clone(),
+            |_| Ok(Some(false)),
+            || {
+                crate::same_source::reviewed(manager, &id, source.as_ref(), commit);
+                Ok(())
+            },
+        )?;
+        manager.catalog()
     }
     /// Bind an update-only precondition to this preview token. A successful
     /// preview is not permission to install and does not reserve a registry row.

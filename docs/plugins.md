@@ -97,13 +97,15 @@ A listed plugin updates with no review only when all of these hold:
   plugin's updates wait for review, and the log says so, until you reinstall it from its
   branch without a commit.
 - The new version comes from the same repository, reference and path, at a commit that
-  descends from the installed one. Buzz learns the installed commit when a read finds the
-  installed copy current, or when it applies an update. Until then, updates wait for
-  review.
+  descends from the installed one. Buzz learns the installed commit when you install or
+  update the plugin through review while it's listed, and when it applies an update.
+  A plugin installed before you listed it waits for one reviewed update. After **Roll
+  back**, or a change made in a Buzz that doesn't honor the variable, updates wait for
+  review again.
 - The new version declares the same host access and has the same publisher, so an
   unsigned plugin stays unsigned. Signed [managed policies](managed-plugins.md#version-2-automatic-installs-and-updates)
   use the same rule for their automatic updates.
-- No managed policy entry names the plugin.
+- No managed policy entry names the plugin, and Buzz has read the policy if there is one.
 
 Every install check still runs: the [plugin trust file](plugin-trust.md),
 `BUZZ_REQUIRE_PLUGIN_SIGNATURES` and `minBuzzVersion`. Safe mode applies nothing. Any
@@ -112,7 +114,8 @@ plugin's source at startup and then hourly, logs each update with the plugin id,
 and revisions, and keeps the previous version for **Roll back**. Repositories that need a
 community sign-in aren't read.
 
-Anyone who can push to the reference now ships to you with no click, so list only plugins
+Anyone who can push to the reference, or who controls the repository's address (its default
+branch, its redirects), now ships to you with no click, so list only plugins
 whose repository you trust as much as the plugin. On macOS, an app opened from Finder or
 the Dock doesn't see your shell's environment; `launchctl setenv` sets a variable for apps
 opened after it, until you log out.

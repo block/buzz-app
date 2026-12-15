@@ -575,7 +575,7 @@ export function createRelaySession(
     }
     return localWritesCount;
   };
-  /** Changes whenever retained evidence that find() reads may
+  /** Changes whenever retained evidence that local() and find() read may
    * differ: session-owned evidence (localEpoch), channel windows and threads. */
   const evidenceRevision = () =>
     `${localEpoch}:${retainedChannelRevision()}:${unreadRevision()}:${[
@@ -679,10 +679,13 @@ export function createRelaySession(
   // outbox keeps up to its confirmed and pending caps. The answer is reused
   // while every input it read is unchanged: the outbox snapshot, each
   // channel's access and each referenced event, as consulted. Visibility
-  // reads nothing else, so a session-wide revision would only discard it.
+  // reads nothing else. An unchanged evidenceRevision proves the referenced
+  // events unchanged without looking each one up again, which can scan open
+  // threads; a changed one only means they must be compared.
   let localMemo:
     | {
         raw: readonly OutgoingEvent[];
+        evidence: string;
         access: ReadonlyMap<string, boolean>;
         found: ReadonlyMap<string, EventData | undefined>;
       }
@@ -695,16 +698,20 @@ export function createRelaySession(
       return shownLocal;
     }
     const own = localEvidence();
+    const evidence = evidenceRevision();
     if (
       localMemo?.raw === raw &&
       [...localMemo.access].every(
         ([id, allowed]) => canAccess(id) === allowed,
       ) &&
-      [...localMemo.found].every(
-        ([id, event]) => findEvidence(id, own) === event,
-      )
-    )
+      (localMemo.evidence === evidence ||
+        [...localMemo.found].every(
+          ([id, event]) => findEvidence(id, own) === event,
+        ))
+    ) {
+      localMemo.evidence = evidence;
       return shownLocal;
+    }
     const access = new Map<string, boolean>();
     const tracked = (id: string) => {
       const allowed = canAccess(id);
@@ -727,7 +734,7 @@ export function createRelaySession(
       next.some((item, index) => item !== shownLocal[index])
     )
       shownLocal = freezeArray(next);
-    localMemo = { raw, access, found };
+    localMemo = { raw, evidence, access, found };
     return shownLocal;
   };
   const localViews = writes

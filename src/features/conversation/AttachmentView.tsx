@@ -41,8 +41,9 @@ type ViewProps = Omit<AttachmentRendererProps, keyof TargetOpener | "size"> & {
   fallback: ReactNode;
 };
 
-/** The card the renderer that claims the attachment draws, or `fallback`. A
- * renderer that sets `rail` is told its slot when `slotted`. */
+/** The card the renderer that claims the attachment draws, or `fallback`.
+ * When `slotted`, a renderer that sets `rail` is told its small slot, and
+ * `fallback` takes that slot when a renderer that draws its own size fails. */
 export function AttachmentCard({
   registry,
   fallback,
@@ -52,8 +53,10 @@ export function AttachmentCard({
   const entries = useAttachmentRenderers(registry);
   const entry = resolveMatch(entries, props.attachment);
   if (!entry) return fallback;
+  const failed =
+    slotted && !entry.rail ? <RailSlot>{fallback}</RailSlot> : fallback;
   return (
-    <ContributionBoundary key={contributionKey(entry)} fallback={fallback}>
+    <ContributionBoundary key={contributionKey(entry)} fallback={failed}>
       <WithTargetOpener
         component={entry.component}
         props={

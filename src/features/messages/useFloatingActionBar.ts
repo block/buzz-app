@@ -387,7 +387,10 @@ export function useFloatingActionBar(
       // Resolve the painted message again when edits replace text with media.
       const visual =
         row.querySelector<HTMLElement>("[data-message-action-anchor]") ??
-        row.querySelector("[data-message-attachments]")?.firstElementChild ??
+        // A rail keeps a blank card mounted but hidden, with no box to place from.
+        row.querySelector<HTMLElement>(
+          "[data-message-attachments] > :not([hidden])",
+        ) ??
         slot;
       // Read every rect before writing any style. A write between reads forces
       // a synchronous layout of the whole timeline on each positioning frame.
@@ -395,7 +398,7 @@ export function useFloatingActionBar(
       // The payload wrapper can be full width. Measure only rendered content,
       // excluding bylines, reactions, activity and the row's empty side space.
       let whole = anchor;
-      let first = visual;
+      let first: Element = visual;
       for (const element of row.querySelectorAll(contentSelector)) {
         const rect =
           element === visual ? anchor : element.getBoundingClientRect();

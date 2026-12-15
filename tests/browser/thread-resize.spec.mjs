@@ -558,17 +558,16 @@ test.describe("exact history resize ownership", () => {
     let release, intercepted;
     const held = new Promise((r) => (release = r)),
       seen = new Promise((r) => (intercepted = r));
-    let first = true;
+    // Hold every window read: a thread hint and StrictMode's probe run each
+    // start one before the read that reveals the thread.
     await page.route("**/api/relay/primary/query", async (route) => {
       if (
-        !first ||
         !route
           .request()
           .postDataJSON()
           .some((f) => f.thread_window)
       )
         return route.continue();
-      first = false;
       intercepted();
       await held;
       await route.continue().catch(() => {});
@@ -681,7 +680,7 @@ test.describe("exact history resize ownership", () => {
           .evaluate((el) => {
             const spacer = document.createElement("div");
             spacer.dataset.contraction = "";
-            spacer.style.height = "700px";
+            spacer.style.height = "1200px";
             el.before(spacer);
           });
         await settle(page, history);

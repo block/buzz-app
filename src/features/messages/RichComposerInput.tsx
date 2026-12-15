@@ -23,6 +23,7 @@ import {
 } from "./composer-document";
 import { messageLinkParts } from "./message-link-parts";
 import { parseBuzzLink } from "../navigation/buzz-links";
+import { splitPartition } from "../relay/partition";
 import { messageReferences } from "./message-references";
 import { EditableInput, type EditableInputProps } from "./EditableInput";
 import { useIdentityContextMenu } from "./IdentityContextMenu";
@@ -87,6 +88,7 @@ const TokenChip = memo(function TokenChip({
   muted,
   contextActions,
   actionProfiles,
+  onRemove,
 }: {
   kind: "agent" | "person";
   id: string;
@@ -98,16 +100,17 @@ const TokenChip = memo(function TokenChip({
   muted: string | undefined;
   contextActions: ConversationExtensions["identityContextActions"];
   actionProfiles: ComposerSession["profiles"];
+  /** Removes this recipient's mentions; absent for a chip that names no recipient. */
+  onRemove: ((pubkey: string) => void) | undefined;
 }) {
-  const { popup, ...menuEvents } = useIdentityContextMenu(
-    contextActions,
-    id,
-    actionProfiles,
-  );
+  const {
+    popup,
+    events: { onContextMenu, onPointerDown },
+  } = useIdentityContextMenu(contextActions, id, actionProfiles);
   return (
     <>
       <InlineChip
-        contextMenuEvents={menuEvents}
+        contextMenuEvents={{ onContextMenu, onPointerDown }}
         address={{ kind, id }}
         face={{
           label,
@@ -126,6 +129,7 @@ const TokenChip = memo(function TokenChip({
         }
         muted={muted}
         interactive={false}
+        onRemove={onRemove && ((address) => onRemove(address.id))}
       />
       {popup}
     </>
@@ -142,6 +146,7 @@ export function RichComposerInput({
   emoji,
   muted,
   mutedPlace = "channel",
+  onRemoveMention,
   ...input
 }: EditableInputProps & {
   draft: MentionDraft;
@@ -154,7 +159,14 @@ export function RichComposerInput({
   muted?: readonly string[] | undefined;
   /** What those recipients are outside of. */
   mutedPlace?: "channel" | "DM" | "chat" | undefined;
+  /** A stable callback; each recipient chip offers it while editable. */
+  onRemoveMention?: ((pubkey: string) => void) | undefined;
 }) {
+  const { popup, openAt } = useIdentityContextMenu(
+    extensions?.identityContextActions,
+    null,
+    session.profiles,
+  );
   const gifDraftPreview = useGifDraftPreview(extensions?.tools);
   const directory = useReferenceDirectory(session);
   const members = useListedChannel(
@@ -368,10 +380,13 @@ export function RichComposerInput({
     }
     // A labeled channel link is one chip, like a mention: editing never
     // exposes its Markdown or separates its label from its channel.
+    const communityOrigin = splitPartition(
+      scope ?? session.scope ?? "",
+    )?.communityOrigin;
     messageLinkParts(
       context.text,
       (start, end, _label, url) => {
-        const link = parseBuzzLink(url);
+        const link = parseBuzzLink(url, communityOrigin);
         add(
           start,
           end,
@@ -445,6 +460,9 @@ export function RichComposerInput({
                   ? `not in this ${mutedPlace}, won't be notified`
                   : undefined
               }
+              onRemove={
+                mention && !input.disabled ? onRemoveMention : undefined
+              }
             />
           ) : (
             <TokenMarkdown
@@ -463,6 +481,24 @@ export function RichComposerInput({
     return decorations;
   }
   return (
-    <EditableInput {...input} draft={draft} decorationsFor={decorationsFor} />
+    <>
+      <EditableInput
+        {...input}
+        draft={draft}
+        decorationsFor={decorationsFor}
+        onMentionContextMenu={
+          extensions?.identityContextActions &&
+          ((pubkey, chip, editor) => {
+            const bounds = chip.getBoundingClientRect();
+            return openAt(
+              pubkey,
+              editor,
+              new DOMRect(bounds.left, bounds.bottom, 0, 0),
+            );
+          })
+        }
+      />
+      {popup}
+    </>
   );
 }

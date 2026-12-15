@@ -184,6 +184,14 @@ const arrowDirections: Partial<
   ArrowUp: "up",
   ArrowDown: "down",
 };
+/** An empty inline image, as ProseMirror's own separator, that gives the
+ * browser a caret position before a token that starts a line. */
+function lineStartSeparator() {
+  const separator = document.createElement("img");
+  separator.className = "ProseMirror-separator";
+  separator.alt = "";
+  return separator;
+}
 /** The source offsets of the line edges, between line breaks, around `offset`. */
 function lineBounds(text: string, offset: number) {
   const end = text.indexOf("\n", offset);
@@ -423,6 +431,9 @@ export type EditableInputProps = Omit<
   onPastedMentions?: ((chips: readonly PendingChip[]) => void) | undefined;
   /** Right-click or Mod+. on a shown annotation. Without it, marks are inert. */
   onAnnotationMenu?: ((request: AnnotationMenuRequest) => void) | undefined;
+  onMentionContextMenu?:
+    | ((pubkey: string, chip: HTMLElement, editor: HTMLElement) => boolean)
+    | undefined;
 };
 
 const tableComponents: typeof sharedComponents = {
@@ -495,6 +506,7 @@ export function EditableInput({
   acceptRecipient,
   onPastedMentions,
   onAnnotationMenu,
+  onMentionContextMenu,
   ...events
 }: EditableInputProps & {
   draft: MentionDraft;
@@ -602,16 +614,28 @@ export function EditableInput({
   } | null>(null);
 
   useLayoutEffect(() => {
-    const document = mount.current?.ownerDocument;
-    if (!document) return;
+    const root = mount.current;
+    const document = root?.ownerDocument;
+    if (!root || !document) return;
+    // A drag that sweeps a selection across chips keeps their artwork; a
+    // press on a chip's remove X is not a selection. Native, since a token's
+    // portal is not a React child of the editor and its presses skip the
+    // editor's React handlers.
+    const select = (event: PointerEvent) => {
+      if (!(event.target as Element | null)?.closest?.(".inline-chip-remove"))
+        root.setAttribute("data-pointer-selecting", "");
+    };
     const release = () => {
       pointing.current = false;
+      root.removeAttribute("data-pointer-selecting");
     };
+    root.addEventListener("pointerdown", select);
     document.addEventListener("pointerup", release);
     document.addEventListener("pointercancel", release);
     document.defaultView?.addEventListener("blur", release);
     return () => {
       release();
+      root.removeEventListener("pointerdown", select);
       document.removeEventListener("pointerup", release);
       document.removeEventListener("pointercancel", release);
       document.defaultView?.removeEventListener("blur", release);
@@ -1058,16 +1082,28 @@ export function EditableInput({
               }),
             );
           }
-          state.doc.descendants((node, pos) => {
-            if (
-              node.type.name === "token" &&
-              from < to &&
-              from <= pos &&
-              to >= pos + node.nodeSize
-            )
+          state.doc.descendants((node, pos, parent, index) => {
+            if (node.type.name !== "token") return;
+            if (from < to && from <= pos && to >= pos + node.nodeSize)
               ranges.push(
                 Decoration.node(pos, pos + node.nodeSize, {
                   "data-editor-selected": "",
+                }),
+              );
+            // Browsers have no caret position between a line break and an
+            // uneditable node: a caret before a token that starts a line is
+            // drawn and typed into on the line above in WebKit, and after the
+            // token in Chromium. ProseMirror gives a token that ends a line
+            // the same separator.
+            const before = index > 0 ? parent?.child(index - 1) : undefined;
+            if (
+              before?.type === composerSchema.nodes.hard_break ||
+              before?.text?.endsWith("\n")
+            )
+              ranges.push(
+                Decoration.widget(pos, lineStartSeparator, {
+                  side: -1,
+                  key: "line-start-separator",
                 }),
               );
           });
@@ -1475,20 +1511,27 @@ export function EditableInput({
         tr.delete(source.position(person.start), source.position(end, -1));
       }
     };
-    /** The chip's X: the mention leaves the draft, not just its tag. */
-    const removeRecipient = (pubkey: string) => {
-      if (!editable() || composing.current || editor.composing) return;
-      const tr = closeHistory(editor.state.tr);
-      deleteMentions(tr, projection(), (key) => key === pubkey);
-      if (!tr.docChanged) return;
+    /** Applies a change to the draft's mentions, opened with closeHistory,
+     * as one undo step: the caret and stored marks carry over, and typing
+     * right after is a step of its own, as after a quote. */
+    const commitMentions = (tr: Transaction) => {
       tr.setSelection(editor.state.selection.map(tr.doc, tr.mapping));
       if (editor.state.storedMarks)
         tr.setStoredMarks(
           tr.selection.$from.parent.type.allowedMarks(editor.state.storedMarks),
         );
+      const before = editor.state;
       editor.dispatch(tr);
-      // Typing after the removal is its own undo step, as after a quote.
+      if (editor.state === before) return false;
       separateHistory = true;
+      return true;
+    };
+    /** The chip's X: the mention leaves the draft, not just its tag. */
+    const removeRecipient = (pubkey: string) => {
+      if (!editable() || composing.current || editor.composing) return;
+      const tr = closeHistory(editor.state.tr);
+      deleteMentions(tr, projection(), (key) => key === pubkey);
+      if (tr.docChanged) commitMentions(tr);
     };
     const replaceRecipients = (recipients: readonly MentionRecipient[]) => {
       if (!editable() || composing.current || editor.composing) return false;
@@ -1532,14 +1575,7 @@ export function EditableInput({
         current.current.serializeDraft(next).length > current.current.maxLength
       )
         return false;
-      tr.setSelection(editor.state.selection.map(tr.doc, tr.mapping));
-      if (editor.state.storedMarks)
-        tr.setStoredMarks(
-          tr.selection.$from.parent.type.allowedMarks(editor.state.storedMarks),
-        );
-      const before = editor.state;
-      editor.dispatch(tr);
-      return editor.state !== before;
+      return commitMentions(tr);
     };
     /** The typed `@name` becomes one atom the host resolves later: one undo
      * step, like a selected mention, and the caret moves past the key that
@@ -3888,6 +3924,44 @@ export function EditableInput({
           )
             return;
           events.onKeyDown?.(event as KeyboardEvent<ComposerInputElement>);
+          const editor = view.current;
+          if (
+            !event.defaultPrevented &&
+            event.target === event.currentTarget &&
+            editor &&
+            onMentionContextMenu &&
+            (event.key === "ContextMenu" ||
+              (event.shiftKey && event.key === "F10"))
+          ) {
+            const { $from, from, to, empty } = editor.state.selection;
+            // A selected chip must be the full selection. At a caret shared
+            // by two chips, use the one immediately before it.
+            const before = empty ? $from.nodeBefore : null;
+            const after = $from.nodeAfter;
+            const preceding =
+              before?.type === composerSchema.nodes.token &&
+              before.attrs.recipient;
+            const token = preceding ? before : after;
+            const position = preceding ? from - before.nodeSize : from;
+            if (
+              token?.type === composerSchema.nodes.token &&
+              token.attrs.recipient &&
+              (empty || to === from + token.nodeSize)
+            ) {
+              const chip = editor.nodeDOM(position);
+              if (
+                chip instanceof HTMLElement &&
+                onMentionContextMenu(
+                  token.attrs.recipient.pubkey,
+                  chip,
+                  editor.dom,
+                )
+              ) {
+                event.preventDefault();
+                event.stopPropagation();
+              }
+            }
+          }
           const apple = isApplePlatform(navigator.platform);
           if (
             !event.defaultPrevented &&

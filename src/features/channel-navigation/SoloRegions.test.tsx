@@ -22,6 +22,7 @@ import {
   useState,
 } from "react";
 import { SoloRegions } from "../../bundled/channels/SoloRegions";
+import { adjacentConversation } from "../../bundled/channels/conversation-rows";
 import { SidebarSectionsService } from "./sidebar-sections-service";
 import { PrimarySidebar } from "../../app/shell/sidebar-section-testing";
 import {
@@ -2738,6 +2739,107 @@ it("keeps native rename and selection with a source-owned destination", async ()
   ).toBeInTheDocument();
 });
 
+it.each(["before", "after"] as const)(
+  "keeps a source-owned Solo destination distinct from a whole-chat row %s it when stepping",
+  async (order) => {
+    const h = fixture();
+    await h.register({
+      component: ({ ui }) => {
+        const messageLink = (
+          <ui.Conversation channelId="owned" selected onOpen={() => {}}>
+            {(c) => <c.Link label="Message in Owned" />}
+          </ui.Conversation>
+        );
+        const between = (
+          <ui.Conversation channelId="shared">
+            {(c) => <c.Link label="Between" />}
+          </ui.Conversation>
+        );
+        const wholeChat = (
+          <ui.Conversation channelId="owned">
+            {(c) => <c.Link label="Whole Owned" />}
+          </ui.Conversation>
+        );
+        return order === "after" ? (
+          <>
+            {messageLink}
+            {between}
+            {wholeChat}
+          </>
+        ) : (
+          <>
+            {wholeChat}
+            {between}
+            {messageLink}
+          </>
+        );
+      },
+    });
+    const openMessage = {
+      ...conversationTarget(h.scope, "owned"),
+      messageId: "b".repeat(64),
+    };
+    await h.navigate(openMessage);
+    mount(h, openMessage, (children) => (
+      <nav aria-label="Subscribed channels">
+        {children}
+        <button type="button" data-channel-id="after">
+          After
+        </button>
+      </nav>
+    ));
+
+    const sourceRow = screen.getByRole("button", { name: "Message in Owned" });
+    const betweenRow = screen.getByRole("button", { name: "Between" });
+    const wholeRow = screen.getByRole("button", { name: "Whole Owned" });
+    const trailing = screen.getByRole("button", { name: "After" });
+    expect(sourceRow).toHaveAttribute("aria-current", "page");
+    expect(wholeRow).toHaveAttribute("aria-current", "page");
+    // Focus recovery still identifies the row's channel via data-solo-destination-id.
+    expect(sourceRow).toHaveAttribute("data-solo-destination-id", "owned");
+
+    if (order === "after") {
+      expect(adjacentConversation("next", false)).toBe(betweenRow);
+      expect(adjacentConversation("previous", false)).toBeUndefined();
+    } else {
+      expect(adjacentConversation("previous", false)).toBe(betweenRow);
+      expect(adjacentConversation("next", false)).toBe(trailing);
+    }
+  },
+);
+
+it("steps past a plain chat row when an onOpen-only Solo link shares its channel selection", async () => {
+  const h = fixture();
+  await h.register({
+    component: ({ ui }) => (
+      <ui.Conversation channelId="owned" onOpen={() => {}}>
+        {(c) => <c.Link label="Custom-open Owned" />}
+      </ui.Conversation>
+    ),
+  });
+  const openOwned = conversationTarget(h.scope, "owned");
+  await h.navigate(openOwned);
+  mount(h, openOwned, (children) => (
+    <nav aria-label="Subscribed channels">
+      {children}
+      <button type="button" data-channel-id="owned" aria-current="page">
+        Plain Owned
+      </button>
+      <button type="button" data-channel-id="next">
+        Next chat
+      </button>
+    </nav>
+  ));
+
+  const soloRow = screen.getByRole("button", { name: "Custom-open Owned" });
+  const plainRow = screen.getByRole("button", { name: "Plain Owned" });
+  const nextRow = screen.getByRole("button", { name: "Next chat" });
+  expect(soloRow).toHaveAttribute("aria-current", "page");
+  expect(plainRow).toHaveAttribute("aria-current", "page");
+  expect(adjacentConversation("next", false)).toBe(nextRow);
+  expect(adjacentConversation("previous", false)).toBeUndefined();
+});
+
 it.each([
   { name: "joined stream", change: {}, visible: true, writable: true },
   {
@@ -3251,7 +3353,7 @@ it("keeps a Team-row group out of its channel's tile, which shows the group's at
   ]);
   let setAttention: (attention: string | undefined) => void = () => {};
   function Body({ ui }: SoloRegionProps) {
-    const [attention, set] = useState<string | undefined>("2 tasks need you");
+    const [attention, set] = useState<string | undefined>("2 items to review");
     setAttention = set;
     const Group = ui.ChannelGroup;
     assert(Group);
@@ -3292,7 +3394,7 @@ it("keeps a Team-row group out of its channel's tile, which shows the group's at
     screen.queryByRole("button", { name: "Hide Source tasks" }),
   ).not.toBeInTheDocument();
   const tile = screen.getByRole("status");
-  expect(tile).toHaveTextContent("2 tasks need you");
+  expect(tile).toHaveTextContent("2 items to review");
   act(() => setAttention(undefined));
   expect(tile).toHaveTextContent("No attention");
   act(() => setAttention("1 task needs you"));

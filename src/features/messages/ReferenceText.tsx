@@ -116,7 +116,7 @@ export function ProfileMention({
   actionProfiles?: RelaySession["profiles"] | undefined;
 }) {
   const key = profileKey(target);
-  const { popup, ...menuEvents } = useIdentityContextMenu(
+  const { popup, events: menuEvents } = useIdentityContextMenu(
     contextActions,
     key,
     actionProfiles,
@@ -319,8 +319,9 @@ export function useReferenceDirectory(
 export function channelForLink(
   url: string,
   channels: readonly ReferenceChannel[],
+  communityOrigin?: string,
 ) {
-  const parsed = parseBuzzLink(url);
+  const parsed = parseBuzzLink(url, communityOrigin);
   const target = parsed?.format === "legacy" ? parsed : undefined;
   return target && channels.find((item) => item.id === target.channelId);
 }
@@ -328,9 +329,10 @@ export function channelForLink(
 export function channelLinkLabel(
   url: string,
   channels: readonly ReferenceChannel[],
+  communityOrigin?: string,
 ) {
-  const channel = channelForLink(url, channels);
-  const parsed = parseBuzzLink(url);
+  const channel = channelForLink(url, channels, communityOrigin);
+  const parsed = parseBuzzLink(url, communityOrigin);
   const target = parsed?.format === "legacy" ? parsed : undefined;
   return channel
     ? `${channel.channelType === "dm" || target?.messageId ? "" : "#"}${channel.name}`

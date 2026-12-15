@@ -36,7 +36,7 @@ function matches(
 
 export function useIdentityContextMenu(
   registry: ContributionReader<IdentityContextAction> | undefined,
-  pubkey: string | undefined,
+  pubkey: string | null | undefined,
   profiles: IdentityContextTarget["profiles"] | undefined,
 ) {
   const notify = useToastNotification();
@@ -56,22 +56,36 @@ export function useIdentityContextMenu(
   const actions =
     target &&
     target.identity.profiles === profiles &&
-    target.identity.pubkey === pubkey
+    (pubkey === null || target.identity.pubkey === pubkey)
       ? entries.filter((action) => matches(action, target.identity))
       : [];
   const selected = () => {
     const selection = window.getSelection();
     return !!selection && !selection.isCollapsed && !!selection.toString();
   };
+  const openAt = (
+    identityKey: string | undefined,
+    focus: HTMLElement,
+    rect: DOMRect,
+  ) => {
+    if (!identityKey || !profiles) return false;
+    const identity = { pubkey: identityKey, profiles };
+    if (!registry?.snapshot().some((action) => matches(action, identity)))
+      return false;
+    setTarget({
+      anchor: { getBoundingClientRect: () => rect },
+      focus,
+      identity,
+    });
+    setOpen(true);
+    return true;
+  };
   const show = (
     event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>,
   ) => {
-    const identity = pubkey && profiles ? { pubkey, profiles } : undefined;
     if (
       event.defaultPrevented ||
-      !identity ||
-      !event.currentTarget.contains(event.target as Node) ||
-      !registry?.snapshot().some((action) => matches(action, identity))
+      !event.currentTarget.contains(event.target as Node)
     )
       return;
     const focus =
@@ -85,15 +99,10 @@ export function useIdentityContextMenu(
       "clientX" in event && (event.clientX || event.clientY)
         ? new DOMRect(event.clientX, event.clientY, 0, 0)
         : new DOMRect(bounds.left, bounds.bottom, 0, 0);
+    if (!openAt(pubkey ?? undefined, focus, rect)) return;
     event.preventDefault();
     event.stopPropagation();
     window.getSelection()?.removeAllRanges();
-    setTarget({
-      anchor: { getBoundingClientRect: () => rect },
-      focus,
-      identity,
-    });
-    setOpen(true);
   };
   const onPointerDown = (event: PointerEvent<HTMLElement>) => {
     hadSelection.current =
@@ -155,5 +164,5 @@ export function useIdentityContextMenu(
       </MenuPopup>
     </ContextMenuRoot>
   );
-  return { onPointerDown, onContextMenu, onKeyDown, popup };
+  return { events: { onPointerDown, onContextMenu, onKeyDown }, popup, openAt };
 }

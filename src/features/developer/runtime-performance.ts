@@ -45,12 +45,12 @@ function closeFrame(ledger: Ledger, frame: LedgerFrame, at: number) {
 }
 
 type Subscribe = (changed: () => void) => () => void;
-type HoldInfo = { id: string; requestedMs: number; expired: boolean };
+type HoldInfo = { id: string; requestedMs: number };
 
 export function createRuntimePerformance() {
   let sessionId: string | undefined;
   let active: ReturnType<typeof counters> | undefined;
-  const counters = (ledger: Ledger) => ({
+  const counters = (ledger: Ledger, deadline: number) => ({
     work: Object.fromEntries(
       workStages.map((stage) => [stage, { ...total(), items: 0 }]),
     ) as Record<WorkStage, Total & { items: number }>,
@@ -58,18 +58,25 @@ export function createRuntimePerformance() {
     mcpReplies: { ...total(), codeUnits: 0, failed: 0 },
     rosterCache: { aborted: 0, disabled: 0 },
     ledger,
+    deadline,
     tallies: new Map<string, Map<string, number>>(),
   });
 
-  function openWindow(subscribe: Subscribe) {
-    const current = counters({
-      groups: new Map(),
-      stack: [],
-      outermost: total(),
-      abandoned: 0,
-    });
-    active = current;
+  function recording() {
+    const current = active;
+    if (!current) return;
+    if (current.deadline === Infinity || performance.now() < current.deadline)
+      return current;
+  }
+
+  function openWindow(subscribe: Subscribe, maxMs = Infinity) {
     const start = performance.now();
+    const deadline = start + maxMs;
+    const current = counters(
+      { groups: new Map(), stack: [], outermost: total(), abandoned: 0 },
+      deadline,
+    );
+    active = current;
     const pageStartedAt = performance.timeOrigin;
     const startedAt = new Date(pageStartedAt + start).toISOString();
     const lag = total();
@@ -78,17 +85,27 @@ export function createRuntimePerformance() {
     let visibleMs = 0;
     let visibilityAt = start;
     let hidden = document.hidden;
+    let visibilityState = document.visibilityState;
     let expected = start + 100;
     let samples = 0;
     const supported =
       typeof PerformanceObserver !== "undefined" &&
       PerformanceObserver.supportedEntryTypes.includes("longtask");
     const cleanups: (() => void)[] = [];
+    let observer: PerformanceObserver | undefined;
+    function recordLongTasks(entries: PerformanceEntry[], end: number) {
+      for (const entry of entries) {
+        if (entry.startTime >= start && entry.startTime + entry.duration <= end)
+          add(longTasks, entry.duration);
+      }
+    }
     const visibility = () => {
       const at = performance.now();
+      if (at >= deadline) return;
       if (!hidden) visibleMs += at - visibilityAt;
       visibilityAt = at;
       hidden = document.hidden;
+      visibilityState = document.visibilityState;
       expected = at + 100;
     };
     const sampleLag = (at: number) => {
@@ -104,7 +121,7 @@ export function createRuntimePerformance() {
     try {
       cleanups.push(
         subscribe(() => {
-          updates++;
+          if (deadline === Infinity || performance.now() < deadline) updates++;
         }),
       );
       document.addEventListener("visibilitychange", visibility);
@@ -113,32 +130,36 @@ export function createRuntimePerformance() {
       );
       const timer = setInterval(() => {
         const at = performance.now();
+        if (at >= deadline) return;
         sampleLag(at);
         expected = at + 100;
       }, 100);
       cleanups.push(() => clearInterval(timer));
       if (supported) {
-        const observer = new PerformanceObserver((list) => {
-          for (const entry of list.getEntries()) {
-            if (entry.startTime >= start) add(longTasks, entry.duration);
-          }
-        });
+        const ready = new PerformanceObserver((list) =>
+          recordLongTasks(list.getEntries(), deadline),
+        );
+        observer = ready;
+        cleanups.push(() => ready.disconnect());
         observer.observe({ type: "longtask" });
-        cleanups.push(() => observer.disconnect());
       }
     } catch (error) {
       close();
       throw error;
     }
     return {
+      deadline,
       discard: close,
       finish(durationMs: number, hold?: HoldInfo) {
-        const end = performance.now();
+        const now = performance.now();
+        const end = Math.min(now, deadline);
         // The deadline can run before an interval delayed by the same stall.
         if (end - expected >= lagThresholdMs) sampleLag(end);
+        if (observer) recordLongTasks(observer.takeRecords(), end);
         close();
         if (!hidden) visibleMs += end - visibilityAt;
-        const { ledger, tallies, ...totals } = current;
+        const { work, reads, mcpReplies, rosterCache, ledger, tallies } =
+          current;
         return {
           version: 1,
           sessionId,
@@ -150,7 +171,7 @@ export function createRuntimePerformance() {
           visibility: {
             visibleMs,
             hiddenMs: end - start - visibleMs,
-            end: document.visibilityState,
+            end: visibilityState,
           },
           mainThread: {
             timerLag: {
@@ -167,7 +188,10 @@ export function createRuntimePerformance() {
             },
           },
           agentUpdates: updates,
-          ...totals,
+          work,
+          reads,
+          mcpReplies,
+          rosterCache,
           timeLedger: {
             outermost: ledger.outermost,
             groups: Object.fromEntries(
@@ -183,7 +207,7 @@ export function createRuntimePerformance() {
               Object.fromEntries(fields),
             ]),
           ),
-          ...(hold ? { hold } : {}),
+          ...(hold ? { hold: { ...hold, expired: now >= deadline } } : {}),
           // Remove a stage here when its instrumentation ships.
           missing: [
             "storage.result",
@@ -211,7 +235,8 @@ export function createRuntimePerformance() {
   let held:
     | (HoldOwner & {
         deadline: number;
-        stop(expired: boolean): Report;
+        expire(): void;
+        stop(): Report;
       })
     | undefined;
   let expiredHold:
@@ -226,8 +251,7 @@ export function createRuntimePerformance() {
   ) {
     lifetime.throwIfAborted();
     const owner = { id: crypto.randomUUID(), caller };
-    const window = openWindow(subscribe);
-    const deadline = performance.now() + ms;
+    const window = openWindow(subscribe, ms);
 
     function clear() {
       clearTimeout(timer);
@@ -240,23 +264,27 @@ export function createRuntimePerformance() {
       window.discard();
     }
 
-    function stop(expired: boolean) {
+    function stop() {
       held = undefined;
       clear();
-      return window.finish(ms, { id: owner.id, requestedMs: ms, expired });
+      return window.finish(ms, { id: owner.id, requestedMs: ms });
     }
 
-    const timer = setTimeout(() => {
-      const report = stop(true);
+    function expire() {
+      const report = stop();
       const discard = () => {
         expiredHold = undefined;
         lifetime.removeEventListener("abort", discard);
       };
       expiredHold = { ...owner, report, discard };
       lifetime.addEventListener("abort", discard, { once: true });
-    }, ms);
+    }
+    const timer = setTimeout(
+      expire,
+      Math.ceil(window.deadline - performance.now()),
+    );
     expiredHold?.discard();
-    held = { ...owner, deadline, stop };
+    held = { ...owner, deadline: window.deadline, stop, expire };
     lifetime.addEventListener("abort", cancel, { once: true });
     if (lifetime.aborted) cancel();
     lifetime.throwIfAborted();
@@ -277,40 +305,49 @@ export function createRuntimePerformance() {
 
   return {
     work(stage: string, ms: number, count: number) {
-      if (!active || !workStages.includes(stage as WorkStage)) return;
-      const entry = active.work[stage as WorkStage];
+      const current = recording();
+      if (!current || !workStages.includes(stage as WorkStage)) return;
+      const entry = current.work[stage as WorkStage];
       add(entry, ms);
       entry.items += count;
     },
     read(input: { ms: number; bytes: number; ok: boolean; priority: string }) {
-      if (!active) return;
-      add(active.reads, input.ms);
-      active.reads.codeUnits += input.bytes;
-      if (!input.ok) active.reads.failed++;
-      if (input.priority === "background") active.reads.background++;
+      const current = recording();
+      if (!current) return;
+      add(current.reads, input.ms);
+      current.reads.codeUnits += input.bytes;
+      if (!input.ok) current.reads.failed++;
+      if (input.priority === "background") current.reads.background++;
     },
     rosterCache(outcome: "aborted" | "disabled") {
-      if (active) active.rosterCache[outcome]++;
+      const current = recording();
+      if (current) current.rosterCache[outcome]++;
     },
     /** Same serialization as the transport, with no second payload traversal. */
     serializeMcpReply(value: unknown) {
       const current = active;
       if (!current) return JSON.stringify(value);
       const start = performance.now();
+      if (start >= current.deadline) return JSON.stringify(value);
       let encoded: string | undefined;
       try {
         encoded = JSON.stringify(value);
         return encoded;
       } finally {
-        add(current.mcpReplies, performance.now() - start);
-        if (encoded === undefined) current.mcpReplies.failed++;
-        else current.mcpReplies.codeUnits += encoded.length;
+        const end = performance.now();
+        if (end < current.deadline) {
+          add(current.mcpReplies, end - start);
+          if (encoded === undefined) current.mcpReplies.failed++;
+          else current.mcpReplies.codeUnits += encoded.length;
+        }
       }
     },
     /** Pass a fixed code label. Close the token in finally before yielding. */
     begin(group: string): LedgerFrame | undefined {
       if (!active) return;
-      const frame = { group, start: performance.now(), childMs: 0 };
+      const start = performance.now();
+      if (start >= active.deadline) return;
+      const frame = { group, start, childMs: 0 };
       active.ledger.stack.push(frame);
       return frame;
     },
@@ -320,6 +357,7 @@ export function createRuntimePerformance() {
       const index = ledger.stack.lastIndexOf(frame);
       if (index < 0) return;
       const at = performance.now();
+      if (at >= active.deadline) return;
       // Close skipped frames so their time still reaches the parent.
       let top = ledger.stack.pop();
       while (top) {
@@ -331,14 +369,16 @@ export function createRuntimePerformance() {
     },
     /** Use fixed site and field labels and a numeric amount. */
     tally(site: string, field: string, amount = 1) {
-      if (!active) return;
-      const fields = tallyFields(site, active.tallies);
+      const current = recording();
+      if (!current) return;
+      const fields = tallyFields(site, current.tallies);
       fields.set(field, (fields.get(field) ?? 0) + amount);
     },
     /** Use fixed site and field labels and a numeric value. */
     tallyMax(site: string, field: string, value: number) {
-      if (!active) return;
-      const fields = tallyFields(site, active.tallies);
+      const current = recording();
+      if (!current) return;
+      const fields = tallyFields(site, current.tallies);
       fields.set(field, Math.max(fields.get(field) ?? value, value));
     },
     capture(
@@ -378,23 +418,24 @@ export function createRuntimePerformance() {
               nextHold: startHold(hold.ms, subscribe, hold.lifetime, caller),
             }
           : report;
+      if (held && performance.now() >= held.deadline) held.expire();
       if (held) {
         if (holdId !== held.id || caller !== held.caller)
           throw new Error(
             "Only the caller with the matching ledger_hold_id can collect the ledger hold.",
           );
-        return Promise.resolve(
-          withNextHold(held.stop(performance.now() >= held.deadline)),
-        );
+        return Promise.resolve(withNextHold(held.stop()));
       }
-      if (active) throw new Error("A performance snapshot is already running.");
       if (holdId !== undefined) {
         if (holdId !== expiredHold?.id || caller !== expiredHold.caller)
           throw new Error("No ledger hold has that ledger_hold_id.");
+        if (active && hold)
+          throw new Error("A performance snapshot is already running.");
         const { report } = expiredHold;
         expiredHold.discard();
         return Promise.resolve(withNextHold(report));
       }
+      if (active) throw new Error("A performance snapshot is already running.");
       sessionId ??= crypto.randomUUID();
 
       return new Promise((resolve, reject) => {

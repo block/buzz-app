@@ -270,6 +270,12 @@ it.each([
       await expect(
         call({ ledger_hold_id: id }, "other-caller"),
       ).rejects.toThrow("ledger_hold_id");
+      const overlapping = expired ? call({ duration_ms: 1000 }) : undefined;
+      if (overlapping) {
+        await expect(
+          call({ ledger_hold_id: id, ledger_hold_ms: 1000 }),
+        ).rejects.toThrow("already running");
+      }
       const report = await call({ ledger_hold_id: id });
       expect(report).toMatchObject({
         elapsedMs,
@@ -298,6 +304,10 @@ it.each([
         elapsedMs,
       );
       expect(JSON.stringify(report)).not.toContain("test-caller");
+      if (overlapping) {
+        await vi.advanceTimersByTimeAsync(1000);
+        expect((await overlapping).tallies).toEqual({});
+      }
       await expect(call({ ledger_hold_id: id })).rejects.toThrow(
         "No ledger hold",
       );
@@ -334,4 +344,76 @@ it("reports unfinished spans and discards a hold when the plugin stops", async (
   expect(() =>
     metrics.capture(1000, subscribe, [], { holdId: report.nextHold?.id ?? "" }),
   ).toThrow("No ledger hold");
+});
+
+it("excludes work after a hold deadline while its timer is still pending", async () => {
+  const metrics = createRuntimePerformance();
+  const lifetime = new AbortController();
+  const subscribe = () => () => {};
+  const now = performance.now.bind(performance);
+  let delay = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now() + delay);
+  const pending = metrics.capture(1000, subscribe, [], {
+    hold: { ms: 1000, lifetime: lifetime.signal },
+  });
+  await vi.advanceTimersByTimeAsync(1000);
+  const { nextHold } = await pending;
+  const frame = metrics.begin("work");
+  metrics.tally("work", "items");
+
+  // Let the clock pass the deadline before JavaScript can run its timer.
+  delay = 1200;
+  metrics.end(frame);
+  expect(metrics.begin("late")).toBeUndefined();
+  metrics.tally("work", "items");
+  const report = await metrics.capture(1000, subscribe, [], {
+    holdId: nextHold?.id ?? "",
+  });
+  expect(report).toMatchObject({
+    elapsedMs: 1000,
+    visibility: { visibleMs: 1000, hiddenMs: 0 },
+    hold: { expired: true },
+    tallies: { work: { items: 1 } },
+    timeLedger: { valid: false, open: 1 },
+  });
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("includes queued Long Tasks inside the window when collection closes it", async () => {
+  vi.stubGlobal(
+    "PerformanceObserver",
+    class {
+      static supportedEntryTypes = ["longtask"];
+      observe() {}
+      disconnect() {}
+      takeRecords() {
+        return [
+          { startTime: 900, duration: 50 },
+          { startTime: 1050, duration: 60 },
+          { startTime: 1350, duration: 100 },
+        ];
+      }
+    },
+  );
+  try {
+    const metrics = createRuntimePerformance();
+    const lifetime = new AbortController();
+    const subscribe = () => () => {};
+    const pending = metrics.capture(1000, subscribe, [], {
+      hold: { ms: 1000, lifetime: lifetime.signal },
+    });
+    await vi.advanceTimersByTimeAsync(1400);
+    const { nextHold } = await pending;
+    const report = await metrics.capture(1000, subscribe, [], {
+      holdId: nextHold?.id ?? "",
+    });
+    expect(report.mainThread.longTasks).toEqual({
+      supported: true,
+      count: 1,
+      totalMs: 60,
+      maxMs: 60,
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

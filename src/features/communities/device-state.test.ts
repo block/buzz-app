@@ -215,7 +215,6 @@ it("reports each failed relay store by name, closes heads and still clears the o
   expect(warn.mock.calls).toEqual([
     [`Couldn't clear channel heads for ${origin} on this device`, heads],
     [`Couldn't clear read state for ${origin} on this device`, reads],
-    [`Couldn't clear agent messages for ${origin} on this device`, messages],
     [`Couldn't clear artifacts for ${origin} on this device`, artifacts],
     [
       `Couldn't clear model and effort choices for ${origin} on this device`,

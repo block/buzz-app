@@ -9,8 +9,11 @@ const collection = "host:agent-messages";
 const MAX_PENDING = 64;
 const DRAIN_BATCH = 4;
 
-const operationKey = ([scope, ...operation]: Key) =>
-  [scope, collection, ["operation", ...operation]] satisfies IDBValidKey;
+const operationKey = ([scope, ...operation]: Key): [
+  string,
+  string,
+  string[],
+] => [scope, collection, ["operation", ...operation]];
 const dueKey = ({ key: [, ...operation], retryAt }: MessageDeliveryRow) => [
   "due",
   retryAt ?? 0,

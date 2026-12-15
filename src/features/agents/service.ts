@@ -8461,6 +8461,8 @@ export class AgentsService extends Service implements Agents {
     if (
       snapshot.session !== live.session ||
       snapshot.viewer !== agent.pubkey ||
+      snapshot.origin !== live.origin ||
+      snapshot.scope !== live.scope ||
       (live.session.viewer !== undefined &&
         live.session.viewer !== agent.pubkey) ||
       agent.pubkey === agent.owner ||

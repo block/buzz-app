@@ -573,6 +573,14 @@ it("refuses a connection not signed in as the agent, in its own partition", asyn
   const ownerLive = owners.relay.snapshot();
   const sibling_ = own(sibling);
   const mine = own(bot);
+  // A relay of another community, claiming this one's origin and scope.
+  const elsewhere = fakeRelay("https://other.example.test");
+  elsewhere.signIn(bot);
+  const foreign = {
+    ...mine,
+    relay: elsewhere.relay,
+    session: elsewhere.relay.snapshot().session,
+  };
   for (const [who, live] of [
     [
       agent,
@@ -588,6 +596,7 @@ it("refuses a connection not signed in as the agent, in its own partition", asyn
     [agent, { ...mine, session: sibling_.session }],
     [agent, { ...mine, scope: `${origin}:${viewer}` }],
     [agent, { ...mine, origin: "https://other.example.test" }],
+    [agent, foreign],
     [{ ...agent, owner: bot }, mine],
   ] as const)
     expect(() => connectAgent(f.service, who, live)).toThrow(

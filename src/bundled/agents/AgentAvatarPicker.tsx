@@ -453,9 +453,29 @@ export function AgentAvatarPicker({
   const live = () => (liveSources ?? (() => sourcesRef.current))();
   const tabList = useRef<HTMLDivElement>(null);
   const lastFocus = useRef<Element | null>(null);
-  const noteFocus = (event: { target: EventTarget | null }) => {
+  // The last focus or press the card's React handlers saw, so a document
+  // listener can tell one outside it, portals included.
+  const inCard = useRef<Event | null>(null);
+  const markCard = (event: React.SyntheticEvent) => {
+    inCard.current = event.nativeEvent;
+  };
+  const noteFocus = (event: React.FocusEvent) => {
+    markCard(event);
     if (event.target instanceof Element) lastFocus.current = event.target;
   };
+  // Focus or a press elsewhere is the user's: a control removed earlier, with
+  // no blur React saw, is forgotten then, not restored on a later change.
+  useEffect(() => {
+    const forget = (event: Event) => {
+      if (event !== inCard.current) lastFocus.current = null;
+    };
+    document.addEventListener("focusin", forget);
+    document.addEventListener("pointerdown", forget);
+    return () => {
+      document.removeEventListener("focusin", forget);
+      document.removeEventListener("pointerdown", forget);
+    };
+  }, []);
   // Focus the user moves away from a control that stays usable is theirs to
   // keep: nothing pulls it back when that control later goes. A control
   // going or turning disabled loses focus too, and that one is restored.
@@ -488,6 +508,8 @@ export function AgentAvatarPicker({
     const active = document.activeElement;
     if (
       !focused ||
+      // Choose another takes focus from Use still picture in this commit.
+      (fillStill && focusStill.current) ||
       (focused.isConnected && !focused.matches(":disabled")) ||
       (active && active !== document.body && active !== focused)
     )
@@ -1146,7 +1168,7 @@ export function AgentAvatarPicker({
       ?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
       ?.focus();
   const chooseAnotherButton = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!fillStill || !focusStill.current) return;
     focusStill.current = false;
     chooseAnotherButton.current?.focus();
@@ -1286,6 +1308,7 @@ export function AgentAvatarPicker({
         className={styles.avatarSurface}
         onFocus={noteFocus}
         onBlur={dropFocus}
+        onPointerDown={markCard}
         data-color-transition={animateColor || undefined}
         style={
           mode === "emoji"

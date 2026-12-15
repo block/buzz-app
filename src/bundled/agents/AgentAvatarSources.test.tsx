@@ -323,6 +323,10 @@ it.each(["strip", "fill"] as const)(
     expect(screen.getByRole("tab", { name: "Faces" })).toHaveFocus();
     // Picking it again offers the still again.
     await user.click(screen.getByRole("button", { name: /Red face/ }));
+    const tabFocus = vi.fn();
+    screen
+      .getByRole("tab", { name: "Faces" })
+      .addEventListener("focus", tabFocus);
     await user.click(
       await screen.findByRole("button", { name: "Use still picture" }),
     );
@@ -337,6 +341,8 @@ it.each(["strip", "fill"] as const)(
         ? screen.getByRole("button", { name: "Choose another" })
         : screen.getByRole("tab", { name: "Faces" }),
     ).toHaveFocus();
+    // On a fill tab focus goes straight there, never by way of the tab.
+    if (layout === "fill") expect(tabFocus).not.toHaveBeenCalled();
     making.resolve(new File(["still"], "avatar.png", { type: "image/png" }));
     await waitFor(() => expect(showing("still")).not.toBeNull());
     expect(screen.queryByText("Preparing still picture…")).toBeNull();
@@ -1134,6 +1140,30 @@ it("moves focus to the selected tab when a source goes while its still offer has
     screen.queryByRole("button", { name: "Use still picture" }),
   ).toBeNull();
   expect(screen.getByRole("tab", { name: "Upload image" })).toHaveFocus();
+});
+
+it("leaves focus on the page when a source goes after a failed upload took Cancel's focus", async () => {
+  const { user, setSources } = setup();
+  const sending = later();
+  vi.mocked(uploadAvatar).mockReturnValueOnce(
+    sending.promise as Promise<string>,
+  );
+  await user.upload(
+    screen.getByLabelText("Upload an image"),
+    new File(["image"], "image.png", { type: "image/png" }),
+  );
+  const cancel = await screen.findByRole("button", { name: "Cancel upload" });
+  act(() => cancel.focus());
+  sending.reject(new Error("Upload failed"));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Upload failed");
+  // jsdom, like browsers, drops focus to the page with no blur when the
+  // failed upload removes Cancel upload.
+  expect(cancel).not.toBeInTheDocument();
+  expect(document.activeElement).toBe(document.body);
+  // A click on plain text in the dialog presses outside the card.
+  fireEvent.pointerDown(screen.getByRole("dialog"));
+  setSources([]);
+  expect(document.activeElement).toBe(document.body);
 });
 
 it("shows and saves only the newest pick, whatever order renders finish in", async () => {

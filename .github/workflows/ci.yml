@@ -128,10 +128,9 @@ jobs:
           # On pull requests the merge commit's first parent is the base branch tip.
           fetch-depth: 2
       # The native step compiles src-tauri for about 7 minutes, so pull requests
-      # run it only when a changed path matches .github/native-paths.txt: Rust,
-      # its pins, CI, or a file the native crates embed or read. Main pushes
-      # always run it and save the cache. tests/integration/browser-ci.test.mjs
-      # keeps that list in step with the crates' embedded paths.
+      # run it only when they change Rust, its pins, CI, or JSON/SQL under src/
+      # that the native crates may embed. Main pushes always run it and save
+      # the cache; the Linux native job still runs these tests on every change.
       - name: Native changes
         id: native-changes
         env:
@@ -140,7 +139,7 @@ jobs:
           native=true
           if [ "$EVENT_NAME" = "pull_request" ]; then
             changed=$(git diff --name-only HEAD^1 HEAD)
-            grep -qEf .github/native-paths.txt <<< "$changed" || native=false
+            grep -qE '^(src-tauri|crates|vendor|\.cargo|\.github/actions)/|^(Cargo\.(toml|lock)|rust-toolchain\.toml|\.github/workflows/ci\.yml)$|^src/.*\.(json|sql)$' <<< "$changed" || native=false
           fi
           echo "native=$native" >> "$GITHUB_OUTPUT"
       - uses: $/.github/actions/setup

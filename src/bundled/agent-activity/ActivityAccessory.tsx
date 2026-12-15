@@ -1,4 +1,7 @@
-import { useChannelActivitySubscription } from "../../features/agents/use-channel-agent-activity";
+import {
+  useChannelActivitySnapshot,
+  useChannelActivitySubscription,
+} from "../../features/agents/use-channel-agent-activity";
 import { activityTranscript } from "../../features/agents/activity-transcript";
 import {
   useEndCueAgents,
@@ -85,7 +88,6 @@ import {
 import { remoteWorkDetail } from "../../features/agents/execution-location";
 
 const noSubscribe = () => () => {};
-const noSnapshot = () => undefined;
 export type ActivityAgents = WorkStopAgents;
 type ActivityProps = ComposerAccessoryProps & { agents?: ActivityAgents };
 const noWork: RequestWork[] = [];
@@ -221,6 +223,7 @@ function MessageActivity(props: MessageActivityProps) {
   const subscribe = useChannelActivitySubscription(
     session.agentActivity,
     channelId,
+    "requests",
   );
   const hasWork = useSyncExternalStore(subscribe, () => {
     if (!messageId) return false;
@@ -239,12 +242,7 @@ function MessageActivity(props: MessageActivityProps) {
     if (gone && messageId) onReleased?.(messageId);
   }, [gone, messageId, onReleased]);
   return mounted ? (
-    <MessageWork
-      {...props}
-      hasWork={hasWork}
-      subscribe={subscribe}
-      onIdle={release}
-    />
+    <MessageWork {...props} hasWork={hasWork} onIdle={release} />
   ) : null;
 }
 /** Unmounted once idle and its leave presentation ends, so no fiber of an
@@ -252,12 +250,11 @@ function MessageActivity(props: MessageActivityProps) {
 function MessageWork(
   props: MessageActivityProps & {
     hasWork: boolean;
-    subscribe: (listener: () => void) => () => void;
     onIdle: () => void;
   },
 ) {
   const { session, channelId, message, canOpen, stoppedAgent } = props;
-  const { hasWork, subscribe, onIdle, workingAgent } = props;
+  const { hasWork, onIdle, workingAgent } = props;
   const messageId = message?.id;
   const recorded = useRecordedActivityAgents(session, channelId, messageId);
   // An agent still working after a public message of its own shows below that
@@ -288,9 +285,9 @@ function MessageWork(
     conversation,
     hasWork && !!following?.length,
   );
-  const snapshot = useSyncExternalStore(
-    hasWork ? subscribe : noSubscribe,
-    hasWork ? () => session.agentActivity.snapshot(channelId) : noSnapshot,
+  const snapshot = useChannelActivitySnapshot(
+    hasWork ? session.agentActivity : undefined,
+    channelId,
   );
   const work = useMemo(
     () =>
@@ -1179,6 +1176,7 @@ export function ActivityTypingReplacement(props: ComposerAccessoryProps) {
   const subscribe = useChannelActivitySubscription(
     props.session.agentActivity,
     props.channelId,
+    "requests",
   );
   const agents = useSyncExternalStore(subscribe, () => replacedAgents(props));
   return (

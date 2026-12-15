@@ -404,9 +404,7 @@ export function createRelaySession(
    * they are told at once even while a background batch folds. */
   const notifyNow = (listener: () => void) =>
     quiet.immediately(() => notify(listener));
-  // Bumps whenever evidence that local() reads may have changed. local() keeps
-  // its last answer only while this, the outbox snapshot and the channel
-  // access it consulted all stay the same.
+  // Bumps whenever session-owned evidence that find() reads may have changed.
   let localEpoch = 0;
   const dropBatchLocal = () => {
     batchLocal = undefined;
@@ -577,7 +575,7 @@ export function createRelaySession(
     }
     return localWritesCount;
   };
-  /** Changes whenever retained evidence that local() and find() read may
+  /** Changes whenever retained evidence that find() reads may
    * differ: session-owned evidence (localEpoch), channel windows and threads. */
   const evidenceRevision = () =>
     `${localEpoch}:${retainedChannelRevision()}:${unreadRevision()}:${[
@@ -636,25 +634,25 @@ export function createRelaySession(
       };
     return localIndex.byId;
   }
-  function visibility(
-    events: readonly EventData[] = [],
-    remote = false,
-    access?: (channelId: string) => boolean,
-  ) {
+  /** A referenced event that this session retains, outside any batch. */
+  function findEvidence(id: string, local = localEvidence()) {
+    return (
+      local.get(id) ??
+      recent.peek(id)?.event ??
+      retainedEvent(id) ??
+      unread.event(id)
+    );
+  }
+  function visibility(events: readonly EventData[] = [], remote = false) {
     const local = localEvidence();
     const batch = new Map(events.map((event) => [event.id, event]));
     return eventVisibility(
       // Remote visibility filters one accept() batch and is never retained.
       // Remote access builds the channel's discovery summary: read it once.
-      access ?? (remote ? accessOnce(canReadRemote) : canAccess),
+      remote ? accessOnce(canReadRemote) : canAccess,
       // Retained view targets survive shared-cache eviction. They are evidence,
       // not an access grant: eventVisibility still checks every referenced target.
-      (id) =>
-        batch.get(id) ??
-        local.get(id) ??
-        recent.peek(id)?.event ??
-        retainedEvent(id) ??
-        unread.event(id),
+      (id) => batch.get(id) ?? findEvidence(id, local),
     );
   }
   // Workflow deletions name an address, not a message. They can describe local
@@ -677,15 +675,16 @@ export function createRelaySession(
   /** The local writes views may show. An unchanged result keeps its identity,
    * so a view can tell that nothing it projects from them changed. */
   let shownLocal = EMPTY_LOCAL_WRITES;
-  // Every outbox change notifies several views, and each reads local(). The
-  // answer is reused while nothing it was computed from can have changed:
-  // the outbox snapshot, retained evidence (evidenceRevision) and each
-  // channel's access as it was consulted. Anything doubtful recomputes.
+  // Every relay batch and every notice reads local() at least once, and the
+  // outbox keeps up to its confirmed and pending caps. The answer is reused
+  // while every input it read is unchanged: the outbox snapshot, each
+  // channel's access and each referenced event, as consulted. Visibility
+  // reads nothing else, so a session-wide revision would only discard it.
   let localMemo:
     | {
         raw: readonly OutgoingEvent[];
-        evidence: string;
         access: ReadonlyMap<string, boolean>;
+        found: ReadonlyMap<string, EventData | undefined>;
       }
     | undefined;
   const local = () => {
@@ -695,11 +694,15 @@ export function createRelaySession(
       localMemo = undefined;
       return shownLocal;
     }
-    const evidence = evidenceRevision();
+    const own = localEvidence();
     if (
       localMemo?.raw === raw &&
-      localMemo.evidence === evidence &&
-      [...localMemo.access].every(([id, allowed]) => canAccess(id) === allowed)
+      [...localMemo.access].every(
+        ([id, allowed]) => canAccess(id) === allowed,
+      ) &&
+      [...localMemo.found].every(
+        ([id, event]) => findEvidence(id, own) === event,
+      )
     )
       return shownLocal;
     const access = new Map<string, boolean>();
@@ -708,7 +711,12 @@ export function createRelaySession(
       access.set(id, allowed);
       return allowed;
     };
-    const visible = visibility([], false, tracked);
+    const found = new Map<string, EventData | undefined>();
+    const visible = eventVisibility(tracked, (id) => {
+      const event = findEvidence(id, own);
+      found.set(id, event);
+      return event;
+    });
     const next = raw.filter(
       ({ event }) =>
         event.kind !== PRODUCT_FEEDBACK_KIND &&
@@ -719,7 +727,7 @@ export function createRelaySession(
       next.some((item, index) => item !== shownLocal[index])
     )
       shownLocal = freezeArray(next);
-    localMemo = { raw, evidence, access };
+    localMemo = { raw, access, found };
     return shownLocal;
   };
   const localViews = writes

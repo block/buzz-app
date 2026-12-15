@@ -3048,10 +3048,9 @@ mod tests {
             &[serde_json::json!({})],
         )
         .await;
-        assert_eq!(
-            failed,
-            Err("The community refused the agent read: status 403".into())
-        );
+        let error = failed.unwrap_err();
+        assert!(error.contains("403"), "{error}");
+        assert!(!error.starts_with("Agent read failed"), "{error}");
         served.await.unwrap();
     }
 

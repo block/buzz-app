@@ -177,6 +177,7 @@ function harness(
   refresh?: (signal: AbortSignal) => Promise<VerifiedProfileAuthority | null>,
   initial: VerifiedProfileAuthority | undefined = authority,
   keep?: (subject: string) => boolean,
+  kept?: (subject: string) => boolean,
 ) {
   const subscriptions: {
     subjects: readonly string[];
@@ -204,6 +205,7 @@ function harness(
     changed,
     refresh,
     keep,
+    kept,
   );
   return { directory, subscriptions, changed };
 }
@@ -1122,6 +1124,79 @@ it("notifies when ensure evicts a subject, not when it only adds one", async () 
   }
 });
 
+it("evicts unprotected, then protected, then observed subjects, and saves protected heads first", async () => {
+  const keys = Array.from({ length: 1025 }, (_, index) =>
+    index.toString(16).padStart(64, "0"),
+  );
+  const observed = new Set(keys.slice(0, 513));
+  const kept = new Set([alice.pubkey, ...keys.slice(513)]);
+  const h = harness(
+    undefined,
+    authority,
+    (subject) => observed.has(subject),
+    (subject) => kept.has(subject),
+  );
+  const live = (subject: string) =>
+    h.subscriptions.find(
+      (item) => !item.stopped && item.subjects.includes(subject),
+    );
+  try {
+    h.directory.ensure([alice.pubkey, bob.pubkey]);
+    await Promise.resolve();
+    const first = h.subscriptions[0];
+    assert(first);
+    const aliceHead = projection();
+    first.sink.event(aliceHead);
+    first.sink.event(projection(10, bob.pubkey, [], "Bob", "bob"));
+    first.sink.eose();
+    // The mirror cut keeps protected Alice over Bob, though he was ensured later.
+    expect(h.directory.heads(1)).toEqual([aliceHead]);
+    h.directory.ensure(keys.slice(0, 513));
+    h.directory.ensure(keys.slice(513));
+    await Promise.resolve();
+    // Three over: Bob, then the oldest protected subjects no view shows.
+    expect(h.directory.holds(bob.pubkey)).toBe(false);
+    expect(h.directory.holds(alice.pubkey)).toBe(false);
+    expect(live(keys[513] as string)).toBeUndefined();
+    const oldest = live(keys[0] as string);
+    assert(oldest);
+    oldest.sink.event(projection(10, keys[0], [], "Zed", "zed"));
+    expect(h.directory.holds(keys[0] as string)).toBe(true);
+  } finally {
+    h.directory.dispose();
+  }
+});
+
+it("gives a full page of new subjects its own batch, leaving partial batches live", async () => {
+  const keys = Array.from({ length: 1023 + 3 * 128 }, (_, index) =>
+    index.toString(16).padStart(64, "0"),
+  );
+  const h = harness(
+    undefined,
+    authority,
+    undefined,
+    (subject) => subject === alice.pubkey,
+  );
+  try {
+    h.directory.ensure([alice.pubkey, ...keys.slice(0, 1023)]);
+    await Promise.resolve();
+    for (let start = 1023; start < keys.length; start += 128) {
+      const issued = h.subscriptions.length;
+      const page = keys.slice(start, start + 128);
+      h.directory.ensure(page);
+      await Promise.resolve();
+      expect(
+        h.subscriptions.slice(issued).map((item) => item.subjects),
+      ).toEqual([page]);
+    }
+    expect(
+      h.subscriptions.filter((item) => item.subjects.includes(alice.pubkey)),
+    ).toHaveLength(1);
+  } finally {
+    h.directory.dispose();
+  }
+});
+
 it.each([
   ["username", "Bob"],
   ["full-name", "Bob Example"],
@@ -1191,10 +1266,16 @@ async function keepsVerifiedNames(
     expect(directory.queries.snapshot().get(bob.pubkey)?.name).toBe(label);
     expect(directory.queries.verifiedHeld?.(alice.pubkey)).toBe(true);
     const active = subscriptions.find(
-      (entry) => !entry.stopped && entry.subjects.includes(alice.pubkey),
+      (entry) =>
+        !entry.stopped &&
+        entry.subjects.includes(alice.pubkey) &&
+        entry.subjects.includes(bob.pubkey),
     );
     assert(active);
     active.sink.event(retract(11));
+    active.sink.event(
+      projection(10, bob.pubkey, [["full_name", "Bob Example"]], "Bob", "bob"),
+    );
     active.sink.eose();
     await tick();
     expect(selection.snapshot().get(alice.pubkey)).toMatchObject({
@@ -1202,6 +1283,12 @@ async function keepsVerifiedNames(
       picture: "https://example.org/alice.png",
     });
     expect(selection.snapshot().get(alice.pubkey)?.verified).toBeUndefined();
+    expect(directory.queries.snapshot().get(bob.pubkey)?.name).toBe(label);
+    active.sink.event(retract(11, bob.pubkey));
+    await tick();
+    expect(directory.queries.snapshot().get(bob.pubkey)?.name).toBe(
+      "Public Bob",
+    );
   } finally {
     stop();
     directory.dispose();

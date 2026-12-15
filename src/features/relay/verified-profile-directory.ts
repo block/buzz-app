@@ -7,6 +7,7 @@ import {
 import { newer, type RelayEvent } from "./events";
 import {
   VERIFIED_PROFILE_BATCH,
+  VERIFIED_PROFILE_MAX_SYNCS,
   verifiedProfile,
   verifiedProfileFilter,
   verifiedProfileSubject,
@@ -27,13 +28,17 @@ export function createVerifiedProfileDirectory(
   readDiscovery?: (
     signal: AbortSignal,
   ) => Promise<VerifiedProfileAuthority | null>,
+  /** Identities a view shows now; evicted last. */
   keep?: (subject: string) => boolean,
+  /** Identities the owner protects without a view, such as DM partners:
+   * evicted after unprotected ones and saved first by `heads`. */
+  kept?: (subject: string) => boolean,
 ) {
   let limit = PROFILE_CACHE_BASE;
   const heads = new ByteLru<RelayEvent>(
     limit,
     limit * PROFILE_ENTRY_BYTES,
-    keep,
+    (subject) => !!keep?.(subject) || !!kept?.(subject),
   );
   // Least recently ensured first.
   const wanted = new Set<string>();
@@ -298,6 +303,14 @@ export function createVerifiedProfileDirectory(
       const unassigned = [...wanted.keys()].filter(
         (subject) => !assigned.has(subject),
       );
+      // Full pages get their own batch while there is room, so new subjects
+      // do not reissue the partial batches eviction left live.
+      const room = Math.min(
+        VERIFIED_PROFILE_MAX_SYNCS,
+        2 * Math.ceil(limit / VERIFIED_PROFILE_BATCH),
+      );
+      while (unassigned.length >= VERIFIED_PROFILE_BATCH && batches.size < room)
+        start(currentAuthority, unassigned.splice(0, VERIFIED_PROFILE_BATCH));
       for (const batch of open) {
         if (!unassigned.length) break;
         batch.stop();
@@ -323,15 +336,21 @@ export function createVerifiedProfileDirectory(
       }
     });
   }
-  /** Drops unobserved identities first, then the least recently ensured if
-   * subscribed identities alone exceed the hard limit. */
-  function trim(protectObserved = true) {
+  /** Drops the least recently ensured unprotected identities first, then
+   * protected ones no view shows, then observed ones. */
+  function trim(protect = true) {
     const gone = new Set<string>();
-    for (const spare of [true, false])
+    const tiers = protect
+      ? [
+          (subject: string) => !keep?.(subject) && !kept?.(subject),
+          (subject: string) => !keep?.(subject),
+          () => true,
+        ]
+      : [() => true];
+    for (const evictable of tiers)
       for (const oldest of wanted) {
         if (wanted.size - gone.size <= limit) break;
-        if (spare && protectObserved && keep?.(oldest)) continue;
-        gone.add(oldest);
+        if (evictable(oldest)) gone.add(oldest);
       }
     forget(gone);
   }
@@ -392,9 +411,13 @@ export function createVerifiedProfileDirectory(
     /** Whether a head is held for `subject`: its snapshot entry, or its absence
      * for an inactive or malformed head, is then the answer. */
     holds: (subject: string) => enabled && !!heads.peek(subject),
-    /** Up to `count` held heads, most recently ensured last, for the device mirror. */
+    /** Up to `count` held heads, least valued first, for the device mirror:
+     * protected identities last, the rest by least recent ensure. */
     heads: (count: number) =>
-      [...wanted.keys()]
+      [
+        ...[...wanted.keys()].filter((subject) => !kept?.(subject)),
+        ...[...wanted.keys()].filter((subject) => kept?.(subject)),
+      ]
         .flatMap((subject) => {
           const event = heads.peek(subject);
           return event ? [event] : [];

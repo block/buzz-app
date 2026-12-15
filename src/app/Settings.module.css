@@ -449,6 +449,17 @@
   }
 }
 
+.pluginScreenshotCaption {
+  @apply text-caption;
+  background: var(--bg-scrim);
+  position: absolute;
+  inset: auto var(--space-2) var(--space-2);
+  padding: var(--space-1h) var(--space-2);
+  border-radius: var(--radius-control);
+  color: var(--text-on-media);
+  text-align: start;
+}
+
 .pluginAside {
   display: grid;
   align-content: start;

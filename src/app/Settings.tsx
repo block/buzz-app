@@ -98,6 +98,7 @@ import {
   pluginToggleDisabled,
   restrictedPlugin,
 } from "./plugin-rules";
+import { PluginGallery } from "./PluginGallery";
 import { bundledReadmes } from "../bundled/readmes";
 import { bundledIcons } from "../bundled/icons";
 import type { Identity } from "../features/identity/service";
@@ -589,6 +590,13 @@ function PluginDetails({
             ? "Could not check access. Try again."
             : accessReason}
         </p>
+      )}
+      {plugin.source === "bundled" && (
+        <PluginGallery
+          key={plugin.manifest.id}
+          id={plugin.manifest.id}
+          name={plugin.manifest.name}
+        />
       )}
       {readme && (
         <section

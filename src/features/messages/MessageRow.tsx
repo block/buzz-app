@@ -287,7 +287,8 @@ export type MessageRowProps = {
 type InternalMessageRowProps = MessageRowProps & {
   mediaSeek?: MediaSeek | undefined;
   /** The summary of the row's reply branch, from the host that draws the
-   * branch. It follows the message, above the work the message started. */
+   * branch, only while the branch shows one. It follows the message, above
+   * the work the message started, which then does not join the row's group. */
   branchSummary?: ReactNode;
 };
 
@@ -465,9 +466,11 @@ function MessageRowContent({
     setContinued((count) => count + 1);
     return () => setContinued((count) => count - 1);
   }, []);
+  // A summary ends the row: work under it is a row of its own, as it is
+  // under a request, and the message keeps its avatar.
   const messageGroup = useMemo(
-    () => (anchorsWork ? { join: joinGroup } : undefined),
-    [anchorsWork, joinGroup],
+    () => (anchorsWork && !branchSummary ? { join: joinGroup } : undefined),
+    [anchorsWork, branchSummary, joinGroup],
   );
   // Compact is a flat list: everyone's rows start at the left, with no own surface.
   const flat = useMessageDensity() === "compact";

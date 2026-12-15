@@ -135,11 +135,7 @@ import {
 } from "./settings-sections";
 import { SettingsSectionLink } from "../features/navigation/SettingsSectionLink";
 
-import {
-  pluginCategory,
-  pluginCategoryDefinitions,
-  otherPluginCategory,
-} from "./plugin-categories";
+import { pluginCategory, pluginCategoryDefinitions } from "./plugin-categories";
 import { scrollport } from "./scrollport";
 
 const EMPTY_PLUGIN_GROUPS: ReturnType<typeof groupPlugins> = [];
@@ -215,10 +211,7 @@ function comparePlugins(a: PluginInfo, b: PluginInfo) {
 }
 
 function groupPlugins(plugins: readonly PluginInfo[]) {
-  const known = new Map<string, PluginInfo[]>(
-    pluginCategoryDefinitions.map(({ id }) => [id, []]),
-  );
-  const other: PluginInfo[] = [];
+  const groups = new Map<string, PluginInfo[]>();
   const core: PluginInfo[] = [];
   for (const plugin of plugins) {
     // Diagnostics are offered through agent requests in this panel.
@@ -227,13 +220,11 @@ function groupPlugins(plugins: readonly PluginInfo[]) {
       core.push(plugin);
       continue;
     }
-    const group = known.get(
-      pluginCategory(plugin.manifest.discovery?.category).id,
-    );
-    (group ?? other).push(plugin);
+    const { id } = pluginCategory(plugin.manifest.discovery?.category);
+    const entries = groups.get(id) ?? [];
+    entries.push(plugin);
+    groups.set(id, entries);
   }
-  for (const entries of known.values()) entries.sort(comparePlugins);
-  other.sort(comparePlugins);
   return [
     ...(core.length
       ? [
@@ -244,10 +235,11 @@ function groupPlugins(plugins: readonly PluginInfo[]) {
         ]
       : []),
     ...pluginCategoryDefinitions.flatMap((category) => {
-      const entries = known.get(category.id) ?? [];
-      return entries.length ? [{ ...category, plugins: entries }] : [];
+      const entries = groups.get(category.id);
+      return entries
+        ? [{ ...category, plugins: entries.sort(comparePlugins) }]
+        : [];
     }),
-    ...(other.length ? [{ ...otherPluginCategory, plugins: other }] : []),
   ];
 }
 

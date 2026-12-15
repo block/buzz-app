@@ -557,12 +557,16 @@ export function AgentAvatarPicker({
   // Upload errors, the FFmpeg retry and the still-only offer stay until the
   // next upload or choice; a source's failure belongs to its pick and shows
   // only while it is selected.
-  const [error, setError] = useState<
-    string | { file: File; retry(): void } | { still: File }
-  >("");
+  type Shown = string | { file: File; retry(): void } | { still: File };
+  const [error, showError] = useState<Shown>("");
   // An upload's over-cap offer is newer than any source render still running.
+  // It is set with the error, so a render landing before React shows the
+  // offer already sees it.
   const uploadStill = useRef(false);
-  uploadStill.current = typeof error === "object" && "still" in error;
+  const setError = (next: Shown) => {
+    uploadStill.current = typeof next === "object" && "still" in next;
+    showError(next);
+  };
   const sourceStill =
     selection.kind === "source" ? selection.failed?.still : undefined;
   const sourceAlert =
@@ -884,6 +888,13 @@ export function AgentAvatarPicker({
     if (now.kind !== "source" || !now.failed?.still) return;
     clearPick(now);
   };
+  /** Taking an upload's still retires the selected source pick still
+   * rendering too, so it can't land once that upload is cancelled. */
+  const dropPendingPick = () => {
+    const now = latest.current;
+    if (now.kind !== "source" || !pickWork.current.has(now.entry)) return;
+    clearPick(now);
+  };
   const upload = async (file: File, stillOnly = false) => {
     if (!community || pending.current || disabled) return;
     const request = new AbortController();
@@ -984,7 +995,7 @@ export function AgentAvatarPicker({
   const locked = disabled || busy;
   const lockedRef = useRef(locked);
   lockedRef.current = locked;
-  // After **Use still picture**, focus follows the upload: Cancel upload while
+  // After **Use still from upload**, focus follows the upload: Cancel upload while
   // it runs, then the upload tab, so it never falls to the page.
   const focusUpload = useRef(false);
   const cancelUploadButton = useRef<HTMLButtonElement>(null);
@@ -1101,13 +1112,13 @@ export function AgentAvatarPicker({
   // Only the newest over-cap offer shows: an upload's replaces a source's
   // pick's, and a new pick clears an upload's. An upload's error still shows
   // beside a source's offer.
-  const stillOffer = (use: () => void) => (
+  const stillOffer = (label: string, use: () => void) => (
     <div className="flex flex-wrap items-center gap-2">
       <p role="status" className="m-0 text-body-sm text-secondary">
         {animateSizeError}
       </p>
       <Button size="sm" disabled={locked} onClick={use}>
-        Use still picture
+        {label}
       </Button>
     </div>
   );
@@ -1206,9 +1217,7 @@ export function AgentAvatarPicker({
       latest.current = next;
       onChange(next);
       // The new pick is newer than an upload's still offer, so that goes.
-      setError((shown) =>
-        typeof shown === "object" && "still" in shown ? "" : shown,
-      );
+      if (uploadStill.current) setError("");
       follow(entry, render, signal);
     };
   const emojiPan = useAvatarPan(
@@ -1713,7 +1722,7 @@ export function AgentAvatarPicker({
         )}
         {sourceStill &&
           !busy &&
-          stillOffer(() => {
+          stillOffer("Use still picture", () => {
             // The offer's button goes: a fill tab's Choose another takes
             // focus once shown, a strip tab's own tab takes it now.
             if (fill) focusStill.current = true;
@@ -1727,8 +1736,9 @@ export function AgentAvatarPicker({
             </p>
           )
         ) : "still" in error ? (
-          stillOffer(() => {
+          stillOffer("Use still from upload", () => {
             focusUpload.current = true;
+            dropPendingPick();
             void upload(error.still, true);
           })
         ) : (

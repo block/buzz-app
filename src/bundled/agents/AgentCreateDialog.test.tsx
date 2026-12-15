@@ -708,7 +708,7 @@ it("keeps an oversized animation as a still when the user chooses it", async () 
     },
   });
   const useStill = await within(dialog).findByRole("button", {
-    name: "Use still picture",
+    name: "Use still from upload",
   });
   await user.click(useStill);
   // The offer goes away once pressed; focus follows the upload, then returns

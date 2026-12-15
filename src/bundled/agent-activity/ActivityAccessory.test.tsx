@@ -3283,6 +3283,24 @@ it("returns focus to the group's disclosure when its focused Stop retires", asyn
   }
 });
 
+it("returns focus to the group's disclosure when the group collapses with Stop focused", async () => {
+  const { f, ui } = stoppableGroup();
+  const view = render(ui(true));
+  try {
+    const stop = screen.getByRole("button", { name: "Stop Blossom" });
+    act(() => stop.focus());
+    view.rerender(ui(false));
+    expect(stop.isConnected).toBe(false);
+    await act(async () => vi.runAllTicks());
+    expect(
+      screen.getByRole("button", { name: /^Show activity history/ }),
+    ).toHaveFocus();
+  } finally {
+    view.unmount();
+    f.dispose();
+  }
+});
+
 it("hands a follow-up's live work to the update its run published to the thread root, never to older root updates", () => {
   const local = createLocalAgentActivity();
   const f = fixture(local);

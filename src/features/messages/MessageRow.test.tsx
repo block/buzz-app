@@ -131,11 +131,20 @@ const row: ChannelMessage = {
 it("discloses an automatic failure reply while keeping its original text available", () => {
   const content =
     "Sorry, I couldn’t complete this request. Please try again in a new thread, or try a different model.";
+  const agent = "d".repeat(64);
+  const transcript = `buzz:profile?agent=${agent}&tab=activity`;
+  const canOpenLink = vi.fn(() => true);
   const props = {
-    row: { ...row, content, notice: "execution-failure" as const },
+    row: {
+      ...row,
+      authorId: agent,
+      content,
+      notice: "execution-failure" as const,
+    },
     profile: { name: "Spongebob", isAgent: true as const },
     media: () => undefined,
     onOpenLink: () => false,
+    canOpenLink,
     day: false,
     retry: undefined,
   };
@@ -146,8 +155,12 @@ it("discloses an automatic failure reply while keeping its original text availab
     });
     expect(details).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByText(content)).not.toBeInTheDocument();
+    expect(canOpenLink).not.toHaveBeenCalledWith(transcript);
     fireEvent.click(details);
     expect(screen.getByText(content)).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "View transcript" }),
+    ).toBeVisible();
     expect(details).toHaveAttribute("aria-expanded", "true");
     expect(details).toHaveAccessibleName(
       "Collapse activity history: Spongebob: Couldn’t finish",

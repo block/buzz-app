@@ -324,7 +324,7 @@ export function createRelaySession(
     options.profiling ?? transport?.profiling ?? createRelayProfiler();
   const requests = createRelayReader(transport, {
     profiling,
-    ...(options.backgroundReads
+    ...(options.backgroundReads !== undefined
       ? { backgroundReads: options.backgroundReads }
       : {}),
   });

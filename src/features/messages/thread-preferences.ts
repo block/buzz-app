@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type { DeviceSetting } from "../../shared/device-settings";
+import { threadChatPreference } from "./thread-chat-preference";
 
 /** inline opens threads, profiles and link panels as dialogs over the view
  * they were opened from instead of as tabs; main and side open them in a tab
@@ -24,7 +25,10 @@ export function threadPlacementPreference(): ThreadPlacement {
 /** The pane a new thread tab opens in. Inline is not a pane: a thread that
  * still opens as a tab, as a link does, opens in the side pane. */
 export function threadTabPane(): "main" | "side" {
-  return threadPlacementPreference() === "main" ? "main" : "side";
+  // Threads shown as chats always open in the main pane.
+  return threadChatPreference.read() || threadPlacementPreference() === "main"
+    ? "main"
+    : "side";
 }
 function subscribe(listener: () => void) {
   const storage = (event: StorageEvent) => {

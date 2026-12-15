@@ -70,6 +70,8 @@ type ConversationTabProps = {
   onDifferentThread?: ((requested: string, kept: string) => void) | undefined;
   /** Where this conversation lives, when it can open there. */
   parent?: ThreadPanelProps["parent"];
+  /** A main-pane thread shown as a flat chat (experimental setting). */
+  chat?: boolean | undefined;
   /** A sheet drawn over this view's composer, such as an inline thread. */
   sheet?: ReactNode;
 };
@@ -98,6 +100,7 @@ export function ConversationTab({
   onResolvedRoot,
   onDifferentThread,
   parent,
+  chat = false,
   sheet,
 }: ConversationTabProps) {
   // A saved reply intent belongs to the previous visit, not this restoration;
@@ -196,6 +199,7 @@ export function ConversationTab({
             <ComposerScopeProvider rootId={rootOfTab(tab)} shown={active}>
               <PassMainDraft>
                 <ConversationThread
+                  chatPresentation={chat && !soloConversation}
                   intro={intro}
                   trailing={trailing}
                   latestRequest={active ? latestRequest : undefined}

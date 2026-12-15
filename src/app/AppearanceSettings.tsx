@@ -61,6 +61,7 @@ import {
 } from "../features/search/message-sort-preference";
 import { macWebKit } from "../features/messages/mac-webkit";
 import { smoothWheelPreference } from "../features/messages/smooth-wheel-preference";
+import { threadChatPreference } from "../features/messages/thread-chat-preference";
 import { SwitchPreferenceRow } from "../shared/design-system/ui/SwitchPreferenceRow";
 import {
   setClockPreference,
@@ -126,6 +127,7 @@ export function AppearanceSettings({
   const autocorrect = useMessageAutocorrectPreference();
   const smoothWheel = smoothWheelPreference.usePreference();
   const smoothWheelError = smoothWheelPreference.useSaveError();
+  const threadChat = threadChatPreference.usePreference();
   const markdownAsTyped = useMarkdownAsTypedPreference();
   const emoticons = useEmoticonPreference();
   const unreadFirst = useUnreadFirstPreference();
@@ -591,6 +593,12 @@ export function AppearanceSettings({
                   }}
                 />
               }
+            />
+            <SwitchPreferenceRow
+              label="Show threads as chats (experiment)"
+              description="Threads open in the main pane and read like a Solo chat, every reply in order. Channels get a New thread button. Overrides Open threads in."
+              checked={threadChat}
+              onCheckedChange={threadChatPreference.set}
             />
             {autocorrectAvailable && (
               <SwitchPreferenceRow

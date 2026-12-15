@@ -1,4 +1,5 @@
 import { threadPlacementPreference } from "../../features/messages/thread-preferences";
+import { threadChatPreference } from "../../features/messages/thread-chat-preference";
 import type { Panel } from "../../features/panels/service";
 import type { ChannelSummary } from "../../features/relay/contracts";
 
@@ -34,6 +35,8 @@ export function placeOpening(
   }>,
 ): "inline" | "tab" {
   if (threadPlacementPreference() !== "inline") return "tab";
+  // Threads shown as chats open in a main-pane tab under any placement.
+  if (opening.kind === "thread" && threadChatPreference.read()) return "tab";
   if (hasTab || !canHold) return "tab";
   if (opening.kind === "panel" && opening.panel.inline === false) return "tab";
   return "inline";
@@ -142,6 +145,7 @@ export function placeLinkedThread(
 ): "sheet" | "tab" | "channel" {
   if (
     threadPlacementPreference() !== "inline" ||
+    threadChatPreference.read() ||
     !host.channelId ||
     !canHoldInline({ kind: "thread" }, host, {
       channelId: host.channelId,

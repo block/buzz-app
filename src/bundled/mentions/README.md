@@ -559,6 +559,40 @@ A reader:
 - MUST ignore invalid keys and remove duplicates, keeping first-seen order; and
 - MUST resolve names for both lists. A key in both lists is addressed.
 
+## Channel-wide mentions (provisional reader)
+
+This reader implements the proposed NIP-EM contract, pending protocol agreement
+in block/buzz. It does not expose a writer or change the meaning of `p`.
+
+Exactly `["mention-all", "people"]` on kind 9, with exactly one nonempty `h`
+tag, addresses people in that stream or forum at acceptance time, excluding
+the author. Ignore other kinds, unknown values and extra fields; duplicate
+valid markers address once. DMs, Solo chats, other channel types and unknown
+types are ineligible. Only the tag conveys intent; `@everyone` alone is text.
+
+The reader uses membership observed on newly accepted live delivery. Initial
+and reconnect replay, historical reads, and messages received before channel
+type is known do not gain channel-wide attention. Without authoritative relay
+recipient records, history remains ordinary unread, including after restart.
+A retained live event keeps its eligibility while retained in this session.
+
+Channel-wide attention is distinct from personal mentions. Mute suppresses its
+alerts, attention counts and Activity entries; ordinary unread remains. An
+explicit personal `p` mention wins, including its existing mute behavior.
+Existing freshness, self-message, sender and coordination suppression still
+apply. Agent runtimes do not gain a new wake mechanism.
+
+Forwards and quotes do not inherit addressing. A sent-to-channel copy of a
+thread reply is inert; the original reply addresses the whole channel once.
+Edits neither add nor repeat addressing, and removing visible text does not
+undo the original delivery. The fold retains original addressing, but an edited
+body does not acquire new chip bindings. Code and escaped text stay literal.
+
+The `channelWide` conformance fixtures cover the wire boundary. Notification
+integration tests cover live provenance, destination eligibility, mute and
+personal-mention precedence. The separate relay Inbox history/push paths do
+not gain channel-wide delivery in this reader change.
+
 ## Conformance fixtures
 
 [mention-rules.fixtures.json](mention-rules.fixtures.json) holds semantic inputs
@@ -633,3 +667,23 @@ bin/pnpm exec vitest run src/bundled/mentions/mention-ranking.test.ts \
 
 Keep one canonical spec and fixture set. Other clients can link here or vendor a
 pinned version.
+
+### Durable Activity recipient evidence
+
+On relays listing `buzz-v1-channel-mentions` in NIP-11 `supported_extensions`,
+Activity opts into `GET /buzz/v1/me/mentions?include_channel_mentions=true`. Rows contain recipient
+evidence (`mention_kind: "channel"`, `audience: "people"`), not server read or
+mute state. Signed personal `p` addressing wins for mixed messages. The client
+verifies the signed message and applies its existing encrypted read receipts and
+sidebar mute preferences; neither private setting is sent with this request.
+
+Channel-wide mentions appear in Activity → Mentions, including after restart.
+Thread replies open their thread. The badge counts unread conversations, including
+these rows, rather than messages. Muting hides channel-only rows; unmuting revisits
+the evidence feed. A bounded read retains its continuation and offers Load more
+activity instead of claiming an exhausted list. History retrieval never replays
+notifications or changes the existing live channel unread policy.
+
+The relay snapshots active readable people using registered ownership and bot roles.
+Older clients and relays retain direct-only history; no encrypted saved-data
+format changes. CLI, mobile, search, and phone push do not adopt the new evidence.

@@ -1,3 +1,4 @@
+import { channelMention, channelMentionSupported } from "./channel-mention";
 import { cachedByteSize } from "./budget";
 import { channelRowChannel, channelRowKind, viewerMember } from "./membership";
 import type { ProfileQueries } from "./profile-directory";
@@ -126,7 +127,7 @@ export function rowUnread(
 
 export type MessageAttention = Readonly<{
   status: "unknown" | "ineligible" | "eligible";
-  category?: "mention" | "direct" | "thread";
+  category?: "mention" | "channel-wide" | "direct" | "thread";
   /** The event mentions the viewer, excluding trusted workflow-owner attribution. */
   mentioned?: boolean;
   rootId?: string;
@@ -228,6 +229,9 @@ export interface UnreadCapability {
     messageId: string,
     threadReadThrough?: number,
   ): MessageAttention;
+  /** Display-only mention identity, including durable recipients and current mute
+   * preferences. Never use this as a source of live alerts or badge counts. */
+  mentionAddressed(channelId: string, messageId: string): boolean;
   subscribe(target: ReadTarget, listener: () => void): () => void;
   activity(channelId: string): ThreadActivitySnapshot;
   subscribeActivity(channelId: string, listener: () => void): () => void;
@@ -777,6 +781,7 @@ export function createUnread({
     /** The reply's canonical marked root, which explicit follows key on. */
     threadRootId: string | undefined;
     mentioned: boolean;
+    channelWide: boolean;
     broadcast: boolean;
     /** Signed `audience=agents`: coordination between agents, which people
      * see quietly. It never counts or earns attention. */
@@ -786,6 +791,10 @@ export function createUnread({
      * contributions still count, and explicit unread intent still shows. */
     agentQuiet: boolean;
   };
+  // Acceptance-time membership evidence exists only for newly delivered live
+  // events. It is deliberately not inferred from replay or persisted history.
+  let liveChannelMentions = new WeakSet<RelayEvent>();
+  let channelRecipients = new WeakSet<RelayEvent>();
   /** Messages classified as agents' in a quiet-agent conversation, each
    * with how its conversation last treated mentions of the viewer. Kept
    * across reindexing and scope changes: quiet messages never move the read
@@ -1054,6 +1063,8 @@ export function createUnread({
       parentId,
       threadRootId: reference?.rootId,
       mentioned: mentionsViewer(event),
+      channelWide:
+        channelMention(event) === "people" && liveChannelMentions.has(event),
       broadcast: event.tags.some(
         ([name, value]) => name === "broadcast" && value === "1",
       ),
@@ -1210,10 +1221,29 @@ export function createUnread({
       joined.has(conversationKey(channelId, parentId))
     );
   };
+  let mutedChannels: ReadonlySet<string> = new Set();
+  // A quiet agent's message stays quiet even when it addresses the channel.
+  const channelWide = (entry: Evidence) =>
+    entry.channelWide &&
+    !entry.agentQuiet &&
+    channelMentionSupported(channelById(entry.channelId)?.channelType) &&
+    !profiles?.snapshot().get(viewer)?.isAgent;
+  const activityChannelWide = (entry: Evidence) =>
+    (channelWide(entry) ||
+      (channelRecipients.has(entry.event) &&
+        !entry.agentQuiet &&
+        channelMention(entry.event) === "people" &&
+        channelMentionSupported(channelById(entry.channelId)?.channelType))) &&
+    !profiles?.snapshot().get(viewer)?.isAgent;
+  const activityChannelAttention = (entry: Evidence) =>
+    activityChannelWide(entry) && !mutedChannels.has(entry.channelId);
+  const channelWideAttention = (entry: Evidence) =>
+    channelWide(entry) && !mutedChannels.has(entry.channelId);
   /** A reply that lights its thread in channel activity. Also sending a reply
    * to the channel shows it in the timeline, not in the viewer's threads. */
   const activityEvidence = (entry: Evidence) =>
-    entry.mentioned || conversation(entry);
+    entry.mentioned ||
+    (channelWide(entry) ? channelWideAttention(entry) : conversation(entry));
   /** A quiet agent message that still counts as a mention of the viewer:
    * every contribution naming its conversation now keeps mentions quiet
    * unless one says they count. Never in a DM, which is never quiet. */
@@ -1260,6 +1290,7 @@ export function createUnread({
       : !entry.parentId ||
         dm ||
         entry.mentioned ||
+        channelWide(entry) ||
         entry.broadcast ||
         conversation(entry));
   /** Retained evidence cannot tell whether this reply is in one of the
@@ -1270,6 +1301,7 @@ export function createUnread({
     !!entry.parentId &&
     !dm &&
     !entry.mentioned &&
+    !channelWide(entry) &&
     !conversation(entry) &&
     chosen(entry) === undefined &&
     !lookups.get(conversationKey(entry.channelId, entry.parentId))?.done;
@@ -1285,6 +1317,7 @@ export function createUnread({
     dm: boolean,
     seen = -1,
     threadReadThrough?: number,
+    history = false,
   ) {
     const { event } = entry;
     // Coordination between agents is never unread for people, whatever
@@ -1294,8 +1327,15 @@ export function createUnread({
     // otherwise replies outside the viewer's conversations are not unread.
     if (reads.localUnread(`msg:${event.id}`)) return true;
     return (
-      relevant(entry, dm) &&
-      afterFrontier(entry, state, dm, seen, threadReadThrough)
+      (relevant(entry, dm) || (history && activityChannelWide(entry))) &&
+      afterFrontier(
+        entry,
+        state,
+        dm,
+        seen,
+        threadReadThrough,
+        history && activityChannelWide(entry),
+      )
     );
   }
   /** The read-state half of unread, before conversation relevance. With
@@ -1306,6 +1346,7 @@ export function createUnread({
     dm: boolean,
     seen = -1,
     threadReadThrough?: number,
+    addressed = false,
   ) {
     const { event, channelId } = entry;
     const earlier = entry.rootId === undefined ? undefined : threadReadThrough;
@@ -1320,9 +1361,10 @@ export function createUnread({
     // Channel catch-up writes the channel frontier, so replies and mentions
     // older than its cut are read too. An `activity:` frontier still covers
     // ordinary top-level messages only.
-    const ordinary = timeline(entry, dm)
-      ? state.frontiers[`activity:${channelId}`]
-      : undefined;
+    const ordinary =
+      !addressed && timeline(entry, dm)
+        ? state.frontiers[`activity:${channelId}`]
+        : undefined;
     const thread = rootId
       ? state.frontiers[`thread-activity:${rootId}`]
       : undefined;
@@ -1427,6 +1469,7 @@ export function createUnread({
       .channels.find((channel) => channel.id === entry.channelId)?.channelType;
     return (
       type !== undefined &&
+      !activityChannelWide(entry) &&
       timeline(entry, type === "dm") &&
       (frontier(`activity:${entry.channelId}`) ?? -1) >= entry.event.created_at
     );
@@ -1497,6 +1540,7 @@ export function createUnread({
   function category(
     entry: Evidence,
     dm: boolean,
+    history = false,
   ): MessageAttention["category"] {
     // DM events p-tag the recipient, so a mention check would classify every
     // direct message as a mention. Direct wins inside DM channels. Thread
@@ -1509,14 +1553,36 @@ export function createUnread({
       ? "direct"
       : entry.mentioned
         ? "mention"
-        : conversation(entry)
-          ? "thread"
-          : undefined;
+        : (history ? activityChannelWide(entry) : channelWide(entry))
+          ? (
+              history
+                ? activityChannelAttention(entry)
+                : channelWideAttention(entry)
+            )
+            ? "channel-wide"
+            : undefined
+          : conversation(entry)
+            ? "thread"
+            : undefined;
   }
   /** Read by its own receipt, never by a timestamp cut: attention, and
    * broadcasts, which the timeline shows apart from their thread. */
   function priority(entry: Evidence, dm: boolean) {
-    return !!category(entry, dm) || entry.broadcast;
+    return !!category(entry, dm) || channelWide(entry) || entry.broadcast;
+  }
+  function mentionAddressed(channelId: string, messageId: string): boolean {
+    if (closed || !allowed(channelId)) return false;
+    indexEvidence();
+    const entry = byId.get(messageId);
+    if (
+      !entry ||
+      entry.channelId !== channelId ||
+      selfAuthored(entry) ||
+      entry.quiet
+    )
+      return false;
+    const kind = category(entry, isDm(channelId), true);
+    return !!kind && (kind === "channel-wide" || entry.mentioned);
   }
   function attention(
     channelId: string,
@@ -1773,7 +1839,8 @@ export function createUnread({
       // broadcast alone is not one.
       if (!evidence.parentId) {
         if (
-          category(evidence, dm) === "mention" &&
+          (category(evidence, dm) === "mention" ||
+            category(evidence, dm) === "channel-wide") &&
           isUnread(evidence, state, dm)
         )
           mentions.push(
@@ -1800,7 +1867,8 @@ export function createUnread({
         ? true
         : current?.participating;
       const mention =
-        category(evidence, dm) === "mention" &&
+        (category(evidence, dm) === "mention" ||
+          category(evidence, dm) === "channel-wide") &&
         (!current?.mention ||
           event.created_at > current.mention.createdAt ||
           (event.created_at === current.mention.createdAt &&
@@ -2118,7 +2186,7 @@ export function createUnread({
           want(entry, dm);
           return (
             !selfAuthored(entry) &&
-            (!!category(entry, dm) ||
+            (!!category(entry, dm, true) ||
               (session && !entry.parentId && !entry.quiet && !entry.agentQuiet))
           );
         });
@@ -2149,6 +2217,9 @@ export function createUnread({
           content: row.content,
           // A patch shows as raw text, so it binds no one.
           mentions: row.diff ? [] : row.mentions,
+          ...(row.channelMention && !row.diff
+            ? { channelMention: row.channelMention }
+            : {}),
           ...(row.mentionReferences && !row.diff
             ? { mentionReferences: row.mentionReferences }
             : {}),
@@ -2191,7 +2262,7 @@ export function createUnread({
                 ? newest
                 : latest.event;
             const unread = entries.filter((entry) =>
-              isUnread(entry, state, dm),
+              isUnread(entry, state, dm, -1, undefined, true),
             );
             const more = unread.filter((entry) => entry.event.id !== shown.id);
             // Senders with the most unread messages first; ties, the newest.
@@ -2296,13 +2367,16 @@ export function createUnread({
                     }),
                   }
                 : {}),
-              mentioned: entries.some((entry) => entry.mentioned),
+              mentioned: entries.some(
+                (entry) => entry.mentioned || activityChannelAttention(entry),
+              ),
               messages: freezeArray(
-                entries.map(({ event, mentioned }) =>
+                entries.map((entry) =>
                   Object.freeze({
-                    id: event.id,
-                    createdAt: event.created_at,
-                    mentioned,
+                    id: entry.event.id,
+                    createdAt: entry.event.created_at,
+                    mentioned:
+                      entry.mentioned || activityChannelAttention(entry),
                   }),
                 ),
               ),
@@ -2338,7 +2412,10 @@ export function createUnread({
               Object.freeze({
                 ...item,
                 mention: project(
-                  entries.filter((entry) => category(entry, dm) === "mention"),
+                  entries.filter((entry) => {
+                    const kind = category(entry, dm, true);
+                    return kind === "mention" || kind === "channel-wide";
+                  }),
                 ),
               }),
             );
@@ -2556,8 +2633,14 @@ export function createUnread({
   const stopQuietAgents = quietAgents?.subscribe(() =>
     reclassifyQuietAgents(true),
   );
+  let viewerIsAgent = !!profiles?.snapshot().get(viewer)?.isAgent;
   const stopProfiles = profiles?.subscribe(() => {
     reclassifyQuietAgents(false);
+    const nextViewerIsAgent = !!profiles?.snapshot().get(viewer)?.isAgent;
+    if (nextViewerIsAgent !== viewerIsAgent) {
+      viewerIsAgent = nextViewerIsAgent;
+      publish();
+    }
     const owner = profiles.owner;
     if (
       !owner ||
@@ -2612,8 +2695,10 @@ export function createUnread({
     const owners = channelOwnership((targetId) => retained.get(targetId));
     for (const [id, event] of retained) {
       const channels = owners(event);
-      if (!channels || [...channels].some((channel) => !allowed(channel)))
+      if (!channels || [...channels].some((channel) => !allowed(channel))) {
+        liveChannelMentions.delete(event);
         events.delete(id);
+      }
     }
     pruneRoots();
     indexed = false;
@@ -3235,6 +3320,7 @@ export function createUnread({
     const fits = () =>
       events.size < EVIDENCE_LOW_EVENTS && bytes + size <= EVIDENCE_LOW_BYTES;
     const drop = (event: RelayEvent) => {
+      liveChannelMentions.delete(event);
       if (!events.delete(event.id)) return;
       bytes -= eventBytes(event);
       if (contentKind(event)) {
@@ -3271,11 +3357,24 @@ export function createUnread({
     const owners = channelOwnership((targetId) => retained.get(targetId));
     for (const [id, event] of retained)
       if (!owners(event)) {
+        liveChannelMentions.delete(event);
         events.delete(id);
         bytes -= eventBytes(event);
       }
   }
-  function accept(batch: readonly RelayEvent[]) {
+  function markLiveChannelMention(event: RelayEvent) {
+    if (
+      liveChannelMentions.has(event) ||
+      !channelMention(event) ||
+      !channelMentionSupported(channelById(channelOf(event) ?? "")?.channelType)
+    )
+      return false;
+    const age = Date.now() - event.created_at * 1000;
+    if (age < -30000 || age > 120000) return false;
+    liveChannelMentions.add(event);
+    return true;
+  }
+  function accept(batch: readonly RelayEvent[], live = false) {
     if (closed) return false;
     retract(batch);
     const changed = new Set<string>();
@@ -3286,13 +3385,25 @@ export function createUnread({
     // them and recorded as each reply is admitted.
     const pendingRoots = new Map<string, string>();
     for (const [index, event] of batch.entries()) {
-      if (!ACCEPTED_KINDS.has(event.kind) || events.has(event.id)) continue;
+      if (!ACCEPTED_KINDS.has(event.kind)) continue;
       const channels = owners(event);
       if (!channels || [...channels].some((channel) => !allowed(channel)))
         continue;
+      const retained = events.get(event.id);
+      if (retained) {
+        // History may win the race with live delivery. Promote the retained
+        // object, which owns the weak-set evidence and indexed attention.
+        if (live && markLiveChannelMention(retained)) {
+          indexed = false;
+          for (const channel of channels) changed.add(channel);
+        }
+        continue;
+      }
       const size = eventBytes(event);
       if (size > EVIDENCE_BYTES) {
         events.clear();
+        liveChannelMentions = new WeakSet();
+        channelRecipients = new WeakSet();
         verifiedRoots.clear();
         rootChannels.clear();
         indexed = false;
@@ -3320,6 +3431,7 @@ export function createUnread({
         evictOldest(size);
         evicted = true;
       }
+      if (live) markLiveChannelMention(event);
       events.set(event.id, event);
       const pendingRoot = pendingRoots.get(event.id);
       if (pendingRoot !== undefined) recordRoot(event, pendingRoot);
@@ -3539,6 +3651,7 @@ export function createUnread({
     },
     snapshot,
     attention,
+    mentionAddressed,
     subscribe(target, listener) {
       snapshot(target);
       const key = keyFor(target),
@@ -4266,12 +4379,20 @@ export function createUnread({
         .filter((channel) => {
           const current = compute({ kind: "channel", channelId: channel.id });
           // The sidebar can be quiet while unopened replies still have receipts.
-          // Explicit Mark all must consume retained unread intent, not styling.
+          // Explicit Mark all includes durable Activity recipients as well as
+          // retained unread intent, even when live channel counts are quiet.
           return (
             current.manual !== "none" ||
             (byChannel.get(channel.id) ?? []).some(
               (entry) =>
-                isUnread(entry, reads.state(), channel.channelType === "dm") ||
+                isUnread(
+                  entry,
+                  reads.state(),
+                  channel.channelType === "dm",
+                  -1,
+                  undefined,
+                  true,
+                ) ||
                 !!(
                   entry.rootId && reads.localUnread(`thread:${entry.rootId}`)
                 ) ||
@@ -4392,6 +4513,39 @@ export function createUnread({
     },
   });
   return {
+    retainChannelRecipients(verified: readonly RelayEvent[]) {
+      const changed = new Set<string>();
+      for (const candidate of verified) {
+        const event = events.get(candidate.id);
+        if (
+          !event ||
+          channelMention(event) !== "people" ||
+          channelRecipients.has(event)
+        )
+          continue;
+        const channel = channelOf(event);
+        if (!channel) continue;
+        // Recipient proof can precede channel metadata. Retain it on the
+        // admitted event; activityChannelWide gates display by current type.
+        channelRecipients.add(event);
+        changed.add(channel);
+      }
+      if (changed.size) publish(changed);
+    },
+    channelRecipient(id: string) {
+      const event = events.get(id);
+      return !!event && channelRecipients.has(event);
+    },
+    setMutedChannels(next: readonly string[]) {
+      const changed = new Set(
+        [...mutedChannels, ...next].filter(
+          (id) => mutedChannels.has(id) !== next.includes(id),
+        ),
+      );
+      if (!changed.size) return;
+      mutedChannels = new Set(next);
+      publish(changed);
+    },
     capability,
     /** The thread `event` is in for quiet-agent scopes: the root its retained
      * ancestry resolves to, else the root its tags name, else itself. */
@@ -4508,6 +4662,8 @@ export function createUnread({
       repairAgain = requested;
       indexed = false;
       events.clear();
+      liveChannelMentions = new WeakSet();
+      channelRecipients = new WeakSet();
       verifiedRoots.clear();
       rootChannels.clear();
       inboxChannels.clear();
@@ -4545,6 +4701,8 @@ export function createUnread({
       activitySnapshots.clear();
       activityDirty.clear();
       events.clear();
+      liveChannelMentions = new WeakSet();
+      channelRecipients = new WeakSet();
       verifiedRoots.clear();
       rootChannels.clear();
       clearInboxTimer();

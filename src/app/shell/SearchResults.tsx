@@ -2456,6 +2456,7 @@ export function SearchResults({
           matches={shown.matches}
           session={session}
           channelId={message.channelId}
+          messageId={message.id}
         />
       ) : undefined,
       peek: {

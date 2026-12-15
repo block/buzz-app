@@ -1465,6 +1465,87 @@ it("agents never alert where a plugin made them quiet; people do, and counted me
   expect(h.show).toHaveBeenCalledTimes(2);
 });
 
+it("an agent's everyone mention stays quiet where a plugin made agents quiet", async () => {
+  const quiet = quietRoom();
+  const h = await setup(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    quiet.registry,
+  );
+  const mine = keypair();
+  const person = keypair();
+  h.emit([
+    agentProfile(mine, h.viewer, "Mine"),
+    profile(person, { name: "Pat" }),
+  ]);
+  await vi.waitFor(() =>
+    expect(h.owner.session.profiles.owner?.(mine.pubkey)).toBe(h.viewer.pubkey),
+  );
+  const now = Math.floor(Date.now() / 1000);
+  const everyone = (from: ReturnType<typeof keypair>, body: string) =>
+    message(from, "room", body, now, [["mention-all", "people"]]);
+  const fromAgent = everyone(mine, "@everyone from my agent");
+  const fromPerson = everyone(person, "@everyone from a person");
+  h.emit([fromAgent], "live");
+  h.emit([fromPerson], "live");
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
+  expect(h.show.mock.calls[0]?.[0].title).toContain("Pat");
+  expect(h.show.mock.calls[0]?.[0].title).toContain("alerted everyone");
+  const { unread } = h.owner.session;
+  expect(unread.attention("room", fromAgent.id).category).toBeUndefined();
+  expect(unread.attention("room", fromPerson.id).category).toBe("channel-wide");
+  // Counting agents' mentions of the viewer covers only direct mentions.
+  quiet.count();
+  await flush();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(unread.attention("room", fromAgent.id).category).toBeUndefined();
+  expect(h.show).toHaveBeenCalledOnce();
+});
+
+it("a relayed agent mention that also addresses everyone is addressed only while agents' mentions count", async () => {
+  const quiet = quietRoom();
+  const h = await setup(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    quiet.registry,
+  );
+  const mine = keypair();
+  h.emit([agentProfile(mine, h.viewer, "Mine")]);
+  await vi.waitFor(() =>
+    expect(h.owner.session.profiles.owner?.(mine.pubkey)).toBe(h.viewer.pubkey),
+  );
+  quiet.count();
+  // Signed by the viewer, relaying the agent's text: the agent's mention.
+  const relayed = message(
+    h.viewer,
+    "room",
+    "@you and @everyone",
+    Math.floor(Date.now() / 1000),
+    [
+      ["p", h.viewer.pubkey],
+      ["relayed-from", mine.pubkey],
+      ["mention-all", "people"],
+    ],
+  );
+  h.emit([relayed], "live");
+  const { unread } = h.owner.session;
+  await vi.waitFor(() =>
+    expect(unread.attention("room", relayed.id).category).toBe("mention"),
+  );
+  expect(unread.mentionAddressed("room", relayed.id)).toBe(true);
+  quiet.quiet();
+  await vi.waitFor(() =>
+    expect(unread.attention("room", relayed.id).category).toBeUndefined(),
+  );
+  expect(unread.mentionAddressed("room", relayed.id)).toBe(false);
+});
+
 it("quieting mentions cancels an alert waiting on permission, even after counting again", async () => {
   const quiet = quietRoom();
   const h = await setup(
@@ -1898,3 +1979,254 @@ it("drops a waiting alert once its sender's profile says another person's agent"
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(h.show).not.toHaveBeenCalled();
 });
+
+it("channel-wide alerts honor mute in notifications, counts and Activity, with personal mentions taking precedence", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(1_780_000_000_000);
+  const h = await setup(Promise.resolve(), undefined, undefined, {
+    decode: async () => ({
+      sections: [],
+      assignments: {},
+      starred: [],
+      muted: [],
+    }),
+    write: async ({ muted }) => (muted ? ["room"] : []),
+  });
+  h.emit([metadata(h.relay, "room", "Room", 1_780_000_000, [["t", "stream"]])]);
+  const { unread, sidebarPreferences } = h.owner.session;
+  await sidebarPreferences.ensure();
+  const broadcast = (body: string, tags: string[][] = []) =>
+    message(h.peer, "room", body, 1_780_000_000, [
+      ["mention-all", "people"],
+      ...tags,
+    ]);
+  const first = broadcast("@everyone first");
+  h.emit([first], "live");
+  expect(unread.attention("room", first.id)).toMatchObject({
+    category: "channel-wide",
+  });
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
+  expect(h.show.mock.calls[0]?.[0].title).toContain("alerted everyone");
+  expect(unread.attention("room", first.id)).toMatchObject({
+    category: "channel-wide",
+    unread: true,
+  });
+  expect(unread.attention("room", first.id).mentioned).toBeUndefined();
+  expect(
+    unread.inbox().items.some((item) => item.messageIds.includes(first.id)),
+  ).toBe(true);
+  expect(
+    unread.snapshot({ kind: "channel", channelId: "room" }).attentionCount,
+  ).toBe(1);
+
+  await sidebarPreferences.setMute("room", true);
+  expect(unread.snapshot({ kind: "channel", channelId: "room" })).toMatchObject(
+    { observedCount: 1, attentionCount: 0 },
+  );
+  expect(unread.inbox().items).toHaveLength(0);
+  expect(unread.activity("room").mentions ?? []).toHaveLength(0);
+  const quiet = broadcast("@everyone muted");
+  h.emit([quiet], "live");
+  const direct = broadcast("@everyone and you", [["p", h.viewer.pubkey]]);
+  h.emit([direct], "live");
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledTimes(2));
+  expect(h.show.mock.calls[1]?.[0].body).toBe("@everyone and you");
+  expect(unread.attention("room", direct.id)).toMatchObject({
+    category: "mention",
+    mentioned: true,
+  });
+  expect(unread.attention("room", quiet.id).unread).toBe(true);
+
+  await sidebarPreferences.setMute("room", false);
+  expect(
+    unread.snapshot({ kind: "channel", channelId: "room" }).attentionCount,
+  ).toBe(3);
+  h.notifications.updatePreferences({ categories: { "channel-wide": false } });
+  h.emit([broadcast("category disabled")], "live");
+  h.emit([h.make("personal still enabled")], "live");
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledTimes(3));
+  expect(h.show.mock.calls[2]?.[0].body).toBe("personal still enabled");
+});
+
+it("channel-wide delivery ignores replay, own sends, copies and edits", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(1_780_000_000_000);
+  const h = await setup();
+  h.emit([metadata(h.relay, "room", "Room", 1_780_000_000, [["t", "stream"]])]);
+  const tags = [["mention-all", "people"]];
+  const historical = message(h.peer, "room", "history", 1_780_000_000, tags);
+  h.emit([historical], "replay");
+  expect(
+    h.owner.session.unread.attention("room", historical.id).category,
+  ).toBeUndefined();
+  expect(h.owner.session.unread.inbox().items).toHaveLength(0);
+  h.emit([message(h.viewer, "room", "own", 1_780_000_000, tags)], "live");
+  h.emit(
+    [
+      message(h.peer, "room", "copy", 1_780_000_000, [
+        ...tags,
+        ["buzz:sent-from-thread", historical.id],
+      ]),
+    ],
+    "live",
+  );
+  h.emit(
+    [
+      signed(h.peer, {
+        kind: 40003,
+        content: "@everyone edit",
+        created_at: 1_780_000_001,
+        tags: [["h", "room"], ["e", historical.id], ...tags],
+      }),
+    ],
+    "live",
+  );
+  for (const at of [1_779_999_000, 1_780_000_031]) {
+    const outsideWindow = message(
+      h.peer,
+      "room",
+      "outside live window",
+      at,
+      tags,
+    );
+    h.emit([outsideWindow], "replay");
+    h.emit([{ ...outsideWindow }], "live");
+    expect(
+      h.owner.session.unread.attention("room", outsideWindow.id).category,
+    ).toBeUndefined();
+  }
+  h.emit([h.make("barrier")], "live");
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
+  expect(h.show.mock.calls[0]?.[0].body).toBe("barrier");
+});
+
+it("a live channel-wide thread reply reaches nonparticipants once, and stays quiet when muted", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(1_780_000_000_000);
+  const h = await setup(Promise.resolve(), undefined, undefined, {
+    decode: async () => ({
+      sections: [],
+      assignments: {},
+      starred: [],
+      muted: [],
+    }),
+    write: async ({ muted }) => (muted ? ["room"] : []),
+  });
+  h.emit([metadata(h.relay, "room", "Room", 1_780_000_000, [["t", "forum"]])]);
+  await h.owner.session.sidebarPreferences.ensure();
+  const root = message(h.peer, "room", "root", 1_779_999_999);
+  h.emit([root], "replay");
+  const reply = message(h.peer, "room", "@everyone reply", 1_780_000_000, [
+    ["e", root.id, "", "reply"],
+    ["mention-all", "people"],
+  ]);
+  h.emit([reply], "live");
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
+  expect(h.owner.session.unread.attention("room", reply.id)).toMatchObject({
+    category: "channel-wide",
+    rootId: root.id,
+  });
+  h.click();
+  expect(h.navigation.navigation.snapshot().entry.target).toMatchObject({
+    messageId: reply.id,
+    threadRootId: root.id,
+  });
+  await h.owner.session.sidebarPreferences.setMute("room", true);
+  expect(h.owner.session.unread.inbox().items).toHaveLength(0);
+  expect(h.owner.session.unread.activity("room").items).toHaveLength(0);
+});
+
+it("unknown destination metadata never retroactively turns a live message into channel-wide attention", async () => {
+  const h = await setup();
+  // A channel the viewer belongs to whose metadata has not arrived yet.
+  h.emit([roster(h.relay, "pending", [h.viewer.pubkey])]);
+  const event = message(
+    h.peer,
+    "pending",
+    "@everyone",
+    Math.floor(Date.now() / 1000),
+    [["mention-all", "people"]],
+  );
+  h.emit([event], "live", "pending");
+  h.emit([
+    metadata(h.relay, "pending", "Pending", Math.floor(Date.now() / 1000), [
+      ["t", "stream"],
+    ]),
+  ]);
+  expect(
+    h.owner.session.unread.attention("pending", event.id).category,
+  ).toBeUndefined();
+  h.emit([h.make("barrier")], "live");
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
+  expect(h.show.mock.calls[0]?.[0].body).toBe("barrier");
+});
+
+it.each(["dm", "solo"] as const)(
+  "the marker never adds channel-wide attention to %s",
+  async (type) => {
+    const h = await setup();
+    const at = Math.floor(Date.now() / 1000);
+    h.emit([
+      signed(h.relay, {
+        kind: 39000,
+        created_at: at,
+        content: JSON.stringify({
+          name: "Room",
+          channel_type: type === "dm" ? "dm" : "stream",
+        }),
+        tags: [
+          ["d", "room"],
+          ["name", "Room"],
+          ["t", type === "dm" ? "dm" : "stream"],
+          ...(type === "solo" ? [["t", "buzz.solo"]] : []),
+        ],
+      }),
+    ]);
+    expect(
+      h.owner.session.channels
+        .list()
+        .channels.find((channel) => channel.id === "room")?.channelType,
+    ).toBe(type);
+    const event = message(h.peer, "room", "@everyone", at, [
+      ["mention-all", "people"],
+    ]);
+    h.emit([event], "live");
+    expect(h.owner.session.unread.attention("room", event.id).category).toBe(
+      type === "dm" ? "direct" : undefined,
+    );
+  },
+);
+
+it.each(["history", "replay", "finite"] as const)(
+  "alerts once when a fresh everyone message arrives live after %s",
+  async (source) => {
+    vi.spyOn(Date, "now").mockReturnValue(1_780_000_000_000);
+    const h = await setup();
+    h.emit([
+      metadata(h.relay, "room", "Room", 1_780_000_000, [["t", "stream"]]),
+    ]);
+    const event = message(
+      h.peer,
+      "room",
+      "everyone after history",
+      1_780_000_000,
+      [["mention-all", "people"]],
+    );
+    if (source === "finite") {
+      h.query.mockResolvedValueOnce([event]);
+      await h.owner.session.readRemote([
+        { kinds: [9], "#h": ["room"], limit: 10 },
+      ]);
+    } else h.emit([event], source === "replay" ? "replay" : undefined);
+    expect(
+      h.owner.session.unread.attention("room", event.id).category,
+    ).toBeUndefined();
+    expect(h.show).not.toHaveBeenCalled();
+    // A separately decoded live copy must promote the retained object.
+    h.emit([{ ...event, tags: event.tags.map((tag) => [...tag]) }], "live");
+    expect(h.owner.session.unread.attention("room", event.id).category).toBe(
+      "channel-wide",
+    );
+    await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
+    h.emit([event], "live");
+    await flush();
+    expect(h.show).toHaveBeenCalledOnce();
+  },
+);

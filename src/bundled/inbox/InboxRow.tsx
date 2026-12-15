@@ -309,6 +309,7 @@ export const InboxRowButton = memo(function InboxRowButton({
             mentions={item.previewMentions}
             session={session}
             channelId={item.channelId}
+            messageId={item.previewMessageId}
           />
         )
       }
@@ -438,6 +439,7 @@ function ReactionRow({
               mentions={item.message}
               session={session}
               channelId={item.message.channelId}
+              messageId={item.message.id}
             />
           </span>
           <span className={`text-caption ${rowStyles.source}`}>

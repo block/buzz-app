@@ -17,6 +17,7 @@ const older = (event: RelayEvent, cursor: ReturnType<typeof cursorOf>) =>
 export type InboxFeedSnapshot = Readonly<{
   status: "idle" | "loading" | "ready" | "error";
   error?: string | undefined;
+  moreAvailable?: boolean;
   /** Exact addressed targets whose stored edits/deletions are not settled. */
   incomplete: readonly string[];
 }>;
@@ -33,9 +34,21 @@ export function createInboxFeed({
   addressedRead,
   retainedEvent,
   retainedEditIds,
+  channelEvidence,
+  channelRecipient,
   notify = (listener) => listener(),
 }: {
   viewer: string;
+  channelEvidence?:
+    | {
+        read(
+          reset: boolean,
+          signal: AbortSignal,
+          prepare: (ids: readonly string[]) => void,
+        ): Promise<{ events: readonly RelayEvent[]; more: boolean }>;
+      }
+    | undefined;
+  channelRecipient?: ((id: string) => boolean) | undefined;
   reactionReader?: RelayReader;
   relayAuthor?: string | undefined;
   signingAuthority?: string | undefined;
@@ -73,7 +86,10 @@ export function createInboxFeed({
   // Metadata can hide a row without revoking access. Settle its overlays before
   // later ordinary metadata can reveal the retained mention.
   const admitted = (event: RelayEvent) => {
-    if (!event.tags.some(([name, value]) => name === "p" && value === viewer))
+    if (
+      !event.tags.some(([name, value]) => name === "p" && value === viewer) &&
+      !channelRecipient?.(event.id)
+    )
       return false;
     const hs = event.tags.filter(([name]) => name === "h");
     return (
@@ -141,7 +157,7 @@ export function createInboxFeed({
       // Authorized responses can have short pages. Only empty ends the walk.
     }
   }
-  async function refresh() {
+  async function refresh(reset = true) {
     if (closed) return;
     if (work) return work;
     requested = true;
@@ -173,12 +189,30 @@ export function createInboxFeed({
           },
         );
         if (closed || generation !== epoch) return;
+        let evidenceError: unknown;
+        const derived = await channelEvidence
+          ?.read(reset, owned.signal, (ids) => {
+            if (closed || generation !== epoch || owned.signal.aborted) return;
+            publish({
+              incomplete: freezeArray([
+                ...new Set([...snapshot.incomplete, ...ids]),
+              ]),
+            });
+          })
+          .catch((error: unknown) => {
+            // Optional history must not prevent settling successful personal reads.
+            evidenceError = error;
+            return undefined;
+          });
+        if (closed || generation !== epoch || owned.signal.aborted) return;
         // Retry older failed targets even when newer addressed rows pushed them
         // beyond the latest page; never clear an unchecked exact ID.
         const targets = [
           ...new Set([
             ...snapshot.incomplete,
-            ...project(mentions).map((event) => event.id),
+            ...project([...mentions, ...(derived?.events ?? [])]).map(
+              (event) => event.id,
+            ),
           ]),
         ];
         const updates = await overlays(targets, [40003, 5, 9005], owned.signal);
@@ -195,9 +229,14 @@ export function createInboxFeed({
         );
         if (closed || generation !== epoch) return;
         publish({
-          status: "ready",
-          incomplete: [],
-          error: undefined,
+          status: evidenceError ? "error" : "ready",
+          incomplete: snapshot.incomplete.filter((id) => !targets.includes(id)),
+          moreAvailable: derived?.more ?? false,
+          error: evidenceError
+            ? evidenceError instanceof Error
+              ? evidenceError.message
+              : "Inbox history unavailable"
+            : undefined,
         });
       } catch (error) {
         if (closed || generation !== epoch || owned.signal.aborted) return;
@@ -219,8 +258,8 @@ export function createInboxFeed({
       publish({ status: "loading", error: undefined });
     return work;
   }
-  function clear(incomplete: readonly string[] = []) {
-    reactions.clear();
+  function clear(incomplete: readonly string[] = [], clearReactions = true) {
+    if (clearReactions) reactions.clear();
     epoch++;
     controller?.abort();
     controller = undefined;
@@ -230,8 +269,15 @@ export function createInboxFeed({
   }
   const retainedIncomplete = () =>
     freezeArray(snapshot.incomplete.filter((id) => retainedEvent(id)));
+  // Restart mention history without treating the independent reaction feed as
+  // disconnected. Confirmed membership and mute changes invalidate its cursor.
+  const restart = () => {
+    clear(retainedIncomplete(), false);
+    return refresh();
+  };
   return Object.freeze({
     reactions,
+    restart,
     snapshot: () => snapshot,
     subscribe(listener: () => void) {
       listeners.add(listener);
@@ -241,7 +287,11 @@ export function createInboxFeed({
     },
     ensure: () =>
       work ?? (snapshot.status === "idle" ? refresh() : Promise.resolve()),
-    refresh,
+    refresh: () => refresh(),
+    more: () => refresh(false),
+    muteChanged() {
+      if (requested) void restart();
+    },
     stale() {
       reactions.stale();
       epoch++;

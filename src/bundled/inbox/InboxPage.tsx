@@ -1196,12 +1196,15 @@ function InboxList({
     activity !== "all" || senderFilter !== "everyone" || unreadOnly;
   // Nothing unread anywhere: say so, rather than suggest a filter hid it.
   // Only when the list is complete: both sources ready and nothing retained.
+  // Older mention pages can only add to the views that list mentions.
+  const continuation = !!feed.moreAvailable && activity !== "reactions";
   const caughtUp =
     unreadOnly &&
     activity === "all" &&
     senderFilter === "everyone" &&
     inbox.status === "ready" &&
     feed.status === "ready" &&
+    !feed.moreAvailable &&
     inbox.freshness !== "stale";
   const toolbar = (
     <header className={styles.toolbar}>
@@ -1304,6 +1307,7 @@ function InboxList({
             {!rows.length &&
               (inbox.status === "ready" || feed.status === "ready") &&
               !loading &&
+              !continuation &&
               !failure && (
                 <div className={styles.empty} role="status">
                   <EmptyState
@@ -1349,6 +1353,23 @@ function InboxList({
                   />
                 </div>
               )}
+            {continuation && (
+              <EmptyState
+                icon={<BellIcon />}
+                title="More activity available"
+                description="Continue loading older mentions. Your mute settings still apply."
+                action={
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={loading}
+                    onClick={() => void session.inboxFeed.more()}
+                  >
+                    Load more activity
+                  </Button>
+                }
+              />
+            )}
             {/* One context menu for the list: a Base UI menu root on every row
                 made each list render measurably slower. A press or key over a
                 message row opens its menu; elsewhere keeps the native menu. */}

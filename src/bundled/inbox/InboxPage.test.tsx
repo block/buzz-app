@@ -978,6 +978,7 @@ it("retries the card's connection, activity and read-state failures", async () =
 
 function fixture(
   options: {
+    mentionEvidence?: (path: string) => Promise<Response>;
     failRoster?: boolean;
     archivedChannel?: boolean;
     withDm?: boolean;
@@ -1185,6 +1186,12 @@ function fixture(
   const owner = createRelaySession(
     {
       viewer: viewer.pubkey,
+      ...(options.mentionEvidence
+        ? {
+            channelMentionEvidence: true,
+            activityApi: { request: options.mentionEvidence },
+          }
+        : {}),
       relayAuthor: relayKey.pubkey,
       scope: "https://relay.test",
       ...(options.withMutes
@@ -6060,4 +6067,66 @@ it("offers Forward message in Activity message menus and opens the dialog in pla
     ).not.toBeInTheDocument(),
   );
   expect(h.open).not.toHaveBeenCalled();
+});
+
+it("keeps the empty Reactions tab while older mentions can still load", async () => {
+  let pages = 0;
+  const h = fixture({
+    mentionEvidence: async () =>
+      Response.json({ rows: [], next: `page${++pages}` }),
+  });
+  render(h.view);
+  await screen.findByRole("button", { name: "Load more activity" });
+  fireEvent.click(screen.getByRole("tab", { name: "Reactions" }));
+  // The mention continuation can't add reactions, so the tab explains itself.
+  expect(await screen.findByText("No reactions yet.")).toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Load more activity" }),
+  ).not.toBeInTheDocument();
+});
+
+it("tells the card that older activity can still load instead of saying caught up", async () => {
+  let pages = 0;
+  const h = fixture({
+    withDm: true,
+    mentionEvidence: async () =>
+      Response.json({ rows: [], next: `page${++pages}` }),
+  });
+  render(previewAt(h));
+  await waitFor(() => expect(previewRows()).toHaveLength(3));
+  fireEvent.click(screen.getByRole("switch", { name: "Unread only" }));
+  await markRead(h, "dm-room");
+  await markRead(h, "room");
+  expect(
+    await screen.findByText("More activity available"),
+  ).toBeInTheDocument();
+  expect(screen.queryByText("You're all caught up")).not.toBeInTheDocument();
+  expect(screen.queryByText("Nothing unread")).not.toBeInTheDocument();
+});
+
+it("offers continuation when recipient evidence pages are sparse", async () => {
+  const paths: string[] = [];
+  const h = fixture({
+    mentionEvidence: async (path) => {
+      paths.push(path);
+      return Response.json({
+        rows: [],
+        next: paths.length < 5 ? `page${paths.length}` : null,
+      });
+    },
+  });
+  render(h.view);
+  const more = await screen.findByRole("button", {
+    name: "Load more activity",
+  });
+  expect(
+    screen.queryByText("No recent activity in this view"),
+  ).not.toBeInTheDocument();
+  fireEvent.click(more);
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Load more activity" }),
+    ).not.toBeInTheDocument(),
+  );
+  expect(paths.at(-1)).toContain("before=page4");
 });

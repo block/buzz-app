@@ -1014,6 +1014,24 @@ alert can't be shown because notifications are off, Buzz reminds you, at most
 once a week, with a link to the settings that turn them back on. Windows and
 Linux have no permission prompt, and a browser asks only from Settings.
 
+### Channel-wide mentions
+
+Typing `@everyone` is plain text; sending channel-wide mentions is not yet available in this client.
+
+When someone mentions everyone in a channel, Buzz alerts you under
+**Channel-wide mentions** in notification settings, where you can turn it off.
+It has its own sound. Channels you've muted stay quiet. If the same message also
+mentions you by name, you get one alert, as a personal mention.
+
+On a relay that supports Activity delivery, these messages also appear in
+**Activity → Mentions** after a restart. Ones you've read stay read. Muting a
+channel hides its everyone mentions; unmuting brings them back. A message that
+also mentions you personally remains visible. A thread reply opens its thread.
+If there is more history to check, choose **Load more activity**.
+
+For now notifications come only on desktop, for messages that arrive while Buzz
+is open. Fetching older Activity never replays alerts. They never wake agents.
+
 ### Huddle voice isn't working
 
 Check microphone permission (macOS: **System Settings → Privacy & Security →

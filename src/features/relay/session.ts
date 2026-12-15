@@ -1,3 +1,4 @@
+import { createChannelMentionFeed } from "./channel-mention-feed";
 import { threadReference } from "./thread-reference";
 import type { LocalAgentSource } from "../agents/local-activity";
 // FOUNDATION: One relay session owns reads, local intent, delivery and shared views.
@@ -1252,7 +1253,7 @@ export function createRelaySession(
           if (closed || epoch !== accessEpoch) return;
           reads.accept(visible);
           threadFollows.accept(visible);
-          unread.accept(visible);
+          unread.accept(visible, provenance?.phase === "live");
           localEpoch++;
           // The outbox matches exact local IDs. An own workflow-deletion echo
           // can acknowledge delivery without entering retained views or watches.
@@ -1812,6 +1813,27 @@ export function createRelaySession(
     notify,
     follows: threadFollows,
   });
+  let confirmedMentionMutes: readonly string[] = [];
+  const channelMentionFeed =
+    transport?.channelMentionEvidence && transport.activityApi
+      ? createChannelMentionFeed({
+          host: transport.activityApi,
+          viewer: transport.viewer,
+          muted: (id) => confirmedMentionMutes.includes(id),
+          read: (ids, signal) =>
+            finiteRead(
+              [{ kinds: [9, 40002], ids, limit: 100 }],
+              { signal },
+              (signal) =>
+                readVerified(
+                  [{ kinds: [9, 40002], ids, limit: 100 }],
+                  { signal },
+                  true,
+                ),
+            ),
+          retain: unread.retainChannelRecipients,
+        })
+      : undefined;
   threadRoot = unread.threadRoot;
   retainedQuiet = unread.agentQuiet;
   latestEligible = unread.latestEligible;
@@ -1840,6 +1862,8 @@ export function createRelaySession(
     );
   unreadRevision = unread.eventsRevision;
   const inboxFeed = createInboxFeed({
+    channelEvidence: channelMentionFeed,
+    channelRecipient: unread.channelRecipient,
     reactionReader: {
       read: (filters, settings) =>
         finiteRead(filters, settings, (signal) =>
@@ -5370,6 +5394,61 @@ export function createRelaySession(
     },
   });
   listenForControl();
+  let previousMentionMutes: string | undefined;
+  const refreshMentionMute = () => {
+    const preferences = sidebarPreferences.queries.snapshot();
+    if (!preferences.cached) {
+      const muted = preferences.data?.muted ?? [];
+      confirmedMentionMutes = muted;
+      unread.setMutedChannels(muted);
+      const key = [...muted].sort().join(",");
+      if (
+        channelMentionFeed &&
+        previousMentionMutes !== undefined &&
+        previousMentionMutes !== key
+      )
+        inboxFeed.muteChanged();
+      previousMentionMutes = key;
+    }
+  };
+  const stopMentionMute =
+    sidebarPreferences.queries.subscribe(refreshMentionMute);
+  refreshMentionMute();
+  let mentionHistoryComplete = false;
+  let mentionHistoryPending = false;
+  const startMentionHistory = () => {
+    if (
+      closed ||
+      !channelMentionFeed ||
+      mentionHistoryComplete ||
+      mentionHistoryPending
+    )
+      return;
+    const roster = channels.queries.list();
+    if (
+      roster.status !== "ready" ||
+      roster.rosterAsOf === undefined ||
+      roster.channels.some((channel) => channel.cached)
+    )
+      return;
+    // Highlights and the Activity badge share this bounded session-owned read.
+    // A cached roster is display-only; wait for confirmed access first.
+    // Activity may already have read against cached membership. Its cursor and
+    // ready state cannot establish a completed read with confirmed access.
+    mentionHistoryPending = true;
+    void inboxFeed.restart().finally(() => {
+      mentionHistoryPending = false;
+      if (closed) return;
+      const status = inboxFeed.snapshot().status;
+      mentionHistoryComplete = status === "ready" || status === "error";
+      // An unrelated access purge can retire this read after roster discovery.
+      // Retry that interruption, but leave endpoint failures for explicit retry.
+      if (!mentionHistoryComplete) startMentionHistory();
+    });
+  };
+  const stopMentionHistory =
+    channels.queries.subscribeList(startMentionHistory);
+  startMentionHistory();
   let activityRosterKey: string | undefined;
   const refreshChannelActivity = () => {
     if (closed || !transport?.channelActivity) return;
@@ -5450,6 +5529,7 @@ export function createRelaySession(
         resumes.clear();
         unread.clear();
         inboxFeed.clear();
+        mentionHistoryComplete = false;
         requests.invalidate();
         retireBackoffs();
         repositories.clearHomes();
@@ -5484,8 +5564,10 @@ export function createRelaySession(
       for (const stop of stopActivityQuiet) stop();
       channelActivity.dispose();
       stopActivityRoster();
+      stopMentionHistory();
       stopActivityPreferences();
       sidebarHeads.clear();
+      stopMentionMute();
       sidebarPreferences.dispose();
       // Before requests.dispose(): lifecycle rereads retired shared reads
       // until its own controllers abort.

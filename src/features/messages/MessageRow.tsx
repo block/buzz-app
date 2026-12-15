@@ -1150,7 +1150,11 @@ function MessageRowContent({
         onMedia={trackMedia}
       />
     );
-  const { edited: _forwardEdited, ...forwardDisplayRow } = displayRow;
+  const {
+    edited: _forwardEdited,
+    channelMention: _forwardChannelMention,
+    ...forwardDisplayRow
+  } = displayRow;
   const body =
     bodyContent ??
     (row.forward ? (

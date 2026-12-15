@@ -972,8 +972,9 @@ export function AgentAvatarPicker({
     chooseAnotherButton.current?.focus();
   }, [fillStill]);
   /** Renders an over-cap pick again as its still, which Save then uploads. */
-  // A source's over-cap offer and an upload's error or offer are separate
-  // states, so each shows on its own and neither hides the other.
+  // Only the newest over-cap offer shows: an upload's replaces a source's
+  // pick's, and a new pick clears an upload's. An upload's error still shows
+  // beside a source's offer.
   const stillOffer = (use: () => void) => (
     <div className="flex flex-wrap items-center gap-2">
       <p role="status" className="m-0 text-body-sm text-secondary">
@@ -1062,6 +1063,10 @@ export function AgentAvatarPicker({
       keepPick(next);
       latest.current = next;
       onChange(next);
+      // The new pick is newer than an upload's still offer, so that goes.
+      setError((shown) =>
+        typeof shown === "object" && "still" in shown ? "" : shown,
+      );
       void render.done.then((outcome) => land(entry, render, outcome));
     };
   const emojiPan = useAvatarPan(
@@ -1392,8 +1397,15 @@ export function AgentAvatarPicker({
                   ref={chooseAnotherButton}
                   disabled={locked}
                   onClick={() => {
-                    if (latest.current.kind === "source")
-                      clearPick(latest.current);
+                    if (latest.current.kind !== "source") return;
+                    clearPick(latest.current);
+                    // This button goes with the still, so focus returns to
+                    // the source's tab instead of falling to the page.
+                    tabList.current
+                      ?.querySelector<HTMLElement>(
+                        '[role="tab"][aria-selected="true"]',
+                      )
+                      ?.focus();
                   }}
                 >
                   Choose another
@@ -1560,6 +1572,7 @@ export function AgentAvatarPicker({
           </p>
         )}
         {sourceStill &&
+          !(typeof error === "object" && "still" in error) &&
           stillOffer(() => {
             focusStill.current = true;
             takeSourceStill();

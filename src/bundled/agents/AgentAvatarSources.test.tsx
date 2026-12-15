@@ -11,7 +11,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { type ComponentProps, createRef, lazy, useState } from "react";
 import type {
   Agent,
@@ -378,6 +378,84 @@ it("shows a failed upload's alert beside a source's still offer", async () => {
     screen.getByRole("button", { name: "Use still picture" }),
   ).toBeInTheDocument();
 });
+
+it.each(["pick, then upload", "upload, then pick"] as const)(
+  "offers only the newest over-cap still: %s",
+  async (order) => {
+    const { agents, user, save, setDraw } = setup();
+    setDraw(
+      async () =>
+        new Blob(["pick", new Uint8Array(4 * 1024 * 1024)], {
+          type: "image/webp",
+        }),
+    );
+    vi.mocked(readAnimatedAvatarImage).mockResolvedValue("still-only");
+    // Each still and its upload name the image they came from.
+    vi.mocked(prepareAvatarStill).mockImplementation(
+      async (file) =>
+        new File([`${await file.slice(0, 4).text()}-still`], "avatar.png", {
+          type: "image/png",
+        }),
+    );
+    vi.mocked(uploadAvatar).mockImplementation(
+      async (file) => `https://images.example/${await file.text()}`,
+    );
+    const blobs = new Map<string, Blob>();
+    const objectUrl = vi
+      .spyOn(URL, "createObjectURL")
+      .mockImplementation((blob) => {
+        const url = `blob:image-${blobs.size}`;
+        blobs.set(url, blob as Blob);
+        return url;
+      });
+    onTestFinished(() => objectUrl.mockRestore());
+    /** What every image on screen shows. */
+    const previews = () =>
+      Promise.all(
+        [...document.querySelectorAll("img")].map(({ src }) =>
+          src.startsWith("data:image/png;base64,")
+            ? atob(src.slice(22))
+            : blobs.get(src)?.text(),
+        ),
+      );
+    const offer = () =>
+      screen.getByRole("button", { name: "Use still picture" });
+    const pick = async () => {
+      await user.click(screen.getByRole("button", { name: /Red face/ }));
+      await screen.findByRole("button", { name: "Use still picture" });
+    };
+    const upload = async () => {
+      await user.upload(
+        screen.getByLabelText("Upload an image"),
+        new File(["file"], "big.webp", { type: "image/webp" }),
+      );
+      // The offer is off while the upload reads its file.
+      await waitFor(() => expect(offer()).toBeEnabled());
+    };
+    await user.click(screen.getByRole("tab", { name: "Faces" }));
+    if (order === "pick, then upload") {
+      await pick();
+      await upload();
+    } else {
+      await upload();
+      await pick();
+    }
+    const newest = order === "pick, then upload" ? "file" : "pick";
+    await user.click(offer());
+    expect(
+      screen.queryByRole("button", { name: "Use still picture" }),
+    ).toBeNull();
+    await waitFor(async () =>
+      expect(await previews()).toContain(`${newest}-still`),
+    );
+    await user.click(save());
+    await waitFor(() =>
+      expect(agents.save).toHaveBeenCalledExactlyOnceWith("a".repeat(64), {
+        picture: `https://images.example/${newest}-still`,
+      }),
+    );
+  },
+);
 
 it("restores the saved avatar, Save off, when a source goes before a pick", async () => {
   const { user, save, setSources } = setup();

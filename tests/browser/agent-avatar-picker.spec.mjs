@@ -173,4 +173,9 @@ test("a fill tab shows a too-large animation's still once chosen", async ({
     page.getByRole("button", { name: "Choose another" }),
   ).toBeFocused();
   await page.screenshot({ path: test.info().outputPath("fill-still.png") });
+  // Choose another goes with the still; focus returns to the source's tab.
+  await page.getByRole("button", { name: "Choose another" }).press("Enter");
+  await expect(
+    page.getByRole("tab", { name: "Creator", exact: true }),
+  ).toBeFocused();
 });

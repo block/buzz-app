@@ -338,6 +338,7 @@ describe("native live verification", () => {
     );
     const lifetime = new AbortController();
     const h = setup(["a"]);
+    const fakeNow = performance.now.bind(performance);
     const clock = vi.spyOn(performance, "now");
     try {
       await h.first.auth();
@@ -369,6 +370,16 @@ describe("native live verification", () => {
       assert.exists(nextHold);
 
       const stale = h.first.receive(eose);
+      const encoded = JSON.stringify(eose);
+      assert.exists(h.first.onmessage);
+      const late = h.first.onmessage({
+        get data() {
+          // Parsing can cross the deadline before the hold timer can run.
+          clock.mockImplementation(() => fakeNow() + 1000);
+          return encoded;
+        },
+      });
+      clock.mockImplementation(fakeNow);
       // Expire the hold before MessageChannel lets the queue drain.
       vi.advanceTimersByTime(1000);
       const previous = await capture({ holdId: nextHold.id });
@@ -381,14 +392,14 @@ describe("native live verification", () => {
       vi.advanceTimersByTime(10);
       const second = h.first.receive(eose);
       vi.advanceTimersByTime(20);
-      await Promise.all([unstamped, stale, first, second]);
+      await Promise.all([unstamped, stale, late, first, second]);
       vi.advanceTimersByTime(970);
 
       const report = await current;
       expect(report.tallies["relay.intake"]).toEqual({
         queued: 2,
         batches: 1,
-        frames: 4,
+        frames: 5,
       });
       expect(report.tallies["relay.queueWait"]).toEqual({
         samples: 2,
@@ -396,6 +407,28 @@ describe("native live verification", () => {
         maxMs: 30,
         staleSamples: 1,
       });
+
+      const next = capture({ hold: { ms: 1000, lifetime: lifetime.signal } });
+      vi.advanceTimersByTime(1000);
+      const { nextHold: drainHold } = await next;
+      assert.exists(drainHold);
+      const pending = h.first.receive(eose);
+      vi.advanceTimersByTime(995);
+      let now = fakeNow();
+      // Time can advance between clock reads within the same drain.
+      clock.mockImplementation(() => now++);
+      await pending;
+      clock.mockImplementation(fakeNow);
+      vi.advanceTimersByTime(5);
+
+      const finished = await capture({ holdId: drainHold.id });
+      const wait = finished.tallies["relay.queueWait"];
+      expect(wait).toEqual({
+        samples: 1,
+        totalMs: expect.any(Number),
+        maxMs: wait?.totalMs,
+      });
+      expect(wait?.totalMs).toBeGreaterThan(0);
     } finally {
       clock.mockRestore();
       lifetime.abort();

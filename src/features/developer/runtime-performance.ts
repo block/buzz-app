@@ -365,6 +365,11 @@ export function createRuntimePerformance() {
       active.ledger.stack.push(frame);
       return frame;
     },
+    timestampInWindow(frame: LedgerFrame): number | undefined {
+      if (!active || frame.windowId !== windowId) return;
+      const now = performance.now();
+      if (now < active.deadline) return now;
+    },
     end(frame: LedgerFrame | undefined) {
       if (!active || !frame) return;
       const ledger = active.ledger;
@@ -394,6 +399,28 @@ export function createRuntimePerformance() {
       if (!current) return;
       const fields = tallyFields(site, current.tallies);
       fields.set(field, Math.max(fields.get(field) ?? value, value));
+    },
+    tallyRelayQueueWait(
+      drain: LedgerFrame,
+      samples: number,
+      totalMs: number,
+      maxMs: number,
+      staleSamples: number,
+    ) {
+      // The drain token checked the deadline when the batch was taken.
+      if (!active || drain.windowId !== windowId || !(samples || staleSamples))
+        return;
+      const fields = tallyFields("relay.queueWait", active.tallies);
+      if (samples) {
+        fields.set("samples", (fields.get("samples") ?? 0) + samples);
+        fields.set("totalMs", (fields.get("totalMs") ?? 0) + totalMs);
+        fields.set("maxMs", Math.max(fields.get("maxMs") ?? 0, maxMs));
+      }
+      if (staleSamples)
+        fields.set(
+          "staleSamples",
+          (fields.get("staleSamples") ?? 0) + staleSamples,
+        );
     },
     capture(
       durationMs: number,

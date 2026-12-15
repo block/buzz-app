@@ -1876,7 +1876,6 @@ export function subscribeRelayTraffic(
           const preparing = runtimePerformance.begin("relay.prepare");
           try {
             if (preparing) {
-              const dequeuedAt = performance.now();
               let samples = 0;
               let staleSamples = 0;
               let totalMs = 0;
@@ -1887,22 +1886,18 @@ export function subscribeRelayTraffic(
                   staleSamples++;
                   continue;
                 }
-                const waitMs = dequeuedAt - queuedAt;
+                const waitMs = preparing.start - queuedAt;
                 samples++;
                 totalMs += waitMs;
                 maxMs = Math.max(maxMs, waitMs);
               }
-              if (samples) {
-                runtimePerformance.tally("relay.queueWait", "samples", samples);
-                runtimePerformance.tally("relay.queueWait", "totalMs", totalMs);
-                runtimePerformance.tallyMax("relay.queueWait", "maxMs", maxMs);
-              }
-              if (staleSamples)
-                runtimePerformance.tally(
-                  "relay.queueWait",
-                  "staleSamples",
-                  staleSamples,
-                );
+              runtimePerformance.tallyRelayQueueWait(
+                preparing,
+                samples,
+                totalMs,
+                maxMs,
+                staleSamples,
+              );
             }
             for (const { data } of batch) {
               if (data[0] !== "EVENT" || !active(data)) continue;
@@ -2164,8 +2159,11 @@ export function subscribeRelayTraffic(
               done,
             };
             if (frame) {
-              entry.queuedAt = performance.now();
-              entry.queueWindowId = frame.windowId;
+              const queuedAt = runtimePerformance.timestampInWindow(frame);
+              if (queuedAt !== undefined) {
+                entry.queuedAt = queuedAt;
+                entry.queueWindowId = frame.windowId;
+              }
             }
             incoming.push(entry);
             incomingBytes += bytes;

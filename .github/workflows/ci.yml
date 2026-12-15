@@ -138,7 +138,7 @@ jobs:
         run: |
           native=true
           if [ "$EVENT_NAME" = "pull_request" ]; then
-            changed=$(git diff --name-only HEAD^1 HEAD)
+            changed=$(git diff --no-renames --name-only HEAD^1 HEAD)
             grep -qE '^(src-tauri|crates|vendor|\.cargo|\.github/actions)/|^(Cargo\.(toml|lock)|rust-toolchain\.toml|\.github/workflows/ci\.yml)$|^src/.*\.(json|sql)$' <<< "$changed" || native=false
           fi
           echo "native=$native" >> "$GITHUB_OUTPUT"

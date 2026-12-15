@@ -869,7 +869,12 @@ export function AgentAvatarPicker({
         setError({ still: file });
         return;
       }
-      const image = stillOnly
+      // An animated PNG can't be saved as an animation, and as a picture it
+      // would play everywhere: it is flattened to its default frame, which
+      // the preview shows too. A plain PNG is sent as it is.
+      const flatten =
+        stillOnly || (!parts && (await animatedPng(file).catch(() => false)));
+      const image = flatten
         ? await prepareAvatarStill(file, request.signal)
         : file;
       const url = URL.createObjectURL(parts?.poster ?? image);

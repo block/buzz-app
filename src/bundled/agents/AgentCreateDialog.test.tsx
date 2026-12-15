@@ -737,6 +737,52 @@ it("keeps an oversized animation as a still when the user chooses it", async () 
   expect(uploads[0]?.[0]).toBe(still);
 });
 
+it.each([
+  ["flattens an animated PNG upload to its still", true],
+  ["sends a plain PNG upload as it is", false],
+])("%s", async (_, animated) => {
+  const chunk = (type: string, length = 0) => [
+    0,
+    0,
+    0,
+    length,
+    ...[...type].map((letter) => letter.charCodeAt(0)),
+    ...new Array(length + 4).fill(0),
+  ];
+  const png = (frames: boolean) =>
+    new Uint8Array([
+      0x89,
+      0x50,
+      0x4e,
+      0x47,
+      0x0d,
+      0x0a,
+      0x1a,
+      0x0a,
+      ...chunk("IHDR", 13),
+      ...(frames ? chunk("acTL", 8) : []),
+      ...chunk("IDAT", 4),
+      ...chunk("IEND"),
+    ]);
+  const file = new File([png(animated)], "wave.png", { type: "image/png" });
+  const still = new File([png(false)], "avatar.png", { type: "image/png" });
+  vi.mocked(prepareAvatarStill).mockResolvedValueOnce(still);
+  vi.mocked(uploadAvatar).mockResolvedValueOnce("https://a.example/a.png");
+  const { dialog, user } = setup([echo], undefined, "https://a.example");
+  await user.type(within(dialog).getByLabelText("Name"), "Nova");
+  fireEvent.change(within(dialog).getByLabelText("Upload an image"), {
+    target: { files: [file] },
+  });
+  await waitFor(() => expect(uploadAvatar).toHaveBeenCalledTimes(1));
+  const sent = animated ? still : file;
+  // The preview and the upload are the same file, with no frames left.
+  expect(vi.mocked(uploadAvatar).mock.calls[0]?.[0]).toBe(sent);
+  expect(URL.createObjectURL).toHaveBeenCalledWith(sent);
+  const bytes = new TextDecoder("latin1").decode(await sent.arrayBuffer());
+  expect(bytes).not.toContain("acTL");
+  expect(prepareAvatarStill).toHaveBeenCalledTimes(animated ? 1 : 0);
+});
+
 it("can cancel an avatar while its still preview is being prepared", async () => {
   let finish!: (
     value: Awaited<ReturnType<typeof readAnimatedAvatarImage>>,

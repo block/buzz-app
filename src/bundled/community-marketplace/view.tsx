@@ -1031,7 +1031,7 @@ export function createViews(
       ),
     );
     const heading =
-      query || category
+      query.trim() || category
         ? `${visible.length} ${visible.length === 1 ? "plugin" : "plugins"}`
         : sorts.find((entry) => entry.id === sort)?.label;
     return (
@@ -1119,7 +1119,9 @@ export function createViews(
           </div>
         ) : (
           <p className="bm-empty">
-            {query || category ? "No plugins match." : "Nothing is listed yet."}
+            {query.trim() || category
+              ? "No plugins match."
+              : "Nothing is listed yet."}
           </p>
         )}
       </>

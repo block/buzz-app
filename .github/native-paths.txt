@@ -1,0 +1,16 @@
+^(src-tauri|crates|vendor|\.github/actions|src/bundled/mesh-compute/compute)/
+^(\.cargo/config\.toml|Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|\.github/workflows/ci\.yml|\.github/native-paths\.txt)$
+^docs/configuration\.md$
+^public/(app-icon\.png|builderlab-mark\.svg|buzz-mark\.svg)$
+^scripts/desktop-config\.mjs$
+^src/bundled/(org|org-gateways)\.json$
+^src/bundled/[^/]+/manifest\.json$
+^src/plugins/legacy-defaults\.json$
+^src/features/agents/gateway/descriptor-vectors\.json$
+^src/features/archive/(schema|migrate-v2)\.sql$
+^src/features/channel-members/administration-contract\.json$
+^src/features/channel-templates/(model\.ts|canvas-limits\.ts|canvas-signing-contract\.json|team-text-admission-contract\.json)$
+^src/features/federated-identity/(built-in-server|community-hosts\.fixtures)\.json$
+^src/features/relay/artifact-event-limits\.ts$
+^tests/fixtures/agent-identity-library\.json$
+^tests/fixtures/media/(large|tiled)\.heic$

@@ -485,8 +485,16 @@ esac
 test("native protection runs for every file the native crates embed or read", () => {
   const steps = parse(workflow).jobs.agent_protection.steps;
   const gate = steps.find((step) => step.id === "native-changes");
-  const patterns = gate.env.NATIVE_PATHS.split("\n")
-    .filter(Boolean)
+  const list = read(".github/native-paths.txt");
+  // grep -f matches every path with an empty pattern.
+  assert.doesNotMatch(
+    list.trimEnd(),
+    /^$/m,
+    "native-paths.txt has a blank line",
+  );
+  const patterns = list
+    .trimEnd()
+    .split("\n")
     .map((pattern) => new RegExp(pattern));
   const repo = fileURLToPath(new URL("../../", import.meta.url));
   const files = spawnSync(
@@ -543,8 +551,11 @@ test("native protection runs for every file the native crates embed or read", ()
         cwd: root,
       });
     git("init", "-q");
-    git("commit", "-q", "--allow-empty", "-m", "base");
-    const output = join(root, "output");
+    mkdirSync(join(root, ".github"));
+    writeFileSync(join(root, ".github/native-paths.txt"), list);
+    git("add", "-A");
+    git("commit", "-q", "-m", "base");
+    const output = join(root, ".git/output");
     const native = (file, event = "pull_request") => {
       mkdirSync(join(root, posix.dirname(file)), { recursive: true });
       writeFileSync(join(root, file), String(Math.random()));
@@ -555,7 +566,6 @@ test("native protection runs for every file the native crates embed or read", ()
         cwd: root,
         env: {
           ...process.env,
-          ...gate.env,
           EVENT_NAME: event,
           GITHUB_OUTPUT: output,
         },

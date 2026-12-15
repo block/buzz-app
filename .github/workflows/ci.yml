@@ -127,40 +127,22 @@ jobs:
           persist-credentials: false
           # On pull requests the merge commit's first parent is the base branch tip.
           fetch-depth: 2
-      # The native step compiles src-tauri for about 7 minutes. Pull requests
-      # run it only when they change Rust, its pins, or a file the workspace
-      # crates embed or their tests read; main pushes always run it and save
-      # the cache. tests/integration/browser-ci.test.mjs checks that every
-      # embedded repository file matches one of these patterns.
+      # The native step compiles src-tauri for about 7 minutes, so pull requests
+      # run it only when a changed path matches .github/native-paths.txt: Rust,
+      # its pins, CI, or a file the native crates embed or read. Main pushes
+      # always run it and save the cache. tests/integration/browser-ci.test.mjs
+      # keeps that list in step with the crates' embedded paths.
       - name: Native changes
         id: native-changes
         env:
           EVENT_NAME: ${{ github.event_name }}
-          NATIVE_PATHS: |
-            ^(src-tauri|crates|vendor|\.github/actions|src/bundled/mesh-compute/compute)/
-            ^(\.cargo/config\.toml|Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|\.github/workflows/ci\.yml)$
-            ^docs/configuration\.md$
-            ^public/(app-icon\.png|builderlab-mark\.svg|buzz-mark\.svg)$
-            ^scripts/desktop-config\.mjs$
-            ^src/bundled/(org|org-gateways)\.json$
-            ^src/bundled/[^/]+/manifest\.json$
-            ^src/plugins/legacy-defaults\.json$
-            ^src/features/agents/gateway/descriptor-vectors\.json$
-            ^src/features/archive/(schema|migrate-v2)\.sql$
-            ^src/features/channel-members/administration-contract\.json$
-            ^src/features/channel-templates/(model\.ts|canvas-limits\.ts|canvas-signing-contract\.json|team-text-admission-contract\.json)$
-            ^src/features/federated-identity/(built-in-server|community-hosts\.fixtures)\.json$
-            ^src/features/relay/artifact-event-limits\.ts$
-            ^tests/fixtures/agent-identity-library\.json$
-            ^tests/fixtures/media/(large|tiled)\.heic$
         run: |
-          if [ "$EVENT_NAME" != "pull_request" ] || ! git rev-parse --verify --quiet HEAD^1 >/dev/null; then
-            echo native=true >> "$GITHUB_OUTPUT"
-          elif git diff --name-only HEAD^1 HEAD | grep -qE -f <(printf '%s\n' "$NATIVE_PATHS" | sed '/^$/d'); then
-            echo native=true >> "$GITHUB_OUTPUT"
-          else
-            echo native=false >> "$GITHUB_OUTPUT"
+          native=true
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            changed=$(git diff --name-only HEAD^1 HEAD)
+            grep -qEf .github/native-paths.txt <<< "$changed" || native=false
           fi
+          echo "native=$native" >> "$GITHUB_OUTPUT"
       - uses: $/.github/actions/setup
       # The install takes about 8 s. npm waits 5 minutes on an idle registry
       # connection before it fails, so bound each try and retry it.

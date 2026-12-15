@@ -597,6 +597,14 @@ it("refuses a connection not signed in as the agent, in its own partition", asyn
     [agent, { ...mine, scope: `${origin}:${viewer}` }],
     [agent, { ...mine, origin: "https://other.example.test" }],
     [agent, foreign],
+    [
+      agent,
+      {
+        ...mine,
+        origin: "https://other.example.test",
+        scope: `https://other.example.test:${bot}`,
+      },
+    ],
     [{ ...agent, owner: bot }, mine],
   ] as const)
     expect(() => connectAgent(f.service, who, live)).toThrow(
@@ -635,6 +643,7 @@ it("stops an agent whose own relay moves to another session or identity", async 
     expect(f.service.relay(bot)).toBe(mine.relay);
     move(mine);
     expect(f.service.relay(bot)).not.toBe(mine.relay);
+    expect(f.service.snapshot().running).toHaveLength(0);
     mine.fake.emit(mention("stale"));
     await new Promise((done) => setTimeout(done, 20));
     expect(f.run).not.toHaveBeenCalled();

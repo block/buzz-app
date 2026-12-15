@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { buzzOpenUrl } from "../../features/navigation/buzz-links";
 import { CopyIcon, LinkIcon } from "../../shared/design-system/icons";
 import { MenuIcon, MenuItem } from "../../shared/design-system/ui/Menu";
@@ -13,43 +14,57 @@ function ChannelCopyLinkMenuItem({
   channelId: string;
   communityOrigin?: string | undefined;
 }) {
-  const notify = useToastNotification();
   const buzz = `buzz://channel/${encodeURIComponent(channelId)}`;
-  const link = buzzOpenUrl(buzz, communityOrigin) ?? buzz;
   return (
-    <MenuItem
-      onClick={() =>
-        writeClipboardText(link).then(
-          () => notify("Link copied.", "success"),
-          () => notify("Couldn’t copy the link.", "error"),
-        )
-      }
-    >
-      <MenuIcon>
-        <LinkIcon size={14} />
-      </MenuIcon>
-      Copy link
-    </MenuItem>
+    <CopyMenuItem
+      text={buzzOpenUrl(buzz, communityOrigin) ?? buzz}
+      label="Copy link"
+      icon={<LinkIcon size={14} />}
+      success="Link copied."
+      failure="Couldn’t copy the link."
+    />
   );
 }
 
 export function ChannelCopyNameMenuItem({ name }: { name: string }) {
+  return (
+    <CopyMenuItem
+      text={name}
+      label="Copy name"
+      icon={<CopyIcon size={14} />}
+      success="Name copied."
+      failure="Couldn’t copy the name."
+    />
+  );
+}
+
+function CopyMenuItem({
+  text,
+  label,
+  icon,
+  success,
+  failure,
+}: {
+  text: string;
+  label: string;
+  icon: ReactNode;
+  success: string;
+  failure: string;
+}) {
   const notify = useToastNotification();
   return (
     <MenuItem
       onClick={async () => {
         try {
-          await writeClipboardText(name);
-          notify("Name copied.", "success");
+          await writeClipboardText(text);
+          notify(success, "success");
         } catch {
-          notify("Couldn’t copy the name.", "error");
+          notify(failure, "error");
         }
       }}
     >
-      <MenuIcon>
-        <CopyIcon size={14} />
-      </MenuIcon>
-      Copy name
+      <MenuIcon>{icon}</MenuIcon>
+      {label}
     </MenuItem>
   );
 }

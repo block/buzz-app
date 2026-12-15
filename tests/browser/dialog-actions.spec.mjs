@@ -61,29 +61,28 @@ test("community dialog keeps oversized actions intact, reachable and keyboard op
     for (const width of [1280, 800, 320]) {
       await page.setViewportSize({ width, height: 900 });
       await expect(action).toHaveCSS("font-size", `${14 * scale}px`);
-      if ((scale === 1 && width === 1280) || (mode === "dark" && width === 320))
-        await expect
-          .poll(() =>
-            action.evaluate((button) => {
-              const box = button.getBoundingClientRect();
-              const range = document.createRange();
-              range.selectNodeContents(
-                button.querySelector(".buzz-button-label"),
-              );
-              const lines = [...range.getClientRects()];
-              return (
-                lines.length === 1 &&
-                lines.every(
-                  (line) =>
-                    line.left >= box.left &&
-                    line.right <= box.right &&
-                    line.top >= box.top &&
-                    line.bottom <= box.bottom,
-                )
-              );
-            }),
-          )
-          .toBe(true);
+      await expect
+        .poll(() =>
+          action.evaluate((button) => {
+            const box = button.getBoundingClientRect();
+            const range = document.createRange();
+            range.selectNodeContents(
+              button.querySelector(".buzz-button-label"),
+            );
+            const lines = [...range.getClientRects()];
+            return (
+              lines.length === 1 &&
+              lines.every(
+                (line) =>
+                  line.left >= box.left &&
+                  line.right <= box.right &&
+                  line.top >= box.top &&
+                  line.bottom <= box.bottom,
+              )
+            );
+          }),
+        )
+        .toBe(true);
     }
   }
   await expect

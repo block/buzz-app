@@ -1418,12 +1418,6 @@ appTest.describe("Solo header accessories", () => {
           }
           expect(edge).toBeLessThanOrEqual(row.right);
         };
-        const shot = (name) =>
-          group.screenshot({
-            path: testInfo.outputPath(
-              `team-row-controls-${name}-${testInfo.project.name}.png`,
-            ),
-          });
         // Another channel is open: the row rests unselected.
         await page.getByRole("button", { name: "Gamma", exact: true }).click();
         for (const mode of ["light", "dark"]) {
@@ -1439,7 +1433,6 @@ appTest.describe("Solo header accessories", () => {
           const rest = await layout();
           expect(rest.truncated).toBe(true);
           expectInOrder(rest);
-          await shot(`rest-${mode}`);
           // The revealed row actions keep their own place beside the controls.
           await channel.hover({ position: { x: 60, y: 8 } });
           await expect(createButton).toHaveCSS("opacity", "1");
@@ -1449,7 +1442,6 @@ appTest.describe("Solo header accessories", () => {
           expect(hovered.controls[1].right).toBeLessThanOrEqual(
             (await actions.boundingBox()).x,
           );
-          await shot(`row-hover-${mode}`);
         }
         await pressRestingControl();
         await expect(first).not.toHaveAttribute("aria-current");
@@ -1463,7 +1455,6 @@ appTest.describe("Solo header accessories", () => {
         });
         expect(ink.row).toBe(ink.around);
         await page.mouse.move(0, 0);
-        await shot("open-dark");
 
         // A narrow row keeps an icon and drops its text; a control without an
         // icon keeps its text.
@@ -1477,7 +1468,6 @@ appTest.describe("Solo header accessories", () => {
         expect(narrow.controls[0].width).toBeLessThan(
           narrow.controls[0].height * 1.5,
         );
-        await shot("narrow-dark");
 
         // Without a create action, a truncated name still moves the controls clear
         // of the revealed Actions button.

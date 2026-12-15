@@ -108,9 +108,6 @@ test("Channels renders grouped history and live membership without turning activ
         filter["#h"]?.includes("alpha"),
     ),
   ).toBe(true);
-  await groups
-    .first()
-    .screenshot({ path: testInfo.outputPath("grouped-members.png") });
   // The real stream subscriber/filter/session must deliver additions and departures.
   await expect.poll(() => app.relay.hasRoute("primary", "alpha")).toBe(true);
   app.membership("member_joined", 0, 0);

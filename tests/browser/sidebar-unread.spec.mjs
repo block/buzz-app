@@ -244,7 +244,7 @@ test("channel establishment preserves an in-flight unread batch and its sidebar 
 test("edge controls follow scroll and reveal the nearest unread without selection or reads; focus retains existing preparation", async ({
   page,
   app,
-}) => {
+}, info) => {
   // This journey measures sidebar intent, never reading the selected channel.
   await holdReadingFocus(page);
   // Visible rows can precede the post-establishment catch-up. Force that late

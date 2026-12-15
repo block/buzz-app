@@ -2,6 +2,7 @@ import { prepareAttachment } from "../messages/prepare-attachment";
 import {
   cleanWebp,
   headerDimensions,
+  pngChunks,
   readGif,
   webpChunks,
 } from "../messages/image-metadata";
@@ -118,10 +119,12 @@ export async function readAnimatedAvatarImage(
     return "still-only";
   signal.throwIfAborted();
   const poster = await prepareAvatarStill(clean, signal);
-  return { poster, animation: new File([clean], file.name, { type }) };
+  // Named by its bytes: a GIF called .heic must not reach HEIC conversion.
+  const name = `${file.name.replace(/\.[^./]*$/, "") || "avatar"}.${type.slice(6)}`;
+  return { poster, animation: new File([clean], name, { type }) };
 }
 
-/** Save an animated GIF or WebP's default frame as a regular avatar. */
+/** Save an animated GIF, WebP or PNG's default frame as a regular avatar. */
 export async function prepareAvatarStill(
   source: Blob,
   signal: AbortSignal,
@@ -134,7 +137,9 @@ export async function prepareAvatarStill(
       ? readGif(bytes)
       : type === "image/webp"
         ? headerDimensions(type, webpChunks(bytes))
-        : undefined;
+        : type === "image/png"
+          ? headerDimensions(type, pngChunks(bytes))
+          : undefined;
   if (
     !size?.width ||
     !size.height ||

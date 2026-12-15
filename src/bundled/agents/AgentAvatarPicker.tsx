@@ -1,7 +1,10 @@
 import { decodeBase64 } from "../../shared/base64";
 import { FfmpegInstall } from "../../features/messages/FfmpegInstall";
 import { UploadError } from "../../features/relay/attachments";
-import { mediaByteLimit } from "../../features/relay/attachment-limits";
+import {
+  imageType,
+  mediaByteLimit,
+} from "../../features/relay/attachment-limits";
 import { useMediaCorners } from "../../features/messages/use-media-corners";
 import { animatedImage } from "../../features/messages/prepare-attachment";
 import { AgentAvatarBackdrop } from "./AgentAvatarBackdrop";
@@ -232,6 +235,9 @@ const reasonText = (reason: unknown, fallback: string) =>
   reason instanceof Error && reason.message.trim() ? reason.message : fallback;
 const sourceImage = /^data:(image\/(?:png|jpeg|gif|webp));base64,(.*)$/;
 const sourceHead = /^data:(image\/(?:png|jpeg|gif|webp));base64,/;
+const animatedPng = async (file: Blob) =>
+  imageType(new Uint8Array(await file.slice(0, 32).arrayBuffer())) ===
+    "image/png" && (await animatedImage(file));
 const dataUrl = (image: Blob) =>
   new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
@@ -239,18 +245,27 @@ const dataUrl = (image: Blob) =>
     reader.onerror = () => reject(reader.error);
     reader.readAsDataURL(image);
   });
-/** A source's data URL as the Blob it holds, refused by its header and
- * length before any decoding. Only a GIF or WebP may animate, and so be
- * over the cap its still obeys. */
+// Base64 syntax only: the alphabet in whole groups of four, padded at most
+// twice at the end.
+const base64Text = /^[A-Za-z0-9+/]*={0,2}$/;
+/** A source's data URL as the Blob it holds, refused by its syntax and length
+ * before any full decoding. The type comes from the first decoded bytes, not
+ * the declared one, and only a GIF or WebP may animate, and so be over the
+ * cap its still obeys. */
 const dataBlob = (image: string) => {
-  const [head, type] = sourceHead.exec(image.slice(0, 40)) ?? [];
-  if (!head || !type) throw new Error(pickError);
-  const animates = type === "image/gif" || type === "image/webp";
-  const limit = animates ? mediaByteLimit(type) : maxPickBytes;
-  if (image.length - head.length > Math.ceil(limit / 3) * 4)
+  const [head] = sourceHead.exec(image.slice(0, 40)) ?? [];
+  if (!head) throw new Error(pickError);
+  const base64 = image.slice(head.length);
+  const encoded = (bytes: number) => Math.ceil(bytes / 3) * 4;
+  if (base64.length > encoded(mediaByteLimit("image/webp")))
     throw new Error(pickSizeError);
-  const [, , base64] = sourceImage.exec(image) ?? [];
-  if (!base64) throw new Error(pickError);
+  if (!base64 || base64.length % 4 || !base64Text.test(base64))
+    throw new Error(pickError);
+  const type = imageType(decodeBase64(base64.slice(0, 44)));
+  const animates = type === "image/gif" || type === "image/webp";
+  if (base64.length > encoded(animates ? mediaByteLimit(type) : maxPickBytes))
+    throw new Error(pickSizeError);
+  if (!type) throw new Error(pickError);
   return new Blob([decodeBase64(base64)], { type });
 };
 /** A source's pick as a preview every avatar surface displays and the file
@@ -267,6 +282,12 @@ async function sourcePicture(image: unknown): Promise<SourcePick> {
     new AbortController().signal,
   );
   if (parts === "still-only") throw new StillOnly(file);
+  // An animated PNG can't be saved as an animation, and as a picture it would
+  // play everywhere, Reduce Motion or not: it gives its default frame.
+  if (!parts && (await animatedPng(file))) {
+    const still = await prepareAvatarStill(file, new AbortController().signal);
+    return pickOf(still, still);
+  }
   return pickOf(parts?.poster ?? file, parts ?? file);
 }
 /** A still as a preview every avatar surface displays, with what Save

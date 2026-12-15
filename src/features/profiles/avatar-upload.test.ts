@@ -128,6 +128,7 @@ describe("an animated avatar", () => {
     ["gif", "image/gif"],
     ["webp", "image/webp"],
     ["gif", "image/png"],
+    ["gif", "image/heic"],
   ])(
     "saves the original %s animation, given as %s, alongside a still",
     async (format, given) => {
@@ -168,6 +169,8 @@ describe("an animated avatar", () => {
       const files = await readAnimatedAvatarImage(file, signal);
       if (!files || files === "still-only")
         throw new Error("The avatar animation was not recognized");
+      // Named by its bytes, whatever the file was called.
+      expect(files.animation.name).toBe(`avatar.${format}`);
       const picture = await uploadAnimatedAvatar(files, relay, signal);
       expect(animatedAvatar(picture)).toEqual({ poster, animation: movingUrl });
       const [moving, still] = uploadAttachment.mock.calls;
@@ -246,6 +249,38 @@ describe("an animated avatar", () => {
       expect(decode).not.toHaveBeenCalled();
     },
   );
+
+  it("sizes an animated PNG's still from its header", async () => {
+    const bytes = readFileSync(
+      new FileURL(
+        "../../../tests/fixtures/attachment-media/animated.png",
+        import.meta.url,
+      ),
+    );
+    vi.stubGlobal("createImageBitmap", async () => ({
+      width: 1,
+      height: 1,
+      close() {},
+    }));
+    const context = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue({ drawImage() {} } as never);
+    const encode = vi
+      .spyOn(HTMLCanvasElement.prototype, "toBlob")
+      .mockImplementation((done) =>
+        done(new Blob([snapshotPng("Inert")], { type: "image/png" })),
+      );
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      context.mockRestore();
+      encode.mockRestore();
+    });
+    const still = await prepareAvatarStill(
+      new Blob([bytes]),
+      new AbortController().signal,
+    );
+    expect(still.type).toBe("image/png");
+  });
 
   it("keeps a still WebP on the ordinary image path", async () => {
     const bytes = readFileSync(

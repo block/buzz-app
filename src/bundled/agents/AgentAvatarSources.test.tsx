@@ -212,7 +212,7 @@ it.each(["Blob", "data URL"])(
     ]);
     // Too large for a still pick: only the still shown has to fit.
     const moving = new Uint8Array(400 * 1024);
-    moving.set([0x52, 0x49, 0x46, 0x46]);
+    moving.set(new TextEncoder().encode("RIFF\0\0\0\0WEBP"));
     vi.mocked(readAnimatedAvatarImage).mockResolvedValue({
       poster: new File([still], "avatar", { type: "image/png" }),
       animation: new File([moving], "avatar", { type: "image/webp" }),
@@ -891,6 +891,72 @@ it("refuses an oversized data URL by its length, before reading it", async () =>
   choose("huge");
   expect(await screen.findByRole("alert")).toHaveTextContent("over 380 KiB");
   expect(readAnimatedAvatarImage).not.toHaveBeenCalled();
+});
+
+it.each([
+  [
+    "malformed base64",
+    `data:image/gif;base64,R0lG*ODlh${"A".repeat(4 * 1024)}`,
+  ],
+  [
+    "a type its bytes don't match",
+    `data:image/gif;base64,${btoa("not an image")}`,
+  ],
+])("refuses a data URL with %s before decoding it all", async (_, url) => {
+  const { user, choose, setDraw } = setup();
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  setDraw(async () => url);
+  choose("bad");
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Choose a PNG, JPEG, GIF or WebP image under 380 KiB.",
+  );
+  expect(readAnimatedAvatarImage).not.toHaveBeenCalled();
+});
+
+it("holds a data URL declared as a GIF to the still cap when its bytes are a PNG", async () => {
+  const { user, choose, setDraw } = setup();
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  const png = new Uint8Array(400 * 1024);
+  png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  setDraw(
+    async () => `data:image/gif;base64,${Buffer.from(png).toString("base64")}`,
+  );
+  choose("png");
+  expect(await screen.findByRole("alert")).toHaveTextContent("over 380 KiB");
+  expect(readAnimatedAvatarImage).not.toHaveBeenCalled();
+});
+
+it("picks an animated PNG's default frame, so it never plays", async () => {
+  const { agents, user, save, setDraw } = setup();
+  const chunk = (kind: string, payload: number[]) => [
+    ...[0, 0, 0, payload.length],
+    ...new TextEncoder().encode(kind),
+    ...payload,
+    ...[0, 0, 0, 0],
+  ];
+  const apng = Uint8Array.from([
+    ...[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+    ...chunk("IHDR", [0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]),
+    ...chunk("acTL", [0, 0, 0, 2, 0, 0, 0, 0]),
+    ...chunk("IEND", []),
+  ]);
+  setDraw(async () => new Blob([apng], { type: "image/png" }));
+  vi.mocked(prepareAvatarStill).mockResolvedValue(
+    new File(["still"], "avatar.png", { type: "image/png" }),
+  );
+  vi.mocked(uploadAvatar).mockResolvedValueOnce("https://images.example/still");
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  await user.click(screen.getByRole("button", { name: /Red face/ }));
+  await waitFor(() => expect(showing("still")).not.toBeNull());
+  await user.click(save());
+  await waitFor(() =>
+    expect(agents.save).toHaveBeenCalledExactlyOnceWith("a".repeat(64), {
+      picture: "https://images.example/still",
+    }),
+  );
+  const [file] = vi.mocked(uploadAvatar).mock.calls[0] ?? [];
+  expect(await file?.text()).toBe("still");
+  expect(uploadAnimatedAvatar).not.toHaveBeenCalled();
 });
 
 it("starts a same-id replacement empty, even after a failed Save", async () => {

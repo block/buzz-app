@@ -51,6 +51,11 @@ afterEach(() => {
 
 const picture = "https://images.example/current.png";
 const png = (bytes = "png") => new Blob([bytes], { type: "image/png" });
+/** A WebP too large to save as a still pick, holding `label` after its header. */
+const bigWebp = (label = "") =>
+  new Blob(["RIFF\0\0\0\0WEBP", label, new Uint8Array(4 * 1024 * 1024)], {
+    type: "image/webp",
+  });
 type Choose = ComponentProps<AgentAvatarSource["component"]>["choose"];
 type Draw = (seed: string) => Promise<Blob | string>;
 /** A render the test settles. */
@@ -254,22 +259,38 @@ it.each(["strip", "fill"] as const)(
     const { agents, user, save, setDraw, source, setSources } = setup();
     if (layout === "fill")
       setSources([Object.freeze({ ...source, layout: "fill" as const })]);
-    setDraw(
-      async () =>
-        new Blob([new Uint8Array(4 * 1024 * 1024)], { type: "image/webp" }),
+    vi.mocked(readAnimatedAvatarImage).mockImplementation(async (file) =>
+      file.size > 1024 ? "still-only" : undefined,
     );
-    vi.mocked(readAnimatedAvatarImage).mockResolvedValue("still-only");
-    vi.mocked(prepareAvatarStill).mockResolvedValue(
-      new File(["still"], "avatar.png", { type: "image/png" }),
+    const making = later();
+    vi.mocked(prepareAvatarStill).mockReturnValue(
+      making.promise as Promise<File>,
     );
     vi.mocked(uploadAvatar).mockResolvedValueOnce(
       "https://images.example/still",
     );
+    setDraw(async (seed) => (seed === "blue" ? png("blue") : bigWebp()));
     await user.click(screen.getByRole("tab", { name: "Faces" }));
+    // A first pick that fits shows, so it can't pass for the still.
+    await user.click(screen.getByRole("button", { name: "Blue face" }));
+    await waitFor(() => expect(showing("blue")).not.toBeNull());
     await user.click(screen.getByRole("button", { name: /Red face/ }));
     expect(await screen.findByText(/Too large to animate/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Use still picture" }));
+    // While the still is made, nothing passes for it and Save stays off.
+    expect(screen.getByText("Preparing still picture…")).toBeInTheDocument();
+    expect(showing("blue")).toBeNull();
+    expect(screen.queryByText("Still picture")).toBeNull();
+    expect(save()).toBeDisabled();
+    // The offer's button went; focus stays on a control in both layouts.
+    expect(
+      layout === "fill"
+        ? screen.getByRole("button", { name: "Choose another" })
+        : screen.getByRole("tab", { name: "Faces" }),
+    ).toHaveFocus();
+    making.resolve(new File(["still"], "avatar.png", { type: "image/png" }));
     await waitFor(() => expect(showing("still")).not.toBeNull());
+    expect(screen.queryByText("Preparing still picture…")).toBeNull();
     if (layout === "fill") {
       // A fill tab shows the still in place of the designs, which would
       // promise the animation, and keeps focus on a control.
@@ -292,6 +313,32 @@ it.each(["strip", "fill"] as const)(
     const [file] = vi.mocked(uploadAvatar).mock.calls[0] ?? [];
     expect(await file?.text()).toBe("still");
     expect(uploadAnimatedAvatar).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["clearing", "replacing"] as const)(
+  "stops making a still on %s its pick",
+  async (how) => {
+    const { user, setDraw, choose } = setup();
+    vi.mocked(readAnimatedAvatarImage).mockImplementation(async (file) =>
+      file.size > 1024 ? "still-only" : undefined,
+    );
+    let signal: AbortSignal | undefined;
+    vi.mocked(prepareAvatarStill).mockImplementation((_, given) => {
+      signal = given;
+      return new Promise<File>(() => {});
+    });
+    setDraw(async (seed) => (seed === "blue" ? png("blue") : bigWebp()));
+    await user.click(screen.getByRole("tab", { name: "Faces" }));
+    await user.click(screen.getByRole("button", { name: /Red face/ }));
+    await user.click(
+      await screen.findByRole("button", { name: "Use still picture" }),
+    );
+    expect(signal?.aborted).toBe(false);
+    if (how === "clearing") choose(null);
+    else await user.click(screen.getByRole("button", { name: "Blue face" }));
+    expect(signal?.aborted).toBe(true);
+    expect(screen.queryByText("Preparing still picture…")).toBeNull();
   },
 );
 
@@ -358,10 +405,7 @@ it("keeps a pick through its source's removal, so Save retries the same bytes", 
 
 it("shows a failed upload's alert beside a source's still offer", async () => {
   const { user, setDraw } = setup();
-  setDraw(
-    async () =>
-      new Blob([new Uint8Array(4 * 1024 * 1024)], { type: "image/webp" }),
-  );
+  setDraw(async () => bigWebp());
   vi.mocked(readAnimatedAvatarImage)
     .mockResolvedValueOnce("still-only")
     .mockResolvedValueOnce(undefined);
@@ -383,19 +427,16 @@ it.each(["pick, then upload", "upload, then pick"] as const)(
   "offers only the newest over-cap still: %s",
   async (order) => {
     const { agents, user, save, setDraw } = setup();
-    setDraw(
-      async () =>
-        new Blob(["pick", new Uint8Array(4 * 1024 * 1024)], {
-          type: "image/webp",
-        }),
-    );
+    setDraw(async () => bigWebp("pick"));
     vi.mocked(readAnimatedAvatarImage).mockResolvedValue("still-only");
     // Each still and its upload name the image they came from.
     vi.mocked(prepareAvatarStill).mockImplementation(
       async (file) =>
-        new File([`${await file.slice(0, 4).text()}-still`], "avatar.png", {
-          type: "image/png",
-        }),
+        new File(
+          [`${(await file.slice(0, 16).text()).match(/pick|file/)?.[0]}-still`],
+          "avatar.png",
+          { type: "image/png" },
+        ),
     );
     vi.mocked(uploadAvatar).mockImplementation(
       async (file) => `https://images.example/${await file.text()}`,
@@ -970,6 +1011,25 @@ it("refuses an oversized data URL by its length, before reading it", async () =>
   expect(await screen.findByRole("alert")).toHaveTextContent("over 380 KiB");
   expect(readAnimatedAvatarImage).not.toHaveBeenCalled();
 });
+
+it.each(["Blob", "data URL"])(
+  "refuses an over-cap PNG as a %s by its size, before reading it",
+  async (form) => {
+    const { user, choose, setDraw } = setup();
+    const big = new Uint8Array(400 * 1024);
+    big.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    await user.click(screen.getByRole("tab", { name: "Faces" }));
+    setDraw(async () =>
+      form === "Blob"
+        ? new Blob([big], { type: "image/png" })
+        : `data:image/png;base64,${Buffer.from(big).toString("base64")}`,
+    );
+    choose("big");
+    expect(await screen.findByRole("alert")).toHaveTextContent("over 380 KiB");
+    expect(readAnimatedAvatarImage).not.toHaveBeenCalled();
+    expect(prepareAvatarStill).not.toHaveBeenCalled();
+  },
+);
 
 it.each([
   [

@@ -61,6 +61,7 @@ import { Select } from "../../shared/design-system/ui/Select";
 import {
   AgentAvatarPicker,
   type AvatarPrepare,
+  avatarPreparing,
   effectiveAvatar,
   sourceOffMessage,
   useAvatarSources,
@@ -470,6 +471,8 @@ export function AgentCreateDialog({
   const liveCommunity = useRef(community);
   liveCommunity.current = community;
   const shownAvatar = effectiveAvatar(avatar, avatarSources);
+  // A source's still being made holds Create until it lands.
+  const avatarWaiting = avatarBusy || avatarPreparing(shownAvatar);
   const nameField = useRef<HTMLInputElement>(null);
   const proposalHeading = useRef<HTMLHeadingElement>(null);
   const createButton = useRef<HTMLButtonElement>(null);
@@ -588,7 +591,7 @@ export function AgentCreateDialog({
   const waiting = automatic && !type?.remote && !pick;
   const create = async (introduced = false, settings?: { config: unknown }) => {
     if (!type || pending || waiting || (!settings && !canCreate)) return;
-    if (avatarBusy) {
+    if (avatarWaiting) {
       if (settings) throw new Error("Wait for the picture to finish preparing");
       return;
     }
@@ -832,7 +835,7 @@ export function AgentCreateDialog({
               ref={introContinue}
               variant="primary"
               loading={pending}
-              disabled={!canCreate || avatarBusy}
+              disabled={!canCreate || avatarWaiting}
               onClick={() => void create(true)}
             >
               Let’s go
@@ -851,7 +854,7 @@ export function AgentCreateDialog({
               // Still focusable, so its reason can be read.
               focusableWhenDisabled={nothingSetUp}
               disabled={
-                avatarBusy ||
+                avatarWaiting ||
                 pending ||
                 !type ||
                 !canCreate ||

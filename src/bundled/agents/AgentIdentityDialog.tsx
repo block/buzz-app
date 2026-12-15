@@ -13,6 +13,7 @@ import {
   AgentAvatarPicker,
   type AvatarPrepare,
   avatarChoice,
+  avatarPreparing,
   effectiveAvatar,
   sourceOffMessage,
   useAvatarSources,
@@ -64,8 +65,10 @@ export function AgentIdentityDialog({
     avatar.picture !== (agent.picture ?? "");
   // An emoji or crop kept under that empty tab is not what's shown, so it
   // can't be saved from there; its own tab brings it back.
+  // A still being made is not ready to save either.
   const savable =
     changed &&
+    !avatarPreparing(effective) &&
     !(effective.kind === "source" && !effective.render && !effective.attempt);
   const form = useId();
   const save = async () => {

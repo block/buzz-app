@@ -142,6 +142,9 @@ export type AvatarSelection =
       /** The pick is an over-cap animation's still, taken by **Use still
        * picture**. A fill tab shows it in place of its source's designs. */
       still?: true;
+      /** The still is still being made: nothing shows and Save stays off
+       * until it lands. */
+      preparing?: true;
     };
 /** What a Save of a source's pick uploads: one image, or an animation and
  * its still, as the Upload tab takes them. */
@@ -197,6 +200,10 @@ export const avatarChoice = (selection: AvatarSelection): AvatarSelection =>
     ? selection.previous
     : selection;
 
+/** A source's still still being made, which no Save may take yet. */
+export const avatarPreparing = (selection: AvatarSelection) =>
+  selection.kind === "source" && !!selection.preparing;
+
 type EmojiSelection = Extract<AvatarSelection, { kind: "emoji" }>;
 
 const defaultEmojiColor = backgrounds[0];
@@ -249,6 +256,13 @@ const dataUrl = (image: Blob) =>
 // Base64 syntax only: the alphabet in whole groups of four, padded at most
 // twice at the end.
 const base64Text = /^[A-Za-z0-9+/]*={0,2}$/;
+/** The most bytes a source's pick of this sniffed type may hold, as a Blob
+ * or a data URL alike: only a GIF or WebP may animate, and so be over the
+ * cap its still obeys. An animated PNG is flattened, so it obeys that cap. */
+const pickLimit = (type: string | undefined) =>
+  type === "image/gif" || type === "image/webp"
+    ? mediaByteLimit(type)
+    : maxPickBytes;
 /** A source's data URL as the Blob it holds, refused by its syntax and length
  * before any full decoding. The type comes from the first decoded bytes, not
  * the declared one, and only a GIF or WebP may animate, and so be over the
@@ -263,9 +277,7 @@ const dataBlob = (image: string) => {
   if (!base64 || base64.length % 4 || !base64Text.test(base64))
     throw new Error(pickError);
   const type = imageType(decodeBase64(base64.slice(0, 44)));
-  const animates = type === "image/gif" || type === "image/webp";
-  if (base64.length > encoded(animates ? mediaByteLimit(type) : maxPickBytes))
-    throw new Error(pickSizeError);
+  if (base64.length > encoded(pickLimit(type))) throw new Error(pickSizeError);
   if (!type) throw new Error(pickError);
   return new Blob([decodeBase64(base64)], { type });
 };
@@ -274,19 +286,22 @@ const dataBlob = (image: string) => {
  * tab reads a file: an animated GIF or WebP gives both parts and previews as
  * its still, which obeys the same cap. No fetch: desktop CSP blocks `data:`
  * there. */
-async function sourcePicture(image: unknown): Promise<SourcePick> {
+async function sourcePicture(
+  image: unknown,
+  signal: AbortSignal,
+): Promise<SourcePick> {
   const blob = typeof image === "string" ? dataBlob(image) : image;
   if (!(blob instanceof Blob)) throw new Error(pickError);
+  // A Blob gets the data URL's limit, before anything reads it in full.
+  const head = new Uint8Array(await blob.slice(0, 32).arrayBuffer());
+  if (blob.size > pickLimit(imageType(head))) throw new Error(pickSizeError);
   const file = new File([blob], "avatar", { type: blob.type });
-  const parts = await readAnimatedAvatarImage(
-    file,
-    new AbortController().signal,
-  );
+  const parts = await readAnimatedAvatarImage(file, signal);
   if (parts === "still-only") throw new StillOnly(file);
   // An animated PNG can't be saved as an animation, and as a picture it would
   // play everywhere, Reduce Motion or not: it gives its default frame.
   if (!parts && (await animatedPng(file))) {
-    const still = await prepareAvatarStill(file, new AbortController().signal);
+    const still = await prepareAvatarStill(file, signal);
     return pickOf(still, still);
   }
   return pickOf(parts?.poster ?? file, parts ?? file);
@@ -359,6 +374,7 @@ export function AgentAvatarPicker({
   // On a fill tab, a still taken from an over-cap pick replaces the designs,
   // which would still promise the animation.
   const fillStill = fill && selection.kind === "source" && !!selection.still;
+  const preparing = avatarPreparing(selection);
   // A Save's attempt whose registration is gone stays, without tab or controls.
   const orphaned = selection.kind === "source" && !source;
   // Each registration's last pick, so returning to its tab restores it. A
@@ -368,6 +384,21 @@ export function AgentAvatarPicker({
   );
   const keepPick = (pick: SourceSelection) =>
     sourcePicks.current.set(pick.entry, pick);
+  // Each source's newest render's work, stopped when its pick is cleared or
+  // replaced, or the picker closes.
+  const pickWork = useRef(
+    new Map<RegisteredAgentAvatarSource, AbortController>(),
+  );
+  const stopPickWork = (entry: RegisteredAgentAvatarSource) => {
+    pickWork.current.get(entry)?.abort();
+    pickWork.current.delete(entry);
+  };
+  const startPickWork = (entry: RegisteredAgentAvatarSource) => {
+    stopPickWork(entry);
+    const request = new AbortController();
+    pickWork.current.set(entry, request);
+    return request.signal;
+  };
   const latest = useRef(selection);
   latest.current = selection;
   /** Marks the source's draft with its newest render's failure, which every
@@ -675,6 +706,8 @@ export function AgentAvatarPicker({
     closed.current = false;
     return () => {
       pending.current?.abort();
+      for (const request of pickWork.current.values()) request.abort();
+      pickWork.current.clear();
       closed.current = true;
       if (kept.current) URL.revokeObjectURL(kept.current.url);
     };
@@ -929,15 +962,16 @@ export function AgentAvatarPicker({
     // before React shows the source gone.
     if (closed.current || !live().includes(entry)) return;
     const settle = (pick: SourceSelection): SourceSelection => {
+      const { preparing: _preparing, ...landed } = pick;
       if (outcome instanceof Error)
         return {
-          ...pick,
+          ...landed,
           failed: {
             message: outcome.message,
             ...(outcome instanceof StillOnly ? { still: outcome.still } : {}),
           },
         };
-      const { failed: _failed, ...rest } = pick;
+      const { failed: _failed, ...rest } = landed;
       return { ...rest, ...outcome };
     };
     const kept = sourcePicks.current.get(entry);
@@ -952,6 +986,7 @@ export function AgentAvatarPicker({
     onChange(next);
   };
   const clearPick = (now: SourceSelection) => {
+    stopPickWork(now.entry);
     const next: SourceSelection = {
       kind: "source",
       entry: now.entry,
@@ -965,6 +1000,10 @@ export function AgentAvatarPicker({
   // After **Use still picture** on a fill tab, focus moves to Choose another,
   // since the offer's button goes.
   const focusStill = useRef(false);
+  const focusSelectedTab = () =>
+    tabList.current
+      ?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+      ?.focus();
   const chooseAnotherButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!fillStill || !focusStill.current) return;
@@ -990,14 +1029,23 @@ export function AgentAvatarPicker({
     const still = now.kind === "source" && now.failed?.still;
     if (now.kind !== "source" || !now.render || !still) return;
     const { entry } = now;
+    const signal = startPickWork(entry);
     const render: SourceRender = Object.freeze({
       seed: now.render.seed,
-      done: prepareAvatarStill(still, new AbortController().signal)
+      done: prepareAvatarStill(still, signal)
         .then((still) => pickOf(still, still))
         .catch((reason: unknown) => new Error(reasonText(reason, pickError))),
     });
+    // Until the still lands, the last pick's picture isn't it: nothing
+    // shows, and Save stays off.
     const { failed: _failed, ...rest } = now;
-    const next: SourceSelection = { ...rest, render, still: true };
+    const next: SourceSelection = {
+      ...rest,
+      picture: "",
+      render,
+      still: true,
+      preparing: true,
+    };
     keepPick(next);
     latest.current = next;
     onChange(next);
@@ -1020,6 +1068,7 @@ export function AgentAvatarPicker({
         // The invalid pick is the newest: it retires the render and any
         // kept attempt before it, so neither can land, clear this or save.
         const message = "That avatar source gave an invalid seed.";
+        stopPickWork(entry);
         const failed: SourceRender = Object.freeze({
           seed: "",
           done: Promise.resolve(new Error(message)),
@@ -1040,11 +1089,12 @@ export function AgentAvatarPicker({
       }
       // One render per pick: the same seed again keeps it, unless it failed.
       if (now.render?.seed === seed && now.failed === undefined) return;
+      const signal = startPickWork(entry);
       const render: SourceRender = Object.freeze({
         seed,
         done: Promise.resolve()
           .then(() => entry.image(seed))
-          .then(sourcePicture)
+          .then((image) => sourcePicture(image, signal))
           .catch((reason: unknown) =>
             reason instanceof StillOnly
               ? reason
@@ -1387,29 +1437,27 @@ export function AgentAvatarPicker({
                 />
               )}
             </div>
-            {fillStill && !uploading && (
+            {(fillStill || preparing) && !uploading && (
               <div className="flex flex-wrap items-center justify-center gap-2">
                 <p role="status" className="m-0 text-body-sm text-secondary">
-                  Still picture
+                  {preparing ? "Preparing still picture…" : "Still picture"}
                 </p>
-                <Button
-                  size="sm"
-                  ref={chooseAnotherButton}
-                  disabled={locked}
-                  onClick={() => {
-                    if (latest.current.kind !== "source") return;
-                    clearPick(latest.current);
-                    // This button goes with the still, so focus returns to
-                    // the source's tab instead of falling to the page.
-                    tabList.current
-                      ?.querySelector<HTMLElement>(
-                        '[role="tab"][aria-selected="true"]',
-                      )
-                      ?.focus();
-                  }}
-                >
-                  Choose another
-                </Button>
+                {fillStill && (
+                  <Button
+                    size="sm"
+                    ref={chooseAnotherButton}
+                    disabled={locked}
+                    onClick={() => {
+                      if (latest.current.kind !== "source") return;
+                      clearPick(latest.current);
+                      // This button goes with the still, so focus returns to
+                      // the source's tab instead of falling to the page.
+                      focusSelectedTab();
+                    }}
+                  >
+                    Choose another
+                  </Button>
+                )}
               </div>
             )}
           </div>
@@ -1574,7 +1622,10 @@ export function AgentAvatarPicker({
         {sourceStill &&
           !(typeof error === "object" && "still" in error) &&
           stillOffer(() => {
-            focusStill.current = true;
+            // The offer's button goes: a fill tab's Choose another takes
+            // focus once shown, a strip tab's own tab takes it now.
+            if (fill) focusStill.current = true;
+            else focusSelectedTab();
             takeSourceStill();
           })}
         {typeof error === "string" ? (

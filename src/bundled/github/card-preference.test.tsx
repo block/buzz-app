@@ -140,12 +140,24 @@ it("registers and disposes GitHub code preview cards as the preference changes",
   expect(match(lineUrl)).toBeDefined();
   expect(match(fileUrl)).toBeUndefined();
 
-  // Same-task off->on while active must not collide with an in-flight dispose.
+  // Re-enabling mid-dispose (as the old entry disappears) must wait for
+  // disposal to finish and leave one matching registration.
+  let sawRemoval = false;
+  const unsub = conversation.linkPreviews.subscribe(() => {
+    if (!sawRemoval && conversation.linkPreviews.snapshot().length === 0) {
+      sawRemoval = true;
+      setShowGitHubCards(true);
+    }
+  });
   setShowGitHubCards(false);
-  setShowGitHubCards(true);
-  await vi.waitFor(() =>
-    expect(conversation.linkPreviews.snapshot()).toHaveLength(1),
-  );
+  try {
+    await vi.waitFor(() => {
+      expect(sawRemoval).toBe(true);
+      expect(conversation.linkPreviews.snapshot()).toHaveLength(1);
+    });
+  } finally {
+    unsub();
+  }
   expect(match(lineUrl)).toBeDefined();
 
   setShowGitHubCards(false);

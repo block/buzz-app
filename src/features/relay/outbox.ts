@@ -6,6 +6,7 @@ import type { RelayWriter } from "./transport";
 import { ByteLru, byteSize, OUTBOX_INPUT_MAX_BYTES } from "./budget";
 import { createRelayProfiler, type RelayProfiler } from "./profiling";
 import { channelRowKind } from "./membership";
+import { formatItemTimestamp } from "../../shared/datetime";
 import { MessageClock } from "./message-order";
 import { migrationSource } from "./migration";
 import { ARTIFACT_REVISION_KIND } from "./artifact-sync-filter";
@@ -20,6 +21,11 @@ import {
   LIVE_CANVAS_BYTES,
 } from "../channel-templates/canvas-limits.ts";
 import { freezeArray } from "../../shared/freeze-array.ts";
+import {
+  addressesFallbackAgent,
+  missingFolderFallback,
+  type MissingFolderFallback,
+} from "../agents/turn-folder-fallback";
 
 export type Delivery = "sending" | "accepted" | "unknown" | "failed" | "seen";
 /** Durable, caller-owned recovery state committed with the operation. */
@@ -51,6 +57,8 @@ export type OutgoingEvent = Readonly<{
   /** Sent with `sendWaiting`: its checks before publication wait for the
    * relay, on every attempt. */
   waits?: true;
+  /** Local turn authorization, saved with the send for retry. */
+  missingFolderFallback?: MissingFolderFallback;
   delivery: Delivery;
   error?: string | undefined;
   /** The relay refused the last attempt, rather than it failing on this
@@ -72,6 +80,7 @@ export type RecoveryJournal = {
   flush(): Promise<void>;
 };
 export interface Outbox {
+  readonly turnFolderFallback?: true | undefined;
   /** Outstanding operations only. Confirmed events live in the session's retained data. */
   snapshot(): readonly OutgoingEvent[];
   subscribe(listener: () => void): () => void;
@@ -134,6 +143,7 @@ export interface Outbox {
     input: OutboxInput,
     recovery?: OutboxRecovery,
     active?: () => boolean,
+    options?: Readonly<{ missingFolderFallback: MissingFolderFallback }>,
   ): string;
   /** `send` that removes these failed or unconfirmed entries in the same
    * journal write, resolving once that write is durable. They do not count
@@ -238,6 +248,30 @@ function storedAsExistingReaction(item: OutgoingEvent) {
   const refusal = error.slice(RETRY_BLOCKED_PREFIX.length);
   return SAVED_EXISTING_REACTION_ERRORS.has(refusal);
 }
+/** NIP-01 machine-readable prefixes: the shape of a relay's own refusal. */
+export const NIP01_PREFIX =
+  /^(invalid|blocked|restricted|forbidden|error|pow|duplicate|rate-limited|conflict|auth-required):\s*/;
+/** Prefixes writers match on, so the text is shown as sent. */
+export const KEPT_PREFIXES = new Set([
+  "rate-limited",
+  "conflict",
+  "auth-required",
+]);
+
+/** Whether `message` is the relay's own words for a refusal: the write was
+ * sent and its `reason` is relay-shaped text. Status summaries, client-side
+ * rejections and prefixed text kept for writers to match on are not, so
+ * writers show their fixed copy for those. */
+export function isRelayRefusal(error: unknown): error is PublishRejected {
+  if (!(error instanceof PublishRejected) || error instanceof PublishNotSent)
+    return false;
+  const prefix = NIP01_PREFIX.exec(error.reason ?? "");
+  return (
+    !!prefix &&
+    !KEPT_PREFIXES.has(prefix[1] ?? "") &&
+    !!error.reason?.slice(prefix[0].length).trim()
+  );
+}
 
 /** Whether a saved record still counts as pending when the outbox loads. */
 const pendingRecord = (item: OutgoingEvent) =>
@@ -245,6 +279,41 @@ const pendingRecord = (item: OutgoingEvent) =>
     item.delivery !== "seen") ||
     !!item.recovery) &&
   !storedAsExistingReaction(item);
+
+/** The relay's refusal of a timed-out member's write, in its ingest's exact
+ * form: `restricted: you are timed out until <unix seconds>`. */
+const TIMEOUT_REFUSAL = /^restricted:\s*you are timed out until (\d{1,12})$/;
+
+/** The relay's refusal words to show, clipped like stored diagnostics, or
+ * undefined when `error` is not the relay's own refusal. A timeout's expiry
+ * is shown as a local date and time; other text is shown as the relay sent
+ * it. */
+export function relayRefusal(error: unknown): string | undefined {
+  if (!isRelayRefusal(error)) return undefined;
+  const until = TIMEOUT_REFUSAL.exec(error.reason?.trim() ?? "")?.[1];
+  return clip(
+    until
+      ? `You are timed out until ${formatItemTimestamp(Number(until), { withTime: true })}`
+      : error.message,
+  );
+}
+
+/** The relay's words, without their prefix and clipped like relayRefusal,
+ * when it refuses the sign-in rather than the write: a sent `auth-required:`
+ * refusal. That prefix is kept for writers to match on, so it is never a
+ * relayRefusal. */
+export function authRefusal(error: unknown): string | undefined {
+  if (!(error instanceof PublishRejected) || error instanceof PublishNotSent)
+    return undefined;
+  const prefix = NIP01_PREFIX.exec(error.reason ?? "");
+  const words =
+    prefix?.[1] === "auth-required"
+      ? error.reason?.slice(prefix[0].length).trim()
+      : undefined;
+  return words
+    ? clip(words.charAt(0).toUpperCase() + words.slice(1))
+    : undefined;
+}
 
 export { browserOutboxStorage } from "./outbox-storage";
 /** The desktop host's answer to a retry the relay would refuse as too old,
@@ -304,6 +373,7 @@ export function createOutbox(
     notifyListener = (listener: () => void) => listener(),
     preparePublish,
     holdPublish,
+    folderFallback,
     needsReceipt = () => false,
     onReceipt = (_event: EventData, _message: string | undefined) => {},
     clock = new MessageClock(),
@@ -313,7 +383,13 @@ export function createOutbox(
     timeoutMs?: number;
     /** Commands await their receipt even after a verified echo. Never persisted. */
     needsReceipt?: (event: EventData) => boolean;
-    onReceipt?: (event: EventData, message: string | undefined) => void;
+    /** `refusal` is the relay's display text for a refused command. The journal
+     * keeps fixed copy, because relay text can quote event content. */
+    onReceipt?: (
+      event: EventData,
+      message: string | undefined,
+      refusal?: string,
+    ) => void;
     /** `acknowledged` is false when the publisher was entered but delivery is `unknown`. */
     onAccepted?: (event: RelayEvent, acknowledged: boolean) => void;
     profiling?: RelayProfiler;
@@ -335,6 +411,13 @@ export function createOutbox(
       event: RelayEvent,
       waits: boolean,
     ) => Promise<void> | undefined;
+    folderFallback?: Readonly<{
+      available(): boolean;
+      admit(
+        event: EventData,
+        target: MissingFolderFallback,
+      ): () => Promise<void>;
+    }>;
   } = {},
 ) {
   const awaitsReceipt = needsReceipt;
@@ -364,6 +447,9 @@ export function createOutbox(
         size =
           2 * byteSize(unsigned(item.event)) +
           (item.recovery ? byteSize(item.recovery) + 16 : 0) +
+          (item.missingFolderFallback
+            ? byteSize(item.missingFolderFallback) + 32
+            : 0) +
           LIFECYCLE_BYTES;
         sizes.set(item, size);
       }
@@ -719,6 +805,13 @@ export function createOutbox(
       ...(item.guarded ? { guarded: true } : {}),
       ...(item.held ? { held: true as const } : {}),
       ...(item.waits ? { waits: true as const } : {}),
+      ...(item.missingFolderFallback !== undefined
+        ? {
+            missingFolderFallback: missingFolderFallback(
+              item.missingFolderFallback,
+            ),
+          }
+        : {}),
       delivery:
         item.delivery === "seen" && signed
           ? "seen"
@@ -898,6 +991,16 @@ export function createOutbox(
       const initial = find(id);
       if (!initial || closed || signal.aborted) return;
       checkAdmission(id);
+      if (initial.missingFolderFallback) {
+        if (!folderFallback?.available())
+          throw new Error("The agent's local folder fallback is unavailable");
+        await Promise.race([
+          folderFallback.admit(initial.event, initial.missingFolderFallback)(),
+          aborted,
+        ]);
+        signal.throwIfAborted();
+        checkAdmission(id);
+      }
       if (record?.waits && !waits && attempt.previousDelivery === "failed")
         throw new PublishRejected(OLD_EVENT_NOT_FOUND);
       /** Runs a step up to publisher entry. A waiting send repeats it, after
@@ -1039,8 +1142,6 @@ export function createOutbox(
       // A verified observation ends the attempt even if its HTTP ACK never arrives.
       total(!closed && !latest ? "ok" : "error");
       if (closed) return;
-      if (latest && awaitsReceipt(latest.event))
-        onReceipt(latest.signed ?? latest.event, undefined);
       if (
         latest &&
         !latest.recovery &&
@@ -1058,6 +1159,13 @@ export function createOutbox(
             : publishing && !(error instanceof PublishRejected)
               ? "unknown"
               : failedDelivery(attempt));
+      // Only a failed attempt was refused; an echoed command stays unknown.
+      if (latest && awaitsReceipt(latest.event))
+        onReceipt(
+          latest.signed ?? latest.event,
+          undefined,
+          delivery === "failed" ? relayRefusal(error) : undefined,
+        );
       const message = error instanceof Error ? error.message : String(error);
       if (latest && delivery)
         saveStatus({
@@ -1138,11 +1246,13 @@ export function createOutbox(
       hold,
       waits,
       retiring = [],
+      fallback,
     }: {
       replacing?: string;
       hold?: (id: string) => Promise<void>;
       waits?: true;
       retiring?: readonly string[];
+      fallback?: MissingFolderFallback;
     } = {},
   ) {
     const retired = new Set(retiring);
@@ -1280,6 +1390,13 @@ export function createOutbox(
       ) as unknown as string[][],
       id,
     });
+    if (fallback) {
+      if (!addressesFallbackAgent(event, fallback))
+        throw new Error(
+          "The message does not address the folder fallback target",
+        );
+      folderFallback?.admit(event, fallback);
+    }
     const operation = Object.freeze({
       event,
       delivery: "sending" as const,
@@ -1287,6 +1404,7 @@ export function createOutbox(
       ...(active ? { guarded: true } : {}),
       ...(hold ? { held: true as const } : {}),
       ...(waits ? { waits } : {}),
+      ...(fallback ? { missingFolderFallback: fallback } : {}),
     });
     admit([...kept, operation], event.kind);
     if (active) admissionGates.set(event.id, active);
@@ -1361,6 +1479,9 @@ export function createOutbox(
     });
   }
   const outbox: Outbox = Object.freeze({
+    get turnFolderFallback() {
+      return folderFallback?.available() ? (true as const) : undefined;
+    },
     snapshot: () => finalSnapshot ?? snapshot,
     subscribe: (listener: () => void) => subscribe(listeners, listener),
     observeSend: (listener: SendObserver) => {
@@ -1605,7 +1726,15 @@ export function createOutbox(
       input: OutboxInput,
       recovery?: OutboxRecovery,
       active?: () => boolean,
-    ) => enqueue(input, recovery, active, { waits: true }).id,
+      options?: Readonly<{ missingFolderFallback: MissingFolderFallback }>,
+    ) => {
+      if (options === undefined)
+        return enqueue(input, recovery, active, { waits: true }).id;
+      if (!folderFallback?.available())
+        throw new Error("The agent's local folder fallback is unavailable");
+      const fallback = missingFolderFallback(options?.missingFolderFallback);
+      return enqueue(input, recovery, active, { waits: true, fallback }).id;
+    },
     async replace(input: OutboxInput, retired: readonly string[]) {
       const next = enqueue(input, undefined, undefined, { retiring: retired });
       await next.persisted;

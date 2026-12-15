@@ -152,6 +152,57 @@ resolves `{ status: "delivered" }`, which means handed to the agent, not
 finished, or `{ status: "dropped", reason }`. Older hosts omit the marker and
 deliver the wake without the guard; never send a wake to probe for support.
 
+### Queued agent messages
+
+For a quiet stream or forum post from an added tool, check both
+`client.queueMessage` and `ctx.agents.messageDelivery`. Older hosts and
+unsupported callers omit the capability. For example, a release plugin can
+queue a status post under the agent that ran its tool, even while the relay
+is slow.
+
+Call `queueMessage({ operationId, channel, root?, replyTo?, text, wake? })`.
+The caller must have locally verified posting permission. Use `root` for a
+thread and `replyTo` for a nested reply within that thread. Text can be up to
+32 KiB in UTF-8. The host saves that route and the optional recipient's
+agent key. It limits pending messages per account and community. When
+the queue is full, admission fails and the tool can try again later.
+The host rechecks posting permission at dispatch, backs off after
+temporary failures, and reuses the same signed event on recovery.
+The host returns after the local journal commits. Reuse the same ID for a
+retry. It belongs to this plugin, community, account and calling agent.
+Changing any part of the intent under the same ID fails.
+
+In background work, use `messageDelivery.status(caller, operationId)` to get
+`queued`, `confirmed`, `refused` or `unknown`. A queued post can already
+have reached the relay. After an uncertain attempt, the host checks the
+exact event ID before replay. An unknown receipt with an event ID means
+replay stopped and delivery is unresolved. An unknown receipt with no event ID
+means no receipt was found. A saved wake is dropped when the post is
+refused or ends in terminal uncertainty. Keep the operation ID to recover
+the result.
+
+For a post with a saved wake recipient, store your wake policy context
+before admission so you can rebuild the guard after a restart. Call
+`messageDelivery.wake(caller, operationId, recipient, wake, { current, signal? })`
+in the background. The wake must match the saved recipient, channel and
+`replyTo ?? root`. Use `topLevel: true` for a channel post. The host checks the
+post's confirmation, commits a single wake claim and applies the guarded
+wake rules above. Read the separate `wakeStatus` from the receipt. A crash
+during wake handoff can leave it `unknown`. Further calls leave that claim
+in place.
+
+If `messageDelivery.supportsPendingGuard === true`, `current()` may return
+`"pending"` while the plugin refreshes the proof it needs for this route.
+When the guard stops the wake before handoff, the host restores the receipt's
+`wakeStatus` to `pending`. The plugin can then refresh the proof and request
+the wake with the same operation ID. The host can also retry when its route
+proof is pending, the same session reconnects with the same authority, or
+the recipient has no room for the wake. Return `false` if the saved route or
+recipient is no longer valid. A guard failure or an unknown handoff does not
+release the claim. Serialize wake attempts for the same operation across
+plugin instances so one attempt cannot read another's in-flight receipt as
+a final result.
+
 Three markers on `ctx.agents` describe session routing, where a router from
 `registerSessionRouter` decides which conversation session answers a mention
 of a local agent that its `matches` accepts:
@@ -545,6 +596,42 @@ reaches the limit stays unconfirmed, because its earlier attempt may have
 arrived; after the limit, `retry` is an ordinary send. Older hosts omit
 `sendWaiting`.
 
+Check `outbox.turnFolderFallback === true` before passing a fourth argument
+to `sendWaiting` for a one-off owner message whose conversation may have lost
+its assigned folder:
+
+```ts
+const { outbox } = ctx.relay.snapshot().session;
+if (outbox?.turnFolderFallback === true && outbox.sendWaiting) {
+  const id = outbox.sendWaiting(input, recovery, active, {
+    missingFolderFallback: { agent, conversation: { channelId, root } },
+  });
+}
+```
+
+Pass the exact local agent membership key and the harness's conversation.
+Omit `root` for a session that works in the whole channel. The message must
+be from the agent's owner, name the agent in its recipients and have access
+to the channel. The host checks those rules on local admission and applies
+the ordinary publication and runner checks. The option follows the message
+ID through device-local outbox retry and turn resume. Use a new opted-in send
+for a new message ID. Other devices and older hosts use ordinary execution.
+
+With an existing assigned folder, Codex uses the usual conversation session.
+Only confirmed absence lets the opted-in message start a fresh Codex session
+in the agent's verified workspace. The original folder assignment and session
+stay available. An opted-in message starts its own turn, so the workspace
+choice cannot apply to a message that steers it. For example, an incident
+plugin can collect evidence after a checkout expires.
+
+Read `errorCode` on the message's local work row for path-free startup
+failures. `assigned-folder-unavailable` means the host could not verify the
+assigned folder. `fallback-workspace-unavailable` means it could not verify
+the agent workspace. `folder-fallback-target-changed` means admission selected
+a different session. `fallback-session-unavailable` means the opted-in turn
+could not start. When the marker is absent, leave actions that require this
+option pending or show the operator how to restore the assigned folder.
+
 ### Customize a thread-title gutter mark
 
 On hosts with `ctx.conversation.registerGutterMark`, a plugin can supply a kind
@@ -884,6 +971,21 @@ cards. An attachment renderer for them can set `rail: true` too: the host
 gives its card the slot and passes `size: "small"` there, and the rules above
 apply. Photos and videos stay out of the rail, above it. Like `SmallCard`,
 this needs Buzz 1.0.16, so set `"minBuzzVersion": "1.0.16"`.
+
+A renderer that draws the host's `FileCard` and passes `onPreview` can add one
+button before Download with `action`, such as Copy for a text file or Show
+files for an archive. The host draws it like Download, and both show on hover
+or keyboard focus. `label` is the button's name and tooltip. For a copy, pass
+`copy` returning the text, and the host writes it and confirms it as every
+copy button does. Otherwise pass `onClick`:
+
+```tsx
+<FileCard {...props} action={{ label: "Copy text", icon: <CopyIcon />, copy: () => text }} />
+<FileCard {...props} action={{ label: "Show files", icon: <FolderIcon />, onClick: showFiles }} />
+```
+
+Check `FileCard.supportsAction` first; a host without it ignores `action`, so
+leave whatever it would replace in your panel.
 
 `ctx.conversation.ui.SmallCard` follows all of these, so drawing it is the
 simplest way to opt in. Pass it `url`, `open` and `dismiss` from your props,

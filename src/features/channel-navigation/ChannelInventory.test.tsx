@@ -1518,6 +1518,29 @@ it.each([
   },
 );
 
+it("copies the Bestie title from the shared header actions", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+  const dm = { id: "dm", name: "Stored DM name", channelType: "dm" } as const;
+  const h = fixture(undefined, "ready", [dm]);
+  render(
+    h.view(
+      dm.id,
+      <ChannelHeaderMenu
+        channel={dm}
+        copyName="Guide"
+        session={h.session}
+        trigger={createRef<HTMLButtonElement>()}
+        openDetails={() => {}}
+      />,
+    ),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Channel actions" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Copy name" }));
+  expect(await screen.findByText("Name copied.")).toBeVisible();
+  expect(writeText).toHaveBeenCalledWith("Guide");
+});
+
 it("offers DMs a Move conversation menu and relocates them into a saved group", async () => {
   const saved: SidebarPreferences = {
     sections: [{ id: "work", name: "Work", order: 0 }],

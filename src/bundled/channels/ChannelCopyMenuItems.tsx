@@ -71,9 +71,11 @@ function CopyMenuItem({
 
 export function ChannelCopyMenuItems({
   channel,
+  name = channel.name,
   communityOrigin,
 }: {
   channel: { id: string; name: string };
+  name?: string | undefined;
   communityOrigin?: string | undefined;
 }) {
   return (
@@ -82,7 +84,7 @@ export function ChannelCopyMenuItems({
         channelId={channel.id}
         communityOrigin={communityOrigin}
       />
-      <ChannelCopyNameMenuItem name={channel.name} />
+      <ChannelCopyNameMenuItem name={name} />
     </>
   );
 }

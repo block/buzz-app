@@ -2072,6 +2072,7 @@ export function ChannelInventory({
       <ChannelCopyMenuItems
         key="copy"
         channel={channel}
+        name={surface?.copyName}
         communityOrigin={splitPartition(queries.scope)?.communityOrigin}
       />,
     );
@@ -2445,6 +2446,7 @@ export function ChannelInventory({
           <ChannelCopyMenuItems
             key="copy"
             channel={channel}
+            name={surface?.copyName}
             communityOrigin={splitPartition(queries.scope)?.communityOrigin}
           />,
         ];

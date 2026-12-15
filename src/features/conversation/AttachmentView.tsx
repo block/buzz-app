@@ -8,44 +8,79 @@ import type {
 } from "./contracts";
 import { ContributionBoundary, contributionKey } from "./ContributionBoundary";
 import { WithTargetOpener } from "./opener";
-import { resolveMatch } from "../../plugins/contributions";
-import { RailSlot } from "../messages/LinkPreviews";
+import { type Contribution, resolveMatch } from "../../plugins/contributions";
+import type { Attachment } from "../relay/contracts";
+import { RailSlot } from "../messages/PreviewRail";
 
-export function AttachmentView({
-  registry,
-  fallback,
-  rail = false,
-  ...props
-}: Omit<AttachmentRendererProps, keyof TargetOpener | "size"> & {
+const noRenderers: readonly Contribution<AttachmentRenderer>[] = [];
+const noSubscribe = () => () => {};
+const noSnapshot = () => noRenderers;
+
+export function useAttachmentRenderers(
+  registry: ContributionReader<AttachmentRenderer> | undefined,
+) {
+  return useSyncExternalStore(
+    registry?.subscribe ?? noSubscribe,
+    registry?.snapshot ?? noSnapshot,
+    registry?.snapshot ?? noSnapshot,
+  );
+}
+
+/** The rail slot `attachment`'s card gets: small for the host's own card or a
+ * renderer that sets `rail`, none for a renderer that draws its own size. */
+export function attachmentSlot(
+  renderers: readonly Contribution<AttachmentRenderer>[],
+  attachment: Attachment,
+): "small" | undefined {
+  const entry = resolveMatch(renderers, attachment);
+  return !entry || entry.rail ? "small" : undefined;
+}
+
+type ViewProps = Omit<AttachmentRendererProps, keyof TargetOpener | "size"> & {
   registry: ContributionReader<AttachmentRenderer>;
   fallback: ReactNode;
-  /** Drawn in a preview rail, which slots the renderers that opt in. */
-  rail?: boolean;
-}) {
-  const entries = useSyncExternalStore(
-    registry.subscribe,
-    registry.snapshot,
-    registry.snapshot,
-  );
+};
+
+/** The card the renderer that claims the attachment draws, or `fallback`. A
+ * renderer that sets `rail` is told its slot when `slotted`. */
+export function AttachmentCard({
+  registry,
+  fallback,
+  slotted = false,
+  ...props
+}: ViewProps & { slotted?: boolean }) {
+  const entries = useAttachmentRenderers(registry);
   const entry = resolveMatch(entries, props.attachment);
   if (!entry) return fallback;
-  const slotted = rail && !!entry.rail;
-  const card = (
+  return (
     <ContributionBoundary key={contributionKey(entry)} fallback={fallback}>
       <WithTargetOpener
         component={entry.component}
-        props={slotted ? { ...props, size: "small" as const } : props}
+        props={
+          slotted && entry.rail ? { ...props, size: "small" as const } : props
+        }
         registry={registry}
         entry={entry}
       />
     </ContributionBoundary>
   );
-  // A block each in a rail, so a copied selection puts each card on its own line.
-  return slotted ? (
+}
+
+/** `AttachmentCard` for a host that draws it outside a preview rail. In a row
+ * of its own (`rail`), the renderers that opt in get the small slot. */
+export function AttachmentView({
+  rail = false,
+  ...props
+}: ViewProps & {
+  rail?: boolean;
+}) {
+  const entries = useAttachmentRenderers(props.registry);
+  const card = <AttachmentCard {...props} slotted={rail} />;
+  if (!rail || !resolveMatch(entries, props.attachment)) return card;
+  // A block each in a row, so a copied selection puts each card on its own line.
+  return attachmentSlot(entries, props.attachment) ? (
     <RailSlot>{card}</RailSlot>
-  ) : rail ? (
-    <div>{card}</div>
   ) : (
-    card
+    <div>{card}</div>
   );
 }

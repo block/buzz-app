@@ -613,6 +613,9 @@ export function subscribeRelayTraffic(
   /** A check a relay cooldown postponed: no probe's answer ends it. */
   let checkDelay: ReturnType<typeof setTimeout> | undefined;
   let answeredAt = 0;
+  /** When the outstanding probe was sent: its answer proves the socket only
+   * from then, so a probe sent before a sleep proves nothing after it. */
+  let probedAt = 0;
   let unresponsive: ((reason: string) => void) | undefined;
   // A policy close (1008) gets one fresh-evidence reconnect; only NIP-42
   // admission restores it, so a post-admission denial cannot loop.
@@ -963,6 +966,7 @@ export function subscribeRelayTraffic(
   function sendProbe() {
     if (probe) send(["CLOSE", probe]);
     probe = `probe-${++serial}`;
+    probedAt = Date.now();
     send(["REQ", probe, { kinds: [44100], "#p": [viewer], limit: 0 }]);
   }
   function recover() {
@@ -1973,7 +1977,7 @@ export function subscribeRelayTraffic(
           admission.pause(hint ? Math.min(Number(hint[1]), 86400) : 5);
         }
         probe = undefined;
-        answeredAt = Date.now();
+        answeredAt = probedAt;
         if (checkDeadline) {
           clearTimeout(checkDeadline);
           checkDeadline = undefined;
@@ -2743,8 +2747,14 @@ export function subscribeRelayTraffic(
     },
     check(network = false) {
       // A socket not yet admitted has its own deadline.
-      if (closed || !authenticated || checkDeadline || checkDelay) return;
-      if (!network && Date.now() - answeredAt < LIVE_CHECK_FRESH_MS) return;
+      if (closed || !authenticated || checkDelay) return;
+      // A check's probe sent before a sleep is replaced, not waited on.
+      if (checkDeadline) {
+        if (Date.now() - probedAt < LIVE_CHECK_TIMEOUT_MS) return;
+        clearTimeout(checkDeadline);
+        checkDeadline = undefined;
+      } else if (!network && Date.now() - answeredAt < LIVE_CHECK_FRESH_MS)
+        return;
       // A cooldown forbids the probe, not the doubt: the socket stays
       // unproven (`checking`) until the cooldown lets it ask.
       const delay = admission.delay();

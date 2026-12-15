@@ -1416,6 +1416,64 @@ it("replaces a socket that looks open but does not answer a wake check", async (
   expect(vi.getTimerCount()).toBe(0);
 });
 
+describe("a probe sent before a sleep", () => {
+  async function asleep() {
+    vi.useFakeTimers();
+    const h = setup(["a"]);
+    await h.first.auth();
+    for (const [, id] of h.first.requests())
+      await h.first.receive(["EOSE", id]);
+    h.first.silent = true;
+    return h;
+  }
+  const state = (h: ReturnType<typeof setup>) =>
+    h.callbacks.state.mock.lastCall?.[0];
+
+  it("is no fresh answer when it answers after the sleep", async () => {
+    const h = await asleep();
+    try {
+      // A minute of silence leaves a probe outstanding as the lid closes.
+      await vi.advanceTimersByTimeAsync(120_000);
+      const [earlier] = h.first.probes();
+      assert.exists(earlier);
+      vi.setSystemTime(Date.now() + 60_000);
+      await h.first.receive(["EOSE", earlier[1]]);
+      h.owner.check?.();
+      expect(h.first.probes()).toHaveLength(2);
+      expect(state(h)?.checking).toBe(true);
+      const latest = h.first.probes().at(-1);
+      assert.exists(latest);
+      await h.first.receive(["EOSE", latest[1]]);
+      expect(state(h)?.checking).toBeUndefined();
+    } finally {
+      h.owner.dispose();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("is replaced when a wake check finds it pending", async () => {
+    const h = await asleep();
+    try {
+      await vi.advanceTimersByTimeAsync(20_000);
+      h.owner.check?.();
+      const [earlier] = h.first.probes();
+      assert.exists(earlier);
+      vi.setSystemTime(Date.now() + 60_000);
+      h.owner.check?.();
+      expect(h.first.probes()).toHaveLength(2);
+      await h.first.receive(["EOSE", earlier[1]]);
+      expect(state(h)?.checking).toBe(true);
+      const latest = h.first.probes().at(-1);
+      assert.exists(latest);
+      await h.first.receive(["EOSE", latest[1]]);
+      expect(state(h)?.checking).toBeUndefined();
+    } finally {
+      h.owner.dispose();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
 it("keeps a cooldown's check waiting when an earlier probe answers", async () => {
   vi.useFakeTimers();
   const admission = createLiveAdmission();

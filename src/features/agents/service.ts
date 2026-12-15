@@ -8246,8 +8246,9 @@ export class AgentsService extends Service implements Agents {
   /** Sends each live socket a probe on the first call after a sleep. */
   private probeAfterSleep() {
     if (this.woke())
+      // A sleep can be shorter than the focus check's freshness window.
       for (const { binding } of this.bound.values())
-        binding?.session.checkLive();
+        binding?.session.checkLive(true);
   }
   /** The agent, while its community's session is live to run it in. */
   private ready(key: AgentKey) {

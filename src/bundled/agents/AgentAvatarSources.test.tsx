@@ -517,6 +517,32 @@ it("retires a slow pick's offer that lands under a newer upload's offer", async 
   expect(save()).toBeDisabled();
 });
 
+it("retires a slow pick's offer that lands after a newer upload's offer and a tab round trip", async () => {
+  const { user, setDraw } = setup();
+  const drawing = later();
+  setDraw(() => drawing.promise as Promise<Blob>);
+  vi.mocked(readAnimatedAvatarImage).mockResolvedValue("still-only");
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  await user.click(screen.getByRole("button", { name: /Red face/ }));
+  await user.click(screen.getByRole("tab", { name: "Gloopies" }));
+  await user.upload(
+    screen.getByLabelText("Upload an image"),
+    new File(["big"], "big.webp", { type: "image/webp" }),
+  );
+  expect(
+    await screen.findByRole("button", { name: "Use still from upload" }),
+  ).toBeEnabled();
+  // Leaving the tab drops the upload's offer, but the pick is still older.
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  drawing.resolve(bigWebp());
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "Red face" }),
+    ).toBeInTheDocument(),
+  );
+  expect(screen.queryByRole("button", { name: /^Use still/ })).toBeNull();
+});
+
 it("retires a pick's offer that lands with a newer upload's, before React shows either", async () => {
   const { user, save, setDraw } = setup();
   setDraw(async () => bigWebp());
@@ -638,9 +664,7 @@ it.each([
     expect(
       screen.getByRole("button", { name: "Red face" }),
     ).toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "Use still picture" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Use still/ })).toBeNull();
   },
 );
 

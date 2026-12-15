@@ -568,8 +568,9 @@ export function AgentAvatarPicker({
     showError(next);
   };
   // Counts uploads that are newer than any source render started before:
-  // each one whose still was taken, and each one that landed. Such a render
-  // landing over the cap is retired instead of offering its still.
+  // each one that offered its still, whose still was taken, or that landed.
+  // Such a render landing over the cap is retired instead of offering its
+  // still.
   const newerUploads = useRef(0);
   const sourceStill =
     selection.kind === "source" ? selection.failed?.still : undefined;
@@ -915,7 +916,9 @@ export function AgentAvatarPicker({
       if (parts === "still-only") {
         kept.current = null;
         // The newest over-cap offer is this one: a source pick's goes, and
-        // so does every tab's kept one.
+        // so does every tab's kept one. A render still running stays older
+        // even once a tab change drops this offer.
+        newerUploads.current += 1;
         dropSourceStill();
         retireKeptStills();
         setError({ still: file });
@@ -1040,8 +1043,8 @@ export function AgentAvatarPicker({
     if (closed.current || !live().includes(entry)) return;
     // An offer landing under a newer upload's offer is retired at once, as
     // dropSourceStill retires one already shown: one offer at a time. So is
-    // one from before an upload that landed or whose still was taken. A
-    // render under the cap lands as usual.
+    // one from before an upload that offered its still, landed or had its
+    // still taken. A render under the cap lands as usual.
     if (
       outcome instanceof StillOnly &&
       (uploadStill.current || newerUploads.current !== uploadsBefore)

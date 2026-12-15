@@ -1206,6 +1206,9 @@ const PENDING_CANCEL_LIFETIME: Duration = Duration::from_secs(60);
 struct UploadState {
     active: HashMap<String, oneshot::Sender<()>>,
     pending: HashMap<String, Instant>,
+    /// The webview that started each owned upload, so its reload or close
+    /// ends only its own.
+    owners: HashMap<String, String>,
 }
 pub(crate) struct Uploads {
     state: std::sync::Mutex<UploadState>,
@@ -1249,8 +1252,36 @@ impl Uploads {
         Ok(Some(receiver))
     }
 
+    /// `start`, recording `owner` as the webview the upload belongs to.
+    fn start_owned(&self, id: &str, owner: &str) -> Result<Option<oneshot::Receiver<()>>> {
+        let started = self.start(id)?;
+        if started.is_some() {
+            self.lock().owners.insert(id.into(), owner.into());
+        }
+        Ok(started)
+    }
+
+    /// Cancels the running uploads `owner` started; returns their IDs.
+    fn cancel_owned(&self, owner: &str) -> Vec<String> {
+        let mut uploads = self.lock();
+        let ids: Vec<String> = uploads
+            .owners
+            .iter()
+            .filter(|(_, started)| started.as_str() == owner)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &ids {
+            uploads.owners.remove(id);
+            if let Some(sender) = uploads.active.remove(id) {
+                let _ = sender.send(());
+            }
+        }
+        ids
+    }
+
     fn cancel(&self, id: &str) {
         let mut uploads = self.lock();
+        uploads.owners.remove(id);
         if let Some(sender) = uploads.active.remove(id) {
             let _ = sender.send(());
             return;
@@ -1275,13 +1306,17 @@ impl Uploads {
     }
 
     pub(crate) fn cancel_all(&self) {
-        for (_, sender) in self.lock().active.drain() {
+        let mut uploads = self.lock();
+        uploads.owners.clear();
+        for (_, sender) in uploads.active.drain() {
             let _ = sender.send(());
         }
     }
 
     fn finish(&self, id: &str) {
-        self.lock().active.remove(id);
+        let mut uploads = self.lock();
+        uploads.active.remove(id);
+        uploads.owners.remove(id);
     }
 }
 
@@ -1297,14 +1332,16 @@ fn upload_id(value: Option<&str>) -> Result<&str> {
 /// Allocate only host-owned storage; callers never supply filesystem paths.
 #[tauri::command]
 pub(crate) async fn relay_upload_begin<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
     app: tauri::AppHandle<R>,
     id: String,
     size: usize,
 ) -> Result<()> {
     use tauri::Manager as _;
+    let owner = webview.label().to_owned();
     tauri::async_runtime::spawn_blocking(move || {
         app.state::<Spools>()
-            .begin(&app.state::<Uploads>(), &id, size)
+            .begin(&app.state::<Uploads>(), &id, size, &owner)
     })
     .await
     .map_err(|_| "Upload receiving could not complete")?

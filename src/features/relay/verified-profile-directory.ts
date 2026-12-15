@@ -38,7 +38,7 @@ export function createVerifiedProfileDirectory(
   const heads = new ByteLru<RelayEvent>(
     limit,
     limit * PROFILE_ENTRY_BYTES,
-    observed,
+    (subject) => !!observed?.(subject) || !!kept?.(subject),
   );
   // Least recently ensured first.
   const wanted = new Set<string>();

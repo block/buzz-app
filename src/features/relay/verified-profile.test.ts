@@ -1224,32 +1224,38 @@ it("gives a full page of new subjects its own batch, leaving partial batches liv
   }
 });
 
-it("keeps live syncs within the pool after a large shrink", async () => {
-  const keys = Array.from({ length: 10_240 + 8 * 128 }, (_, index) =>
+it("keeps live syncs within twice the base pages, and within the pool after a large shrink", async () => {
+  const keys = Array.from({ length: 10_240 + 16 * 128 }, (_, index) =>
     index.toString(16).padStart(64, "0"),
   );
-  // One protected subject per batch keeps every old batch live after the shrink.
-  const h = harness(
-    undefined,
-    authority,
-    undefined,
-    (subject) => keys.indexOf(subject) % 128 === 0,
-  );
-  const live = () => h.subscriptions.filter((item) => !item.stopped).length;
-  try {
-    h.directory.resize(10_240);
-    h.directory.ensure(keys.slice(0, 10_240));
-    await Promise.resolve();
-    h.directory.resize(PROFILE_CACHE_BASE);
-    await Promise.resolve();
-    for (let start = 10_240; start < keys.length; start += 128) {
-      h.directory.ensure(keys.slice(start, start + 128));
+  // One protected subject per batch keeps every old batch live as waves
+  // evict the rest.
+  const kept = new Set(keys.filter((_, index) => index % 128 === 0));
+  const run = async (size: number, cap: number) => {
+    const h = harness(undefined, authority, undefined, (subject) =>
+      kept.has(subject),
+    );
+    const live = () => h.subscriptions.filter((item) => !item.stopped).length;
+    try {
+      h.directory.resize(size);
+      h.directory.ensure(keys.slice(0, size));
       await Promise.resolve();
-      expect(live()).toBeLessThanOrEqual(VERIFIED_PROFILE_MAX_SYNCS);
+      h.directory.resize(PROFILE_CACHE_BASE);
+      await Promise.resolve();
+      for (let start = size; start < size + 12 * 128; start += 128) {
+        h.directory.ensure(keys.slice(start, start + 128));
+        await Promise.resolve();
+        expect(live()).toBeLessThanOrEqual(cap);
+      }
+    } finally {
+      h.directory.dispose();
     }
-  } finally {
-    h.directory.dispose();
-  }
+  };
+  await run(
+    PROFILE_CACHE_BASE,
+    (2 * PROFILE_CACHE_BASE) / VERIFIED_PROFILE_BATCH,
+  );
+  await run(10_240, VERIFIED_PROFILE_MAX_SYNCS);
 });
 
 it.each([

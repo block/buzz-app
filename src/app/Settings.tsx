@@ -1,3 +1,5 @@
+import { MobileSettings } from "../features/pairing/MobileApp";
+import { builderlabPhone } from "../features/identity/builderlab-account";
 import type {
   AdminAccessReader,
   AdminAccessState,
@@ -98,6 +100,8 @@ import {
   pluginToggleDisabled,
   restrictedPlugin,
 } from "./plugin-rules";
+import { MarketplaceMediaCarousel } from "./MarketplaceDemo";
+import { bundledPluginScreenshots } from "../bundled/screenshots";
 import { bundledReadmes } from "../bundled/readmes";
 import { bundledIcons } from "../bundled/icons";
 import type { Identity } from "../features/identity/service";
@@ -127,6 +131,7 @@ import { UpdateSettings } from "../features/updates/UpdateSettings";
 import { CommunityDepartureSettings } from "./CommunityDepartureSettings";
 import {
   developerMode,
+  mobileSection,
   settingsSections,
   type SettingsSection,
 } from "./settings-sections";
@@ -592,6 +597,15 @@ function PluginDetails({
             : accessReason}
         </p>
       )}
+      {plugin.source === "bundled" && (
+        <MarketplaceMediaCarousel
+          key={plugin.manifest.id}
+          listing={{
+            name: plugin.manifest.name,
+            screenshots: bundledPluginScreenshots(plugin.manifest.id),
+          }}
+        />
+      )}
       {readme && (
         <section
           className={styles.pluginAsideSection}
@@ -790,6 +804,10 @@ export function Settings({
     departure?.viewer === client.viewer
       ? (departure?.community ?? selectedCommunity)
       : selectedCommunity;
+  const phone = useMemo(
+    () => builderlabIdentity && builderlabPhone(builderlabIdentity, identity),
+    [builderlabIdentity, identity],
+  );
   const { groups, sections, defaultSection } = useMemo(
     () => settingsSections(contributed, departureCommunity),
     [contributed, departureCommunity],
@@ -1671,6 +1689,13 @@ export function Settings({
               />
             )}
           </div>
+        )}
+        {selected === mobileSection.id && (
+          <MobileSettings
+            communities={communities}
+            federatedIdentity={builderlabIdentity}
+            phone={phone}
+          />
         )}
         {selected === "identity" && (
           <IdentitySettings

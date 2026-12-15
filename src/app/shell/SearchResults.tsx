@@ -2466,6 +2466,7 @@ export function SearchResults({
         authorId: message.workflowOwnerId ?? message.authorId,
         text,
         mentioned: message.mentioned,
+        threadRootId: message.threadRootId,
       },
       detail: `${names.get(message.channelId) ?? channel?.name ?? "Conversation"} · ${message.workflowOwnerId ? workflowLabel(name) : name} · ${formatItemTimestamp(message.createdAt)}`,
       detailIcon: channel && channelIcon(channel),

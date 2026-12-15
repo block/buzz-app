@@ -496,6 +496,33 @@ it("shows a failed upload's alert beside a source's still offer, until a newer o
   expect(save()).toBeDisabled();
 });
 
+it("retires a slow pick's offer that lands under a newer upload's offer", async () => {
+  const { user, save, setDraw } = setup();
+  const drawing = later();
+  setDraw(() => drawing.promise as Promise<Blob>);
+  vi.mocked(readAnimatedAvatarImage).mockResolvedValue("still-only");
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  await user.click(screen.getByRole("button", { name: /Red face/ }));
+  await user.upload(
+    screen.getByLabelText("Upload an image"),
+    new File(["big"], "big.webp", { type: "image/webp" }),
+  );
+  expect(
+    await screen.findByRole("button", { name: "Use still picture" }),
+  ).toBeEnabled();
+  // The pick lands after the upload's offer shows: it is older, so it goes.
+  drawing.resolve(bigWebp());
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "Red face" }),
+    ).toBeInTheDocument(),
+  );
+  expect(
+    screen.getAllByRole("button", { name: "Use still picture" }),
+  ).toHaveLength(1);
+  expect(save()).toBeDisabled();
+});
+
 it.each(["pick, then upload", "upload, then pick"] as const)(
   "offers only the newest over-cap still: %s",
   async (order) => {

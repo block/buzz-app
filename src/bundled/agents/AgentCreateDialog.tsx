@@ -471,8 +471,15 @@ export function AgentCreateDialog({
   const liveCommunity = useRef(community);
   liveCommunity.current = community;
   const shownAvatar = effectiveAvatar(avatar, avatarSources);
-  // A source's still being made holds Create until it lands.
-  const avatarWaiting = avatarBusy || avatarPreparing(shownAvatar);
+  // A source's still being made holds Create until it lands; a pick whose
+  // still failed left nothing to create with until another is chosen.
+  const avatarWaiting =
+    avatarBusy ||
+    avatarPreparing(shownAvatar) ||
+    (shownAvatar.kind === "source" &&
+      !shownAvatar.render &&
+      !shownAvatar.attempt &&
+      !!shownAvatar.failed);
   const nameField = useRef<HTMLInputElement>(null);
   const proposalHeading = useRef<HTMLHeadingElement>(null);
   const createButton = useRef<HTMLButtonElement>(null);

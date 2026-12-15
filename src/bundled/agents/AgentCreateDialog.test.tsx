@@ -1484,6 +1484,59 @@ it("asks for a source's pick, then introduces and creates with it as an upload",
   );
 });
 
+it("holds Create while a source pick's still could not be made", async () => {
+  motion.reduced = true;
+  HTMLImageElement.prototype.decode = () => Promise.resolve();
+  const sources: readonly RegisteredAgentAvatarSource[] = [
+    Object.freeze({
+      id: "faces",
+      key: "buzz.faces/faces",
+      pluginId: "buzz.faces",
+      revision: "bundled",
+      title: "Faces",
+      icon: <svg />,
+      image: async () =>
+        new Blob(["RIFF\0\0\0\0WEBP", new Uint8Array(4 * 1024 * 1024)], {
+          type: "image/webp",
+        }),
+      component: ({ choose }) => (
+        <button type="button" onClick={() => choose("red")}>
+          Red face
+        </button>
+      ),
+    }),
+  ];
+  const agents = {
+    subscribe: () => () => {},
+    avatarSources: () => sources,
+    create: vi.fn(async () => made),
+  } as unknown as Agents & { create: ReturnType<typeof vi.fn> };
+  vi.mocked(readAnimatedAvatarImage).mockResolvedValueOnce("still-only");
+  vi.mocked(prepareAvatarStill).mockRejectedValueOnce(new Error("decode"));
+  render(
+    <AgentCreateDialog
+      agents={agents}
+      types={[echo]}
+      community="https://a.example"
+      onCreated={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+  const dialog = screen.getByRole("dialog", { name: "Create agent" });
+  const user = userEvent.setup();
+  await user.type(within(dialog).getByLabelText("Name"), "Nova");
+  await user.click(within(dialog).getByRole("tab", { name: "Faces" }));
+  await user.click(within(dialog).getByRole("button", { name: "Red face" }));
+  await user.click(
+    await within(dialog).findByRole("button", { name: "Use still picture" }),
+  );
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+    /didn't open/,
+  );
+  expect(createButton()).toBeDisabled();
+  expect(agents.create).not.toHaveBeenCalled();
+});
+
 it.each([
   ["goes", () => []],
   ["is replaced", (old: RegisteredAgentAvatarSource) => [{ ...old }]],

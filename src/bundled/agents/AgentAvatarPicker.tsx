@@ -560,6 +560,9 @@ export function AgentAvatarPicker({
   const [error, setError] = useState<
     string | { file: File; retry(): void } | { still: File }
   >("");
+  // An upload's over-cap offer is newer than any source render still running.
+  const uploadStill = useRef(false);
+  uploadStill.current = typeof error === "object" && "still" in error;
   const sourceStill =
     selection.kind === "source" ? selection.failed?.still : undefined;
   const sourceAlert =
@@ -1003,6 +1006,15 @@ export function AgentAvatarPicker({
     // A render from a source the registry has dropped lands nowhere, even
     // before React shows the source gone.
     if (closed.current || !live().includes(entry)) return;
+    // An offer landing under a newer upload's offer is retired at once, as
+    // dropSourceStill retires one already shown: one offer at a time.
+    if (outcome instanceof StillOnly && uploadStill.current) {
+      if (sourcePicks.current.get(entry)?.render === render)
+        sourcePicks.current.delete(entry);
+      const now = latest.current;
+      if (now.kind === "source" && now.render === render) clearPick(now);
+      return;
+    }
     const settle = (pick: SourceSelection): SourceSelection => {
       const { preparing: _preparing, ...landed } = pick;
       // A still that failed leaves nothing to show or save: the tab is

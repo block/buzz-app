@@ -338,6 +338,26 @@ test("uploads an animated PNG as its default image, with no frames left", async 
   await expect
     .poll(() => page.evaluate(() => window.sentAvatars.length))
     .toBe(1);
+  // The preview shows the flattened still too: its own file has no frames,
+  // so it can't play the blue one.
+  const preview = page.getByRole("img", { name: "Avatar preview" });
+  await expect(preview).toHaveAttribute("src", /^blob:/);
+  const shown = Buffer.from(
+    await preview.evaluate(
+      (image) =>
+        new Promise((resolve) => {
+          // The page's fetch only answers the media host.
+          const request = new XMLHttpRequest();
+          request.responseType = "arraybuffer";
+          request.onload = () =>
+            resolve(Array.from(new Uint8Array(request.response)));
+          request.open("GET", image.src);
+          request.send();
+        }),
+    ),
+  );
+  expect(shown.subarray(1, 4).toString("latin1")).toBe("PNG");
+  expect(shown.includes("acTL")).toBe(false);
   const sent = Buffer.from(await page.evaluate(() => window.sentAvatars[0]));
   expect(sent.subarray(1, 4).toString("latin1")).toBe("PNG");
   expect(sent.includes("acTL")).toBe(false);

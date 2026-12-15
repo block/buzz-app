@@ -147,6 +147,47 @@ test("text pasted or replaced right after a selected name starts a new word and 
   }
 });
 
+// Native Delete and Backspace around the space the composer keeps after a chip.
+test("Delete and Backspace step past the space after a selected name", async ({
+  page,
+}) => {
+  await page.goto("/tests/fixtures/mentions.html");
+  const first = await page.evaluate(() => window.mentionFixture.first);
+  const input = page.getByRole("textbox", { name: "Message #General" });
+  await page
+    .getByRole("button", { name: "Mention a member", exact: true })
+    .click();
+  await page
+    .getByRole("button")
+    .and(page.locator(`[data-mention-choice="${first}"]`))
+    .click();
+  await expect(input).toHaveJSProperty("value", "@Honey ");
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await expect(input).toBeFocused();
+  await page.keyboard.insertText("help");
+  // Delete at the chip's edge keeps the space and moves on into the word.
+  await input.evaluate((e) => e.setSelectionRange(6, 6));
+  await page.keyboard.press("Delete");
+  await page.keyboard.press("Delete");
+  await expect(input).toHaveJSProperty("value", "@Honey elp");
+  // Backspace after the space keeps it and moves on to the chip.
+  await input.evaluate((e) => e.setSelectionRange(7, 7));
+  await page.keyboard.press("Backspace");
+  await expect(input).toHaveJSProperty("value", "@Honey elp");
+  await expect(input).toHaveJSProperty("selectionStart", 6);
+  await page
+    .getByRole("button", { name: "Send message", exact: true })
+    .click();
+  await expect
+    .poll(() => page.evaluate(() => window.mentionFixture.publications.length))
+    .toBe(1);
+  const event = await page.evaluate(
+    () => window.mentionFixture.publications[0],
+  );
+  expect(event.content).toBe("@Honey elp");
+  expect(event.tags.filter(([tag]) => tag === "p")).toEqual([["p", first]]);
+});
+
 // Native contenteditable selection and React's no-op render boundary need a browser.
 test("typing after an unchanged agent prefill does not consume a stale caret command", async ({
   page,

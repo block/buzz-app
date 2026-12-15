@@ -1087,11 +1087,20 @@ export function EditableInput({
             tr.mapping.map(token.to),
             composerSchema.text(" ", token.node.marks),
           );
-        // A caret left at the chip's edge, as Backspace over the space leaves
-        // it, stays before the restored space, so the next Backspace reaches
-        // the chip.
+        // Backspace over the space leaves the caret at the chip's edge. It
+        // stays before the restored space, so the next Backspace reaches the
+        // chip; a forward Delete there moves on past the space instead.
+        const caret = old.selection.from;
+        const backward =
+          old.selection.empty &&
+          caret > 1 &&
+          !!old.doc.resolve(caret - 1).nodeBefore?.attrs.recipient &&
+          old.doc.textBetween(caret - 1, caret) === " ";
         const edge = joined.find(
-          (token) => state.selection.empty && state.selection.from === token.to,
+          (token) =>
+            backward &&
+            state.selection.empty &&
+            state.selection.from === token.to,
         );
         if (edge)
           tr.setSelection(

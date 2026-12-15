@@ -202,6 +202,9 @@
   display: flex;
   margin-top: 0;
 }
+.avatarBrowser[data-fill] .dockSurface[hidden] {
+  display: none;
+}
 .avatarBrowser[data-fill] .avatarDock {
   flex: 1;
   align-items: stretch;

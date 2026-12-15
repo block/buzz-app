@@ -1098,7 +1098,8 @@ export function AgentAvatarPicker({
           }}
         />
         <div className={styles.avatarBrowser} data-fill={fill || undefined}>
-          <div className={styles.avatarStage} hidden={fill}>
+          {/* An upload shows its progress and Cancel, even from a fill tab. */}
+          <div className={styles.avatarStage} hidden={fill && !uploading}>
             <div ref={center} className={styles.avatarSelected}>
               {uploading ? (
                 <div className={styles.avatarUploading}>
@@ -1264,7 +1265,11 @@ export function AgentAvatarPicker({
               )}
             </div>
           </div>
-          <div ref={dockSurface} className={styles.dockSurface}>
+          <div
+            ref={dockSurface}
+            className={styles.dockSurface}
+            hidden={fill && !!uploading}
+          >
             {!fill && (
               <div
                 ref={filmCorners}

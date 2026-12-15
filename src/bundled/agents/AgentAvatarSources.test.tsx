@@ -350,6 +350,26 @@ it("keeps a failed upload's alert when a source's render lands after it", async 
   expect(screen.getByRole("alert")).toHaveTextContent("Upload failed");
 });
 
+it("keeps an upload's progress and Cancel in view on a fill source's tab", async () => {
+  const { source, setSources, user } = setup();
+  setSources([Object.freeze({ ...source, layout: "fill" as const })]);
+  let signal: AbortSignal | undefined;
+  vi.mocked(uploadAvatar).mockImplementationOnce((_file, _community, next) => {
+    signal = next;
+    return new Promise(() => {});
+  });
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  await user.upload(
+    screen.getByLabelText("Upload an image"),
+    new File(["image"], "image.png", { type: "image/png" }),
+  );
+  expect(
+    await screen.findByRole("progressbar", { name: "Uploading image" }),
+  ).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Cancel upload" }));
+  expect(signal?.aborted).toBe(true);
+});
+
 it("shows a failed pick's alert only while that pick is selected", async () => {
   const { user, setDraw } = setup();
   setDraw(async () => {

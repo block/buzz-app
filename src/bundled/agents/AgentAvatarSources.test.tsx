@@ -811,6 +811,15 @@ it("rejects a pick the avatar previews could not show", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent("over 380 KiB");
 });
 
+it("refuses an oversized data URL by its length, before reading it", async () => {
+  const { user, choose, setDraw } = setup();
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  setDraw(async () => `data:image/gif;base64,${"A".repeat(14 * 1024 * 1024)}`);
+  choose("huge");
+  expect(await screen.findByRole("alert")).toHaveTextContent("over 380 KiB");
+  expect(readAnimatedAvatarImage).not.toHaveBeenCalled();
+});
+
 it("starts a same-id replacement empty, even after a failed Save", async () => {
   const { user, save, setSources, source } = setup();
   vi.mocked(uploadAvatar).mockRejectedValueOnce(new Error("Upload failed"));

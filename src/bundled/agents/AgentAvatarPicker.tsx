@@ -1,6 +1,7 @@
 import { decodeBase64 } from "../../shared/base64";
 import { FfmpegInstall } from "../../features/messages/FfmpegInstall";
 import { UploadError } from "../../features/relay/attachments";
+import { mediaByteLimit } from "../../features/relay/attachment-limits";
 import { useMediaCorners } from "../../features/messages/use-media-corners";
 import { animatedImage } from "../../features/messages/prepare-attachment";
 import { AgentAvatarBackdrop } from "./AgentAvatarBackdrop";
@@ -216,6 +217,7 @@ export const PICK_WAIT_MS = 8_000;
 const reasonText = (reason: unknown, fallback: string) =>
   reason instanceof Error && reason.message.trim() ? reason.message : fallback;
 const sourceImage = /^data:(image\/(?:png|jpeg|gif|webp));base64,(.*)$/;
+const sourceHead = /^data:(image\/(?:png|jpeg|gif|webp));base64,/;
 const dataUrl = (image: Blob) =>
   new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
@@ -223,10 +225,18 @@ const dataUrl = (image: Blob) =>
     reader.onerror = () => reject(reader.error);
     reader.readAsDataURL(image);
   });
-/** A source's data URL as the Blob it holds. */
+/** A source's data URL as the Blob it holds, refused by its header and
+ * length before any decoding. Only a GIF or WebP may animate, and so be
+ * over the cap its still obeys. */
 const dataBlob = (image: string) => {
-  const [, type, base64] = sourceImage.exec(image) ?? [];
-  if (!type || !base64) throw new Error(pickError);
+  const [head, type] = sourceHead.exec(image.slice(0, 40)) ?? [];
+  if (!head || !type) throw new Error(pickError);
+  const animates = type === "image/gif" || type === "image/webp";
+  const limit = animates ? mediaByteLimit(type) : maxPickBytes;
+  if (image.length - head.length > Math.ceil(limit / 3) * 4)
+    throw new Error(pickSizeError);
+  const [, , base64] = sourceImage.exec(image) ?? [];
+  if (!base64) throw new Error(pickError);
   return new Blob([decodeBase64(base64)], { type });
 };
 /** A source's pick as a preview every avatar surface displays and the file

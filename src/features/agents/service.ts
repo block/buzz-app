@@ -2,6 +2,7 @@ import { createAgentWorkspaces } from "./agent-workspaces";
 import { connectExternalAgent } from "./external-bridge";
 import { MODEL_FIELDS, resolveModelRoute, routable } from "./model-routing";
 import { hasMember } from "../relay/membership";
+import { wakeGap } from "../relay/wake-gap";
 import { followUpQueue } from "../messages/follow-up-queue";
 import type {
   AgentModelSettingsContext,
@@ -187,7 +188,13 @@ import { ownerChoices } from "./prompt-sections";
 import { migrateAgentStorage } from "./migrate-storage";
 import { migrateWatchFilters } from "./migrate-filter";
 import { migrateWatchKeywords } from "./migrate-keywords";
-import { agentStorage, executionStorage, type AgentStore } from "./state";
+import {
+  agentPageRecovered,
+  agentStorage,
+  executionStorage,
+  type AgentStore,
+} from "./state";
+import { MentionListeners } from "./mention-listeners";
 import { Service, symbols, type Context } from "@deepseek-ai/cordis";
 import { npubEncode } from "nostr-tools/nip19";
 import { bytesToHex } from "nostr-tools/utils";
@@ -650,7 +657,12 @@ type Bound = {
   /** Whether its relay is reloading in place. */
   reloading?: true;
   /** Who its last session listened as, and since when. */
-  listened?: { viewer: string; scope: string; start: number };
+  listened?: {
+    viewer: string;
+    scope: string;
+    start: number;
+    mentionStart?: number;
+  };
 };
 /** A saved identity, which is the agent's membership in one community, with
  * that membership's key. */
@@ -976,6 +988,8 @@ export class AgentsService extends Service implements Agents {
   private state: AgentsSnapshot;
   /** By origin, so each agent listens in its own community, selected or not. */
   private bound = new Map<string, Bound>();
+  /** True on the first call after the machine slept. */
+  private woke = wakeGap();
   /** Agents whose community a reload made ready, with that session, until
    * their first wait sees its gateway access check answer or time out. */
   private reloaded = new Map<AgentKey, RelaySession>();
@@ -1086,6 +1100,7 @@ export class AgentsService extends Service implements Agents {
   private announcing = new Set<string>();
 
   private readonly protection: AgentProtectionService;
+  private readonly mentionListeners: MentionListeners | undefined;
   constructor(
     ctx: Context,
     private readonly communities: AgentCommunities,
@@ -1107,6 +1122,9 @@ export class AgentsService extends Service implements Agents {
     deviceSettings?: DeviceSettings,
   ) {
     super(ctx, "agents");
+    const recovered = agentPageRecovered();
+    if (recovered !== undefined)
+      this.mentionListeners = new MentionListeners(storage, recovered);
     this.sessionAdmissions = createSessionAdmissions(
       ctx,
       executionStorage(storage),
@@ -1220,6 +1238,7 @@ export class AgentsService extends Service implements Agents {
     /** The catch-up progress this program last read or saved. */
     let savedProgress: Checkpoints = {};
     const runners = new AgentRunners({
+      recoveringPage: agentPageRecovered() === true,
       placeMention: (agent, channel, event, signal) =>
         this.mentionPlacements.place(agent.key, channel, event, signal),
       mentionContext: (agent, channel, event) =>
@@ -1289,6 +1308,22 @@ export class AgentsService extends Service implements Agents {
       },
       ready: (key) => this.ready(key),
       reloading: (key) => this.reloading(key),
+      // Without a binding there is no discovery left to decide it.
+      known: (agent, channel) =>
+        !this.connectionOf(agent) || this.known(agent, channel),
+      online: (agent) => {
+        // A save or a turn ending can drain before the tick sees the sleep.
+        this.probeAfterSleep();
+        const live = this.connectionOf(agent)?.session.live.snapshot();
+        // Held only while the socket comes up or is checked: a final error
+        // runs the turn, which reports it.
+        return !(
+          live?.checking ||
+          live?.status === "connecting" ||
+          live?.status === "retrying"
+        );
+      },
+      recheck: (agent, channel, signal) => this.recheck(agent, channel, signal),
       settle: async (agent, signal, gateway) => {
         const reloading = this.reloading(agent.key);
         if (reloading)
@@ -2005,8 +2040,12 @@ export class AgentsService extends Service implements Agents {
       this.watch();
       void this.refresh();
       this.updateClassifier();
-      // Wakes each runner, which starts any timer that is due.
+      // Wakes each runner, which starts any timer that is due. After a sleep,
+      // each live socket must answer a probe first (`online`), whichever of
+      // this tick and the relay's own wake tick runs first.
+      this.woke = wakeGap();
       const tick = setInterval(() => {
+        this.probeAfterSleep();
         runnersOf(this).tick();
         this.reconnect();
         this.announce();
@@ -8627,6 +8666,86 @@ export class AgentsService extends Service implements Agents {
       (snapshot.status !== "error" || !!snapshot.retrying)
     );
   }
+  /** Asks the agent's live socket to prove itself now, even if a probe
+   * answered moments ago, and resolves once it is connected and answered, or
+   * rejects when `signal` aborts. Across an in-place reload it follows the
+   * replacement session, and waits until it knows the agent's membership of
+   * `channel`; with no session, and no reload to bring one, it rejects. */
+  private recheck(agent: Agent, channel: string, signal: AbortSignal) {
+    const relay = this.relayOf(agent);
+    return new Promise<void>((resolve, reject) => {
+      let session: RelaySession | undefined;
+      let stopLive: (() => void) | undefined;
+      let stopChannels: (() => void) | undefined;
+      let done = false;
+      const end = (settle: () => void) => {
+        if (done) return;
+        done = true;
+        stopLive?.();
+        stopChannels?.();
+        for (const stop of stops) stop?.();
+        signal.removeEventListener("abort", aborted);
+        settle();
+      };
+      const aborted = () => end(() => reject(signal.reason));
+      const update = () => {
+        const next = this.connectionOf(agent)?.session;
+        if (!next) {
+          if (!this.reloading(agent.key))
+            end(() => reject(new Error("No live session to recheck")));
+          return;
+        }
+        if (next !== session) {
+          stopLive?.();
+          stopChannels?.();
+          session = next;
+          // Subscribed first, so an answer that comes at once is not missed.
+          stopLive = next.live.subscribe(update);
+          stopChannels = next.channels.subscribeList(update, {
+            traffic: false,
+          });
+          next.checkLive(true);
+        }
+        // An update can beat the wake tick: a sleep since the socket proved
+        // itself sends it a fresh probe first.
+        this.probeAfterSleep();
+        const live = next.live.snapshot();
+        if (
+          live.status === "connected" &&
+          !live.checking &&
+          this.known(agent, channel)
+        )
+          end(resolve);
+        // A socket that ended for good will not prove itself.
+        else if (live.status === "error" || live.status === "unavailable")
+          end(() => reject(new Error("The live connection is down")));
+      };
+      // Runs after the community's own listener rebinds it; an agent's own
+      // connection is swapped through the service, not its old relay.
+      const stops = [this.subscribe(update), relay?.subscribe(update)];
+      if (signal.aborted) return aborted();
+      signal.addEventListener("abort", aborted, { once: true });
+      update();
+    });
+  }
+  /** Whether the agent's membership of `channel` is settled: a reload's
+   * channels are only cached until read again, and one absent from a list
+   * still loading, or read only in part, may yet arrive. */
+  private known(agent: Agent, channel: string) {
+    const event = { tags: [["h", channel]] };
+    if (this.member(agent, event) === undefined) return false;
+    if (this.channelOf(agent, event)) return true;
+    const list = this.connectionOf(agent)?.session.channels.list();
+    return list?.status === "ready" && list.coverage !== "partial";
+  }
+  /** Sends each live socket a probe on the first call after a sleep. */
+  private probeAfterSleep() {
+    if (!this.woke()) return;
+    // A sleep can be shorter than the focus check's freshness window.
+    for (const { binding } of this.bound.values())
+      binding?.session.checkLive(true);
+    for (const { session } of this.own?.values() ?? []) session.checkLive(true);
+  }
   /** The agent, while its community's session is live to run it in. */
   private ready(key: AgentKey) {
     const agent = this.agent(key);
@@ -8873,6 +8992,7 @@ export class AgentsService extends Service implements Agents {
     this.forgetReload(entry?.binding?.session);
     if (entry?.binding) this.stranded.delete(entry.binding.scope);
     this.bound.delete(origin);
+    this.mentionListeners?.forget(origin);
     this.listings.delete(origin);
     this.edits.delete(origin);
     entry?.stop();
@@ -8919,16 +9039,41 @@ export class AgentsService extends Service implements Agents {
       // A reload for the same viewer listens from where its last session
       // did, so replay and catch-up keep what was posted in between.
       const { listened } = entry;
-      const start =
+      const resumed =
         entry.reloading &&
         listened &&
         listened.viewer === live?.viewer &&
         listened.scope === live?.scope
-          ? listened.start
-          : Math.floor(Date.now() / 1000);
-      if (live)
-        entry.listened = { viewer: live.viewer, scope: live.scope, start };
-      const connection: Connection = { epoch: 0, start };
+          ? listened
+          : undefined;
+      const start = resumed?.start ?? Math.floor(Date.now() / 1000);
+      const mentionStart =
+        resumed?.mentionStart ??
+        (live &&
+          this.mentionListeners?.recover(
+            origin,
+            live.viewer,
+            live.scope,
+            start,
+          ));
+      if (live) {
+        entry.listened = {
+          viewer: live.viewer,
+          scope: live.scope,
+          start,
+          ...(mentionStart !== undefined && { mentionStart }),
+        };
+        this.mentionListeners?.remember(origin, {
+          viewer: live.viewer,
+          scope: live.scope,
+          start: mentionStart ?? start,
+        });
+      }
+      const connection: Connection = {
+        epoch: 0,
+        start,
+        ...(mentionStart !== undefined && { mentionStart }),
+      };
       entry.binding = live && {
         ...live,
         connection,
@@ -9058,6 +9203,7 @@ export class AgentsService extends Service implements Agents {
   ) {
     const { session } = live;
     let connected = session.live.snapshot().status === "connected";
+    let proven = connected && !session.live.snapshot().checking;
     const since = connection.start;
     if (connected) Object.assign(connection, { epoch: 1, since });
     const stopEvents = live.subscribeLive(
@@ -9077,6 +9223,10 @@ export class AgentsService extends Service implements Agents {
         void this.moveTeams(origin, true);
       }
       connected = now;
+      // Timers held while the socket was unproven start now, not next tick.
+      const wasProven = proven;
+      proven = now && !session.live.snapshot().checking;
+      if (proven && !wasProven) runnersOf(this).tick();
       runnersOf(this).catchUp(false);
     });
     // A roster the relay confirms decides the events held for it.

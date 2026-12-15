@@ -242,6 +242,8 @@ const sameKeys = (a?: readonly string[], b?: readonly string[]) =>
 /** Kinds that act on the rows they name with `e` tags: edits, deletions,
  * reactions and moderation. */
 const TARGETING_KINDS = new Set([40003, 5, 9005, 7, 39005]);
+const channelTagged = (event: RelayEvent) =>
+  event.tags.some(([name]) => name === "h");
 const DISCOVERY_LIMIT = 500;
 /** Channels one creator-proof filter names. Each has one creation, so a limit
  * of twice this, the relay's maximum, leaves room for strays; a filter that
@@ -5051,15 +5053,33 @@ export function createChannelStore(
   }
   /** The channel of each event that names only its target, such as a
    * deletion with no `h` tag, found from the rows held for that target. */
+  /** Each targeting event without an `h` tag, mapped to the channel that holds
+   * its target. A target can be another event of the same batch, in any order. */
   function targetedChannels(events: readonly RelayEvent[]) {
     const found = new Map<RelayEvent, string>();
-    for (const event of events) {
-      if (!TARGETING_KINDS.has(event.kind)) continue;
-      if (event.tags.some(([name]) => name === "h")) continue;
+    let unplaced = events.filter(
+      (event) => TARGETING_KINDS.has(event.kind) && !channelTagged(event),
+    );
+    if (!unplaced.length) return found;
+    const batch = new Map(
+      events.flatMap((event) => {
+        const channelId = event.tags.find(([name]) => name === "h")?.[1];
+        return channelId ? [[event.id, channelId] as const] : [];
+      }),
+    );
+    const place = (event: RelayEvent) => {
       const channelId = targetIds(event)
-        .map(heldChannelOf)
+        .map((id) => batch.get(id) ?? heldChannelOf(id))
         .find((id) => id !== undefined);
-      if (channelId) found.set(event, channelId);
+      if (!channelId) return false;
+      found.set(event, channelId);
+      batch.set(event.id, channelId);
+      return true;
+    };
+    for (let placed = true; placed; ) {
+      const left = unplaced.filter((event) => !place(event));
+      placed = left.length < unplaced.length;
+      unplaced = left;
     }
     return found;
   }

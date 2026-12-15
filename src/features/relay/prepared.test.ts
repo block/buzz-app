@@ -660,7 +660,17 @@ describe("a channel-less reaction and its removal", () => {
       await open("d");
       await open("b");
     };
-    return { store, live, reaction, removal, reactions, reopenB, inA, inB };
+    return {
+      store,
+      live,
+      reaction,
+      removal,
+      reactions,
+      open,
+      reopenB,
+      inA,
+      inB,
+    };
   }
   it("stays removed when its channel reopens", async () => {
     const t = await opened();
@@ -671,6 +681,18 @@ describe("a channel-less reaction and its removal", () => {
       t.live.receive([t.removal]);
       expect(t.reactions("b", t.inB)).toEqual([]);
       await t.reopenB();
+      expect(t.reactions("b", t.inB)).toEqual([]);
+    } finally {
+      t.store.dispose();
+    }
+  });
+  it("stays removed when it arrives with its removal in one batch", async () => {
+    const t = await opened();
+    try {
+      await t.open("c");
+      await t.open("d");
+      t.live.receive([t.removal, t.reaction]);
+      await t.open("b");
       expect(t.reactions("b", t.inB)).toEqual([]);
     } finally {
       t.store.dispose();

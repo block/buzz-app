@@ -75,6 +75,8 @@ export function useAvatarAnimation(
   const source = preview === animation ? undefined : preview;
   // A saved picture must also be the kind its name says.
   const type = saved?.type;
+  // Readiness is for this URL as this kind: a new expected kind checks again.
+  const key = `${type ?? ""} ${source}`;
   const [loaded, setLoaded] = useState<string>();
   useEffect(() => {
     if (!source) return;
@@ -131,7 +133,7 @@ export function useAvatarAnimation(
           stop();
           if (!plays) return;
           rememberLoadedImage(source);
-          setLoaded(source);
+          setLoaded(key);
           // Other mounts still waiting on it can play it now.
           for (const peer of [...peers]) peer();
         },
@@ -158,6 +160,6 @@ export function useAvatarAnimation(
       window.clearTimeout(timer);
       stop();
     };
-  }, [source, type]);
-  return loaded === source ? source : undefined;
+  }, [source, type, key]);
+  return loaded === key ? source : undefined;
 }

@@ -346,6 +346,27 @@ describe("an animated avatar", () => {
     expect(sources).toEqual([full(animation)]);
   });
 
+  it("stops playing when the same URL is next expected as another kind", async () => {
+    preloads(() => Promise.resolve());
+    const served = full(`${community}/media/${"9".repeat(64)}`);
+    vi.stubGlobal("fetch", async (url: string) =>
+      url === served
+        ? new Response(fixture("animated.gif"))
+        : Response.json({}),
+    );
+    const media = () => served;
+    const { result, rerender } = renderHook(
+      ({ saved }) => useAvatarAnimation(saved, community, media),
+      { initialProps: { saved: `${community}/media/${"9".repeat(64)}.gif` } },
+    );
+    await waitFor(() => expect(result.current).toBe(served));
+    // A GIF is not the WebP the new name says, so it stays still.
+    rerender({ saved: `${community}/media/${"9".repeat(64)}.webp` });
+    expect(result.current).toBeUndefined();
+    await act(() => new Promise((settled) => setTimeout(settled, 0)));
+    expect(result.current).toBeUndefined();
+  });
+
   it("keeps a saved GIF still after a failed download, then plays once a recovered connection serves it", async () => {
     const saved = `${community}/media/${"1".repeat(64)}.gif`;
     let online = false;

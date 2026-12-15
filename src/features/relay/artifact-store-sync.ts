@@ -30,7 +30,7 @@ type Group = {
   entries: Set<OpenArtifactCollection>;
   lifetime: AbortController;
   recovery: Recovery;
-  retireIfIdle(): void;
+  retireUnlessCapturing(): void;
   request(): void;
   wake(): void;
 };
@@ -90,7 +90,7 @@ export function provideArtifactStoreSync(
         entries: new Set(),
         lifetime,
         recovery: recentRecovery.get(key) ?? {},
-        retireIfIdle: () => retire(owned),
+        retireUnlessCapturing: () => retire(owned),
         request: () => {},
         wake: () => {},
       };
@@ -127,7 +127,7 @@ export function provideArtifactStoreSync(
         group.entries.delete(entry);
         if (!group.entries.size) {
           leaveQueue(group);
-          group.retireIfIdle();
+          group.retireUnlessCapturing();
         }
       },
       { once: true },
@@ -162,6 +162,7 @@ export function provideArtifactStoreSync(
     let notBefore = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let batch: AbortController | undefined;
+    let capturing = false;
     let deferredUntil = 0;
     const admitFullCapture = (rejected: boolean) => {
       if (!group.entries.size) return;
@@ -252,11 +253,16 @@ export function provideArtifactStoreSync(
       if (!reader) return;
       const entry = [...group.entries][0];
       if (!entry || entry.signal.aborted) return;
-      batch = new AbortController();
-      const signal = AbortSignal.any([group.lifetime.signal, batch.signal]);
-      // A close releases a queued turn. An admitted capture can finish and a
-      // reopen can join its sync group.
-      const releaseHandle = entry.retain();
+      const controller = new AbortController();
+      batch = controller;
+      const signal = AbortSignal.any([
+        group.lifetime.signal,
+        controller.signal,
+      ]);
+      const closeEntry = () => {
+        if (!capturing) controller.abort(entry.signal.reason);
+      };
+      entry.signal.addEventListener("abort", closeEntry, { once: true });
       running = (async () => {
         try {
           if (requested && canTryDelta()) {
@@ -272,7 +278,17 @@ export function provideArtifactStoreSync(
                   reportFailure: retry >= 3,
                   recovery: {
                     state: group.recovery,
-                    admit: admitFullCapture,
+                    admit(rejected) {
+                      const releaseTurn = admitFullCapture(rejected);
+                      if (!releaseTurn) return;
+                      capturing = true;
+                      const releaseHandle = entry.retain();
+                      return () => {
+                        releaseHandle();
+                        capturing = false;
+                        releaseTurn();
+                      };
+                    },
                   },
                 },
               );
@@ -290,7 +306,7 @@ export function provideArtifactStoreSync(
             0,
             ARTIFACT_INCREMENTAL_LIMITS.currentRows,
           );
-          if (ids.length && group.entries.size) {
+          if (ids.length && !entry.signal.aborted && !signal.aborted) {
             for (const id of ids) dirty.delete(id);
             try {
               await reconcileArtifactCurrent(
@@ -341,7 +357,7 @@ export function provideArtifactStoreSync(
             schedule(delay);
           }
         } finally {
-          releaseHandle();
+          entry.signal.removeEventListener("abort", closeEntry);
         }
       })().finally(() => {
         running = undefined;
@@ -352,8 +368,8 @@ export function provideArtifactStoreSync(
     }
     group.request = request;
     group.wake = pump;
-    group.retireIfIdle = () => {
-      if (!running) retire(group);
+    group.retireUnlessCapturing = () => {
+      if (!capturing) retire(group);
     };
     const repair = setInterval(request, REPAIR_MS);
     const update = () => {

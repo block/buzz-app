@@ -68,11 +68,14 @@ export class ArtifactStorageService extends Service implements ArtifactStorage {
     const controller = new AbortController();
     let unsubscribe: (() => void) | undefined;
     let removeEffect: (() => void) | undefined;
+    const subscriptions = new Set<() => void>();
     let holds = 0;
     const close = () => {
       if (controller.signal.aborted) return;
       controller.abort();
       unsubscribe?.();
+      for (const stop of subscriptions) stop();
+      subscriptions.clear();
       if (!holds) collection.close();
       removeEffect?.();
     };
@@ -100,6 +103,12 @@ export class ArtifactStorageService extends Service implements ArtifactStorage {
       valid();
       return result;
     };
+    const ownSubscription = (stop: () => void) => {
+      subscriptions.add(stop);
+      return () => {
+        if (subscriptions.delete(stop)) stop();
+      };
+    };
     const facade: ArtifactCollection = {
       scope: collection.scope,
       refreshError() {
@@ -124,11 +133,19 @@ export class ArtifactStorageService extends Service implements ArtifactStorage {
       },
       subscribe(listener) {
         valid();
-        return collection.subscribe(listener);
+        return ownSubscription(
+          collection.subscribe(() => {
+            if (!controller.signal.aborted) listener();
+          }),
+        );
       },
       subscribeChanges(listener) {
         valid();
-        return collection.subscribeChanges(listener);
+        return ownSubscription(
+          collection.subscribeChanges((change) => {
+            if (!controller.signal.aborted) listener(change);
+          }),
+        );
       },
       preferences: {
         get(id) {

@@ -155,6 +155,95 @@ it("coalesces collection repair and retires closed collections", async () => {
   expect(reconcileArtifactDelta).toHaveBeenCalledTimes(2);
 });
 
+it.each(["delta", "current"] as const)(
+  "cancels an ordinary %s read when the last handle closes",
+  async (read) => {
+    const actual = await vi.importActual<typeof import("./artifact-reconcile")>(
+      "./artifact-reconcile",
+    );
+    vi.mocked(reconcileArtifactDelta).mockImplementation(
+      actual.reconcileArtifactDelta,
+    );
+    vi.mocked(reconcileArtifactCurrent).mockImplementation(
+      actual.reconcileArtifactCurrent,
+    );
+    const page = { startedAt: "2026-10-21T12:00:00Z", changes: [] };
+    let receivedSignal: AbortSignal | undefined;
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const delta: ArtifactIncrementalReader["delta"] = async (
+      _query,
+      position,
+      signal,
+    ) => {
+      if (read === "delta" && !position.cursor) {
+        receivedSignal = signal;
+        await held;
+        return {
+          ...page,
+          overlapSeconds: 120,
+          nextCursor: "more",
+          checkpoint: null,
+        };
+      }
+      return {
+        ...page,
+        overlapSeconds: 120,
+        nextCursor: null,
+        checkpoint: "new",
+      };
+    };
+    const reader: ArtifactIncrementalReader = {
+      delta: vi.fn(delta),
+      async current(_query, _ids, signal) {
+        receivedSignal = signal;
+        await held;
+        return {
+          ...page,
+          changes: [{ type: "remove", artifactId: "task" }],
+        };
+      },
+    };
+    const h = setup(reader);
+    const completeRefresh = vi.fn(async () => {});
+    const { controller, collection } = h.add(1, {
+      checkpoint: async () =>
+        JSON.stringify({ protocol: "incremental-v1", checkpoint: "old" }),
+      beginRefresh: async (source: string) => ({ source, generation: "test" }),
+      get: async () => ({ record: { current: null } }),
+      completeRefresh,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    if (read === "current") {
+      h.confirmed(
+        eventDto(
+          signed(keypair(), {
+            kind: 45010,
+            content: "{}",
+            tags: [
+              ["type", "test.task"],
+              ["d", "task"],
+            ],
+          }),
+        ),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(completeRefresh).toHaveBeenCalledOnce();
+      completeRefresh.mockClear();
+    }
+    expect(receivedSignal?.aborted).toBe(false);
+    controller.abort();
+    expect(receivedSignal?.aborted).toBe(true);
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reader.delta).toHaveBeenCalledOnce();
+    expect(completeRefresh).not.toHaveBeenCalled();
+    expect(collection.applyBatch).not.toHaveBeenCalled();
+  },
+);
+
 it("hands off reset recovery in order and keeps an active capture through reopen", async () => {
   const actual = await vi.importActual<typeof import("./artifact-reconcile")>(
     "./artifact-reconcile",

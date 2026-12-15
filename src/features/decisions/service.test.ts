@@ -728,22 +728,28 @@ it("says decisions can be answered while a joined community's provider isn't wai
   join("wss://one.example", "wss://two.example");
   await flush();
   expect(seen).toEqual(["on 1"]);
+  // Without a community, `status()` is the best joined community's.
+  expect(service.status()).toBe("checking");
   // Checking and unconfirmed don't flap it; needs-setup withdraws it.
   status.set("unconfirmed");
   status.set("ready");
   await flush();
   expect(seen).toEqual(["on 1"]);
+  expect(service.status()).toBe("ready");
   status.set("needs-setup");
   await flush();
   expect(seen).toEqual(["on 1", "off"]);
+  expect(service.status()).toBe("needs-setup");
   // One community whose provider can answer is enough.
   status.set("ready");
   service.setBackend(DECISIONS_OFF, "wss://one.example");
   await flush();
   expect(seen).toEqual(["on 1", "off", "on 1"]);
+  expect(service.status()).toBe("ready");
   service.setBackend(DECISIONS_OFF, "wss://two.example");
   await flush();
   expect(seen).toEqual(["on 1", "off", "on 1", "off"]);
+  expect(service.status()).toBe("unavailable");
   service.setBackend("block.builderlab/builderlab", "wss://two.example");
   await flush();
   expect(seen).toEqual(["on 1", "off", "on 1", "off", "on 1"]);
@@ -790,6 +796,44 @@ it("restores a saved choice once its provider registers, and survives unreadable
   expect(other.service.backend()).toBe(DEFAULT_DECISION_PROVIDER);
   other.service.setBackend("b/main");
   expect(other.service.backend()).toBe("b/main");
+});
+
+it("keeps Off in effect when it can't be saved, says so, and saves it on a retry", async () => {
+  const ONE = "wss://one.example";
+  const storage = memory();
+  let refuse = true;
+  const failing = {
+    getItem: storage.getItem,
+    setItem(key: string, value: string) {
+      if (refuse) throw new Error("quota");
+      storage.setItem(key, value);
+    },
+    removeItem: storage.removeItem,
+  } as unknown as Storage;
+  const decide = vi.fn<DecisionProvider["decide"]>(async () => reply);
+  const { service, plugin } = setup(failing);
+  await plugin("buzz.typesafe", { id: "typesafe", decide });
+  const listener = vi.fn();
+  service.subscribe(listener);
+  service.setBackend(DECISIONS_OFF, ONE);
+  // In effect at once: nothing is sent from that community.
+  expect(service.chosenIn(ONE)).toBe(DECISIONS_OFF);
+  await expect(service.decide({ ...request, community: ONE })).resolves.toEqual(
+    expect.objectContaining({ outcome: "failed", reason: "unavailable" }),
+  );
+  expect(decide).not.toHaveBeenCalled();
+  expect(service.unsavedIn(ONE)).toBe(true);
+  expect(service.unsavedIn("wss://two.example")).toBe(false);
+  // A restart would lose it.
+  const restarted = setup(storage).service;
+  expect(restarted.chosenIn(ONE)).toBeUndefined();
+  // Choosing it again retries the save.
+  refuse = false;
+  listener.mockClear();
+  service.setBackend(DECISIONS_OFF, ONE);
+  expect(service.unsavedIn(ONE)).toBe(false);
+  expect(listener).toHaveBeenCalled();
+  expect(setup(storage).service.chosenIn(ONE)).toBe(DECISIONS_OFF);
 });
 
 it("checks requests before any provider sees them", async () => {

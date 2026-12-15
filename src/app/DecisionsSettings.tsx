@@ -24,6 +24,8 @@ import { SettingsGroup } from "../shared/design-system/ui/SettingsGroup";
 import { Select } from "../shared/design-system/ui/Select";
 import { PreferenceRow } from "../shared/design-system/ui/PreferenceRow";
 import { Avatar } from "../shared/design-system/ui/Avatar";
+import { Button } from "../shared/design-system/ui/Button";
+import { ToastNotice } from "../shared/design-system/ui/Toast";
 import type { Membership } from "../features/communities/service";
 import { communityDestination } from "../features/communities/destination";
 import { communityIcon } from "../features/communities/community-icon";
@@ -42,6 +44,10 @@ type CommunityState = Readonly<{
   /** The user chose Off here, rather than its provider being unavailable. */
   chosenOff: boolean;
   status: Status;
+  /** The choice in effect here, which `unsaved` retries saving. */
+  chosen: string;
+  /** That choice is in effect but wasn't saved: a restart would lose it. */
+  unsaved: boolean;
   /** Provider key -> whether it can be chosen here. */
   offered: Readonly<Record<string, boolean>>;
 }>;
@@ -70,7 +76,13 @@ export function DecisionsSettings({
 }: {
   decisions: Pick<
     DecisionsService,
-    "backend" | "status" | "subscribe" | "setBackend" | "providers" | "chosenIn"
+    | "backend"
+    | "status"
+    | "subscribe"
+    | "setBackend"
+    | "providers"
+    | "chosenIn"
+    | "unsavedIn"
   >;
   active(): boolean;
   onSection?: ((section: string) => void) | undefined;
@@ -113,6 +125,8 @@ export function DecisionsSettings({
               answering,
               chosenOff: decisions.chosenIn(url) === DECISIONS_OFF,
               status: decisions.status(url),
+              chosen: decisions.chosenIn(url) ?? "",
+              unsaved: decisions.unsavedIn(url),
               offered: Object.fromEntries(
                 registered.map((provider) => [
                   provider.key,
@@ -131,6 +145,17 @@ export function DecisionsSettings({
   const choose = (key: string, community: string) => {
     if (active()) decisions.setBackend(key, community);
   };
+  // Off that isn't saved would turn decisions back on after a restart, so
+  // say so until a retry saves it.
+  const unsavedIndex = state.communities.findIndex((row) => row.unsaved);
+  const unsaved =
+    unsavedIndex < 0
+      ? undefined
+      : {
+          name: communities[unsavedIndex]?.name,
+          url: communities[unsavedIndex]?.url,
+          row: state.communities[unsavedIndex],
+        };
   /** What a community's row says under its name, if anything. */
   const note = (row: CommunityState) => {
     if (row.shown === DECISIONS_OFF)
@@ -354,6 +379,28 @@ export function DecisionsSettings({
             );
           })}
         </div>
+      )}
+      {active() && unsaved?.row && unsaved.url && (
+        <ToastNotice
+          title="Decisions choice wasn’t saved"
+          description={
+            unsaved.row.chosen === DECISIONS_OFF
+              ? `Decisions are off in ${unsaved.name} until Buzz restarts.`
+              : `${unsaved.name} keeps this choice until Buzz restarts.`
+          }
+        >
+          <Button
+            type="button"
+            size="sm"
+            onClick={() =>
+              unsaved.row &&
+              unsaved.url &&
+              choose(unsaved.row.chosen, unsaved.url)
+            }
+          >
+            Retry saving decisions choice
+          </Button>
+        </ToastNotice>
       )}
     </section>
   );

@@ -2,7 +2,14 @@
 import "@testing-library/jest-dom/vitest";
 import { Context } from "@deepseek-ai/cordis";
 import type { ReactNode } from "react";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import {
@@ -13,6 +20,7 @@ import {
   type DecisionProviderStatus,
 } from "../features/decisions/service";
 import type { Membership } from "../features/communities/service";
+import { ToastProvider } from "../shared/design-system/ui/Toast";
 import { DecisionsSettings } from "./DecisionsSettings";
 
 afterEach(() => {
@@ -281,6 +289,50 @@ it("turns decisions off in one community, with no setup shown there", async () =
   await user.click(await screen.findByRole("option", { name: /builderlab/ }));
   expect(decisions.backend(BLOCK)).toBe(BUILDERLAB);
   expect(row("Block")).not.toHaveTextContent("off");
+});
+
+it("says when Off couldn't be saved, keeps it until a restart, and retries the save", async () => {
+  const user = userEvent.setup();
+  const { decisions, register } = setup();
+  await register(TYPESAFE, () => "ready");
+  render(
+    <DecisionsSettings
+      decisions={decisions}
+      active={() => true}
+      memberships={memberships}
+    />,
+    { wrapper: ToastProvider },
+  );
+  const setItem = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(() => {
+      throw new Error("quota");
+    });
+  try {
+    await user.click(
+      screen.getByRole("combobox", { name: "Decision provider for Block" }),
+    );
+    await user.click(await screen.findByRole("option", { name: "Off" }));
+    expect(decisions.backend(BLOCK)).toBeUndefined();
+    expect(decisions.unsavedIn(BLOCK)).toBe(true);
+    expect(
+      await screen.findByText("Decisions choice wasn’t saved"),
+    ).toBeVisible();
+    expect(
+      screen.getByText("Decisions are off in Block until Buzz restarts."),
+    ).toBeVisible();
+    setItem.mockRestore();
+    await user.click(
+      screen.getByRole("button", { name: "Retry saving decisions choice" }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText("Decisions choice wasn’t saved")).toBeNull(),
+    );
+    expect(decisions.unsavedIn(BLOCK)).toBe(false);
+    expect(decisions.chosenIn(BLOCK)).toBe(DECISIONS_OFF);
+  } finally {
+    setItem.mockRestore();
+  }
 });
 
 it("changes nothing while hidden", async () => {

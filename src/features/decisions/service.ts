@@ -174,7 +174,12 @@ export interface Decisions {
    * `community` (a relay URL), or undefined when none is registered. The
    * user chooses it for each community in Settings. */
   backend(community?: string): string | undefined;
-  /** That provider's status there, or `unavailable` when there is none. */
+  /** That provider's status there, or `unavailable` when there is none.
+   * Without a community, the best status among the joined communities'
+   * providers (with none joined, the provider for a request that names no
+   * community), so a plugin that checks `status()` before it decides in a
+   * community still sees one that can answer; the bundled providers still
+   * refuse a request that names no community. */
   status(community?: string): DecisionProviderStatus | "unavailable";
   subscribe(listener: () => void): () => void;
   /** Offers a provider while the calling plugin runs, or until the returned
@@ -298,6 +303,16 @@ export const DEFAULT_DECISION_PROVIDERS: readonly string[] = [
  * that answers a community cannot, decisions there fail: no other provider
  * answers in its place. Decision text can include private messages, so no
  * provider gets it without that choice or default. */
+/** Which status is better when any joined community will do. */
+const STATUS_RANK: Readonly<
+  Record<DecisionProviderStatus | "unavailable", number>
+> = {
+  unavailable: 0,
+  "needs-setup": 1,
+  checking: 2,
+  unconfirmed: 3,
+  ready: 4,
+};
 export class DecisionsService extends Service implements Decisions {
   private readonly registry;
   /** The choice for communities without their own; undefined until made. */
@@ -306,6 +321,12 @@ export class DecisionsService extends Service implements Decisions {
   private byCommunity = new Map<string, string>();
   private sorted: readonly RegisteredProvider[] = [];
   private readonly listeners = new Set<() => void>();
+  /** The joined communities, once the app provides them: each has its own
+   * provider, so decisions can be answered while any one of them can. */
+  private joined: readonly string[] = [];
+  /** The `communityKey` of each choice that could not be saved, or "" for
+   * the choice for every community: in effect only until the app restarts. */
+  private readonly unsaved = new Set<string>();
   constructor(
     ctx: Context,
     private readonly storage: Storage | undefined = typeof window ===
@@ -341,9 +362,6 @@ export class DecisionsService extends Service implements Decisions {
     let stops: (() => void)[] = [];
     let withdraw: (() => void) | undefined;
     let live = false;
-    // The joined communities, once the app provides them: each has its own
-    // provider, so decisions can be answered while any one of them can.
-    let joined: readonly string[] = [];
     ctx.inject(["communityReader"], (scope) => {
       const reader = scope.communityReader;
       const read = () => {
@@ -360,18 +378,18 @@ export class DecisionsService extends Service implements Decisions {
               });
         // The reader also reports selection and sync changes.
         if (
-          next.length === joined.length &&
-          next.every((url, index) => url === joined[index])
+          next.length === this.joined.length &&
+          next.every((url, index) => url === this.joined[index])
         )
           return;
-        joined = next;
+        this.joined = next;
         this.notify();
       };
       const stop = reader.subscribe(read);
       read();
       scope.effect(() => () => {
         stop();
-        joined = [];
+        this.joined = [];
         this.notify();
       });
     });
@@ -380,7 +398,7 @@ export class DecisionsService extends Service implements Decisions {
     const answerable = () => {
       const can =
         live &&
-        joined.some((community) => {
+        this.joined.some((community) => {
           const route = this.route(community);
           return !!route && route.status !== "needs-setup";
         });
@@ -488,7 +506,8 @@ export class DecisionsService extends Service implements Decisions {
   private known(signal: AbortSignal, community?: string): Promise<void> {
     return new Promise((resolve) => {
       const settle = () => {
-        if (!signal.aborted && this.status(community) === "checking") return;
+        if (!signal.aborted && this.route(community)?.status === "checking")
+          return;
         stop();
         signal.removeEventListener("abort", settle);
         resolve();
@@ -502,7 +521,15 @@ export class DecisionsService extends Service implements Decisions {
   backend = (community?: string): string | undefined =>
     this.current(community)?.key;
   status = (community?: string): DecisionProviderStatus | "unavailable" =>
-    this.route(community)?.status ?? "unavailable";
+    community === undefined && this.joined.length
+      ? this.joined.reduce<DecisionProviderStatus | "unavailable">(
+          (best, each) => {
+            const status = this.route(each)?.status ?? "unavailable";
+            return STATUS_RANK[status] > STATUS_RANK[best] ? status : best;
+          },
+          "unavailable",
+        )
+      : (this.route(community)?.status ?? "unavailable");
   /** Host-only: the provider the user chose for `community`, or for every
    * community without its own choice, whether or not it is registered. */
   chosenIn = (community?: string): string | undefined => {
@@ -523,16 +550,31 @@ export class DecisionsService extends Service implements Decisions {
     const before = this.chosenIn(community);
     const host = communityKey(community);
     if (community !== undefined && host === undefined) return;
+    const wasUnsaved = this.unsaved.has(host ?? "");
     try {
       if (host === undefined) this.storage?.setItem(DECISION_BACKEND_KEY, key);
       else this.saveCommunities(new Map(this.byCommunity).set(host, key));
+      this.unsaved.delete(host ?? "");
     } catch {
-      // Still in effect for this session.
+      // Still in effect for this session; Settings says it wasn't saved.
+      this.unsaved.add(host ?? "");
     }
     if (host === undefined) this.chosen = key;
     else this.byCommunity.set(host, key);
-    if (before !== key) this.notify();
+    if (before !== key || wasUnsaved !== this.unsaved.has(host ?? ""))
+      this.notify();
   }
+  /** Host-only: whether the choice for `community`, or without one, for
+   * every community, is in effect but could not be saved, so a restart
+   * would lose it. Choosing again retries the save. */
+  unsavedIn = (community?: string): boolean => {
+    const host = communityKey(community);
+    // A community without its own choice follows the one for every
+    // community.
+    return this.unsaved.has(
+      host !== undefined && this.byCommunity.has(host) ? host : "",
+    );
+  };
   private notify() {
     for (const listener of [...this.listeners]) listener();
   }

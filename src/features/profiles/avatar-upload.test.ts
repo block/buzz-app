@@ -237,7 +237,9 @@ describe("an animated avatar", () => {
     async (_, bytes) => {
       const decode = vi.fn();
       vi.stubGlobal("createImageBitmap", decode);
-      onTestFinished(() => vi.unstubAllGlobals());
+      onTestFinished(() => {
+        vi.unstubAllGlobals();
+      });
       await expect(
         prepareAvatarStill(new Blob([bytes]), new AbortController().signal),
       ).rejects.toMatchObject({ code: "dimensions" });

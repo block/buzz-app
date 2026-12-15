@@ -611,7 +611,10 @@ function Timeline({
     !row.membership &&
     !row.huddle &&
     row.audience !== "agents" &&
-    row.authorId !== queries.viewer;
+    (row.authorId !== queries.viewer ||
+      // The viewer's relay of their agent can count as that agent's mention.
+      (!!row.relayedFrom?.verified &&
+        queries.unread.attention(channelId, row.id).status === "eligible"));
   const entryAttention =
     boundaryPending &&
     ownsMessageVisit &&

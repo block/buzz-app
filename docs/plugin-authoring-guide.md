@@ -53,7 +53,7 @@ export function apply(ctx) {
 - **Plugin id:** lowercase letters, digits, `.` and `-`, starting with a letter, at most 80 bytes, no empty segments, no underscores. Bundled plugins’ IDs are reserved. Use `buzz.*` for new Buzz-owned bundled plugins and a publisher-specific namespace for external plugins. Before bundling an existing plugin under its published ID, verify an upgrade from an installed copy. Updates match on `id`.
 - **Contribution ids** (pages, panels, shortcuts and so on) match `/^[a-z0-9][a-z0-9._-]*$/` and are unique within the plugin.
 - **No work at module top level.** Do everything in `apply`. Enabled plugins activate even when their page is never opened.
-- **Declare every service in `inject`.** `apply` runs only once all are available, so a missing one means it never runs; check `plugin_status` after installing. Optional services (`sidebarSections`, `sidebarRows`, `navigationToolbar`, `subjectLift`, `notices`, `pluginInstaller`, `seen`, `tours`, `ui`, `communityJoin`) aren't listed in `inject`: read them with `ctx.reflect.get("name")`, which returns `undefined` on hosts without them.
+- **Declare every service in `inject`.** `apply` runs only once all are available, so a missing one means it never runs; check `plugin_status` after installing. Optional services (`sidebarSections`, `sidebarRows`, `navigationToolbar`, `subjectLift`, `notices`, `pluginInstaller`, `seen`, `tours`, `ui`, `communityJoin`, `unread`) aren't listed in `inject`: read them with `ctx.reflect.get("name")`, which returns `undefined` on hosts without them.
 - **Own everything you start** with `ctx.effect(() => { start(); return () => stop(); })`. Everything you register through `ctx` is removed when the plugin is disabled or replaced.
 - **State:** React state resets on reload. The module is evaluated once per revision per app session. Use the `seen` service to remember a one-time experience. A tour or other introduction that opens on its own is declared to the `tours` service in `apply`, then asks it for a turn before opening.
 - **Errors:** an invalid `register` call fails activation, and the error shows in Settings and `plugin_status`. Pages and panels render in error boundaries, but loops and global side effects aren't contained.
@@ -96,6 +96,7 @@ Each line is the main call. Read the types for every field.
 | `navigationToolbar` (optional) | An icon button beside Back and Forward | `ctx.reflect.get("navigationToolbar")?.register({ id, title, icon, content })`. Buzz uses the title as the accessible name and tooltip, orders controls by plugin and contribution ID (the order may change), fits visible controls before moving the rest into one overflow menu, and mounts `content({ close })` only while its popover is open. Supply a decorative React icon element. Import the `NavigationToolbar` and `NavigationToolbarControl` types from `@buzz/author`. The registration ends with the plugin, or call the returned function to remove it sooner. |
 | `navigation` | Open a destination | `await ctx.navigation.open({ version: 1, kind: "plugin", pluginId, pageId? })` |
 | `notifications` | OS notifications or a macOS Dock count | `ctx.notifications.register({ id, label }).submit({ sourceKey, target, title?, body? })`; `ctx.notifications.dockBadge({ id, count, subscribe, order? })` lets one plugin owner contribute a positive count; competing external owners leave the host dot in place. |
+| `unread` (optional) | Conversations where agents' messages are quiet, below | `ctx.reflect.get("unread")?.quietAgentConversations({ id, conversations(scope), mentionsOfMe?, mentionRefusalHint?, subscribe })` returns a remover. |
 | `decisions` | Typed judgments about text | `await ctx.decisions.decide({ state, questions, community })`. It never rejects. |
 | `speech` | Speech to text | `ctx.speech.listen({ community, delay?, onText, onPause?, onEnd, onError? })` returns `{ stop, cancel }`; failures arrive on `onError`. `delay` (`minimal`, `low`, `medium`, `high` or `xhigh`) lets the model wait longer for more speech before it writes a word, for more accurate dictation. To be a provider, `ctx.speech.registerProvider(...)`, below. |
 | `browser` | An embedded website (macOS) | `ctx.browser.View` inside a panel |
@@ -575,6 +576,42 @@ visit stay the same. Back and Forward recheck
 access and resolve the link again. Settings resumes an ordinary Channels visit.
 If Settings covered a contributed page, Buzz rechecks the link and preserves the
 page's local state when the same page and route return.
+
+## Quiet agent conversations
+
+A plugin whose conversations are mostly agent output, such as a run channel
+or a review thread, can name them so agents' messages there ask for no
+attention. `ctx.reflect.get("unread")?.quietAgentConversations(contribution)` registers a
+list and returns a remover; disabling the plugin removes it too.
+
+- `conversations({ viewer, communityOrigin })` returns `{ channelId,
+  rootId? }` items: a whole channel, or one thread (its root, replies and
+  subthreads). The host asks once per relay session and again after
+  `subscribe(listener)` calls the listener. The host ignores DMs: agents'
+  messages in a DM always count, even when a list names it.
+- In those conversations, a message written by an agent doesn't count as
+  unread, doesn't show in Activity, doesn't move the channel up in Recent
+  and doesn't notify. People's messages there count and notify as usual,
+  and every row still draws normally.
+- The host decides who is an agent: a sender whose profile says so, or the
+  viewer relaying a message their verified agent wrote (a `relayed-from`
+  tag). An unknown sender counts as a person.
+- `mentionsOfMe()` returns `"quiet"` (default) or `"count"`. With `"count"`,
+  an agent's mention of the viewer still counts as a mention, and its alert
+  still passes **Messages from your agents**. When lists overlap, `"count"`
+  wins.
+- While mentions stay quiet, the viewer's own agents can't mention the viewer
+  there: `send` and `edit` refuse and post nothing. `mentionRefusalHint`
+  (plain text) is added to that refusal, for example to name the setting
+  that makes such mentions count.
+- A message classified as quiet stays quiet after its conversation leaves
+  the list, and a mention that counted keeps counting. **Mark unread** still
+  works on it. The host remembers this per relay session for the messages it
+  still holds: after a restart, or once it drops an old message, an unlisted
+  conversation's messages count like anyone's.
+
+Read `unread` with `ctx.reflect.get`, not `inject`. Older hosts don't provide
+it, and agents' messages there count like anyone's.
 
 ## Speech providers
 
@@ -1064,6 +1101,37 @@ change.
 - Buzz asks defaults in contribution-key order and uses the first answer it
   can tag. Any other answer, or a throw, passes to the next.
 - Older hosts lack the method, so call it as `registerComposerDefault?.()`.
+
+## Attention of hosted agents
+
+A hosted agent type (one with `remote`) can offer its agents' Interests and
+watches by adding `remote.attention`. Other plugins read them with
+`ctx.agents.hostedAttention(agentKey)`; showing them is up to the plugin that
+reads them.
+
+- `read({ pubkey, community, signal })` answers `{ shown: false }` when the
+  provider shows this owner nothing, such as when it denies the read. Otherwise
+  it answers `{ shown: true, attention, skipped?, timers }`, keyed by slug as
+  an agent here holds them. Buzz stops `signal` with the agent's community
+  connection.
+- `session()` names the current sign-in, or answers `undefined` while there is
+  none; then Buzz offers no attention. Answer a new value after each sign-in,
+  even as the same account. Leave it out if the provider has no sign-in. Call
+  the `subscribe` listener whenever `session()` may answer differently.
+- `hostedAttention(agentKey)` answers `undefined` unless the agent is hosted
+  here, set up, and its provider offers attention. It returns `{ key, read }`.
+  `key` stays the same while the session, the agent's type and its membership
+  in the community stay the same. Cache what `read` answers by `key`, and drop
+  anything cached under another key.
+- Ask `hostedAttention` again for each read instead of keeping a handle. Once
+  the handle is no longer current (the key would differ, the connection
+  reconnected, or the provider registered again), `read` of an old handle
+  rejects with an `AbortError` and calls the provider no more. Treat that as a
+  dropped read, not a failure.
+- A provider's `session()` that throws counts as no session.
+- Older hosts ignore `remote.attention` and lack `hostedAttention`. Call it as
+  `ctx.agents.hostedAttention?.(agentKey)` and treat a missing method as no
+  attention.
 
 ## Embedded New chat
 

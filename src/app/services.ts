@@ -36,6 +36,7 @@ import {
   resolveCommunity,
 } from "../features/communities/destination";
 import { NotificationsService } from "../features/notifications/service";
+import { UnreadService } from "../features/relay/unread-service";
 import {
   bindMessageNotifications,
   notificationAuthorized,
@@ -158,6 +159,7 @@ export function createServices() {
   const settingsCards = new SettingsCardsService(ctx);
   const identityNames = new IdentityNamesService(ctx, localAgents.agents);
   const identity = nativeIdentityEnabled() ? createIdentity() : undefined;
+  const unread = new UnreadService(ctx);
   const communities = createCommunities(
     ctx,
     import.meta.env.VITE_BUZZ_LIVE === "1",
@@ -169,6 +171,7 @@ export function createServices() {
     localActivity.reader,
     identity ? verifyNativeStored : undefined,
     identity ? askAgain : undefined,
+    unread.quietAgents,
   );
   const seen = new SeenService(
     ctx,

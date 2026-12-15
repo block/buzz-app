@@ -87,7 +87,7 @@ export function SoloHeading(props: SoloToolbarProps) {
         ) : (
           <div className={identityStyles.soloHeader}>
             <PanelHeader
-              title={wrapTitle(
+              title={
                 <ChannelMembersButton
                   session={props.session}
                   channelId={props.channel.id}
@@ -95,8 +95,9 @@ export function SoloHeading(props: SoloToolbarProps) {
                   owner={owner}
                   navigator={props.navigator}
                   signal={props.signal}
-                />,
-              )}
+                  wrapButton={wrapTitle}
+                />
+              }
               actions={actions}
             />
           </div>

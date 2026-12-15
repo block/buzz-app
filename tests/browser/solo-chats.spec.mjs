@@ -123,6 +123,33 @@ test("the Solo header name opens the same Chat actions as the ellipsis", async (
   const items = await menu.getByRole("menuitem").allTextContents();
   await page.keyboard.press("Escape");
   await expect(menu).toBeHidden();
+  await title.click();
+  const shareDialog = page.getByRole("dialog", { name: "Share access" });
+  const search = shareDialog.getByRole("searchbox", {
+    name: "Search people and channels",
+  });
+  await search.evaluate((field) => {
+    field.addEventListener(
+      "contextmenu",
+      (event) => {
+        setTimeout(() => {
+          field.ownerDocument.documentElement.dataset.contextMenuPrevented =
+            String(event.defaultPrevented);
+        }, 0);
+      },
+      { once: true },
+    );
+  });
+  await search.click({ button: "right" });
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-context-menu-prevented",
+    "false",
+  );
+  await expect(menu).toBeHidden();
+  await page.keyboard.press("Escape");
+  await expect(shareDialog).toBeHidden();
+  await expect(title).toBeFocused();
+
   const name = title.locator("[data-solo-chat-title]");
   const point = await name.boundingBox();
   const x = point.x + point.width / 2;

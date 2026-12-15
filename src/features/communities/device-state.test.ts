@@ -37,6 +37,12 @@ vi.mock("../relay/read-state-storage", () => ({
 vi.mock("../relay/outbox-storage", () => ({
   purgeOutboxStorage: (scope: string) => record("outbox", scope),
 }));
+vi.mock("../relay/artifact-source-journal", () => ({
+  purgeArtifactSourceJournal: (scope: string) =>
+    typeof indexedDB === "undefined"
+      ? Promise.resolve()
+      : record("prepared revisions", scope),
+}));
 
 vi.mock("../agents/session-usage", () => ({
   purgeUsageCache: (scope: string) =>
@@ -170,6 +176,7 @@ it("purges the relay's heads, read state and outbox for the exact partition, in 
     ["read state", `${origin}:${viewer}`],
     ["outbox", `${origin}:${viewer}`],
     ["artifacts", viewer, origin],
+    ["prepared revisions", `${origin}:${viewer}`],
     ["model choices", `${origin}:${viewer}`],
   ]);
 });
@@ -189,16 +196,19 @@ it("reports each failed relay store by name, closes heads and still clears the o
   const heads = new Error("heads blocked");
   const reads = new Error("read state blocked");
   const artifacts = new Error("artifacts blocked");
+  const revisions = new Error("prepared revisions blocked");
   const choices = new Error("choices blocked");
   relay.fail
     .set("heads.clear", heads)
     .set("read state", reads)
     .set("artifacts", artifacts)
+    .set("prepared revisions", revisions)
     .set("model choices", choices);
   expect(await purgeCommunityDeviceState(origin, viewer)).toEqual([
     { store: "channel heads", error: heads },
     { store: "read state", error: reads },
     { store: "artifacts", error: artifacts },
+    { store: "prepared artifact revisions", error: revisions },
     { store: "model and effort choices", error: choices },
   ]);
   expect(relay.calls.map(([name]) => name)).toEqual([
@@ -210,12 +220,17 @@ it("reports each failed relay store by name, closes heads and still clears the o
     "read state",
     "outbox",
     "artifacts",
+    "prepared revisions",
     "model choices",
   ]);
   expect(warn.mock.calls).toEqual([
     [`Couldn't clear channel heads for ${origin} on this device`, heads],
     [`Couldn't clear read state for ${origin} on this device`, reads],
     [`Couldn't clear artifacts for ${origin} on this device`, artifacts],
+    [
+      `Couldn't clear prepared artifact revisions for ${origin} on this device`,
+      revisions,
+    ],
     [
       `Couldn't clear model and effort choices for ${origin} on this device`,
       choices,

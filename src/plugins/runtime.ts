@@ -3,6 +3,7 @@ import type { PluginModule } from "./api";
 import type { PluginInfo } from "./types";
 import { withTimeout } from "./timeout.ts";
 import { bundledOwner, issuedOwner } from "./provenance";
+import { issueArtifactSources } from "../features/relay/artifact-sources";
 import type {} from "./status";
 
 export type PluginState = {
@@ -15,6 +16,7 @@ type Entry = {
   plugin: PluginInfo;
   cancelled: boolean;
   failed: boolean;
+  activation: AbortController;
   fiber?: Fiber;
   unwatch?: () => void;
   stopped?: Promise<void>;
@@ -29,6 +31,10 @@ const cordisState = { active: 2, failed: 3, disposed: 4 } as const;
 export class PluginRuntime {
   private readonly root: Context;
   private readonly entries = new Map<string, Entry>();
+  private readonly activations = new WeakMap<
+    object,
+    { id: string; signal: AbortSignal }
+  >();
   private states: PluginStates = {};
   private closed = false;
 
@@ -123,6 +129,7 @@ export class PluginRuntime {
         plugin,
         cancelled: false,
         failed: false,
+        activation: new AbortController(),
         predecessor: previous ? this.stop(previous) : Promise.resolve(),
       };
       this.entries.set(id, entry);
@@ -197,13 +204,36 @@ export class PluginRuntime {
       const fiber = scope.plugin({
         name: entry.plugin.manifest.id,
         inject: module.inject ?? [],
-        apply: (ctx: Context) => module.apply(ctx),
+        apply: (ctx: Context) => {
+          const application = new AbortController();
+          ctx.effect(() => () => application.abort());
+          const signal = AbortSignal.any([
+            entry.activation.signal,
+            application.signal,
+          ]);
+          const applied = ctx.extend({
+            artifactSources: issueArtifactSources(
+              () => this.root.reflect.get("relay"),
+              owner,
+              signal,
+              ({ context, pluginId }) => this.consumerSignal(context, pluginId),
+            ),
+          });
+          this.activations.set(applied, { id: owner.id, signal });
+          return module.apply(applied);
+        },
       });
       entry.fiber = fiber;
       this.watch(entry, fiber);
     } catch (reason) {
       this.fail(entry, reason);
     }
+  }
+
+  private consumerSignal(context: object, expectedId: string) {
+    const activation = this.activations.get(context);
+    if (!activation || activation.id !== expectedId) return;
+    if (!activation.signal.aborted) return activation.signal;
   }
 
   private watch(entry: Entry, fiber: Fiber) {
@@ -242,6 +272,7 @@ export class PluginRuntime {
   private fail(entry: Entry, reason: unknown) {
     if (entry.cancelled || entry.failed) return;
     entry.failed = true;
+    entry.activation.abort();
     entry.unwatch?.();
     this.update(entry, "failed", String(reason));
     // Failure stays visible until an explicit retry. Retain the cleanup barrier
@@ -254,6 +285,7 @@ export class PluginRuntime {
 
   private stop(entry: Entry): Promise<void> {
     entry.cancelled = true;
+    entry.activation.abort();
     entry.unwatch?.();
     entry.stopped ??= Promise.all([
       entry.predecessor,

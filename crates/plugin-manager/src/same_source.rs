@@ -100,6 +100,15 @@ fn in_use(session: &Session, id: &str) -> bool {
         .map_or(true, |in_use| in_use.contains(id))
 }
 
+/// Whether `id` is in use now. If so, its read doesn't count, so it is read again once free.
+fn held(session: &Session, id: &str) -> Result<bool> {
+    if !in_use(session, id) {
+        return Ok(false);
+    }
+    session.checked.lock().map_err(err)?.remove(id);
+    Ok(true)
+}
+
 /// Whether `plugin`'s source should be read now: not in the last hour, and not in use.
 fn due_now(session: &Session, checked: &HashMap<String, Instant>, plugin: &PluginInfo) -> bool {
     stale(checked, &plugin.manifest.id) && !in_use(session, &plugin.manifest.id)
@@ -252,8 +261,7 @@ fn apply_one(
         if manager.managed_names(id) != Some(false) {
             return Ok(None);
         }
-        if in_use(&manager.same_source, id) {
-            manager.same_source.checked.lock().map_err(err)?.remove(id);
+        if held(&manager.same_source, id)? {
             return Ok(None);
         }
         let Some(current) = registry.installed.get(id) else {
@@ -287,6 +295,11 @@ fn apply_one(
         }
         Ok(())
     };
+    // The install retires the plugin's credential requests before its locked check, so
+    // work that started during the read must hold it here first.
+    if held(&manager.same_source, id)? {
+        return Ok(None);
+    }
     if !prepared.install_if(manager, &source.path, check, forget_roll_back)? {
         return Ok(None);
     }
@@ -464,7 +477,10 @@ mod tests {
     fn a_plugin_running_agent_work_updates_once_the_work_ends() {
         let mut fixture = Fixture::new();
         fixture.hosted.commit("main", &files("2", UPDATES));
-        let manager = fixture.manager();
+        let mut manager = fixture.manager();
+        let retired = Arc::new(Mutex::new(0));
+        let count = retired.clone();
+        manager.on_retire(move |_| *count.lock().unwrap() += 1);
         let busy = || BTreeSet::from([ID.to_owned()]);
         manager.hold_same_source_updates(busy());
         assert!(!manager.same_source_updates_due(&manager.catalog().unwrap()));
@@ -475,6 +491,8 @@ mod tests {
         let start = |manager: &Manager| manager.hold_same_source_updates(busy());
         assert!(fixture.apply_in(&manager, &start).is_empty());
         assert!(fixture.code().contains("// 1"));
+        // Nothing reached the plugin's credential requests either.
+        assert_eq!(*retired.lock().unwrap(), 0);
         // Neither wait used up the hourly read.
         manager.hold_same_source_updates(BTreeSet::new());
         assert_eq!(fixture.apply_in(&manager, &|_| {}).len(), 1);

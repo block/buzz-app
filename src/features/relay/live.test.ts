@@ -205,9 +205,12 @@ describe("native live verification", () => {
       h.callbacks.receive([roster(relay, "a", [h.key.pubkey])]);
       await h.first.auth();
       const route = channelRequest(h.first);
-      const view = owner.session.observe([{ kinds: [9], "#h": ["a"] }], {
-        passive: true,
-      });
+      const view = owner.session.observe(
+        [{ kinds: [9], "#h": ["a"], limit: 10 }],
+        {
+          passive: true,
+        },
+      );
       const listener = vi.fn();
       view.subscribe(listener);
       const first = message(h.key, "a", "example body", 1700000000);

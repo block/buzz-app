@@ -1977,6 +1977,14 @@ export function subscribeRelayTraffic(
           admission.pause(hint ? Math.min(Number(hint[1]), 86400) : 5);
         }
         probe = undefined;
+        // An answer past its check's deadline may have been buffered through
+        // a sleep: it proves nothing, so the check asks again.
+        if (checkDeadline && Date.now() - probedAt >= LIVE_CHECK_TIMEOUT_MS) {
+          clearTimeout(checkDeadline);
+          checkDeadline = undefined;
+          live.check?.(true);
+          return;
+        }
         answeredAt = probedAt;
         if (checkDeadline) {
           clearTimeout(checkDeadline);

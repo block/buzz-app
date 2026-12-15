@@ -1451,6 +1451,28 @@ describe("a probe sent before a sleep", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("is no answer to a check when it arrives past the check's deadline", async () => {
+    const h = await asleep();
+    try {
+      await vi.advanceTimersByTimeAsync(20_000);
+      h.owner.check?.(true);
+      const [earlier] = h.first.probes();
+      assert.exists(earlier);
+      // Asleep before the deadline fired; the buffered answer comes first.
+      vi.setSystemTime(Date.now() + 20_000);
+      await h.first.receive(["EOSE", earlier[1]]);
+      expect(state(h)?.checking).toBe(true);
+      expect(h.first.probes()).toHaveLength(2);
+      const latest = h.first.probes().at(-1);
+      assert.exists(latest);
+      await h.first.receive(["EOSE", latest[1]]);
+      expect(state(h)?.checking).toBeUndefined();
+    } finally {
+      h.owner.dispose();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("is replaced when a wake check finds it pending", async () => {
     const h = await asleep();
     try {

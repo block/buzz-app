@@ -356,6 +356,29 @@ it("keeps a pick through its source's removal, so Save retries the same bytes", 
   expect(await second?.text()).toBe(await first?.text());
 });
 
+it("shows a failed upload's alert beside a source's still offer", async () => {
+  const { user, setDraw } = setup();
+  setDraw(
+    async () =>
+      new Blob([new Uint8Array(4 * 1024 * 1024)], { type: "image/webp" }),
+  );
+  vi.mocked(readAnimatedAvatarImage)
+    .mockResolvedValueOnce("still-only")
+    .mockResolvedValueOnce(undefined);
+  vi.mocked(uploadAvatar).mockRejectedValueOnce(new Error("Upload failed"));
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  await user.click(screen.getByRole("button", { name: /Red face/ }));
+  expect(await screen.findByText(/Too large to animate/)).toBeInTheDocument();
+  await user.upload(
+    screen.getByLabelText("Upload an image"),
+    new File(["image"], "image.png", { type: "image/png" }),
+  );
+  expect(await screen.findByRole("alert")).toHaveTextContent("Upload failed");
+  expect(
+    screen.getByRole("button", { name: "Use still picture" }),
+  ).toBeInTheDocument();
+});
+
 it("restores the saved avatar, Save off, when a source goes before a pick", async () => {
   const { user, save, setSources } = setup();
   await user.click(screen.getByRole("tab", { name: "Faces" }));

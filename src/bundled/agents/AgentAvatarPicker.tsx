@@ -950,6 +950,18 @@ export function AgentAvatarPicker({
     chooseAnotherButton.current?.focus();
   }, [fillStill]);
   /** Renders an over-cap pick again as its still, which Save then uploads. */
+  // A source's over-cap offer and an upload's error or offer are separate
+  // states, so each shows on its own and neither hides the other.
+  const stillOffer = (use: () => void) => (
+    <div className="flex flex-wrap items-center gap-2">
+      <p role="status" className="m-0 text-body-sm text-secondary">
+        {animateSizeError}
+      </p>
+      <Button size="sm" disabled={locked} onClick={use}>
+        Use still picture
+      </Button>
+    </div>
+  );
   const takeSourceStill = () => {
     const now = latest.current;
     const still = now.kind === "source" && now.failed?.still;
@@ -1525,40 +1537,28 @@ export function AgentAvatarPicker({
             Uploading image…
           </p>
         )}
-        {typeof error !== "string" || sourceStill ? (
-          typeof error === "string" || "still" in error ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <p role="status" className="m-0 text-body-sm text-secondary">
-                {animateSizeError}
-              </p>
-              <Button
-                size="sm"
-                disabled={locked}
-                onClick={() => {
-                  if (typeof error === "string") {
-                    focusStill.current = true;
-                    return takeSourceStill();
-                  }
-                  focusUpload.current = true;
-                  void upload(error.still, true);
-                }}
-              >
-                Use still picture
-              </Button>
-            </div>
-          ) : (
-            <FfmpegInstall
-              file={error.file}
-              disabled={!!disabled}
-              retry={error.retry}
-            />
-          )
-        ) : (
+        {sourceStill &&
+          stillOffer(() => {
+            focusStill.current = true;
+            takeSourceStill();
+          })}
+        {typeof error === "string" ? (
           error && (
             <p role="alert" className="m-0 text-body-sm text-danger">
               {error}
             </p>
           )
+        ) : "still" in error ? (
+          stillOffer(() => {
+            focusUpload.current = true;
+            void upload(error.still, true);
+          })
+        ) : (
+          <FfmpegInstall
+            file={error.file}
+            disabled={!!disabled}
+            retry={error.retry}
+          />
         )}
         {sourceAlert && (
           <p role="alert" className="m-0 text-body-sm text-danger">

@@ -590,32 +590,64 @@ it.each(["over the cap", "under the cap"] as const)(
   },
 );
 
-it("keeps an off-tab pick's offer from coming back once the upload's still is taken and cancelled", async () => {
-  const { user, setDraw } = setup();
-  setDraw(async () => bigWebp());
-  vi.mocked(readAnimatedAvatarImage).mockResolvedValue("still-only");
-  vi.mocked(prepareAvatarStill).mockReturnValue(new Promise<File>(() => {}));
-  await user.click(screen.getByRole("tab", { name: "Faces" }));
-  await user.click(screen.getByRole("button", { name: /Red face/ }));
-  expect(
-    await screen.findByRole("button", { name: "Use still picture" }),
-  ).toBeEnabled();
-  await user.click(screen.getByRole("tab", { name: "Gloopies" }));
-  await user.upload(
-    screen.getByLabelText("Upload an image"),
-    new File(["big"], "big.webp", { type: "image/webp" }),
-  );
-  await user.click(
-    await screen.findByRole("button", { name: "Use still from upload" }),
-  );
-  await user.click(screen.getByRole("button", { name: "Cancel upload" }));
-  await user.click(screen.getByRole("tab", { name: "Faces" }));
-  expect(screen.getByRole("button", { name: "Red face" })).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: /^Use still/ })).toBeNull();
-});
+it.each([
+  "its still is taken and cancelled",
+  "its offer shows",
+  "it lands",
+] as const)(
+  "keeps an off-tab pick's offer from coming back once a newer upload's %s",
+  async (step) => {
+    const { user, save, setDraw } = setup();
+    setDraw(async () => bigWebp());
+    vi.mocked(readAnimatedAvatarImage)
+      .mockResolvedValueOnce("still-only")
+      .mockResolvedValueOnce(step === "it lands" ? undefined : "still-only");
+    vi.mocked(prepareAvatarStill).mockReturnValue(new Promise<File>(() => {}));
+    vi.mocked(uploadAvatar).mockResolvedValue("https://images.example/up.png");
+    await user.click(screen.getByRole("tab", { name: "Faces" }));
+    await user.click(screen.getByRole("button", { name: /Red face/ }));
+    expect(
+      await screen.findByRole("button", { name: "Use still picture" }),
+    ).toBeEnabled();
+    await user.click(screen.getByRole("tab", { name: "Gloopies" }));
+    await user.upload(
+      screen.getByLabelText("Upload an image"),
+      new File(["image"], step === "it lands" ? "image.png" : "big.webp", {
+        type: step === "it lands" ? "image/png" : "image/webp",
+      }),
+    );
+    if (step === "it lands") {
+      // Cancel goes once the upload is done.
+      await waitFor(() => expect(uploadAvatar).toHaveBeenCalledOnce());
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("button", { name: "Cancel upload" }),
+        ).toBeNull(),
+      );
+      expect(save()).toBeEnabled();
+    } else {
+      const offer = await screen.findByRole("button", {
+        name: "Use still from upload",
+      });
+      if (step === "its still is taken and cancelled") {
+        await user.click(offer);
+        await user.click(screen.getByRole("button", { name: "Cancel upload" }));
+      }
+    }
+    await user.click(screen.getByRole("tab", { name: "Faces" }));
+    expect(
+      screen.getByRole("button", { name: "Red face" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Use still picture" }),
+    ).toBeNull();
+  },
+);
 
 it("keeps a landed upload when an older pick lands over the cap before React shows it", async () => {
-  const { user, save, setDraw } = setup();
+  const { Harness, prepare, setDraw, changes } = pickerHarness();
+  render(<Harness community="https://a.example" />);
+  const user = userEvent.setup();
   setDraw(async () => bigWebp());
   type Read = Awaited<ReturnType<typeof readAnimatedAvatarImage>>;
   const reads: ((parts: Read) => void)[] = [];
@@ -635,15 +667,22 @@ it("keeps a landed upload when an older pick lands over the cap before React sho
   // React renders again.
   await act(async () => {
     reads[1]?.(undefined);
-    await vi.waitFor(() => expect(uploadAvatar).toHaveBeenCalled());
-    for (let tick = 0; tick < 5; tick++)
-      await new Promise((done) => setTimeout(done, 0));
+    await vi.waitFor(() =>
+      expect(changes).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          kind: "image",
+          picture: "https://images.example/up.png",
+        }),
+      ),
+    );
     reads[0]?.("still-only");
     await new Promise((done) => setTimeout(done, 0));
   });
   expect(screen.queryByRole("button", { name: /^Use still/ })).toBeNull();
   expect(screen.queryByText(/Too large to animate/)).toBeNull();
-  expect(save()).toBeEnabled();
+  expect(await act(() => prepare("https://a.example"))).toBe(
+    "https://images.example/up.png",
+  );
   // Back on the source's tab, its offer is gone too.
   await user.click(screen.getByRole("tab", { name: "Faces" }));
   expect(screen.queryByRole("button", { name: /^Use still/ })).toBeNull();
@@ -1378,6 +1417,8 @@ it("keeps the attempt's preview when its source goes during the upload", async (
 function pickerHarness(source = faces()) {
   const sources = [source.source];
   const avatarRef = createRef<AvatarPrepare>();
+  /** Every selection the picker hands up, as it hands it. */
+  const changes = vi.fn<(next: AvatarSelection) => void>();
   function Harness({
     community,
     open = true,
@@ -1401,7 +1442,10 @@ function pickerHarness(source = faces()) {
             disabled={false}
             community={community}
             sources={sources}
-            onChange={setSelection}
+            onChange={(next) => {
+              changes(next);
+              setSelection(next);
+            }}
             onBusyChange={() => {}}
             avatarRef={avatarRef}
           />
@@ -1414,7 +1458,7 @@ function pickerHarness(source = faces()) {
     if (!ref) throw new Error("no picker");
     return ref.prepare(destination);
   };
-  return { ...source, Harness, prepare };
+  return { ...source, Harness, prepare, changes };
 }
 
 it("refuses Save, without hanging, when a render stalls, and recovers on a new pick", async () => {

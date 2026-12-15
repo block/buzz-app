@@ -294,10 +294,10 @@ test("a cancelled newer upload leaves the retired pick's offer to take again", a
     mimeType: "image/webp",
     buffer: Buffer.from(huge.split(",")[1], "base64"),
   });
-  await expect(page.getByRole("button", { name: /^Use still/ })).toHaveCount(1);
   await expect(
     page.getByRole("button", { name: "Use still from upload" }),
   ).toBeEnabled();
+  await expect(page.getByRole("button", { name: /^Use still/ })).toHaveCount(1);
   await page.getByRole("button", { name: "Use still from upload" }).click();
   await page.getByRole("button", { name: "Cancel upload" }).click();
   // Focus moves to the upload tab, never to the page.

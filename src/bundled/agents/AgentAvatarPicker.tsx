@@ -892,8 +892,8 @@ export function AgentAvatarPicker({
     if (now.kind !== "source" || !now.failed?.still) return;
     clearPick(now);
   };
-  /** Taking an upload's still retires every source's kept over-cap offer,
-   * so none comes back on its tab once that upload is cancelled. */
+  /** A newer upload offer, a taken still or a landed upload retires every
+   * source's kept over-cap offer, so none comes back on its tab. */
   const retireKeptStills = () => {
     for (const entry of live())
       if (sourcePicks.current.get(entry)?.failed?.still)
@@ -914,8 +914,10 @@ export function AgentAvatarPicker({
       request.signal.throwIfAborted();
       if (parts === "still-only") {
         kept.current = null;
-        // The newest over-cap offer is this one: a source pick's goes.
+        // The newest over-cap offer is this one: a source pick's goes, and
+        // so does every tab's kept one.
         dropSourceStill();
+        retireKeptStills();
         setError({ still: file });
         return;
       }
@@ -958,6 +960,8 @@ export function AgentAvatarPicker({
       if (kept.current) URL.revokeObjectURL(kept.current.url);
       kept.current = null;
       newerUploads.current += 1;
+      // The landed upload is newer than every tab's kept offer.
+      retireKeptStills();
       setLocal({ url, fixed, picture: value });
       // The upload is the pick at once: a render landing before React shows
       // it never replaces it.

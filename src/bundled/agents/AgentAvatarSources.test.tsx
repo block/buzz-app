@@ -134,6 +134,7 @@ function faces() {
           >
             {props.seed ? "Back to picks" : "Animate"}
           </button>
+          <input aria-label="Face note" disabled={props.disabled} />
         </>
       );
     },
@@ -1142,8 +1143,8 @@ it("moves focus to the selected tab when a source goes while its still offer has
   expect(screen.getByRole("tab", { name: "Upload image" })).toHaveFocus();
 });
 
-it("leaves focus on the page when a source goes after a failed upload took Cancel's focus", async () => {
-  const { user, setSources } = setup();
+it("moves focus to the selected tab when a failed upload removes Cancel upload", async () => {
+  const { user } = setup();
   const sending = later();
   vi.mocked(uploadAvatar).mockReturnValueOnce(
     sending.promise as Promise<string>,
@@ -1156,14 +1157,90 @@ it("leaves focus on the page when a source goes after a failed upload took Cance
   act(() => cancel.focus());
   sending.reject(new Error("Upload failed"));
   expect(await screen.findByRole("alert")).toHaveTextContent("Upload failed");
-  // jsdom, like browsers, drops focus to the page with no blur when the
-  // failed upload removes Cancel upload.
   expect(cancel).not.toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "Upload image" })).toHaveFocus();
+});
+
+it("leaves focus where a press outside the card left it when a source goes after removing its own control", async () => {
+  const { user, source, setSources } = setup();
+  const Once = () => {
+    const [shown, setShown] = useState(true);
+    return shown ? (
+      <button type="button" onClick={() => setShown(false)}>
+        Once
+      </button>
+    ) : null;
+  };
+  setSources([Object.freeze({ ...source, component: Once })]);
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  // The source removes its focused control in its own render, which the
+  // card never hears of; the browser drops focus to the page.
+  await user.click(screen.getByRole("button", { name: "Once" }));
   expect(document.activeElement).toBe(document.body);
-  // A click on plain text in the dialog presses outside the card.
-  fireEvent.pointerDown(screen.getByRole("dialog"));
+  // Plain text outside the card that keeps focus and stops the press.
+  const title = screen.getByText("Change avatar");
+  title.addEventListener("pointerdown", (event) => event.stopPropagation());
+  title.addEventListener("mousedown", (event) => event.preventDefault());
+  await user.click(title);
+  expect(document.activeElement).toBe(document.body);
   setSources([]);
   expect(document.activeElement).toBe(document.body);
+});
+
+it("returns focus to a tab when a source goes after a focus handler outside the card moved focus into it", async () => {
+  const { user, setSources } = setup();
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  const blue = screen.getByRole("button", { name: "Blue face" });
+  // As a dialog's focus guard does, an element outside the card hands its
+  // focus to a control in the card while its own focus event still runs.
+  const guard = document.body.appendChild(document.createElement("button"));
+  onTestFinished(() => guard.remove());
+  guard.addEventListener("focusin", () => blue.focus());
+  act(() => guard.focus());
+  expect(blue).toHaveFocus();
+  blurOnRemoval();
+  setSources([]);
+  expect(screen.getByRole("tab", { name: "Upload image" })).toHaveFocus();
+});
+
+it("sends focus to a fill tab's own tab, not Choose another, after a still taken as its source went", async () => {
+  const { user, source, setDraw, setSources } = setup();
+  const fill = Object.freeze({ ...source, layout: "fill" as const });
+  const other = Object.freeze({
+    ...fill,
+    id: "others",
+    key: "buzz.faces/others",
+    title: "Others",
+  });
+  setSources([fill, other]);
+  vi.mocked(readAnimatedAvatarImage).mockImplementation(async (file) =>
+    file.size > 1024 ? "still-only" : undefined,
+  );
+  vi.mocked(prepareAvatarStill).mockResolvedValue(
+    new File(["still"], "avatar.png", { type: "image/png" }),
+  );
+  setDraw(async () => bigWebp());
+  // Faces keeps a still.
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  await user.click(screen.getByRole("button", { name: /Red face/ }));
+  await user.click(
+    await screen.findByRole("button", { name: "Use still picture" }),
+  );
+  await waitFor(() => expect(showing("still")).not.toBeNull());
+  // Others' still is taken in the same commit that removes Others.
+  await user.click(screen.getByRole("tab", { name: "Others" }));
+  await user.click(screen.getByRole("button", { name: /Red face/ }));
+  const offer = await screen.findByRole("button", {
+    name: "Use still picture",
+  });
+  act(() => {
+    offer.click();
+    setSources([fill]);
+  });
+  expect(screen.queryByRole("tab", { name: "Others" })).toBeNull();
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  expect(screen.getByRole("button", { name: "Choose another" })).toBeVisible();
+  expect(screen.getByRole("tab", { name: "Faces" })).toHaveFocus();
 });
 
 it("shows and saves only the newest pick, whatever order renders finish in", async () => {
@@ -1201,7 +1278,11 @@ it("lets Save wait for the newest pick's render and upload what it shows", async
   const blue = later();
   setDraw(() => blue.promise);
   await user.click(screen.getByRole("button", { name: "Blue face" }));
-  await user.click(save());
+  // Enter in the source's field saves; the wait disables that field, so
+  // focus goes to the source's tab rather than the page.
+  await user.type(screen.getByLabelText("Face note"), "{Enter}");
+  expect(save()).toBeDisabled();
+  expect(screen.getByRole("tab", { name: "Faces" })).toHaveFocus();
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(uploadAvatar).not.toHaveBeenCalled();
   await act(async () => blue.resolve(png("blue")));

@@ -453,27 +453,27 @@ export function AgentAvatarPicker({
   const live = () => (liveSources ?? (() => sourcesRef.current))();
   const tabList = useRef<HTMLDivElement>(null);
   const lastFocus = useRef<Element | null>(null);
-  // The last focus or press the card's React handlers saw, so a document
-  // listener can tell one outside it, portals included.
-  const inCard = useRef<Event | null>(null);
-  const markCard = (event: React.SyntheticEvent) => {
-    inCard.current = event.nativeEvent;
-  };
   const noteFocus = (event: React.FocusEvent) => {
-    markCard(event);
-    if (event.target instanceof Element) lastFocus.current = event.target;
+    // A focus handler below may already have moved focus on.
+    if (
+      event.target instanceof Element &&
+      event.target === document.activeElement
+    )
+      lastFocus.current = event.target;
   };
-  // Focus or a press elsewhere is the user's: a control removed earlier, with
-  // no blur React saw, is forgotten then, not restored on a later change.
+  // Any focus or press forgets the control, before any handler can stop it:
+  // the card's own focus handler, which runs after, notes the new one. So a
+  // control removed with no blur React saw is never restored after the user
+  // moved on.
   useEffect(() => {
-    const forget = (event: Event) => {
-      if (event !== inCard.current) lastFocus.current = null;
+    const forget = () => {
+      lastFocus.current = null;
     };
-    document.addEventListener("focusin", forget);
-    document.addEventListener("pointerdown", forget);
+    document.addEventListener("focusin", forget, true);
+    document.addEventListener("pointerdown", forget, true);
     return () => {
-      document.removeEventListener("focusin", forget);
-      document.removeEventListener("pointerdown", forget);
+      document.removeEventListener("focusin", forget, true);
+      document.removeEventListener("pointerdown", forget, true);
     };
   }, []);
   // Focus the user moves away from a control that stays usable is theirs to
@@ -498,8 +498,18 @@ export function AgentAvatarPicker({
     saveWait.current = undefined;
     waiting.stop(new Error(sourceOffMessage));
   }, [sources]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a sources or pick change may remove the focused tab or control.
+  // Every commit: any change, a Save's lock included, may remove or disable
+  // the focused tab or control.
   useLayoutEffect(() => {
+    // Use still picture on a fill tab hands focus to Choose another in the
+    // next commit only, so a later fill tab never takes it.
+    if (focusStill.current) {
+      focusStill.current = false;
+      if (fillStill) {
+        chooseAnotherButton.current?.focus();
+        return;
+      }
+    }
     // Focus on a tab or control that went away or turned disabled returns to
     // the selected tab, as when a retired render clears the pick its source's
     // controls showed. React may reuse the focused button as a disabled one,
@@ -508,8 +518,8 @@ export function AgentAvatarPicker({
     const active = document.activeElement;
     if (
       !focused ||
-      // Choose another takes focus from Use still picture in this commit.
-      (fillStill && focusStill.current) ||
+      // Cancel upload takes focus from Use still from upload.
+      focusUpload.current ||
       (focused.isConnected && !focused.matches(":disabled")) ||
       (active && active !== document.body && active !== focused)
     )
@@ -520,7 +530,7 @@ export function AgentAvatarPicker({
         '[role="tab"][aria-selected="true"]',
       ) ?? tabList.current?.querySelector<HTMLElement>('[role="tab"]')
     )?.focus();
-  }, [sources, selection]);
+  });
   const picture = selection.kind === "emoji" ? "" : selection.picture;
   const lastEmoji = useRef<EmojiSelection>({
     kind: "emoji",
@@ -1168,11 +1178,6 @@ export function AgentAvatarPicker({
       ?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
       ?.focus();
   const chooseAnotherButton = useRef<HTMLButtonElement>(null);
-  useLayoutEffect(() => {
-    if (!fillStill || !focusStill.current) return;
-    focusStill.current = false;
-    chooseAnotherButton.current?.focus();
-  }, [fillStill]);
   /** Renders an over-cap pick again as its still, which Save then uploads. */
   // Only the newest over-cap offer shows: an upload's replaces a source's
   // pick's, and a new pick clears an upload's. An upload's error still shows
@@ -1308,7 +1313,6 @@ export function AgentAvatarPicker({
         className={styles.avatarSurface}
         onFocus={noteFocus}
         onBlur={dropFocus}
-        onPointerDown={markCard}
         data-color-transition={animateColor || undefined}
         style={
           mode === "emoji"

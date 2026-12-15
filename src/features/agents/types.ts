@@ -1,6 +1,7 @@
 import type { ArtifactSummaryReader } from "../relay/artifact-summaries";
 import type { VerifiedProfileAuthority } from "../relay/verified-profile";
 import type { PublishOptions } from "../../buzz-mcp/client";
+import type { AgentMessageDelivery } from "./message-delivery";
 import type { MemoryDelete, MemoryWrite } from "../../buzz-mcp/memory-write";
 import type {
   AgentModelSettings,
@@ -1278,6 +1279,8 @@ export type AgentType<Config = unknown> = {
    * missing. `sessions` lists each conversation that has a session, which
    * then gets no folder. Without it, its agents' conversations get none. */
   conversationFolders?: true;
+  /** Supports the device-local outbox option for a missing assigned folder. */
+  turnFolderFallback?: true;
   /** Builds each conversation session's base prompt with
    * `AgentHandle.promptSections` for that conversation, so
    * `Agents.setConversationSections` applies to its agents. Without it, the
@@ -1798,6 +1801,8 @@ export type Agents = {
    * the tools there are when it starts, and one that cannot take a changed
    * list is replaced when it is next used. */
   addTool(tool: AddedTool): void;
+  /** Host receipts and a guarded wake for messages this plugin's tools queued. */
+  readonly messageDelivery?: AgentMessageDelivery | undefined;
   /** A provider keeps the resolver and shares only its operation descriptor. */
   createToolOperation(id: string): AgentToolProvider;
   /** The tools active plugins add now. A name is only ever one plugin's. */

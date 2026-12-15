@@ -462,10 +462,31 @@ function MessageRowContent({
     window.addEventListener("focus", recheck);
     return () => window.removeEventListener("focus", recheck);
   }, [avatarFocused]);
-  const joinGroup = useCallback(() => {
+  // Work that was a row of its own, under this row's branch summary, joins
+  // with the focus that was on its own portrait or name. Both go as it joins,
+  // and the group's avatar, this row's own, names it from then on, so the
+  // focus moves there.
+  const [namedFocus, setNamedFocus] = useState<Element>();
+  const joinGroup = useCallback((named?: Element) => {
     setContinued((count) => count + 1);
+    if (named) setNamedFocus(named);
     return () => setContinued((count) => count - 1);
   }, []);
+  useLayoutEffect(() => {
+    if (!namedFocus) return;
+    setNamedFocus(undefined);
+    // An intervening move of the focus wins.
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== namedFocus) return;
+    const own = ownAvatar.current?.querySelector("button");
+    own?.focus({ preventScroll: true });
+    // A window in the background reports no focus, so the hold does not
+    // wait for the event.
+    if (own && document.activeElement === own) {
+      ownAvatarFocus.current = own;
+      setAvatarFocused(true);
+    }
+  }, [namedFocus]);
   // A summary ends the row: work under it is a row of its own, as it is
   // under a request, and the message keeps its avatar.
   const messageGroup = useMemo(

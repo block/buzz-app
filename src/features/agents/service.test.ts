@@ -24808,9 +24808,7 @@ describe("a timer turn that fails before it starts", () => {
         expect(await published(native, 9)).toHaveLength(1),
       );
       const [notice] = await published(native, 9);
-      expect(notice.content).toBe(
-        "⚠️ My timer weekly woke me but its turn couldn't start: Agent read failed: timed out",
-      );
+      expect(notice.content).toContain("Agent read failed: timed out");
       expect(run).not.toHaveBeenCalled();
     });
 

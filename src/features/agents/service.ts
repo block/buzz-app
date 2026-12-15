@@ -1294,11 +1294,11 @@ export class AgentsService extends Service implements Agents {
       reloading: (key) => this.reloading(key),
       // Without a binding there is no discovery left to decide it.
       known: (agent, channel) =>
-        !this.bindingOf(agent) || this.known(agent, channel),
+        !this.connectionOf(agent) || this.known(agent, channel),
       online: (agent) => {
         // A save or a turn ending can drain before the tick sees the sleep.
         this.probeAfterSleep();
-        const live = this.bindingOf(agent)?.session.live.snapshot();
+        const live = this.connectionOf(agent)?.session.live.snapshot();
         // Held only while the socket comes up or is checked: a final error
         // runs the turn, which reports it.
         return !(
@@ -8656,8 +8656,7 @@ export class AgentsService extends Service implements Agents {
    * replacement session, and waits until it knows the agent's membership of
    * `channel`; with no session, and no reload to bring one, it rejects. */
   private recheck(agent: Agent, channel: string, signal: AbortSignal) {
-    const origin = originOf(agent.relay);
-    const relay = origin ? this.bound.get(origin)?.relay : undefined;
+    const relay = this.relayOf(agent);
     return new Promise<void>((resolve, reject) => {
       let session: RelaySession | undefined;
       let stopLive: (() => void) | undefined;
@@ -8674,7 +8673,7 @@ export class AgentsService extends Service implements Agents {
       };
       const aborted = () => end(() => reject(signal.reason));
       const update = () => {
-        const next = this.bindingOf(agent)?.session;
+        const next = this.connectionOf(agent)?.session;
         if (!next) {
           if (!this.reloading(agent.key))
             end(() => reject(new Error("No live session to recheck")));
@@ -8719,15 +8718,16 @@ export class AgentsService extends Service implements Agents {
     const event = { tags: [["h", channel]] };
     if (this.member(agent, event) === undefined) return false;
     if (this.channelOf(agent, event)) return true;
-    const list = this.bindingOf(agent)?.session.channels.list();
+    const list = this.connectionOf(agent)?.session.channels.list();
     return list?.status === "ready" && list.coverage !== "partial";
   }
   /** Sends each live socket a probe on the first call after a sleep. */
   private probeAfterSleep() {
-    if (this.woke())
-      // A sleep can be shorter than the focus check's freshness window.
-      for (const { binding } of this.bound.values())
-        binding?.session.checkLive(true);
+    if (!this.woke()) return;
+    // A sleep can be shorter than the focus check's freshness window.
+    for (const { binding } of this.bound.values())
+      binding?.session.checkLive(true);
+    for (const { session } of this.own?.values() ?? []) session.checkLive(true);
   }
   /** The agent, while its community's session is live to run it in. */
   private ready(key: AgentKey) {

@@ -211,13 +211,16 @@ export function createVerifiedProfileDirectory(
             if (!active) return;
             const subject = verifiedProfileSubject(event, currentAuthority);
             if (!subject || !chunk.includes(subject)) return;
+            // A key evicted since may have moved to a newer batch, which
+            // owns its head now; it still counts toward truncation.
+            const current = batch.subjects.includes(subject);
             // Each notification refolds the whole profile directory, so a
             // replay notifies once at EOSE (or failure), not per event.
             if (!ready) {
               count++;
               seen.add(subject);
-              if (accept(event)) dirty = true;
-            } else if (accept(event)) changed();
+              if (current && accept(event)) dirty = true;
+            } else if (current && accept(event)) changed();
           },
           eose() {
             if (!active) return;

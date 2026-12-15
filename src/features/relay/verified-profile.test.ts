@@ -1227,7 +1227,8 @@ it("gives a full page of new subjects its own batch, leaving partial batches liv
     expect(h.directory.checked().has(moved)).toBe(false);
     fresh.sink.event(projection(10, moved, [], "Zed", "zed"));
     fresh.sink.eose();
-    // The old batch's failure leaves keys[0] alone.
+    // The old batch's late event and failure leave keys[0] alone.
+    stale.sink.event(projection(11, moved, [], "Late", "late"));
     stale.sink.closed("error: closed");
     expect(h.directory.snapshot().get(moved)).toMatchObject({
       displayName: "Zed",

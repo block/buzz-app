@@ -12,6 +12,7 @@ import { EmojiSwap } from "./EmojiSwap";
 import {
   Suspense,
   useEffect,
+  useLayoutEffect,
   useImperativeHandle,
   useRef,
   useState,
@@ -458,6 +459,8 @@ export function AgentAvatarPicker({
   // Focus the user moves away from a control that stays usable is theirs to
   // keep: nothing pulls it back when that control later goes. A control
   // going or turning disabled loses focus too, and that one is restored.
+  // React handlers, not DOM listeners: React ignores the blur Chromium fires
+  // while a commit removes or disables the focused control.
   const dropFocus = (event: { target: EventTarget | null }) => {
     const left = event.target;
     if (
@@ -468,16 +471,6 @@ export function AgentAvatarPicker({
     )
       lastFocus.current = null;
   };
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the listeners read only refs.
-  useEffect(() => {
-    const tabs = tabList.current;
-    tabs?.addEventListener("focusin", noteFocus);
-    tabs?.addEventListener("focusout", dropFocus);
-    return () => {
-      tabs?.removeEventListener("focusin", noteFocus);
-      tabs?.removeEventListener("focusout", dropFocus);
-    };
-  }, []);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a Save waiting on a render stops when its source goes.
   useEffect(() => {
     const waiting = saveWait.current;
@@ -486,7 +479,7 @@ export function AgentAvatarPicker({
     waiting.stop(new Error(sourceOffMessage));
   }, [sources]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a sources or pick change may remove the focused tab or control.
-  useEffect(() => {
+  useLayoutEffect(() => {
     // Focus on a tab or control that went away or turned disabled returns to
     // the selected tab, as when a retired render clears the pick its source's
     // controls showed. React may reuse the focused button as a disabled one,
@@ -1287,9 +1280,12 @@ export function AgentAvatarPicker({
   );
   return (
     <>
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: notes focus within its controls, so a control that goes can hand it to a tab. */}
       <div
         ref={surfaceCorners}
         className={styles.avatarSurface}
+        onFocus={noteFocus}
+        onBlur={dropFocus}
         data-color-transition={animateColor || undefined}
         style={
           mode === "emoji"
@@ -1646,8 +1642,6 @@ export function AgentAvatarPicker({
                 className={styles.avatarDock}
                 aria-label={source.title}
                 disabled={locked}
-                onFocus={noteFocus}
-                onBlur={dropFocus}
               >
                 <OwnedContribution
                   entry={source}

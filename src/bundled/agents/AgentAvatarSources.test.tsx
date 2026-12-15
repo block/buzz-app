@@ -69,6 +69,24 @@ function later() {
   });
   return { promise, resolve, reject };
 }
+/** Until the test ends, removing the focused element first blurs it while it
+ * is still in the page, with no element taking focus, as Chromium does. */
+function blurOnRemoval() {
+  const remove = Node.prototype.removeChild;
+  const spy = vi
+    .spyOn(Node.prototype, "removeChild")
+    .mockImplementation(function <T extends Node>(this: Node, child: T): T {
+      const focused = document.activeElement;
+      if (focused && focused !== document.body && child.contains(focused)) {
+        focused.dispatchEvent(new FocusEvent("blur", { relatedTarget: null }));
+        focused.dispatchEvent(
+          new FocusEvent("focusout", { bubbles: true, relatedTarget: null }),
+        );
+      }
+      return remove.call(this, child) as T;
+    });
+  onTestFinished(() => spy.mockRestore());
+}
 /** The preview shows the picture drawn from these bytes. */
 const showing = (bytes: string) =>
   document.querySelector(`img[src="data:image/png;base64,${btoa(bytes)}"]`);
@@ -1089,6 +1107,7 @@ it("restores the previous choice and moves focus when a picked source goes befor
   await user.click(screen.getByRole("button", { name: /Red face/ }));
   await waitFor(() => expect(showing("red")).not.toBeNull());
   screen.getByRole("tab", { name: "Faces" }).focus();
+  blurOnRemoval();
   setSources([]);
   await waitFor(() => expect(save()).toBeDisabled());
   expect(screen.queryByRole("tab", { name: "Faces" })).not.toBeInTheDocument();
@@ -1097,6 +1116,24 @@ it("restores the previous choice and moves focus when a picked source goes befor
   expect(selected).toHaveAttribute("aria-selected", "true");
   // The focused tab itself went away; focus returns to the selected tab.
   expect(selected).toHaveFocus();
+});
+
+it("moves focus to the selected tab when a source goes while its still offer has focus", async () => {
+  const { user, setDraw, setSources } = setup();
+  setDraw(async () => bigWebp());
+  vi.mocked(readAnimatedAvatarImage).mockResolvedValue("still-only");
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  await user.click(screen.getByRole("button", { name: /Red face/ }));
+  const offer = await screen.findByRole("button", {
+    name: "Use still picture",
+  });
+  act(() => offer.focus());
+  blurOnRemoval();
+  setSources([]);
+  expect(
+    screen.queryByRole("button", { name: "Use still picture" }),
+  ).toBeNull();
+  expect(screen.getByRole("tab", { name: "Upload image" })).toHaveFocus();
 });
 
 it("shows and saves only the newest pick, whatever order renders finish in", async () => {

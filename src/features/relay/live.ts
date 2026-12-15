@@ -63,9 +63,9 @@ const REPLAY_BATCH_SIZE = 10; // Relay limit for filters per REQ.
 const COMBINED_REPLAY_CHANNELS = 256;
 export const LIVE_REPLAY_LIMIT = 500;
 export const LIVE_RECOVERY_INTERVAL = 60_000;
-/** How long a socket asked to prove itself (`check`) has to answer. */
 /** How long a socket may wait for its AUTH answer. */
 const LIVE_AUTH_TIMEOUT_MS = 10_000;
+/** How long a socket asked to prove itself (`check`) has to answer. */
 export const LIVE_CHECK_TIMEOUT_MS = 5_000;
 /** A probe answered this recently already proves the socket; `check` skips. */
 const LIVE_CHECK_FRESH_MS = 15_000;
@@ -1820,7 +1820,7 @@ export function subscribeRelayTraffic(
     let authenticating = false;
     deadline = setTimeout(
       () => reconnect("Live authentication timed out"),
-      ws.connectionTimeoutMs ?? 10000,
+      ws.connectionTimeoutMs ?? LIVE_AUTH_TIMEOUT_MS,
     );
     ws.onopen = () => {
       if (!valid()) return;

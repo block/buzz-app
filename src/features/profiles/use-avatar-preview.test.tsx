@@ -346,6 +346,25 @@ describe("an animated avatar", () => {
     expect(sources).toEqual([full(animation)]);
   });
 
+  it("keeps a saved GIF still after a failed download, then plays once a recovered connection serves it", async () => {
+    const saved = `${community}/media/${"1".repeat(64)}.gif`;
+    let online = false;
+    preloads(() => Promise.resolve());
+    vi.stubGlobal("fetch", async (url: string) =>
+      url !== full(saved)
+        ? Response.json({})
+        : online
+          ? new Response(fixture("animated.gif"))
+          : new Response(null, { status: 503 }),
+    );
+    const { result } = renderHook(() => useAvatarAnimation(saved, community));
+    await act(() => new Promise((settled) => setTimeout(settled, 0)));
+    expect(result.current).toBeUndefined();
+    online = true;
+    act(() => retryFailedImages());
+    await waitFor(() => expect(result.current).toBe(full(saved)));
+  });
+
   it("cancels a saved animation's download once no avatar shows it", async () => {
     const saved = `${community}/media/${"2".repeat(64)}.gif`;
     let download: AbortSignal | undefined;
@@ -506,6 +525,23 @@ describe("an animated avatar", () => {
     await waitFor(() => expect(result.current).toBe(sources[0]));
     setReduced(true);
     expect(result.current).toBeUndefined();
+  });
+
+  it("keeps the poster after a failed decode, then plays once a recovered connection serves it", async () => {
+    let fail = true;
+    const sources = preloads(() =>
+      fail ? Promise.reject(new Error("Unavailable")) : Promise.resolve(),
+    );
+    const { result } = renderHook(() =>
+      useAvatarAnimation(descriptor, community),
+    );
+    await waitFor(() => expect(sources).toHaveLength(1));
+    await act(async () => {});
+    expect(result.current).toBeUndefined();
+    fail = false;
+    act(() => retryFailedImages());
+    await waitFor(() => expect(result.current).toBe(sources[0]));
+    expect(sources).toHaveLength(2);
   });
 
   it("never starts a second request while one is pending, and retries at once if a recovery came during it", async () => {

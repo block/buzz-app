@@ -83,6 +83,11 @@ function setup() {
     name: "Room",
     members: ["owner", "a", "b"],
   };
+  let parent: ChannelSummary = {
+    id: "parent",
+    name: "Parent",
+    members: ["a", "b", "owner"],
+  };
   let running = [agent("a"), agent("b")];
   const connections = new Map<
     string,
@@ -117,8 +122,7 @@ function setup() {
     viewer: "owner",
     session: {
       channels: {
-        get: (id: string) =>
-          id === "room" ? room : { id: "parent", members: ["a", "b", "owner"] },
+        get: (id: string) => (id === "room" ? room : parent),
         subscribeList: m.subscribe,
         resolve: resolveRoom,
       },
@@ -171,6 +175,10 @@ function setup() {
     },
     room: (patch: Partial<ChannelSummary>) => {
       room = { ...room, ...patch };
+      m.notify();
+    },
+    parent: (patch: Partial<ChannelSummary>) => {
+      parent = { ...parent, ...patch };
       m.notify();
     },
     agents: (next: Agent[]) => {
@@ -620,4 +628,31 @@ it("reserves each seat before its bridge opens, and opens none it can't reserve"
   expect(f.report.mock.calls.at(-1)?.[1]).toContain("restarting");
   dispose();
   await vi.waitFor(() => expect(order).toContain("end a"));
+});
+
+it("keeps the originating Codex session when the relay admits a participant outside the local roster", async () => {
+  const f = setup();
+  f.parent({ visibility: "private" });
+  f.room({ members: ["owner", "a", "guest"] });
+  f.agents([{ ...agent("a"), type: "buzz.codex/codex" }]);
+  f.types([
+    { key: "buzz.codex/codex", voice: f.voice },
+  ] as unknown as RegisteredAgentType[]);
+  f.start();
+  await vi.waitFor(() =>
+    expect(f.seatArgs.get("a")?.conversation.channelId).toBe("parent"),
+  );
+  const seat = required(f.seatArgs.get("a"));
+  required(f.callbacks.get("a"))({
+    type: "participants",
+    participants: ["owner", "guest"],
+  });
+  expect(seat.signal.aborted).toBe(false);
+  expect(seat.mayPublishTranscript?.()).toBe(false);
+  f.parent({ visibility: "public", metadataPending: true });
+  expect(seat.mayPublishTranscript?.()).toBe(false);
+  f.parent({ metadataPending: false });
+  expect(seat.mayPublishTranscript?.()).toBe(true);
+  f.parent({ metadataCached: true });
+  expect(seat.mayPublishTranscript?.()).toBe(false);
 });

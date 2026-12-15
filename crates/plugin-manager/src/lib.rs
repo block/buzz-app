@@ -809,8 +809,6 @@ fn bundled_manifests_for(gateway: Option<&gateway::Native>) -> Vec<Manifest> {
         serde_json::from_str(include_str!("../../../src/bundled/huddles/manifest.json"))
             .expect("huddles manifest"),
         builderlab,
-        serde_json::from_str(include_str!("../../../src/bundled/pairing/manifest.json"))
-            .expect("valid pairing manifest"),
         serde_json::from_str(include_str!("../../../src/bundled/diffs/manifest.json"))
             .expect("bundled diffs manifest"),
         webhooks,
@@ -946,7 +944,6 @@ fn enabled_by_default(id: &str) -> bool {
             | "buzz.github"
             | "buzz.bestie"
             | "buzz.watching"
-            | "buzz.pairing"
             | "buzz.inbox"
             | "buzz.scheduled"
             | "buzz.repos"

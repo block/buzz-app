@@ -181,7 +181,8 @@ if that desktop app is up and running.
   groups:
   - **Community**: **Profile**, **Local settings** (community address,
     repositories folder, cache, **New Solo chats** lifetime), **Mobile app**
-    (or **Pair mobile**) and **Leave or remove**.
+    (or **Pair mobile**) and **Leave or remove**. Mobile pairing is built into
+    Settings and also available in **Personal space**.
   - **Community admin**: **Membership** for owners and admins.
   - **Buzz**: **Identity**, **Security** (desktop only), **Appearance**,
     **Notifications**, **Shortcuts**, **Agent setup**, **Decisions API**,

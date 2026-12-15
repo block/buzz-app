@@ -3,12 +3,9 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { MobileSettings, mobileAppStores } from "./MobileApp";
-import type { ClientSnapshot } from "../../features/communities/service";
-import type { SessionSnapshot } from "../../features/federated-identity/service";
-import type {
-  PairingNative,
-  PairingStatus,
-} from "../../features/pairing/client";
+import type { ClientSnapshot } from "../communities/service";
+import type { SessionSnapshot } from "../federated-identity/service";
+import type { PairingNative, PairingStatus } from "./client";
 
 vi.mock("@tauri-apps/api/core", async (actual) => ({
   ...(await actual<typeof import("@tauri-apps/api/core")>()),
@@ -111,7 +108,6 @@ function pairing() {
         subscribe: () => () => {},
         retained: () => undefined,
       },
-      active: () => true,
     },
   };
 }

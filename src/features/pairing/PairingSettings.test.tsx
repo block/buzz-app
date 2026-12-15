@@ -8,11 +8,8 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { PairingSettings } from "./PairingSettings";
-import type { ClientSnapshot } from "../../features/communities/service";
-import type {
-  PairingNative,
-  PairingStatus,
-} from "../../features/pairing/client";
+import type { ClientSnapshot } from "../communities/service";
+import type { PairingNative, PairingStatus } from "./client";
 
 afterEach(() => {
   cleanup();
@@ -62,7 +59,6 @@ it.each([
           subscribe: () => () => {},
           retained: () => undefined,
         }}
-        active={() => true}
         native={native}
       />,
     );
@@ -122,7 +118,6 @@ it.each([true, false])(
           subscribe: () => () => {},
           retained: () => undefined,
         }}
-        active={() => true}
         available
         native={native}
       />,
@@ -208,7 +203,6 @@ it.each(["uncertain", "cancelled"] as const)(
           subscribe: () => () => {},
           retained: () => undefined,
         }}
-        active={() => true}
         available
         native={native}
       />
@@ -221,7 +215,6 @@ it.each(["uncertain", "cancelled"] as const)(
             subscribe: () => () => {},
             retained: () => undefined,
           }}
-          active={() => true}
           available
           native={native}
         />,
@@ -324,7 +317,6 @@ it("copies the current QR and explains phone verification", async () => {
         subscribe: () => () => {},
         retained: () => undefined,
       }}
-      active={() => true}
       available
       native={native}
     />,
@@ -407,7 +399,6 @@ it("rejects a mismatch and requires explicit retry", async () => {
         subscribe: () => () => {},
         retained: () => undefined,
       }}
-      active={() => true}
       available
       native={native}
     />,
@@ -468,7 +459,6 @@ it("keeps rejection progress truthful until native denial finishes", async () =>
         subscribe: () => () => {},
         retained: () => undefined,
       }}
-      active={() => true}
       available
       native={native}
     />,

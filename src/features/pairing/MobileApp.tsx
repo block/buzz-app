@@ -4,8 +4,8 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import type { FederatedIdentity } from "../../features/federated-identity/service";
-import type { BuilderlabPhone } from "../../features/identity/builderlab-account";
+import type { FederatedIdentity } from "../federated-identity/service";
+import type { BuilderlabPhone } from "../identity/builderlab-account";
 import { QrCode, renderQrCode, useQrVariant } from "../../shared/QrCode";
 import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import { PairingSettings } from "./PairingSettings";

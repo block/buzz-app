@@ -12,27 +12,22 @@ import {
 } from "../../shared/design-system/icons";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Input } from "../../shared/design-system/ui/Input";
-import type { CommunityReader } from "../../features/communities/service";
+import type { CommunityReader } from "../communities/service";
 export type PairingSettingsProps = {
   communities: CommunityReader;
-  active(): boolean;
 };
-import {
-  communityDestination,
-  relayOrigin,
-} from "../../features/communities/destination";
+import { communityDestination, relayOrigin } from "../communities/destination";
 import {
   createPairingClient,
   nativePairing,
   pairingAvailable,
   type PairingNative,
-} from "../../features/pairing/client";
+} from "./client";
 import { writeClipboardText } from "../../shared/clipboard";
 import { QrCode } from "../../shared/QrCode";
 
 export function PairingSettings({
   communities,
-  active,
   native = nativePairing,
   available = pairingAvailable(),
 }: PairingSettingsProps & { native?: PairingNative; available?: boolean }) {
@@ -105,7 +100,7 @@ export function PairingSettings({
   function start() {
     setError(undefined);
     try {
-      if (!account || !active()) return;
+      if (!account) return;
       const origin = relayOrigin(relay);
       if (!client.selected) setManualOrigin(origin);
       void pairing.start(account, origin);
@@ -118,7 +113,6 @@ export function PairingSettings({
       !available ||
       !account ||
       (!client.selected && !manualOrigin) ||
-      !active() ||
       (client.viewer && account !== client.viewer) ||
       (client.selected &&
         relay !== communityDestination(client.selected).url) ||
@@ -133,7 +127,6 @@ export function PairingSettings({
     client.viewer,
     client.selected,
     manualOrigin,
-    active,
     relay,
     state.phase,
     pairing,

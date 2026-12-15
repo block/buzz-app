@@ -469,7 +469,7 @@ test("thread buttons show observed unread independently, clear only after readin
     .toBe(2);
   await expect(alpha.getByText("Alpha", { exact: true })).not.toHaveCSS(
     "font-weight",
-    "600",
+    "700",
   );
   await openChannelDetails(page);
   await page.getByText("Diagnostics", { exact: true }).click();

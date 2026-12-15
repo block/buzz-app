@@ -45,10 +45,10 @@ test("collapsed headings follow unread, confirmed mute and read changes", async 
     }, role);
   // Titles render at full contrast, so colour alone no longer separates quiet
   // from unread in every mode; quiet is the standard colour without the
-  // semibold weight unread adds.
+  // bold weight unread adds.
   const expectQuiet = async () => {
     await expect(title).toHaveCSS("color", await ink("text-standard"));
-    await expect(title).not.toHaveCSS("font-weight", "600");
+    await expect(title).not.toHaveCSS("font-weight", "700");
   };
   // A renamable heading's click waits out the double-click window before it
   // toggles, and a quiet or dark-mode unread title looks the same either way,
@@ -71,7 +71,7 @@ test("collapsed headings follow unread, confirmed mute and read changes", async 
     }, mode);
     await expect(page.locator("html")).toHaveAttribute("data-color-mode", mode);
     await expect(title).toHaveCSS("color", await ink("text-navigation-unread"));
-    await expect(title).toHaveCSS("font-weight", "600");
+    await expect(title).toHaveCSS("font-weight", "700");
     await section.screenshot({
       path: info.outputPath(`collapsed-${mode}.png`),
     });
@@ -222,7 +222,7 @@ test.describe("thread activity", () => {
     const summary = section.locator("summary");
     const title = summary.getByText("Favorites", { exact: true });
     await summary.click();
-    await expect(title).toHaveCSS("font-weight", "600");
+    await expect(title).toHaveCSS("font-weight", "700");
     await expect(alpha).toBeHidden();
     await summary.click();
     await alpha.click({ button: "right" });
@@ -266,7 +266,7 @@ test.describe("thread activity", () => {
     // Bold, like a new top-level post.
     await expect(alpha.getByText("Alpha", { exact: true })).toHaveCSS(
       "font-weight",
-      "600",
+      "700",
     );
     await expect(alpha.locator("[data-channel-activity]")).toHaveCount(0);
     await expect(

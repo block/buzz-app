@@ -281,7 +281,7 @@ test("edge controls follow scroll and reveal the nearest unread without selectio
   await expect(selected.locator("[data-channel-unread]")).toHaveCount(0);
   await expect(selected.getByText("Alpha", { exact: true })).not.toHaveCSS(
     "font-weight",
-    "600",
+    "700",
   );
   const ordinary = row(page, "beta");
   const ordinaryState = ordinary.locator("[data-channel-unread]");
@@ -293,7 +293,7 @@ test("edge controls follow scroll and reveal the nearest unread without selectio
   );
   await expect(ordinary.locator("[data-channel-needs-you]")).toHaveCount(0);
   const ordinaryLabel = ordinary.getByText("Beta", { exact: true });
-  await expect(ordinaryLabel).toHaveCSS("font-weight", "600");
+  await expect(ordinaryLabel).toHaveCSS("font-weight", "700");
   await expect(directed).toBeVisible();
   await expect(directed).toHaveCSS("width", "6px");
   // Needing you replaces the observed count in the row's spoken status.

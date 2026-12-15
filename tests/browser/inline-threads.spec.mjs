@@ -122,6 +122,40 @@ test.describe("Side panel", () => {
     await jump();
   });
 
+  test("a linked thread tab jumps to its start in the other channel", async ({
+    page,
+    app,
+  }) => {
+    await open(page, app);
+    const root = app.append("primary", "beta", "Beta thread start");
+    const reply = app.append(
+      "primary",
+      "beta",
+      "Beta thread reply",
+      true,
+      false,
+      root.id,
+    );
+    const link = app.append(
+      "primary",
+      "alpha",
+      `[Open Beta thread](buzz://message?channel=beta&id=${reply.id}&thread=${root.id})`,
+    );
+    await page
+      .locator(`[data-message-id="${link.id}"]`)
+      .getByRole("link", { name: "Open Beta thread" })
+      .click();
+    await side(page)
+      .getByRole("tab", { name: /^(Beta thread start|Thread)/ })
+      .click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Jump to thread start" }).click();
+    await expect(
+      page.locator(
+        `[data-channel-timeline="beta"] [data-message-id="${root.id}"]`,
+      ),
+    ).toBeInViewport();
+  });
+
   test("details in a thread tab expand in place beside its reply box", async ({
     page,
     app,

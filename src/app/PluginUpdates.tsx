@@ -292,6 +292,17 @@ export function PluginUpdates({
     }
     void continueNotificationAction(intent);
   };
+  const reviewAgain = (update: PluginUpdate) => {
+    if (!store || pendingAction.current) return;
+    const intent: PendingNotificationAction = {
+      store,
+      update,
+      returnFocus: returnFocus.current,
+    };
+    pendingAction.current = intent;
+    setPendingUpdate(update);
+    void continueNotificationAction(intent);
+  };
   const dismiss = (dismissed: readonly PluginUpdate[]) => {
     const intent = pendingAction.current;
     if (intent && dismissed.some((update) => update.id === intent.update.id)) {
@@ -676,6 +687,7 @@ export function PluginUpdates({
             return target?.isConnected ? target : null;
           }}
           queuedUpdate={queuedUpdate}
+          onCheckAgain={() => reviewAgain(action)}
           onClosed={() => {
             setRecovering((ids) =>
               ids.includes(action.id) ? ids : [...ids, action.id],

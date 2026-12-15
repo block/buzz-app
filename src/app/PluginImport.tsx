@@ -163,6 +163,7 @@ export function PluginImport({
   holdReview,
   queuedUpdate,
   productDialog,
+  onCheckAgain,
 }: {
   initialGit?: GitPluginSource | undefined;
   updateAction?:
@@ -207,6 +208,8 @@ export function PluginImport({
         ended(error?: string): void;
       }
     | undefined;
+  /** Closes a review whose candidate changed after its check and checks again. */
+  onCheckAgain?: (() => void) | undefined;
   /** Signs in to the selected community's Buzz git; null for other repositories. */
   authorizeGit?: (
     repository: string,
@@ -589,7 +592,8 @@ export function PluginImport({
       return "The update publisher changed after it was checked. Check for updates again before reviewing it.";
     return null;
   };
-  const updateError = pinError ?? candidateDriftError();
+  const driftError = candidateDriftError();
+  const updateError = pinError ?? driftError;
   queuedUpdateError.current = updateError ?? undefined;
   const duplicate = updating && !updateId && (!requested || !!conflict);
   const updateTarget = updateId
@@ -1447,6 +1451,17 @@ export function PluginImport({
                   }}
                 >
                   Open in Buzz
+                </Button>
+              )}
+              {reviewing && !pinError && driftError && onCheckAgain && (
+                <Button
+                  variant="prominent"
+                  disabled={blocked}
+                  onClick={async () => {
+                    if (await close()) onCheckAgain();
+                  }}
+                >
+                  Check again
                 </Button>
               )}
               {reviewing &&

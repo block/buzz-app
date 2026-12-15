@@ -9607,7 +9607,9 @@ function handoverBudgets() {
 
 /** A remote conversation whose New the test holds, and a workflow's mention
  * in it with `readyReads` on both sides. */
-async function heldRemoteNew(readyReads: ReturnType<typeof vi.fn>) {
+async function heldRemoteNew(
+  readyReads: NonNullable<ConstructorParameters<typeof CodexRuntime>[15]>,
+) {
   const guests: ReturnType<typeof fixture>[] = [];
   const f = fixture(
     [],
@@ -9621,6 +9623,12 @@ async function heldRemoteNew(readyReads: ReturnType<typeof vi.fn>) {
       guests.push(guest);
       return guestTarget(guest);
     },
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    readyReads,
   );
   const relay = keypair();
   const replacement = {
@@ -9630,7 +9638,6 @@ async function heldRemoteNew(readyReads: ReturnType<typeof vi.fn>) {
     }),
   } as unknown as RelayData;
   const reads = ownerReads(replacement, pubkey);
-  Object.assign(f.runtime, { readyReads });
   const invocation = "d".repeat(64);
   const placement = { root, parent: invocation };
   const first = {

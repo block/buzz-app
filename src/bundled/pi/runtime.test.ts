@@ -2145,9 +2145,13 @@ it("refuses the turn of a conversation whose folder is gone, naming the folder",
   expect(published.at(-1)?.content).toContain("/repos/worktree");
 });
 
-/** Reads that wait for Buzz to be back, as `readyAgentReads` does. */
-function waitingReads(runtime: PiRuntime) {
+/** Reads for `setup` to pass to `PiRuntime`: they answer at once until
+ * `wait`, then wait for Buzz to be back, as `readyAgentReads` does. */
+function waitingReads() {
   const back = deferred<void>();
+  let held = Promise.resolve();
+  const runtime: { reads?: (key: string) => ReturnType<PiRuntime["reads"]> } =
+    {};
   const readyReads = vi.fn(
     async (
       _agent: unknown,
@@ -2155,25 +2159,39 @@ function waitingReads(runtime: PiRuntime) {
       _channel: string | undefined,
       _what?: string,
     ) => {
-      await back.promise;
-      return runtime["reads"](self);
+      await held;
+      return runtime.reads?.(self);
     },
   );
-  Object.assign(runtime, { readyReads });
-  return { readyReads, back: () => back.resolve() };
+  return {
+    readyReads,
+    back: () => back.resolve(),
+    bind: (pi: PiRuntime) => (runtime.reads = (key) => pi["reads"](key)),
+    wait: () => {
+      held = back.promise;
+      readyReads.mockClear();
+    },
+  };
 }
 
 it("starts a turn while Buzz reconnects in its folder, and routes one that comes then once it is back", async () => {
   const placed = deferred<{ seen: number }>();
-  const { deliver, host, storage, published, desktop, link, runtime } = setup({
-    place: () => placed.promise,
-  });
+  const { readyReads, back, bind, wait } = waitingReads();
+  const { deliver, host, storage, published, desktop, link, runtime } = setup(
+    { place: () => placed.promise },
+    [],
+    undefined,
+    undefined,
+    undefined,
+    readyReads,
+  );
+  bind(runtime);
   Object.assign(desktop, { resolveDirectory: folders() });
   await assign(storage);
   // Taken in while Buzz is connected; it starts while Buzz reconnects.
   const first = deliver({ type: "mention", event: reply("2", "@Pi look") });
   await vi.waitFor(() => expect(host.requests("place")).toHaveLength(1));
-  const { readyReads, back } = waitingReads(runtime);
+  wait();
   link.status = "connecting";
   placed.resolve({ seen: 0 });
   await first.run;
@@ -2199,11 +2217,20 @@ it("starts a turn while Buzz reconnects in its folder, and routes one that comes
 });
 
 it("answers a Solo chat that writes while Buzz reconnects in its own conversation", async () => {
-  const { deliver, host, storage, desktop, link, runtime, solo } = setup();
+  const { readyReads, back, bind, wait } = waitingReads();
+  const { deliver, host, storage, desktop, link, runtime, solo } = setup(
+    {},
+    [],
+    undefined,
+    undefined,
+    undefined,
+    readyReads,
+  );
+  bind(runtime);
   Object.assign(desktop, { resolveDirectory: folders() });
   solo.add("solo-1");
   await assign(storage, "solo-1");
-  const { readyReads, back } = waitingReads(runtime);
+  wait();
   link.status = "connecting";
   const turn = deliver(
     {

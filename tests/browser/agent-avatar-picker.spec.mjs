@@ -1,8 +1,9 @@
 import { crc32, deflateSync } from "node:zlib";
 import { test, expect } from "./source-fixture.mjs";
+import { watchPageErrors } from "./page-errors.mjs";
 
-// A real 4x4 APNG: its default image is red and also its first frame; a
-// second, blue frame follows.
+// A real 4x4 APNG: its default image is red and also its first frame, the
+// one a browser shows first; a second, blue frame follows.
 const apng = () => {
   const chunk = (type, data) => {
     const head = Buffer.alloc(8);
@@ -301,9 +302,21 @@ test("a cancelled newer upload leaves the retired pick's offer to take again", a
   ).toBeEnabled();
   await page.getByRole("button", { name: "Use still picture" }).click();
   await page.getByRole("button", { name: "Cancel upload" }).click();
+  // Focus moves to the upload tab, never to the page.
+  await expect(
+    page.getByRole("tab", { name: "Upload image", exact: true }),
+  ).toBeFocused();
+  expect(
+    await page.evaluate(() => document.activeElement === document.body),
+  ).toBe(false);
   // Nothing of the retired pick comes back as chosen.
   await expect(page.getByText("This design animates once saved.")).toBeHidden();
   await expect(page.getByText(/Too large to animate/)).toBeHidden();
+  // Save with nothing chosen says why, and nothing is left unhandled.
+  const errors = watchPageErrors(page);
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByRole("alert")).toHaveText(/Choose an avatar in/);
+  expect(errors.unexplained()).toEqual([]);
   // Choosing the animation again offers its still again, ready to take.
   await page.getByRole("button", { name: "Use animation" }).click();
   await expect(page.getByText(/Too large to animate/)).toBeVisible();
@@ -312,7 +325,29 @@ test("a cancelled newer upload leaves the retired pick's offer to take again", a
   ).toBeEnabled();
 });
 
-test("uploads an animated PNG as its default image, with no frames left", async ({
+test("Cancel upload hands focus to the upload tab", async ({ page }) => {
+  await page.goto("/tests/fixtures/agent-avatar-picker.html");
+  // Uploads wait until the test lets them go.
+  await page.evaluate(() => {
+    const send = window.fetch;
+    window.fetch = async (input, init) => {
+      if (String(input).split("?")[0].endsWith("/upload"))
+        await new Promise(() => {});
+      return send(input, init);
+    };
+  });
+  await page.getByLabel("Upload an image", { exact: true }).setInputFiles({
+    name: "face.png",
+    mimeType: "image/png",
+    buffer: apng(),
+  });
+  await page.getByRole("button", { name: "Cancel upload" }).click();
+  await expect(
+    page.getByRole("tab", { name: "Upload image", exact: true }),
+  ).toBeFocused();
+});
+
+test("uploads an animated PNG as its first frame, with no frames left", async ({
   page,
 }) => {
   await page.goto("/tests/fixtures/agent-avatar-picker.html");

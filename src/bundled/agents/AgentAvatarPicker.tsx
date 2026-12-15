@@ -907,8 +907,8 @@ export function AgentAvatarPicker({
       // Too large to upload: refused before reading it all.
       if (!parts && !stillOnly) checkAvatarUploadSize(file);
       // An animated PNG can't be saved as an animation, and as a picture it
-      // would play everywhere: it is flattened to its default image, which
-      // the preview shows too. A plain PNG is sent as it is.
+      // would play everywhere: it is flattened to the frame the browser shows
+      // first, which the preview shows too. A plain PNG is sent as it is.
       const flatten =
         stillOnly || (!parts && (await animatedPng(file).catch(() => false)));
       request.signal.throwIfAborted();
@@ -965,6 +965,9 @@ export function AgentAvatarPicker({
     kept.current = null;
   };
   const cancelUpload = () => {
+    // Cancel upload goes with the upload: focus moves to the upload tab,
+    // which every layout keeps, instead of falling to the page.
+    focusUpload.current = true;
     pending.current?.abort();
     pending.current = null;
     setReading(false);

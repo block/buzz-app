@@ -222,6 +222,7 @@ function Fixture() {
     picture: randomAgentAvatar().url,
   }));
   const [saved, setSaved] = useState<string>();
+  const [saveError, setSaveError] = useState("");
   const [name, setName] = useState("Nova");
   const avatarRef = useRef<{
     prepare(destination: string | undefined): Promise<string>;
@@ -247,13 +248,22 @@ function Fixture() {
       <Button
         disabled={avatarPreparing(selection)}
         onClick={async () => {
-          const picture = (await avatarRef.current?.prepare(community)) ?? "";
-          const file = media.display(picture);
-          setSaved(file ? URL.createObjectURL(file) : picture);
+          // As the dialogs do: a refused Save says why.
+          setSaveError("");
+          try {
+            const picture = (await avatarRef.current?.prepare(community)) ?? "";
+            const file = media.display(picture);
+            setSaved(file ? URL.createObjectURL(file) : picture);
+          } catch (reason) {
+            setSaveError(
+              reason instanceof Error ? reason.message : String(reason),
+            );
+          }
         }}
       >
         Save
       </Button>
+      {saveError && <p role="alert">{saveError}</p>}
       {saved &&
         (search.has("creator") ? (
           <AgentCard

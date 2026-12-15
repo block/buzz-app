@@ -487,7 +487,16 @@ export function AgentAvatarPicker({
           pressed.current = true;
           return;
         }
-      } else if (pressing.current) return;
+      } else if (pressing.current) {
+        // The browser parks focus on the pressed control's page or dialog;
+        // focus on any other control is the user's and ends the press.
+        if (
+          event.target instanceof Node &&
+          event.target.contains(lastFocus.current)
+        )
+          return;
+        pressing.current = false;
+      }
       lastFocus.current = null;
       pressed.current = false;
     };
@@ -498,11 +507,15 @@ export function AgentAvatarPicker({
     document.addEventListener("pointerdown", forget, true);
     document.addEventListener("click", release, true);
     document.addEventListener("keydown", release, true);
+    document.addEventListener("pointercancel", release, true);
+    document.addEventListener("contextmenu", release, true);
     return () => {
       document.removeEventListener("focusin", forget, true);
       document.removeEventListener("pointerdown", forget, true);
       document.removeEventListener("click", release, true);
       document.removeEventListener("keydown", release, true);
+      document.removeEventListener("pointercancel", release, true);
+      document.removeEventListener("contextmenu", release, true);
     };
   }, []);
   // Focus the user moves away from a control that stays usable is theirs to
@@ -1889,8 +1902,12 @@ export function AgentAvatarPicker({
         <p
           className="m-0 text-body-sm text-secondary"
           style={{
+            // The upload's still offer says why itself.
             visibility:
-              mode === "emoji" || mode === "source" ? "visible" : "hidden",
+              (mode === "emoji" || mode === "source") &&
+              !(typeof error === "object" && "still" in error)
+                ? "visible"
+                : "hidden",
           }}
         >
           {mode === "source"

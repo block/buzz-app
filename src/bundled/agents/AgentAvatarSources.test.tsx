@@ -1189,6 +1189,7 @@ it("moves focus to the selected tab when a failed upload removes Cancel upload",
 it.each([
   "presses plain text outside the card",
   "focuses a field outside the card",
+  "holds the right button on Cancel upload and focuses a field outside the card",
 ] as const)(
   "leaves focus where the user moved it after Use still from upload when the user %s and the upload fails",
   async (move) => {
@@ -1211,11 +1212,23 @@ it.each([
     expect(
       await screen.findByRole("button", { name: "Cancel upload" }),
     ).toHaveFocus();
-    if (move === "focuses a field outside the card") {
+    if (move === "presses plain text outside the card")
+      await user.click(screen.getByText("Change avatar"));
+    else {
       const field = document.body.appendChild(document.createElement("input"));
       onTestFinished(() => field.remove());
-      await user.click(field);
-    } else await user.click(screen.getByText("Change avatar"));
+      if (move === "focuses a field outside the card") await user.click(field);
+      else {
+        // A left click while the right button is held fires no pointerdown.
+        fireEvent.pointerDown(
+          screen.getByRole("button", { name: "Cancel upload" }),
+          {
+            button: 2,
+          },
+        );
+        act(() => field.focus());
+      }
+    }
     const moved = document.activeElement;
     sending.reject(new Error("Upload failed"));
     expect(await screen.findByRole("alert")).toHaveTextContent("Upload failed");
@@ -1878,6 +1891,8 @@ it("holds Use still from upload while no community is selected, then takes it on
   vi.mocked(prepareAvatarStill).mockResolvedValue(still);
   const view = render(<Harness community="https://a.example" />);
   const user = userEvent.setup();
+  // An upload from a source's tab, which has its own community hint.
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
   await user.upload(
     screen.getByLabelText("Upload an image"),
     new File(["big"], "big.webp", { type: "image/webp" }),
@@ -1893,6 +1908,17 @@ it("holds Use still from upload while no community is selected, then takes it on
   expect(offer).toHaveAccessibleDescription(
     "Select a community to use this still.",
   );
+  expect(screen.getByRole("tab", { selected: true })).toHaveFocus();
+  // The offer says why itself, so the card's general hint steps aside.
+  expect(
+    screen.getByText("Select a community to use this avatar."),
+  ).not.toBeVisible();
+  // A focused source tab that goes still returns focus to the selected tab.
+  const faces = screen.getByRole("tab", { name: "Faces" });
+  act(() => faces.focus());
+  blurOnRemoval();
+  view.rerender(<Harness community="" shown={[]} />);
+  expect(faces).not.toBeInTheDocument();
   expect(screen.getByRole("tab", { selected: true })).toHaveFocus();
   // A community coming back turns the same offer on, and taking it uploads
   // the still there.

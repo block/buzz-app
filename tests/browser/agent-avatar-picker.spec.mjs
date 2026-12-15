@@ -191,6 +191,8 @@ test("a chosen animation can be taken back and chosen again", async ({
   await page.getByRole("button", { name: "Use animation" }).click();
   await expect(page.getByRole("img", { name: "Chosen design" })).toBeVisible();
   await page.getByRole("button", { name: "Back to picks" }).click();
+  // Back to picks turns into Animate, still usable, so focus stays on it.
+  await expect(page.getByRole("button", { name: "Animate" })).toBeFocused();
   await page.getByRole("button", { name: "Animate" }).click();
   await page.getByRole("button", { name: "Use animation" }).click();
   await expect(page.getByRole("img", { name: "Chosen design" })).toBeVisible();
@@ -352,6 +354,36 @@ test("Cancel upload hands focus to the upload tab", async ({ page }) => {
   await expect(
     page.getByRole("tab", { name: "Upload image", exact: true }),
   ).toBeFocused();
+});
+
+test("focus moved by a click while the right button holds Cancel upload stays when the upload ends", async ({
+  page,
+}) => {
+  await page.goto("/tests/fixtures/agent-avatar-picker.html");
+  // Uploads wait until the test lets them go.
+  await page.evaluate(() => {
+    const send = window.fetch;
+    window.fetch = async (input, init) => {
+      if (String(input).split("?")[0].endsWith("/upload"))
+        await new Promise((go) => (window.letUploadGo = go));
+      return send(input, init);
+    };
+  });
+  await page.getByLabel("Upload an image", { exact: true }).setInputFiles({
+    name: "face.png",
+    mimeType: "image/png",
+    buffer: apng(),
+  });
+  const cancel = page.getByRole("button", { name: "Cancel upload" });
+  await cancel.focus();
+  await cancel.hover();
+  await page.mouse.down({ button: "right" });
+  await page.getByLabel("Name", { exact: true }).click();
+  await page.mouse.up({ button: "right" });
+  await expect(page.getByLabel("Name", { exact: true })).toBeFocused();
+  await page.evaluate(() => window.letUploadGo());
+  await expect(cancel).toBeHidden();
+  await expect(page.getByLabel("Name", { exact: true })).toBeFocused();
 });
 
 test("uploads an animated PNG as its first frame, with no frames left", async ({

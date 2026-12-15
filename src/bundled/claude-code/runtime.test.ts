@@ -3846,6 +3846,31 @@ it("method calls: a session launch makes no call on the relay session (launch-bo
   expect(rest).toEqual({});
 });
 
+it("offers Claude's title for a Solo chat while its first turn is still running, once", async () => {
+  vi.useFakeTimers();
+  const named = vi.fn();
+  const f = setup([], {
+    hold: true,
+    solo: new Set([channel]),
+    named,
+    title: "A useful title",
+  });
+  try {
+    await f.deliver({ type: "mention", event: message("1", "Name this chat") });
+    await vi.advanceTimersByTimeAsync(0);
+    const turn = f.claudes().find((process) => process.prompts.length);
+    if (!turn) throw new Error("No Claude turn started");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(named).toHaveBeenCalledExactlyOnceWith("A useful title");
+    turn.finish();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(named).toHaveBeenCalledOnce();
+  } finally {
+    f.runtime.dispose();
+    vi.useRealTimers();
+  }
+});
+
 it("a failed first Solo chat turn releases naming so a successful retry can offer Claude's title", async () => {
   const named = vi.fn();
   const f = setup([], {

@@ -90,35 +90,38 @@ value turns this off. Release builds honor it.
 
 A listed plugin updates with no review only when all of these hold:
 
-- It was installed from a Git branch or tag, not a folder, a URL or a bundle. It is on,
+- It was installed from a named Git branch, not a folder, a URL, a bundle, a tag or the
+  repository's default branch, and no tag on the remote has the branch's name. It is on,
   and it checks for updates.
 - Its install saved no commit. Installing or updating at a commit, including an agent's
   plugin request that names one, saves it, and Buzz never moves a saved commit. That
   plugin's updates wait for review, and the log says so, until you reinstall it from its
   branch without a commit.
-- The new version comes from the same repository, reference and path, at a commit that
-  descends from the installed one. Buzz learns the installed commit when you install or
-  update the plugin through review while it's listed, and when it applies an update.
-  A plugin installed before you listed it waits for one reviewed update. After **Roll
-  back**, or a change made in a Buzz that doesn't honor the variable, updates wait for
-  review again.
+- The new version is the branch's tip, read from the same repository and path, with no
+  HTTPS redirects followed.
 - The new version declares the same host access and has the same publisher, so an
   unsigned plugin stays unsigned. Signed [managed policies](managed-plugins.md#version-2-automatic-installs-and-updates)
   use the same rule for their automatic updates.
+- It isn't the version you last rolled back from. After **Roll back**, Buzz waits for a
+  different version on the branch. A Roll back in a Buzz that doesn't honor the variable,
+  such as another build sharing the same data folder, isn't remembered, so the next read
+  can move the plugin to the tip again.
 - No managed policy entry names the plugin, and Buzz has read the policy if there is one.
+  Buzz checks the policy again just before it saves the update. Another app or profile
+  that stores a new policy at that moment isn't waited for.
 
 Every install check still runs: the [plugin trust file](plugin-trust.md),
 `BUZZ_REQUIRE_PLUGIN_SIGNATURES` and `minBuzzVersion`. Safe mode applies nothing. Any
 other update, or one that fails, stays an update to review. Buzz reads each listed
-plugin's source at startup and then hourly, logs each update with the plugin id, commits
+plugin's branch at startup and then hourly, logs each update with the plugin id, commit
 and revisions, and keeps the previous version for **Roll back**. Repositories that need a
 community sign-in aren't read.
 
-Anyone who can push to the reference, or who controls the repository's address (its default
-branch, its redirects), now ships to you with no click, so list only plugins
-whose repository you trust as much as the plugin. On macOS, an app opened from Finder or
-the Dock doesn't see your shell's environment; `launchctl setenv` sets a variable for apps
-opened after it, until you log out.
+Anyone who can write to the branch now ships to you with no click, also by rewriting
+(force-pushing) its history, so list only plugins whose repository you trust as much as
+the plugin. On macOS, an app opened from Finder or the Dock doesn't see your shell's
+environment; `launchctl setenv` sets a variable for apps opened after it, until you log
+out.
 
 ## Writing one
 

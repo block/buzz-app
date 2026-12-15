@@ -1563,6 +1563,9 @@ impl Manager {
     /// Keeps a policy fetched from [`managed::PACKAGED_URL`], with the signature
     /// fetched beside it if any, when Buzz can use it.
     pub fn store_packaged_policy(&self, bytes: &[u8], signature: Option<&[u8]>) -> Result<bool> {
+        // Under the registry lock, so an install that checked the policy under the lock
+        // saves before a new policy takes effect.
+        let _lock = self.lock()?;
         let stored = managed::store_packaged(&self.home, managed::PACKAGED_URL, bytes, signature);
         self.record_packaged_fetch(stored.as_ref().map(|_| ()).map_err(Clone::clone));
         stored
@@ -1992,6 +1995,9 @@ impl Manager {
                         }
                         let a = self.artifact(id, &previous, p.previous_signature.as_ref())?;
                         a.manifest.check_buzz_version(self.buzz_version)?;
+                        // Recorded first, so a Roll back Buzz kept is never undone by a later
+                        // update with no review.
+                        same_source::remember_roll_back(self, id, &p.current)?;
                         p.current = previous;
                         p.current_signature = p.previous_signature.take();
                         p.current_source = p.previous_source.take();

@@ -98,7 +98,7 @@ impl Hosted {
     }
 }
 
-pub(crate) fn plugin_files(folder: &str, id: &str, version: &str) -> Vec<(String, String)> {
+fn plugin_files(folder: &str, id: &str, version: &str) -> Vec<(String, String)> {
     vec![
         (
             format!("{folder}/manifest.json"),
@@ -202,51 +202,6 @@ fn a_pin_must_be_reachable_from_the_named_reference() {
     assert!(read(&url, "side", None, Some(&side)).is_ok());
     let missing = read(&url, "gone", None, Some(&old)).err().unwrap();
     assert!(missing.contains("Could not read gone"), "{missing}");
-}
-
-/// Reads `reference` at its tip and asks whether that tip descends from `base`.
-fn tip_descends(url: &str, reference: &str, base: &str) -> (String, Result<bool>) {
-    let mut git = local_git(&[]);
-    let prepared = acquire(&mut git, "fixture", url, reference, None, None).unwrap();
-    let tip = prepared.preview.commit.unwrap();
-    let descends = git.descends_from(base, &tip, reference);
-    (tip, descends)
-}
-
-#[test]
-fn a_tip_descends_from_its_history_but_not_from_a_rewritten_one() {
-    for format in ["sha1", "sha256"] {
-        let mut hosted = Hosted::new(format);
-        // Only the reference is fetched, never a commit by ID.
-        hosted.configure("uploadpack.allowAnySHA1InWant", "false");
-        let first = hosted.commit("main", &plugin_files("plugins/one", "example.one", "1"));
-        let second = hosted.commit("main", &plugin_files("plugins/one", "example.one", "2"));
-        let url = hosted.url();
-
-        let (tip, descends) = tip_descends(&url, "main", &first);
-        assert_eq!(tip, second);
-        assert!(descends.unwrap(), "{format}");
-        assert!(tip_descends(&url, "", &first.to_uppercase()).1.unwrap());
-        assert!(
-            tip_descends(&url, "main", &second).1.unwrap(),
-            "the tip itself"
-        );
-
-        // Someone resets main to `first` and commits on top: `second` is gone from it.
-        plain(
-            &hosted.path(),
-            &["update-ref", "refs/heads/main", &first],
-            b"",
-        );
-        hosted.heads.insert("main".into(), first.clone());
-        let rewritten = hosted.commit("main", &plugin_files("plugins/one", "example.one", "3"));
-        let (tip, descends) = tip_descends(&url, "main", &second);
-        assert_eq!(tip, rewritten);
-        assert!(!descends.unwrap_or(false), "{format}");
-
-        let side = hosted.commit("side", &plugin_files("plugins/one", "example.one", "s"));
-        assert!(!tip_descends(&url, "main", &side).1.unwrap_or(false));
-    }
 }
 
 #[test]

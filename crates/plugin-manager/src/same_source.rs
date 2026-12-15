@@ -1,17 +1,16 @@
 //! Applies updates with no review for the plugins a person lists in
-//! `BUZZ_AUTOMATIC_PLUGIN_UPDATES` when they come from the source the person already
-//! installed: the same repository, reference and path, at a commit that descends from the
-//! commit the person installed through review. The update must keep the installed copy's
-//! host access and publisher, the rule signed policies' automatic updates use. Anything else
-//! waits for the person's review, and every install check still runs.
+//! `BUZZ_AUTOMATIC_PLUGIN_UPDATES` when they come from the source the person installed:
+//! the tip of the same named branch, repository and path. The update must keep the installed
+//! copy's host access and publisher, the rule signed policies' automatic updates use, and it
+//! never brings back a version the person rolled back from. Anything else waits for the
+//! person's review, and every install check still runs.
 use crate::{
     atomic_write,
     automatic::{keeps_access_and_publisher, Action, Change},
     err,
-    imports::{self, Candidate, PreparedImport, RequiredCommit},
+    imports::{self, Candidate, PreparedImport},
     publisher_for_hash, Catalog, GitSource, InstallSource, Manager, PluginInfo, Registry, Result,
 };
-use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     ffi::OsStr,
@@ -22,11 +21,10 @@ use std::{
 
 /// Comma-separated plugin ids, read at launch.
 pub const ENV: &str = "BUZZ_AUTOMATIC_PLUGIN_UPDATES";
-/// For each listed plugin, the commit its installed copy came from, so a later update can
-/// prove it descends from it. Written only for listed plugins, when the person installs one
-/// through review and when Buzz updates one. It sits in the profile's storage root, which
-/// protected workers can't write.
-const RECORD: &str = "automatic-plugin-updates.json";
+/// For each listed plugin a person rolled back, the revision they rolled back from, which
+/// an update with no review never installs. Written only by Roll back of a listed plugin, in
+/// the profile's storage root, which protected workers can't write.
+const ROLLED_BACK: &str = "rolled-back-plugins.json";
 /// How often each listed plugin's source is read, as often as update checks run.
 const INTERVAL: Duration = Duration::from_secs(60 * 60);
 
@@ -58,15 +56,9 @@ impl Session {
     }
 }
 
-enum Eligible<'a> {
-    Follow(&'a GitSource),
-    /// Installed at a saved commit, which may be a pin the person chose: never moved.
-    Pinned,
-}
-
-/// What to do when `plugin` is listed, on, checks for updates and was installed from Git.
-/// Only a Git reference without a saved commit is followed.
-fn eligible<'a>(session: &Session, plugin: &'a PluginInfo) -> Option<Eligible<'a>> {
+/// What to do when `plugin` is listed, on, checks for updates and was installed from Git:
+/// follow its named branch, or log why it waits for review.
+fn eligible<'a>(session: &Session, plugin: &'a PluginInfo) -> Option<Result<&'a GitSource>> {
     let checks = plugin
         .manifest
         .updates
@@ -80,13 +72,17 @@ fn eligible<'a>(session: &Session, plugin: &'a PluginInfo) -> Option<Eligible<'a
     {
         return None;
     }
-    match &plugin.update_source {
-        Some(InstallSource::Git(source)) if source.commit.is_none() => {
-            Some(Eligible::Follow(source))
-        }
-        Some(InstallSource::Git(_)) => Some(Eligible::Pinned),
-        _ => None,
-    }
+    let Some(InstallSource::Git(source)) = &plugin.update_source else {
+        return None;
+    };
+    Some(if source.commit.is_some() {
+        // Possibly a pin the person chose: never moved.
+        Err("it was installed at a saved commit; reinstall it from its branch without a commit to turn this on".into())
+    } else if source.reference.is_empty() {
+        Err("it was installed from the repository's default branch; reinstall it from a named branch to turn this on".into())
+    } else {
+        Ok(source)
+    })
 }
 
 fn stale(checked: &HashMap<String, Instant>, id: &str) -> bool {
@@ -107,36 +103,17 @@ pub(crate) fn due(session: &Session, catalog: &Catalog) -> bool {
         .any(|plugin| eligible(session, plugin).is_some() && stale(&checked, &plugin.manifest.id))
 }
 
-/// Reads the reference's tip, refusing one that does not descend from `installed`. The
-/// caller's network and Git access apply.
-pub(crate) fn fetch(
-    manager: &Manager,
-    source: &GitSource,
-    installed: Option<&str>,
-) -> Result<PreparedImport> {
-    let access = manager.repository_access();
-    match installed {
-        Some(commit) => imports::prepare_git_descendant(
-            &source.repository,
-            &source.reference,
-            &source.path,
-            RequiredCommit::parse(commit)?,
-            &access,
-        ),
-        None => imports::prepare_git_authorized(
-            &source.repository,
-            &source.reference,
-            Some(&source.path),
-            None,
-            None,
-            None,
-            None,
-            &access,
-        ),
-    }
+/// Reads the branch's tip. The caller's network and Git access apply.
+pub(crate) fn fetch(manager: &Manager, source: &GitSource) -> Result<PreparedImport> {
+    imports::prepare_git_branch(
+        &source.repository,
+        &source.reference,
+        &source.path,
+        &manager.repository_access(),
+    )
 }
 
-type Fetch<'a> = dyn Fn(&Manager, &GitSource, Option<&str>) -> Result<PreparedImport> + 'a;
+type Fetch<'a> = dyn Fn(&Manager, &GitSource) -> Result<PreparedImport> + 'a;
 
 pub(crate) fn apply(manager: &Manager, fetch: &Fetch) -> Result<Vec<Change>> {
     let session = &manager.same_source;
@@ -168,13 +145,7 @@ pub(crate) fn apply(manager: &Manager, fetch: &Fetch) -> Result<Vec<Change>> {
         if manager.managed_names(id) != Some(false) {
             continue;
         }
-        let Eligible::Follow(source) = eligible else {
-            eprintln!(
-                "Plugin {id} was installed at a saved commit, so it doesn't update automatically; reinstall it from its branch without a commit to turn this on"
-            );
-            continue;
-        };
-        match apply_one(manager, plugin, source, fetch) {
+        match eligible.and_then(|source| apply_one(manager, plugin, source, fetch)) {
             Ok(Some(change)) => changes.push(change),
             Ok(None) => {}
             Err(reason) => eprintln!("Could not update plugin {id} automatically: {reason}"),
@@ -183,112 +154,32 @@ pub(crate) fn apply(manager: &Manager, fetch: &Fetch) -> Result<Vec<Change>> {
     Ok(changes)
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-struct Known {
-    revision: String,
-    source: GitSource,
-    commit: String,
-    /// The revisions stored for the plugin when this was written. Every install by any
-    /// Buzz version stores its revision, so a different set means the plugin changed
-    /// without this record, for example in a build that doesn't keep it.
-    stored: BTreeSet<String>,
-}
-
-/// Where a source reads from, without a saved commit.
-fn place(source: &GitSource) -> GitSource {
-    GitSource {
-        commit: None,
-        ..source.clone()
+fn rolled_back(manager: &Manager) -> Result<BTreeMap<String, String>> {
+    match fs::read(manager.root.join(ROLLED_BACK)) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(err),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(error) => Err(err(error)),
     }
 }
 
-fn stored(manager: &Manager, id: &str) -> BTreeSet<String> {
-    fs::read_dir(manager.root.join("artifacts").join(id))
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.ok()?.file_name().into_string().ok()?;
-            Some(name.strip_suffix(".json")?.to_owned())
-        })
-        .collect()
-}
-
-fn read_record(manager: &Manager) -> BTreeMap<String, Known> {
-    fs::read(manager.root.join(RECORD))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
-}
-
-fn write_record(manager: &Manager, record: &BTreeMap<String, Known>) -> Result<()> {
+fn write_rolled_back(manager: &Manager, marks: &BTreeMap<String, String>) -> Result<()> {
     atomic_write(
-        &manager.root.join(RECORD),
-        &serde_json::to_vec(record).map_err(err)?,
+        &manager.root.join(ROLLED_BACK),
+        &serde_json::to_vec(marks).map_err(err)?,
     )
 }
 
-/// The commit the installed copy of `id` came from, when this record saw it installed and
-/// the plugin hasn't changed since.
-fn known_base(manager: &Manager, id: &str, revision: &str, source: &GitSource) -> Option<String> {
-    read_record(manager)
-        .remove(id)
-        .filter(|known| {
-            known.revision == revision
-                && known.source == place(source)
-                && known.stored == stored(manager, id)
-        })
-        .map(|known| known.commit)
-}
-
-/// Saves the commit `id`'s installed copy came from, or forgets it when `commit` is `None`.
-/// The caller holds the registry lock, after the install is saved.
-fn remember(manager: &Manager, id: &str, known: Option<(&GitSource, &str)>) -> Result<()> {
-    let mut record = read_record(manager);
-    let revision = manager
-        .read()?
-        .installed
-        .get(id)
-        .map(|plugin| plugin.current.clone());
-    match (known, revision) {
-        (Some((source, commit)), Some(revision)) => {
-            record.insert(
-                id.to_owned(),
-                Known {
-                    revision,
-                    source: place(source),
-                    commit: commit.to_owned(),
-                    stored: stored(manager, id),
-                },
-            );
-        }
-        _ if record.remove(id).is_none() => return Ok(()),
-        _ => {}
-    }
-    write_record(manager, &record)
-}
-
-/// After a person's reviewed install of `id` saves, under the registry lock. A listed
-/// plugin installed from a Git reference without a saved commit follows on from the commit
-/// the person reviewed; any other install forgets what Buzz knew.
-pub(crate) fn reviewed(
-    manager: &Manager,
-    id: &str,
-    source: Option<&InstallSource>,
-    commit: Option<&str>,
-) {
+/// Before Roll back of `id` from `revision` saves, under the registry lock. A listed
+/// plugin's later updates with no review never install `revision` again.
+pub(crate) fn remember_roll_back(manager: &Manager, id: &str, revision: &str) -> Result<()> {
     if !manager.same_source.listed.contains(id) {
-        return;
+        return Ok(());
     }
-    let known = match (source, commit) {
-        (Some(InstallSource::Git(source)), Some(commit)) if source.commit.is_none() => {
-            Some((source, commit))
-        }
-        _ => None,
-    };
-    if let Err(reason) = remember(manager, id, known) {
-        eprintln!("Could not record the commit of plugin {id}: {reason}");
-    }
+    let mut marks = rolled_back(manager)
+        .map_err(|reason| format!("Could not record the roll back: {reason}"))?;
+    marks.insert(id.to_owned(), revision.to_owned());
+    write_rolled_back(manager, &marks)
+        .map_err(|reason| format!("Could not record the roll back: {reason}"))
 }
 
 fn candidate<'a>(
@@ -304,8 +195,8 @@ fn candidate<'a>(
         .ok_or_else(|| "The repository no longer has this plugin at its installed path".into())
 }
 
-/// `None` when the plugin is current, its installed commit is unknown, or the update must
-/// go to the person's review; also when the plugin changed while its source was read.
+/// `None` when the plugin is current or the update must go to the person's review; also
+/// when the plugin changed while its source was read.
 fn apply_one(
     manager: &Manager,
     installed: &PluginInfo,
@@ -313,18 +204,7 @@ fn apply_one(
     fetch: &Fetch,
 ) -> Result<Option<Change>> {
     let id = &installed.manifest.id;
-    let Some(base) = known_base(manager, id, &installed.revision, source) else {
-        eprintln!(
-            "Buzz doesn't know which commit plugin {id} was installed from; its updates wait for review until you install or update it through review"
-        );
-        return Ok(None);
-    };
-    // A shallow read first: the history is fetched only for a changed plugin.
-    let shallow = fetch(manager, source, None)?;
-    if candidate(&shallow, source, id)?.revision == installed.revision {
-        return Ok(None);
-    }
-    let prepared = fetch(manager, source, Some(&base))?;
+    let prepared = fetch(manager, source)?;
     let tip = prepared
         .preview
         .commit
@@ -332,6 +212,12 @@ fn apply_one(
         .ok_or("The repository read has no commit")?;
     let candidate = candidate(&prepared, source, id)?;
     if candidate.revision == installed.revision {
+        return Ok(None);
+    }
+    if rolled_back(manager)?.get(id) == Some(&candidate.revision) {
+        eprintln!(
+            "Plugin {id} at commit {tip} is the version you rolled back from; the update waits for review"
+        );
         return Ok(None);
     }
     candidate
@@ -344,8 +230,7 @@ fn apply_one(
         return Ok(None);
     }
     // A read can take a minute. Under the registry lock, recheck that the plugin is as it
-    // was, with the same publisher and recorded commit, and that nothing else now decides
-    // its updates.
+    // was, with the same publisher, and that nothing else now decides its updates.
     let check = |registry: &Registry| -> Result<Option<bool>> {
         if manager.managed_names(id) != Some(false) {
             return Ok(None);
@@ -367,22 +252,25 @@ fn apply_one(
             && current.current_source == installed.update_source
             && publisher == installed.publisher
             && current.enabled
-            && checks
-            && known_base(manager, id, &installed.revision, source).as_ref() == Some(&base))
-        .then_some(false))
+            && checks)
+            .then_some(false))
     };
-    let record = || {
-        // The update is saved; without the record, the next one waits for review.
-        if let Err(reason) = remember(manager, id, Some((source, &tip))) {
-            eprintln!("Could not record the commit of plugin {id}: {reason}");
+    // The plugin moved on from the version it was rolled back from.
+    let forget_roll_back = || {
+        let cleared = rolled_back(manager).and_then(|mut marks| match marks.remove(id) {
+            Some(_) => write_rolled_back(manager, &marks),
+            None => Ok(()),
+        });
+        if let Err(reason) = cleared {
+            eprintln!("Could not clear the roll back of plugin {id}: {reason}");
         }
         Ok(())
     };
-    if !prepared.install_if(manager, &source.path, check, record)? {
+    if !prepared.install_if(manager, &source.path, check, forget_roll_back)? {
         return Ok(None);
     }
     eprintln!(
-        "Updated plugin {id} automatically from {} {} {}: commit {base} (revision {}) to commit {tip} (revision {})",
+        "Updated plugin {id} automatically from {} {} {}: revision {} to commit {tip} (revision {})",
         source.repository, source.reference, source.path, installed.revision, candidate.revision
     );
     Ok(Some(Change {
@@ -422,24 +310,17 @@ mod tests {
         reads: Cell<usize>,
     }
     impl Fixture {
-        /// A repository at version 1, installed through review from `main` while listed.
+        /// A listed plugin at version 1, installed through review from `main`.
         fn new() -> Self {
-            let mut fixture = Self::unlisted();
-            fixture.listed = BTreeSet::from([ID.to_owned()]);
-            fixture.install("main");
-            fixture
-        }
-        /// The same, installed before the person listed it.
-        fn unlisted() -> Self {
-            let mut fixture = Self {
+            let mut hosted = Hosted::new("sha1");
+            hosted.commit("main", &files("1", UPDATES));
+            let fixture = Self {
                 home: tempfile::tempdir().unwrap(),
-                hosted: Hosted::new("sha1"),
-                listed: BTreeSet::new(),
+                hosted,
+                listed: BTreeSet::from([ID.to_owned()]),
                 reads: Cell::new(0),
             };
-            fixture.hosted.commit("main", &files("1", UPDATES));
             fixture.install("main");
-            fixture.listed = BTreeSet::from([ID.to_owned()]);
             fixture
         }
         fn open(&self, listed: BTreeSet<String>) -> Manager {
@@ -453,17 +334,10 @@ mod tests {
         }
         /// A reviewed install of `reference`'s tip.
         fn install(&self, reference: &str) {
-            self.install_with(&self.manager(), reference);
-        }
-        /// The same in a Buzz that doesn't keep the record, such as an older one.
-        fn install_elsewhere(&self, reference: &str) {
-            self.install_with(&self.open(BTreeSet::new()), reference);
-        }
-        fn install_with(&self, manager: &Manager, reference: &str) {
             let prepared =
-                imports::prepare_local_git(&self.hosted.url(), reference, "plugins/one", None)
+                imports::prepare_local_git(&self.hosted.url(), reference, "plugins/one", false)
                     .unwrap();
-            self.install_prepared(manager, prepared);
+            self.install_prepared(prepared);
         }
         /// Installs `reference`'s tip with its commit saved, as a pinned import or an agent
         /// request does.
@@ -472,25 +346,26 @@ mod tests {
             let prepared =
                 imports::prepare_local_git_at(&self.hosted.url(), reference, "plugins/one", tip)
                     .unwrap();
-            self.install_prepared(&self.manager(), prepared);
+            self.install_prepared(prepared);
         }
-        fn install_prepared(&self, manager: &Manager, prepared: PreparedImport) {
+        fn install_prepared(&self, prepared: PreparedImport) {
+            let manager = self.manager();
             prepared
-                .install(manager, &prepared.preview.token, "plugins/one")
+                .install(&manager, &prepared.preview.token, "plugins/one")
                 .unwrap();
-            if !info(manager).enabled {
+            if !info(&manager).enabled {
                 manager.change("enable", ID).unwrap();
             }
         }
         /// Runs one apply in a new app run, so each listed plugin is due.
         fn apply(&self) -> Vec<Change> {
-            let fetch = |_: &Manager, source: &GitSource, installed: Option<&str>| {
+            let fetch = |_: &Manager, source: &GitSource| {
                 self.reads.set(self.reads.get() + 1);
                 imports::prepare_local_git(
                     &source.repository,
                     &source.reference,
                     &source.path,
-                    installed,
+                    true,
                 )
             };
             apply(&self.manager(), &fetch).unwrap()
@@ -499,14 +374,9 @@ mod tests {
             let manager = self.manager();
             manager.module(ID, &info(&manager).revision).unwrap()
         }
-        fn rewrite_main(&mut self, version: &str) {
-            plain(
-                &self.hosted.path(),
-                &["update-ref", "-d", "refs/heads/main"],
-                b"",
-            );
-            self.hosted.heads.remove("main");
-            self.hosted.commit("main", &files(version, UPDATES));
+        /// Points `reference` at `commit`, as a force push or a new tag does.
+        fn point(&mut self, reference: &str, commit: &str) {
+            plain(&self.hosted.path(), &["update-ref", reference, commit], b"");
         }
     }
     fn info(manager: &Manager) -> PluginInfo {
@@ -542,8 +412,9 @@ mod tests {
     }
 
     #[test]
-    fn follows_the_reference_from_the_commit_the_person_installed() {
+    fn follows_the_branch_tip_even_after_a_force_push() {
         let mut fixture = Fixture::new();
+        let first = fixture.hosted.heads["main"].clone();
         fixture.hosted.commit("main", &files("2", UPDATES));
         let changes = fixture.apply();
         assert_eq!(changes.len(), 1);
@@ -555,39 +426,12 @@ mod tests {
             updated.update_source,
             Some(InstallSource::Git(GitSource { commit: None, .. }))
         ));
-        // The update recorded its own commit, so the next one follows on.
+        // Whoever can write the branch moves the plugin, also by rewriting its history.
+        fixture.point("refs/heads/main", &first);
+        fixture.hosted.heads.insert("main".into(), first);
         fixture.hosted.commit("main", &files("3", UPDATES));
         assert_eq!(fixture.apply().len(), 1);
         assert!(fixture.code().contains("// 3"));
-    }
-
-    #[test]
-    fn a_plugin_installed_before_it_was_listed_waits_for_one_review() {
-        let mut fixture = Fixture::unlisted();
-        fixture.hosted.commit("main", &files("2", UPDATES));
-        assert!(fixture.apply().is_empty());
-        assert!(fixture.code().contains("// 1"));
-        assert_eq!(
-            fixture.reads.get(),
-            0,
-            "nothing to follow from, so nothing is read"
-        );
-        // The person reviews the update; Buzz follows on from it.
-        fixture.install("main");
-        fixture.hosted.commit("main", &files("3", UPDATES));
-        assert_eq!(fixture.apply().len(), 1);
-        assert!(fixture.code().contains("// 3"));
-    }
-
-    #[test]
-    fn a_rewritten_reference_waits_for_review_even_with_the_same_plugin() {
-        let mut fixture = Fixture::new();
-        // New history whose first commit has the installed plugin unchanged.
-        fixture.rewrite_main("1");
-        assert!(fixture.apply().is_empty());
-        fixture.hosted.commit("main", &files("2", UPDATES));
-        assert!(fixture.apply().is_empty());
-        assert!(fixture.code().contains("// 1"));
     }
 
     #[test]
@@ -600,48 +444,28 @@ mod tests {
     }
 
     #[test]
-    fn a_roll_back_holds() {
+    fn a_roll_back_holds_until_the_branch_has_another_version() {
         let mut fixture = Fixture::new();
-        // Rolled back from an update the person reviewed.
         fixture.hosted.commit("main", &files("2", UPDATES));
-        fixture.install("main");
-        fixture.manager().change("rollback", ID).unwrap();
-        assert!(fixture.apply().is_empty());
-        assert!(fixture.code().contains("// 1"));
-        // Rolled back from an automatic update.
-        fixture.install("main");
-        fixture.hosted.commit("main", &files("3", UPDATES));
         assert_eq!(fixture.apply().len(), 1);
         fixture.manager().change("rollback", ID).unwrap();
         assert!(fixture.apply().is_empty());
-        assert!(fixture.code().contains("// 2"));
-    }
-
-    #[test]
-    fn a_change_made_where_the_record_isnt_kept_waits_for_review() {
-        let mut fixture = Fixture::new();
-        // An older Buzz updates and rolls back, back to the recorded copy.
+        assert!(fixture.code().contains("// 1"));
+        // A new version clears the mark, so version 2 can come back later.
+        fixture.hosted.commit("main", &files("3", UPDATES));
+        assert_eq!(fixture.apply().len(), 1);
         fixture.hosted.commit("main", &files("2", UPDATES));
-        fixture.install_elsewhere("main");
+        assert_eq!(fixture.apply().len(), 1);
+        assert!(fixture.code().contains("// 2"));
+        // A Roll back in a Buzz that doesn't list the plugin, such as an older one, isn't
+        // remembered.
         fixture
             .open(BTreeSet::new())
             .change("rollback", ID)
             .unwrap();
-        assert!(fixture.apply().is_empty());
-        assert!(fixture.code().contains("// 1"));
-        // Or reinstalls the same copy from another reference.
-        let mut fixture = Fixture::new();
-        let main = fixture.hosted.heads["main"].clone();
-        plain(
-            &fixture.hosted.path(),
-            &["update-ref", "refs/heads/side", &main],
-            b"",
-        );
-        fixture.hosted.heads.insert("side".into(), main);
-        fixture.install_elsewhere("side");
-        fixture.hosted.commit("side", &files("side 2", UPDATES));
-        assert!(fixture.apply().is_empty());
-        assert!(fixture.code().contains("// 1"));
+        assert!(fixture.code().contains("// 3"));
+        assert_eq!(fixture.apply().len(), 1);
+        assert!(fixture.code().contains("// 2"));
     }
 
     #[test]
@@ -659,6 +483,35 @@ mod tests {
         assert!(fixture.apply().is_empty());
         assert!(fixture.code().contains("// 1"));
         assert_eq!(fixture.reads.get(), 0, "a saved commit is never read");
+    }
+
+    #[test]
+    fn only_a_named_branch_that_no_tag_shares_is_followed() {
+        // The repository's default branch.
+        let mut fixture = Fixture::new();
+        fixture.install("");
+        fixture.hosted.commit("main", &files("2", UPDATES));
+        assert!(fixture.apply().is_empty());
+        assert_eq!(fixture.reads.get(), 0, "the default branch is never read");
+        assert!(fixture.code().contains("// 1"));
+
+        // A tag, moved to a new version.
+        let mut fixture = Fixture::new();
+        let first = fixture.hosted.heads["main"].clone();
+        fixture.point("refs/tags/stable", &first);
+        fixture.install("stable");
+        let second = fixture.hosted.commit("main", &files("2", UPDATES));
+        fixture.point("refs/tags/stable", &second);
+        assert!(fixture.apply().is_empty());
+        assert!(fixture.code().contains("// 1"));
+
+        // A branch that a tag shares its name with.
+        let mut fixture = Fixture::new();
+        let first = fixture.hosted.heads["main"].clone();
+        fixture.point("refs/tags/main", &first);
+        fixture.hosted.commit("main", &files("2", UPDATES));
+        assert!(fixture.apply().is_empty());
+        assert!(fixture.code().contains("// 1"));
     }
 
     #[test]
@@ -684,13 +537,8 @@ mod tests {
         let manager = fixture.manager();
         let catalog = manager.catalog().unwrap();
         assert!(manager.same_source_updates_due(&catalog));
-        let fetch = |_: &Manager, source: &GitSource, installed: Option<&str>| {
-            imports::prepare_local_git(
-                &source.repository,
-                &source.reference,
-                &source.path,
-                installed,
-            )
+        let fetch = |_: &Manager, source: &GitSource| {
+            imports::prepare_local_git(&source.repository, &source.reference, &source.path, true)
         };
         apply(&manager, &fetch).unwrap();
         assert!(!manager.same_source_updates_due(&catalog));
@@ -699,7 +547,7 @@ mod tests {
             Manager::open(Some(fixture.home.path().to_path_buf()), "default", true).unwrap();
         paused.same_source = Session::new(fixture.listed.clone());
         assert!(!paused.same_source_updates_due(&catalog));
-        let refuse = |_: &Manager, _: &GitSource, _: Option<&str>| -> Result<PreparedImport> {
+        let refuse = |_: &Manager, _: &GitSource| -> Result<PreparedImport> {
             panic!("a paused run reads nothing")
         };
         assert!(apply(&paused, &refuse).unwrap().is_empty());

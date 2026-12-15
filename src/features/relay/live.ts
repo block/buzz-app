@@ -64,6 +64,8 @@ const COMBINED_REPLAY_CHANNELS = 256;
 export const LIVE_REPLAY_LIMIT = 500;
 export const LIVE_RECOVERY_INTERVAL = 60_000;
 /** How long a socket asked to prove itself (`check`) has to answer. */
+/** How long a socket may wait for its AUTH answer. */
+const LIVE_AUTH_TIMEOUT_MS = 10_000;
 export const LIVE_CHECK_TIMEOUT_MS = 5_000;
 /** A probe answered this recently already proves the socket; `check` skips. */
 const LIVE_CHECK_FRESH_MS = 15_000;
@@ -1814,6 +1816,7 @@ export function subscribeRelayTraffic(
       return;
     }
     let authId: string | undefined;
+    let authSentAt = 0;
     let authenticating = false;
     deadline = setTimeout(
       () => reconnect("Live authentication timed out"),
@@ -1826,7 +1829,7 @@ export function subscribeRelayTraffic(
         clearTimeout(deadline);
         deadline = setTimeout(
           () => reconnect("Live authentication timed out"),
-          10000,
+          LIVE_AUTH_TIMEOUT_MS,
         );
       }
     };
@@ -2018,6 +2021,7 @@ export function subscribeRelayTraffic(
             return;
           }
           authId = auth.id;
+          authSentAt = Date.now();
           send(["AUTH", auth]);
         } catch {
           terminal("Live authentication signing failed");
@@ -2040,7 +2044,7 @@ export function subscribeRelayTraffic(
         recoveryTimer = setTimeout(recover, LIVE_RECOVERY_INTERVAL);
         pump();
         // An AUTH OK buffered across a sleep proves nothing about the network.
-        if (checkOnAuth) {
+        if (checkOnAuth || Date.now() - authSentAt >= LIVE_AUTH_TIMEOUT_MS) {
           checkOnAuth = false;
           live.check?.(true);
         } else notify();

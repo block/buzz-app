@@ -8249,8 +8249,7 @@ export class AgentsService extends Service implements Agents {
         if (
           live.status === "connected" &&
           !live.checking &&
-          // A reload's channels are only cached until they are read again.
-          this.member(agent, { tags: [["h", channel]] }) !== undefined
+          this.known(agent, channel)
         )
           end(resolve);
         // A socket that ended for good will not prove itself.
@@ -8263,6 +8262,16 @@ export class AgentsService extends Service implements Agents {
       signal.addEventListener("abort", aborted, { once: true });
       update();
     });
+  }
+  /** Whether the agent's membership of `channel` is settled: a reload's
+   * channels are only cached until read again, and one absent from a list
+   * still loading, or read only in part, may yet arrive. */
+  private known(agent: Agent, channel: string) {
+    const event = { tags: [["h", channel]] };
+    if (this.member(agent, event) === undefined) return false;
+    if (this.channelOf(agent, event)) return true;
+    const list = this.bindingOf(agent)?.session.channels.list();
+    return list?.status === "ready" && list.coverage !== "partial";
   }
   /** Sends each live socket a probe on the first call after a sleep. */
   private probeAfterSleep() {

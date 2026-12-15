@@ -1496,6 +1496,33 @@ describe("a probe sent before a sleep", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("probes when a buffered AUTH OK beats the wake check", async () => {
+    const h = await asleep();
+    try {
+      h.first.close();
+      h.owner.retry();
+      const next = h.sockets[1];
+      assert.exists(next);
+      next.silent = true;
+      await next.receive(["AUTH", "challenge"]);
+      const auth = next.sent.find((entry) => entry[0] === "AUTH")?.[1] as {
+        id: string;
+      };
+      // Asleep with AUTH sent; its OK arrives before anything checks.
+      vi.setSystemTime(Date.now() + 60_000);
+      await next.receive(["OK", auth.id, true]);
+      expect(state(h)?.status).toBe("connected");
+      expect(state(h)?.checking).toBe(true);
+      const probe = next.probes().at(-1);
+      assert.exists(probe);
+      await next.receive(["EOSE", probe[1]]);
+      expect(state(h)?.checking).toBeUndefined();
+    } finally {
+      h.owner.dispose();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("is no answer to a check when it arrives past the check's deadline", async () => {
     const h = await asleep();
     try {

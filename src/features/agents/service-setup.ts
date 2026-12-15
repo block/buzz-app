@@ -259,6 +259,7 @@ export async function setup({
     run,
     emit: fake.emit,
     cache: fake.cache,
+    forget: fake.forget,
     confirm: fake.confirm,
     listing: fake.listing,
     connect: fake.connect,

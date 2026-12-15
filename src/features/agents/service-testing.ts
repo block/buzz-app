@@ -359,6 +359,12 @@ export function fakeRelay(origin = "https://relay.example.test") {
       listStatus = next;
       for (const listener of rosterChanges) listener();
     },
+    /** Channel `id` is not listed yet, as before discovery reaches it. */
+    forget(id: string) {
+      const index = rows.findIndex((row) => row.id === id);
+      if (index >= 0) rows.splice(index, 1);
+      for (const listener of rosterChanges) listener();
+    },
     /** Channel `id`'s roster is known only from disk, as after a reload. */
     cache(id: string) {
       const row = rows.find((row) => row.id === id);
@@ -368,7 +374,7 @@ export function fakeRelay(origin = "https://relay.example.test") {
     /** The relay confirms channel `id`'s roster, with these members. */
     confirm(id: string, members: string[]) {
       const index = rows.findIndex((row) => row.id === id);
-      rows[index] = { id, name: id, members };
+      rows[index < 0 ? rows.length : index] = { id, name: id, members };
       for (const listener of rosterChanges) listener();
     },
     archives,

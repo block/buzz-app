@@ -22,6 +22,7 @@ import type {
 import { MessageLink } from "../conversation/MessageLink";
 import { labelText } from "../messages/label-text";
 import { recentResults } from "../messages/markdown-preparation";
+import { ImageIcon } from "../../shared/design-system/icons";
 import type { RelaySession } from "../relay/session";
 import { safeMessageUrl } from "../relay/message-content";
 import {
@@ -46,6 +47,7 @@ export type MarkdownCapabilities = Readonly<{
   /** Routes links through `MessageLink`; without it links open externally. */
   openLink?: ((url: string) => boolean) | undefined;
   session?: RelaySession | undefined;
+  scope?: string | undefined;
   /** Enables HTTPS images, using the session for authenticated relay media. */
   images?: MarkdownImageOptions | undefined;
   /** Plugin code-block renderers; without them blocks stay plain. */
@@ -57,6 +59,7 @@ export type MarkdownCapabilities = Readonly<{
 type LinkCapabilities = Readonly<{
   openLink?: ((url: string) => boolean) | undefined;
   session?: RelaySession | undefined;
+  scope?: string | undefined;
 }>;
 type CodeCapabilities = Readonly<{
   codeBlocks?: ContributionReader<CodeBlockRenderer> | undefined;
@@ -82,16 +85,39 @@ export function MarkdownImage({
 }) {
   const safe = images && src ? safeMessageUrl(src) : undefined;
   const source = safe && (images?.session ? images.session.media(safe) : safe);
-  return source ? (
+  if (!source)
+    return alt ? <span className={styles.imageAlt}>{alt}</span> : null;
+  if (source === safe && images?.hideDirect)
+    return <HiddenMarkdownImage source={source} alt={alt} />;
+  return (
     <MarkdownImagePreview
       key={source}
       source={source}
       alt={alt}
       title={title}
     />
-  ) : alt ? (
-    <span className={styles.imageAlt}>{alt}</span>
-  ) : null;
+  );
+}
+
+function HiddenMarkdownImage({
+  source,
+  alt,
+}: {
+  source: string;
+  alt: string | undefined;
+}) {
+  const label = alt?.trim();
+  return (
+    <span className={`${styles.imagePlaceholder} text-caption`}>
+      <span className={styles.imagePlaceholderContent}>
+        <ImageIcon size={16} aria-hidden="true" />
+        <span className={styles.imagePlaceholderDetails}>
+          <span>{label || "Image hidden"}</span>
+          <bdi className="text-metadata">{new URL(source).host}</bdi>
+        </span>
+      </span>
+    </span>
+  );
 }
 
 function MarkdownImagePreview({
@@ -141,7 +167,7 @@ export function MarkdownTable({
  * focused link or a plugin block; what changes per render is read here. */
 export const sharedComponents: Components = {
   a: function SharedLink({ href, children }) {
-    const { openLink, session } = useContext(LinkCapabilitiesContext);
+    const { openLink, session, scope } = useContext(LinkCapabilitiesContext);
     const showImages = useContext(ImageCapabilitiesContext) !== undefined;
     if (!href) return children;
     if (!openLink)
@@ -159,6 +185,7 @@ export const sharedComponents: Components = {
         label={raw ? undefined : label}
         registry={undefined}
         session={session}
+        scope={scope}
         onOpenLink={openLink}
       >
         {raw ? undefined : children}
@@ -324,21 +351,23 @@ export function MarkdownDocument({
   });
   const openLink = capabilities?.openLink;
   const session = capabilities?.session;
+  const scope = capabilities?.scope;
   const codeBlocks = capabilities?.codeBlocks;
   const copy = capabilities?.copy;
   const showImages = capabilities?.images !== undefined;
   const imageSession = capabilities?.images?.session;
+  const hideDirect = capabilities?.images?.hideDirect;
   const linkCaps = useMemo<LinkCapabilities>(
-    () => ({ openLink, session }),
-    [openLink, session],
+    () => ({ openLink, session, scope }),
+    [openLink, session, scope],
   );
   const codeCaps = useMemo<CodeCapabilities>(
     () => ({ codeBlocks, copy }),
     [codeBlocks, copy],
   );
   const imageCaps = useMemo<MarkdownImageOptions | undefined>(
-    () => (showImages ? { session: imageSession } : undefined),
-    [showImages, imageSession],
+    () => (showImages ? { session: imageSession, hideDirect } : undefined),
+    [showImages, imageSession, hideDirect],
   );
   return (
     <div

@@ -8,6 +8,7 @@ import { createRelayProfiler, type RelayProfiler } from "./profiling";
 import { channelRowKind } from "./membership";
 import { MessageClock } from "./message-order";
 import { migrationSource } from "./migration";
+import { ARTIFACT_REVISION_KIND } from "./artifact-sync-filter";
 import {
   bytes,
   isCatalogKind,
@@ -54,7 +55,8 @@ export type OutgoingEvent = Readonly<{
   refused?: true | undefined;
 }>;
 type OutboxInput = Pick<EventTemplate, "kind" | "content" | "tags"> & {
-  /** NIP-AP: created_at of the newest observed head this event replaces. */
+  /** NIP-AP: created_at of the newest observed head this event replaces. On
+   * an edit (40003): the newest observed edit of its target it must follow. */
   supersedes?: number;
 };
 type Replacement = {
@@ -209,6 +211,13 @@ function storedAsExistingReaction(item: OutgoingEvent) {
   const refusal = error.slice(RETRY_BLOCKED_PREFIX.length);
   return SAVED_EXISTING_REACTION_ERRORS.has(refusal);
 }
+
+/** Whether a saved record still counts as pending when the outbox loads. */
+const pendingRecord = (item: OutgoingEvent) =>
+  ((!(item.event.kind === 9000 && item.acknowledged) &&
+    item.delivery !== "seen") ||
+    !!item.recovery) &&
+  !storedAsExistingReaction(item);
 
 export { browserOutboxStorage } from "./outbox-storage";
 /** The desktop host's answer to a retry the relay would refuse as too old,
@@ -449,6 +458,67 @@ export function createOutbox(
       for (const listener of dismissListeners)
         notifyListener(() => listener(dismissed));
   };
+  /** Retires unresolved entries the relay now refuses as too old (15
+   * minutes), that are not sending, hold no caller's draft and carry no text
+   * only this device has: accepted by the relay, a reaction, or empty. It
+   * uses the guarded save a replacement uses, so none another window has
+   * since taken for recovery is lost. A retry could only confirm them, and
+   * removing one never undoes its send. False when there are none. */
+  let clearing: Promise<void> | undefined;
+  /** Pending rows on disk that this window does not hold, such as other
+   * windows' sends, as of the last read at the limit. A restart loads them
+   * all, so they count toward the limit. */
+  let elsewhere = 0;
+  const countElsewhere = (items: readonly OutgoingEvent[]) => {
+    elsewhere = items.filter(
+      (item) => pendingRecord(item) && !find(item.event.id),
+    ).length;
+  };
+  const clearExpired = () => {
+    void Promise.resolve(storage.load({ readOnly: true })).then(
+      countElsewhere,
+      () => {},
+    );
+    if (clearing) return true;
+    const cutoff = Math.floor(Date.now() / 1000) - 15 * 60;
+    const expired = new Set(
+      snapshot
+        .filter(
+          ({ event, delivery, recovery }) =>
+            (delivery === "failed" ||
+              delivery === "unknown" ||
+              delivery === "accepted") &&
+            (delivery === "accepted" || event.kind === 7 || !event.content) &&
+            !recovery &&
+            event.created_at < cutoff &&
+            !attempts.has(event.id) &&
+            !dismissing.has(event.id) &&
+            !swaps.has(event.id),
+        )
+        .map(({ event }) => event.id),
+    );
+    if (!expired.size) return false;
+    clearing = persist("expired", undefined, undefined, expired)
+      .catch(async () => {
+        // Storage refuses to retire a row another window has taken for
+        // recovery. Leave it to that window, so no save here overwrites it.
+        const items = await storage.load({ readOnly: true });
+        for (const item of items)
+          if (item.recovery && expired.has(item.event.id)) {
+            storage.forget?.(item.event.id);
+            restoredReceipts.delete(item.event.id);
+            drop(item.event.id);
+          }
+        // Rows dropped here or by another window's clear free no place
+        // while that window's sends still fill the journal.
+        countElsewhere(items);
+      })
+      .catch(() => {})
+      .finally(() => {
+        clearing = undefined;
+      });
+    return true;
+  };
   /** Drop entries another window already removed, so a retry stops naming them. */
   const forgetRemoved = async (ids: ReadonlySet<string>) => {
     const present = new Set(
@@ -601,6 +671,10 @@ export function createOutbox(
             ? "failed"
             : "unknown",
       ...(item.error ? { error: clip(item.error) } : {}),
+      // A refusal survives a restart: a retry is what clears it.
+      ...(item.delivery === "failed" && item.refused === true
+        ? { refused: true as const }
+        : {}),
     });
   }
   function retireFulfilled(id: string) {
@@ -610,13 +684,7 @@ export function createOutbox(
     void persist(id).catch(() => {});
   }
   function restore(restored: readonly OutgoingEvent[]) {
-    const pending = restored.filter(
-      (item) =>
-        ((!(item.event.kind === 9000 && item.acknowledged) &&
-          item.delivery !== "seen") ||
-          !!item.recovery) &&
-        !storedAsExistingReaction(item),
-    );
+    const pending = restored.filter(pendingRecord);
     // Queued behind hydration; the save drops the retired records from disk.
     if (restored.some(storedAsExistingReaction))
       void persist("existing-reactions").catch(() => {});
@@ -988,9 +1056,11 @@ export function createOutbox(
           : byteSize(input) > OUTBOX_INPUT_MAX_BYTES)
     )
       throw new Error("Message is empty or too large");
-    if (kept.length >= MAX_PENDING)
+    if (kept.length + elsewhere >= MAX_PENDING)
       throw new Error(
-        "Too many outstanding operations; resolve a pending operation",
+        clearExpired()
+          ? "Clearing sends too old to retry. Try again in a moment."
+          : "Too many outstanding operations; resolve a pending operation",
       );
     // Rendered messages carry send order within their second; the optimistic
     // row and the signed event share this exact ms and created_at.
@@ -1004,8 +1074,11 @@ export function createOutbox(
         throw new Error("Message history is still loading. Try again.");
       const target = input.tags.find(([name]) => name === "e")?.[1];
       const channel = input.tags.find(([name]) => name === "h")?.[1];
-      // Edits use second precision on every client. Preserve retained local
-      // submission order without changing the protocol's event-ID tie-break.
+      // Edits use second precision on every client. Follow the newest edit
+      // the caller observed, then preserve retained local submission order
+      // without changing the protocol's event-ID tie-break.
+      if (supersedes !== undefined)
+        createdAt = Math.max(createdAt, supersedes + 1);
       for (const { event } of visible) {
         if (
           target &&
@@ -1041,22 +1114,29 @@ export function createOutbox(
           "Sharing is changing too quickly or your clock changed. Wait a moment and try again.",
         );
     }
+    // NIP-AR allows only envelope and verified auth tags on a delete.
+    const artifactDelete =
+      input.kind === ARTIFACT_REVISION_KIND &&
+      input.tags.some(([name, value]) => name === "op" && value === "delete");
     const template = {
       ...input,
       pubkey: viewer,
       created_at: createdAt,
       tags: [
         ...input.tags.map((tag) => [...tag]),
-        ["client-id", crypto.randomUUID()],
+        ...(artifactDelete ? [] : [["client-id", crypto.randomUUID()]]),
         ...(channelId ? [["ms", String(ms % 1000)]] : []),
       ],
     };
+    const id = getEventHash(template);
+    if (artifactDelete && kept.some((item) => item.event.id === id))
+      throw new Error("This artifact deletion is already in the outbox");
     const event = Object.freeze({
       ...template,
       tags: freezeArray(
         template.tags.map((tag) => freezeArray(tag)),
       ) as unknown as string[][],
-      id: getEventHash(template),
+      id,
     });
     const operation = Object.freeze({
       event,

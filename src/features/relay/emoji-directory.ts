@@ -32,6 +32,22 @@ export type EmojiAuthoring = Readonly<{
 }>;
 const LIMIT = 500;
 const MAX_BYTES = 2 * 1024 * 1024;
+export class EmojiNameTaken extends Error {
+  readonly code = "emoji_name_taken";
+
+  constructor() {
+    super("That emoji name is already in use in your set.");
+    this.name = "EmojiNameTaken";
+  }
+}
+class EmojiClockError extends Error {
+  constructor() {
+    super(
+      "Your custom emoji list is dated too far in the future. Check your devices’ clocks and try again later.",
+    );
+    this.name = "EmojiClockError";
+  }
+}
 /** Community-owned latest complete member sets, including empty replacement evidence.
  * No LRU eviction: forgetting a replacement can resurrect a removed shortcode. */
 export function createEmojiDirectory(
@@ -53,6 +69,9 @@ export function createEmojiDirectory(
   const settled = new Set<() => void>();
   const lifetime = new AbortController();
   let editing: Promise<unknown> = Promise.resolve();
+  // The directory owns one viewer. Keep their last acknowledged write even
+  // when a catalog budget or reset drops the cached copy and the relay lags.
+  let acknowledgedOwn: RelayEvent | undefined;
   let snapshot: EmojiSnapshot = Object.freeze({
     status: "idle",
     entries: freezeArray([]),
@@ -183,6 +202,7 @@ export function createEmojiDirectory(
     writer: RelayWriter,
     shortcode: string,
     url?: string,
+    replace = true,
   ): Promise<string> {
     const failure =
       url === undefined ? "Failed to remove emoji." : "Failed to add emoji.";
@@ -205,6 +225,7 @@ export function createEmojiDirectory(
       accept(own);
       // A capped or refused catalog must not hide the latest own set from replacement.
       let current = sets.get(viewer)?.event;
+      if (acknowledgedOwn) current = newer(current, acknowledgedOwn);
       for (const event of own)
         if (
           event.pubkey === viewer &&
@@ -213,18 +234,20 @@ export function createEmojiDirectory(
         )
           current = newer(current, event);
       const ownEntries = emojiTags(current ?? { tags: [] });
+      if (!replace && ownEntries.some((entry) => entry.shortcode === shortcode))
+        throw new EmojiNameTaken();
       const entries = ownEntries.filter(
         (entry) => entry.shortcode !== shortcode,
       );
       if (url === undefined && entries.length === ownEntries.length)
         return shortcode;
       if (url !== undefined) entries.push({ shortcode, url });
+      const now = Math.floor(Date.now() / 1000);
+      const createdAt = Math.max(now, (current?.created_at ?? 0) + 1);
+      if (createdAt > now + 300) throw new EmojiClockError();
       const template = {
         kind: EMOJI_SET_KIND,
-        created_at: Math.max(
-          Math.floor(Date.now() / 1000),
-          (current?.created_at ?? 0) + 1,
-        ),
+        created_at: createdAt,
         content: "",
         tags: [
           ["d", EMOJI_SET],
@@ -242,10 +265,16 @@ export function createEmojiDirectory(
         throw new Error(failure);
       signal.throwIfAborted();
       await writer.publish(event, signal);
+      // An acknowledged write belongs in the open catalog even if its caller times out.
+      if (!closed) {
+        acknowledgedOwn = newer(acknowledgedOwn, event);
+        accept([event]);
+      }
       signal.throwIfAborted();
-      accept([event]);
       return shortcode;
-    } catch {
+    } catch (error) {
+      if (error instanceof EmojiNameTaken || error instanceof EmojiClockError)
+        throw error;
       throw new Error(
         timeout.aborted
           ? url === undefined
@@ -284,8 +313,14 @@ export function createEmojiDirectory(
     ...(authoring?.upload
       ? {
           upload: authoring.upload,
-          /** Adds or replaces one shortcode; returns the normalized shortcode. */
-          add(name: string, url: string): Promise<string> {
+          /** Older hosts can accept the call while ignoring its options. */
+          addSupportsNoReplace: true as const,
+          /** Adds a shortcode, replacing it by default. Returns the normalized shortcode. */
+          add(
+            name: string,
+            url: string,
+            options?: Readonly<{ replace: false }>,
+          ): Promise<string> {
             const shortcode = normalizeShortcode(name);
             if (!shortcode)
               return Promise.reject(
@@ -296,8 +331,9 @@ export function createEmojiDirectory(
             if (closed)
               return Promise.reject(new Error("Failed to add emoji."));
             // Serialize edits so a stale relay read cannot undo an earlier edit.
+            const replace = options?.replace !== false;
             const run = editing.then(() =>
-              publishEdit(authoring.writer, shortcode, url),
+              publishEdit(authoring.writer, shortcode, url, replace),
             );
             editing = run.catch(() => undefined);
             return run;
@@ -394,6 +430,7 @@ export function createEmojiDirectory(
     },
     dispose() {
       closed = true;
+      acknowledgedOwn = undefined;
       recovery.dispose();
       lifetime.abort();
       clear();

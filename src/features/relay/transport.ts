@@ -1,7 +1,21 @@
 import { isAdminAddition } from "../channel-members/administration-protocol.ts";
 import type { ArtifactIncrementalReader } from "./artifact-incremental-reader.ts";
+import {
+  ARTIFACT_MAX_FRAME_BYTES,
+  ARTIFACT_SAVE_LIMIT_ERROR,
+  ArtifactFrameTooLarge,
+  signArtifactWithinFrame,
+} from "./artifact-event-limits";
+import {
+  createArtifactSummaryReader,
+  type ArtifactSummaryReader,
+} from "./artifact-summaries";
 import type { VerifiedProfileAuthority } from "./verified-profile";
 import type { ReminderHost } from "./reminders";
+import {
+  parseScheduledSendLimits,
+  type ScheduledSendLimits,
+} from "./scheduled-sends-protocol";
 import {
   memoryResponseText,
   type MemoryReader,
@@ -35,6 +49,7 @@ import {
   readSnapshotText,
 } from "./read-state-snapshot";
 import type { AgentLibraryReader } from "../agents/library";
+import type { CancelTurn } from "../agents/agent-control";
 import {
   projectSidebarPreferences,
   projectWorkspaceGroups,
@@ -53,9 +68,11 @@ import {
   type SidebarGroups,
 } from "./sidebar-preferences";
 import { createHostAdmission } from "./host-admission";
-import { relayOrigin } from "../communities/destination";
+import { communityDestination, relayOrigin } from "../communities/destination";
 import {
   admittedApiRequest,
+  type ApiWork,
+  type FailureReason,
   ApiPaused,
   ApiNotSent,
   readApiFailure,
@@ -79,6 +96,7 @@ import { httpReadError, ReadError } from "./errors";
 import { ARTIFACT_KIND } from "../agents/agent-config-artifacts";
 import type { EventTemplate, VerifiedEvent } from "nostr-tools";
 import { directMessageRefusal } from "./direct-message-policy";
+import type { ActivityApiHost } from "./activity-api";
 import {
   createEventVerifier,
   eventDto,
@@ -106,12 +124,14 @@ export interface RelayWriter {
  * its agents left behind. `"ask"` lets
  * the relay decide: agents join, and people joining a DM of two or more
  * people are refused with `NEEDS_HISTORY_CHOICE` so the adder chooses.
+ * `"agents"` adds agents alone to this DM, and the relay refuses an add
+ * naming anyone else with `ONLY_AGENTS_JOIN`, changing nothing.
  * Without `channelId`, it opens a DM: with `includeHistory`, the DM of these
  * people, adding any named agents to it; otherwise the DM of exactly these
  * members. */
 export type DirectMessageHistory =
   | { readonly channelId?: string; readonly includeHistory: boolean }
-  | { readonly channelId: string; readonly includeHistory: "ask" };
+  | { readonly channelId: string; readonly includeHistory: "ask" | "agents" };
 
 export interface ReadTransport {
   /** Hear the relay refuse this account for the whole community, on any
@@ -121,6 +141,7 @@ export interface ReadTransport {
     listener: (kind: CommunityRefusal) => void,
   ) => () => void;
   readonly artifactIncremental?: ArtifactIncrementalReader;
+  readonly artifactSummaries?: ArtifactSummaryReader;
   readonly projectGit?: RepoGit;
   readonly readAgentMemories?: MemoryReader;
   /** Session-scoped owner proof, not an arbitrary signing capability. */
@@ -157,6 +178,15 @@ export interface ReadTransport {
   readonly identityArchive?: RelayWriter;
   /** Purpose-bound observer decoding on the shared host live stream. */
   readonly agentActivity?: boolean;
+  /** Purpose-bound NIP-AO stop frame, `cancel_turn` or `cancel_thread_turn`:
+   * encrypted to one of the viewer's agents with the viewer's key, signed for
+   * the session to send on its live socket. Never a general encrypting
+   * signer. */
+  readonly signAgentControl?: (
+    agent: string,
+    payload: CancelTurn,
+    signal: AbortSignal,
+  ) => Promise<RelayEvent>;
   /** Explicit relay-advertised session command support. */
   /** Host-projected local library; display only, never relay authority. */
   readonly readAgentLibrary?: AgentLibraryReader;
@@ -166,8 +196,17 @@ export interface ReadTransport {
   readonly writeSidebarSort?: SidebarSortMutator;
   readonly writeSidebarFilter?: SidebarFilterMutator;
   readonly readState?: ReadStateHost;
+  /** The relay serves `/buzz/v1` read state (NIP-11 `buzz_v1` version 2). */
+  readonly activityApi?: ActivityApiHost;
   /** Purpose-bound NIP-ER codec; never a general NIP-44 or signing primitive. */
   readonly reminders?: ReminderHost;
+  /** NIP-SL send-later capability, present only when NIP-11 advertises a
+   * complete v1 `send_later` descriptor and explicit `self` pubkey. */
+  readonly scheduledSends?: Readonly<{
+    readonly limits: ScheduledSendLimits;
+    /** Re-read NIP-11; undefined means the descriptor is absent/invalid. */
+    readLimits?(signal: AbortSignal): Promise<ScheduledSendLimits | undefined>;
+  }>;
   readonly channelKit?: ChannelKitHost;
   /** The relay advertises NIP-CL (`nip-cl` in NIP-11 `supported_extensions`):
    * it keeps channel labels and answers label lookups. */
@@ -175,6 +214,14 @@ export interface ReadTransport {
   /** The relay advertises `buzz-search-sort`: bridge search accepts
    * `search_sort: "newest"`. Older relays silently rank by relevance. */
   readonly searchSort?: true;
+  /** The relay advertises `buzz-dm-agents`: kind:41011 with
+   * `["history","agents"]` adds agents to this DM in place or changes
+   * nothing. Older relays ignore the tag and may start another DM, so
+   * without it the tag is never sent. */
+  readonly directMessageAgents?: true;
+  /** The relay advertises `buzz-search-from`: bridge search accepts
+   * `search_from: "people" | "agents"`. Older relays silently ignore it. */
+  readonly searchFrom?: true;
   /** The relay advertises NIP-AR sync (`artifacts.sync.version` 1 in NIP-11):
    * a REQ with `"artifact": "current"` streams a complete set, then live heads. */
   readonly artifactSync?: true;
@@ -229,6 +276,8 @@ export interface ReadTransport {
   readonly writer?: RelayWriter;
   /** The signed-in viewer whose channel roster is authoritative. */
   readonly viewer: string;
+  /** Live replay overlap, when the relay advertises a longer one. */
+  readonly liveLag?: number;
   /** Relay authority that signs discovery and window-bounds events. */
   readonly relayAuthor: string;
   /** Explicit NIP-11 self from this community, never a contact-key fallback. */
@@ -262,19 +311,33 @@ export interface ReadTransport {
     priority: "foreground" | "background",
   ): Promise<RelayEvent[]>;
   /** Display URL for a media URL, or undefined when this transport cannot
-   * fetch it. A channel scopes the native cache, and null bypasses it. */
+   * fetch it. A size asks a relay image for a variant. A channel scopes the
+   * native cache, and null bypasses it. */
   media(
     url: string,
-    size?: "small",
+    size?: MediaSize,
     channel?: string | null,
   ): string | undefined;
 }
+/** The relay's smaller copies of an image, named for how a client draws it:
+ * `small` is the 320px thumbnail (always a still), `emoji` 128px, `medium`
+ * 1280px and `large` 2560px. A variant may carry the original's bytes, and the
+ * host media proxies load the original where a relay has no such variant. */
+export type MediaSize = "small" | "emoji" | "medium" | "large";
+const VARIANTS: Readonly<Record<MediaSize, string>> = {
+  small: "thumb.webp",
+  emoji: "emoji.webp",
+  medium: "medium.webp",
+  large: "large.webp",
+};
 /** Third-party https images load directly; relay-hosted media needs a signed read. */
 export function mediaUrl(
   url: string,
-  relayProxy: ((url: string, channel?: string | null) => string) | undefined,
+  relayProxy:
+    | ((url: string, channel?: string | null, original?: string) => string)
+    | undefined,
   relayOrigin: string | undefined,
-  size?: "small",
+  size?: MediaSize,
   channel?: string | null,
 ): string | undefined {
   if (url.startsWith("data:")) return avatarSource(url);
@@ -282,14 +345,16 @@ export function mediaUrl(
     // Desktop appends `#buzz-anim=<url>` to animated avatars. A fragment never
     // reaches the relay, and both media proxies reject it, so load the still.
     const still = url.split("#", 1)[0] ?? url;
-    const media =
-      size === "small"
-        ? still.replace(
-            /\/([0-9a-f]{64})(?:\.[a-z0-9]{1,8})?$/,
-            "/$1.thumb.webp",
-          )
-        : still;
-    return relayProxy?.(media, channel);
+    const media = size
+      ? still.replace(
+          /\/([0-9a-f]{64})(?:\.[a-z0-9]{1,8})?$/,
+          `/$1.${VARIANTS[size]}`,
+        )
+      : still;
+    // Older builds loaded these sizes from the original URL and saved them
+    // under it; thumbnails were always the thumbnail.
+    const original = size && size !== "small" ? still : undefined;
+    return relayProxy?.(media, channel, original);
   }
   return /^https:\/\//.test(url) ? url : undefined;
 }
@@ -301,8 +366,9 @@ export interface Signer {
   /** Native hosts sign and send `PUT /upload` for these exact bytes. */
   upload?(file: File, signal: AbortSignal): Promise<Response>;
   /** Native hosts serve relay `/media/` URLs through an authenticated proxy,
-   * and save images by channel when given one. Null bypasses the cache. */
-  media?(url: string, channel?: string | null): string;
+   * and save images by channel when given one. Null bypasses the cache. A
+   * variant read names its `original`, which older builds saved. */
+  media?(url: string, channel?: string | null, original?: string): string;
   /** Hosts check incoming BIP-340 signatures off the main thread. */
   verifySignatures: SignatureVerifier;
 }
@@ -321,6 +387,14 @@ export function relayHttpBase(
   return candidate && /^https?:\/\/[^\s/?#@]+\/?$/i.test(candidate)
     ? candidate.replace(/\/$/, "")
     : undefined;
+}
+
+function parseJsonResponse(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new ReadError("invalid-response", "Relay response is not valid JSON");
+  }
 }
 
 export async function parseEvents(
@@ -632,7 +706,11 @@ export async function connectBrokerTransport(
     channelIdentity?: boolean;
     soloMemberRoleUpdates?: boolean;
     searchSort?: boolean;
+    directMessageAgents?: boolean;
+    searchFrom?: boolean;
     artifactSync?: boolean;
+    artifactSummaries?: boolean;
+    artifactFrameBytes?: number;
     sidebarPreferenceWrites?: boolean;
     sidebarSectionRemoval?: boolean;
     sidebarSectionOrder?: boolean;
@@ -645,6 +723,9 @@ export async function connectBrokerTransport(
     agentActivity?: boolean;
     readState?: boolean;
     readStateCommunity?: string;
+    activityApi?: boolean;
+    liveLag?: unknown;
+    scheduledSends?: unknown;
   };
   if (
     typeof session.viewer !== "string" ||
@@ -693,7 +774,25 @@ export async function connectBrokerTransport(
       body: JSON.stringify(template),
       signal,
     });
-    if (!result.ok) throw new Error(`Signing failed (${result.status})`);
+    if (!result.ok) {
+      if (
+        template.kind === ARTIFACT_KIND &&
+        (result.status === 413 ||
+          (result.status === 400 &&
+            (
+              await readApiFailure(result, (body) =>
+                body &&
+                typeof body === "object" &&
+                "error" in body &&
+                body.error === ARTIFACT_SAVE_LIMIT_ERROR
+                  ? ARTIFACT_SAVE_LIMIT_ERROR
+                  : undefined,
+              )
+            ).error === ARTIFACT_SAVE_LIMIT_ERROR))
+      )
+        throw new ArtifactFrameTooLarge();
+      throw new Error(`Signing failed (${result.status})`);
+    }
     const event = eventDto(await result.json());
     recordServerTiming(result, profiling, event.id);
     return event;
@@ -722,9 +821,35 @@ export async function connectBrokerTransport(
       return acceptPublish(response, event.id);
     },
   });
+  const scheduledSends = parseScheduledSendLimits(session.scheduledSends);
   return {
     profiling,
     verifyStored: (values) => parseEvents(values, verify),
+    ...(Number.isSafeInteger(session.liveLag)
+      ? { liveLag: session.liveLag as number }
+      : {}),
+    ...(scheduledSends
+      ? {
+          scheduledSends: {
+            limits: scheduledSends,
+            async readLimits(readSignal: AbortSignal) {
+              const response = await fetch(`${endpoint}/send-later-info`, {
+                credentials: "same-origin",
+                signal: AbortSignal.any([
+                  readSignal,
+                  AbortSignal.timeout(10000),
+                ]),
+              });
+              if (!response.ok)
+                throw new Error(
+                  `Send later discovery failed (${response.status})`,
+                );
+              const payload = (await response.json()) as { limits?: unknown };
+              return parseScheduledSendLimits(payload.limits);
+            },
+          },
+        }
+      : {}),
     observeRefusal,
     ...(session.attachmentUploads === true && session.relayUrl
       ? { uploadAttachment: brokerUpload(endpoint, session.relayUrl, fetch) }
@@ -1004,7 +1129,26 @@ export async function connectBrokerTransport(
       ? { workspaceMigration: true as const }
       : {}),
     ...(session.searchSort === true ? { searchSort: true as const } : {}),
+    ...(session.directMessageAgents === true
+      ? { directMessageAgents: true as const }
+      : {}),
+    ...(session.searchFrom === true ? { searchFrom: true as const } : {}),
     ...(session.artifactSync === true ? { artifactSync: true as const } : {}),
+    ...(session.artifactSummaries === true
+      ? {
+          artifactSummaries: createArtifactSummaryReader((filter, signal) =>
+            fetch(`${endpoint}/query`, {
+              method: "POST",
+              credentials: "same-origin",
+              headers: {
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify([filter]),
+              signal,
+            }),
+          ),
+        }
+      : {}),
     ...(session.channelKit
       ? {
           channelKit: {
@@ -1040,6 +1184,20 @@ export async function connectBrokerTransport(
                 throw new Error(`Recipe decode failed (${response.status})`);
               return response.json();
             },
+          },
+        }
+      : {}),
+    ...(session.activityApi === true
+      ? {
+          activityApi: {
+            request: async (path: string, body: unknown, signal: AbortSignal) =>
+              fetch(brokerActivityPath(endpoint, path), {
+                method: body === undefined ? "GET" : "POST",
+                credentials: "same-origin",
+                headers: { "Content-Type": "application/json" },
+                ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+                signal,
+              }),
           },
         }
       : {}),
@@ -1153,7 +1311,6 @@ export async function connectBrokerTransport(
                 credentials: "same-origin",
                 headers: {
                   "Content-Type": "application/json",
-                  "X-Buzz-Read-Priority": priority,
                 },
                 body: JSON.stringify(
                   readSnapshotFilter(session.viewer as string),
@@ -1435,8 +1592,7 @@ export async function connectBrokerTransport(
       : {}),
     // Artifact saves are the viewer's own kind 45010 events, signed and
     // published through the ordinary routes, which admit that kind and leave
-    // write permission to the relay. Unlike the desktop host, which allows
-    // nearly 512 KiB, the broker body and socket frame cap them at 64 KiB.
+    // write permission to the relay. The broker checks the signed frame.
     ...(session.writeKinds?.includes(ARTIFACT_KIND)
       ? {
           configArtifacts: {
@@ -1445,7 +1601,13 @@ export async function connectBrokerTransport(
             async sign(template: EventTemplate, signal: AbortSignal) {
               if (template.kind !== ARTIFACT_KIND)
                 throw new Error("Not an artifact");
-              const event = await sign(template, signal);
+              const limit =
+                session.artifactFrameBytes ?? ARTIFACT_MAX_FRAME_BYTES;
+              const event = await signArtifactWithinFrame(
+                template,
+                limit,
+                (candidate) => sign(candidate, signal),
+              );
               if (
                 event.kind !== ARTIFACT_KIND ||
                 event.pubkey !== session.viewer
@@ -1473,7 +1635,6 @@ export async function connectBrokerTransport(
                 credentials: "same-origin",
                 headers: {
                   "Content-Type": "application/json",
-                  "X-Buzz-Read-Priority": "background",
                 },
                 body: JSON.stringify(
                   channelIds.map((channelId) => ({
@@ -1486,7 +1647,7 @@ export async function connectBrokerTransport(
               });
               if (!result.ok) throw await relayReadError(result);
               return parseEvents(
-                JSON.parse(sized(await result.text())),
+                parseJsonResponse(sized(await result.text())),
                 verify,
                 signal,
               );
@@ -1501,14 +1662,13 @@ export async function connectBrokerTransport(
           credentials: "same-origin",
           headers: {
             "Content-Type": "application/json",
-            "X-Buzz-Read-Priority": priority,
           },
           body: JSON.stringify({ query, limit, page }),
           signal,
         });
         if (!result.ok) throw await readResponseError(result);
         return parseEvents(
-          JSON.parse(sized(await result.text())),
+          parseJsonResponse(sized(await result.text())),
           verify,
           signal,
         );
@@ -1528,7 +1688,6 @@ export async function connectBrokerTransport(
           credentials: "same-origin",
           headers: {
             "Content-Type": "application/json",
-            "X-Buzz-Read-Priority": priority,
           },
           body: JSON.stringify(filters),
           signal: signal ?? null,
@@ -1536,50 +1695,52 @@ export async function connectBrokerTransport(
         if (!result.ok) throw await relayReadError(result);
         recordServerTiming(result, profiling, requestId);
         return profiling.measureAsync("read.verify", requestId, async () =>
-          parseEvents(JSON.parse(sized(await result.text())), verify, signal),
+          parseEvents(
+            parseJsonResponse(sized(await result.text())),
+            verify,
+            signal,
+          ),
         );
       }),
   };
 }
 
 const signedAdmissions = createHostAdmission();
-/** A native purpose-bound read shares signed HTTP capacity and server cooldowns. */
-export function admittedSignedWorkflowRead(
-  origin: string,
-  viewer: string,
-  request: () => Promise<Response>,
-  signal: AbortSignal,
-): Promise<Response> {
-  const lane = signedAdmissions(relayOrigin(origin), viewer).api;
-  return lane.prepare(() =>
-    admitSignedRequest(origin, viewer, request, signal),
-  );
-}
 
-export const admitSignedRequest = (
+/** The broker's single-segment routes for `/buzz/v1`: the list read keeps
+ * its query; the write has none. */
+function brokerActivityPath(endpoint: string, path: string) {
+  if (path === "/me/read-state") return `${endpoint}/read-state-intents`;
+  const query = path.startsWith("/me/activity?") ? path.slice(12) : undefined;
+  if (query === undefined) throw new Error("Invalid relay read state path");
+  return `${endpoint}/activity${query}`;
+}
+/** A native signed request shares the principal's signing bound and cooldowns. */
+export function admitSignedRequest(
   origin: string,
   viewer: string,
   request: () => Promise<Response>,
   signal?: AbortSignal,
-  priority: "foreground" | "background" = "foreground",
-  reason?: Parameters<typeof admittedApiRequest>[4],
-) =>
-  admittedApiRequest(
-    signedAdmissions(relayOrigin(origin), viewer).api,
-    request,
-    signal,
-    priority,
-    reason,
+  reason?: FailureReason,
+  kind: ApiWork = "request",
+) {
+  const lane = signedAdmissions(relayOrigin(origin), viewer).api;
+  return lane.prepare(
+    () => admittedApiRequest(lane, request, signal, reason),
+    kind,
   );
+}
 /** NIP-98 signed reads and writes through a host that owns the signer and authenticates each HTTP request. Reads and writes use the same identity and relay scope. */
 export async function connectSignedTransport(
   signer: Signer,
   httpOrigin: string,
   relayAuthor: string,
   socketFactory?: (url: string) => LiveSocket,
+  /** Live replay overlap; see `subscribeRelayTraffic`. */
+  liveLag?: number,
 ): Promise<ReadTransport> {
+  httpOrigin = communityDestination(httpOrigin).url;
   const viewer = await signer.getPublicKey();
-  httpOrigin = relayOrigin(httpOrigin);
   const principal = () => signedAdmissions(httpOrigin, viewer);
   const profiling = createRelayProfiler();
   const verify = createEventVerifier(signer.verifySignatures);
@@ -1589,6 +1750,7 @@ export async function connectSignedTransport(
     profiling,
     verifyStored: (values) => parseEvents(values, verify),
     ...(upload ? { uploadAttachment: hostUpload(upload, httpOrigin) } : {}),
+    ...(liveLag !== undefined ? { liveLag } : {}),
     observePresence: presence.observe,
     async presenceSnapshot(authors, signal) {
       const filters = [{ kinds: [20001], authors, limit: authors.length }];
@@ -1606,7 +1768,7 @@ export async function connectSignedTransport(
           profiling,
           "presence",
           lane,
-          "background",
+          "request",
           true,
         );
         if (!response.ok) {
@@ -1647,6 +1809,11 @@ export async function connectSignedTransport(
           signer.verifySignatures,
           socketFactory,
           owner.live,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          liveLag,
         );
       } catch (error) {
         owner.streams--;
@@ -1682,7 +1849,7 @@ export async function connectSignedTransport(
             profiling,
             event.id,
             principal().api,
-            event.kind === ARTIFACT_KIND ? "artifact" : "foreground",
+            event.kind === ARTIFACT_KIND ? "artifact" : "request",
             false,
             refusalText,
             (event.kind === 9000 || event.kind === 9007) &&
@@ -1706,11 +1873,11 @@ export async function connectSignedTransport(
           profiling,
           "profile-search",
           principal().api,
-          priority,
+          "read",
         );
         if (!result.ok) throw await readResponseError(result);
         return parseEvents(
-          JSON.parse(sized(await result.text())),
+          parseJsonResponse(sized(await result.text())),
           verify,
           signal,
         );
@@ -1725,12 +1892,16 @@ export async function connectSignedTransport(
           profiling,
           requestId,
           principal().api,
-          priority,
+          "read",
         );
         if (!result.ok) throw await relayReadError(result);
         recordServerTiming(result, profiling, requestId);
         return profiling.measureAsync("read.verify", requestId, async () =>
-          parseEvents(JSON.parse(sized(await result.text())), verify, signal),
+          parseEvents(
+            parseJsonResponse(sized(await result.text())),
+            verify,
+            signal,
+          ),
         );
       }),
   };
@@ -1744,7 +1915,7 @@ async function signedPost(
   profiling: RelayProfiler,
   id: string,
   admission: Parameters<typeof admittedApiRequest>[0],
-  priority: Parameters<typeof admittedApiRequest>[3] = "foreground",
+  kind: ApiWork = "request",
   optionalPresence = false,
   reason?: (body: unknown, status: number) => string | undefined,
   migrationWrite = false,
@@ -1752,14 +1923,7 @@ async function signedPost(
   const dispatch = (request: () => Promise<Response>) =>
     optionalPresence
       ? admission.prepare(request)
-      : admittedApiRequest(
-          admission,
-          request,
-          signal,
-          priority,
-          reason,
-          migrationWrite,
-        );
+      : admittedApiRequest(admission, request, signal, reason, migrationWrite);
   signal?.throwIfAborted();
   return admission.prepare(async () => {
     const body = JSON.stringify(value);
@@ -1769,7 +1933,7 @@ async function signedPost(
         signer.request(url, body, signal),
       );
     });
-  }, priority);
+  }, kind);
 }
 export async function acceptReadStatePublish(response: Response, id: string) {
   if (!response.ok) {

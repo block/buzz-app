@@ -20,6 +20,7 @@ import {
   GitHubIssueIcon,
   GitCommitIcon,
   FolderSimpleIcon,
+  FileCodeIcon,
   GithubLogoIcon,
 } from "../../shared/design-system/icons/index";
 import type { PluginModule } from "../../plugins/api";
@@ -76,6 +77,8 @@ import { PullFiles } from "./PullFiles";
 import { PullConversation } from "./PullConversation";
 import { GitHubSettings } from "./GitHubSettings";
 import { openGitHubLinksInBuzz } from "./link-preference";
+import { CodeRailCard, CodePanel } from "./CodePreview";
+import { createCodeReader, parseCodeLink } from "./code";
 
 /** How often an open pull request panel reads GitHub again. */
 export const REFRESH_MS = PANEL_REFRESH_MS;
@@ -87,7 +90,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
   // A pull request's state is nobody's community's: one store serves every
   // session's sidebar, every link in messages, the panel and agents, so one
   // shown in several places costs one read.
-  const states = createPullStates(gh);
+  const states = createPullStates(gh, diff);
   const memory = createPanelMemory();
   const pulls = new WeakMap<RelaySession, SoloPulls>();
   const pullsFor = (session: RelaySession) => {
@@ -151,7 +154,9 @@ export const apply: PluginModule["apply"] = (ctx) => {
   ctx.conversation.registerLink({
     id: "pull",
     title: "GitHub links",
-    matches: (url) => !!parseGitHubReference(url, { pullSubtargets: true }),
+    matches: (url) =>
+      !!parseGitHubReference(url, { pullSubtargets: true }) ||
+      !!parseCodeLink(url),
     // Links claims GitHub at the default band, 0, and a tie falls to the
     // contribution key; only a lower order makes this the GitHub renderer
     // whichever plugin registered first. Other GitHub pages stay with Links.
@@ -172,6 +177,30 @@ export const apply: PluginModule["apply"] = (ctx) => {
         pulls={pullsFor(session)}
       />
     ),
+  });
+  const code = createCodeReader(gh);
+  // A line link gets a card with its lines in the message's preview rail; a
+  // whole-file link only its label. Opening either shows the file in the
+  // panel.
+  ctx.conversation.registerLinkPreview({
+    id: "code",
+    title: "Code viewer",
+    matches: (url) => !!parseCodeLink(url)?.lines,
+    rail: true,
+    // Code is a picture of the thing, so it prefers the large slot.
+    sizes: () => ({ small: true, large: { aspect: 1.6 }, prefer: "large" }),
+    component: (props) => <CodeRailCard {...props} reader={code} />,
+  });
+  ctx.panels.register({
+    id: "code",
+    title: "File",
+    linkMenu: {
+      label: "Open file",
+      icon: () => <FileCodeIcon size={16} />,
+    },
+    deferUntilShown: true,
+    matches: (target) => openGitHubLinksInBuzz() && !!parseCodeLink(target),
+    component: (props: PanelProps) => <CodePanel {...props} reader={code} />,
   });
   ctx.conversation.registerChatMenu(({ session, channelId }) => (
     <SoloPullMenu
@@ -308,6 +337,9 @@ function usePullPanel(states: PullStates, url: string, enabled: boolean) {
     enabled ? states.get(url) : undefined,
   );
   const held = typeof state === "object" ? state.details : undefined;
+  const diffDrops = useSyncExternalStore(subscribe, () =>
+    enabled ? states.diffDrops(url) : 0,
+  );
   const [error, setError] = useState<string>();
   useEffect(() => {
     if (!enabled) return;
@@ -342,7 +374,7 @@ function usePullPanel(states: PullStates, url: string, enabled: boolean) {
       .catch(() => {});
   }, [states, url]);
   const loaded: GitHubObject | string | undefined = held ?? error;
-  return { loaded, load };
+  return { loaded, load, diffDrops };
 }
 
 const labels = {
@@ -388,8 +420,8 @@ export function GitHubPanel({
   const [attempt, retry] = useState(0);
   const reference = useMemo(() => parseGitHubReference(target), [target]);
   const own = useMemo(
-    () => (shared ? undefined : createPullStates(gh)),
-    [shared, gh],
+    () => (shared ? undefined : createPullStates(gh, diff)),
+    [shared, gh, diff],
   );
   const states = shared ?? own;
   const [ownMemory] = useState(createPanelMemory);
@@ -506,6 +538,23 @@ function ObjectPanel({
       ? stateIcons[state as keyof typeof stateIcons]
       : undefined;
   const [owner, repositoryName] = reference.repository.split("/");
+  // Asked to, a failed diff is read again, after the pull request itself: a
+  // head pushed meanwhile is read rather than the one before, and polling
+  // with gh resumes. Only the pull request: the conversation is not read
+  // again for it.
+  const [diffAttempt, retryDiff] = useState(0);
+  const retryChanges = useCallback(
+    () =>
+      pullLoad().finally(() => {
+        retryDiff((count) => count + 1);
+      }),
+    [pullLoad],
+  );
+  // The store keeps the diff, so a panel opened again shows it at once.
+  const readDiff = useCallback<GitHubDiff>(
+    (pull) => states.diff(reference.url, pull),
+    [states, reference.url],
+  );
   const files =
     diff && gh && typeof loaded === "object" && loaded.checklist
       ? {
@@ -516,7 +565,11 @@ function ObjectPanel({
             loaded.checklist.state === "merged"
               ? Number(reference.label.slice(1))
               : undefined,
-          diff,
+          id: loaded.checklist.id,
+          size: loaded.checklist.size,
+          // Its kept diff dropped for lost access: read again, not left shown.
+          drops: pull.diffDrops,
+          diff: readDiff,
         }
       : undefined;
   const counts =
@@ -658,11 +711,14 @@ function ObjectPanel({
       {files && changesShown && (
         <div hidden={!showChanges}>
           <PullFiles
-            key={`${files.base}...${files.head}:${files.merged}`}
+            key={`${files.base}...${files.head}:${files.merged}:${files.size?.files ?? ""}:${files.size?.additions ?? ""}:${files.size?.deletions ?? ""}:${files.drops}:${diffAttempt}`}
             url={reference.url}
             pull={files}
             diff={files.diff}
+            review={gh && { gh, id: files.id }}
+            refresh={load}
             visible={showChanges}
+            retry={retryChanges}
           />
         </div>
       )}

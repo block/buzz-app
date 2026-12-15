@@ -17,6 +17,7 @@ import type {
 import type { NavigationScope } from "../../features/navigation/targets";
 import {
   buzzLinkTarget,
+  buzzOpenUrl,
   isBuzzLink,
 } from "../../features/navigation/buzz-links";
 import { useRelayConnection, useChannelList } from "../../features/relay/react";
@@ -27,7 +28,6 @@ import {
 } from "../../features/relay/recovery";
 import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
-import { MAX_MARKDOWN_LENGTH } from "../../features/relay/message-content";
 import {
   EntityFailure,
   entityFailure,
@@ -54,7 +54,7 @@ import type {
   CodeBlockRenderer,
   ContributionReader,
 } from "../../features/conversation/contracts";
-import { guardDocument } from "../../features/markdown/guard";
+import { fitsDocumentRenderBudget } from "../../features/markdown/document-profile";
 import {
   MarkdownDocument,
   sharedComponents,
@@ -376,7 +376,9 @@ function Destination({
               : detail.entity.name}
           </h1>
         </div>
-        {route && <CopyLink route={route} />}
+        {route && (
+          <CopyLink route={route} communityOrigin={scope.communityOrigin} />
+        )}
       </header>
       {detail.item && (
         <Button variant="link" onClick={() => go(base)}>
@@ -626,8 +628,16 @@ function GitContent({
     </>
   );
 }
-function CopyLink({ route }: { route: EntityRoute }) {
+function CopyLink({
+  route,
+  communityOrigin,
+}: {
+  route: EntityRoute;
+  communityOrigin?: string | undefined;
+}) {
   const [status, setStatus] = useState("");
+  const buzz = entityHref(route);
+  const link = buzzOpenUrl(buzz, communityOrigin) ?? buzz;
   return (
     <div>
       <IconButton
@@ -636,7 +646,7 @@ function CopyLink({ route }: { route: EntityRoute }) {
         title="Copy link"
         icon={<CopyIcon size={18} />}
         onClick={() =>
-          void writeClipboardText(entityHref(route)).then(
+          void writeClipboardText(link).then(
             () => setStatus("Link copied"),
             () => setStatus("Could not copy link"),
           )
@@ -667,7 +677,7 @@ const COMPONENTS: Components = {
         target="_blank"
         rel="noopener noreferrer"
         onClick={(event) => {
-          if (links && href && isBuzzLink(href)) {
+          if (links && href && isBuzzLink(href, links.scope.communityOrigin)) {
             event.preventDefault();
             const target = buzzLinkTarget(href, links.scope);
             if (target) void links.open(target);
@@ -691,10 +701,7 @@ export function Body({
   scope: NavigationScope;
 }) {
   const codeBlocks = useContext(RepoCodeBlocks);
-  const plain = useMemo(
-    () => !guardDocument(text, PROFILE, { chars: MAX_MARKDOWN_LENGTH }),
-    [text],
-  );
+  const plain = useMemo(() => !fitsDocumentRenderBudget(text, PROFILE), [text]);
   const urlTransform = useMemo(
     () => (url: string) => {
       if (isBuzzLink(url)) return buzzLinkTarget(url, scope) ? url : "";

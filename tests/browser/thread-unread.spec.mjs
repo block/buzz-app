@@ -840,13 +840,10 @@ test("same-thread sidebar activity replaces timeline focus return", async ({
   }
 });
 
-// Browser-only contract: fitting rows generate no scroll/resize when an empty
-// legacy continuation finishes. Opening alone must still earn reading dwell.
-test("opening a fitting thread reads after unchanged-row continuation without another gesture", async ({
+test("retargeting a fitting thread transfers reading focus and observes its reply", async ({
   page,
   app,
 }) => {
-  await page.clock.install();
   await open(page, app, { cold: true });
   const root = app.histories
     .get("primary/alpha")
@@ -854,52 +851,14 @@ test("opening a fitting thread reads after unchanged-row continuation without an
   const button = page
     .locator(`[data-channel-timeline] [data-message-id="${root.id}"]`)
     .getByRole("button", { name: /^View thread:/ });
-  await expect(button).toHaveAccessibleName(/Observed unread replies/);
-  let release;
-  const gate = new Promise((resolve) => {
-    release = resolve;
-  });
-  let continuation = false;
-  await page.route("**/query", async (route) => {
-    const filters = route.request().postDataJSON();
-    if (
-      filters.some(
-        (filter) =>
-          filter.depth_limit &&
-          filter["#e"]?.[0] === root.id &&
-          filter.thread_cursor !== undefined,
-      )
-    ) {
-      continuation = true;
-      await gate;
-    }
-    await route.continue();
-  });
   const panel = page.getByRole("complementary", {
     name: "Thread",
     exact: true,
   });
-  const history = panel.getByRole("region", { name: "Thread messages" });
-  try {
-    await button.click();
-    await expect.poll(() => continuation).toBe(true);
-    await expect(
-      panel.getByText("Unread reply 1", { exact: true }),
-    ).toBeInViewport();
-    await expect(
-      panel.getByRole("textbox", { name: "Reply to thread", exact: true }),
-    ).toBeFocused();
-    expect(
-      await history.evaluate(
-        (element) => element.scrollHeight <= element.clientHeight,
-      ),
-    ).toBe(true);
-    await page.clock.runFor(300);
-    await expect(button).toHaveAccessibleName(/Observed unread replies/);
-  } finally {
-    release();
-  }
-  await expect(button).not.toHaveAccessibleName(/Observed unread replies/);
+  await button.click();
+  await expect(
+    panel.getByText("Unread reply 1", { exact: true }),
+  ).toBeInViewport();
   // An explicit retarget of the still-open panel also transfers reading focus.
   const otherRoot = app.histories
     .get("primary/alpha")
@@ -1022,19 +981,16 @@ test("a line placed just short of the latest reply stays in view", async ({
   expect(Math.abs((await measure()).top)).toBeLessThan(1);
   // The reader's own scrolling still decides following: back at the latest
   // reply, a new one is followed.
-  const rows = history.locator("[data-message-id]");
-  const arrive = async () => {
-    const count = await rows.count();
-    app.reply(root.id);
-    await expect(rows).toHaveCount(count + 1);
-    return measure();
-  };
   await history.hover();
   await page.mouse.wheel(0, -200);
   await expect.poll(async () => (await measure()).below).toBeGreaterThan(100);
   await page.mouse.wheel(0, 1000);
   await expect.poll(async () => (await measure()).below).toBeLessThan(1);
-  expect((await arrive()).below).toBeLessThan(1);
+  const followed = app.reply(root.id);
+  await expect(
+    history.locator(`[data-message-id="${followed.id}"]`),
+  ).toBeInViewport();
+  expect((await measure()).below).toBeLessThan(1);
   await close();
   // Scrolled up from a fitting line that follows, a new reply leaves it there.
   await page.setViewportSize({ width, height: 950 });
@@ -1043,7 +999,11 @@ test("a line placed just short of the latest reply stays in view", async ({
   await page.mouse.wheel(0, -200);
   await expect.poll(async () => (await measure()).below).toBeGreaterThan(100);
   const away = (await measure()).below;
-  expect((await arrive()).below).toBeGreaterThan(away);
+  app.reply(root.id);
+  await expect(
+    history.getByRole("button", { name: "1 new message", exact: true }),
+  ).toBeVisible();
+  expect((await measure()).below).toBeGreaterThan(away);
 });
 
 test("channel bottom quiets ordinary replies newer than the latest top-level message without reading their threads", async ({

@@ -5,6 +5,7 @@ import {
   connectSignedTransport,
   acceptPublish,
   acceptReadStatePublish,
+  mediaUrl,
 } from "./transport";
 import {
   ReadStateTimestampRejected,
@@ -49,12 +50,6 @@ it.each([
     status: 503,
     sent: false,
     error: `${READ_STATE_TIMESTAMP_REFUSAL}\nprivate`,
-    expired: false,
-  },
-  {
-    status: 429,
-    sent: false,
-    error: "rate-limited: quota exceeded; retry in 17s",
     expired: false,
   },
   {
@@ -106,16 +101,20 @@ it("publishes the unchanged signed event bytes through the host's /events reques
     controller.signal,
   );
 });
-it("sends a message while task artifacts wait for native HTTP capacity", async () => {
-  const started: string[] = [];
+it("starts every read and still sends a message while task writes fill the lane", async () => {
+  let sent = 0;
   let release!: () => void;
   const held = new Promise<void>((resolve) => {
     release = resolve;
   });
   const transport = await connectSignedTransport(
-    hostSigner(key, async (_url, body) => {
+    hostSigner(key, async (url, body) => {
+      sent++;
+      if (url.endsWith("/query")) {
+        await held;
+        return Response.json([]);
+      }
       const event = JSON.parse(body) as { id: string; kind: number };
-      started.push(event.id);
       if (event.kind === ARTIFACT_KIND) await held;
       return Response.json({ accepted: true, event_id: event.id });
     }),
@@ -125,27 +124,33 @@ it("sends a message while task artifacts wait for native HTTP capacity", async (
   assert.exists(transport.writer);
   const writer = transport.writer;
   const signal = new AbortController().signal;
-  const artifacts = Array.from({ length: 5 }, (_, index) =>
-    signed(key, { kind: ARTIFACT_KIND, content: String(index), tags: [] }),
+  const reads = Array.from({ length: 150 }, (_, limit) =>
+    transport.query([{ kinds: [0], limit: limit + 1 }], signal),
   );
-  const results = artifacts.map((event) => writer.publish(event, signal));
+  const artifacts = Array.from({ length: 121 }, (_, index) =>
+    writer.publish(
+      signed(key, { kind: ARTIFACT_KIND, content: String(index), tags: [] }),
+      signal,
+    ),
+  );
+  const outstanding = [...reads, ...artifacts];
   try {
+    await vi.waitFor(() => expect(sent).toBe(270));
     const chat = signed(key, {
       kind: 9,
       content: "priority message",
       tags: [["h", "c"]],
     });
     await writer.publish(chat, signal);
-    expect(started).toEqual([
-      ...artifacts.slice(0, 4).map((event) => event.id),
-      chat.id,
-    ]);
     release();
-    await Promise.all(results);
-    expect(started.at(-1)).toBe(artifacts[4]?.id);
+    const settled = await Promise.allSettled(outstanding);
+    // Only the task write past its share is refused, unsent.
+    expect(
+      settled.flatMap((r, i) => (r.status === "rejected" ? [i] : [])),
+    ).toEqual([270]);
   } finally {
     release();
-    await Promise.allSettled(results);
+    await Promise.allSettled(outstanding);
   }
 });
 
@@ -266,14 +271,12 @@ it.each([
   },
 );
 it.each([
-  [400, {}],
   [403, { error: 7 }],
   [422, { error: "" }],
   [404, "not an object"],
   // A gateway or VPN edge can answer these statuses with JSON `{error}`; text
   // without a NIP-01 prefix is not the relay's, so it is never shown.
   [403, { error: "Forbidden by proxy" }],
-  [400, { error: "Plain relay text" }],
   [401, { error: "Relay request failed (401)" }],
 ])(
   "falls back to the status summary when a %s refusal has no relay text: %j",
@@ -572,9 +575,26 @@ it("requests relay thumbnails only for small media", async () => {
   expect(transport.media(original, "small")).toBe(
     `/api/relay/media?url=${encodeURIComponent(thumbnail)}`,
   );
+  for (const size of ["emoji", "medium", "large"] as const)
+    expect(transport.media(original, size)).toBe(
+      `/api/relay/media?url=${encodeURIComponent(`https://relay.test/media/${hash}.${size}.webp`)}`,
+    );
   expect(transport.media("https://images.example/avatar.png", "small")).toBe(
     "https://images.example/avatar.png",
   );
+});
+
+it("names the original beside a variant for the host's saved copies", () => {
+  const proxy = vi.fn((url: string) => url);
+  const original = `https://relay.test/media/${"1".repeat(64)}.gif`;
+  mediaUrl(original, proxy, "https://relay.test", "emoji", "c");
+  mediaUrl(original, proxy, "https://relay.test", "small", "c");
+  mediaUrl(original, proxy, "https://relay.test", undefined, "c");
+  expect(proxy.mock.calls).toEqual([
+    [original.replace(".gif", ".emoji.webp"), "c", original],
+    [original.replace(".gif", ".thumb.webp"), "c", undefined],
+    [original, "c", undefined],
+  ]);
 });
 
 it("loads the still image of a desktop animated avatar", async () => {

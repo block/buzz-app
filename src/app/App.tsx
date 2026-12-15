@@ -27,10 +27,11 @@ import { PairingPrompt } from "../features/credential-pairing/PairingPrompt";
 import { Dialog } from "../shared/design-system/ui/Dialog";
 import { UpdateNotice } from "../features/updates/UpdateNotice";
 import { UpdateAction } from "../features/updates/UpdateAction";
-import { PluginUpdates } from "./PluginUpdates";
+import { PluginUpdateAction, PluginUpdates } from "./PluginUpdates";
 import { RejectedLinkNotice } from "../features/navigation/RejectedLinkNotice";
 import { ExternalAuthorizationDialog } from "../features/agents/ExternalAuthorizationDialog";
 import { MediaMenuDownloadNotice } from "../features/messages/MediaDownloadAction";
+import { ReportMessageProvider } from "../features/messages/ReportMessageDialog";
 import { CreationReview } from "../bundled/agents/CreationReview";
 import { UpdateReview } from "../bundled/agents/UpdateReview";
 import { TeamUpdateReview } from "../bundled/agents/TeamUpdateReview";
@@ -38,6 +39,7 @@ import { AppOverlays } from "../features/pages/AppOverlays";
 import { QuickViews } from "../features/pages/QuickViews";
 import { InterruptedNotice } from "../features/agents/InterruptedNotice";
 import { ShellNotices } from "../features/notices/ShellNotices";
+import { MissedAlertsNotice } from "../features/notifications/MissedAlertsNotice";
 import {
   Activity,
   useCallback,
@@ -87,6 +89,8 @@ import {
   SignInEnding,
 } from "../features/federated-identity/LaunchSignIn";
 import { launchVisible, setLaunchReady, subscribeLaunch } from "./launch";
+import { usePluginNavigation } from "./shell/plugin-navigation";
+import type { RegisteredPage } from "../features/pages/service";
 import { AgentCompletionNotifications } from "../features/notifications/AgentCompletionNotifications";
 
 export function App({ services }: { services: AppServices }) {
@@ -220,7 +224,9 @@ function ConnectedApp({ services }: { services: AppServices }) {
           installRequests={services.pluginInstallRequests}
           navigation={services.navigation}
         >
-          <ConnectedAppContent services={services} />
+          <ReportMessageProvider relay={services.relay}>
+            <ConnectedAppContent services={services} />
+          </ReportMessageProvider>
         </PluginUpdates>
       </AgentsContext.Provider>
     </ToastProvider>
@@ -245,6 +251,8 @@ function Presented({
   );
   return children(resolve(presentation));
 }
+
+const noPages: readonly RegisteredPage[] = [];
 
 function ConnectedAppContent({ services }: { services: AppServices }) {
   const { plugins } = services;
@@ -508,6 +516,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
           services.communities.reload();
         },
         services.shortcutBindings,
+        services.commands,
       ),
     [services, launcher.panelRef],
   );
@@ -588,6 +597,12 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
         ]
       : []),
   ];
+  const pluginNavigation = usePluginNavigation({
+    plugins,
+    pages: startup === "ready" ? route.pages : noPages,
+    selected: workspace.selected,
+    onSelect: select,
+  });
   const presentation = workspace.page
     ? pagePresentation(workspace.page)
     : shellPresentation.settings;
@@ -1000,6 +1015,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
               relay={services.relay}
               navigator={services.navigation}
               agents={services.agents}
+              commands={services.commands}
             />
           )}
           workspaceRef={setWorkspaceElement}
@@ -1026,6 +1042,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
           launchers={
             <>
               <UpdateAction updates={services.updates} />
+              <PluginUpdateAction />
               <PanelLaunchers
                 panels={launcher.available}
                 selected={selectedPanel}
@@ -1036,7 +1053,10 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
           backdrop={<ShellBackdrops backdrops={services.backdrops} />}
           companion={companionPageKey ? undefined : companion}
           pages={startup === "ready" ? route.pages : []}
+          pluginPins={pluginNavigation.pins}
+          allPlugins={pluginNavigation.allPlugins}
           selected={workspace.selected}
+          settingsOpen={settings}
           navigationAttempt={workspace.attempt}
           onSelect={select}
           tone={presentation.tone}
@@ -1053,6 +1073,10 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
             relay={services.relay}
           />
           <InterruptedNotice agents={services.agents} />
+          <MissedAlertsNotice
+            notifications={services.notifications}
+            onOpenSettings={() => openSettingsSection("notifications")}
+          />
           <ShellNotices notices={services.notices} plugins={plugins} />
           <MediaMenuDownloadNotice />
           <CreationReview agents={services.agents} />
@@ -1216,6 +1240,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
                       shortcutBindings={services.shortcutBindings}
                       notifications={services.notifications}
                       updates={services.updates}
+                      installSchedule={services.installSchedule}
                       navigation={request}
                       installRequests={services.pluginInstallRequests}
                       navigationPane

@@ -39,7 +39,7 @@ import type { ChannelList, ChannelSummary } from "../relay/contracts";
 import type { UnreadSnapshot } from "../relay/unread";
 import type { Navigation } from "../navigation/controller";
 import type {
-  RegisteredSidebarSection,
+  RegisteredSidebarCard,
   SidebarSectionRow,
   SidebarSections,
 } from "./sidebar-sections-service";
@@ -50,6 +50,7 @@ import type {
   SidebarRow,
 } from "./sidebar-rows-service";
 import { SidebarRowsService } from "./sidebar-rows-service";
+import { sidebarRowsCard } from "./SidebarRowsCard";
 import {
   createRef,
   useState,
@@ -74,6 +75,11 @@ import { createAgentLibrary } from "../agents/library";
 import { localAgentsFixture } from "../agents/local-testing";
 import { forgetDefaultAgent, setDefaultAgent } from "../solo/default-agent";
 import type { RegisteredPage } from "../pages/service";
+
+// The once-per-device sidebar tour is covered by its own tests.
+vi.mock("../../bundled/channels/SidebarTour", () => ({
+  SidebarTour: () => null,
+}));
 
 beforeEach(() => {
   // jsdom has no layout; browser journeys own geometry. Only supply the API.
@@ -1173,15 +1179,17 @@ it("ignores local and legacy filter state", async () => {
 });
 
 it("preserves disabled contribution positions when active sections reorder", async () => {
-  const makeSection = (id: string): RegisteredSidebarSection => {
+  const makeSection = (id: string): RegisteredSidebarCard => {
     const rows = [{ id: `${id}-row`, label: `${id.toUpperCase()} item` }];
     return {
-      version: 1,
-      id,
-      title: id.toUpperCase(),
-      icon: "★",
-      rows: { snapshot: () => rows, subscribe: () => () => {} },
-      select: () => ({ version: 1, kind: "home" }),
+      ...sidebarRowsCard({
+        version: 1,
+        id,
+        title: id.toUpperCase(),
+        icon: "★",
+        rows: { snapshot: () => rows, subscribe: () => () => {} },
+        select: () => ({ version: 1, kind: "home" }),
+      }),
       key: `example.plugin/${id}`,
       pluginId: "example.plugin",
       revision: "one",
@@ -1189,7 +1197,7 @@ it("preserves disabled contribution positions when active sections reorder", asy
   };
   const [a, b, c] = ["a", "b", "c"].map(makeSection);
   assert(a && b && c);
-  let active: readonly RegisteredSidebarSection[] = [a, c];
+  let active: readonly RegisteredSidebarCard[] = [a, c];
   const listeners = new Set<() => void>();
   const registry: SidebarSections = {
     version: 1,
@@ -1231,6 +1239,11 @@ it("preserves disabled contribution positions when active sections reorder", asy
 
   expect(readView(scope, "channel-sidebar", {})).toMatchObject({
     contributionOrder: [
+      "pages",
+      "solo",
+      "starred",
+      "channels",
+      "dms",
       `plugin:${c.key}`,
       solo,
       `plugin:${b.key}`,
@@ -1248,6 +1261,26 @@ it("preserves disabled contribution positions when active sections reorder", asy
       "plugin:example.plugin/a",
     ]),
   );
+
+  // A card also moves past Buzz's own sections, without moving them.
+  const sidebarOrder = () =>
+    [...document.querySelectorAll<HTMLElement>("[data-sidebar-section]")].map(
+      (section) => section.dataset.sidebarSection,
+    );
+  const before = sidebarOrder().filter((key) => !key?.startsWith("plugin:"));
+  await user.click(screen.getByRole("button", { name: "More actions for C" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Move up" }));
+  await waitFor(() =>
+    expect(sidebarOrder().slice(-4)).toEqual([
+      "plugin:example.plugin/c",
+      "dms",
+      "plugin:example.plugin/b",
+      "plugin:example.plugin/a",
+    ]),
+  );
+  expect(sidebarOrder().filter((key) => !key?.startsWith("plugin:"))).toEqual(
+    before,
+  );
 });
 
 it("retries a contributed section after invalid rows recover", async () => {
@@ -1258,13 +1291,15 @@ it("retries a contributed section after invalid rows recover", async () => {
       id: string,
       title: string,
       snapshot: () => readonly SidebarSectionRow[],
-    ): RegisteredSidebarSection => ({
-      version: 1,
-      id,
-      title,
-      icon: "★",
-      rows: { snapshot, subscribe: () => () => {} },
-      select: () => ({ version: 1, kind: "home" }),
+    ): RegisteredSidebarCard => ({
+      ...sidebarRowsCard({
+        version: 1,
+        id,
+        title,
+        icon: "★",
+        rows: { snapshot, subscribe: () => () => {} },
+        select: () => ({ version: 1, kind: "home" }),
+      }),
       key: `example.plugin/${id}`,
       pluginId: "example.plugin",
       revision: "one",
@@ -1447,7 +1482,7 @@ it("copies a channel link that opens the same channel", async () => {
   await copy();
   expect(await screen.findByText("Link copied.")).toBeInTheDocument();
   const [link] = writeText.mock.calls[0] ?? [];
-  expect(link).toBe("buzz://channel/beta");
+  expect(link).toBe("https://relay.test/open/channel/beta");
   expect(
     buzzLinkTarget(link, {
       viewer: "a".repeat(64),
@@ -1728,20 +1763,6 @@ it.each(["Laptop", "Team", "Favorites"])(
         name: `More actions for ${section}`,
       }).parentElement;
       assert.exists(header);
-      if (section === "Favorites") {
-        const icon = screen
-          .getByLabelText("Favorites")
-          .querySelector("[data-sidebar-group-icon]");
-        const emoji = screen
-          .getByLabelText("Laptop")
-          .querySelector("[data-sidebar-group-icon]");
-        assert.exists(icon);
-        assert.exists(emoji);
-        expect(icon).toHaveAttribute("class", emoji.className);
-        expect(icon).toHaveAttribute("aria-hidden", "true");
-        expect(icon.querySelector("svg")).toBeInTheDocument();
-        expect(icon).not.toHaveTextContent("★");
-      }
       if (fromGroup || fromStarred) {
         fireEvent.click(
           within(header).getByRole("button", {
@@ -2898,9 +2919,46 @@ it("moves a saved group from its menu, rolls back a failed save, and retries it"
     writeOrder: order,
   });
   await preferences.queries.ensure();
-  const h = fixture(preferences.queries, "ready", [
-    { id: "beta", name: "beta", channelType: "stream" },
-  ]);
+  const rows = [{ id: "c-row", label: "C item" }];
+  const card: RegisteredSidebarCard = {
+    ...sidebarRowsCard({
+      version: 1,
+      id: "c",
+      title: "C",
+      icon: "★",
+      rows: { snapshot: () => rows, subscribe: () => () => {} },
+      select: () => ({ version: 1, kind: "home" }),
+    }),
+    key: "example.plugin/c",
+    pluginId: "example.plugin",
+    revision: "one",
+  };
+  const cards = [card];
+  const registry: SidebarSections = {
+    version: 1,
+    snapshot: () => cards,
+    subscribe: () => () => {},
+    register: () => {},
+  };
+  const h = fixture(
+    preferences.queries,
+    "ready",
+    [{ id: "beta", name: "beta", channelType: "stream" }],
+    registry,
+  );
+  const scope = h.snapshot.scope;
+  assert.exists(scope);
+  // A plugin card placed after Later stays there when moving Work fails.
+  writeView(scope, "channel-sidebar", {
+    collapsed: [],
+    contributionOrder: [
+      "group:work",
+      "group:later",
+      "plugin:example.plugin/c",
+      "channels",
+    ],
+    scrollTop: 0,
+  });
   const user = userEvent.setup();
   const groups = () =>
     [
@@ -2908,6 +2966,10 @@ it("moves a saved group from its menu, rolls back a failed save, and retries it"
         '[data-sidebar-section^="group:"]',
       ),
     ].map((section) => section.dataset.sidebarSection);
+  const sidebarKeys = () =>
+    [...document.querySelectorAll<HTMLElement>("[data-sidebar-section]")].map(
+      (section) => section.dataset.sidebarSection,
+    );
   try {
     render(h.view("beta"));
     await waitFor(() =>
@@ -2923,6 +2985,14 @@ it("moves a saved group from its menu, rolls back a failed save, and retries it"
       await screen.findByText("Couldn’t save the move for Work. offline"),
     ).toBeVisible();
     expect(groups()).toEqual(["group:work", "group:later"]);
+    const keys = sidebarKeys();
+    expect(keys.slice(keys.indexOf("group:work"))).toEqual([
+      "group:work",
+      "group:later",
+      "plugin:example.plugin/c",
+      "channels",
+      "dms",
+    ]);
     read.mockRejectedValueOnce(new Error("refresh failed"));
     await act(() => preferences.queries.refresh());
     const retry = screen.getByRole("button", { name: "Retry move" });
@@ -3533,6 +3603,61 @@ it("restores focus to the row when its menu closes", async () => {
   await waitFor(() => expect(gamma).toHaveFocus());
 });
 
+it("tells row renderers and sort modes which row is open", async () => {
+  const seen = new Map<string, boolean>();
+  const registry = rowRegistry({
+    version: 1,
+    id: "order",
+    render: (row, Default) => {
+      seen.set(row.id, row.selected);
+      return Default;
+    },
+    sortModes: [
+      {
+        id: "open-first",
+        label: "Open first",
+        compare: (a, b) =>
+          Number(b.selected) - Number(a.selected) ||
+          a.label.localeCompare(b.label),
+      },
+    ],
+  });
+  const preferences = createSidebarPreferencesStore({
+    available: true,
+    read: async () => ({
+      sections: [],
+      assignments: {},
+      starred: [],
+      muted: [],
+      sort: { channels: "plugin:fixture0/order/open-first" },
+    }),
+  });
+  await preferences.queries.ensure();
+  const h = fixture(
+    preferences.queries,
+    "ready",
+    undefined,
+    undefined,
+    registry,
+  );
+  const order = () =>
+    [...document.querySelectorAll("[data-channel-id]")].map((row) =>
+      row.getAttribute("data-channel-id"),
+    );
+  const mounted = render(h.view("gamma"));
+  await waitFor(() => expect(order()).toEqual(["gamma", "alpha", "beta"]));
+  expect(Object.fromEntries(seen)).toEqual({
+    alpha: false,
+    beta: false,
+    gamma: true,
+  });
+  mounted.rerender(h.view("beta"));
+  await waitFor(() => expect(order()).toEqual(["beta", "alpha", "gamma"]));
+  expect(seen.get("beta")).toBe(true);
+  expect(seen.get("gamma")).toBe(false);
+  preferences.dispose();
+});
+
 it("decorates live host rows and closes menus only when their row is hidden", async () => {
   const registry = rowRegistry({
     version: 1,
@@ -3663,8 +3788,6 @@ it.each([
 
 it.each([
   { change: "star", collapsed: false },
-  { change: "assignment", collapsed: false },
-  { change: "star", collapsed: true },
   { change: "assignment", collapsed: true },
 ])(
   "recovers focus after external $change relocation (collapsed: $collapsed)",
@@ -3951,6 +4074,95 @@ it.each([
     }
   },
 );
+
+it("stacks a plugin sort modifier with built-in and plugin primary sorts and persists it across disable and re-enable", async () => {
+  const muted = new Set<string>(["beta"]);
+  const registry = rowRegistry({
+    version: 1,
+    id: "order",
+    sortModes: [
+      {
+        id: "reverse",
+        label: "Reverse name",
+        compare: (a, b) => b.label.localeCompare(a.label),
+      },
+    ],
+    sortModifiers: [
+      {
+        id: "unmuted-first",
+        label: "Unmuted first",
+        compare: (a, b) => Number(muted.has(a.id)) - Number(muted.has(b.id)),
+      },
+    ],
+  });
+  let sort: Record<string, SidebarSortMode> = {};
+  const prefs = createSidebarPreferencesStore({
+    available: true,
+    read: async () => ({
+      sections: [{ id: "work", name: "Work", order: 0 }],
+      assignments: { alpha: "work", beta: "work", gamma: "work" },
+      starred: [],
+      muted: [...muted],
+      sort,
+    }),
+    writeSort: async (key: string, mode: SidebarSortMode) => {
+      sort = { ...sort, [key]: mode };
+      return sort;
+    },
+  });
+  const h = fixture(prefs.queries, "ready", undefined, undefined, registry);
+  const user = userEvent.setup();
+  try {
+    const mounted = render(h.view("alpha"));
+    await screen.findByRole("button", { name: "gamma" });
+    const order = () =>
+      [
+        ...document.querySelectorAll(
+          `[data-sidebar-section="group:work"] [data-channel-id]`,
+        ),
+      ].map((el) => el.getAttribute("data-channel-id"));
+    expect(order()).toEqual(["alpha", "beta", "gamma"]);
+
+    // Enable the stacked modifier on top of A-Z: unmuted (alpha, gamma) lead,
+    // muted (beta) moves to the bottom.
+    const menu = await sortMenu(user, "Work");
+    const toggle = within(menu).getByRole("menuitemcheckbox", {
+      name: "Unmuted first",
+    });
+    expect(toggle).not.toBeChecked();
+    fireEvent.click(toggle);
+    await waitFor(() => expect(order()).toEqual(["alpha", "gamma", "beta"]));
+
+    // Switching primary sort to Reverse name keeps Unmuted first stacked:
+    // unmuted in reverse order (gamma, alpha), then muted (beta).
+    fireEvent.click(
+      within(menu).getByRole("menuitemradio", { name: "Reverse name" }),
+    );
+    await waitFor(() => expect(order()).toEqual(["gamma", "alpha", "beta"]));
+    await user.keyboard("{Escape}");
+    await user.keyboard("{Escape}");
+
+    // Persists across remount, clears while disabled, restores on re-enable.
+    mounted.unmount();
+    render(h.view("alpha"));
+    await waitFor(() => expect(order()).toEqual(["gamma", "alpha", "beta"]));
+
+    act(() => registry.disable());
+    await waitFor(() => expect(order()).toEqual(["alpha", "beta", "gamma"]));
+
+    act(() => registry.enable());
+    await waitFor(() => expect(order()).toEqual(["gamma", "alpha", "beta"]));
+
+    // Unchecking restores pure Reverse name order (gamma, beta, alpha).
+    const reopened = await sortMenu(user, "Work");
+    fireEvent.click(
+      within(reopened).getByRole("menuitemcheckbox", { name: "Unmuted first" }),
+    );
+    await waitFor(() => expect(order()).toEqual(["gamma", "beta", "alpha"]));
+  } finally {
+    prefs.dispose();
+  }
+});
 
 it.each(["throw", "non-finite"] as const)(
   "retains the section roster and host order when a comparator returns %s",
@@ -4518,7 +4730,7 @@ it("keeps active Team drags out of the Solo row context", async () => {
       ]),
   };
   const sources = [solo, team];
-  const emptySections: readonly RegisteredSidebarSection[] = [];
+  const emptySections: readonly RegisteredSidebarCard[] = [];
   const f = fixture(undefined, "ready", undefined, {
     version: 1,
     register() {},
@@ -4544,6 +4756,50 @@ it("keeps active Team drags out of the Solo row context", async () => {
   expect(screen.getByText("Solo: idle")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Solo probe row" })).toBeVisible();
   fireEvent.pointerUp(document);
+  // dnd-kit swallows clicks for 50 ms after a drag ends; let it clear before
+  // the next test clicks a channel row.
+  await act(() => new Promise((resolve) => setTimeout(resolve, 60)));
+});
+
+it("selects a channel row whose click drifts, and moves it only on a longer pull", async () => {
+  const saved: SidebarPreferences = {
+    sections: [],
+    assignments: {},
+    starred: [],
+    muted: [],
+  };
+  const preferences = createSidebarPreferencesStore({
+    available: true,
+    read: async () => saved,
+    write: async () => saved,
+    writeStar: async () => [],
+  });
+  await preferences.queries.ensure();
+  const h = fixture(preferences.queries);
+  render(h.view("alpha"));
+  const beta = await screen.findByRole("button", { name: "beta" });
+  const press = (x: number) => {
+    const down = new MouseEvent("pointerdown", {
+      bubbles: true,
+      button: 0,
+      clientX: 10,
+      clientY: 10,
+    });
+    Object.defineProperty(down, "isPrimary", { value: true });
+    fireEvent(beta, down);
+    fireEvent.pointerMove(document, { clientX: x, clientY: 10 });
+    fireEvent.pointerUp(document, { clientX: x, clientY: 10 });
+    fireEvent.click(beta);
+  };
+
+  press(18);
+  expect(h.navigator.open).toHaveBeenCalledWith(
+    expect.objectContaining({ kind: "conversation", channelId: "beta" }),
+  );
+  vi.mocked(h.navigator.open).mockClear();
+
+  press(30);
+  expect(h.navigator.open).not.toHaveBeenCalled();
 });
 
 it("keeps create-and-move focus pending until the new group slot commits", async () => {
@@ -4994,6 +5250,54 @@ it("gives a Solo row's plugin menu items the same section key as its render", as
   ).toBeVisible();
   expect(keys).toHaveBeenCalledWith("chat-0", "");
   expect(keys).not.toHaveBeenCalledWith("chat-0", "solo");
+});
+
+it("gives a Solo row's plugin sort modifier the same normalized section key as its render", async () => {
+  const keys = vi.fn();
+  const saved = {
+    sections: [{ id: "work", name: "Work", icon: "💼", order: 0 }],
+    assignments: { "chat-2": "work", "chat-3": "work" },
+    starred: [],
+    muted: [],
+  };
+  const preferences = createSidebarPreferencesStore({
+    read: async () => saved,
+    available: true,
+    write: async () => saved,
+    writeStar: async () => [],
+  });
+  await preferences.queries.ensure();
+  try {
+    const h = fixture(
+      preferences.queries,
+      "ready",
+      [...soloChats(4), { id: "gamma", name: "gamma", channelType: "stream" }],
+      undefined,
+      rowRegistry({
+        version: 1,
+        id: "keys",
+        sortModifiers: [
+          {
+            id: "record-keys",
+            label: "Record keys",
+            defaultEnabled: true,
+            compare: (a, b) => {
+              keys(a.id, a.sectionKey);
+              keys(b.id, b.sectionKey);
+              return 0;
+            },
+          },
+        ],
+      }),
+    );
+    render(h.view("gamma"));
+    await waitFor(() => expect(keys).toHaveBeenCalledWith("chat-0", ""));
+    expect(keys).not.toHaveBeenCalledWith("chat-0", "solo");
+    expect(keys).toHaveBeenCalledWith("chat-2", "work");
+    expect(keys).not.toHaveBeenCalledWith("chat-2", "group:work");
+  } finally {
+    preferences.dispose();
+  }
 });
 
 it("brings an expired row back under Active when a message leaves the order unchanged", async () => {

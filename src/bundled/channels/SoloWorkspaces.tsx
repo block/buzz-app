@@ -80,6 +80,8 @@ import {
 } from "../../shared/design-system/ui/NavigationItem";
 import type { Navigation } from "../../features/navigation/controller";
 import { SoloChatMenuItems } from "./SoloChatMenu";
+import { MarkAllReadItem } from "../../features/communities/CommunityPickerItem";
+import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { NewWorkspace } from "../../features/solo/NewWorkspace";
 import styles from "./SoloWorkspaces.module.css";
 import channelStyles from "./Channels.module.css";
@@ -137,7 +139,7 @@ export function SoloWorkspaces({
   sidebarRows = emptyRows,
   compose,
   workspaceComposition,
-  open,
+  open: openChat,
 }: {
   compose?: ComposeWorkspaces | undefined;
   /** The open chat keeps its unreads-first place until you leave it. */
@@ -326,10 +328,11 @@ export function SoloWorkspaces({
     void preferences.reorderSections(`group:${id}`, reordered).catch(() => {});
   };
   const showsUnreadsFirst = useSidebarUnreadsFirst(scope);
+  const notify = useToastNotification();
   const waiting = useWaitingChannels(
     session.unread,
     snapshot.data?.muted,
-    open,
+    openChat,
   );
   const assigned = snapshot.data?.assignments ?? {};
   const assignmentFor = (item: ChatListItem) =>
@@ -614,7 +617,7 @@ export function SoloWorkspaces({
     );
     const header = (
       primary: ReactNode,
-      newTask?: ReactNode,
+      createAction?: ReactNode,
       actions?: ReactNode,
       trailing?: WorkspaceHeaderTrailing,
     ) => (
@@ -653,6 +656,11 @@ export function SoloWorkspaces({
               </MenuIcon>
               Move down
             </MenuItem>
+            <MarkAllReadItem
+              unread={session.unread}
+              channelIds={new Set(project.rows.map(({ id }) => id))}
+              notify={notify}
+            />
             <MenuItem onClick={() => setSettingsFor(project)}>
               Workspace settings
             </MenuItem>
@@ -705,9 +713,8 @@ export function SoloWorkspaces({
             }
             actions={
               <>
-                {trailing?.hasInteractiveDecoration && newTask}
                 {overflow}
-                {newTask == null &&
+                {createAction == null &&
                   (trailing?.metadata == null ||
                     typeof trailing.metadata === "boolean") && (
                     <>
@@ -729,7 +736,7 @@ export function SoloWorkspaces({
                         )}
                     </>
                   )}
-                {!trailing?.hasInteractiveDecoration && newTask}
+                {createAction}
               </>
             }
           >
@@ -737,7 +744,7 @@ export function SoloWorkspaces({
               sectionKey={projectKey}
               groupIndex={groupIndex}
               reorderable={reorderable}
-              capturePointerDown={trailing?.hasInteractiveDecoration ?? false}
+              groupScope={sharedFrame ? "workspace" : undefined}
             >
               {primary}
             </WorkspaceDragHandle>
@@ -798,6 +805,7 @@ export function SoloWorkspaces({
                 movable={!dormantAssignments?.has(item.id)}
                 sectionKey={project.id}
                 channel={channel}
+                selected={openChat === item.id}
                 renameable={canRename(project.id, channel)}
                 lifecycle={!!handoff}
                 session={session}
@@ -1206,6 +1214,7 @@ const SoloChatEntry = memo(function SoloChatEntry({
   movable,
   sectionKey,
   channel,
+  selected,
   renameable,
   lifecycle,
   session,
@@ -1222,6 +1231,7 @@ const SoloChatEntry = memo(function SoloChatEntry({
   movable: boolean;
   sectionKey: string;
   channel: ChannelSummary | undefined;
+  selected: boolean;
   renameable: boolean;
   lifecycle: boolean;
   session: RelaySession;
@@ -1281,6 +1291,7 @@ const SoloChatEntry = memo(function SoloChatEntry({
       session={session}
       channel={channel}
       sectionKey={sectionKey}
+      selected={selected}
       entries={sidebarRows}
       onHiddenChange={onHiddenChange}
     >
@@ -1295,6 +1306,7 @@ function ContributedSoloRow({
   session,
   channel,
   sectionKey,
+  selected,
   entries,
   children,
   onHiddenChange,
@@ -1302,6 +1314,7 @@ function ContributedSoloRow({
   session: RelaySession;
   channel: ChannelSummary;
   sectionKey: string;
+  selected: boolean;
   entries: readonly RegisteredSidebarRows[];
   children: ReactElement;
   onHiddenChange: (id: string, hidden: boolean) => () => void;
@@ -1320,8 +1333,8 @@ function ContributedSoloRow({
   );
   const unread = useSyncExternalStore(subscribe, snapshot, snapshot);
   const row = useMemo(
-    () => sidebarRow(channel, sectionKey, unread),
-    [channel, sectionKey, unread],
+    () => sidebarRow(channel, sectionKey, unread, selected),
+    [channel, sectionKey, unread, selected],
   );
   return (
     <SidebarRowRenderer
@@ -1360,6 +1373,7 @@ function DropProject({
     data: {
       group: reorderable,
       groupIndex,
+      groupScope: shared ? "workspace" : undefined,
       accepts: shared ? sidebarDropRowKinds(projectKey) : undefined,
     },
     disabled,
@@ -1395,7 +1409,7 @@ function WorkspaceDragHandle({
   sectionKey: string;
   groupIndex: number;
   reorderable: boolean;
-  capturePointerDown: boolean;
+  groupScope?: string | undefined;
 }) {
   const drag = useSidebarSectionDrag(options);
   // Preserve the heading recipe's direct trigger and the composed workspace's
@@ -1468,7 +1482,8 @@ function ChatActionsMenu({
       />
       <MenuPopup
         aria-label={`Actions for ${title}`}
-        align="end"
+        side="right"
+        align="start"
         finalFocus={restoreFocus}
       >
         {menuContent}

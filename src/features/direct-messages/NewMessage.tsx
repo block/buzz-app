@@ -1,10 +1,10 @@
 import { hostComposerProvenance } from "../messages/mention-draft";
 import { sendWithOwnerMentions } from "../relay/owner-mentions";
 import { AvatarStack } from "../../shared/design-system/ui/AvatarStack";
-import { agentUnavailable, canMessageAgent } from "../agents/choices";
+import { agentUnavailable } from "../agents/choices";
 import { avatarMedia } from "../../shared/avatar-source";
 import { useChannelWindow } from "../relay/react";
-import type { ChannelSummary } from "../relay/contracts";
+import type { ChannelSummary, Profile } from "../relay/contracts";
 import { sameDirectMessage } from "../relay/direct-message-policy";
 import {
   ConversationChannel,
@@ -27,6 +27,7 @@ import type { OutgoingEvent } from "../relay/outbox";
 import type { RelaySession } from "../relay/session";
 import type { ConversationExtensions } from "../conversation/contracts";
 import { DraftMentionRoster } from "../messages/draft-mention-roster";
+import { reserveDirectMessageMentions } from "../messages/mention-admission";
 import {
   attachmentDraft,
   clearAttachmentDraft,
@@ -96,6 +97,24 @@ function savedRecipients(scope: string, viewer?: string) {
 function untaken(scope: string, intent: MessageIntent | undefined) {
   const taken = readView<unknown>(scope, "direct-message:addressed-at", 0);
   return !!intent && !(typeof taken === "number" && intent.at <= taken);
+}
+/** A recipient as their loaded profile describes them. A verified name can
+ * arrive before the kind 0 that says whether they have a picture; until then,
+ * the picture they were chosen with stays. */
+function profiled(
+  person: Recipient,
+  current: Profile | undefined,
+  queries: Pick<RelaySession["profiles"], "event">,
+): Recipient {
+  if (!current) return person;
+  const described = !current.verified || !!queries.event?.(person.pubkey);
+  const { picture: chosenPicture, ...chosen } = person;
+  const picture = described ? current.picture : chosenPicture;
+  return {
+    ...chosen,
+    ...(picture ? { picture } : {}),
+    ...(current.verified ? {} : { name: current.name }),
+  };
 }
 function validRecipients(saved: unknown, viewer?: string) {
   if (!Array.isArray(saved)) return [];
@@ -231,26 +250,29 @@ export function NewMessage({
     { held: holds },
   );
   // Recipients keep the facts they were chosen with; their labels follow the
-  // current verification and otherwise the current profile name, falling back
-  // to those facts.
+  // current verification and otherwise the current profile name, and their
+  // pictures the current profile, falling back to those facts.
   const verified = useVerifiedNames(session, recipients);
   const profiles = useSyncExternalStore(
     session.profiles.subscribe,
     session.profiles.snapshot,
   );
+  // Saved recipients lost their pictures with the rest of the directory's
+  // metadata, so read their profiles again.
+  const [restored] = useState(() => recipients.map((person) => person.pubkey));
+  useEffect(() => {
+    if (restored.length) void session.profiles.ensure(restored).catch(() => {});
+  }, [session, restored]);
   const named = useMemo(
     () =>
       withVerifiedNames(
-        recipients.map((person) => {
-          const current = profiles.get(person.pubkey);
-          return current && !current.verified
-            ? { ...person, name: current.name }
-            : person;
-        }),
+        recipients.map((person) =>
+          profiled(person, profiles.get(person.pubkey), session.profiles),
+        ),
         verified,
         profiles,
       ),
-    [recipients, verified, profiles],
+    [recipients, verified, profiles, session.profiles],
   );
   const recipientNames = named.map((person) => person.name).join(", ");
   const roster = useMemo(() => ({ recipients }), [recipients]);
@@ -278,6 +300,17 @@ export function NewMessage({
   const [error, setError] = useState("");
   const [uploadFailed, setUploadFailed] = useState(false);
   const [draftChannel] = useState(() => crypto.randomUUID());
+  // Mentions follow the DM this message starts, from its first render.
+  const reservation = useRef<() => void>(undefined);
+  reservation.current ??= reserveDirectMessageMentions(draftChannel);
+  useEffect(() => {
+    reservation.current ??= reserveDirectMessageMentions(draftChannel);
+    const release = reservation.current;
+    return () => {
+      release();
+      reservation.current = undefined;
+    };
+  }, [draftChannel]);
   const attempt = useRef<AbortController | null>(null);
   const outbox = session.outbox;
   const operations = useSyncExternalStore(
@@ -412,8 +445,7 @@ export function NewMessage({
       session.agentChoices
         .snapshot()
         // Forward-looking: neither archived nor being deleted.
-        .selectable.filter(canMessageAgent)
-        .map((agent) => agent.pubkey),
+        .selectable.map((agent) => agent.pubkey),
     );
     if (
       recipients.some(
@@ -569,14 +601,21 @@ export function NewMessage({
         );
         controller.signal.throwIfAborted();
         validateAgents();
+        // Anyone named outside the DM is a reference, as in a DM.
+        const members = new Set([
+          session.viewer,
+          ...recipients.map((person) => person.pubkey),
+        ]);
+        const tagged = draft.recipients.map((person) => person.pubkey);
+        const mentions = tagged.filter((key) => members.has(key));
         const messageId = sendWithOwnerMentions(
           session,
-          explicitRecipientIds,
+          explicitRecipientIds?.filter((key) => members.has(key)),
           () =>
             session.messages.send(
               id,
               content,
-              draft.recipients.map((person) => person.pubkey),
+              mentions,
               uploaded,
               {
                 key: recoveryKey,
@@ -587,6 +626,7 @@ export function NewMessage({
                   ...(starred ? { starred } : {}),
                 }),
               },
+              tagged.filter((key) => !members.has(key)),
             ),
         );
         current = {

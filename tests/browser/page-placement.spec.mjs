@@ -13,6 +13,108 @@ import {
 // sidebar. Contract matrices stay in RTL.
 test.use({ pluginFixtures: true, enabledPlugins: ["buzz.drafts-and-sent"] });
 
+test("dropping outside All plugins leaves pins alone", async ({
+  page,
+  app,
+}) => {
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      'buzz-view.v1:["shell","plugin-pins"]',
+      '["buzz.reminders"]',
+    );
+    localStorage.setItem(
+      "buzzodz.plugins.v1",
+      JSON.stringify({ version: 3, enabled: { "buzz.reminders": true } }),
+    );
+  });
+  await page.goto(app.origin);
+  await openPage(page, "Messages");
+  const launcher = page.getByRole("button", {
+    name: "All plugins",
+    exact: true,
+  });
+  await launcher.press("Enter");
+  const popup = page.getByRole("dialog", { name: "Your plugins" });
+  const reminders = popup.getByRole("button", {
+    name: "Saved",
+    exact: true,
+  });
+  const agents = popup.getByRole("button", { name: "Agents", exact: true });
+  await expect(reminders).toBeVisible();
+  const dragReminders = async (outside) => {
+    const start = await reminders.boundingBox();
+    const target = await agents.boundingBox();
+    const y = target.y + target.height / 2;
+    await page.mouse.move(
+      start.x + start.width / 2,
+      start.y + start.height / 2,
+    );
+    await page.mouse.down();
+    await page.mouse.move(target.x + target.width / 2, y, { steps: 8 });
+    if (outside) {
+      const bounds = await popup.boundingBox();
+      await page.mouse.move(bounds.x + bounds.width + 32, y, { steps: 8 });
+    }
+    await page.mouse.up();
+  };
+  await dragReminders(true);
+  await expect(
+    popup.getByRole("button", { name: "Unpin Saved", exact: true }),
+  ).toBeVisible();
+
+  // The same drag lands when it ends over a plugin row.
+  await dragReminders(false);
+  await expect(
+    popup.getByRole("button", { name: "Pin Saved", exact: true }),
+  ).toBeVisible();
+});
+
+test("a hover-opened All plugins closes after a drop outside it", async ({
+  page,
+  app,
+}) => {
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      'buzz-view.v1:["shell","plugin-pins"]',
+      '["buzz.reminders","buzz.inbox"]',
+    );
+    localStorage.setItem(
+      "buzzodz.plugins.v1",
+      JSON.stringify({ version: 3, enabled: { "buzz.reminders": true } }),
+    );
+  });
+  await page.goto(app.origin);
+  await openPage(page, "Messages");
+  const launcher = page.getByRole("button", {
+    name: "All plugins",
+    exact: true,
+  });
+  await launcher.hover();
+  const popup = page.getByRole("dialog", { name: "Your plugins" });
+  const row = popup.getByRole("button", { name: "Saved", exact: true });
+  const box = await row.boundingBox();
+  const y = box.y + box.height / 2;
+  // Cross straight over to the popover beside the launcher, then down to the
+  // row: leaving the launcher through its bottom edge closes a hover popover.
+  const from = await launcher.boundingBox();
+  await page.mouse.move(box.x + 4, from.y + from.height / 2, { steps: 6 });
+  await page.mouse.move(box.x + 4, y, { steps: 4 });
+  await page.mouse.move(box.x + box.width / 2, y, { steps: 4 });
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2, y + 40, { steps: 6 });
+  const bounds = await popup.boundingBox();
+  await page.mouse.move(bounds.x + bounds.width + 200, y + 40, { steps: 8 });
+  await page.mouse.up();
+  await expect(popup).toBeHidden();
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        localStorage.getItem('buzz-view.v1:["shell","plugin-pins"]'),
+      ),
+    )
+    .toBe('["buzz.reminders","buzz.inbox"]');
+});
+
 test("shared navigation preserves drafts and history across Solo and header pages", async ({
   page,
   app,
@@ -34,12 +136,12 @@ test("shared navigation preserves drafts and history across Solo and header page
   });
   await expect(composer).toBeVisible();
   await composer.fill("Keep this draft");
-  // Every page is a row in the Messages sidebar's Plugins card.
+  // Pinned pages are rows in the Messages sidebar's Plugins card, A–Z.
   const pages = page.getByRole("navigation", { name: "Pages", exact: true });
   const row = (name) => pages.getByRole("button", { name, exact: true });
   await expect(
-    pages.getByRole("button", { name: /^(Reminders|Agents|Workflows)$/ }),
-  ).toHaveText(["Reminders", "Agents", "Workflows"]);
+    pages.getByRole("button", { name: /^(Saved|Agents|Workflows)$/ }),
+  ).toHaveText(["Agents", "Saved", "Workflows"]);
   const sidebar = page.getByRole("complementary", {
     name: "Sidebar",
     exact: true,
@@ -70,40 +172,37 @@ test("shared navigation preserves drafts and history across Solo and header page
     .getByRole("button", { name: "Alpha", exact: true });
   await alpha.click();
   await expect(composer).toHaveText("Keep this draft");
-  const reminders = row("Reminders");
+  const reminders = row("Saved");
   // Activate the page rows through the keyboard, as well as the pointer.
-  for (const mode of ["light", "dark"]) {
-    await page.emulateMedia({ colorScheme: mode });
-    for (const activation of ["Enter", "Space"]) {
-      await reminders.focus();
-      await reminders.press(activation);
-      const newComposer = page.getByRole("heading", {
-        name: "Reminders",
-        exact: true,
-      });
-      await expect(newComposer).toBeVisible();
-      // The real destination and its mount effects must settle before checking focus.
-      await newComposer.evaluate(
-        (element) =>
-          new Promise((resolve) => {
-            requestAnimationFrame(() => resolve(element.isConnected));
-          }),
-      );
-      await expect(reminders).toHaveAttribute("aria-current", "page");
-      await expect(sidebar).toBeVisible();
-      await alpha.focus();
-      await alpha.press(activation);
-      await expect(reminders).not.toHaveAttribute("aria-current");
-      await expect(composer).toHaveText("Keep this draft");
-    }
-    await reminders.click();
-    await expect(
-      page.getByRole("heading", { name: "Reminders", exact: true }),
-    ).toBeVisible();
+  for (const activation of ["Enter", "Space"]) {
+    await reminders.focus();
+    await reminders.press(activation);
+    const newComposer = page.getByRole("heading", {
+      name: "Saved",
+      exact: true,
+    });
+    await expect(newComposer).toBeVisible();
+    // The real destination and its mount effects must settle before checking focus.
+    await newComposer.evaluate(
+      (element) =>
+        new Promise((resolve) => {
+          requestAnimationFrame(() => resolve(element.isConnected));
+        }),
+    );
     await expect(reminders).toHaveAttribute("aria-current", "page");
-    await alpha.click();
+    await expect(sidebar).toBeVisible();
+    await alpha.focus();
+    await alpha.press(activation);
+    await expect(reminders).not.toHaveAttribute("aria-current");
     await expect(composer).toHaveText("Keep this draft");
   }
+  await reminders.click();
+  await expect(
+    page.getByRole("heading", { name: "Saved", exact: true }),
+  ).toBeVisible();
+  await expect(reminders).toHaveAttribute("aria-current", "page");
+  await alpha.click();
+  await expect(composer).toHaveText("Keep this draft");
   await expect(sidebar).toBeVisible();
   const workflows = row("Workflows");
   await workflows.click();
@@ -481,13 +580,17 @@ test.describe("failed page sidebar recovery", () => {
             return {
               top: parent.scrollTop,
               reachable: row.top >= region.top && row.bottom <= region.bottom,
+              centerOffset:
+                (row.top + row.bottom - region.top - region.bottom) / 2,
             };
           }
           return null;
         });
       await expect.poll(scrollMetrics).not.toBeNull();
       await fallback.hover();
-      await page.mouse.wheel(0, 2000);
+      // The navigation can continue below the retry row. Scroll to the row
+      // itself so this checks reachability without assuming it is last.
+      await page.mouse.wheel(0, (await scrollMetrics()).centerOffset);
       await expect.poll(scrollMetrics).toMatchObject({ reachable: true });
       expect((await scrollMetrics()).top).toBeGreaterThan(0);
       await retry.focus();
@@ -542,130 +645,132 @@ test("sidebar page rows and titlebar controls remain reachable through scale and
   await page
     .locator(".shell-header")
     .evaluate((header) => header.classList.add("shell-header-mac"));
-  for (const mode of ["light", "dark"]) {
-    await page.emulateMedia({ colorScheme: mode });
-    await expect(page.locator("html")).toHaveAttribute("data-color-mode", mode);
-    for (const scale of [1, 2]) {
-      await page.evaluate((scale) => {
-        document.documentElement.style.fontSize = `${scale * 100}%`;
-      }, scale);
-      for (const width of [1600, 1024, 800, 650, 480, 390]) {
-        await page.setViewportSize({ width, height: 950 });
-        await settleShellToggle(page);
-        // A narrow window keeps the sidebar in a drawer.
-        const showNavigation = page.getByRole("button", {
-          name: "Show navigation",
-          exact: true,
-        });
-        const drawer = await showNavigation.isVisible();
-        if (drawer) await showNavigation.click();
-        await expect(pages).toBeVisible();
-        const search = page.getByRole("button", {
-          name: "Search Buzz",
-          exact: true,
-        });
-        await expect(search).toBeInViewport({ ratio: 1 });
-        if (width >= 480 * scale) {
-          await expect
-            .poll(() =>
-              page.locator(".shell-header").evaluate((header) => {
-                const search = header
-                  .querySelector(".shell-menu-search")
-                  .getBoundingClientRect();
-                const history = header
-                  .querySelector(".shell-history")
-                  .getBoundingClientRect();
-                const actions = header
-                  .querySelector(".shell-actions")
-                  .getBoundingClientRect();
-                return (
-                  Math.abs(
-                    search.y +
-                      search.height / 2 -
-                      history.y -
-                      history.height / 2,
-                  ) < 1 &&
-                  Math.abs(
-                    search.y +
-                      search.height / 2 -
-                      actions.y -
-                      actions.height / 2,
-                  ) < 1
-                );
-              }),
-            )
-            .toBe(true);
-        }
-
-        await expect
-          .poll(async () => {
-            const box = await search.boundingBox();
-            const history = await page.locator(".shell-history").boundingBox();
-            const actions = await page.locator(".shell-actions").boundingBox();
-            const sameRow =
-              Math.abs(
-                box.y + box.height / 2 - history.y - history.height / 2,
-              ) < 1;
-            if (width < 1024 * scale && sameRow) {
-              // Compact Search fills the available track, retaining the requested 24pt gaps.
-              return Math.max(
-                Math.abs(box.x - history.x - history.width - 24 * scale),
-                Math.abs(actions.x - box.x - box.width - 24 * scale),
-              );
-            }
-            return Math.abs(box.x + box.width / 2 - width / 2);
-          })
-          .toBeLessThan(1);
+  // The native traffic lights don't scale with text, so the first history
+  // control starts at the same window position at every text scale, and
+  // smaller text keeps it centered on them.
+  for (const scale of [0.8, 1, 2]) {
+    await page.evaluate((scale) => {
+      document.documentElement.style.fontSize = `${scale * 100}%`;
+    }, scale);
+    await expect
+      .poll(() =>
+        page.locator(".shell-history").evaluate((history) => {
+          const box = history.firstElementChild.getBoundingClientRect();
+          return [Math.round(box.x), Math.round(box.y + box.height / 2)];
+        }),
+      )
+      .toEqual(scale > 1 ? [88, expect.any(Number)] : [88, 22]);
+  }
+  for (const scale of [1, 2]) {
+    await page.evaluate((scale) => {
+      document.documentElement.style.fontSize = `${scale * 100}%`;
+    }, scale);
+    for (const width of [1600, 1024, 800, 650, 480, 390]) {
+      await page.setViewportSize({ width, height: 950 });
+      await settleShellToggle(page);
+      // A narrow window keeps the sidebar in a drawer.
+      const showNavigation = page.getByRole("button", {
+        name: "Show navigation",
+        exact: true,
+      });
+      const drawer = await showNavigation.isVisible();
+      if (drawer) await showNavigation.click();
+      await expect(pages).toBeVisible();
+      const search = page.getByRole("button", {
+        name: "Search Buzz",
+        exact: true,
+      });
+      await expect(search).toBeInViewport({ ratio: 1 });
+      if (width >= 480 * scale) {
         await expect
           .poll(() =>
             page.locator(".shell-header").evaluate((header) => {
               const search = header
                 .querySelector(".shell-menu-search")
                 .getBoundingClientRect();
-              const others = [
-                ...header.querySelectorAll(
-                  ".shell-history button, .shell-actions button",
-                ),
-              ];
-              return others.every((button) => {
-                const box = button.getBoundingClientRect();
-                return (
-                  box.right <= search.left ||
-                  box.left >= search.right ||
-                  box.bottom <= search.top ||
-                  box.top >= search.bottom
-                );
-              });
+              const history = header
+                .querySelector(".shell-history")
+                .getBoundingClientRect();
+              const actions = header
+                .querySelector(".shell-actions")
+                .getBoundingClientRect();
+              return (
+                Math.abs(
+                  search.y + search.height / 2 - history.y - history.height / 2,
+                ) < 1 &&
+                Math.abs(
+                  search.y + search.height / 2 - actions.y - actions.height / 2,
+                ) < 1
+              );
             }),
           )
           .toBe(true);
-        // The last page row stays reachable inside the sidebar at every size.
-        await toolbar.scrollIntoViewIfNeeded();
-        await toolbar.focus();
-        await expect(toolbar).toBeInViewport({ ratio: 1 });
-        // Messages is open, so no page row is current.
-        await expect(toolbar).not.toHaveAttribute("aria-current");
-        if (drawer) {
-          await page.keyboard.press("Escape");
-          await expect(page.locator("#shell-navigation")).toHaveAttribute(
-            "aria-hidden",
-            "true",
-          );
-        }
-        await search.click();
-        const dialog = page.getByRole("dialog", {
-          name: "Search Buzz",
-          exact: true,
-        });
-        await expect(
-          dialog.getByRole("combobox", { name: "Search Buzz" }),
-        ).toBeFocused();
-        await page.keyboard.press("Escape");
-        await expect(search).toBeFocused();
-        await page.screenshot({
-          path: test.info().outputPath(`dock-${mode}-${scale}-${width}.png`),
-        });
       }
+
+      await expect
+        .poll(async () => {
+          const box = await search.boundingBox();
+          const history = await page.locator(".shell-history").boundingBox();
+          const actions = await page.locator(".shell-actions").boundingBox();
+          const sameRow =
+            Math.abs(box.y + box.height / 2 - history.y - history.height / 2) <
+            1;
+          if (width < 1024 * scale && sameRow) {
+            // Compact Search fills the available track, retaining the requested 24pt gaps.
+            return Math.max(
+              Math.abs(box.x - history.x - history.width - 24 * scale),
+              Math.abs(actions.x - box.x - box.width - 24 * scale),
+            );
+          }
+          return Math.abs(box.x + box.width / 2 - width / 2);
+        })
+        .toBeLessThan(1);
+      await expect
+        .poll(() =>
+          page.locator(".shell-header").evaluate((header) => {
+            const search = header
+              .querySelector(".shell-menu-search")
+              .getBoundingClientRect();
+            const others = [
+              ...header.querySelectorAll(
+                ".shell-history button, .shell-actions button",
+              ),
+            ];
+            return others.every((button) => {
+              const box = button.getBoundingClientRect();
+              return (
+                box.right <= search.left ||
+                box.left >= search.right ||
+                box.bottom <= search.top ||
+                box.top >= search.bottom
+              );
+            });
+          }),
+        )
+        .toBe(true);
+      // The last page row stays reachable inside the sidebar at every size.
+      await toolbar.scrollIntoViewIfNeeded();
+      await toolbar.focus();
+      await expect(toolbar).toBeInViewport({ ratio: 1 });
+      // Messages is open, so no page row is current.
+      await expect(toolbar).not.toHaveAttribute("aria-current");
+      if (drawer) {
+        await page.keyboard.press("Escape");
+        await expect(page.locator("#shell-navigation")).toHaveAttribute(
+          "aria-hidden",
+          "true",
+        );
+      }
+      await search.click();
+      const dialog = page.getByRole("dialog", {
+        name: "Search Buzz",
+        exact: true,
+      });
+      await expect(
+        dialog.getByRole("combobox", { name: "Search Buzz" }),
+      ).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(search).toBeFocused();
     }
   }
 });

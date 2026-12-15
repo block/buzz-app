@@ -8485,6 +8485,9 @@ export class AgentsService extends Service implements Agents {
           });
           next.checkLive(true);
         }
+        // An update can beat the wake tick: a sleep since the socket proved
+        // itself sends it a fresh probe first.
+        this.probeAfterSleep();
         const live = next.live.snapshot();
         if (
           live.status === "connected" &&

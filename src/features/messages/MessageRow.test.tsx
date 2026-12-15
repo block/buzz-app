@@ -3,7 +3,13 @@ import {
   createLocalAgentActivity,
   REPLY_CORRELATION_MS,
 } from "../agents/local-activity";
-import { Profiler, StrictMode, useEffect, useState } from "react";
+import {
+  Profiler,
+  StrictMode,
+  useEffect,
+  useState,
+  type ComponentProps,
+} from "react";
 import { ExpandedActivityGroupContext } from "./ActivityDisclosure";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { bytesToHex } from "nostr-tools/utils";
@@ -2747,9 +2753,8 @@ it("opens a selected message's thread before its action bar renders", () => {
     vi.unstubAllGlobals();
   }
 });
-function messageRow(
-  patch: Partial<import("./MessageRow").MessageRowProps> = {},
-) {
+// The row's host takes more than a plugin's `MessageRowProps`.
+function messageRow(patch: Partial<ComponentProps<typeof MessageRow>> = {}) {
   return (
     <MessageRow
       row={row}
@@ -3393,6 +3398,18 @@ it("stacks onto its author's work shown under it, and is whole again when that w
     act(() => show(undefined));
     expect(avatar(message())).toBeInTheDocument();
     expect(avatar(message())).not.toHaveFocus();
+    // A branch summary under the message ends its group: the work is a row
+    // of its own, with its name, and the message no longer stacks onto it.
+    act(() => show("live"));
+    view.rerender(
+      messageRow({
+        ...props,
+        branchSummary: <button type="button">View 1 reply</button>,
+      }),
+    );
+    expect(message()).not.toHaveAttribute("data-stack-next");
+    expect(work()).not.toHaveAttribute("data-stack-previous");
+    expect(within(work()).getByText("Mic")).toBeVisible();
   } finally {
     view.unmount();
     if (showPopover) HTMLElement.prototype.showPopover = showPopover;

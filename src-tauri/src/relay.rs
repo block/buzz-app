@@ -1782,13 +1782,13 @@ async fn cached_media_range(
     range: (u64, u64),
 ) -> std::result::Result<tauri::http::Response<Vec<u8>>, u16> {
     let ticket = cache.ticket();
-    if let Some((kind, body)) = cache
-        .read(std::slice::from_ref(&url), channel.as_deref())
-        .await
-    {
+    // The same keys as a whole read: a variant's fallback is saved under the
+    // URL that served it.
+    let keys: Vec<Url> = std::iter::once(url.clone()).chain(fallback(&url)).collect();
+    if let Some((kind, body)) = cache.read(&keys, channel.as_deref()).await {
         return saved_range(kind, &body, range);
     }
-    let (_, response) = serve_media(host, fi, url.clone(), Some(range)).await?;
+    let (url, response) = serve_media(host, fi, url, Some(range)).await?;
     if let Some(kind) = whole_range_kind(&response) {
         let cache = cache.clone();
         let body = response.body().clone();

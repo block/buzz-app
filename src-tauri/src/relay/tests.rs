@@ -2702,6 +2702,32 @@ async fn saved_images_are_served_without_a_relay_read_until_cleared() {
 }
 
 #[tokio::test]
+async fn a_variant_checked_by_range_is_saved_under_the_fallback_that_served_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = MediaCache::new(Some(dir.path().into()));
+    let host = IdentityHost::fixture();
+    let (base, paths) = variant_server(&["404 Not Found"]);
+    let hash = "e".repeat(64);
+    let webp = base.join(&format!("/media/{hash}.thumb.webp")).unwrap();
+    let jpg = base.join(&format!("/media/{hash}.thumb.jpg")).unwrap();
+    let check = || {
+        let request = MediaRequest {
+            range: Some((0, 99)),
+            ..image(webp.clone(), None)
+        };
+        serve_media_request(&cache, &host, None, request)
+    };
+    assert_eq!(check().await.unwrap().body(), b"jpeg");
+    assert!(cache.get(&jpg, None).is_some());
+    assert!(cache.get(&webp, None).is_none());
+    // Later checks and the picture read the saved fallback.
+    assert_eq!(check().await.unwrap().body(), b"jpeg");
+    let picture = cached_media(&cache, &host, None, image(webp.clone(), None));
+    assert_eq!(picture.await.unwrap().body(), b"jpeg");
+    assert_eq!(paths.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn an_unreachable_variant_shows_the_saved_original() {
     // Released builds name every file `digest(url)`, with no `.original`.
     for older_build in [false, true] {

@@ -136,7 +136,7 @@ export class AcpProcess {
   private readonly loading = new Set<string>();
   private readonly calls = new Map<number, Pending>();
   private requests = 0;
-  private buffer = "";
+  private readonly parts: string[] = [];
   private stderr = "";
   private alive = true;
   private code: number | null | undefined;
@@ -717,12 +717,23 @@ export class AcpProcess {
     this.stderr = (this.stderr + data).slice(-STDERR_LIMIT);
   }
   private read(data: string) {
-    this.buffer += data;
-    let newline = this.buffer.indexOf("\n");
-    while (newline >= 0) {
-      const line = this.buffer.slice(0, newline).trim();
-      this.buffer = this.buffer.slice(newline + 1);
-      newline = this.buffer.indexOf("\n");
+    // A history export can span hundreds of chunks. Keep the pieces until
+    // the newline so each search and copy covers only new input.
+    let start = 0;
+    while (start < data.length) {
+      const newline = data.indexOf("\n", start);
+      if (newline < 0) {
+        this.parts.push(data.slice(start));
+        return;
+      }
+      let line = data.slice(start, newline);
+      start = newline + 1;
+      if (this.parts.length) {
+        this.parts.push(line);
+        line = this.parts.join("");
+        this.parts.length = 0;
+      }
+      line = line.trim();
       if (!line) continue;
       let message: Wire;
       try {

@@ -306,6 +306,29 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it("delivers fragmented stdout lines once and resumes after invalid and empty lines", async () => {
+  const harness = fakeHarness();
+  const acp = await start(harness);
+  const delivered: unknown[] = [];
+  acp.onNotification((method, params) => delivered.push([method, params.text]));
+  const send = harness.started[0]?.options.onStdout;
+  const line = (text: string) =>
+    JSON.stringify({ method: "message", params: { text } });
+  const text = "a".repeat(64000) + "🍋\nend";
+  const long = line(text);
+  for (let i = 0; i < long.length; i += 211) send?.(long.slice(i, i + 211));
+  send?.("");
+  expect(delivered).toEqual([]);
+  send?.("\r\n  \ninvalid");
+  send?.(" json\n" + line("next") + "\n" + line("last").slice(0, 10));
+  send?.(line("last").slice(10) + "\n");
+  expect(delivered).toEqual([
+    ["message", text],
+    ["message", "next"],
+    ["message", "last"],
+  ]);
+});
+
 describe("starting a harness", () => {
   it("passes the plugin's argv unchanged, with the Buzz identity removed last", async () => {
     const harness = fakeHarness();

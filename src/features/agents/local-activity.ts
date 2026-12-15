@@ -811,10 +811,19 @@ export function createLocalAgentActivity() {
           entries.set(id, Object.freeze({ ...current, notice }));
           publish();
         },
-        /** The harness's way to stop this request's turn, offered as Stop. */
-        interruptible: (stop: () => Promise<void>) => {
+        /** How to stop this request, offered as Stop; undefined takes the
+         * offer back. */
+        interruptible: (stop: (() => Promise<void>) | undefined) => {
           const current = entries.get(id);
           if (!current || settled(current.state)) return;
+          if (!stop) {
+            stops.delete(id);
+            if (!current.stoppable) return;
+            const { stoppable: _stoppable, ...rest } = current;
+            entries.set(id, Object.freeze(rest));
+            publish();
+            return;
+          }
           stops.set(id, stop);
           if (current.stoppable) return;
           entries.set(id, Object.freeze({ ...current, stoppable: true }));

@@ -86,10 +86,17 @@ async fn fetch_block(
     )
     .await
     .map_err(Uncached::Status)?;
-    if upstream.status() == 200 && upstream_type(&upstream).0.starts_with("video/") {
+    let whole = upstream.status() == 200;
+    let kind = upstream_type(&upstream).0;
+    if whole && kind.starts_with("video/") {
         return Err(Uncached::Video(Box::new(upstream)));
     }
-    let response = buffer_media(upstream, super::MAX_MEDIA)
+    let limit = if whole && kind.starts_with("image/") {
+        super::RANGED_IMAGE_MAX
+    } else {
+        super::MAX_MEDIA
+    };
+    let response = buffer_media(upstream, limit)
         .await
         .map_err(Uncached::Status)?;
     if response.status() != 206 {

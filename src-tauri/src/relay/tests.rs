@@ -3211,6 +3211,31 @@ async fn range_ignoring_upstreams_keep_the_whole_response_fallback() {
     }
 }
 
+#[tokio::test]
+async fn range_ignoring_upstreams_send_an_image_whole_only_within_the_animation_budget() {
+    let cap = super::RANGED_IMAGE_MAX as u64;
+    for (name, length, status) in [("1", cap, 200), ("2", cap + 1, 413)] {
+        let blob = media_blob(length);
+        let head = String::from_utf8_lossy(&media_response(
+            "200 OK",
+            &format!("Content-Length: {length}\r\n"),
+            &[],
+        ))
+        .replace("video/mp4", "image/webp")
+        .into_bytes();
+        let (base, _) = scripted_media_server(vec![[head, blob].concat()]);
+        let url = base
+            .join(&format!("/media/{}.webp", name.repeat(64)))
+            .unwrap();
+        let host = IdentityHost::fixture();
+        let read = media_blocks::read(&host, None, &url, 0, 29, WHOLE_VIDEO_MAX).await;
+        assert_eq!(
+            read.map_or_else(|status| status, |response| response.status().as_u16()),
+            status
+        );
+    }
+}
+
 /// Spool tests share the process-wide spool list and open-file count.
 pub(super) static SPOOL_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 

@@ -1586,6 +1586,11 @@ async fn upload_file_authorized(
 /// limit, which also covers images. Video is read by `Range`; an origin that
 /// ignores it is spooled to disk up to `WHOLE_VIDEO_MAX` instead.
 const MAX_MEDIA: usize = 100 * 1024 * 1024;
+/// Largest image an origin that ignores `Range` may send whole to a ranged
+/// read. Only an animated avatar's playback check reads an image by range, and
+/// it reads at most its 3.5 MiB budget (`ANIMATION_MAX` in
+/// `src/features/relay/video-preparation.ts`).
+const RANGED_IMAGE_MAX: usize = 3 * 1024 * 1024 + 512 * 1024;
 /// Largest file the app may save for itself: an agent snapshot PNG.
 const FILE_DOWNLOAD_MAX: usize = 10 * 1024 * 1024;
 /// Largest video an origin that ignores `Range` may send whole: 500 MiB, the
@@ -1777,7 +1782,10 @@ async fn cached_media_range(
     range: (u64, u64),
 ) -> std::result::Result<tauri::http::Response<Vec<u8>>, u16> {
     let ticket = cache.ticket();
-    if let Some((kind, body)) = cache.read(std::slice::from_ref(&url), channel.as_deref()).await {
+    if let Some((kind, body)) = cache
+        .read(std::slice::from_ref(&url), channel.as_deref())
+        .await
+    {
         return saved_range(kind, &body, range);
     }
     let (_, response) = serve_media(host, fi, url.clone(), Some(range)).await?;

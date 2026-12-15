@@ -1,5 +1,6 @@
 import {
   type RefObject,
+  useCallback,
   useLayoutEffect,
   useRef,
   useState,
@@ -147,9 +148,14 @@ export function useChannelPanels(
     if (target?.closest("[inert]")) focusUncovered.current = resolve;
     else target?.focus();
   };
+  const openerCanOpen = opener?.canOpen;
+  const canOpen = useCallback(
+    (target: string) => !!openerCanOpen?.(target),
+    [openerCanOpen],
+  );
   const openingContext = (opening: Opening): PanelContext => ({
     channelId: opening.context.channelId,
-    canOpen: (target) => !!opener?.canOpen(target),
+    canOpen,
     open: (target) =>
       activeOpening.current === opening &&
       !!(opening.panel.channelPlacement === "side"
@@ -248,6 +254,7 @@ export function useChannelPanels(
         <PanelPane.Provider value="side">
           <PanelView
             panel={selected.panel}
+            opening={selected}
             target={selected.target}
             channelContext={context}
             context={openingContext(selected)}
@@ -265,6 +272,7 @@ export function useChannelPanels(
           <section aria-label={`${selected.panel.title} drawer`}>
             <PanelView
               panel={selected.panel}
+              opening={selected}
               target={selected.target}
               channelContext={context}
               context={openingContext(selected)}

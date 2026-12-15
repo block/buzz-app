@@ -107,10 +107,7 @@ import {
   readProject,
   worksElsewhere,
 } from "../../features/agent-harness/project";
-import {
-  referencedChips,
-  referencedSkills,
-} from "../../features/agent-harness/referenced-folders";
+import { referencedSkills } from "../../features/agent-harness/referenced-folders";
 import {
   boundSession,
   type Exclusive,
@@ -2073,7 +2070,6 @@ export class GooseRuntime {
     const projectContext = [
       turnProject?.section,
       referencedSkills(event, owner, agent.pubkey),
-      referencedChips(event),
     ]
       .filter(Boolean)
       .join("\n\n");

@@ -302,13 +302,15 @@ it("frees a desktop check slot whose response never arrives", async () => {
   const stalled = desktop("5");
   const alsoStalled = desktop("6");
   const healthy = desktop("7");
+  // Desktop's checks ask for the avatar budget.
+  const probe = `${healthy}?probe=avatar`;
   const requested: string[] = [];
   vi.stubGlobal(
     "fetch",
     (source: string, init: RequestInit) =>
       new Promise<Response>((resolve, reject) => {
         requested.push(source);
-        if (source === healthy) resolve(new Response(gif));
+        if (source === probe) resolve(new Response(gif));
         init.signal?.addEventListener(
           "abort",
           () => reject(init.signal?.reason),
@@ -324,7 +326,7 @@ it("frees a desktop check slot whose response never arrives", async () => {
     );
     await vi.advanceTimersByTimeAsync(10_000);
     // Both slots wait on desktop, which may still be downloading.
-    expect(requested).not.toContain(healthy);
+    expect(requested).not.toContain(probe);
     await vi.advanceTimersByTimeAsync(60_000);
     const [first, second, third] = await checks;
     expect(first?.status).toBe("rejected");

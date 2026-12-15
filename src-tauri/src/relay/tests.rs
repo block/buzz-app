@@ -2673,6 +2673,7 @@ fn image(url: Url, original: Option<Url>) -> MediaRequest {
         range: None,
         cacheable: true,
         original,
+        probe: false,
     }
 }
 
@@ -2879,6 +2880,7 @@ async fn an_image_checked_by_range_is_saved_and_loaded_without_a_second_download
         range,
         cacheable: true,
         original: None,
+        probe: false,
     };
     // A head probe holds part of the image, so nothing is saved yet.
     let head = serve_media_request(&cache, &host, None, request(Some((0, 29))))
@@ -3238,16 +3240,20 @@ async fn range_ignoring_upstreams_keep_the_whole_response_fallback() {
 }
 
 /// Only an animated avatar's playback check is held to its budget, whatever
-/// type a relay that ignores `Range` declares, or none. Other ranged reads,
-/// such as the listener's, take the whole image.
+/// type a relay that ignores `Range` declares, or none, and whatever its cache
+/// policy. Other ranged reads, cached or not, take the whole image.
 #[tokio::test]
 async fn range_ignoring_upstreams_send_an_avatar_check_only_its_animation_budget() {
     let cap = super::RANGED_IMAGE_MAX as u64;
     let dir = tempfile::tempdir().unwrap();
     let cache = MediaCache::new(Some(dir.path().into()));
     let host = IdentityHost::fixture();
-    let status = |read: std::result::Result<tauri::http::Response<Vec<u8>>, u16>| {
-        read.map_or_else(|status| status, |response| response.status().as_u16())
+    // A served read is 200, or 206 once the cache holds the blob.
+    let status = |read: std::result::Result<tauri::http::Response<Vec<u8>>, u16>| match read
+        .map_or_else(|status| status, |response| response.status().as_u16())
+    {
+        206 => 200,
+        status => status,
     };
     for (name, length, kind, check) in [
         ("1", cap, "Content-Type: image/webp\r\n", 200),
@@ -3262,19 +3268,60 @@ async fn range_ignoring_upstreams_send_an_avatar_check_only_its_animation_budget
         .replace("Content-Type: video/mp4\r\n", kind)
         .into_bytes();
         let response = [response, media_blob(length)].concat();
-        let (base, _) = scripted_media_server(vec![response.clone(), response]);
+        let (base, _) = scripted_media_server(vec![response; 4]);
         let url = base
             .join(&format!("/media/{}.webp", name.repeat(64)))
             .unwrap();
-        let request = MediaRequest {
-            range: Some((0, 29)),
-            ..image(url.clone(), None)
-        };
-        let read = serve_media_request(&cache, &host, None, request).await;
-        assert_eq!(status(read), check, "{name}");
-        let read = media_blocks::read(&host, None, &url, 0, 29, WHOLE_VIDEO_MAX).await;
-        assert_eq!(status(read), 200, "{name}");
+        for (cacheable, probe, expected) in [
+            (true, true, check),
+            (false, true, check),
+            (true, false, 200),
+            (false, false, 200),
+        ] {
+            let request = MediaRequest {
+                range: Some((0, 29)),
+                cacheable,
+                probe,
+                ..image(url.clone(), None)
+            };
+            let read = serve_media_request(&cache, &host, None, request).await;
+            assert_eq!(status(read), expected, "{name} {cacheable} {probe}");
+        }
     }
+}
+
+/// A relay that ignores `Range` and calls the blob a video can't push an
+/// avatar check past its budget into the video spool.
+#[tokio::test]
+async fn an_avatar_check_refuses_a_whole_video_past_its_budget_without_spooling() {
+    let _spools = SPOOL_TESTS.lock().await;
+    let cap = super::RANGED_IMAGE_MAX as u64;
+    let length = cap + 1;
+    let response = [
+        media_response("200 OK", &format!("Content-Length: {length}\r\n"), &[]),
+        media_blob(length),
+    ]
+    .concat();
+    let (base, _) = scripted_media_server(vec![response]);
+    let url = base
+        .join(&format!("/media/{}.mp4", "7".repeat(64)))
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let request = MediaRequest {
+        range: Some((0, 29)),
+        cacheable: false,
+        probe: true,
+        ..image(url.clone(), None)
+    };
+    let read = serve_media_request(
+        &MediaCache::new(Some(dir.path().into())),
+        &IdentityHost::fixture(),
+        None,
+        request,
+    )
+    .await;
+    assert_eq!(read.map(|response| response.status().as_u16()), Err(413));
+    assert!(media_spool::cached(&url).is_none());
 }
 
 /// Spool tests share the process-wide spool list and open-file count.

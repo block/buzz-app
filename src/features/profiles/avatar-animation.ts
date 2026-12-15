@@ -330,6 +330,11 @@ async function readAnimationFits(
   // Desktop's media scheme shows no progress until its response, so a request
   // there gets one longer deadline to answer instead of the stall timer.
   const native = isNativeMediaSource(source);
+  // Desktop holds a check to the animation budget, even from a relay that
+  // ignores Range and would otherwise send a whole video to its spool.
+  const url = native
+    ? `${source}${source.includes("?") ? "&" : "?"}probe=avatar`
+    : source;
   const requesting = () => {
     if (!native) return progress();
     clearTimeout(timer);
@@ -340,7 +345,7 @@ async function readAnimationFits(
     readSignal.throwIfAborted();
     if (type) {
       const head = await readAnimationRange(
-        source,
+        url,
         SAVED_ANIMATION_HEADER - 1,
         type,
         readSignal,
@@ -356,7 +361,7 @@ async function readAnimationFits(
     // Include one byte over the budget so a large response can't pass as a
     // truncated animation when the host does not expose the total size.
     const full = await readAnimationRange(
-      source,
+      url,
       ANIMATION_MAX,
       type,
       readSignal,

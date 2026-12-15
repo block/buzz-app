@@ -2648,7 +2648,6 @@ it.each(["peer", "own"] as const)(
               ["Send to channel", "Copy message", "Copy link"],
               ["Delete message"],
               ["Follow thread", "Pin to channel"],
-              ["Report"],
             ]
           : [
               ["Mark as unread"],

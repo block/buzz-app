@@ -13,6 +13,7 @@ import type {
   UploadedAttachment,
 } from "../relay/attachments";
 import {
+  AVATAR_STILL_MAX_BYTES,
   avatarCropBox,
   avatarPictureError,
   avatarPreview,
@@ -280,6 +281,42 @@ describe("an animated avatar", () => {
       new AbortController().signal,
     );
     expect(still.type).toBe("image/png");
+  });
+
+  it("steps a noisy still down until it fits the picker's cap", async () => {
+    const bytes = readFileSync(
+      new FileURL(
+        "../../../tests/fixtures/attachment-media/animated.webp",
+        import.meta.url,
+      ),
+    );
+    vi.stubGlobal("createImageBitmap", async () => ({
+      width: 2048,
+      height: 1024,
+      close() {},
+    }));
+    const context = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue({ drawImage() {} } as never);
+    const sizes: number[] = [];
+    // Incompressible: a PNG as large as its raw pixels.
+    const encode = vi
+      .spyOn(HTMLCanvasElement.prototype, "toBlob")
+      .mockImplementation(function (this: HTMLCanvasElement, done) {
+        sizes.push(this.width);
+        done(new Blob([new Uint8Array(this.width * this.height * 4)]));
+      });
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      context.mockRestore();
+      encode.mockRestore();
+    });
+    const still = await prepareAvatarStill(
+      new Blob([bytes]),
+      new AbortController().signal,
+    );
+    expect(sizes).toEqual([512, 384]);
+    expect(still.size).toBeLessThanOrEqual(AVATAR_STILL_MAX_BYTES);
   });
 
   it("keeps a still WebP on the ordinary image path", async () => {

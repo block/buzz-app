@@ -41,6 +41,7 @@ import {
   avatarCropBox,
   uncropped,
   readAnimatedAvatarImage,
+  AVATAR_STILL_MAX_BYTES,
   prepareAvatarStill,
   uploadAnimatedAvatar,
   uploadAvatar,
@@ -212,7 +213,7 @@ const sourceTab = (key: string) => `source:${key}`;
 const uploadTabLabel = "Upload image";
 // A pick must display wherever the draft shows (picker, intro), so it obeys
 // the shared avatar parser's inline cap: 512 KiB of base64 text.
-const maxPickBytes = 380 * 1024;
+const maxPickBytes = AVATAR_STILL_MAX_BYTES;
 const pickError = "Choose a PNG, JPEG, GIF or WebP image under 380 KiB.";
 const pickSizeError = "This picture is over 380 KiB. Choose a smaller one.";
 const animateSizeError =

@@ -124,6 +124,11 @@ export async function readAnimatedAvatarImage(
   return { poster, animation: new File([clean], name, { type }) };
 }
 
+/** The largest still an avatar picker takes; a prepared still always fits. */
+export const AVATAR_STILL_MAX_BYTES = 380 * 1024;
+// Even incompressible RGBA fits at the last edge: 128 * 128 * 4 bytes.
+const stillEdges = [512, 384, 256, 128];
+
 /** Save an animated GIF, WebP or PNG's default frame as a regular avatar. */
 export async function prepareAvatarStill(
   source: Blob,
@@ -150,24 +155,29 @@ export async function prepareAvatarStill(
   const image = await createImageBitmap(source);
   const canvas = document.createElement("canvas");
   try {
-    signal.throwIfAborted();
-    const scale = Math.min(1, 512 / Math.max(image.width, image.height));
-    canvas.width = Math.max(1, Math.round(image.width * scale));
-    canvas.height = Math.max(1, Math.round(image.height * scale));
-    const context = canvas.getContext("2d");
-    if (!context) throw new Error("Could not prepare the avatar preview.");
-    context.drawImage(image, 0, 0, canvas.width, canvas.height);
-    const poster = await new Promise<Blob>((resolve, reject) =>
-      canvas.toBlob(
-        (value) =>
-          value
-            ? resolve(value)
-            : reject(new Error("Could not prepare the avatar preview.")),
-        "image/png",
-      ),
-    );
-    signal.throwIfAborted();
-    return new File([poster], "avatar.png", { type: "image/png" });
+    // A noisy frame can make a large PNG: step down until it fits.
+    for (const edge of stillEdges) {
+      signal.throwIfAborted();
+      const scale = Math.min(1, edge / Math.max(image.width, image.height));
+      canvas.width = Math.max(1, Math.round(image.width * scale));
+      canvas.height = Math.max(1, Math.round(image.height * scale));
+      const context = canvas.getContext("2d");
+      if (!context) throw new Error("Could not prepare the avatar preview.");
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      const poster = await new Promise<Blob>((resolve, reject) =>
+        canvas.toBlob(
+          (value) =>
+            value
+              ? resolve(value)
+              : reject(new Error("Could not prepare the avatar preview.")),
+          "image/png",
+        ),
+      );
+      signal.throwIfAborted();
+      if (poster.size <= AVATAR_STILL_MAX_BYTES)
+        return new File([poster], "avatar.png", { type: "image/png" });
+    }
+    throw new UploadError("size");
   } finally {
     image.close();
     canvas.width = 0;

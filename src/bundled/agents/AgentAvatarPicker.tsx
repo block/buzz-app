@@ -223,36 +223,33 @@ const dataUrl = (image: Blob) =>
     reader.onerror = () => reject(reader.error);
     reader.readAsDataURL(image);
   });
-/** A source's Blob as the Upload tab reads it: an animated GIF or WebP gives
- * both parts; anything else, none. */
-async function animatedParts(image: Blob) {
-  const file = new File([image], "avatar", { type: image.type });
-  const signal = new AbortController().signal;
-  const parts = await readAnimatedAvatarImage(file, signal);
-  return parts === "still-only" ? undefined : parts;
-}
-/** A source's pick as a preview every avatar surface displays and the file
- * Save uploads, or why not. An animation previews as its still, which obeys
- * the same cap. No fetch: desktop CSP blocks `data:` there. */
-async function sourcePicture(image: unknown): Promise<SourcePick> {
-  const parts = image instanceof Blob ? await animatedParts(image) : undefined;
-  const still = parts?.poster ?? image;
-  const picture =
-    still instanceof Blob
-      ? still.size && still.size <= maxPickBytes
-        ? await dataUrl(still)
-        : ""
-      : typeof image === "string"
-        ? image
-        : "";
-  const [, type, base64] = sourceImage.exec(picture) ?? [];
-  if (still instanceof Blob && picture === "") throw new Error(pickSizeError);
+/** A source's data URL as the Blob it holds. */
+const dataBlob = (image: string) => {
+  const [, type, base64] = sourceImage.exec(image) ?? [];
   if (!type || !base64) throw new Error(pickError);
-  const bytes = decodeBase64(base64);
-  if (bytes.length > maxPickBytes || !avatarSource(picture))
-    throw new Error(pickSizeError);
+  return new Blob([decodeBase64(base64)], { type });
+};
+/** A source's pick as a preview every avatar surface displays and the file
+ * Save uploads, or why not. Blobs and data URLs alike are read as the Upload
+ * tab reads a file: an animated GIF or WebP gives both parts and previews as
+ * its still, which obeys the same cap. No fetch: desktop CSP blocks `data:`
+ * there. */
+async function sourcePicture(image: unknown): Promise<SourcePick> {
+  const blob = typeof image === "string" ? dataBlob(image) : image;
+  if (!(blob instanceof Blob)) throw new Error(pickError);
+  const file = new File([blob], "avatar", { type: blob.type });
+  const parts = await readAnimatedAvatarImage(
+    file,
+    new AbortController().signal,
+  );
+  if (parts === "still-only") throw new Error(pickSizeError);
+  const still = parts?.poster ?? file;
+  if (!still.size || still.size > maxPickBytes) throw new Error(pickSizeError);
+  const picture = await dataUrl(still);
+  if (!sourceImage.test(picture)) throw new Error(pickError);
+  if (!avatarSource(picture)) throw new Error(pickSizeError);
   if (!(await decodes(picture))) throw new Error(pickDecodeError);
-  return { picture, file: parts ?? new File([bytes], "avatar", { type }) };
+  return { picture, file: parts ?? file };
 }
 const validSeed = (seed: unknown): seed is string =>
   typeof seed === "string" && seed.length > 0 && seed.length <= 256;

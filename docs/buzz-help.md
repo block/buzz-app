@@ -390,7 +390,9 @@ if that desktop app is up and running.
   action, such as a **+** button, to a workspace or Solo channel heading,
   **⋯** offers it too, even when the button is hidden.
   Plugins can add actions after **View channel details** in a Solo channel’s
-  **⋯** menu.
+  **⋯** menu. In a conversation’s sidebar and header menus, plugins can group
+  related actions into submenus; when a plugin adds actions to the notifications
+  group, **Mute** appears inside a **Notifications** submenu with them.
 - **Draft titles.** A plugin can show a workspace and parent in its draft title.
   These labels describe the draft. They do not set its destination.
   Open **Chat settings and draft location** to read the full path.

@@ -3085,6 +3085,46 @@ describe("a plugin's wake", () => {
       }
     },
   );
+  it("tells its run an owner mention stays quiet only where it is classed as an agent", async () => {
+    const f = await setup();
+    await f.service.create({ type: "example/echo", name: "Echo" });
+    await held(f.native);
+    let handle: Delivery<Config>["agent"] | undefined;
+    f.run.mockImplementationOnce(async ({ agent }) => {
+      handle = agent;
+    });
+    f.plugin.agents.wake(bot, { channel, root, text: "first" });
+    await vi.waitFor(() => expect(handle).toBeDefined());
+    const asked: unknown[][] = [];
+    Object.assign(f.session, {
+      quietAgentMatch: (channelId: string, messageId?: string) => {
+        asked.push([channelId, messageId]);
+        return { mentions: "quiet", hint: "Example hint." };
+      },
+    });
+    const classed = (isAgent: boolean) =>
+      Object.assign(f.session, {
+        profiles: {
+          snapshot: () =>
+            new Map([[bot, isAgent ? { isAgent: true as const } : {}]]),
+        },
+      });
+    classed(true);
+    expect(handle?.quietOwnerMentions?.(channel, root)).toEqual({
+      hint: "Example hint.",
+    });
+    expect(asked).toEqual([[channel, root]]);
+    // A profile that doesn't say agent: its messages count, so its mention
+    // would notify and isn't refused.
+    classed(false);
+    expect(handle?.quietOwnerMentions?.(channel, root)).toBeUndefined();
+    // Where mentions count, the mention would notify.
+    classed(true);
+    Object.assign(f.session, {
+      quietAgentMatch: () => ({ mentions: "count" }),
+    });
+    expect(handle?.quietOwnerMentions?.(channel, root)).toBeUndefined();
+  });
   it("is dropped like a mention when the agent stops running here", async () => {
     const { service, run, plugin, native } = await setup();
     await service.create({ type: "example/echo", name: "Echo" });

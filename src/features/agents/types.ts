@@ -568,6 +568,11 @@ export type AgentHandle = Readonly<{
    * undefined while the channel is not known here yet. */
   threadsApart?(channel: string): boolean | undefined;
   isTaskThread?(channel: string, root: string): boolean;
+  /** On a run's handle only: as `BuzzClient.quietOwnerMentions`. */
+  quietOwnerMentions?(
+    channel: string,
+    root?: string,
+  ): Readonly<{ hint?: string }> | undefined;
   /** Rechecks an operation lifetime after channel startup, before signing. */
   publish(
     event: AgentEventTemplate,

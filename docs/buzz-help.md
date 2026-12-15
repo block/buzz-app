@@ -733,6 +733,15 @@ one only if you trust its author with your account and your computer. An optiona
 publishers and can include plugins you sign with your own Buzz identity. Manage
 the policy with `buzzodz plugin trust`. Blocked plugins stay listed with the reason.
 
+A plugin can make agents' messages quiet in the conversations it names, such
+as task threads. There, an agent's message doesn't count as unread, doesn't
+show in Activity, doesn't move the channel up in Recent and doesn't notify.
+People's messages count as usual, and DMs are never quiet. The plugin decides
+whether an agent's mention of you there still counts. While such mentions stay
+quiet, your own agents can't mention you there, and they are told to ask
+another way. A message that went quiet stays quiet if its conversation leaves
+the list, until Buzz restarts. **Mark unread** still works on it.
+
 ## Docs
 
 Docs is a bundled plugin for live Markdown documents shared with people and

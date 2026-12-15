@@ -442,6 +442,7 @@ function MessageRowContent({
   const [continued, setContinued] = useState(0);
   const stackNext = stacksNext || continued > 0;
   const ownAvatar = useRef<HTMLDivElement>(null);
+  const menuTrigger = useRef<HTMLButtonElement>(null);
   // The control last focused in this row's own avatar or in its profile
   // preview. The preview is drawn outside the avatar, but is inside it in
   // React's tree, so its focus events arrive at the avatar.
@@ -479,7 +480,10 @@ function MessageRowContent({
     const active = document.activeElement;
     if (active && active !== document.body && active !== namedFocus) return;
     const own = ownAvatar.current?.querySelector("button");
-    own?.focus({ preventScroll: true });
+    // A row that continues its sender's previous one draws no avatar. The
+    // focus goes to the row's menu, as it does from the other controls the
+    // row loses.
+    (own ?? menuTrigger.current)?.focus({ preventScroll: true });
     // A window in the background reports no focus, so the hold does not
     // wait for the event.
     if (own && document.activeElement === own) {
@@ -781,7 +785,6 @@ function MessageRowContent({
     !readOnly
   );
   const rowRef = useRef<HTMLDivElement>(null);
-  const menuTrigger = useRef<HTMLButtonElement>(null);
   const reply =
     (onReply ? () => onReply(row.id) : undefined) ??
     (onOpenThread && startsThreads

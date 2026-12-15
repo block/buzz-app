@@ -111,6 +111,7 @@ import type { ActivityApiHost } from "./activity-api";
 import {
   createEventVerifier,
   eventDto,
+  SIGNATURE_CHECK_TIMEOUT_MS,
   type EventVerifier,
   type ReadFilter,
   type RelayEvent,
@@ -624,7 +625,6 @@ function brokerRefusals() {
 }
 
 const BROKER_VERIFY_BATCH = 1024;
-const BROKER_VERIFY_TIMEOUT_MS = 15_000;
 function brokerVerifySignatures(base: string): SignatureVerifier {
   return async (claims, signal) => {
     if (!claims.length) return [];
@@ -639,9 +639,9 @@ function brokerVerifySignatures(base: string): SignatureVerifier {
       const bounded = signal
         ? AbortSignal.any([
             signal,
-            AbortSignal.timeout(BROKER_VERIFY_TIMEOUT_MS),
+            AbortSignal.timeout(SIGNATURE_CHECK_TIMEOUT_MS),
           ])
-        : AbortSignal.timeout(BROKER_VERIFY_TIMEOUT_MS);
+        : AbortSignal.timeout(SIGNATURE_CHECK_TIMEOUT_MS);
       const response = await fetch(`${base}/api/relay/verify-signatures`, {
         method: "POST",
         credentials: "same-origin",

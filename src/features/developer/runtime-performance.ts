@@ -214,7 +214,6 @@ export function createRuntimePerformance() {
             "storage.callback",
             "relay.queueWait",
             "relay.transport",
-            "relay.apply",
           ],
           unsupported: [
             "process CPU",

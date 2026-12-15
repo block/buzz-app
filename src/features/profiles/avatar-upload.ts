@@ -89,13 +89,13 @@ export async function readAnimatedAvatarImage(
   file: File,
   signal: AbortSignal,
 ): Promise<AnimatedAvatarFiles | "still-only" | undefined> {
-  if (file.type !== "image/gif" && file.type !== "image/webp") return;
-  if (!file.size || file.size > mediaByteLimit(file.type))
+  // The bytes decide, not the name: a GIF named .png still has its frames.
+  const type = imageType(new Uint8Array(await file.slice(0, 32).arrayBuffer()));
+  if (type !== "image/gif" && type !== "image/webp") return;
+  if (!file.size || file.size > mediaByteLimit(type))
     throw new UploadError("size");
   const bytes = new Uint8Array(await file.arrayBuffer());
   signal.throwIfAborted();
-  const type = imageType(bytes);
-  if (type !== file.type) return;
   const gif = type === "image/gif" ? readGif(bytes) : undefined;
   if (
     gif

@@ -123,9 +123,13 @@ describe("an animated avatar", () => {
     uploadAttachment.mockClear();
   });
 
-  it.each(["gif", "webp"])(
-    "saves the original %s animation alongside a still",
-    async (format) => {
+  it.each([
+    ["gif", "image/gif"],
+    ["webp", "image/webp"],
+    ["gif", "image/png"],
+  ])(
+    "saves the original %s animation, given as %s, alongside a still",
+    async (format, given) => {
       const bytes = readFileSync(
         new FileURL(
           `../../../tests/fixtures/attachment-media/animated.${format}`,
@@ -133,7 +137,9 @@ describe("an animated avatar", () => {
         ),
       );
       const type = `image/${format}`;
-      const file = new File([bytes], `avatar.${format}`, { type });
+      const file = new File([bytes], `avatar.${given.slice(6)}`, {
+        type: given,
+      });
       const movingUrl = `${relay}/media/${"b".repeat(64)}.${format}`;
       const png = snapshotPng("Inert");
       vi.stubGlobal("createImageBitmap", async () => ({

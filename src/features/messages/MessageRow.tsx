@@ -2535,6 +2535,7 @@ function AgentsMessageRow(
               summary={<ActivityOutcome state="error" />}
               expandedSummary={<ActivityOutcome state="error" />}
               actions={
+                open &&
                 props.canOpenLink?.(
                   profileActivityViewTarget(author.pubkey) ?? "",
                 ) && (

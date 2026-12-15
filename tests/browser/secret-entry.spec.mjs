@@ -311,7 +311,7 @@ for (const colorScheme of ["light", "dark"])
   }) => {
     await page.setViewportSize({ width: 440, height: 300 });
     await page.emulateMedia({ colorScheme });
-    const shot = async () => {
+    const expectFormInView = async () => {
       const save = page.getByRole("button", { name: /^(Save|Replace)$/ });
       await expect(save).toBeInViewport({ ratio: 1 });
       await expect(page.getByLabel("API key")).toBeInViewport({ ratio: 1 });
@@ -321,21 +321,21 @@ for (const colorScheme of ["light", "dark"])
     };
 
     await openForm(page, entry);
-    await shot("save");
+    await expectFormInView();
     await openForm(page, entry, { replace: true });
-    await shot("replace");
+    await expectFormInView();
     await openForm(page, entry, { refuse: [REFUSAL] });
     await page.getByLabel("API key").fill("has space");
     await page.keyboard.press("Enter");
     await expect(page.getByRole("alert")).toHaveText(REFUSAL);
-    await shot("refusal");
+    await expectFormInView();
     await openForm(page, entry, { origins: STRESS, refuse: [REFUSAL] });
     await expect(page.getByText(STRESS[0], { exact: false })).toBeVisible();
     await page.keyboard.press("Enter");
     await expect(page.getByRole("alert")).toHaveText(REFUSAL);
     await page.getByRole("alert").scrollIntoViewIfNeeded();
     await expect(page.getByRole("alert")).toBeInViewport();
-    await shot("stress");
+    await expectFormInView();
   });
 
 test("the built form loads its own bundle and can reach nothing else", async ({

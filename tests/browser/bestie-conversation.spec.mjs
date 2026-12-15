@@ -6,7 +6,7 @@ import { clickRow } from "./timeline.mjs";
 // dragging a thread between panes, focus, and responsive/text-size treatment.
 test("Bestie uses the conversation split workspace and retains both drafts", async ({
   page,
-}, testInfo) => {
+}) => {
   await page.goto("/tests/fixtures/bestie-conversation.html");
   const composer = page.getByRole("textbox", { name: "Message Bestie" });
   await composer.fill("Main draft");
@@ -35,12 +35,6 @@ test("Bestie uses the conversation split workspace and retains both drafts", asy
         return box ? Math.round(box.x + box.width) : 0;
       })
       .toBe(width);
-    if (
-      process.env.BESTIE_SHOTS &&
-      testInfo.project.name === "chromium" &&
-      (width === 1440 || width === 480)
-    ) {
-    }
     if (width === 1440) {
       const chatBox = await composer.boundingBox(),
         threadBox = await thread.boundingBox();

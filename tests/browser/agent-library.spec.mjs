@@ -77,13 +77,6 @@ test("create-time Thinking uses each provider control in the Agents shell", asyn
         ).toBeFocused();
         await page.keyboard.press("Enter");
         await expect(thinking).toContainText("High");
-        if (
-          (provider === "claude" && dark === false && width === 1280) ||
-          (provider === "claude" && dark === true && width === 390) ||
-          (provider === "codex" && dark === false && width === 390) ||
-          (provider === "codex" && dark === true && width === 1280)
-        ) {
-        }
       }
     }
   }

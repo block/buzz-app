@@ -1502,8 +1502,6 @@ for (const expanded of [false, true]) {
       await scrollFromLatest(page, history, offset);
       await expect.poll(() => opacity(hide)).toBe(offset === 93 ? 0 : 1);
       const before = await geometry();
-      if (offset === 93) {
-      }
       const tile = center(await box(previews.first()));
       await page.mouse.move(tile.x, tile.y);
       await expect.poll(() => opacity(hide)).toBe(1);

@@ -31,6 +31,101 @@ async function open(page, url) {
   await page.waitForFunction(() => !!window.artifactTest);
 }
 
+test("separates result access from storage callback work in snapshots", async ({
+  page,
+  storageUrl,
+}) => {
+  await open(page, storageUrl);
+  const evidence = await page.evaluate(async () => {
+    const { runtimePerformance } = await import(
+      "/src/features/developer/runtime-performance.ts"
+    );
+    let clock = 0;
+    const writer = window.artifactTest.open("viewer", "relay", "test", {
+      project({ record }) {
+        clock += 5;
+        return [{ index: "all", value: "", order: record.id }];
+      },
+    });
+    await writer.importBatch({
+      records: [{ id: "task", local: { title: "saved" } }],
+    });
+    const reader = window.artifactTest.open();
+    await reader.get("task");
+
+    const result = Object.getOwnPropertyDescriptor(
+      IDBRequest.prototype,
+      "result",
+    );
+    const now = performance.now;
+    let clockReads = 0;
+    let resultReads = 0;
+    performance.now = () => {
+      clockReads++;
+      return clock;
+    };
+    Object.defineProperty(IDBRequest.prototype, "result", {
+      ...result,
+      get() {
+        const value = result.get.call(this);
+        resultReads++;
+        clock++;
+        return value;
+      },
+    });
+    const lifetime = new AbortController();
+    try {
+      async function readAndNotify(pinned) {
+        const changed = new Promise((resolve) => {
+          const stop = reader.subscribeChanges((change) => {
+            clock += 3;
+            stop();
+            resolve(change);
+          });
+        });
+        await writer.preferences.update("task", () => ({ pinned }));
+        const stored = await reader.page({ index: "all", value: "" });
+        return { stored, change: await changed };
+      }
+
+      await readAndNotify(false);
+      const off = { clockReads, resultReads };
+      const subscribe = () => () => {};
+      const started = await runtimePerformance.capture(1000, subscribe, [], {
+        hold: { ms: 60000, lifetime: lifetime.signal },
+      });
+      resultReads = 0;
+      const { stored, change } = await readAndNotify(true);
+      const report = await runtimePerformance.capture(1000, subscribe, [], {
+        holdId: started.nextHold.id,
+      });
+      return { off, resultReads, stored, change, report };
+    } finally {
+      lifetime.abort();
+      performance.now = now;
+      Object.defineProperty(IDBRequest.prototype, "result", result);
+    }
+  });
+  expect(evidence.off.resultReads).toBeGreaterThan(0);
+  expect(evidence.off.clockReads).toBe(0);
+  expect(evidence.stored.entries[0].preference).toEqual({ pinned: true });
+  expect(evidence.change).toEqual({ ids: ["task"] });
+  expect(evidence.report.missing).not.toContain("storage.result");
+  expect(evidence.report.missing).not.toContain("storage.callback");
+  expect(evidence.report.timeLedger).toMatchObject({
+    valid: true,
+    groups: {
+      "idb.result": {
+        count: evidence.resultReads,
+        selfMs: evidence.resultReads,
+      },
+      "idb.next": { selfMs: 5 },
+      "idb.broadcast": { count: 1 },
+      "idb.notify": { selfMs: 3 },
+    },
+  });
+});
+
 // Real IndexedDB completion, restart and BroadcastChannel cannot be proved in a DOM emulator.
 test("commits across windows and survives offline restart with isolated scopes", async ({
   page,

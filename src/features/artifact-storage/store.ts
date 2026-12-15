@@ -1,3 +1,4 @@
+import { runtimePerformance } from "../developer/runtime-performance";
 import type { JsonValue } from "../navigation/targets";
 import { relayPartition } from "../relay/partition";
 import {
@@ -158,6 +159,16 @@ function sourceBinding(saved: SavedSource | undefined, source: string) {
   throw new Error("Artifact collection query changed");
 }
 
+function readResult<T>(request: IDBRequest<T>): T {
+  const timing = runtimePerformance.begin("idb.result");
+  try {
+    // The first access can decode the stored value on the main thread.
+    return request.result;
+  } finally {
+    runtimePerformance.end(timing);
+  }
+}
+
 /** Same IndexedDB transaction boundary as the relay journals. No head-cache eviction. */
 export function createArtifactStore(viewer: string, relay: string) {
   if (!viewer || !relay)
@@ -230,7 +241,16 @@ export function createArtifactStore(viewer: string, relay: string) {
         }
       };
       const then: Then = (request, next) => {
-        request.onsuccess = () => guard(() => next(request.result));
+        request.onsuccess = () =>
+          guard(() => {
+            const result = readResult(request);
+            const timing = runtimePerformance.begin("idb.next");
+            try {
+              next(result);
+            } finally {
+              runtimePerformance.end(timing);
+            }
+          });
       };
       tx.oncomplete = () => {
         signal?.removeEventListener("abort", abort);
@@ -281,13 +301,24 @@ export function createArtifactStore(viewer: string, relay: string) {
       if (scheduled) return;
       scheduled = true;
       queueMicrotask(() => {
-        scheduled = false;
-        const hint = pending.take();
-        if (!hint || disposed) return;
-        for (const listener of changeListeners)
-          queueMicrotask(() => {
-            if (!disposed && changeListeners.has(listener)) listener(hint);
-          });
+        const timing = runtimePerformance.begin("idb.notify");
+        try {
+          scheduled = false;
+          const hint = pending.take();
+          if (!hint || disposed) return;
+          for (const listener of changeListeners)
+            queueMicrotask(() => {
+              if (disposed || !changeListeners.has(listener)) return;
+              const timing = runtimePerformance.begin("idb.notify");
+              try {
+                listener(hint);
+              } finally {
+                runtimePerformance.end(timing);
+              }
+            });
+        } finally {
+          runtimePerformance.end(timing);
+        }
       });
     };
     const channelName = `${DB}:${JSON.stringify(prefix)}`;
@@ -295,12 +326,23 @@ export function createArtifactStore(viewer: string, relay: string) {
     const changed = () => {
       for (const listener of listeners)
         queueMicrotask(() => {
-          if (!disposed && listeners.has(listener)) listener();
+          if (disposed || !listeners.has(listener)) return;
+          const timing = runtimePerformance.begin("idb.notify");
+          try {
+            listener();
+          } finally {
+            runtimePerformance.end(timing);
+          }
         });
     };
     channel.onmessage = (event) => {
-      changed();
-      notifyChanges(receivedChange(event.data));
+      const timing = runtimePerformance.begin("idb.broadcast");
+      try {
+        changed();
+        notifyChanges(receivedChange(event.data));
+      } finally {
+        runtimePerformance.end(timing);
+      }
     };
     const resetChanges = () => notifyChanges({ reset: true });
     channel.onmessageerror = resetChanges;
@@ -577,7 +619,8 @@ export function createArtifactStore(viewer: string, relay: string) {
         const shown = new Set<string>();
         done({
           entries: rows.map((row, at) => {
-            const entry = saved[at]?.result;
+            const request = saved[at];
+            const entry = request && readResult(request);
             if (!entry) throw new Error("Artifact index has no record");
             if (!values.has(row.id)) return { record: entry.record };
             const value = values.get(row.id) as JsonValue;

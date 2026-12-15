@@ -209,13 +209,7 @@ export function createRuntimePerformance() {
           ),
           ...(hold ? { hold: { ...hold, expired: now >= deadline } } : {}),
           // Remove a stage here when its instrumentation ships.
-          missing: [
-            "storage.result",
-            "storage.callback",
-            "relay.queueWait",
-            "relay.transport",
-            "relay.apply",
-          ],
+          missing: ["relay.queueWait", "relay.transport", "relay.apply"],
           unsupported: [
             "process CPU",
             "heap bytes",

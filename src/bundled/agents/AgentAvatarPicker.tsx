@@ -470,9 +470,10 @@ export function AgentAvatarPicker({
     saveWait.current = undefined;
     waiting.stop(new Error(sourceOffMessage));
   }, [sources]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a sources change may remove the focused tab or control.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a sources or pick change may remove the focused tab or control.
   useEffect(() => {
-    // Focus on a tab or control that went away returns to the selected tab.
+    // Focus on a tab or control that went away returns to the selected tab,
+    // as when a retired render clears the pick its source's controls showed.
     const focused = lastFocus.current;
     if (
       !focused ||
@@ -486,7 +487,7 @@ export function AgentAvatarPicker({
         '[role="tab"][aria-selected="true"]',
       ) ?? tabList.current?.querySelector<HTMLElement>('[role="tab"]')
     )?.focus();
-  }, [sources]);
+  }, [sources, selection]);
   const picture = selection.kind === "emoji" ? "" : selection.picture;
   const lastEmoji = useRef<EmojiSelection>({
     kind: "emoji",
@@ -572,6 +573,8 @@ export function AgentAvatarPicker({
   // Such a render landing over the cap is retired instead of offering its
   // still.
   const newerUploads = useRef(0);
+  // Each running source render's count of newerUploads when it started.
+  const renderUploads = useRef(new WeakMap<SourceRender, number>());
   const sourceStill =
     selection.kind === "source" ? selection.failed?.still : undefined;
   const sourceAlert =
@@ -1106,6 +1109,7 @@ export function AgentAvatarPicker({
   ) => {
     const uploadsBefore = newerUploads.current;
     void render.done.then((outcome) => {
+      renderUploads.current.delete(render);
       if (signal.aborted) return;
       pickWork.current.delete(entry);
       land(entry, render, outcome, uploadsBefore);
@@ -1218,8 +1222,17 @@ export function AgentAvatarPicker({
         onChange(next);
         return;
       }
-      // One render per pick: the same seed again keeps it, unless it failed.
-      if (now.render?.seed === seed && now.failed === undefined) return;
+      // One render per pick: the same seed again keeps it, unless it failed
+      // or is still running from before a newer upload. That one would be
+      // retired if it lands over the cap, so the seed draws again; a fresh
+      // render under the cap lands what the old one would have.
+      const started = now.render && renderUploads.current.get(now.render);
+      if (
+        now.render?.seed === seed &&
+        now.failed === undefined &&
+        (started === undefined || started === newerUploads.current)
+      )
+        return;
       const signal = startPickWork(entry);
       const render: SourceRender = Object.freeze({
         seed,
@@ -1241,6 +1254,7 @@ export function AgentAvatarPicker({
         render,
         previous: now.previous,
       };
+      renderUploads.current.set(render, newerUploads.current);
       keepPick(next);
       latest.current = next;
       onChange(next);

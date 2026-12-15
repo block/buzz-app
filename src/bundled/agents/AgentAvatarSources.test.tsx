@@ -107,6 +107,15 @@ function faces() {
           >
             Blue face
           </button>
+          {props.seed && (
+            <button
+              type="button"
+              disabled={props.disabled}
+              onClick={() => props.choose(null)}
+            >
+              Back to picks
+            </button>
+          )}
         </>
       );
     },
@@ -534,6 +543,8 @@ it("retires a slow pick's offer that lands after a newer upload's offer and a ta
   ).toBeEnabled();
   // Leaving the tab drops the upload's offer, but the pick is still older.
   await user.click(screen.getByRole("tab", { name: "Faces" }));
+  const back = screen.getByRole("button", { name: "Back to picks" });
+  act(() => back.focus());
   drawing.resolve(bigWebp());
   await waitFor(() =>
     expect(
@@ -541,6 +552,38 @@ it("retires a slow pick's offer that lands after a newer upload's offer and a ta
     ).toBeInTheDocument(),
   );
   expect(screen.queryByRole("button", { name: /^Use still/ })).toBeNull();
+  // The focused control went with the pick: focus moves to the source's tab.
+  expect(back).not.toBeInTheDocument();
+  expect(document.activeElement).toBe(
+    screen.getByRole("tab", { name: "Faces" }),
+  );
+});
+
+it("draws a pick again when it is chosen again while a render older than an upload's offer runs", async () => {
+  const { user, setDraw } = setup();
+  const draws = [later(), later()];
+  let drawn = 0;
+  setDraw(() => (draws[drawn++] ?? later()).promise as Promise<Blob>);
+  vi.mocked(readAnimatedAvatarImage).mockResolvedValue("still-only");
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  await user.click(screen.getByRole("button", { name: /Red face/ }));
+  await user.click(screen.getByRole("tab", { name: "Gloopies" }));
+  await user.upload(
+    screen.getByLabelText("Upload an image"),
+    new File(["big"], "big.webp", { type: "image/webp" }),
+  );
+  expect(
+    await screen.findByRole("button", { name: "Use still from upload" }),
+  ).toBeEnabled();
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  // The running render would be retired, so choosing it again draws anew,
+  // and that newer render's offer shows.
+  await user.click(screen.getByRole("button", { name: /Red face/ }));
+  draws[0]?.resolve(bigWebp());
+  draws[1]?.resolve(bigWebp());
+  expect(
+    await screen.findByRole("button", { name: "Use still picture" }),
+  ).toBeEnabled();
 });
 
 it("retires a pick's offer that lands with a newer upload's, before React shows either", async () => {

@@ -227,10 +227,17 @@ fn a_tip_descends_from_its_history_but_not_from_a_rewritten_one() {
         assert_eq!(tip, second);
         assert!(descends.unwrap(), "{format}");
         assert!(tip_descends(&url, "", &first.to_uppercase()).1.unwrap());
-        assert!(tip_descends(&url, "main", &second).1.unwrap(), "the tip itself");
+        assert!(
+            tip_descends(&url, "main", &second).1.unwrap(),
+            "the tip itself"
+        );
 
         // Someone resets main to `first` and commits on top: `second` is gone from it.
-        plain(&hosted.path(), &["update-ref", "refs/heads/main", &first], b"");
+        plain(
+            &hosted.path(),
+            &["update-ref", "refs/heads/main", &first],
+            b"",
+        );
         hosted.heads.insert("main".into(), first.clone());
         let rewritten = hosted.commit("main", &plugin_files("plugins/one", "example.one", "3"));
         let (tip, descends) = tip_descends(&url, "main", &second);

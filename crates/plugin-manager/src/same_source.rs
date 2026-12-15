@@ -235,7 +235,9 @@ fn apply_one(
         );
         return Ok(None);
     };
-    candidate.manifest.check_buzz_version(manager.buzz_version)?;
+    candidate
+        .manifest
+        .check_buzz_version(manager.buzz_version)?;
     if !keeps_access_and_publisher(candidate, installed) {
         eprintln!(
             "Plugin {id} at commit {tip} changes its host access or publisher; the update waits for review"
@@ -405,7 +407,10 @@ mod tests {
         assert!(fixture.code().contains("// 2"));
         let updated = info(&fixture.manager());
         assert!(updated.enabled);
-        assert!(updated.previous.is_some(), "the old version stays for rollback");
+        assert!(
+            updated.previous.is_some(),
+            "the old version stays for rollback"
+        );
         assert!(matches!(
             updated.update_source,
             Some(InstallSource::Git(GitSource { commit: None, .. }))

@@ -1595,9 +1595,21 @@ pub(crate) fn prepare_local_git(
 ) -> Result<PreparedImport> {
     let mut git = Git::new()?;
     git.config = vec![("protocol.file.allow", "always")];
-    let prepared = acquire(&mut git, url, url, reference, repository_folder(path)?, None)?;
+    let prepared = acquire(
+        &mut git,
+        url,
+        url,
+        reference,
+        repository_folder(path)?,
+        None,
+    )?;
     if let Some(installed) = installed {
-        require_descent(&git, &prepared, RequiredCommit::parse(installed)?, reference)?;
+        require_descent(
+            &git,
+            &prepared,
+            RequiredCommit::parse(installed)?,
+            reference,
+        )?;
     }
     Ok(prepared)
 }

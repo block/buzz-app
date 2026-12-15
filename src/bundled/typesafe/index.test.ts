@@ -122,16 +122,18 @@ it("is ready in each community with its own key, and asks native to decide", asy
   });
 });
 
-it("has no key for a request that names no community, and never asks native", async () => {
+it("refuses a request that names no community as invalid, and never asks native", async () => {
   const native = fakeNative(["one.example"]);
   const decisions = await setup(() => native);
-  expect(decisions.status()).toBe("needs-setup");
+  // A plugin that checks `status()` first sees a joined community that can
+  // answer, but the request must still name it.
+  expect(decisions.status()).toBe("ready");
   await expect(
     decisions.decide({ state: "x", questions: question }),
   ).resolves.toEqual({
     outcome: "failed",
     backend: "buzz.typesafe/typesafe",
-    reason: "missing_credentials",
+    reason: "invalid_request",
   });
   expect(native.decide).not.toHaveBeenCalled();
 });

@@ -247,8 +247,10 @@ export class TypeSafeKeys {
     const native = this.native;
     if (!native) return { outcome: "failed", reason: "unavailable" };
     const key = communityKey(request.community);
+    // Each key is a community's own: like Builderlab, refuse a request
+    // that names none, so a caller can fall back without one.
     if (request.community === undefined || key === undefined)
-      return { outcome: "failed", reason: "missing_credentials" };
+      return { outcome: "failed", reason: "invalid_request" };
     const generation = this.generation(key);
     let reply: unknown;
     try {

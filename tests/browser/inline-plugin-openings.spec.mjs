@@ -55,6 +55,50 @@ async function chooseModel(page, panel) {
 
 test.describe("Inline thread", () => {
   test.use({ threadUnread: true });
+  test("a main thread tab can open a panel after jumping to its start", async ({
+    page,
+    app,
+  }) => {
+    await open(page, app);
+    const root = app.histories
+      .get("primary/alpha")
+      .find((row) => row.content === "Thread root 0");
+    app.append(
+      "primary",
+      "alpha",
+      "See [model settings](https://example.org/model-settings)",
+      false,
+      true,
+      root.id,
+    );
+    const rootRow = page.locator(
+      `[data-channel-timeline] [data-message-id="${root.id}"]`,
+    );
+    await clickRow(
+      page,
+      rootRow.getByRole("button", { name: /^View thread:/ }),
+    );
+    await titled(page, "Thread")
+      .getByRole("button", { name: "Move to side panel", exact: true })
+      .click();
+    const tab = page.getByRole("tab", { name: "Thread root 0", exact: true });
+    await expect(
+      side(page).getByRole("region", { name: "Thread messages" }),
+    ).toHaveAttribute("aria-busy", "false");
+    await tab.focus();
+    await page.keyboard.press("Alt+Shift+ArrowLeft");
+    const main = page.locator("[data-main-workspace]");
+    await expect(
+      main.getByRole("tab", { name: "Thread root 0", selected: true }),
+    ).toBeVisible();
+    await tab.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Jump to thread start" }).click();
+    await expect(rootRow).toBeFocused();
+    await tab.click();
+    await activate(main.getByRole("link", { name: "model settings" }));
+    await expect(titled(page, "Wrong panel")).toBeVisible();
+  });
+
   test("opening a Model picker over an inline thread keeps the thread in place", async ({
     page,
     app,

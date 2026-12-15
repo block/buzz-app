@@ -187,7 +187,9 @@ test.describe("Inline", () => {
     await expect(jump).toBeHidden();
     await expect(title).toBeFocused();
     await title.press("Space");
-    await expect(jump).toBeVisible();
+    await expect(
+      page.getByRole("menu", { name: "Thread actions" }),
+    ).toBeFocused();
     await page.keyboard.press("ArrowDown");
     await expect(jump).toBeFocused();
     await page.keyboard.press("Enter");

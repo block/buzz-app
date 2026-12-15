@@ -2205,6 +2205,12 @@ function ChannelWorkspace({
       // The main pane may have switched to a tab since it showed the root.
       if (
         requestedInChannel &&
+        routedTarget.kind === "conversation" &&
+        !routedTarget.layer &&
+        !routedTarget.detail &&
+        !routedTarget.inline &&
+        !routedTarget.panel &&
+        !routedTarget.forward &&
         !navigation.traversal &&
         shownSource.current !== navigation.openingId
       ) {

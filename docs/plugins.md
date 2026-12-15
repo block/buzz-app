@@ -141,7 +141,6 @@ roaming with a domain account, and holds at most 2,560 bytes, so a save that
 would exceed it is refused until you clear another credential.
 
 - Changing a slot's request policy, disabling, uninstalling or recovering a
-- Changing a slot's request policy, disabling, uninstalling or recovering a
   plugin forgets its saved values before the change applies, by changing
   `credential-incarnations.json` beside the profile's registry. Changing only
   a label keeps them. Returning to an earlier policy never brings a value

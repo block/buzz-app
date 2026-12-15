@@ -550,10 +550,16 @@ export class DecisionsService extends Service implements Decisions {
     const before = this.chosenIn(community);
     const host = communityKey(community);
     if (community !== undefined && host === undefined) return;
-    const wasUnsaved = this.unsaved.has(host ?? "");
+    const unsavedBefore = this.unsaved.size;
     try {
       if (host === undefined) this.storage?.setItem(DECISION_BACKEND_KEY, key);
-      else this.saveCommunities(new Map(this.byCommunity).set(host, key));
+      else {
+        this.saveCommunities(new Map(this.byCommunity).set(host, key));
+        // That saved every community's choice, including any not saved
+        // before.
+        for (const each of [...this.unsaved])
+          if (each) this.unsaved.delete(each);
+      }
       this.unsaved.delete(host ?? "");
     } catch {
       // Still in effect for this session; Settings says it wasn't saved.
@@ -561,8 +567,7 @@ export class DecisionsService extends Service implements Decisions {
     }
     if (host === undefined) this.chosen = key;
     else this.byCommunity.set(host, key);
-    if (before !== key || wasUnsaved !== this.unsaved.has(host ?? ""))
-      this.notify();
+    if (before !== key || this.unsaved.size !== unsavedBefore) this.notify();
   }
   /** Host-only: whether the choice for `community`, or without one, for
    * every community, is in effect but could not be saved, so a restart

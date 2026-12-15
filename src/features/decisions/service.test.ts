@@ -834,6 +834,14 @@ it("keeps Off in effect when it can't be saved, says so, and saves it on a retry
   expect(service.unsavedIn(ONE)).toBe(false);
   expect(listener).toHaveBeenCalled();
   expect(setup(storage).service.chosenIn(ONE)).toBe(DECISIONS_OFF);
+  // A later save for another community saves an earlier unsaved choice too.
+  refuse = true;
+  service.setBackend("buzz.typesafe/typesafe", ONE);
+  expect(service.unsavedIn(ONE)).toBe(true);
+  refuse = false;
+  service.setBackend(DECISIONS_OFF, "wss://two.example");
+  expect(service.unsavedIn(ONE)).toBe(false);
+  expect(setup(storage).service.chosenIn(ONE)).toBe("buzz.typesafe/typesafe");
 });
 
 it("checks requests before any provider sees them", async () => {

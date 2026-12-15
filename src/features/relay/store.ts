@@ -26,7 +26,7 @@ import {
   openMetadata,
   soloChannelMetadata,
 } from "./discovery";
-import { rosterSigner } from "./membership-authority";
+import { firstListCounts } from "./membership-authority";
 import {
   channelIdentity,
   channelIdentityUnsupported,
@@ -3402,8 +3402,7 @@ export function createChannelStore(
     // or else as the metadata this read returned names it.
     const rosterFrom = (event: RelayEvent, id: string) => {
       if (event.kind !== 39002 || tag(event, "d") !== id) return false;
-      if (discovery.named(id))
-        return event.pubkey === discovery.rosterSigner(id);
+      if (discovery.named(id)) return discovery.rosterSignedBy(event);
       const metadata = events.reduce<RelayEvent | undefined>(
         (current, candidate) =>
           candidate.kind === 39000 &&
@@ -3413,13 +3412,11 @@ export function createChannelStore(
             : current,
         undefined,
       );
-      return (
-        event.pubkey ===
-        rosterSigner(
-          metadata,
-          transport.relayAuthor,
-          discovery.membershipAuthority,
-        )
+      return firstListCounts(
+        metadata,
+        event,
+        transport.relayAuthor,
+        discovery.membershipAuthority,
       );
     };
     // Capture access immediately before applying the response. A preview can
@@ -4287,7 +4284,7 @@ export function createChannelStore(
           ...(settings?.consistency
             ? { consistency: settings.consistency }
             : {}),
-          authors: [discovery.rosterSigner(channelId)],
+          authors: discovery.rosterAuthors(channelId),
           "#d": [channelId],
           "#p": [transport.viewer],
           limit: 2,

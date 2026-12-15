@@ -42,6 +42,7 @@ import type {
   WorkOutcome,
 } from "./local-activity";
 import { mayDirect, type MentionRefusal } from "./owner-attestation";
+import { isTurnFolderErrorCode } from "./turn-folder-fallback";
 import type { MentionPlacement } from "./mention-placement";
 import { actualTurnNotes } from "./mention-context";
 import { threadReference } from "../relay/thread-reference";
@@ -4925,6 +4926,9 @@ export class AgentRunners {
             "error" in result
               ? String(result.error)
               : "Could not finish this request",
+          ...("errorCode" in result && isTurnFolderErrorCode(result.errorCode)
+            ? { errorCode: result.errorCode }
+            : {}),
         };
       } else if (
         result &&

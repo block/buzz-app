@@ -545,6 +545,42 @@ reaches the limit stays unconfirmed, because its earlier attempt may have
 arrived; after the limit, `retry` is an ordinary send. Older hosts omit
 `sendWaiting`.
 
+Check `outbox.turnFolderFallback === true` before passing a fourth argument
+to `sendWaiting` for a one-off owner message whose conversation may have lost
+its assigned folder:
+
+```ts
+const { outbox } = ctx.relay.snapshot().session;
+if (outbox?.turnFolderFallback === true && outbox.sendWaiting) {
+  const id = outbox.sendWaiting(input, recovery, active, {
+    missingFolderFallback: { agent, conversation: { channelId, root } },
+  });
+}
+```
+
+Pass the exact local agent membership key and the harness's conversation.
+Omit `root` for a session that works in the whole channel. The message must
+be from the agent's owner, name the agent in its recipients and have access
+to the channel. The host checks those rules on local admission and applies
+the ordinary publication and runner checks. The option follows the message
+ID through device-local outbox retry and turn resume. Use a new opted-in send
+for a new message ID. Other devices and older hosts use ordinary execution.
+
+With an existing assigned folder, Codex uses the usual conversation session.
+Only confirmed absence lets the opted-in message start a fresh Codex session
+in the agent's verified workspace. The original folder assignment and session
+stay available. An opted-in message starts its own turn, so the workspace
+choice cannot apply to a message that steers it. For example, an incident
+plugin can collect evidence after a checkout expires.
+
+Read `errorCode` on the message's local work row for path-free startup
+failures. `assigned-folder-unavailable` means the host could not verify the
+assigned folder. `fallback-workspace-unavailable` means it could not verify
+the agent workspace. `folder-fallback-target-changed` means admission selected
+a different session. `fallback-session-unavailable` means the opted-in turn
+could not start. When the marker is absent, leave actions that require this
+option pending or show the operator how to restore the assigned folder.
+
 ### Customize a thread-title gutter mark
 
 On hosts with `ctx.conversation.registerGutterMark`, a plugin can supply a kind

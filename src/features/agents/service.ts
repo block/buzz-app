@@ -233,6 +233,12 @@ import { channelTabs } from "../../bundled/channels/useChannelTabState";
 import type { RelayData } from "../relay/service";
 import type { RelaySession } from "../relay/session";
 import { replyInvocationIntents } from "../relay/messages";
+import {
+  addressesFallbackAgent,
+  folderFallbackAdmissions,
+  saveFolderFallback,
+  type MissingFolderFallback,
+} from "./turn-folder-fallback";
 import { INVOCATION_INTENT_VERSION } from "../relay/contracts";
 import { parseSlug, type AttentionObject } from "./attention";
 import type { ClassifierAvailability } from "./attention-objects";
@@ -8513,6 +8519,7 @@ export class AgentsService extends Service implements Agents {
           () => replyInvocationIntents.delete(live.session),
           { once: true },
         );
+        if (this.native) this.bindFolderFallback(live);
       }
     }
     // Disconnecting stops its agents even when no binding changed.
@@ -8523,6 +8530,47 @@ export class AgentsService extends Service implements Agents {
       this.refreshCore(origin);
       void this.startConfig(origin, entry.binding);
     }
+  }
+
+  private bindFolderFallback(live: {
+    viewer: string;
+    scope: string;
+    session: RelaySession;
+    controller: AbortController;
+  }) {
+    const { signal } = live.controller;
+    folderFallbackAdmissions.set(
+      live.session,
+      (event, target: MissingFolderFallback) => {
+        const agent = this.agent(target.agent);
+        const type = this.types().find((kind) => kind.key === agent?.type);
+        if (
+          signal.aborted ||
+          !agent ||
+          !this.liveMember(target.agent) ||
+          agent.owner !== live.viewer ||
+          event.pubkey !== live.viewer ||
+          this.relay(target.agent)?.snapshot().session !== live.session ||
+          !type?.turnFolderFallback ||
+          type.remote ||
+          this.executionBinding(target.agent) ||
+          !addressesFallbackAgent(event, target)
+        )
+          throw new Error("The agent's local folder fallback is unavailable");
+        return () =>
+          saveFolderFallback(
+            executionStorage(this.storage),
+            live.scope,
+            event,
+            target,
+          );
+      },
+    );
+    signal.addEventListener(
+      "abort",
+      () => folderFallbackAdmissions.delete(live.session),
+      { once: true },
+    );
   }
 
   /** Brings up the community's config channels when config sync is on and

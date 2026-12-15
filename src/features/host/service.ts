@@ -1112,6 +1112,19 @@ export class HostService extends Service implements Host, HostFileWrites {
     }).catch(rethrow);
   }
 
+  /** A canonical directory or null for confirmed absence. All other failures reject. */
+  async probeDirectory(path: string): Promise<string | null> {
+    const owner = this.ctx.pluginOwner;
+    if (!owner || !isBundledOwner(owner) || !isTauri())
+      throw new Error("Files require an installed desktop plugin");
+    return invoke<string | null>("plugin_host_resolve_directory", {
+      id: owner.id,
+      revision: owner.revision,
+      path,
+      probe: true,
+    }).catch(rethrow);
+  }
+
   async repositoryFolders(
     binding: SoloRegionBinding,
     signal: AbortSignal,

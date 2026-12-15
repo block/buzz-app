@@ -5880,6 +5880,7 @@ it("stops the rest of a usage read when one conversation fails", async () => {
 });
 
 it("runs a turn on a session signed in as the agent itself", async () => {
+  const ready = deferred<void>();
   const own = {
     snapshot: () => ({
       status: "ready",
@@ -5896,15 +5897,23 @@ it("runs a turn on a session signed in as the agent itself", async () => {
     undefined,
     undefined,
     undefined,
-    (agent, signal, channelId, what) =>
-      readyAgentReads(
+    async (agent, signal, channelId, what) => {
+      await ready.promise;
+      return readyAgentReads(
         own,
         { ...agent, relay: "wss://agent.example" },
         signal,
         channelId,
         what,
-      ),
+      );
+    },
   );
-  await f.deliver({ type: "mention", event: message("3", "@Pi hi") }).run;
+  const turn = f.deliver({ type: "mention", event: message("3", "@Pi hi") });
+  for (let tick = 0; tick < 10; tick += 1)
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  // No turn starts until the agent's own session is ready.
+  expect(f.host.requests("deliver")).toHaveLength(0);
+  ready.resolve();
+  await turn.run;
   expect(f.host.requests("deliver")).toHaveLength(1);
 });

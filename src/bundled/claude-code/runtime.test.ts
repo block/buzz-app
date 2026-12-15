@@ -6804,6 +6804,8 @@ it("starts the next turn in a new process when the agent's MCP list changes", as
 
 it("runs a workflow turn on a session signed in as the agent itself", async () => {
   const signer = keypair();
+  let open!: () => void;
+  const ready = new Promise<void>((resolve) => (open = resolve));
   const own = {
     snapshot: () => ({
       status: "ready",
@@ -6815,17 +6817,19 @@ it("runs a workflow turn on a session signed in as the agent itself", async () =
     subscribe: () => () => {},
   } as unknown as RelayData;
   const f = setup([], {
-    readyReads: (
+    readyReads: async (
       agent: Readonly<{ owner: string; pubkey: string }>,
       signal: AbortSignal,
       channelId?: string,
-    ) =>
-      readyAgentReads(
+    ) => {
+      await ready;
+      return readyAgentReads(
         own,
         { ...agent, relay: "wss://agent.example" },
         signal,
         channelId,
-      ),
+      );
+    },
   });
   const event = eventDto(
     signed(signer, {
@@ -6840,7 +6844,12 @@ it("runs a workflow turn on a session signed in as the agent itself", async () =
       ],
     }),
   ) as RelayEvent;
-  await f.deliver({ type: "mention", event });
+  const turn = f.deliver({ type: "mention", event });
+  await flush(10);
+  // No turn starts until the agent's own session is ready.
+  expect(f.claudes().some((process) => process.prompts.length)).toBe(false);
+  open();
+  await turn;
   await flush(10);
   expect(f.claudes().some((process) => process.prompts.length)).toBe(true);
 });

@@ -15797,6 +15797,7 @@ it("lists the owner's servers for Settings as a launch reads them, keeping the n
 
 it("runs a workflow turn on a session signed in as the agent itself", async () => {
   const relay = keypair();
+  const ready = deferred<void>();
   const own = {
     snapshot: () => ({
       ...f.snapshot,
@@ -15817,13 +15818,15 @@ it("runs a workflow turn on a session signed in as the agent itself", async () =
     undefined,
     undefined,
     undefined,
-    (agent, signal, channelId) =>
-      readyAgentReads(
+    async (agent, signal, channelId) => {
+      await ready.promise;
+      return readyAgentReads(
         own,
         { ...agent, relay: "wss://relay.example" },
         signal,
         channelId,
-      ),
+      );
+    },
   );
   // Only the agent's own session carries the workflow's signer.
   Object.assign(f.snapshot, {
@@ -15845,7 +15848,13 @@ it("runs a workflow turn on a session signed in as the agent itself", async () =
       ],
     }),
   );
-  await f.runtime.run({ ...ask, trigger: { type: "mention", event } });
+  const run = f.runtime.run({ ...ask, trigger: { type: "mention", event } });
+  for (let tick = 0; tick < 10; tick += 1)
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  // No turn starts until the agent's own session is ready.
+  expect(f.starts()).toHaveLength(0);
+  ready.resolve();
+  await run;
   await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
   await f.complete();
 });

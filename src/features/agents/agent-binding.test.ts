@@ -532,14 +532,16 @@ it("loads attention stored on the relay through its own connection, and runs its
     expect.anything(),
   );
   expect(f.service.find(bot)?.attention["interest/pr"]).toBeDefined();
-  // An owner's edit is never signed through the agent's connection.
+  // An owner's edit is never signed through the agent's connection, even
+  // while the owner's own session is away.
+  f.connect(false);
   await expect(
     f.service.save(bot, {
       attention: {
         "interest/other": { type: "interest", instructions: "Also." },
       },
     }),
-  ).rejects.toThrow();
+  ).rejects.toThrow("Only the owner's session can save the owner's attention");
   expect(signed).not.toHaveBeenCalled();
 });
 
@@ -634,14 +636,46 @@ it("stops an agent whose own relay moves to another session or identity", async 
 it("tears down a replaced connection, and its stale stop leaves the new one", async () => {
   const f = await setup({
     identities: agents.slice(0, 1).map((a) => ({ ...a })),
+    extend: ({ native }) =>
+      Object.assign(native, {
+        decodeControl: vi.fn(),
+        answerControl: vi.fn(),
+      }),
   });
   await vi.waitFor(() => expect(f.service.snapshot().running).toHaveLength(1));
   const first = own(bot);
-  const attend = vi.spyOn(first.session, "attend");
+  // Each subscription the replaced connection made is stopped once.
+  const unattends: ReturnType<typeof vi.fn>[] = [];
+  const attend = first.session.attend.bind(first.session);
+  Object.assign(first.session, {
+    attend: (...args: Parameters<typeof attend>) => {
+      const unattend = vi.fn(attend(...args));
+      unattends.push(unattend);
+      return unattend;
+    },
+  });
+  const uncontrol = vi.fn();
+  Object.assign(first.session, { controlAgents: () => uncontrol });
   const stopFirst = connectAgent(
     f.service,
     { key: bot, owner: viewer, pubkey: bot },
     first,
+  );
+  await f.service.save(bot, {
+    attentionEnabled: true,
+    attention: {
+      "watch/plaza": {
+        type: "event",
+        interest_id: "default",
+        enabled: true,
+        since: 1,
+        channels: [plaza],
+        kinds: [9],
+      },
+    },
+  });
+  await vi.waitFor(() =>
+    expect([...first.fake.attended].flat()).toContain(plaza),
   );
   const second = own(bot);
   connectAgent(f.service, { key: bot, owner: viewer, pubkey: bot }, second);
@@ -654,7 +688,9 @@ it("tears down a replaced connection, and its stale stop leaves the new one", as
   expect(f.run).not.toHaveBeenCalled();
   second.fake.emit(mention("live"));
   await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
-  for (const { value } of attend.mock.results) expect(value).toBeDefined();
+  expect(unattends.length).toBeGreaterThan(0);
+  for (const unattend of unattends) expect(unattend).toHaveBeenCalledTimes(1);
+  expect(uncontrol).toHaveBeenCalledTimes(1);
 });
 
 /** Runs one tool operation of the agent on its own connection, holding it

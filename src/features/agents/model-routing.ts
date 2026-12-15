@@ -175,9 +175,11 @@ export async function resolveModelRoute(
       // As every owner-facing view of an agent's conversations checks.
       ownerReadable: () =>
         !!channelId &&
-        ownerReads(deps.relay(agent.key), agent.pubkey)?.ownerReadable(
-          channelId,
-        ) === true,
+        ownerReads(
+          deps.relay(agent.key),
+          agent.pubkey,
+          agent.owner,
+        )?.ownerReadable(channelId) === true,
     });
     const { key } = where;
     return key

@@ -264,7 +264,7 @@ export function readyAgentReads(
         )?.channelType
       )
         return own(channelId) ?? pending;
-      return ownerReads(relay, agent.pubkey);
+      return ownerReads(relay, agent.pubkey, agent.owner);
     }
     if (
       snapshot.status === "connecting" ||

@@ -208,3 +208,130 @@ it("releases a failed setup and preserves JSON encoding failures", async () => {
   });
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it.each([
+  { stopAt: 400, elapsedMs: 400, expired: false },
+  { stopAt: 1400, elapsedMs: 1000, expired: true },
+])(
+  "returns the held window when collected at $stopAt ms",
+  async ({ stopAt, elapsedMs, expired }) => {
+    let tool!: AddedTool;
+    const lifetime = new AbortController();
+    registerPerformanceTool(
+      {
+        addTool: (value) => {
+          tool = value;
+        },
+        subscribe: () => () => {},
+      },
+      lifetime.signal,
+    );
+    const call = async (
+      args: Record<string, unknown>,
+      pubkey = "test-caller",
+    ) =>
+      JSON.parse(
+        (await tool.call({ pubkey } as BuzzClient, {}, args)) as string,
+      );
+
+    try {
+      await expect(call({ ledger_hold_ms: 600001 })).rejects.toThrow(
+        "ledger_hold_ms",
+      );
+      const start = call({ duration_ms: 1000, ledger_hold_ms: 1000 });
+      runtimePerformance.tally("work", "items", 100);
+      await vi.advanceTimersByTimeAsync(1000);
+      const initial = await start;
+      const id = initial.nextHold.id;
+      expect(initial.tallies).toEqual({ work: { items: 100 } });
+      await expect(call({})).rejects.toThrow("ledger_hold_id");
+      await expect(
+        call({ ledger_hold_id: id }, "other-caller"),
+      ).rejects.toThrow("ledger_hold_id");
+      await expect(call({ ledger_hold_id: "wrong" })).rejects.toThrow(
+        "ledger_hold_id",
+      );
+
+      const outer = runtimePerformance.begin("work");
+      await vi.advanceTimersByTimeAsync(10);
+      const inner = runtimePerformance.begin("work");
+      await vi.advanceTimersByTimeAsync(20);
+      runtimePerformance.end(inner);
+      const child = runtimePerformance.begin("child");
+      await vi.advanceTimersByTimeAsync(15);
+      runtimePerformance.end(child);
+      runtimePerformance.end(outer);
+      runtimePerformance.tally("work", "items", 2);
+      runtimePerformance.tally("work", "items");
+      runtimePerformance.tallyMax("work", "largest", 8);
+      runtimePerformance.tallyMax("work", "largest", 6);
+
+      await vi.advanceTimersByTimeAsync(stopAt - 45);
+      await expect(
+        call({ ledger_hold_id: id }, "other-caller"),
+      ).rejects.toThrow("ledger_hold_id");
+      const report = await call({ ledger_hold_id: id });
+      expect(report).toMatchObject({
+        elapsedMs,
+        sessionId: initial.sessionId,
+        pageStartedAt: initial.pageStartedAt,
+        hold: { id, requestedMs: 1000, expired },
+        timeLedger: {
+          valid: true,
+          outermost: { count: 1, totalMs: 45, maxMs: 45 },
+          groups: {
+            work: {
+              count: 1,
+              totalMs: 45,
+              selfMs: 30,
+              maxSelfMs: 20,
+              nested: 1,
+            },
+            child: { count: 1, totalMs: 15, selfMs: 15 },
+          },
+          open: 0,
+          abandoned: 0,
+        },
+        tallies: { work: { items: 3, largest: 8 } },
+      });
+      expect(Date.parse(report.endedAt) - Date.parse(report.startedAt)).toBe(
+        elapsedMs,
+      );
+      expect(JSON.stringify(report)).not.toContain("test-caller");
+      await expect(call({ ledger_hold_id: id })).rejects.toThrow(
+        "No ledger hold",
+      );
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      lifetime.abort();
+    }
+  },
+);
+
+it("reports unfinished spans and discards a hold when the plugin stops", async () => {
+  const metrics = createRuntimePerformance();
+  const lifetime = new AbortController();
+  const subscribe = () => () => {};
+  const pending = metrics.capture(1000, subscribe, [lifetime.signal], {
+    hold: { ms: 600000, lifetime: lifetime.signal },
+  });
+  const parent = metrics.begin("parent");
+  metrics.begin("child");
+  metrics.end(parent);
+  const unfinished = metrics.begin("unfinished");
+  await vi.advanceTimersByTimeAsync(1000);
+  const report = await pending;
+  expect(report.timeLedger).toMatchObject({
+    valid: false,
+    open: 1,
+    abandoned: 1,
+  });
+  metrics.end(unfinished);
+  expect(metrics.begin("held")).toBeDefined();
+  lifetime.abort();
+  expect(vi.getTimerCount()).toBe(0);
+  expect(metrics.begin("idle")).toBeUndefined();
+  expect(() =>
+    metrics.capture(1000, subscribe, [], { holdId: report.nextHold?.id ?? "" }),
+  ).toThrow("No ledger hold");
+});

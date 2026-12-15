@@ -606,6 +606,7 @@ it("refuses a connection not signed in as the agent, in its own partition", asyn
       },
     ],
     [{ ...agent, owner: bot }, mine],
+    [{ ...agent, key: sibling }, mine],
   ] as const)
     expect(() => connectAgent(f.service, who, live)).toThrow(
       "must be signed in as it",
@@ -633,6 +634,7 @@ it("stops an agent whose own relay moves to another session or identity", async 
   for (const move of [
     (mine: ReturnType<typeof own>) => mine.fake.connect(true),
     (mine: ReturnType<typeof own>) => mine.fake.signIn(sibling),
+    (mine: ReturnType<typeof own>) => mine.fake.signIn(bot),
   ]) {
     const mine = own(bot);
     const stop = connectAgent(

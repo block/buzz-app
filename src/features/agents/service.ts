@@ -3703,9 +3703,11 @@ export class AgentsService extends Service implements Agents {
   };
   /** The agent's reads through its connection. */
   private readsOf(key: AgentKey) {
-    if (!this.own) return ownerReads(this.relay(key), pubkeyOf(key));
     const agent = this.agent(key);
-    return agent && this.connectionOf(agent)?.reads();
+    if (!agent) return undefined;
+    if (!this.own)
+      return ownerReads(this.relayOf(agent), pubkeyOf(key), agent.owner);
+    return this.connectionOf(agent)?.reads();
   }
   private readonly inboxes = new WeakMap<object, Map<AgentKey, AgentInbox>>();
   private inbox(key: AgentKey) {
@@ -8459,6 +8461,7 @@ export class AgentsService extends Service implements Agents {
   #connectAgent(agent: OwnAgent, live: OwnLive) {
     const snapshot = live.relay.snapshot();
     if (
+      pubkeyOf(agent.key) !== agent.pubkey ||
       snapshot.session !== live.session ||
       snapshot.viewer !== agent.pubkey ||
       snapshot.origin !== live.origin ||

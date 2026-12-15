@@ -1838,6 +1838,7 @@ export function subscribeRelayTraffic(
       data: unknown[];
       bytes: number;
       receivedAt: number;
+      queuedAt?: number;
       done: () => void;
     }[] = [];
     // Frames before `head` are delivered; the queue is `incoming.slice(head)`.
@@ -1873,6 +1874,24 @@ export function subscribeRelayTraffic(
           runtimePerformance.tally("relay.intake", "frames", batch.length);
           const preparing = runtimePerformance.begin("relay.prepare");
           try {
+            if (preparing) {
+              const dequeuedAt = performance.now();
+              let samples = 0;
+              let totalMs = 0;
+              let maxMs = 0;
+              for (const { queuedAt } of batch) {
+                if (queuedAt === undefined) continue;
+                const waitMs = dequeuedAt - queuedAt;
+                samples++;
+                totalMs += waitMs;
+                maxMs = Math.max(maxMs, waitMs);
+              }
+              if (samples) {
+                runtimePerformance.tally("relay.queueWait", "samples", samples);
+                runtimePerformance.tally("relay.queueWait", "totalMs", totalMs);
+                runtimePerformance.tallyMax("relay.queueWait", "maxMs", maxMs);
+              }
+            }
             for (const { data } of batch) {
               if (data[0] !== "EVENT" || !active(data)) continue;
               try {
@@ -2126,7 +2145,14 @@ export function subscribeRelayTraffic(
         let queued: Promise<void>;
         try {
           queued = new Promise<void>((done) => {
-            incoming.push({ data, bytes, receivedAt: heardAt, done });
+            const entry: (typeof incoming)[number] = {
+              data,
+              bytes,
+              receivedAt: heardAt,
+              done,
+            };
+            if (frame) entry.queuedAt = performance.now();
+            incoming.push(entry);
             incomingBytes += bytes;
             pendingSince ??= heardAt;
             runtimePerformance.tally("relay.intake", "queued");

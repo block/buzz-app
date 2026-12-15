@@ -219,7 +219,6 @@ export function createRuntimePerformance() {
             "storage.agentMessageDelivery",
             "storage.agentSessionUsage",
             "storage.soloModelPicks",
-            "relay.queueWait",
             "relay.transport",
           ],
           unsupported: [

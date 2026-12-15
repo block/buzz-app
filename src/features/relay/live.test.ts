@@ -258,9 +258,8 @@ describe("native live verification", () => {
         "view.thread": { count: 1 },
         "view.listeners": { count: 1 },
       });
-      expect(after.missing).toEqual(
-        expect.arrayContaining(["relay.queueWait", "relay.transport"]),
-      );
+      expect(after.missing).toContain("relay.transport");
+      expect(after.missing).not.toContain("relay.queueWait");
       expect(after.missing).not.toContain("relay.apply");
       expect(after.tallies["view.observed"]).toMatchObject({
         events: 1,
@@ -319,6 +318,65 @@ describe("native live verification", () => {
       lifetime.abort();
       host.release();
       owner.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("measures stamped frames at batch drain and skips the clock when recording is off", async () => {
+    vi.useFakeTimers({
+      toFake: [
+        "setTimeout",
+        "clearTimeout",
+        "setInterval",
+        "clearInterval",
+        "performance",
+      ],
+    });
+    vi.stubGlobal(
+      "document",
+      Object.assign(new EventTarget(), { hidden: false }),
+    );
+    const lifetime = new AbortController();
+    const h = setup(["a"]);
+    const clock = vi.spyOn(performance, "now");
+    try {
+      await h.first.auth();
+      const route = channelRequest(h.first);
+      const eose = ["EOSE", route[1]];
+      await h.first.receive(eose);
+
+      clock.mockClear();
+      await h.first.receive(eose);
+      expect(clock).not.toHaveBeenCalled();
+
+      // All three frames share the same drain. Only two were queued during capture.
+      const unstamped = h.first.receive(eose);
+      const capture = runtimePerformance.capture(1000, () => () => {}, [
+        lifetime.signal,
+      ]);
+      void capture.catch(() => {});
+      const first = h.first.receive(eose);
+      vi.advanceTimersByTime(10);
+      const second = h.first.receive(eose);
+      vi.advanceTimersByTime(20);
+      await Promise.all([unstamped, first, second]);
+      vi.advanceTimersByTime(970);
+
+      const report = await capture;
+      expect(report.tallies["relay.intake"]).toEqual({
+        queued: 2,
+        batches: 1,
+        frames: 3,
+      });
+      expect(report.tallies["relay.queueWait"]).toEqual({
+        samples: 2,
+        totalMs: 50,
+        maxMs: 30,
+      });
+    } finally {
+      clock.mockRestore();
+      lifetime.abort();
+      h.owner.dispose();
       vi.unstubAllGlobals();
     }
   });

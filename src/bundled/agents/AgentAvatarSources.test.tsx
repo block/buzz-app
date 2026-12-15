@@ -610,6 +610,26 @@ it("leaves focus where the user moved it when a retired pick disables the contro
   expect(document.activeElement).toBe(document.body);
 });
 
+it.each(["the page", "the dialog"] as const)(
+  "returns focus to the tab when a click on the focused control disables it after WebKit moved focus to %s",
+  async (to) => {
+    const { user } = setup();
+    await user.click(screen.getByRole("tab", { name: "Faces" }));
+    await user.click(screen.getByRole("button", { name: /Red face/ }));
+    const back = screen.getByRole("button", { name: "Back to picks" });
+    act(() => back.focus());
+    // WebKit, on mouse-down, moves focus off a button before its click.
+    fireEvent.pointerDown(back);
+    act(() =>
+      to === "the page" ? back.blur() : screen.getByRole("dialog").focus(),
+    );
+    expect(back).not.toHaveFocus();
+    fireEvent.click(back);
+    expect(back).toBeDisabled();
+    expect(screen.getByRole("tab", { name: "Faces" })).toHaveFocus();
+  },
+);
+
 it("draws a pick again when it is chosen again while a render older than an upload's offer runs", async () => {
   const { user, setDraw } = setup();
   const draws = [later(), later()];
@@ -1144,7 +1164,7 @@ it("moves focus to the selected tab when a source goes while its still offer has
 });
 
 it("moves focus to the selected tab when a failed upload removes Cancel upload", async () => {
-  const { user } = setup();
+  const { user, setSources } = setup();
   const sending = later();
   vi.mocked(uploadAvatar).mockReturnValueOnce(
     sending.promise as Promise<string>,
@@ -1154,6 +1174,11 @@ it("moves focus to the selected tab when a failed upload removes Cancel upload",
     new File(["image"], "image.png", { type: "image/png" }),
   );
   const cancel = await screen.findByRole("button", { name: "Cancel upload" });
+  // A control the upload doesn't own goes to the selected tab, not Cancel.
+  act(() => screen.getByRole("tab", { name: "Faces" }).focus());
+  blurOnRemoval();
+  setSources([]);
+  expect(screen.getByRole("tab", { name: "Upload image" })).toHaveFocus();
   act(() => cancel.focus());
   sending.reject(new Error("Upload failed"));
   expect(await screen.findByRole("alert")).toHaveTextContent("Upload failed");

@@ -298,7 +298,16 @@ test("a cancelled newer upload leaves the retired pick's offer to take again", a
     page.getByRole("button", { name: "Use still from upload" }),
   ).toBeEnabled();
   await expect(page.getByRole("button", { name: /^Use still/ })).toHaveCount(1);
-  await page.getByRole("button", { name: "Use still from upload" }).click();
+  // A click that leaves the offer unfocused, as in WebKit, still hands focus
+  // on to Cancel upload.
+  const offer = page.getByRole("button", { name: "Use still from upload" });
+  await offer.evaluate((button) =>
+    button.addEventListener("mousedown", (event) => event.preventDefault()),
+  );
+  await offer.click();
+  await expect(
+    page.getByRole("button", { name: "Cancel upload" }),
+  ).toBeFocused();
   await page.getByRole("button", { name: "Cancel upload" }).click();
   // Focus moves to the upload tab, never to the page.
   await expect(

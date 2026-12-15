@@ -454,33 +454,55 @@ export function AgentAvatarPicker({
   const live = () => (liveSources ?? (() => sourcesRef.current))();
   const tabList = useRef<HTMLDivElement>(null);
   const lastFocus = useRef<Element | null>(null);
+  // The control was pressed, so it counts as focused wherever focus went:
+  // WebKit moves focus off a pressed button before its click.
+  const pressed = useRef(false);
+  // A press on the focused control is under way, from pointerdown to its
+  // click; focus changes during it are the browser's, not the user's.
+  const pressing = useRef(false);
+  // The upload's still offer, whose focus follows to Cancel upload.
+  const uploadOffer = useRef<Element | null>(null);
   const noteFocus = (event: React.FocusEvent) => {
     // A focus handler below may already have moved focus on.
     if (
+      !pressing.current &&
       event.target instanceof Element &&
       event.target === document.activeElement
-    )
+    ) {
       lastFocus.current = event.target;
+      pressed.current = false;
+    }
   };
   // Any focus or press forgets the control, before any handler can stop it:
   // the card's own focus handler, which runs after, notes the new one. So a
   // control removed with no blur React saw is never restored after the user
-  // moved on. A press on the control itself keeps it: no focus event follows.
+  // moved on. A press on the control itself keeps it.
   useEffect(() => {
     const forget = (event: Event) => {
-      if (
-        event.type === "pointerdown" &&
-        event.target instanceof Node &&
-        lastFocus.current?.contains(event.target)
-      )
-        return;
+      if (event.type === "pointerdown") {
+        pressing.current =
+          event.target instanceof Node &&
+          !!lastFocus.current?.contains(event.target);
+        if (pressing.current) {
+          pressed.current = true;
+          return;
+        }
+      } else if (pressing.current) return;
       lastFocus.current = null;
+      pressed.current = false;
+    };
+    const release = () => {
+      pressing.current = false;
     };
     document.addEventListener("focusin", forget, true);
     document.addEventListener("pointerdown", forget, true);
+    document.addEventListener("click", release, true);
+    document.addEventListener("keydown", release, true);
     return () => {
       document.removeEventListener("focusin", forget, true);
       document.removeEventListener("pointerdown", forget, true);
+      document.removeEventListener("click", release, true);
+      document.removeEventListener("keydown", release, true);
     };
   }, []);
   // Focus the user moves away from a control that stays usable is theirs to
@@ -491,6 +513,7 @@ export function AgentAvatarPicker({
   const dropFocus = (event: { target: EventTarget | null }) => {
     const left = event.target;
     if (
+      !pressing.current &&
       left instanceof Element &&
       left === lastFocus.current &&
       left.isConnected &&
@@ -518,21 +541,25 @@ export function AgentAvatarPicker({
       }
     }
     // Focus on a tab or control that went away or turned disabled returns to
-    // Cancel upload while an upload runs, else the selected tab, as when a
-    // retired render clears the pick its source's controls showed. React may
-    // reuse the focused button as a disabled one, and a browser then drops
-    // focus to the page.
+    // the selected tab, as when a retired render clears the pick its source's
+    // controls showed; the upload's still offer hands it to Cancel upload
+    // while the upload runs. React may reuse the focused button as a disabled
+    // one, and a browser then drops focus to the page.
     const focused = lastFocus.current;
     const active = document.activeElement;
     if (
       !focused ||
       (focused.isConnected && !focused.matches(":disabled")) ||
-      (active && active !== document.body && active !== focused)
+      (!pressed.current &&
+        active &&
+        active !== document.body &&
+        active !== focused)
     )
       return;
     lastFocus.current = null;
+    pressed.current = false;
     (
-      cancelUploadButton.current ??
+      (focused === uploadOffer.current ? cancelUploadButton.current : null) ??
       tabList.current?.querySelector<HTMLElement>(
         '[role="tab"][aria-selected="true"]',
       ) ??
@@ -1836,7 +1863,8 @@ export function AgentAvatarPicker({
               // The offer goes with the upload: focus that was on it follows,
               // to Cancel upload, then the selected tab. A click in WebKit
               // leaves a button unfocused, so the press counts as focus.
-              lastFocus.current = event.currentTarget;
+              lastFocus.current = uploadOffer.current = event.currentTarget;
+              pressed.current = true;
               newerUploads.current += 1;
               retireKeptStills();
               void upload(error.still, true);

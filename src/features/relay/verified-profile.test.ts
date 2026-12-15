@@ -21,6 +21,7 @@ function projection(
   subject = alice.pubkey,
   extra: string[][] = [],
   name = "Alice",
+  username = "alice",
 ) {
   return eventDto(
     signed(relay, {
@@ -32,7 +33,7 @@ function projection(
         ["p", subject],
         ["active", "true"],
         ["display_name", name],
-        ["username", "alice"],
+        ["username", username],
         ["issuer_label", "Example"],
         ["verified_at", String(at)],
         ...extra,
@@ -1121,8 +1122,20 @@ it("notifies when ensure evicts a subject, not when it only adds one", async () 
   }
 });
 
-it("keeps a subscribed verified name through unrelated reads without freezing revocation", async () => {
+it.each([
+  ["username", "Bob"],
+  ["full-name", "Bob Example"],
+] as const)(
+  "keeps a subscribed or DM partner's verified name (%s) through unrelated reads without freezing revocation",
+  keepsVerifiedNames,
+);
+async function keepsVerifiedNames(
+  preference: "username" | "full-name",
+  label: string,
+) {
   const { createProfileDirectory } = await import("./profile-directory");
+  const { setNamePreference } = await import("../profiles/name-preference");
+  setNamePreference(preference);
   const { selectProfiles } = await import("./profile-selection");
   const { profile } = await import("./testing");
   const subscriptions: {
@@ -1148,26 +1161,34 @@ it("keeps a subscribed verified name through unrelated reads without freezing re
   const selection = selectProfiles(directory.queries, [alice.pubkey]);
   const stop = selection.subscribe(() => {});
   try {
+    // Bob is a DM partner: the sidebar names him without observing him.
+    directory.protect([bob.pubkey]);
     directory.accept([
       profile(alice, {
         name: "Public Alice",
         picture: "https://example.org/alice.png",
       }),
+      profile(bob, { name: "Public Bob" }),
     ]);
-    await directory.ensure([alice.pubkey]);
+    await directory.ensure([alice.pubkey, bob.pubkey]);
     const first = subscriptions[0];
     assert(first);
     first.sink.event(projection());
+    first.sink.event(
+      projection(10, bob.pubkey, [["full_name", "Bob Example"]], "Bob", "bob"),
+    );
     first.sink.eose();
     await tick();
     const shown = selection.snapshot().get(alice.pubkey);
     expect(shown?.verified?.displayName).toBe("Alice");
+    expect(directory.queries.snapshot().get(bob.pubkey)?.name).toBe(label);
     await directory.ensure(
       Array.from({ length: 1024 }, (_, i) => i.toString(16).padStart(64, "0")),
       "background",
     );
     await tick();
     expect(selection.snapshot().get(alice.pubkey)).toBe(shown);
+    expect(directory.queries.snapshot().get(bob.pubkey)?.name).toBe(label);
     expect(directory.queries.verifiedHeld?.(alice.pubkey)).toBe(true);
     const active = subscriptions.find(
       (entry) => !entry.stopped && entry.subjects.includes(alice.pubkey),
@@ -1184,8 +1205,9 @@ it("keeps a subscribed verified name through unrelated reads without freezing re
   } finally {
     stop();
     directory.dispose();
+    setNamePreference("username");
   }
-});
+}
 
 it("keeps kind-0 enrichment retryable after a verified-only profile loads", async () => {
   const { createProfileDirectory } = await import("./profile-directory");

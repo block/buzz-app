@@ -111,6 +111,8 @@ export type {
   SidebarRowSortMode,
   SidebarRowSortModifier,
   SidebarRowContribution,
+  SidebarRowMenuGroup,
+  SidebarRowMenuItem,
   SidebarRows,
 } from "../features/channel-navigation/sidebar-rows-service";
 export type {
@@ -192,6 +194,9 @@ export type {
   ComposerCaptureProps,
   AttachmentRenderer,
   AttachmentRendererProps,
+  FileCardAction,
+  FileCardComponent,
+  FileCardProps,
   ComposerToolProps,
   ComposerTool,
   InlineContent,
@@ -392,6 +397,11 @@ export type {
 } from "../features/federated-identity/service";
 
 export type { AddedTool } from "../buzz-mcp/session-tools";
+export type {
+  AgentMessageDelivery,
+  AgentMessageReceipt,
+  QueueAgentMessage,
+} from "../features/agents/message-delivery";
 export type {
   BuzzClient,
   Media,

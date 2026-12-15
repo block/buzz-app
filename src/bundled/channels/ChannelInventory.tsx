@@ -492,7 +492,7 @@ function NewChatDraftItem(
     />
   );
   return tiled ? (
-    <Tooltip content="New chat" hint="dock">
+    <Tooltip content="New chat · Unsent draft" hint="dock">
       {item}
     </Tooltip>
   ) : (

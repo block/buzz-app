@@ -165,7 +165,10 @@ it("hands off reset recovery in order and keeps an active capture through reopen
   vi.mocked(reconcileArtifactCurrent).mockImplementation(
     actual.reconcileArtifactCurrent,
   );
-  const firstCapture = Promise.withResolvers<void>();
+  let releaseFirstCapture = () => {};
+  const firstCapture = new Promise<void>((resolve) => {
+    releaseFirstCapture = resolve;
+  });
   const requests: string[] = [];
   let policy = 0;
   const reader: ArtifactIncrementalReader = {
@@ -182,7 +185,7 @@ it("hands off reset recovery in order and keeps an active capture through reopen
           "policy_changed",
           409,
         );
-      if (name === "first" && policy === 0) await firstCapture.promise;
+      if (name === "first" && policy === 0) await firstCapture;
       signal?.throwIfAborted();
       return {
         startedAt: "2026-10-21T12:00:00Z",
@@ -250,7 +253,7 @@ it("hands off reset recovery in order and keeps an active capture through reopen
   closed.abort();
   first.abort();
   const reopened = open("first");
-  firstCapture.resolve();
+  releaseFirstCapture();
   await vi.advanceTimersByTimeAsync(0);
   expect(requests.slice(5)).toEqual(["next:full"]);
   expect(saved.get("first")).toBe(rawCheckpoint("policy-0"));

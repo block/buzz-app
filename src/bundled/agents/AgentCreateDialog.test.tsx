@@ -737,10 +737,7 @@ it("keeps an oversized animation as a still when the user chooses it", async () 
   expect(uploads[0]?.[0]).toBe(still);
 });
 
-it.each([
-  ["flattens an animated PNG upload to its still", true],
-  ["sends a plain PNG upload as it is", false],
-])("%s", async (_, animated) => {
+const pngBytes = () => {
   const chunk = (type: string, length = 0) => [
     0,
     0,
@@ -749,24 +746,24 @@ it.each([
     ...[...type].map((letter) => letter.charCodeAt(0)),
     ...new Array(length + 4).fill(0),
   ];
-  const png = (frames: boolean) =>
-    new Uint8Array([
-      0x89,
-      0x50,
-      0x4e,
-      0x47,
-      0x0d,
-      0x0a,
-      0x1a,
-      0x0a,
-      ...chunk("IHDR", 13),
-      ...(frames ? chunk("acTL", 8) : []),
-      ...chunk("IDAT", 4),
-      ...chunk("IEND"),
-    ]);
-  const file = new File([png(animated)], "wave.png", { type: "image/png" });
-  const still = new File([png(false)], "avatar.png", { type: "image/png" });
-  vi.mocked(prepareAvatarStill).mockResolvedValueOnce(still);
+  return new Uint8Array([
+    0x89,
+    0x50,
+    0x4e,
+    0x47,
+    0x0d,
+    0x0a,
+    0x1a,
+    0x0a,
+    ...chunk("IHDR", 13),
+    ...chunk("IDAT", 4),
+    ...chunk("IEND"),
+  ]);
+};
+
+// An animated PNG's flattening runs on a real canvas, in the browser tests.
+it("sends a plain PNG upload as it is", async () => {
+  const file = new File([pngBytes()], "wave.png", { type: "image/png" });
   vi.mocked(uploadAvatar).mockResolvedValueOnce("https://a.example/a.png");
   const { dialog, user } = setup([echo], undefined, "https://a.example");
   await user.type(within(dialog).getByLabelText("Name"), "Nova");
@@ -774,13 +771,70 @@ it.each([
     target: { files: [file] },
   });
   await waitFor(() => expect(uploadAvatar).toHaveBeenCalledTimes(1));
-  const sent = animated ? still : file;
-  // The preview and the upload are the same file, with no frames left.
-  expect(vi.mocked(uploadAvatar).mock.calls[0]?.[0]).toBe(sent);
-  expect(URL.createObjectURL).toHaveBeenCalledWith(sent);
-  const bytes = new TextDecoder("latin1").decode(await sent.arrayBuffer());
-  expect(bytes).not.toContain("acTL");
-  expect(prepareAvatarStill).toHaveBeenCalledTimes(animated ? 1 : 0);
+  // The preview and the upload are the same file.
+  expect(vi.mocked(uploadAvatar).mock.calls[0]?.[0]).toBe(file);
+  expect(URL.createObjectURL).toHaveBeenCalledWith(file);
+  expect(prepareAvatarStill).not.toHaveBeenCalled();
+});
+
+it("refuses an oversized PNG before reading it for frames", async () => {
+  const file = new File([pngBytes()], "huge.png", { type: "image/png" });
+  Object.defineProperty(file, "size", { value: 51 * 1024 * 1024 });
+  const slice = vi.spyOn(file, "slice");
+  const { dialog, user } = setup([echo], undefined, "https://a.example");
+  await user.type(within(dialog).getByLabelText("Name"), "Nova");
+  fireEvent.change(within(dialog).getByLabelText("Upload an image"), {
+    target: { files: [file] },
+  });
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+    "Choose an image smaller than 50 MiB.",
+  );
+  expect(slice).not.toHaveBeenCalled();
+  expect(uploadAvatar).not.toHaveBeenCalled();
+  expect(URL.createObjectURL).not.toHaveBeenCalled();
+});
+
+it("keeps the old avatar when a PNG upload is cancelled while it's read", async () => {
+  const { agents, dialog, user } = setup(
+    [echo],
+    undefined,
+    "https://a.example",
+  );
+  await user.type(within(dialog).getByLabelText("Name"), "Nova");
+  const file = new File([pngBytes()], "wave.png", { type: "image/png" });
+  let release!: () => void;
+  const read = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const slice = file.slice.bind(file);
+  vi.spyOn(file, "slice").mockImplementation((...range) => {
+    const part = slice(...range);
+    return Object.assign(part, {
+      arrayBuffer: async () => {
+        await read;
+        return Blob.prototype.arrayBuffer.call(part);
+      },
+    });
+  });
+  fireEvent.change(within(dialog).getByLabelText("Upload an image"), {
+    target: { files: [file] },
+  });
+  await user.click(
+    await within(dialog).findByRole("button", { name: "Cancel upload" }),
+  );
+  await act(async () => {
+    release();
+    await read;
+  });
+  // The cancelled picture never shows or uploads.
+  expect(URL.createObjectURL).not.toHaveBeenCalled();
+  expect(uploadAvatar).not.toHaveBeenCalled();
+  expect(within(dialog).queryByRole("progressbar")).toBeNull();
+  await user.click(createButton());
+  await waitFor(() => expect(agents.create).toHaveBeenCalledOnce());
+  expect(agentAvatars.map(({ url }) => url)).toContain(
+    agents.create.mock.calls[0]?.[0].picture,
+  );
 });
 
 it("can cancel an avatar while its still preview is being prepared", async () => {

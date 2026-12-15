@@ -67,6 +67,12 @@ export function communityMedia(community: string) {
   return (source: string, size?: "small") => mediaUrl(source, proxy, url, size);
 }
 
+/** Refuses an image too large, or too empty, to upload as an avatar. */
+export function checkAvatarUploadSize(file: Blob) {
+  if (!file.size || file.size > 50 * 1024 * 1024)
+    throw new Error("Choose an image smaller than 50 MiB.");
+}
+
 /** Use the existing host upload/preparation contract, never an agent key in React. */
 export async function uploadAvatar(
   file: File,
@@ -76,8 +82,7 @@ export async function uploadAvatar(
 ): Promise<string> {
   if (!/^image\/(png|jpeg|gif|webp|heic|heif)$/.test(file.type))
     throw new Error("Choose a PNG, JPEG, GIF, WebP or HEIC image.");
-  if (!file.size || file.size > 50 * 1024 * 1024)
-    throw new Error("Choose an image smaller than 50 MiB.");
+  checkAvatarUploadSize(file);
   const transport = await connectCommunityTransport(
     communityDestination(community).id,
     signal,
@@ -129,7 +134,8 @@ export const AVATAR_STILL_MAX_BYTES = 380 * 1024;
 // Even incompressible RGBA fits at the last edge: 128 * 128 * 4 bytes.
 const stillEdges = [512, 384, 256, 128];
 
-/** Save an animated GIF, WebP or PNG's default frame as a regular avatar. */
+/** Save an animated image's still as a regular avatar: a GIF or WebP's first
+ * frame, or a PNG's default image, which can differ from its first frame. */
 export async function prepareAvatarStill(
   source: Blob,
   signal: AbortSignal,

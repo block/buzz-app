@@ -123,6 +123,8 @@ export function AgentIdentityDialog({
           <Button
             disabled={pending || avatarBusy}
             onClick={() => {
+              // A source's render still running can't come back after this.
+              avatarRef.current?.stopSources();
               setAvatar({ kind: "image", picture: "" });
               setError("");
             }}

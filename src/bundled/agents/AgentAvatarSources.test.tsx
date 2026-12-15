@@ -28,6 +28,7 @@ import {
 import { AgentIdentityDialog } from "./AgentIdentityDialog";
 import {
   AgentAvatarPicker,
+  type AvatarPrepare,
   type AvatarSelection,
   PICK_WAIT_MS,
 } from "./AgentAvatarPicker";
@@ -262,10 +263,11 @@ it.each(["strip", "fill"] as const)(
     vi.mocked(readAnimatedAvatarImage).mockImplementation(async (file) =>
       file.size > 1024 ? "still-only" : undefined,
     );
+    const failing = later();
     const making = later();
-    vi.mocked(prepareAvatarStill).mockReturnValue(
-      making.promise as Promise<File>,
-    );
+    vi.mocked(prepareAvatarStill)
+      .mockReturnValueOnce(failing.promise as Promise<File>)
+      .mockReturnValue(making.promise as Promise<File>);
     vi.mocked(uploadAvatar).mockResolvedValueOnce(
       "https://images.example/still",
     );
@@ -276,7 +278,20 @@ it.each(["strip", "fill"] as const)(
     await waitFor(() => expect(showing("blue")).not.toBeNull());
     await user.click(screen.getByRole("button", { name: /Red face/ }));
     expect(await screen.findByText(/Too large to animate/)).toBeInTheDocument();
+    // Until the offer is answered there is nothing Save could send.
+    expect(save()).toBeDisabled();
+    // A still that can't be made leaves nothing to show or save, and says so.
     await user.click(screen.getByRole("button", { name: "Use still picture" }));
+    failing.reject(new Error("decode"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/didn't open/);
+    expect(screen.queryByText("Preparing still picture…")).toBeNull();
+    expect(screen.queryByText("Still picture")).toBeNull();
+    expect(save()).toBeDisabled();
+    // Picking it again offers the still again.
+    await user.click(screen.getByRole("button", { name: /Red face/ }));
+    await user.click(
+      await screen.findByRole("button", { name: "Use still picture" }),
+    );
     // While the still is made, nothing passes for it and Save stays off.
     expect(screen.getByText("Preparing still picture…")).toBeInTheDocument();
     expect(showing("blue")).toBeNull();
@@ -316,8 +331,8 @@ it.each(["strip", "fill"] as const)(
   },
 );
 
-it.each(["clearing", "replacing"] as const)(
-  "stops making a still on %s its pick",
+it.each(["cleared", "replaced", "removed with the avatar"] as const)(
+  "stops making a still when its pick is %s",
   async (how) => {
     const { user, setDraw, choose } = setup();
     vi.mocked(readAnimatedAvatarImage).mockImplementation(async (file) =>
@@ -335,8 +350,14 @@ it.each(["clearing", "replacing"] as const)(
       await screen.findByRole("button", { name: "Use still picture" }),
     );
     expect(signal?.aborted).toBe(false);
-    if (how === "clearing") choose(null);
-    else await user.click(screen.getByRole("button", { name: "Blue face" }));
+    if (how === "cleared") choose(null);
+    else if (how === "replaced")
+      await user.click(screen.getByRole("button", { name: "Blue face" }));
+    else {
+      await user.click(screen.getByRole("button", { name: "Remove avatar" }));
+      // Nothing of it comes back on its tab either.
+      await user.click(screen.getByRole("tab", { name: "Faces" }));
+    }
     expect(signal?.aborted).toBe(true);
     expect(screen.queryByText("Preparing still picture…")).toBeNull();
   },
@@ -403,13 +424,20 @@ it("keeps a pick through its source's removal, so Save retries the same bytes", 
   expect(await second?.text()).toBe(await first?.text());
 });
 
-it("shows a failed upload's alert beside a source's still offer", async () => {
+it("shows a failed upload's alert beside a source's still offer, until a newer offer retires it", async () => {
   const { user, setDraw } = setup();
   setDraw(async () => bigWebp());
   vi.mocked(readAnimatedAvatarImage)
     .mockResolvedValueOnce("still-only")
-    .mockResolvedValueOnce(undefined);
-  vi.mocked(uploadAvatar).mockRejectedValueOnce(new Error("Upload failed"));
+    .mockResolvedValueOnce(undefined)
+    .mockResolvedValueOnce("still-only");
+  vi.mocked(prepareAvatarStill).mockResolvedValue(
+    new File(["still"], "avatar.png", { type: "image/png" }),
+  );
+  const sending = later();
+  vi.mocked(uploadAvatar)
+    .mockRejectedValueOnce(new Error("Upload failed"))
+    .mockReturnValueOnce(sending.promise as Promise<string>);
   await user.click(screen.getByRole("tab", { name: "Faces" }));
   await user.click(screen.getByRole("button", { name: /Red face/ }));
   expect(await screen.findByText(/Too large to animate/)).toBeInTheDocument();
@@ -421,6 +449,34 @@ it("shows a failed upload's alert beside a source's still offer", async () => {
   expect(
     screen.getByRole("button", { name: "Use still picture" }),
   ).toBeInTheDocument();
+  // An upload's own offer is newer: only it shows, and taking it shows none.
+  await user.upload(
+    screen.getByLabelText("Upload an image"),
+    new File(["big"], "big.webp", { type: "image/webp" }),
+  );
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "Use still picture" }),
+    ).toBeEnabled(),
+  );
+  expect(
+    screen.getAllByRole("button", { name: "Use still picture" }),
+  ).toHaveLength(1);
+  await user.click(screen.getByRole("button", { name: "Use still picture" }));
+  expect(
+    await screen.findByRole("button", { name: "Cancel upload" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Use still picture" }),
+  ).toBeNull();
+  // The old pick's offer doesn't come back when that upload fails.
+  sending.reject(new Error("Upload failed again"));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Upload failed again",
+  );
+  expect(
+    screen.queryByRole("button", { name: "Use still picture" }),
+  ).toBeNull();
 });
 
 it.each(["pick, then upload", "upload, then pick"] as const)(
@@ -1154,9 +1210,7 @@ it("keeps the attempt's preview when its source goes during the upload", async (
 /** A picker with one source whose picks the test makes, and Save's handle. */
 function pickerHarness(source = faces()) {
   const sources = [source.source];
-  const avatarRef = createRef<{
-    prepare(destination: string | undefined): Promise<string>;
-  }>();
+  const avatarRef = createRef<AvatarPrepare>();
   function Harness({
     community,
     open = true,

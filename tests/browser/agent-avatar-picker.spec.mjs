@@ -1,4 +1,48 @@
+import { crc32, deflateSync } from "node:zlib";
 import { test, expect } from "./source-fixture.mjs";
+
+// A real 4x4 APNG: its default image is red and also its first frame; a
+// second, blue frame follows.
+const apng = () => {
+  const chunk = (type, data) => {
+    const head = Buffer.alloc(8);
+    head.writeUInt32BE(data.length);
+    head.write(type, 4, "latin1");
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), data])));
+    return Buffer.concat([head, data, crc]);
+  };
+  const u32 = (...values) => {
+    const out = Buffer.alloc(values.length * 4);
+    for (const [at, value] of values.entries())
+      out.writeUInt32BE(value, at * 4);
+    return out;
+  };
+  const pixels = (rgb) =>
+    deflateSync(
+      Buffer.concat(
+        Array.from({ length: 4 }, () =>
+          Buffer.from([0, ...Array.from({ length: 4 }, () => rgb).flat()]),
+        ),
+      ),
+    );
+  // sequence, width, height, x, y, then delay 1/10 s, dispose none, blend source.
+  const control = (sequence) =>
+    Buffer.concat([
+      u32(sequence, 4, 4, 0, 0),
+      Buffer.from([0, 1, 0, 10, 0, 0]),
+    ]);
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", Buffer.concat([u32(4, 4), Buffer.from([8, 2, 0, 0, 0])])),
+    chunk("acTL", u32(2, 0)),
+    chunk("fcTL", control(0)),
+    chunk("IDAT", pixels([255, 0, 0])),
+    chunk("fcTL", control(1)),
+    chunk("fdAT", Buffer.concat([u32(2), pixels([0, 0, 255])])),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+};
 
 // Read the saved PNG's decoded pixels; only a real canvas paints the emoji.
 const savedAlpha = async (page) => {
@@ -193,4 +237,49 @@ test("a strip tab keeps focus on its tab after taking the still", async ({
     page.getByRole("img", { name: "Selected avatar" }).locator("img"),
   ).toHaveAttribute("src", /^data:image\/png;base64,/);
   await expect(tab).toBeFocused();
+});
+
+test("uploads an animated PNG as its default image, with no frames left", async ({
+  page,
+}) => {
+  await page.goto("/tests/fixtures/agent-avatar-picker.html");
+  // Keep each upload's bytes as sent to the media host.
+  await page.evaluate(() => {
+    const send = window.fetch;
+    window.sentAvatars = [];
+    window.fetch = async (input, init) => {
+      if (String(input).split("?")[0].endsWith("/upload"))
+        window.sentAvatars.push(
+          Array.from(new Uint8Array(await init.body.arrayBuffer())),
+        );
+      return send(input, init);
+    };
+  });
+  const file = apng();
+  expect(file.includes("acTL")).toBe(true);
+  await page.getByLabel("Upload an image", { exact: true }).setInputFiles({
+    name: "wave.png",
+    mimeType: "image/png",
+    buffer: file,
+  });
+  await expect
+    .poll(() => page.evaluate(() => window.sentAvatars.length))
+    .toBe(1);
+  const sent = Buffer.from(await page.evaluate(() => window.sentAvatars[0]));
+  expect(sent.subarray(1, 4).toString("latin1")).toBe("PNG");
+  expect(sent.includes("acTL")).toBe(false);
+  expect(sent.includes("fdAT")).toBe(false);
+  // What was sent is the red default image, not the blue frame.
+  const pixel = await page.evaluate(async (bytes) => {
+    const bitmap = await createImageBitmap(
+      new Blob([new Uint8Array(bytes)], { type: "image/png" }),
+    );
+    const canvas = document.createElement("canvas");
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    context.drawImage(bitmap, 0, 0);
+    return Array.from(context.getImageData(0, 0, 1, 1).data);
+  }, Array.from(sent));
+  expect(pixel).toEqual([255, 0, 0, 255]);
 });

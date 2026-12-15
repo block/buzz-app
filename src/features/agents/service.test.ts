@@ -17364,7 +17364,9 @@ it("passes over replayed mentions older than an hour", async () => {
 
 it("advances mention progress for an unavailable harness once WebKit recovery settles", async () => {
   vi.useFakeTimers({ now: 1_000_000_000 });
-  onTestFinished(() => vi.useRealTimers());
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   const recovered = vi
     .spyOn(agentState, "agentPageRecovered")
     .mockReturnValue(true);

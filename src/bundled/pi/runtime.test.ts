@@ -86,6 +86,7 @@ function setup(
   canvas?: { content: string; pubkey?: string },
   repositories?: (scope: string | undefined) => string,
   seam?: GatewaySeam,
+  readyReads?: ConstructorParameters<typeof PiRuntime>[10],
 ) {
   let submissions = 0;
   const host = fakeHost({
@@ -172,7 +173,7 @@ function setup(
     undefined,
     storage,
     seam,
-    undefined,
+    readyReads,
     () => relay.snapshot().scope,
   );
   const published: { kind: number; content: string; tags: string[][] }[] = [];
@@ -5852,7 +5853,6 @@ it("stops the rest of a usage read when one conversation fails", async () => {
 });
 
 it("runs a turn on a session signed in as the agent itself", async () => {
-  const f = setup();
   const own = {
     snapshot: () => ({
       status: "ready",
@@ -5863,13 +5863,13 @@ it("runs a turn on a session signed in as the agent itself", async () => {
     }),
     subscribe: () => () => {},
   } as unknown as RelayData;
-  Object.assign(f.runtime, {
-    readyReads: (
-      agent: AgentHandle,
-      signal: AbortSignal,
-      channelId?: string,
-      what?: string,
-    ) =>
+  const f = setup(
+    {},
+    [],
+    undefined,
+    undefined,
+    undefined,
+    (agent, signal, channelId, what) =>
       readyAgentReads(
         own,
         { ...agent, relay: "wss://agent.example" },
@@ -5877,7 +5877,7 @@ it("runs a turn on a session signed in as the agent itself", async () => {
         channelId,
         what,
       ),
-  });
+  );
   await f.deliver({ type: "mention", event: message("3", "@Pi hi") }).run;
   expect(f.host.requests("deliver")).toHaveLength(1);
 });

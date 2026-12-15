@@ -15772,26 +15772,40 @@ it("lists the owner's servers for Settings as a launch reads them, keeping the n
 });
 
 it("runs a workflow turn on a session signed in as the agent itself", async () => {
-  const f = fixture();
   const relay = keypair();
-  Object.assign(f.snapshot, {
-    viewer: pubkey,
-    origin: "https://relay.example",
-    scope: `https://relay.example:${pubkey}`,
-  });
-  f.snapshot.session.workflowAuthority = relay.pubkey;
   const own = {
-    snapshot: () => f.snapshot,
+    snapshot: () => ({
+      ...f.snapshot,
+      session: { ...f.snapshot.session, workflowAuthority: relay.pubkey },
+    }),
     subscribe: () => () => {},
   } as unknown as RelayData;
-  Object.assign(f.runtime, {
-    readyReads: (agent: AgentHandle, signal: AbortSignal, channelId?: string) =>
+  const f = fixture(
+    [],
+    undefined,
+    false,
+    {},
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    (agent, signal, channelId) =>
       readyAgentReads(
         own,
         { ...agent, relay: "wss://relay.example" },
         signal,
         channelId,
       ),
+  );
+  // Only the agent's own session carries the workflow's signer.
+  Object.assign(f.snapshot, {
+    viewer: pubkey,
+    origin: "https://relay.example",
+    scope: `https://relay.example:${pubkey}`,
   });
   const ask = f.delivery("@Codex workflow");
   const event = eventDto(

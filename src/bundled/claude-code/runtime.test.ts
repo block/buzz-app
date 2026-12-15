@@ -6807,7 +6807,7 @@ it("runs a workflow turn on a session signed in as the agent itself", async () =
   const own = {
     snapshot: () => ({
       status: "ready",
-      session: f.session,
+      session: { ...f.session, workflowAuthority: signer.pubkey },
       viewer: self,
       origin: "https://agent.example",
       scope: `https://agent.example:${self}`,
@@ -6815,7 +6815,6 @@ it("runs a workflow turn on a session signed in as the agent itself", async () =
     subscribe: () => () => {},
   } as unknown as RelayData;
   const f = setup([], {
-    workflowAuthority: signer.pubkey,
     readyReads: (
       agent: Readonly<{ owner: string; pubkey: string }>,
       signal: AbortSignal,

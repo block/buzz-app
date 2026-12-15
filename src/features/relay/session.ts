@@ -299,6 +299,9 @@ export function createRelaySession(
     /** Overrides the 30-day read floor, for fixtures on a toy clock. */
     readStateFloor?: () => number;
     deliveryTimeoutMs?: number;
+    /** Overrides how many background reads run at once, for fixtures that
+     * need one to wait behind another. */
+    backgroundReads?: number;
     /** Live evidence for conversations that are not shown reaches subscribers
      * at a fixed rate (`BACKGROUND_MS`) instead of once per event. */
     backgroundLane?: boolean;
@@ -319,7 +322,12 @@ export function createRelaySession(
   }
   const profiling =
     options.profiling ?? transport?.profiling ?? createRelayProfiler();
-  const requests = createRelayReader(transport, { profiling });
+  const requests = createRelayReader(transport, {
+    profiling,
+    ...(options.backgroundReads
+      ? { backgroundReads: options.backgroundReads }
+      : {}),
+  });
   // Finite public consumers have no recovery source. Internal roster, history,
   // catch-up and preference reads keep their existing coordinator and cooldowns.
   // The request scheduler retires in-flight reads on access and cache changes;
@@ -1923,9 +1931,8 @@ export function createRelaySession(
     }, delay);
     timers.add(attendRetry);
   };
-  /** Attendance lookups in order, one at a time: the reader times a read
-   * from when it is queued, so a batch queued behind another background
-   * read would spend its deadline waiting. */
+  /** Attendance lookups in order, one at a time, so a batch never waits in
+   * the reader behind an earlier one. */
   let attendLookups = Promise.resolve();
   /** Reads the metadata of attended channels not known. Only into a ready
    * list: a lookup may extend one, never stand in for initial discovery. A

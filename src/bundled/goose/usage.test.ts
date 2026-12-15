@@ -471,6 +471,22 @@ describe("listing again", () => {
     expect(sent(goose, 1, "_goose/unstable/session/export")).toEqual(["busy"]);
   });
 
+  it("lists from the last listing's end when a shorter period starts after it", async () => {
+    const history = [
+      // Saved to just now, with a reply begun three days ago.
+      saved("busy", hours(72), new Date().toISOString()),
+      ...old,
+    ];
+    const goose = new GooseHistory(
+      fakeSpawn({ home: "/home/test", page: 1, history }),
+    );
+    await read(goose);
+    // Last messaged two days ago, after the listing's end.
+    history.push(saved("late", hours(48)));
+    await read(goose, undefined, Date.now() - 24 * 3_600_000);
+    expect(await read(goose)).toContain("late");
+  });
+
   it("lists the whole period again in a folder its conversations were given since", async () => {
     const goose = fakeSpawn({
       home: "/home/test",

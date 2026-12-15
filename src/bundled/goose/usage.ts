@@ -439,7 +439,11 @@ async function listing(
       startedAt - current.listed.whole < RELIST_ALL_MS
         ? current.listed
         : undefined;
-    const from = prior ? Math.max(since, prior.before - RELIST_MS) : since;
+    // From the last listing's end even when this read wants less, so the
+    // listing it leaves still holds all of the period it claims.
+    const from = prior
+      ? Math.max(prior.since, prior.before - RELIST_MS)
+      : since;
     const epoch = current.epoch;
     const last = current.listed;
     const started: NonNullable<Workspace["reading"]> = {

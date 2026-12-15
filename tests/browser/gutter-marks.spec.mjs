@@ -281,8 +281,6 @@ for (const density of ["default", "compact"]) {
         await expect(preview).toHaveCount(0);
         await page.mouse.move(target.x, target.y);
         await expect(preview).toBeVisible();
-        if (target.name === "badge") {
-        }
         await page.mouse.click(target.x, target.y);
         await expect(upper).toHaveAttribute("aria-expanded", "true");
         await expect(upperRow).toBeVisible();

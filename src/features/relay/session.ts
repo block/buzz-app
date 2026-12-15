@@ -2321,22 +2321,17 @@ export function createRelaySession(
     const epoch = accessEpoch;
     const generation = liveGeneration;
     const cleared = cacheClearEpoch;
-    const events = await requests.reader
-      .read(
-        [
-          {
-            kinds: [39002],
-            consistency: "strong",
-            authors: [transport.relayAuthor],
-            "#d": [channelId],
-            limit: 1,
-          },
-        ],
+    const events = await requests
+      .readMentionRoster(
         {
-          ...(signal ? { signal } : {}),
-          priority: waits ? "background" : "foreground",
-          fresh: true,
+          kinds: [39002],
+          consistency: "strong",
+          authors: [transport.relayAuthor],
+          "#d": [channelId],
+          limit: 1,
         },
+        waits ? "background" : "foreground",
+        signal,
       )
       .catch((error: unknown) => {
         if (!waits || closed || signal?.aborted || !isTransientFailure(error))

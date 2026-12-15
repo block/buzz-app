@@ -1472,6 +1472,30 @@ describe("a probe sent before a sleep", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("probes a reconnect whose AUTH OK was buffered across a second sleep", async () => {
+    const h = await asleep();
+    try {
+      h.first.close();
+      h.owner.retry();
+      const next = h.sockets[1];
+      assert.exists(next);
+      next.silent = true;
+      // The machine sleeps again with the reconnect's AUTH pending.
+      h.owner.check?.(true);
+      vi.setSystemTime(Date.now() + 60_000);
+      await next.auth();
+      expect(state(h)?.status).toBe("connected");
+      expect(state(h)?.checking).toBe(true);
+      const probe = next.probes().at(-1);
+      assert.exists(probe);
+      await next.receive(["EOSE", probe[1]]);
+      expect(state(h)?.checking).toBeUndefined();
+    } finally {
+      h.owner.dispose();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("is no answer to a check when it arrives past the check's deadline", async () => {
     const h = await asleep();
     try {

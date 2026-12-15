@@ -24882,6 +24882,37 @@ describe("a timer turn that fails before it starts", () => {
       expect(run).toHaveBeenCalledTimes(1);
     });
 
+    it("waits for a reload's roster before it reads again", async () => {
+      const { service, run, native, reload, connect, live, cache, confirm } =
+        await setup();
+      await service.create({ type: "example/echo", name: "Echo" });
+      let fail = (_: Error) => {};
+      native.query.mockImplementationOnce(
+        () => new Promise((_, reject) => (fail = reject)),
+      );
+      native.query.mockResolvedValue([event(root, { tags: [["h", channel]] })]);
+      await service.save(bot, {
+        attentionEnabled: true,
+        attention: { "watch/weekly": timer(1, root) },
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => expect(native.query).toHaveBeenCalledTimes(1));
+      reload();
+      fail(cut);
+      await vi.advanceTimersByTimeAsync(1_000);
+      // The replacement proves its socket before it has read its roster.
+      cache(channel);
+      connect(true);
+      await vi.advanceTimersByTimeAsync(0);
+      live({ checking: false });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(run).not.toHaveBeenCalled();
+      expect(native.query).toHaveBeenCalledTimes(1);
+      confirm(channel, [viewer, bot]);
+      await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+      expect(await published(native, 9)).toHaveLength(0);
+    });
+
     it("does not run when the timer is removed while it waits", async () => {
       const { service, run, native, live } = await failOnce();
       await service.save(bot, { attention: { "watch/weekly": null } });

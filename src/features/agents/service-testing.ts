@@ -359,6 +359,12 @@ export function fakeRelay(origin = "https://relay.example.test") {
       listStatus = next;
       for (const listener of rosterChanges) listener();
     },
+    /** Channel `id`'s roster is known only from disk, as after a reload. */
+    cache(id: string) {
+      const row = rows.find((row) => row.id === id);
+      if (row) row.cached = true;
+      for (const listener of rosterChanges) listener();
+    },
     /** The relay confirms channel `id`'s roster, with these members. */
     confirm(id: string, members: string[]) {
       const index = rows.findIndex((row) => row.id === id);

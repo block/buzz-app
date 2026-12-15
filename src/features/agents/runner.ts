@@ -663,8 +663,9 @@ export type RunnerHost = RunnerHandleHost & {
    * it may still look connected until it answers a probe. */
   online?(agent: Agent): boolean;
   /** Resolves once the agent's live socket answers a fresh probe or
-   * reconnects; rejects when `signal` aborts. */
-  recheck?(agent: Agent, signal: AbortSignal): Promise<void>;
+   * reconnects, and the agent's membership of `channel` is known; rejects
+   * when `signal` aborts. */
+  recheck?(agent: Agent, channel: string, signal: AbortSignal): Promise<void>;
   /** The membership's saved Attention, even while it is disconnected. */
   savedAttention(key: AgentKey): Agent["attention"];
   /** Whether the agent's own read of DMs its owner cannot read is due: false
@@ -5148,7 +5149,7 @@ export class AgentRunners {
       // A wake no longer current reads nothing more; its caller drops it.
       // An in-place reload only hides its binding: it waits for the new one.
       if (!current() && !this.host.reloading?.(agent.key)) return true;
-      await this.host.recheck(agent, signal).catch(() => {
+      await this.host.recheck(agent, channel, signal).catch(() => {
         throw error;
       });
       if (!current()) return true;

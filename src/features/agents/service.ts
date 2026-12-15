@@ -1237,7 +1237,7 @@ export class AgentsService extends Service implements Agents {
           live?.status === "retrying"
         );
       },
-      recheck: (agent, signal) => this.recheck(agent, signal),
+      recheck: (agent, channel, signal) => this.recheck(agent, channel, signal),
       settle: async (agent, signal, gateway) => {
         const reloading = this.reloading(agent.key);
         if (reloading)
@@ -8207,19 +8207,21 @@ export class AgentsService extends Service implements Agents {
   /** Asks the agent's live socket to prove itself now, even if a probe
    * answered moments ago, and resolves once it is connected and answered, or
    * rejects when `signal` aborts. Across an in-place reload it follows the
-   * replacement session; with no session, and no reload to bring one, it
-   * rejects. */
-  private recheck(agent: Agent, signal: AbortSignal) {
+   * replacement session, and waits until it knows the agent's membership of
+   * `channel`; with no session, and no reload to bring one, it rejects. */
+  private recheck(agent: Agent, channel: string, signal: AbortSignal) {
     const origin = originOf(agent.relay);
     const relay = origin ? this.bound.get(origin)?.relay : undefined;
     return new Promise<void>((resolve, reject) => {
       let session: RelaySession | undefined;
       let stopLive: (() => void) | undefined;
+      let stopChannels: (() => void) | undefined;
       let done = false;
       const end = (settle: () => void) => {
         if (done) return;
         done = true;
         stopLive?.();
+        stopChannels?.();
         stopRelay?.();
         signal.removeEventListener("abort", aborted);
         settle();
@@ -8234,13 +8236,23 @@ export class AgentsService extends Service implements Agents {
         }
         if (next !== session) {
           stopLive?.();
+          stopChannels?.();
           session = next;
           // Subscribed first, so an answer that comes at once is not missed.
           stopLive = next.live.subscribe(update);
+          stopChannels = next.channels.subscribeList(update, {
+            traffic: false,
+          });
           next.checkLive(true);
         }
         const live = next.live.snapshot();
-        if (live.status === "connected" && !live.checking) end(resolve);
+        if (
+          live.status === "connected" &&
+          !live.checking &&
+          // A reload's channels are only cached until they are read again.
+          this.member(agent, { tags: [["h", channel]] }) !== undefined
+        )
+          end(resolve);
         // A socket that ended for good will not prove itself.
         else if (live.status === "error" || live.status === "unavailable")
           end(() => reject(new Error("The live connection is down")));

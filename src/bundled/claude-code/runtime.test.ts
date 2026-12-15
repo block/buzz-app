@@ -166,6 +166,8 @@ function setup(
     nativeTail?: string;
     /** Each Claude process's own settings env. */
     env?: Record<string, string>;
+    /** The agent's reads once its community is ready. */
+    readyReads?: ConstructorParameters<typeof ClaudeRuntime>[13];
     /** The agent's route for a session control. */
     gatewayRoute?: ConstructorParameters<typeof ClaudeRuntime>[14];
     resolveDirectory?: Host["resolveDirectory"];
@@ -368,7 +370,7 @@ function setup(
     undefined,
     undefined,
     undefined,
-    undefined,
+    options.readyReads,
     options.gatewayRoute,
   );
   const published: { kind: number; content: string; tags: string[][] }[] = [];
@@ -6802,7 +6804,6 @@ it("starts the next turn in a new process when the agent's MCP list changes", as
 
 it("runs a workflow turn on a session signed in as the agent itself", async () => {
   const signer = keypair();
-  const f = setup([], { workflowAuthority: signer.pubkey });
   const own = {
     snapshot: () => ({
       status: "ready",
@@ -6813,7 +6814,8 @@ it("runs a workflow turn on a session signed in as the agent itself", async () =
     }),
     subscribe: () => () => {},
   } as unknown as RelayData;
-  Object.assign(f.runtime, {
+  const f = setup([], {
+    workflowAuthority: signer.pubkey,
     readyReads: (
       agent: Readonly<{ owner: string; pubkey: string }>,
       signal: AbortSignal,

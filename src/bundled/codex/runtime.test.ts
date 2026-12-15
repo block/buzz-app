@@ -193,6 +193,7 @@ function fixture(
   },
   resolveDirectory?: ConstructorParameters<typeof CodexRuntime>[14],
   routes?: ConstructorParameters<typeof CodexRuntime>[16],
+  readyReads?: ConstructorParameters<typeof CodexRuntime>[15],
   probeDirectory?: ConstructorParameters<typeof CodexRuntime>[18],
 ) {
   let terminals = remainingTerminals;
@@ -577,7 +578,7 @@ function fixture(
     security?.host,
     security?.handle,
     resolveDirectory,
-    undefined,
+    readyReads,
     routes,
     launcher,
     probeDirectory,
@@ -4312,7 +4313,6 @@ it("gives the workflow reason for its owner's workflow mention that doesn't name
 });
 
 it("waits for a workflow mention's community, not for its owner's", async () => {
-  const f = fixture();
   const relay = keypair();
   const replacement = {
     snapshot: () => ({
@@ -4321,7 +4321,21 @@ it("waits for a workflow mention's community, not for its owner's", async () => 
     }),
   } as unknown as RelayData;
   const readyReads = vi.fn(async () => ownerReads(replacement, pubkey));
-  Object.assign(f.runtime, { readyReads });
+  const f = fixture(
+    [],
+    undefined,
+    false,
+    {},
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    readyReads,
+  );
   await f.runtime.run(f.delivery("owner"));
   expect(readyReads).not.toHaveBeenCalled();
   await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
@@ -11027,6 +11041,7 @@ describe("a conversation given its own folder", () => {
       undefined,
       undefined,
       resolveDirectory,
+      undefined,
       undefined,
       probeDirectory,
     );

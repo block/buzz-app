@@ -12,6 +12,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { readFileSync } from "node:fs";
+import { StrictMode } from "react";
 import { URL as FileURL } from "node:url";
 import { createServer, type RequestListener } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -325,6 +326,24 @@ describe("an animated avatar", () => {
       })),
       { url: full(wide), range: `bytes=0-${ANIMATION_MAX}` },
     ]);
+  });
+
+  it("preloads once under Strict Mode when the playback check is already known", async () => {
+    const sources = preloads(() => Promise.resolve());
+    const media = () => full(animation);
+    const first = renderHook(() =>
+      useAvatarAnimation(descriptor, community, media),
+    );
+    await waitFor(() => expect(first.result.current).toBe(full(animation)));
+    first.unmount();
+    sources.length = 0;
+    // Strict Mode cleans up the first effect before its known verdict lands.
+    const { result } = renderHook(
+      () => useAvatarAnimation(descriptor, community, media),
+      { wrapper: StrictMode },
+    );
+    await waitFor(() => expect(result.current).toBe(full(animation)));
+    expect(sources).toEqual([full(animation)]);
   });
 
   it("cancels a saved animation's download once no avatar shows it", async () => {

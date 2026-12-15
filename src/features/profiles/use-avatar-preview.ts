@@ -101,6 +101,8 @@ export function useAvatarAnimation(
         // An animation over the budget never plays, so it isn't retried.
         if (!(await avatarAnimationFits(source, type, request.signal)))
           return false;
+        // A known verdict lands after a Strict Mode cleanup has aborted.
+        request.signal.throwIfAborted();
         const image = new Image();
         // Leaving cancels the download and lets go of the decoder.
         const release = () => {

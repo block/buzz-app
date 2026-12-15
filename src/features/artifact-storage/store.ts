@@ -1,5 +1,10 @@
 import type { JsonValue } from "../navigation/targets";
 import { relayPartition } from "../relay/partition";
+import {
+  ARTIFACT_DATABASE,
+  ARTIFACT_STORES,
+  openArtifactDatabase,
+} from "./database";
 import type {
   ArtifactBatch,
   ArtifactCollectionChange,
@@ -15,8 +20,6 @@ import type {
   SavedArtifact,
 } from "./types";
 
-const DB = "buzz-artifacts-v1";
-const STORES = ["records", "preferences", "entries", "metadata"];
 type Row = {
   record: SavedArtifact;
   scope: string;
@@ -153,67 +156,16 @@ export function createArtifactStore(viewer: string, relay: string) {
   function database() {
     if (closed) throw new Error("Artifact storage closed");
     if (!opening) {
-      const attempt = new Promise<IDBDatabase>((resolve, reject) => {
-        const request = indexedDB.open(DB, 3);
-        let blocked = false;
-        request.onupgradeneeded = () => {
-          const db = request.result;
-          if (db.objectStoreNames.contains("members"))
-            db.deleteObjectStore("members");
-          if (db.objectStoreNames.contains("records")) {
-            const transaction = request.transaction;
-            if (!transaction)
-              throw new Error("Artifact database upgrade has no transaction");
-            const records = transaction.objectStore("records");
-            if (!records.indexNames.contains("channel"))
-              records.createIndex("channel", [
-                "scope",
-                "collection",
-                "record.channelId",
-                "id",
-              ]);
-          }
-          for (const name of STORES) {
-            if (db.objectStoreNames.contains(name)) continue;
-            const store = db.createObjectStore(name, {
-              keyPath:
-                name === "entries"
-                  ? ["scope", "collection", "index", "value", "order", "id"]
-                  : name === "metadata"
-                    ? ["scope", "collection", "key"]
-                    : ["scope", "collection", "id"],
-            });
-            if (name === "entries")
-              store.createIndex("record", ["scope", "collection", "id"]);
-            if (name === "records")
-              store.createIndex("channel", [
-                "scope",
-                "collection",
-                "record.channelId",
-                "id",
-              ]);
-          }
+      const attempt = openArtifactDatabase(indexedDB).then((db) => {
+        if (closed) {
+          db.close();
+          throw new Error("Artifact storage closed");
+        }
+        db.onversionchange = () => {
+          db.close();
+          opening = undefined;
         };
-        request.onerror = () => reject(request.error);
-        request.onblocked = () => {
-          blocked = true;
-          reject(
-            new Error("Close other Buzz windows to open artifact storage"),
-          );
-        };
-        request.onsuccess = () => {
-          const db = request.result;
-          if (closed || blocked) {
-            db.close();
-            reject(new Error("Artifact storage closed"));
-            return;
-          }
-          db.onversionchange = () => {
-            db.close();
-            opening = undefined;
-          };
-          resolve(db);
-        };
+        return db;
       });
       opening = attempt;
       void attempt.catch(() => {
@@ -325,7 +277,7 @@ export function createArtifactStore(viewer: string, relay: string) {
           });
       });
     };
-    const channelName = `${DB}:${JSON.stringify(prefix)}`;
+    const channelName = `${ARTIFACT_DATABASE}:${JSON.stringify(prefix)}`;
     const channel = new BroadcastChannel(channelName);
     const changed = () => {
       for (const listener of listeners)
@@ -405,7 +357,7 @@ export function createArtifactStore(viewer: string, relay: string) {
     let upgraded = false;
     const ready = transact<void>(
       "readwrite",
-      STORES,
+      ARTIFACT_STORES,
       (tx, then, done) => {
         const metadata = tx.objectStore("metadata");
         then(metadata.get(key("schema")), (schema) => {
@@ -678,56 +630,60 @@ export function createArtifactStore(viewer: string, relay: string) {
         return Promise.reject(
           new Error("Artifact page limit must be 1 to 1000"),
         );
-      return run<ArtifactPage>("readonly", STORES, (tx, then, done) => {
-        const pagePrefix = [...prefix, query.index, query.value];
-        const pageRange = (after?: PageRow) =>
-          IDBKeyRange.bound(
-            after ? [...pagePrefix, after.order, after.id] : pagePrefix,
-            [...pagePrefix, []],
-            !!after,
-          );
-        const entries = tx.objectStore("entries");
-        const firstRange = pageRange(query.after);
-        const hydrate = (rows: PageRow[]) =>
-          hydratePage(tx, then, rows, limit, done);
-        if (!membership) {
-          then(entries.getAll(firstRange, limit + 1), hydrate);
-          return;
-        }
-        then(
-          entries.getAllKeys(
-            range([...prefix, membership.index, membership.value]),
-          ),
-          (keys) => {
-            if (!keys.length) {
-              hydrate([]);
-              return;
-            }
-            const memberIds = new Set(
-              (keys as IndexKey[]).map((key) => key[5]),
+      return run<ArtifactPage>(
+        "readonly",
+        ARTIFACT_STORES,
+        (tx, then, done) => {
+          const pagePrefix = [...prefix, query.index, query.value];
+          const pageRange = (after?: PageRow) =>
+            IDBKeyRange.bound(
+              after ? [...pagePrefix, after.order, after.id] : pagePrefix,
+              [...pagePrefix, []],
+              !!after,
             );
-            const matches: PageRow[] = [];
-            // Fetch ordered index rows in batches. Stop at the first extra
-            // match so only the requested page needs records and preferences.
-            const scan = (bounds: IDBKeyRange, size: number) => {
-              then(entries.getAll(bounds, size), (rows: PageRow[]) => {
-                for (const row of rows) {
-                  if (!memberIds.has(row.id)) continue;
-                  matches.push(row);
-                  if (matches.length > limit) {
-                    hydrate(matches);
-                    return;
+          const entries = tx.objectStore("entries");
+          const firstRange = pageRange(query.after);
+          const hydrate = (rows: PageRow[]) =>
+            hydratePage(tx, then, rows, limit, done);
+          if (!membership) {
+            then(entries.getAll(firstRange, limit + 1), hydrate);
+            return;
+          }
+          then(
+            entries.getAllKeys(
+              range([...prefix, membership.index, membership.value]),
+            ),
+            (keys) => {
+              if (!keys.length) {
+                hydrate([]);
+                return;
+              }
+              const memberIds = new Set(
+                (keys as IndexKey[]).map((key) => key[5]),
+              );
+              const matches: PageRow[] = [];
+              // Fetch ordered index rows in batches. Stop at the first extra
+              // match so only the requested page needs records and preferences.
+              const scan = (bounds: IDBKeyRange, size: number) => {
+                then(entries.getAll(bounds, size), (rows: PageRow[]) => {
+                  for (const row of rows) {
+                    if (!memberIds.has(row.id)) continue;
+                    matches.push(row);
+                    if (matches.length > limit) {
+                      hydrate(matches);
+                      return;
+                    }
                   }
-                }
-                if (rows.length < size) hydrate(matches);
-                else scan(pageRange(rows.at(-1)), INDEX_BATCH_SIZE);
-              });
-            };
-            // Leave room for nonmembers in the first batch.
-            scan(firstRange, Math.min((limit + 1) * 2, INDEX_BATCH_SIZE));
-          },
-        );
-      });
+                  if (rows.length < size) hydrate(matches);
+                  else scan(pageRange(rows.at(-1)), INDEX_BATCH_SIZE);
+                });
+              };
+              // Leave room for nonmembers in the first batch.
+              scan(firstRange, Math.min((limit + 1) * 2, INDEX_BATCH_SIZE));
+            },
+          );
+        },
+      );
     }
     const handle: HostArtifactCollection = {
       scope: Object.freeze({ viewer, relay, partition: scope }),
@@ -800,7 +756,7 @@ export function createArtifactStore(viewer: string, relay: string) {
           ),
         async update(id, change) {
           const changes = changeBuffer();
-          await run<void>("readwrite", STORES, (tx, then, done) =>
+          await run<void>("readwrite", ARTIFACT_STORES, (tx, then, done) =>
             mutate(
               tx,
               then,
@@ -815,7 +771,7 @@ export function createArtifactStore(viewer: string, relay: string) {
       },
       async importBatch(batch: ArtifactImport) {
         const changes = changeBuffer();
-        await run<void>("readwrite", STORES, (tx, then, done) => {
+        await run<void>("readwrite", ARTIFACT_STORES, (tx, then, done) => {
           const jobs: (() => void)[] = [];
           const next = series(jobs);
           for (const record of batch.records ?? [])
@@ -998,7 +954,7 @@ export function createArtifactStore(viewer: string, relay: string) {
         const changes = changeBuffer();
         await run<void>(
           "readwrite",
-          STORES,
+          ARTIFACT_STORES,
           (tx, then, done) => {
             const jobs: (() => void)[] = [];
             const next = series(jobs);
@@ -1098,9 +1054,9 @@ export function createArtifactStore(viewer: string, relay: string) {
     collection,
     async clear() {
       const affected = new Set<string>();
-      await transact<void>("readwrite", STORES, (tx, then, done) => {
-        let pending = STORES.length;
-        for (const name of STORES) {
+      await transact<void>("readwrite", ARTIFACT_STORES, (tx, then, done) => {
+        let pending = ARTIFACT_STORES.length;
+        for (const name of ARTIFACT_STORES) {
           const request = tx
             .objectStore(name)
             .openCursor(IDBKeyRange.bound([scope], [scope, []]));
@@ -1117,7 +1073,7 @@ export function createArtifactStore(viewer: string, relay: string) {
       });
       for (const collection of affected) {
         const channel = new BroadcastChannel(
-          `${DB}:${JSON.stringify([scope, collection])}`,
+          `${ARTIFACT_DATABASE}:${JSON.stringify([scope, collection])}`,
         );
         channel.postMessage(null);
         channel.close();

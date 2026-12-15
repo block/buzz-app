@@ -1,19 +1,26 @@
 import { test, expect } from "./source-fixture.mjs";
 
 const endpoint = "/agent-post-test";
+const community = "https://release.example";
 
 async function openDelivery(
   page,
   sourceOrigin,
-  seedHistory = true,
-  privateChannel = false,
+  {
+    seedHistory = true,
+    privateChannel = false,
+    communityOrigin = community,
+  } = {},
 ) {
   await page.goto(`${sourceOrigin}/message-delivery-test`);
   return page.evaluate(
-    async ({ endpoint, seedHistory, privateChannel }) => {
+    async ({ endpoint, seedHistory, privateChannel, communityOrigin }) => {
       const { eventDto } = await import("/src/features/relay/events.ts");
       const { createRelaySession } = await import(
         "/src/features/relay/session.ts"
+      );
+      const { relayPartition } = await import(
+        "/src/features/relay/partition.ts"
       );
       const { keypair, metadata, signed } = await import(
         "/src/features/relay/testing.ts"
@@ -45,7 +52,7 @@ async function openDelivery(
       const [viewer, caller, relay, recipient] = identities;
       const channel = "10000000-0000-4000-8000-000000000001";
       const op = {
-        partition: "message-delivery-browser",
+        partition: relayPartition(communityOrigin, viewer.pubkey),
         plugin: "release-status",
         caller: caller.pubkey,
       };
@@ -222,6 +229,7 @@ async function openDelivery(
         },
       };
       return {
+        viewer: viewer.pubkey,
         caller: caller.pubkey,
         recipient: recipient.pubkey,
         channel,
@@ -229,7 +237,7 @@ async function openDelivery(
         parent: parent.id,
       };
     },
-    { endpoint, seedHistory, privateChannel },
+    { endpoint, seedHistory, privateChannel, communityOrigin },
   );
 }
 
@@ -237,6 +245,52 @@ test.beforeEach(async ({ context, sourceOrigin }) => {
   await context.route(`${sourceOrigin}/message-delivery-test`, (route) =>
     route.fulfill({ contentType: "text/html", body: "<!doctype html>" }),
   );
+});
+
+test("community removal clears queued posts before the profile reopens", async ({
+  page,
+  context,
+  sourceOrigin,
+}) => {
+  const posts = [];
+  await context.route(`${sourceOrigin}${endpoint}`, (route) => {
+    posts.push(route.request().postDataJSON().content);
+    return route.fulfill({ json: "confirmed" });
+  });
+  const { viewer } = await openDelivery(page, sourceOrigin);
+  await page.evaluate(() => globalThis.deliveryTest.queue("removed"));
+  const otherCommunity = "https://kept.example";
+  const other = await context.newPage();
+  await openDelivery(other, sourceOrigin, { communityOrigin: otherCommunity });
+  await other.evaluate(() =>
+    globalThis.deliveryTest.queue("kept", { text: "Keep this post" }),
+  );
+  await page.close();
+
+  const removal = await context.newPage();
+  await removal.goto(`${sourceOrigin}/message-delivery-test`);
+  const failures = await removal.evaluate(
+    async ({ community, viewer }) => {
+      const { purgeCommunityDeviceState } = await import(
+        "/src/features/communities/device-state.ts"
+      );
+      return purgeCommunityDeviceState(community, viewer);
+    },
+    { community, viewer },
+  );
+  expect(failures).toEqual([]);
+  await removal.close();
+
+  const restored = await context.newPage();
+  await openDelivery(restored, sourceOrigin);
+  const receipt = await restored.evaluate(async () => {
+    await globalThis.deliveryTest.drain();
+    return globalThis.deliveryTest.status("removed");
+  });
+  expect(receipt).toEqual({ operationId: "removed", status: "unknown" });
+  expect(posts).toEqual([]);
+  await other.evaluate(() => globalThis.deliveryTest.drain());
+  expect(posts).toEqual(["Keep this post"]);
 });
 
 test("backs off after rate limiting and confirms a lost acknowledgement by exact ID", async ({
@@ -326,7 +380,7 @@ test("drops queued posts when the viewer loses private access during preparation
     posts++;
     return route.fulfill({ json: "confirmed" });
   });
-  await openDelivery(page, sourceOrigin, true, true);
+  await openDelivery(page, sourceOrigin, { privateChannel: true });
   await page.evaluate(async () => {
     const host = globalThis.deliveryTest;
     await host.queue("preparing");
@@ -438,7 +492,7 @@ test("commits while the relay is held and replays the same caller-signed post af
     releaseHeld();
     accept = true;
     const restored = await context.newPage();
-    await openDelivery(restored, sourceOrigin, false);
+    await openDelivery(restored, sourceOrigin, { seedHistory: false });
     await expect(
       restored.evaluate(() => globalThis.deliveryTest.status("post")),
     ).resolves.toEqual({
@@ -472,7 +526,7 @@ test("commits while the relay is held and replays the same caller-signed post af
       restored.evaluate(() => globalThis.deliveryTest.wake("post", "pending")),
     ).resolves.toEqual({ status: "pending" });
     const contender = await context.newPage();
-    await openDelivery(contender, sourceOrigin, false);
+    await openDelivery(contender, sourceOrigin, { seedHistory: false });
     await expect(
       contender.evaluate(() => globalThis.deliveryTest.status("post")),
     ).resolves.toMatchObject({ status: "confirmed", wakeStatus: "pending" });

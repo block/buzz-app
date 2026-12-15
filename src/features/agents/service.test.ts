@@ -3345,7 +3345,6 @@ describe("guarded plugin wakes", () => {
         return saved;
       },
       due: async () => [],
-      purge: async () => {},
     });
     vi.stubGlobal("indexedDB", {});
     const locks = Object.getOwnPropertyDescriptor(navigator, "locks");

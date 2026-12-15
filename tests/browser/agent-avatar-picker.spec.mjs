@@ -231,12 +231,85 @@ test("a strip tab keeps focus on its tab after taking the still", async ({
   const tab = page.getByRole("tab", { name: "Animated", exact: true });
   await tab.click();
   await page.getByRole("button", { name: "Use animation" }).click();
+  // An unanswered offer prepares nothing yet, and Save waits for it.
+  await expect(page.getByText(/Too large to animate/)).toBeVisible();
+  await expect(page.getByText("Preparing still picture…")).toBeHidden();
+  await expect(
+    page.getByRole("button", { name: "Save", exact: true }),
+  ).toBeDisabled();
   await page.getByRole("button", { name: "Use still picture" }).press("Enter");
   // The offer's button goes; focus lands on the source's tab, not the page.
   await expect(
     page.getByRole("img", { name: "Selected avatar" }).locator("img"),
   ).toHaveAttribute("src", /^data:image\/png;base64,/);
   await expect(tab).toBeFocused();
+});
+
+test("a still that can't be made promises no animation and keeps focus", async ({
+  page,
+}) => {
+  await page.goto(
+    "/tests/fixtures/agent-avatar-picker.html?creator&huge&broken",
+  );
+  const tab = page.getByRole("tab", { name: "Creator", exact: true });
+  await tab.click();
+  await page.getByRole("button", { name: "Design 1" }).click();
+  await page.getByRole("button", { name: "Animate" }).click();
+  await page.getByRole("button", { name: "Use animation" }).click();
+  await page.getByRole("button", { name: "Use still picture" }).press("Enter");
+  await expect(page.getByRole("alert")).toHaveText(/didn't open/);
+  await expect(page.getByText("This design animates once saved.")).toBeHidden();
+  await expect(page.getByText("Still picture", { exact: true })).toBeHidden();
+  await expect(tab).toBeFocused();
+  expect(
+    await page.evaluate(() => document.activeElement !== document.body),
+  ).toBe(true);
+});
+
+test("a cancelled newer upload leaves the retired pick's offer to take again", async ({
+  page,
+}) => {
+  await page.goto("/tests/fixtures/agent-avatar-picker.html?creator&huge");
+  // Uploads wait until the test lets them go.
+  await page.evaluate(() => {
+    const send = window.fetch;
+    window.fetch = async (input, init) => {
+      if (String(input).split("?")[0].endsWith("/upload"))
+        await new Promise(() => {});
+      return send(input, init);
+    };
+  });
+  await page.getByRole("tab", { name: "Creator", exact: true }).click();
+  await page.getByRole("button", { name: "Design 1" }).click();
+  await page.getByRole("button", { name: "Animate" }).click();
+  await page.getByRole("button", { name: "Use animation" }).click();
+  await expect(
+    page.getByRole("button", { name: "Use still picture" }),
+  ).toBeVisible();
+  // A newer over-cap upload's offer retires the Creator pick's.
+  const huge = await page.evaluate(() => window.hugeAnimation());
+  await page.getByLabel("Upload an image", { exact: true }).setInputFiles({
+    name: "huge.webp",
+    mimeType: "image/webp",
+    buffer: Buffer.from(huge.split(",")[1], "base64"),
+  });
+  await expect(
+    page.getByRole("button", { name: "Use still picture" }),
+  ).toHaveCount(1);
+  await expect(
+    page.getByRole("button", { name: "Use still picture" }),
+  ).toBeEnabled();
+  await page.getByRole("button", { name: "Use still picture" }).click();
+  await page.getByRole("button", { name: "Cancel upload" }).click();
+  // Nothing of the retired pick comes back as chosen.
+  await expect(page.getByText("This design animates once saved.")).toBeHidden();
+  await expect(page.getByText(/Too large to animate/)).toBeHidden();
+  // Choosing the animation again offers its still again, ready to take.
+  await page.getByRole("button", { name: "Use animation" }).click();
+  await expect(page.getByText(/Too large to animate/)).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Use still picture" }),
+  ).toBeEnabled();
 });
 
 test("uploads an animated PNG as its default image, with no frames left", async ({

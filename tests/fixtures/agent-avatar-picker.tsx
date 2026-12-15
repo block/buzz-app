@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import {
   AgentAvatarPicker,
   type AvatarSelection,
+  avatarPreparing,
 } from "../../src/bundled/agents/AgentAvatarPicker";
 import {
   agentAvatars,
@@ -55,8 +56,10 @@ const animate = async () => {
   return new Blob([huge ? overCap(bytes) : bytes], { type: "image/webp" });
 };
 // `?huge` repeats the animation's frames past the 3.5 MiB playback cap, so
-// the picker offers its still instead.
+// the picker offers its still instead. `?broken` also claims a canvas too
+// large to decode, so that still can't be made.
 const huge = new URLSearchParams(location.search).has("huge");
+const broken = new URLSearchParams(location.search).has("broken");
 function overCap(webp: Uint8Array) {
   const chunks: Uint8Array[] = [];
   for (let at = 12; at + 8 <= webp.length; ) {
@@ -76,6 +79,8 @@ function overCap(webp: Uint8Array) {
     out.set(chunk, at);
     at += chunk.length;
   }
+  // VP8X's canvas width and height, each less one, at their largest.
+  if (broken) out.fill(0xff, 24, 30);
   return out;
 }
 function Creator({
@@ -238,7 +243,9 @@ function Fixture() {
         onBusyChange={() => {}}
         avatarRef={avatarRef}
       />
+      {/* Off while the dialog's Save would be: a still offered or in making. */}
       <Button
+        disabled={avatarPreparing(selection)}
         onClick={async () => {
           const picture = (await avatarRef.current?.prepare(community)) ?? "";
           const file = media.display(picture);
@@ -263,7 +270,9 @@ function Fixture() {
 }
 
 // The walkthrough reads uploaded media back from this tab to serve it.
+// `hugeAnimation` gives the sources' animation as a data URL, to upload.
 Object.assign(window, {
+  hugeAnimation: async () => dataUrl(await animate()),
   avatarMedia: (url: string) => {
     const file = media.display(url);
     return file && dataUrl(file);

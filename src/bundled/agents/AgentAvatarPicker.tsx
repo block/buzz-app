@@ -387,7 +387,9 @@ export function AgentAvatarPicker({
   // On a fill tab, a still taken from an over-cap pick replaces the designs,
   // which would still promise the animation.
   const fillStill = fill && selection.kind === "source" && !!selection.still;
-  const preparing = avatarPreparing(selection);
+  // Only a still being made says so; an unanswered offer keeps Save off too,
+  // but nothing is being prepared yet.
+  const preparing = selection.kind === "source" && !!selection.preparing;
   // A Save's attempt whose registration is gone stays, without tab or controls.
   const orphaned = selection.kind === "source" && !source;
   // Each registration's last pick, so returning to its tab restores it. A
@@ -872,18 +874,12 @@ export function AgentAvatarPicker({
     },
   }));
   /** Retires the selected source pick's over-cap offer, once a newer one
-   * shows. Its pick still refuses Save, quietly. */
+   * shows: the pick goes, so nothing of it returns if that newer one is
+   * cancelled, and picking it again offers its still again. */
   const dropSourceStill = () => {
     const now = latest.current;
     if (now.kind !== "source" || !now.failed?.still) return;
-    const next: SourceSelection = {
-      ...now,
-      failed: { message: now.failed.message, reported: true },
-    };
-    if (sourcePicks.current.get(now.entry)?.render === now.render)
-      keepPick(next);
-    latest.current = next;
-    onChange(next);
+    clearPick(now);
   };
   const upload = async (file: File, stillOnly = false) => {
     if (!community || pending.current || disabled) return;
@@ -1010,13 +1006,13 @@ export function AgentAvatarPicker({
     const settle = (pick: SourceSelection): SourceSelection => {
       const { preparing: _preparing, ...landed } = pick;
       // A still that failed leaves nothing to show or save: the tab is
-      // empty again, with why.
+      // empty again, with why. Its seed goes too, so the source no longer
+      // shows the pick as chosen, nor promises its animation.
       if (outcome instanceof Error && pick.still)
         return {
           kind: "source",
           entry: pick.entry,
           picture: "",
-          ...(pick.seed === undefined ? {} : { seed: pick.seed }),
           previous: pick.previous,
           failed: { message: outcome.message },
         };
@@ -1039,6 +1035,14 @@ export function AgentAvatarPicker({
     const next = settle(now);
     if (next.failed && saveWait.current?.entry === entry)
       next.failed = { ...next.failed, reported: true };
+    // Choose another goes with a still that failed; focus returns to the
+    // source's tab instead of falling to the page.
+    if (
+      now.still &&
+      !next.still &&
+      document.activeElement === chooseAnotherButton.current
+    )
+      focusSelectedTab();
     latest.current = next;
     onChange(next);
   };

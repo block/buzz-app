@@ -278,8 +278,10 @@ it.each(["strip", "fill"] as const)(
     await waitFor(() => expect(showing("blue")).not.toBeNull());
     await user.click(screen.getByRole("button", { name: /Red face/ }));
     expect(await screen.findByText(/Too large to animate/)).toBeInTheDocument();
-    // Until the offer is answered there is nothing Save could send.
+    // Until the offer is answered there is nothing Save could send, and
+    // nothing is being prepared yet.
     expect(save()).toBeDisabled();
+    expect(screen.queryByText("Preparing still picture…")).toBeNull();
     // A still that can't be made leaves nothing to show or save, and says so.
     await user.click(screen.getByRole("button", { name: "Use still picture" }));
     failing.reject(new Error("decode"));
@@ -287,6 +289,11 @@ it.each(["strip", "fill"] as const)(
     expect(screen.queryByText("Preparing still picture…")).toBeNull();
     expect(screen.queryByText("Still picture")).toBeNull();
     expect(save()).toBeDisabled();
+    // The source no longer shows the pick as chosen, and focus is on its tab.
+    expect(
+      screen.getByRole("button", { name: "Red face" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Faces" })).toHaveFocus();
     // Picking it again offers the still again.
     await user.click(screen.getByRole("button", { name: /Red face/ }));
     await user.click(
@@ -425,7 +432,7 @@ it("keeps a pick through its source's removal, so Save retries the same bytes", 
 });
 
 it("shows a failed upload's alert beside a source's still offer, until a newer offer retires it", async () => {
-  const { user, setDraw } = setup();
+  const { user, save, setDraw } = setup();
   setDraw(async () => bigWebp());
   vi.mocked(readAnimatedAvatarImage)
     .mockResolvedValueOnce("still-only")
@@ -469,7 +476,8 @@ it("shows a failed upload's alert beside a source's still offer, until a newer o
   expect(
     screen.queryByRole("button", { name: "Use still picture" }),
   ).toBeNull();
-  // The old pick's offer doesn't come back when that upload fails.
+  // The old pick's offer doesn't come back when that upload fails: the
+  // retired pick is gone, so Save stays off and the source shows no pick.
   sending.reject(new Error("Upload failed again"));
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "Upload failed again",
@@ -477,6 +485,15 @@ it("shows a failed upload's alert beside a source's still offer, until a newer o
   expect(
     screen.queryByRole("button", { name: "Use still picture" }),
   ).toBeNull();
+  expect(save()).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Red face" })).toBeInTheDocument();
+  // Picking it again offers its still again.
+  vi.mocked(readAnimatedAvatarImage).mockResolvedValueOnce("still-only");
+  await user.click(screen.getByRole("button", { name: /Red face/ }));
+  expect(
+    await screen.findByRole("button", { name: "Use still picture" }),
+  ).toBeEnabled();
+  expect(save()).toBeDisabled();
 });
 
 it.each(["pick, then upload", "upload, then pick"] as const)(

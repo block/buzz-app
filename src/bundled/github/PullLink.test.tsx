@@ -585,8 +585,8 @@ function plugin(spawn: (id: string, options: HostProcessOptions) => unknown) {
   apply({
     host: { spawn },
     panels: {
-      register: (panel: { component: typeof Panel }) => {
-        Panel = panel.component;
+      register: (panel: { id: string; component: typeof Panel }) => {
+        if (panel.id === "object") Panel = panel.component;
       },
     },
     conversation: {
@@ -604,6 +604,7 @@ function plugin(spawn: (id: string, options: HostProcessOptions) => unknown) {
     },
     relay: {},
     agents: { addTool: () => {} },
+    effect: () => () => {},
     inject: () => {},
     provide: () => {},
   } as never);

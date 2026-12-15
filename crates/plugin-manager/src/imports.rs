@@ -1613,6 +1613,25 @@ pub(crate) fn prepare_local_git(
     }
     Ok(prepared)
 }
+/// A local `file://` read at `commit`, saved as a pinned import saves it.
+#[cfg(test)]
+pub(crate) fn prepare_local_git_at(
+    url: &str,
+    reference: &str,
+    path: &str,
+    commit: &str,
+) -> Result<PreparedImport> {
+    let mut git = Git::new()?;
+    git.config = vec![("protocol.file.allow", "always")];
+    acquire(
+        &mut git,
+        url,
+        url,
+        reference,
+        repository_folder(path)?,
+        Some(RequiredCommit::parse(commit)?),
+    )
+}
 fn acquire(
     git: &mut Git,
     source: &str,

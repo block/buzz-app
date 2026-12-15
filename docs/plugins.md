@@ -90,8 +90,12 @@ value turns this off. Release builds honor it.
 
 A listed plugin updates with no review only when all of these hold:
 
-- It was installed from a Git branch or tag, not a pinned commit, a folder, a URL or a
-  bundle. It is on, and it checks for updates.
+- It was installed from a Git branch or tag, not a folder, a URL or a bundle. It is on,
+  and it checks for updates.
+- Its install saved no commit. Installing or updating at a commit, including an agent's
+  plugin request that names one, saves it, and Buzz never moves a saved commit. That
+  plugin's updates wait for review, and the log says so, until you reinstall it from its
+  branch without a commit.
 - The new version comes from the same repository, reference and path, at a commit that
   descends from the installed one. Buzz learns the installed commit when a read finds the
   installed copy current, or when it applies an update. Until then, updates wait for

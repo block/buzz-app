@@ -23,7 +23,8 @@ use std::{
 /// Comma-separated plugin ids, read at launch.
 pub const ENV: &str = "BUZZ_AUTOMATIC_PLUGIN_UPDATES";
 /// For each listed plugin, the commit its installed copy matches, so a later update can
-/// prove it descends from it. Written only for listed plugins.
+/// prove it descends from it. Written only for listed plugins. It sits in the profile's
+/// storage root, which protected workers can't write.
 const RECORD: &str = "automatic-plugin-updates.json";
 /// How often each listed plugin's source is read, as often as update checks run.
 const INTERVAL: Duration = Duration::from_secs(60 * 60);
@@ -56,9 +57,15 @@ impl Session {
     }
 }
 
-/// The source to follow when `plugin` is listed, on, checks for updates and was installed
-/// from a Git reference without a pinned commit.
-fn eligible<'a>(session: &Session, plugin: &'a PluginInfo) -> Option<&'a GitSource> {
+enum Eligible<'a> {
+    Follow(&'a GitSource),
+    /// Installed at a saved commit, which may be a pin the person chose: never moved.
+    Pinned,
+}
+
+/// What to do when `plugin` is listed, on, checks for updates and was installed from Git.
+/// Only a Git reference without a saved commit is followed.
+fn eligible<'a>(session: &Session, plugin: &'a PluginInfo) -> Option<Eligible<'a>> {
     let checks = plugin
         .manifest
         .updates
@@ -73,7 +80,10 @@ fn eligible<'a>(session: &Session, plugin: &'a PluginInfo) -> Option<&'a GitSour
         return None;
     }
     match &plugin.update_source {
-        Some(InstallSource::Git(source)) if source.commit.is_none() => Some(source),
+        Some(InstallSource::Git(source)) if source.commit.is_none() => {
+            Some(Eligible::Follow(source))
+        }
+        Some(InstallSource::Git(_)) => Some(Eligible::Pinned),
         _ => None,
     }
 }
@@ -150,12 +160,18 @@ pub(crate) fn apply(manager: &Manager, fetch: &Fetch) -> Result<Vec<Change>> {
         due
     };
     let mut changes = vec![];
-    for (plugin, source) in due {
+    for (plugin, eligible) in due {
         let id = &plugin.manifest.id;
         // A managed policy's entry decides this plugin's updates instead.
         if manager.managed_entry(id).is_some() {
             continue;
         }
+        let Eligible::Follow(source) = eligible else {
+            eprintln!(
+                "Plugin {id} was installed at a saved commit, so it doesn't update automatically; reinstall it from its branch without a commit to turn this on"
+            );
+            continue;
+        };
         match apply_one(manager, plugin, source, fetch) {
             Ok(Some(change)) => changes.push(change),
             Ok(None) => {}
@@ -334,9 +350,21 @@ mod tests {
             manager
         }
         fn install(&self, reference: &str) {
-            let prepared =
+            self.install_from(
                 imports::prepare_local_git(&self.hosted.url(), reference, "plugins/one", None)
-                    .unwrap();
+                    .unwrap(),
+            );
+        }
+        /// Installs `reference`'s tip with its commit saved, as a pinned import or an agent
+        /// request does.
+        fn install_pinned(&self, reference: &str) {
+            let tip = &self.hosted.heads[reference];
+            self.install_from(
+                imports::prepare_local_git_at(&self.hosted.url(), reference, "plugins/one", tip)
+                    .unwrap(),
+            );
+        }
+        fn install_from(&self, prepared: PreparedImport) {
             let manager = self.manager();
             prepared
                 .install(&manager, &prepared.preview.token, "plugins/one")
@@ -422,6 +450,27 @@ mod tests {
         let fetched = fixture.fetched.borrow();
         assert_eq!(fetched[0], None);
         assert!(fetched[1..].iter().all(Option::is_some));
+    }
+
+    #[test]
+    fn an_install_at_a_saved_commit_never_moves() {
+        let mut fixture = Fixture::new();
+        fixture.install_pinned("main");
+        assert!(matches!(
+            info(&fixture.manager()).update_source,
+            Some(InstallSource::Git(GitSource {
+                commit: Some(_),
+                ..
+            }))
+        ));
+        assert!(fixture.apply().is_empty());
+        fixture.hosted.commit("main", &files("2", UPDATES));
+        assert!(fixture.apply().is_empty());
+        assert!(fixture.code().contains("// 1"));
+        assert!(
+            fixture.fetched.borrow().is_empty(),
+            "a saved commit is never read"
+        );
     }
 
     #[test]

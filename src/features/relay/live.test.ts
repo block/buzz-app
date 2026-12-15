@@ -322,7 +322,7 @@ describe("native live verification", () => {
     }
   });
 
-  it("measures queue wait by capture window and skips the clock when recording is off", async () => {
+  it("counts frames from an expired hold separately and skips the clock when recording is off", async () => {
     vi.useFakeTimers({
       toFake: [
         "setTimeout",
@@ -349,20 +349,33 @@ describe("native live verification", () => {
       await h.first.receive(eose);
       expect(clock).not.toHaveBeenCalled();
 
-      const unstamped = h.first.receive(eose);
-      const capture = () => {
-        const report = runtimePerformance.capture(1000, () => () => {}, [
-          lifetime.signal,
-        ]);
+      const capture = (
+        options?: Parameters<typeof runtimePerformance.capture>[3],
+      ) => {
+        const report = runtimePerformance.capture(
+          1000,
+          () => () => {},
+          [lifetime.signal],
+          options,
+        );
         void report.catch(() => {});
         return report;
       };
-      const previous = capture();
-      const stale = h.first.receive(eose);
-      // Finish the first capture before MessageChannel lets the queue drain.
+      const initial = capture({
+        hold: { ms: 1000, lifetime: lifetime.signal },
+      });
       vi.advanceTimersByTime(1000);
-      expect((await previous).tallies["relay.queueWait"]).toBeUndefined();
+      const { nextHold } = await initial;
+      assert.exists(nextHold);
 
+      const stale = h.first.receive(eose);
+      // Expire the hold before MessageChannel lets the queue drain.
+      vi.advanceTimersByTime(1000);
+      const previous = await capture({ holdId: nextHold.id });
+      expect(previous.hold?.expired).toBe(true);
+      expect(previous.tallies["relay.queueWait"]).toBeUndefined();
+
+      const unstamped = h.first.receive(eose);
       const current = capture();
       const first = h.first.receive(eose);
       vi.advanceTimersByTime(10);

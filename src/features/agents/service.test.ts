@@ -60,7 +60,7 @@ import { npubEncode } from "nostr-tools/nip19";
 import { bytesToHex } from "nostr-tools/utils";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools";
 import { PublishRejected } from "../relay/outbox";
-import { attentionD, revision } from "./attention-relay";
+import { attentionD, revision, type RelayAttention } from "./attention-relay";
 import type { AttentionValue } from "./attention";
 import {
   afterAll,
@@ -705,6 +705,32 @@ it("imports a shared agent as a new identity with its name and picture, adopting
   await expect(
     service.port({ source: "shared", type: "example/echo", name: "  " }),
   ).rejects.toThrow("Name the agent");
+});
+
+it("saves a shared agent's attention with the new identity", async () => {
+  const { service } = await setup();
+  const interest = { type: "interest", instructions: "Review." } as const;
+  const timer = {
+    type: "timer",
+    interest_id: "reviews",
+    prompt: "Sweep.",
+    enabled: true,
+    interval_secs: 3600,
+    armed_at: 1_767_225_600,
+    max_occurrences: null,
+    expires_at: null,
+  } as const;
+  const { agent: waking } = await service.port({
+    source: "shared",
+    type: "example/echo",
+    name: "Waking",
+    attention: { "interest/reviews": interest, "watch/sweep": timer },
+  });
+  expect(
+    Object.fromEntries(
+      Object.values(waking.attention).map(({ slug, value }) => [slug, value]),
+    ),
+  ).toEqual({ "interest/reviews": interest, "watch/sweep": timer });
 });
 
 /** The imported copy of old Buzz team `id` for `owner` in `community`. */
@@ -3085,6 +3111,46 @@ describe("a plugin's wake", () => {
       }
     },
   );
+  it("tells its run an owner mention stays quiet only where it is classed as an agent", async () => {
+    const f = await setup();
+    await f.service.create({ type: "example/echo", name: "Echo" });
+    await held(f.native);
+    let handle: Delivery<Config>["agent"] | undefined;
+    f.run.mockImplementationOnce(async ({ agent }) => {
+      handle = agent;
+    });
+    f.plugin.agents.wake(bot, { channel, root, text: "first" });
+    await vi.waitFor(() => expect(handle).toBeDefined());
+    const asked: unknown[][] = [];
+    Object.assign(f.session, {
+      quietAgentMatch: (channelId: string, messageId?: string) => {
+        asked.push([channelId, messageId]);
+        return { mentions: "quiet", hint: "Example hint." };
+      },
+    });
+    const classed = (isAgent: boolean) =>
+      Object.assign(f.session, {
+        profiles: {
+          snapshot: () =>
+            new Map([[bot, isAgent ? { isAgent: true as const } : {}]]),
+        },
+      });
+    classed(true);
+    expect(handle?.quietOwnerMentions?.(channel, root)).toEqual({
+      hint: "Example hint.",
+    });
+    expect(asked).toEqual([[channel, root]]);
+    // A profile that doesn't say agent: its messages count, so its mention
+    // would notify and isn't refused.
+    classed(false);
+    expect(handle?.quietOwnerMentions?.(channel, root)).toBeUndefined();
+    // Where mentions count, the mention would notify.
+    classed(true);
+    Object.assign(f.session, {
+      quietAgentMatch: () => ({ mentions: "count" }),
+    });
+    expect(handle?.quietOwnerMentions?.(channel, root)).toBeUndefined();
+  });
   it("is dropped like a mention when the agent stops running here", async () => {
     const { service, run, plugin, native } = await setup();
     await service.create({ type: "example/echo", name: "Echo" });
@@ -19344,6 +19410,176 @@ it("reads and replaces a hosted agent's instructions through its provider", asyn
   expect(service.hostedInstructions("f".repeat(64))).toBeUndefined();
 });
 
+it("reads a hosted agent's attention through its provider, for one session and community", async () => {
+  const { service, plugin } = await setup();
+  const { type, remote } = cloud();
+  let account: string | undefined = "account-a";
+  const changed = new Set<() => void>();
+  const read = vi.fn(
+    async (_: { pubkey: string; community: string; signal: AbortSignal }) => ({
+      shown: false as const,
+    }),
+  );
+  plugin.agents.register({
+    ...type,
+    remote: {
+      ...remote,
+      attention: {
+        read,
+        session: () => account,
+        subscribe: (listener) => {
+          changed.add(listener);
+          return () => void changed.delete(listener);
+        },
+      },
+    },
+  });
+  await service.create({ type: "example/cloud", name: "Sky" });
+  const first = service.hostedAttention(hostedKey);
+  await expect(first?.read()).resolves.toEqual({ shown: false });
+  expect(read).toHaveBeenCalledWith({
+    pubkey: hostedKey,
+    community: "wss://relay.example.test",
+    signal: expect.any(AbortSignal),
+  });
+  expect(service.hostedAttention(hostedKey)?.key).toBe(first?.key);
+  // Another account has another key, and the provider can say when.
+  account = "account-b";
+  expect(service.hostedAttention(hostedKey)?.key).not.toBe(first?.key);
+  const heard = vi.fn();
+  service.subscribe(heard);
+  for (const listener of changed) listener();
+  expect(heard).toHaveBeenCalled();
+  // Signed out, nothing is read.
+  account = undefined;
+  expect(service.hostedAttention(hostedKey)).toBeUndefined();
+  // A provider without a read is refused when it registers.
+  expect(() =>
+    plugin.agents.register({
+      ...type,
+      id: "broken",
+      remote: { ...remote, attention: {} as never },
+    }),
+  ).toThrow(/Hosted attention needs a read/);
+  // A local agent, or one nobody has, has none.
+  await service.create({ type: "example/echo", name: "Echo" });
+  expect(service.hostedAttention(bot)).toBeUndefined();
+  expect(service.hostedAttention("f".repeat(64))).toBeUndefined();
+});
+
+/** A hosted agent whose provider reads attention under a switchable account. */
+async function attended() {
+  const fixture = await setup();
+  const { type, remote } = cloud();
+  const account: { name: string | undefined } = { name: "account-a" };
+  const read = vi.fn(
+    async (_: { pubkey: string; community: string; signal: AbortSignal }) => ({
+      shown: false as const,
+    }),
+  );
+  fixture.plugin.agents.register({
+    ...type,
+    remote: {
+      ...remote,
+      attention: { read, session: () => account.name },
+    },
+  });
+  await fixture.service.create({ type: "example/cloud", name: "Sky" });
+  return { ...fixture, account, read };
+}
+
+it("rejects a saved attention read once its community is no longer selected", async () => {
+  const { service, read, second, select } = await attended();
+  const saved = service.hostedAttention(hostedKey);
+  second.listed.push(
+    record(hostedKey, {
+      tags: [
+        ["d", hostedKey],
+        ["runtime", "example/cloud"],
+      ],
+    }),
+  );
+  select(second.origin);
+  await vi.waitFor(() =>
+    expect(service.find(hostedKey)?.relay).toBe("wss://other.example.test"),
+  );
+  // The same agent in the other community is another membership.
+  expect(service.hostedAttention(hostedKey)?.key).not.toBe(saved?.key);
+  await expect(saved?.read()).rejects.toMatchObject({ name: "AbortError" });
+  expect(read).not.toHaveBeenCalled();
+});
+
+it("contains a provider whose session throws, and stops calling it once removed", async () => {
+  const { service, plugin: host } = await setup();
+  const { type, remote } = cloud();
+  let failing = false;
+  const session = vi.fn(() => {
+    if (failing) throw new Error("session store disposed");
+    return "account-a";
+  });
+  let answer = () => {};
+  const read = vi.fn(
+    () =>
+      new Promise<{ shown: false }>((resolve) => {
+        answer = () => resolve({ shown: false });
+      }),
+  );
+  const provider = host.plugin({
+    inject: ["agents"],
+    apply: (child: Context) =>
+      child.agents.register({
+        ...type,
+        remote: { ...remote, attention: { read, session } },
+      }),
+  });
+  await provider;
+  await service.create({ type: "example/cloud", name: "Sky" });
+  const pending = service.hostedAttention(hostedKey)?.read();
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  failing = true;
+  expect(service.hostedAttention(hostedKey)).toBeUndefined();
+  await provider.dispose();
+  const calls = session.mock.calls.length;
+  answer();
+  await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  expect(session).toHaveBeenCalledTimes(calls);
+  expect(read).toHaveBeenCalledOnce();
+});
+
+it("rejects an attention read whose account changes while it is pending", async () => {
+  const { service, read, account } = await attended();
+  let answer = () => {};
+  read.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        answer = () => resolve({ shown: false as const });
+      }),
+  );
+  const pending = service.hostedAttention(hostedKey)?.read();
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  account.name = "account-b";
+  answer();
+  await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+});
+
+it("offers no attention for a hosted agent whose setup is unfinished", async () => {
+  const { service, plugin } = await setup();
+  const { type, remote } = cloud();
+  plugin.agents.register({
+    ...type,
+    remote: {
+      ...remote,
+      attention: { read: vi.fn(async () => ({ shown: false as const })) },
+    },
+  });
+  remote.activate.mockRejectedValueOnce(new Error("provider down"));
+  await expect(
+    service.create({ type: "example/cloud", name: "Sky" }),
+  ).rejects.toThrow("provider down");
+  expect(service.find(hostedKey)?.unfinished).toBe(true);
+  expect(service.hostedAttention(hostedKey)).toBeUndefined();
+});
+
 it("offers no instructions for a hosted agent whose provider has none", async () => {
   const { service, plugin } = await setup();
   plugin.agents.register(cloud().type);
@@ -22243,35 +22479,40 @@ it("refuses Remove unreadable when the record was repaired while the removal wai
     }
   ).configArtifactWriter;
   const publish = writer.publish;
-  let release = () => {};
+  const gate = deferred<void>();
+  const publishEntered = deferred<void>();
   writer.publish = async (event: RelayEvent) => {
-    await new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    publishEntered.resolve();
+    await gate.promise;
     await publish(event);
   };
   const saving = f.service.save(bot, {
     attention: { "interest/other": { type: "interest", instructions: "Hi." } },
   });
-  await settle();
-  // The owner confirms removing the unreadable record it was shown; then
-  // another member repairs it, and the live view shows that, while the
-  // removal waits its turn.
-  const removing = f.service.save(bot, {
-    attention: { "interest/broken": null },
-  });
-  removing.catch(() => {});
-  await f.seed("interest/broken", {
-    type: "interest",
-    instructions: "Fixed.",
-  });
-  const d = await attentionD(f.home, "interest/broken");
-  const repaired = f.heads.get(d);
-  writer.publish = publish;
-  release();
-  await saving;
-  await expect(removing).rejects.toThrow("changed in its community");
-  expect(f.heads.get(d)?.id).toBe(repaired?.id);
+  try {
+    await Promise.race([publishEntered.promise, saving]);
+    // The owner confirms removing the unreadable record it was shown; then
+    // another member repairs it, and the live view shows that, while the
+    // removal waits its turn.
+    const removing = f.service.save(bot, {
+      attention: { "interest/broken": null },
+    });
+    removing.catch(() => {});
+    await f.seed("interest/broken", {
+      type: "interest",
+      instructions: "Fixed.",
+    });
+    const d = await attentionD(f.home, "interest/broken");
+    const repaired = f.heads.get(d);
+    gate.resolve();
+    await saving;
+    await expect(removing).rejects.toThrow("changed in its community");
+    expect(f.heads.get(d)?.id).toBe(repaired?.id);
+  } finally {
+    gate.resolve();
+    writer.publish = publish;
+    await saving.catch(() => {});
+  }
 });
 
 it("saves an owner write after an unreadable record it did not touch was deleted elsewhere", async () => {
@@ -22305,28 +22546,52 @@ it("runs nothing from a relay set dropped while it waited to be applied", async 
     }
   ).configArtifactWriter;
   const publish = writer.publish;
-  let release = () => {};
+  const gate = deferred<void>();
+  const publishEntered = deferred<void>();
   writer.publish = async (event: RelayEvent) => {
-    await new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    publishEntered.resolve();
+    await gate.promise;
     await publish(event);
   };
   const saving = f.service.save(bot, {
     attention: { "watch/chat": chat["watch/chat"] },
   });
-  await settle();
-  // A new set waits behind it, then access may have changed.
-  await f.seed("interest/other", { type: "interest", instructions: "Hey." });
-  f.resync();
-  await settle();
-  expect(f.service.find(bot)?.attentionEnabled).toBe(false);
-  release();
-  await saving;
-  await settle();
-  // The set it dropped stays dropped until Find and a new set verify one.
-  expect(f.service.find(bot)?.attentionEnabled).toBe(false);
-  expect(f.service.find(bot)?.attention["interest/other"]).toBeUndefined();
+  try {
+    await Promise.race([publishEntered.promise, saving]);
+    // Inspect private relayAttention/changes: a dropped apply has no observable
+    // effect, and a public no-op save would read fresh and copy interest/other in.
+    const pending = f.service as unknown as {
+      relayAttention: Map<string, { relay: RelayAttention }>;
+      changes: Map<string, Promise<unknown>>;
+    };
+    const held = pending.changes.get(bot);
+    expect(held).toBeDefined();
+    // A new set waits behind it, then access may have changed.
+    await f.seed("interest/other", { type: "interest", instructions: "Hey." });
+    // Decoding includes async hashes. Wait for delivery of this set, which
+    // queues its application behind the held owner write, before dropping it.
+    const relay = pending.relayAttention.get(bot)?.relay;
+    assert(relay);
+    await vi.waitFor(() =>
+      expect(relay.current()?.attention["interest/other"]).toBeDefined(),
+    );
+    const applied = pending.changes.get(bot);
+    expect(applied).toBeDefined();
+    expect(applied).not.toBe(held);
+    f.resync();
+    expect(f.service.find(bot)?.attentionEnabled).toBe(false);
+    gate.resolve();
+    await saving;
+    // Wait for that queued set to finish, not just for the owner write.
+    await applied;
+    // The set it dropped stays dropped until Find and a new set verify one.
+    expect(f.service.find(bot)?.attentionEnabled).toBe(false);
+    expect(f.service.find(bot)?.attention["interest/other"]).toBeUndefined();
+  } finally {
+    gate.resolve();
+    writer.publish = publish;
+    await saving.catch(() => {});
+  }
 });
 
 it("drops a watch this device created once the relay deleted it, with the channel idle", async () => {

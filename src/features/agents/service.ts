@@ -1241,6 +1241,7 @@ export class AgentsService extends Service implements Agents {
       },
       ready: (key) => this.ready(key),
       reloading: (key) => this.reloading(key),
+      known: (agent, channel) => this.known(agent, channel),
       online: (agent) => {
         // A save or a turn ending can drain before the tick sees the sleep.
         this.probeAfterSleep();

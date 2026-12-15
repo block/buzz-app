@@ -667,6 +667,8 @@ export type RunnerHost = RunnerHandleHost & {
   /** Whether the agent's community is reloading in place: it starts nothing
    * new until ready, but keeps custody and its turn meanwhile. */
   reloading?(key: AgentKey): boolean;
+  /** Whether discovery has decided the agent's membership of `channel`. */
+  known?(agent: Agent, channel: string): boolean;
   /** Whether the agent's live socket is connected and proven: after a sleep
    * it may still look connected until it answers a probe. */
   online?(agent: Agent): boolean;
@@ -5196,8 +5198,14 @@ export class AgentRunners {
       if (!this.host.recheck || !message(error).startsWith("Agent read failed"))
         throw error;
       // A wake no longer current reads nothing more; its caller drops it.
-      // An in-place reload only hides its binding: it waits for the new one.
-      if (!current() && !this.host.reloading?.(agent.key)) return true;
+      // An in-place reload only hides its binding, and membership discovery
+      // hasn't decided yet is pending: both wait for the recheck.
+      if (
+        !current() &&
+        !this.host.reloading?.(agent.key) &&
+        this.host.known?.(agent, channel) !== false
+      )
+        return true;
       await this.host.recheck(agent, channel, signal).catch(() => {
         throw error;
       });

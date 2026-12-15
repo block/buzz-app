@@ -532,6 +532,20 @@ mod tests {
     }
 
     #[test]
+    fn storing_a_policy_never_creates_a_profile() {
+        let home = tempfile::tempdir().unwrap();
+        for listed in [BTreeSet::new(), BTreeSet::from([ID.to_owned()])] {
+            let mut manager =
+                Manager::open(Some(home.path().to_path_buf()), "default", false).unwrap();
+            manager.same_source = Session::new(listed);
+            manager
+                .store_packaged_policy(br#"{"version":1,"source":"Example","plugins":[]}"#, None)
+                .unwrap();
+            assert!(!manager.storage_root().exists());
+        }
+    }
+
+    #[test]
     fn a_read_is_due_once_per_interval_and_never_while_paused() {
         let fixture = Fixture::new();
         let manager = fixture.manager();

@@ -1563,9 +1563,12 @@ impl Manager {
     /// Keeps a policy fetched from [`managed::PACKAGED_URL`], with the signature
     /// fetched beside it if any, when Buzz can use it.
     pub fn store_packaged_policy(&self, bytes: &[u8], signature: Option<&[u8]>) -> Result<bool> {
-        // Under the registry lock, so an install that checked the policy under the lock
-        // saves before a new policy takes effect.
-        let _lock = self.lock()?;
+        // Under the registry lock, so an update with no review that checked the policy
+        // under the lock saves before a new policy takes effect. Only when such updates
+        // are on and the profile exists: storing a policy never creates a profile.
+        let _lock = (!self.same_source.listed.is_empty() && self.root.exists())
+            .then(|| self.lock())
+            .transpose()?;
         let stored = managed::store_packaged(&self.home, managed::PACKAGED_URL, bytes, signature);
         self.record_packaged_fetch(stored.as_ref().map(|_| ()).map_err(Clone::clone));
         stored

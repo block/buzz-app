@@ -658,6 +658,16 @@ fn ready(manager: &Manager, catalog: Catalog) -> InstallationResult {
             }
         });
     }
+    // Each listed plugin's source is read at most hourly; the catalog's next read shows
+    // an update it applied.
+    if manager.same_source_updates_due(&catalog) {
+        let manager = manager.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Err(error) = manager.apply_same_source_updates() {
+                eprintln!("Could not apply automatic plugin updates: {error}");
+            }
+        });
+    }
     InstallationResult::Ready {
         managed,
         catalog,

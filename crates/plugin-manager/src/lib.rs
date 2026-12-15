@@ -8,7 +8,7 @@ use nostr::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -20,6 +20,7 @@ pub mod gateway;
 pub mod imports;
 pub mod managed;
 mod migrate_agent_flag;
+pub mod same_source;
 pub mod trust;
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -1390,6 +1391,19 @@ fn default_home() -> Result<PathBuf> {
     }
     Ok(home)
 }
+/// The plugins [`same_source::ENV`] lists. A value that lists nothing is reported once
+/// per open, so a typo does not pass silently.
+fn same_source_listed() -> BTreeSet<String> {
+    let value = std::env::var_os(same_source::ENV);
+    let listed = same_source::listed(value.as_deref());
+    if listed.is_empty() && value.is_some_and(|value| !value.is_empty()) {
+        eprintln!(
+            "Ignoring {}: it must list plugin ids separated by commas, with no spaces",
+            same_source::ENV
+        );
+    }
+    listed
+}
 #[derive(Clone)]
 pub struct Manager {
     home: PathBuf,
@@ -1401,6 +1415,7 @@ pub struct Manager {
     gateway: Option<&'static gateway::Native>,
     packaged_fetch: std::sync::Arc<std::sync::Mutex<managed::PackagedFetch>>,
     automatic: automatic::Session,
+    same_source: same_source::Session,
     policy_signer: Option<String>,
     /// The running Buzz, for manifests' `minBuzzVersion`. `None` refuses nothing.
     buzz_version: Option<BuzzVersion>,
@@ -1432,6 +1447,7 @@ impl Manager {
             gateway: agent_gateway(),
             packaged_fetch: Default::default(),
             automatic: Default::default(),
+            same_source: same_source::Session::new(same_source_listed()),
             policy_signer: (!managed::PACKAGED_SIGNER.is_empty())
                 .then(|| managed::PACKAGED_SIGNER.to_owned()),
             buzz_version: None,
@@ -1494,6 +1510,16 @@ impl Manager {
     /// Whether [`Self::apply_automatic`] has anything to try for `managed`.
     pub fn automatic_due(&self, managed: &managed::Managed, catalog: &Catalog) -> bool {
         !self.external_plugins_paused() && automatic::due(&self.automatic, managed, catalog)
+    }
+    /// Updates the plugins listed in [`same_source::ENV`] from the source they were
+    /// installed from, where no review is needed. Blocks on Git; another apply in progress
+    /// makes this a no-op.
+    pub fn apply_same_source_updates(&self) -> Result<Vec<automatic::Change>> {
+        same_source::apply(self, &same_source::fetch)
+    }
+    /// Whether [`Self::apply_same_source_updates`] has a listed plugin to read now.
+    pub fn same_source_updates_due(&self, catalog: &Catalog) -> bool {
+        !self.external_plugins_paused() && same_source::due(&self.same_source, catalog)
     }
     /// Files that decide what Buzz installs without review, which protected workers
     /// must not write: the policy file and the packaged policy's stored copy, each

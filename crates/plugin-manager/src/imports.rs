@@ -1134,6 +1134,47 @@ impl Git {
             ))
         }
     }
+    /// Whether the tip that `clone_tip` read is `base` or descends from it. Reads the
+    /// reference's commit history, without trees or blobs, as `verify_reachable` does.
+    fn descends_from(&self, base: &str, tip: &str, reference: &str) -> Result<bool> {
+        if base.eq_ignore_ascii_case(tip) {
+            return Ok(true);
+        }
+        let shallow = self.run(
+            &["-C", "repository", "rev-parse", "--is-shallow-repository"],
+            64,
+        )?;
+        if shallow.trim_ascii() == b"true" {
+            let target = if reference.is_empty() {
+                "HEAD"
+            } else {
+                reference
+            };
+            self.run(
+                &[
+                    "-C",
+                    "repository",
+                    "fetch",
+                    "--unshallow",
+                    "--filter=tree:0",
+                    "--no-tags",
+                    "--",
+                    "origin",
+                    target,
+                ],
+                LIMIT,
+            )
+            .map_err(|error| format!("Could not read the history of commit {tip}: {error}"))?;
+        }
+        self.succeeds(&[
+            "-C",
+            "repository",
+            "merge-base",
+            "--is-ancestor",
+            &base.to_ascii_lowercase(),
+            tip,
+        ])
+    }
     /// False when the host serves the tree but refuses its files by object ID, as protocol v0
     /// hosts without `uploadpack.allowAnySHA1InWant` do.
     fn blobs_reachable(&self, oids: &[&str]) -> bool {
@@ -1408,6 +1449,53 @@ pub fn prepare_git_authorized(
     retired: Option<Box<dyn Fn() -> bool + Send>>,
     access: &AccessRules,
 ) -> Result<PreparedImport> {
+    prepare_git_with(
+        repository,
+        reference,
+        path,
+        required,
+        None,
+        authorization,
+        federated_header,
+        retired,
+        access,
+    )
+}
+
+/// Reads `reference` at its tip, as an unpinned import does, and refuses a tip that is not
+/// `installed` or a descendant of it, so a rewritten reference never moves a plugin back.
+pub fn prepare_git_descendant(
+    repository: &str,
+    reference: &str,
+    path: &str,
+    installed: RequiredCommit<'_>,
+    access: &AccessRules,
+) -> Result<PreparedImport> {
+    prepare_git_with(
+        repository,
+        reference,
+        Some(path),
+        None,
+        Some(installed),
+        None,
+        None,
+        None,
+        access,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_git_with(
+    repository: &str,
+    reference: &str,
+    path: Option<&str>,
+    required: Option<RequiredCommit<'_>>,
+    descends_from: Option<RequiredCommit<'_>>,
+    authorization: Option<&str>,
+    federated_header: Option<&str>,
+    retired: Option<Box<dyn Fn() -> bool + Send>>,
+    access: &AccessRules,
+) -> Result<PreparedImport> {
     let url = repository_url(repository)?;
     let reference = reference.trim();
     if !reference.is_empty() && !valid_reference(reference) {
@@ -1469,8 +1557,47 @@ pub fn prepare_git_authorized(
         ),
         None => error,
     })?;
+    if let Some(base) = descends_from {
+        require_descent(&git, &prepared, base, reference)?;
+    }
     if git.retired.as_ref().is_some_and(|retired| retired()) {
         return Err("Repository authorization retired".into());
+    }
+    Ok(prepared)
+}
+fn require_descent(
+    git: &Git,
+    prepared: &PreparedImport,
+    RequiredCommit(base): RequiredCommit<'_>,
+    reference: &str,
+) -> Result<()> {
+    let tip = prepared
+        .preview
+        .commit
+        .as_deref()
+        .ok_or("The repository read has no commit")?;
+    if git.descends_from(base, tip, reference)? {
+        Ok(())
+    } else {
+        Err(format!(
+            "Commit {tip} does not descend from the installed commit {base}."
+        ))
+    }
+}
+/// [`prepare_git_descendant`], or an unpinned read without `installed`, from a local
+/// `file://` repository, which imports otherwise refuse.
+#[cfg(test)]
+pub(crate) fn prepare_local_git(
+    url: &str,
+    reference: &str,
+    path: &str,
+    installed: Option<&str>,
+) -> Result<PreparedImport> {
+    let mut git = Git::new()?;
+    git.config = vec![("protocol.file.allow", "always")];
+    let prepared = acquire(&mut git, url, url, reference, repository_folder(path)?, None)?;
+    if let Some(installed) = installed {
+        require_descent(&git, &prepared, RequiredCommit::parse(installed)?, reference)?;
     }
     Ok(prepared)
 }
@@ -1612,7 +1739,7 @@ fn directory_size(root: &Path) -> Result<u64> {
 }
 
 #[cfg(test)]
-mod partial;
+pub(crate) mod partial;
 #[cfg(test)]
 mod tests {
     use super::*;

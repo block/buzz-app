@@ -9,7 +9,7 @@ use std::{
     },
 };
 
-fn plain(directory: &Path, args: &[&str], input: &[u8]) -> String {
+pub(crate) fn plain(directory: &Path, args: &[&str], input: &[u8]) -> String {
     let mut child = Command::new("git")
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
@@ -34,13 +34,13 @@ fn plain(directory: &Path, args: &[&str], input: &[u8]) -> String {
 }
 
 /// A bare repository that serves filtered fetches, like a Git host.
-struct Hosted {
+pub(crate) struct Hosted {
     dir: tempfile::TempDir,
-    heads: BTreeMap<String, String>,
+    pub(crate) heads: BTreeMap<String, String>,
     clock: u64,
 }
 impl Hosted {
-    fn new(format: &str) -> Self {
+    pub(crate) fn new(format: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         plain(
             dir.path(),
@@ -62,17 +62,17 @@ impl Hosted {
         hosted.configure("uploadpack.allowAnySHA1InWant", "true");
         hosted
     }
-    fn path(&self) -> PathBuf {
+    pub(crate) fn path(&self) -> PathBuf {
         self.dir.path().join("server.git")
     }
-    fn url(&self) -> String {
+    pub(crate) fn url(&self) -> String {
         format!("file://{}", self.path().display())
     }
     fn configure(&self, key: &str, value: &str) {
         plain(&self.path(), &["config", key, value], b"");
     }
     /// Commits `files` on `branch`, on top of the branch's last commit when it has one.
-    fn commit(&mut self, branch: &str, files: &[(String, String)]) -> String {
+    pub(crate) fn commit(&mut self, branch: &str, files: &[(String, String)]) -> String {
         self.clock += 60;
         let mut stream = format!(
             "commit refs/heads/{branch}\ncommitter Fixture <fixture@example.invalid> {} +0000\ndata 1\nc\n",
@@ -98,7 +98,7 @@ impl Hosted {
     }
 }
 
-fn plugin_files(folder: &str, id: &str, version: &str) -> Vec<(String, String)> {
+pub(crate) fn plugin_files(folder: &str, id: &str, version: &str) -> Vec<(String, String)> {
     vec![
         (
             format!("{folder}/manifest.json"),
@@ -202,6 +202,44 @@ fn a_pin_must_be_reachable_from_the_named_reference() {
     assert!(read(&url, "side", None, Some(&side)).is_ok());
     let missing = read(&url, "gone", None, Some(&old)).err().unwrap();
     assert!(missing.contains("Could not read gone"), "{missing}");
+}
+
+/// Reads `reference` at its tip and asks whether that tip descends from `base`.
+fn tip_descends(url: &str, reference: &str, base: &str) -> (String, Result<bool>) {
+    let mut git = local_git(&[]);
+    let prepared = acquire(&mut git, "fixture", url, reference, None, None).unwrap();
+    let tip = prepared.preview.commit.unwrap();
+    let descends = git.descends_from(base, &tip, reference);
+    (tip, descends)
+}
+
+#[test]
+fn a_tip_descends_from_its_history_but_not_from_a_rewritten_one() {
+    for format in ["sha1", "sha256"] {
+        let mut hosted = Hosted::new(format);
+        // Only the reference is fetched, never a commit by ID.
+        hosted.configure("uploadpack.allowAnySHA1InWant", "false");
+        let first = hosted.commit("main", &plugin_files("plugins/one", "example.one", "1"));
+        let second = hosted.commit("main", &plugin_files("plugins/one", "example.one", "2"));
+        let url = hosted.url();
+
+        let (tip, descends) = tip_descends(&url, "main", &first);
+        assert_eq!(tip, second);
+        assert!(descends.unwrap(), "{format}");
+        assert!(tip_descends(&url, "", &first.to_uppercase()).1.unwrap());
+        assert!(tip_descends(&url, "main", &second).1.unwrap(), "the tip itself");
+
+        // Someone resets main to `first` and commits on top: `second` is gone from it.
+        plain(&hosted.path(), &["update-ref", "refs/heads/main", &first], b"");
+        hosted.heads.insert("main".into(), first.clone());
+        let rewritten = hosted.commit("main", &plugin_files("plugins/one", "example.one", "3"));
+        let (tip, descends) = tip_descends(&url, "main", &second);
+        assert_eq!(tip, rewritten);
+        assert!(!descends.unwrap_or(false), "{format}");
+
+        let side = hosted.commit("side", &plugin_files("plugins/one", "example.one", "s"));
+        assert!(!tip_descends(&url, "main", &side).1.unwrap_or(false));
+    }
 }
 
 #[test]

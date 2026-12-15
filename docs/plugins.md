@@ -80,6 +80,39 @@ Being in the same process also means a React error boundary can't contain an
 infinite loop or undo a side effect. If a plugin freezes startup, launch with
 `BUZZODZ_SAFE_MODE=1` to pause installed plugins for that launch.
 
+## Updates without review
+
+Buzz offers each update of a plugin installed from a folder or Git for review. To let
+Buzz apply some updates on its own, launch it with `BUZZ_AUTOMATIC_PLUGIN_UPDATES` set to
+plugin ids separated by commas, with no spaces:
+`BUZZ_AUTOMATIC_PLUGIN_UPDATES=example.notes,example.tasks`. An unset, empty or malformed
+value turns this off. Release builds honor it.
+
+A listed plugin updates with no review only when all of these hold:
+
+- It was installed from a Git branch or tag, not a pinned commit, a folder, a URL or a
+  bundle. It is on, and it checks for updates.
+- The new version comes from the same repository, reference and path, at a commit that
+  descends from the installed one. Buzz learns the installed commit when a read finds the
+  installed copy current, or when it applies an update. Until then, updates wait for
+  review.
+- The new version declares the same host access and has the same publisher, so an
+  unsigned plugin stays unsigned. Signed [managed policies](managed-plugins.md#version-2-automatic-installs-and-updates)
+  use the same rule for their automatic updates.
+- No managed policy entry names the plugin.
+
+Every install check still runs: the [plugin trust file](plugin-trust.md),
+`BUZZ_REQUIRE_PLUGIN_SIGNATURES` and `minBuzzVersion`. Safe mode applies nothing. Any
+other update, or one that fails, stays an update to review. Buzz reads each listed
+plugin's source at startup and then hourly, logs each update with the plugin id, commits
+and revisions, and keeps the previous version for **Roll back**. Repositories that need a
+community sign-in aren't read.
+
+Anyone who can push to the reference now ships to you with no click, so list only plugins
+whose repository you trust as much as the plugin. On macOS, an app opened from Finder or
+the Dock doesn't see your shell's environment; `launchctl setenv` sets a variable for apps
+opened after it, until you log out.
+
 ## Writing one
 
 Start with the [plugin authoring guide](plugin-authoring-guide.md). Agents also

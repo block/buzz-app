@@ -179,3 +179,18 @@ test("a fill tab shows a too-large animation's still once chosen", async ({
     page.getByRole("tab", { name: "Creator", exact: true }),
   ).toBeFocused();
 });
+
+test("a strip tab keeps focus on its tab after taking the still", async ({
+  page,
+}) => {
+  await page.goto("/tests/fixtures/agent-avatar-picker.html?animated&huge");
+  const tab = page.getByRole("tab", { name: "Animated", exact: true });
+  await tab.click();
+  await page.getByRole("button", { name: "Use animation" }).click();
+  await page.getByRole("button", { name: "Use still picture" }).press("Enter");
+  // The offer's button goes; focus lands on the source's tab, not the page.
+  await expect(
+    page.getByRole("img", { name: "Selected avatar" }).locator("img"),
+  ).toHaveAttribute("src", /^data:image\/png;base64,/);
+  await expect(tab).toBeFocused();
+});

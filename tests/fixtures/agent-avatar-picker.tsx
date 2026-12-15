@@ -159,7 +159,7 @@ function Creator({
 // `?bitties` adds the bundled Bitties source, as the app does once it is on.
 // `?animated` adds a source whose one pick is an animated WebP.
 // `?creator` adds the fill-layout Creator source above; `?huge` makes its
-// animation too large to play.
+// animation too large to play, and Animated's pick that same animation.
 const search = new URLSearchParams(location.search);
 const sources: readonly RegisteredAgentAvatarSource[] = [
   ...(search.has("bitties")
@@ -182,9 +182,11 @@ const sources: readonly RegisteredAgentAvatarSource[] = [
           title: "Animated",
           icon: <svg aria-hidden="true" />,
           image: async () =>
-            new Blob([await (await pageFetch(animation)).arrayBuffer()], {
-              type: "image/webp",
-            }),
+            huge
+              ? animate()
+              : new Blob([await (await pageFetch(animation)).arrayBuffer()], {
+                  type: "image/webp",
+                }),
           component: ({ choose }: { choose(seed: string): void }) => (
             <Button onClick={() => choose("loop")}>Use animation</Button>
           ),

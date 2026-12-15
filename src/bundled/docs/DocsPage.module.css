@@ -173,6 +173,7 @@
 }
 .rowMetadata {
   display: flex;
+  flex-direction: row-reverse;
   align-items: center;
   gap: var(--space-2);
 }

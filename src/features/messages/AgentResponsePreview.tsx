@@ -80,7 +80,14 @@ export function AgentResponsePreview({
     if (!node) return;
     return () => {
       const focused = node.ownerDocument.activeElement;
-      if (focused && node.contains(focused)) namedFocus.current = focused;
+      if (!focused || !node.contains(focused)) return;
+      namedFocus.current = focused;
+      // Only a join in the commit that removed them takes that focus, and
+      // that commit ends with this task. A hidden page detaches them too,
+      // and joins when it shows, long after that focus has gone.
+      queueMicrotask(() => {
+        if (namedFocus.current === focused) namedFocus.current = undefined;
+      });
     };
   }, []);
   const join = continues === "live" ? group?.join : undefined;
@@ -88,10 +95,6 @@ export function AgentResponsePreview({
     if (!join) return;
     return join(namedFocus.current);
   }, [join]);
-  // Only a join in the commit that removed them takes that focus.
-  useLayoutEffect(() => {
-    namedFocus.current = undefined;
-  });
   const avatars: typeof participants = participants.length
     ? participants.slice(0, 3)
     : [{ id: pubkey, name, picture }];

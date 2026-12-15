@@ -93,7 +93,7 @@ import {
   type ClassifierOutcome,
   type ClassifierInput,
 } from "./classifier";
-import type { Decisions } from "../decisions/service";
+import { MAX_TIMEOUT_MS, type Decisions } from "../decisions/service";
 import { readErrorKind } from "../relay/errors";
 import type { EventWatch } from "./attention";
 import type { AgentsNative, Membership } from "./native";
@@ -476,6 +476,8 @@ type Runner = {
   readonly member: Membership;
   /** The partition its community's activity is kept under. */
   readonly scope: string;
+  /** Every scope its work was begun under. */
+  readonly worked: Set<string>;
   /** The registration whose `run` it calls; a new one aborts the in-flight run. */
   type: RegisteredAgentType | undefined;
   protectionRevision: number;
@@ -1696,6 +1698,7 @@ export class AgentRunners {
       key,
       member: { pubkey, relay },
       scope,
+      worked: new Set(),
       type,
       protectionRevision: protectionRevision ?? 0,
       controller: new AbortController(),
@@ -1739,6 +1742,12 @@ export class AgentRunners {
     runner.controller.abort();
     runner.controller = new AbortController();
   }
+  /** Clears the runner's activity in every scope its work was kept under,
+   * which an agent connected as itself may not share with its runner. */
+  private clearActivity(runner: Runner) {
+    for (const scope of new Set([runner.scope, ...runner.worked]))
+      this.host.activity.clear(scope, runner.member.pubkey);
+  }
   private retire(runner: Runner) {
     this.releaseFollowUps(runner.key);
     for (const lane of PASSES) {
@@ -1746,7 +1755,7 @@ export class AgentRunners {
       this.passes.get(key)?.controller.abort();
       this.passes.delete(key);
     }
-    this.host.activity.clear(runner.scope, runner.member.pubkey);
+    this.clearActivity(runner);
     this.dropMentions(runner, true);
     this.dropWatchWork(runner);
     runner.held.clear();
@@ -3333,11 +3342,17 @@ export class AgentRunners {
     const decisions = this.host.decisions();
     if (!decisions) return notRun();
     // A provider still checking its setup, such as reading a saved key, is
-    // waited for rather than let the event pass unchecked. One that cannot
-    // confirm its setup is still asked: it may be able to answer.
-    await statusKnown(decisions);
-    const status = decisions.status();
-    if (status === "needs-setup" || status === "unavailable") return notRun();
+    // waited for rather than let the event pass unchecked, for as long as a
+    // decision may take; one still checking then does not run. One that
+    // cannot confirm its setup is still asked: it may be able to answer.
+    await statusKnown(decisions, agent.relay);
+    const status = decisions.status(agent.relay);
+    if (
+      status === "needs-setup" ||
+      status === "unavailable" ||
+      status === "checking"
+    )
+      return notRun();
     // Only the copy of the app that holds the agent sends its events out.
     if (!(await this.claim(runner)) || !live()) return undefined;
     const facts: ClassifierInput =
@@ -4031,6 +4046,7 @@ export class AgentRunners {
       !channel.pending &&
       !channel.metadataPending;
     const conversationName = channel?.name?.trim();
+    runner.worked.add(scope);
     job.work = this.host.activity.begin(
       {
         scope,
@@ -4123,7 +4139,7 @@ export class AgentRunners {
       // An agent this copy cannot run is left to another copy of the app.
       if (!agent || !type || !run) {
         if (agent) {
-          this.host.activity.clear(runner.scope, runner.member.pubkey);
+          this.clearActivity(runner);
           this.dropMentions(runner);
           runner.queues.watch.length = 0;
         }
@@ -4138,7 +4154,7 @@ export class AgentRunners {
       // takes over within a tick of the holder quitting or letting go.
       const held = await this.claim(runner);
       if (!held) {
-        this.host.activity.clear(runner.scope, runner.member.pubkey);
+        this.clearActivity(runner);
         runner.activityClaimed = false;
         // Only confirmed custody elsewhere discards this copy's work. An
         // uncertain claim stays closed and retries the same queues on a wake.
@@ -5190,14 +5206,19 @@ async function standalone<T>(
   }
 }
 
-/** Resolves once the selected provider's status is not `checking`. */
-function statusKnown(decisions: Decisions): Promise<void> {
-  if (decisions.status() !== "checking") return Promise.resolve();
+/** Resolves once the status of the provider that answers in `community` is
+ * not `checking`, or after as long as the longest decision may take. */
+function statusKnown(decisions: Decisions, community: string): Promise<void> {
+  if (decisions.status(community) !== "checking") return Promise.resolve();
   return new Promise((resolve) => {
-    const stop = decisions.subscribe(() => {
-      if (decisions.status() === "checking") return;
+    const done = () => {
+      clearTimeout(timer);
       stop();
       resolve();
+    };
+    const timer = setTimeout(done, MAX_TIMEOUT_MS);
+    const stop = decisions.subscribe(() => {
+      if (decisions.status(community) !== "checking") done();
     });
   });
 }

@@ -214,7 +214,7 @@ fn apply_one(
     }
     let expected = match (plan, installed) {
         (Plan::Update, Some(installed)) => {
-            if !keeps_access_and_publisher(candidate, installed) {
+            if installed.error.is_some() || !keeps_access_and_publisher(candidate, installed) {
                 return Ok(None);
             }
             Some((installed.revision.clone(), installed.update_source.clone()))
@@ -598,13 +598,16 @@ mod tests {
     #[test]
     fn updates_to_the_pin_only_while_access_and_publisher_stay_the_same() {
         let fixture = Fixture::new();
-        let v1 = fixture.artifact("example.one", "export function apply() {} // 1", "");
+        let grants = r#","host":{"networkOrigins":["https://api.example.com"],"secrets":[{
+            "id":"api","label":"API","origins":["https://api.example.com"],
+            "header":"authorization","scheme":"Bearer","methods":["GET"]}]}"#;
+        let v1 = fixture.artifact("example.one", "export function apply() {} // 1", grants);
         fixture.policy(&[("example.one", &v1, AUTO)]);
         fixture.apply(&fixture.manager());
         let manager = fixture.manager();
         manager.change("disable", "example.one").unwrap();
 
-        let v2 = fixture.artifact("example.one", "export function apply() {} // 2", "");
+        let v2 = fixture.artifact("example.one", "export function apply() {} // 2", grants);
         fixture.policy(&[("example.one", &v2, AUTO)]);
         let changes = fixture.apply(&manager);
         assert_eq!(changes.len(), 1);
@@ -616,7 +619,7 @@ mod tests {
         let wider = fixture.artifact(
             "example.one",
             "export function apply() {} // 3",
-            r#","host":{"files":true}"#,
+            &grants.replace("GET", r#"GET","POST"#),
         );
         fixture.policy(&[("example.one", &wider, AUTO)]);
         assert!(fixture.apply(&manager).is_empty());

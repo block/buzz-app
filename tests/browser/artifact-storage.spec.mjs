@@ -55,8 +55,10 @@ test("separates result access from storage callback work in snapshots", async ({
     });
     const reader = window.artifactTest.open();
     await reader.get("task");
-    const disposable = window.artifactTest.open("purge-viewer");
-    await disposable.importBatch({ records: [{ id: "old", local: {} }] });
+    for (const viewer of ["purge-off-viewer", "purge-on-viewer"]) {
+      const disposable = window.artifactTest.open(viewer);
+      await disposable.importBatch({ records: [{ id: "old", local: {} }] });
+    }
 
     const getters = [
       [IDBRequest.prototype, "result"],
@@ -105,6 +107,7 @@ test("separates result access from storage callback work in snapshots", async ({
       }
 
       await readAndNotify(false);
+      await purgeArtifactStorage("purge-off-viewer", "relay");
       const off = { clockReads, reads };
       const subscribe = () => () => {};
       const started = await runtimePerformance.capture(1000, subscribe, [], {
@@ -112,7 +115,7 @@ test("separates result access from storage callback work in snapshots", async ({
       });
       reads = { result: 0, primaryKey: 0, value: 0 };
       const { stored, known, change } = await readAndNotify(true);
-      await purgeArtifactStorage("purge-viewer", "relay");
+      await purgeArtifactStorage("purge-on-viewer", "relay");
       const report = await runtimePerformance.capture(1000, subscribe, [], {
         holdId: started.nextHold.id,
       });
@@ -125,6 +128,8 @@ test("separates result access from storage callback work in snapshots", async ({
     }
   });
   expect(evidence.off.reads.result).toBeGreaterThan(0);
+  expect(evidence.off.reads.primaryKey).toBeGreaterThan(0);
+  expect(evidence.off.reads.value).toBeGreaterThan(0);
   expect(evidence.off.clockReads).toBe(0);
   expect(evidence.stored.entries[0].preference).toEqual({ pinned: true });
   expect(evidence.known.ids).toEqual(["task"]);

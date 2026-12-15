@@ -1,6 +1,6 @@
 # Plugin trust
 
-Buzz verifies every supplied [NIP-PS](nips/NIP-PS.md) signature. Unsigned plugins
+Buzz verifies every supplied [NIP-PS](https://github.com/block/buzz/blob/main/docs/nips/NIP-PS.md) signature. Unsigned plugins
 can run by default unless `BUZZ_REQUIRE_PLUGIN_SIGNATURES=1` is set. A plugin
 trust file requires signatures and limits external plugins to
 publishers you register. It can also allow **self-developed** plugins: ones signed

@@ -530,7 +530,7 @@ if (ctx.conversation.summaryAccessories)
 
 On hosts with `session.messages.setThreadTitle`, a plugin can show the viewer's
 own top-level message as one title line for everyone, as
-[NIP-TT](nips/NIP-TT.md#claims-in-edits) describes, and undo that:
+[NIP-TT](https://github.com/block/buzz/blob/main/docs/nips/NIP-TT.md#claims-in-edits) describes, and undo that:
 
 ```ts
 const { setThreadTitle, threadTitleAttachments } =

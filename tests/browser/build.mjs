@@ -1,7 +1,17 @@
 import { fixtureAliases } from "../relay-config.ts";
 import { build } from "./vite-server.mjs";
 import react from "@vitejs/plugin-react";
-import { cp, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,9 +38,6 @@ const DIAGNOSTICS_LABELS = [
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const profiling = !!process.env.PERF_PROFILE;
-// CPU profiles (`PERF_PROFILE=1 bin/pnpm perf`) need function names and
-// source positions.
-const profiledBuild = profiling ? { minify: false, sourcemap: true } : {};
 
 /** Keeps a profiled bundle and its source maps beside the run's profiles. */
 async function keepProfiledBundle(directory) {
@@ -42,6 +49,9 @@ async function keepProfiledBundle(directory) {
 
 // Playwright owns this worker-scoped build. Only compiled assets are shared;
 // each test still owns its server, identities, relay state and browser storage.
+// When globalSetup provides BUZZ_BROWSER_BUILD_CACHE, workers share compiled
+// bundles by option hash so parallel workers and option-switching restarts do
+// not repeat identical Vite builds.
 export async function buildApp(
   {
     developmentReact,
@@ -57,9 +67,45 @@ export async function buildApp(
     relayPolicy,
   },
   use,
+  workerInfo,
 ) {
-  const directory = await mkdtemp(join(tmpdir(), "buzz-browser-build-"));
+  const projectName = workerInfo?.project?.name ?? "";
+  const isMeasurement =
+    projectName.endsWith("-measurements") || Boolean(process.env.PERF_RUN_DIR);
+  const minify = profiling ? false : isMeasurement;
+  const buildOptions = {
+    minify,
+    ...(profiling ? { sourcemap: true } : {}),
+  };
+  const cacheRoot = process.env.BUZZ_BROWSER_BUILD_CACHE;
+  const cacheKey = createHash("sha256")
+    .update(
+      JSON.stringify({
+        developmentReact,
+        builderlabLogin,
+        federatedIdentity,
+        pluginFixtures,
+        companionFixture,
+        localAgentActivity,
+        pairingFixture,
+        startupFailureFixture,
+        diagnostics,
+        installOnlyRecommendations,
+        relayPolicy,
+        profiling,
+        minify,
+      }),
+    )
+    .digest("hex")
+    .slice(0, 16);
+  const shared = Boolean(cacheRoot);
+  const directory = shared
+    ? join(cacheRoot, cacheKey)
+    : await mkdtemp(join(tmpdir(), "buzz-browser-build-"));
+  const readyFile = join(directory, ".ready");
+  const lockDir = join(directory, ".lock");
   let pairingSwapped = false;
+  let holdsLock = false;
   try {
     const config = {
       root,
@@ -149,7 +195,7 @@ export async function buildApp(
       build: {
         outDir: join(directory, "dist"),
         emptyOutDir: true,
-        ...profiledBuild,
+        ...buildOptions,
       },
       // As in vite.config.ts, for the diff highlighting worker.
       worker: { format: "es" },
@@ -230,33 +276,66 @@ export async function buildApp(
             );
         },
       });
-    const start = performance.now();
-    await build(config);
-    const durationMs = performance.now() - start;
-    // Development React reads the developer signal at run time, so that
-    // bundle always carries the tools.
-    if (!developmentReact) {
-      const assets = join(directory, "dist/assets");
-      const scripts = await Promise.all(
-        (await readdir(assets))
-          .filter((name) => name.endsWith(".js"))
-          .map((name) => readFile(join(assets, name), "utf8")),
-      );
-      const carried = DIAGNOSTICS_LABELS.filter((label) =>
-        scripts.some((script) => script.includes(label)),
-      );
-      if (diagnostics && carried.length < DIAGNOSTICS_LABELS.length)
-        throw new Error(
-          `The diagnostics bundle lacks ${JSON.stringify(DIAGNOSTICS_LABELS.filter((label) => !carried.includes(label)))}. Update DIAGNOSTICS_LABELS in tests/browser/build.mjs.`,
-        );
-      if (!diagnostics && carried.length)
-        throw new Error(
-          `The release bundle carries Diagnostics tools: ${JSON.stringify(carried)}. Keep them behind diagnosticsAvailable.`,
-        );
+    const readReady = async () => {
+      try {
+        return Number(await readFile(readyFile, "utf8"));
+      } catch {
+        return undefined;
+      }
+    };
+    let durationMs = shared ? await readReady() : undefined;
+    if (durationMs === undefined) {
+      if (shared) {
+        await mkdir(directory, { recursive: true });
+        while (durationMs === undefined) {
+          try {
+            await mkdir(lockDir);
+            holdsLock = true;
+            break;
+          } catch (error) {
+            if (error?.code !== "EEXIST") throw error;
+            await delay(50);
+            durationMs = await readReady();
+          }
+        }
+        if (holdsLock) durationMs = await readReady();
+      }
+      if (durationMs === undefined) {
+        const start = performance.now();
+        await build(config);
+        durationMs = performance.now() - start;
+        // Development React reads the developer signal at run time, so that
+        // bundle always carries the tools.
+        if (!developmentReact) {
+          const assets = join(directory, "dist/assets");
+          const scripts = await Promise.all(
+            (await readdir(assets))
+              .filter((name) => name.endsWith(".js"))
+              .map((name) => readFile(join(assets, name), "utf8")),
+          );
+          const carried = DIAGNOSTICS_LABELS.filter((label) =>
+            scripts.some((script) => script.includes(label)),
+          );
+          if (diagnostics && carried.length < DIAGNOSTICS_LABELS.length)
+            throw new Error(
+              `The diagnostics bundle lacks ${JSON.stringify(DIAGNOSTICS_LABELS.filter((label) => !carried.includes(label)))}. Update DIAGNOSTICS_LABELS in tests/browser/build.mjs.`,
+            );
+          if (!diagnostics && carried.length)
+            throw new Error(
+              `The release bundle carries Diagnostics tools: ${JSON.stringify(carried)}. Keep them behind diagnosticsAvailable.`,
+            );
+        }
+        if (shared) await writeFile(readyFile, String(durationMs));
+      }
+      if (holdsLock) {
+        await rm(lockDir, { recursive: true, force: true });
+        holdsLock = false;
+      }
     }
     await keepProfiledBundle(directory);
     await use({ config, durationMs });
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    if (holdsLock) await rm(lockDir, { recursive: true, force: true });
+    if (!shared) await rm(directory, { recursive: true, force: true });
   }
 }

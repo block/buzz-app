@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const seedVariable = "BUZZ_FIXTURE_VITE_DEPS";
+const buildCacheVariable = "BUZZ_BROWSER_BUILD_CACHE";
 // Every fixture page is in this scan. Add a dependency here only when a test
 // imports it outside these pages, for example from page.evaluate.
 const fixtureOptimizeDeps = {
@@ -204,6 +205,9 @@ export async function previewFixtures(pages, { production = false } = {}) {
 // dependencies so no server does that work inside a navigation budget.
 export async function prepareFixtureDependencies() {
   const cacheDir = await mkdtemp(join(tmpdir(), "buzz-fixture-vite-deps-"));
+  const buildCacheDir = await mkdtemp(
+    join(tmpdir(), "buzz-browser-build-cache-"),
+  );
   try {
     await keepNodeEnv(async () => {
       const config = await resolveConfig(
@@ -217,13 +221,21 @@ export async function prepareFixtureDependencies() {
       await optimizeDeps(config);
     });
   } catch (error) {
-    await rm(cacheDir, { recursive: true, force: true });
+    await Promise.all([
+      rm(cacheDir, { recursive: true, force: true }),
+      rm(buildCacheDir, { recursive: true, force: true }),
+    ]);
     throw error;
   }
   process.env[seedVariable] = cacheDir;
+  process.env[buildCacheVariable] = buildCacheDir;
   return async () => {
     delete process.env[seedVariable];
-    await rm(cacheDir, { recursive: true, force: true });
+    delete process.env[buildCacheVariable];
+    await Promise.all([
+      rm(cacheDir, { recursive: true, force: true }),
+      rm(buildCacheDir, { recursive: true, force: true }),
+    ]);
   };
 }
 

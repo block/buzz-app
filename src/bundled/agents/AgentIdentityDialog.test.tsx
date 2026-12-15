@@ -30,6 +30,8 @@ vi.mock("../../features/profiles/avatar-upload", async (actual) => ({
   ...(await actual<typeof import("../../features/profiles/avatar-upload")>()),
   uploadAvatar: vi.fn(),
   croppedAvatar: vi.fn(),
+  emojiAvatar: vi.fn(),
+  paintEmojiAvatar: vi.fn(),
 }));
 
 // jsdom decodes no images; each upload is a decoded square.
@@ -46,17 +48,6 @@ afterEach(() => {
   sources = [];
 });
 
-// A plugin source whose tab is only browsed: it offers nothing to pick.
-const faces: RegisteredAgentAvatarSource = Object.freeze({
-  id: "faces",
-  key: "fixture.faces/faces",
-  pluginId: "fixture.faces",
-  revision: "bundled",
-  title: "Faces",
-  icon: null,
-  image: async () => new Blob([], { type: "image/png" }),
-  component: () => null,
-});
 let sources: readonly RegisteredAgentAvatarSource[] = [];
 
 const picture = "https://images.example/current.png";
@@ -122,18 +113,99 @@ it("saves a reframed upload of the agent's current picture", async () => {
   expect(onClose).toHaveBeenCalledOnce();
 });
 
-it("saves a reframed upload after browsing a source's tab without a pick", async () => {
-  sources = [faces];
-  const cropped = new File(["crop"], "avatar.png", { type: "image/png" });
-  vi.mocked(croppedAvatar).mockResolvedValueOnce(cropped);
-  const { agents, onClose } = reupload("https://images.example/cropped.png");
+// A source with a prompt inside the dialog's form. It picks, then takes the
+// pick back with null, as the Gloopie Creator's Make another does.
+const creator: RegisteredAgentAvatarSource = Object.freeze({
+  id: "creator",
+  key: "fixture.creator/creator",
+  pluginId: "fixture.creator",
+  revision: "bundled",
+  title: "Creator",
+  icon: null,
+  image: async (seed: string) => new Blob([seed], { type: "image/png" }),
+  component: (props) => (
+    <>
+      <input aria-label="Description" />
+      <button type="button" onClick={() => props.choose("cactus")}>
+        Pick
+      </button>
+      <button type="button" onClick={() => props.choose(null)}>
+        Make another
+      </button>
+    </>
+  ),
+});
+
+/** On the Creator's tab Save is off until a pick and off again once it is
+ * taken back; no Enter, submit or click then saves the choice beneath. */
+const pickThenTakeBack = async (agents: { save: ReturnType<typeof vi.fn> }) => {
   const save = screen.getByRole("button", { name: "Save changes" });
+  await userEvent.click(screen.getByRole("tab", { name: "Creator" }));
+  expect(save).toBeDisabled();
+  await userEvent.click(screen.getByRole("button", { name: "Pick" }));
+  await waitFor(() => expect(save).toBeEnabled());
+  await userEvent.click(screen.getByRole("button", { name: "Make another" }));
+  await waitFor(() => expect(save).toBeDisabled());
+  const uploads = vi.mocked(uploadAvatar).mock.calls.length;
+  const crops = vi.mocked(croppedAvatar).mock.calls.length;
+  await userEvent.type(screen.getByLabelText("Description"), "{Enter}");
+  const form = (save as HTMLButtonElement).form;
+  if (form) fireEvent.submit(form);
+  fireEvent.click(save);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(agents.save).not.toHaveBeenCalled();
+  expect(uploadAvatar).toHaveBeenCalledTimes(uploads);
+  expect(croppedAvatar).toHaveBeenCalledTimes(crops);
+  return save;
+};
+
+it("keeps Save off on a source's tab with no pick over an emoji", async () => {
+  sources = [creator];
+  const { agents } = reupload();
+  await userEvent.click(screen.getByRole("tab", { name: "Emoji" }));
+  expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
+  const save = await pickThenTakeBack(agents);
+  // The emoji is still the draft: its tab brings it back.
+  await userEvent.click(screen.getByRole("tab", { name: "Emoji" }));
+  expect(save).toBeEnabled();
+});
+
+it("keeps Save off on a source's tab with no pick over a reframed upload", async () => {
+  sources = [creator];
+  const { agents } = reupload();
   fireEvent.change(await screen.findByRole("slider", { name: "Zoom" }), {
     target: { value: "2" },
   });
-  // The tab hides the photo's frame; the framed photo is still the draft.
-  await userEvent.click(screen.getByRole("tab", { name: "Faces" }));
-  expect(save).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
+  await pickThenTakeBack(agents);
+});
+
+it("returns from a source's tab to the reframed upload, crop intact", async () => {
+  sources = [creator];
+  const cropped = new File(["crop"], "avatar.png", { type: "image/png" });
+  vi.mocked(croppedAvatar).mockResolvedValueOnce(cropped);
+  const { agents } = reupload("https://images.example/cropped.png");
+  fireEvent.change(await screen.findByRole("slider", { name: "Zoom" }), {
+    target: { value: "2" },
+  });
+  const save = screen.getByRole("button", { name: "Save changes" });
+  await userEvent.click(screen.getByRole("tab", { name: "Creator" }));
+  expect(save).toBeDisabled();
+  const picker = vi.spyOn(
+    screen.getByLabelText("Upload an image") as HTMLInputElement,
+    "click",
+  );
+  const upload = screen.getByRole("tab", {
+    name: "Upload image",
+  });
+  await userEvent.click(upload);
+  // The edited upload is back as framed; no file dialog opened over it.
+  expect(picker).not.toHaveBeenCalled();
+  expect(await screen.findByRole("slider", { name: "Zoom" })).toHaveValue("2");
+  await waitFor(() => expect(save).toBeEnabled());
+  // Upload again, on its own tab, chooses a new file.
+  await userEvent.click(upload);
+  expect(picker).toHaveBeenCalledOnce();
   await userEvent.click(save);
   await waitFor(() =>
     expect(agents.save).toHaveBeenCalledExactlyOnceWith("a".repeat(64), {
@@ -141,11 +213,19 @@ it("saves a reframed upload after browsing a source's tab without a pick", async
     }),
   );
   expect(croppedAvatar).toHaveBeenCalledOnce();
-  expect(vi.mocked(croppedAvatar).mock.calls[0]?.[1]).toMatchObject({
-    zoom: 2,
-  });
-  expect(vi.mocked(uploadAvatar).mock.calls.at(-1)?.[0]).toBe(cropped);
-  expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("keeps Save off on a source's tab with no pick over a new upload", async () => {
+  sources = [creator];
+  vi.mocked(uploadAvatar).mockResolvedValueOnce(
+    "https://images.example/new.png",
+  );
+  const { agents } = reupload();
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled(),
+  );
+  await pickThenTakeBack(agents);
+  vi.mocked(uploadAvatar).mockReset();
 });
 
 it("keeps Save off when the framing returns to the original", async () => {

@@ -52,7 +52,8 @@ export function AgentIdentityDialog({
   const avatarRef = useRef<AvatarPrepare>(null);
   // A source's tab with no pick yet changes nothing: Save stays off, Escape
   // closes and Remove avatar stays for the picture beneath.
-  const avatar = avatarChoice(effectiveAvatar(draft, avatarSources));
+  const effective = effectiveAvatar(draft, avatarSources);
+  const avatar = avatarChoice(effective);
   const { zoom, x, y } = (avatar.kind === "image" && avatar.crop) || uncropped;
   const changed =
     avatar.kind === "source" ||
@@ -61,10 +62,15 @@ export function AgentIdentityDialog({
     !!x ||
     !!y ||
     avatar.picture !== (agent.picture ?? "");
+  // An emoji or crop kept under that empty tab is not what's shown, so it
+  // can't be saved from there; its own tab brings it back.
+  const savable =
+    changed &&
+    !(effective.kind === "source" && !effective.render && !effective.attempt);
   const form = useId();
   const save = async () => {
     const picker = avatarRef.current;
-    if (pending || avatarBusy || !changed || !picker) return;
+    if (pending || avatarBusy || !savable || !picker) return;
     setPending(true);
     setError("");
     try {
@@ -128,7 +134,7 @@ export function AgentIdentityDialog({
           type="submit"
           form={form}
           loading={pending}
-          disabled={pending || avatarBusy || !changed}
+          disabled={pending || avatarBusy || !savable}
         >
           Save changes
         </Button>

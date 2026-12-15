@@ -397,6 +397,19 @@ it("uploads nothing when the registry drops the source before the picker hears o
   expect(agents.save).not.toHaveBeenCalled();
 });
 
+it("takes a pick back with null: Save keeps the avatar beneath", async () => {
+  const { user, save, agents, choose } = setup();
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  await user.click(screen.getByRole("button", { name: /Red face/ }));
+  await waitFor(() => expect(showing("red")).not.toBeNull());
+  expect(save()).toBeEnabled();
+  choose(null);
+  await waitFor(() => expect(save()).toBeDisabled());
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  fireEvent.click(save());
+  expect(agents.save).not.toHaveBeenCalled();
+});
+
 it("ignores an invalid, late or locked pick", async () => {
   const { user, save, setSources, choose, source, setDraw, image } = setup();
   setDraw(async () => new Blob(["text"], { type: "text/plain" }));
@@ -764,11 +777,11 @@ it("rejects a pick the avatar previews could not show", async () => {
   );
   choose("big");
   expect(await screen.findByRole("alert")).toHaveTextContent(
-    "Choose a PNG, JPEG, GIF or WebP image under 380 KiB.",
+    "This picture is over 380 KiB. Choose a smaller one.",
   );
   setDraw(async () => `data:image/png;base64,${"A".repeat(512 * 1024)}`);
   choose("long");
-  expect(await screen.findByRole("alert")).toHaveTextContent("under 380 KiB");
+  expect(await screen.findByRole("alert")).toHaveTextContent("over 380 KiB");
 });
 
 it("starts a same-id replacement empty, even after a failed Save", async () => {

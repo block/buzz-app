@@ -312,6 +312,9 @@ export type AgentAvatarSource = Readonly<{
   title: string;
   /** The tab's icon. */
   icon: ReactNode;
+  /** `fill` gives the source the whole tab: no preview stage and no dock
+   * glass, for a source that shows its own picks. */
+  layout?: "strip" | "fill";
   /** The picture for a seed `choose` gave: a PNG, JPEG, GIF or WebP as a
    * Blob or `data:` URL, under 380 KiB. A Blob may instead be an animation
    * the Upload tab takes (an animated GIF or WebP): its still shows and must
@@ -327,9 +330,10 @@ export type AgentAvatarSource = Readonly<{
     seed: string | undefined;
     disabled: boolean;
     /** Picks the avatar for `seed`, of 1 to 256 characters. The newest pick
-     * wins; the same seed again keeps its picture. Ignored once the tab is
+     * wins; the same seed again keeps its picture. `null` takes the pick
+     * back, leaving the tab as it first opened. Ignored once the tab is
      * gone. */
-    choose(seed: string): void;
+    choose(seed: string | null): void;
   }>;
 }>;
 export type RegisteredAgentAvatarSource = Contribution<AgentAvatarSource>;

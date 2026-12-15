@@ -334,23 +334,32 @@
   filter: var(--plugin-icon-tint, none);
 }
 
-.pluginIcon[data-branded][data-category="catch-up"],
+.pluginIcon[data-branded][data-category="catch-up"] {
+  --plugin-icon-tint: hue-rotate(-8deg);
+  --plugin-icon-gradient: var(--art-plugin-catch-up-gradient);
+}
+
 .pluginIcon[data-branded][data-category="messaging"],
-.pluginIcon[data-branded][data-category="data-insights"],
 .pluginIcon[data-branded][data-category="communication"] {
   --plugin-icon-tint: hue-rotate(-35deg);
   --plugin-icon-gradient: var(--art-plugin-communication-gradient);
 }
 
+.pluginIcon[data-branded][data-category="docs-files"] {
+  --plugin-icon-tint: hue-rotate(-66deg);
+  --plugin-icon-gradient: var(--art-plugin-docs-files-gradient);
+}
+
+.pluginIcon[data-branded][data-category="tasks-projects"],
+.pluginIcon[data-branded][data-category="other"],
+.pluginIcon[data-branded][data-category="productivity"] {
+  --plugin-icon-tint: hue-rotate(-165deg);
+  --plugin-icon-gradient: var(--art-plugin-productivity-gradient);
+}
+
 .pluginIcon[data-branded][data-category="agents"] {
   --plugin-icon-tint: hue-rotate(25deg);
   --plugin-icon-gradient: var(--art-plugin-agents-gradient);
-}
-
-.pluginIcon[data-branded][data-category="just-for-fun"],
-.pluginIcon[data-branded][data-category="agent-tools"] {
-  --plugin-icon-tint: hue-rotate(75deg);
-  --plugin-icon-gradient: var(--art-plugin-agent-tools-gradient);
 }
 
 .pluginIcon[data-branded][data-category="engineering"],
@@ -361,19 +370,26 @@
   );
 }
 
+.pluginIcon[data-branded][data-category="data-insights"] {
+  --plugin-icon-tint: hue-rotate(-95deg);
+  --plugin-icon-gradient: var(--art-plugin-data-insights-gradient);
+}
+
 .pluginIcon[data-branded][data-category="people-communities"],
 .pluginIcon[data-branded][data-category="people-and-communities"] {
   --plugin-icon-tint: hue-rotate(125deg);
   --plugin-icon-gradient: var(--art-plugin-people-and-communities-gradient);
 }
 
-.pluginIcon[data-branded][data-category="docs-files"],
-.pluginIcon[data-branded][data-category="tasks-projects"],
-.pluginIcon[data-branded][data-category="customize"],
-.pluginIcon[data-branded][data-category="other"],
-.pluginIcon[data-branded][data-category="productivity"] {
-  --plugin-icon-tint: hue-rotate(-165deg);
-  --plugin-icon-gradient: var(--art-plugin-productivity-gradient);
+.pluginIcon[data-branded][data-category="customize"] {
+  --plugin-icon-tint: hue-rotate(48deg);
+  --plugin-icon-gradient: var(--art-plugin-customize-gradient);
+}
+
+.pluginIcon[data-branded][data-category="just-for-fun"],
+.pluginIcon[data-branded][data-category="agent-tools"] {
+  --plugin-icon-tint: hue-rotate(75deg);
+  --plugin-icon-gradient: var(--art-plugin-agent-tools-gradient);
 }
 
 :root[data-color-mode="dark"] .pluginIcon[data-branded] {

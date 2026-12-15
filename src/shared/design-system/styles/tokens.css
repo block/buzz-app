@@ -1052,6 +1052,34 @@
    Distinct solid-color family pairs preserve visible hue variation.
    No fixed-luminance or 35-degree hue-sweep guarantee remains. */
 :root {
+  --art-plugin-catch-up-start: var(--blue-9);
+  --art-plugin-catch-up-end: var(--cyan-9);
+  --art-plugin-catch-up-gradient: linear-gradient(
+    to bottom in oklch,
+    var(--art-plugin-catch-up-start),
+    var(--art-plugin-catch-up-end)
+  );
+  --art-plugin-docs-files-start: var(--green-9);
+  --art-plugin-docs-files-end: var(--jade-9);
+  --art-plugin-docs-files-gradient: linear-gradient(
+    to bottom in oklch,
+    var(--art-plugin-docs-files-start),
+    var(--art-plugin-docs-files-end)
+  );
+  --art-plugin-data-insights-start: var(--citrus-9);
+  --art-plugin-data-insights-end: var(--jade-9);
+  --art-plugin-data-insights-gradient: linear-gradient(
+    to bottom in oklch,
+    var(--art-plugin-data-insights-start),
+    var(--art-plugin-data-insights-end)
+  );
+  --art-plugin-customize-start: var(--iris-9);
+  --art-plugin-customize-end: var(--purple-9);
+  --art-plugin-customize-gradient: linear-gradient(
+    to bottom in oklch,
+    var(--art-plugin-customize-start),
+    var(--art-plugin-customize-end)
+  );
   --art-plugin-communication-start: var(--cyan-9);
   --art-plugin-communication-end: var(--jade-9);
   --art-plugin-communication-gradient: linear-gradient(

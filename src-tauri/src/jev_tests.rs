@@ -46,6 +46,10 @@ fn host(store: &Arc<FakeStore>) -> JevHost {
 fn saved(store: &Arc<FakeStore>, account: &str) -> Option<String> {
     store.keys.lock().unwrap().get(account).cloned()
 }
+/// An adoption is recorded, but not done.
+fn pending(store: &Arc<FakeStore>) -> bool {
+    saved(store, ADOPTED_ACCOUNT).is_some_and(|recorded| recorded.starts_with(PENDING))
+}
 /// A store holding the one key saved before keys were per community.
 fn legacy(key: &str) -> Arc<FakeStore> {
     let store = Arc::new(FakeStore::default());
@@ -179,7 +183,7 @@ async fn adopting_is_recorded_done_only_once_every_copy_is_saved() {
     *store.refuse.lock().unwrap() = Some("typesafe:two.example".into());
     let host = host(&store);
     assert!(host.adopt(&[ONE.into(), TWO.into()]).await.is_err());
-    assert_eq!(saved(&store, ADOPTED_ACCOUNT), None);
+    assert!(pending(&store));
     *store.refuse.lock().unwrap() = None;
     host.adopt(&[ONE.into(), TWO.into()]).await.unwrap();
     assert_eq!(
@@ -219,7 +223,7 @@ async fn a_key_removed_after_a_failed_adoption_stays_removed() {
         saved(&store, "typesafe:one.example").as_deref(),
         Some("tk_old")
     );
-    assert_eq!(saved(&store, ADOPTED_ACCOUNT), None);
+    assert!(pending(&store));
     // Once it can, Two gets the old key, the adoption is recorded done, and
     // One's key is removed.
     *store.refuse.lock().unwrap() = None;
@@ -235,6 +239,71 @@ async fn a_key_removed_after_a_failed_adoption_stays_removed() {
     // A later adoption, as at the next launch, has nothing to bring back.
     host.adopt(&[ONE.into(), TWO.into()]).await.unwrap();
     assert_eq!(saved(&store, "typesafe:one.example"), None);
+}
+
+#[tokio::test]
+async fn a_key_stable_removes_after_a_failed_adoption_leaves_no_copy_at_the_next_launch() {
+    let store = legacy("tk_old");
+    *store.refuse.lock().unwrap() = Some("typesafe:two.example".into());
+    assert!(host(&store).adopt(&[ONE.into(), TWO.into()]).await.is_err());
+    assert_eq!(
+        saved(&store, "typesafe:one.example").as_deref(),
+        Some("tk_old")
+    );
+    // Stable removes the old key before Beta launches again.
+    store.keys.lock().unwrap().remove(KEY_ACCOUNT);
+    *store.refuse.lock().unwrap() = None;
+    let next = host(&store);
+    next.adopt(&[ONE.into(), TWO.into()]).await.unwrap();
+    assert_eq!(saved(&store, "typesafe:one.example"), None);
+    assert_eq!(saved(&store, "typesafe:two.example"), None);
+    assert!(!next.configured(ONE).await.unwrap());
+    assert_eq!(saved(&store, ADOPTED_ACCOUNT).as_deref(), Some("none"));
+}
+
+#[tokio::test]
+async fn a_key_stable_changes_after_a_failed_adoption_replaces_only_its_copies() {
+    let store = legacy("tk_old");
+    store
+        .keys
+        .lock()
+        .unwrap()
+        .insert("typesafe:three.example".into(), "tk_three".into());
+    *store.refuse.lock().unwrap() = Some("typesafe:two.example".into());
+    let three = "wss://three.example".to_string();
+    let first = host(&store);
+    assert!(first
+        .adopt(&[ONE.into(), TWO.into(), three.clone()])
+        .await
+        .is_err());
+    // Stable replaces the old key before Beta launches again.
+    store
+        .keys
+        .lock()
+        .unwrap()
+        .insert(KEY_ACCOUNT.into(), "tk_new".into());
+    assert!(first
+        .adopt(&[ONE.into(), TWO.into(), three.clone()])
+        .await
+        .is_err());
+    *store.refuse.lock().unwrap() = None;
+    host(&store)
+        .adopt(&[ONE.into(), TWO.into(), three])
+        .await
+        .unwrap();
+    for account in ["typesafe:one.example", "typesafe:two.example"] {
+        assert_eq!(
+            saved(&store, account).as_deref(),
+            Some("tk_new"),
+            "{account}"
+        );
+    }
+    // A key saved for one community before adopting is its own.
+    assert_eq!(
+        saved(&store, "typesafe:three.example").as_deref(),
+        Some("tk_three")
+    );
+    assert!(!pending(&store));
 }
 
 #[tokio::test]

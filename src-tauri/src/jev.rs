@@ -200,25 +200,45 @@ impl JevHost {
     }
 }
 
-/// Gives the old key to each of `accounts` holding no key or the copy last
-/// given, then records the old key's fingerprint, keeping the old key. While
-/// the fingerprint is the one recorded it gives nothing; once the old key is
-/// removed it removes those copies.
+/// Gives the old key to each of `accounts` holding no key or a copy given
+/// before, then records the old key's fingerprint, keeping the old key.
+/// While the fingerprint is the one recorded it gives nothing; once the old
+/// key changes or is removed, those copies follow it. Before it copies, it
+/// records every fingerprint a copy may then hold as pending, so a retry
+/// after a failure part way still knows the copies it gave from a key the
+/// user saved for one community.
 fn give_old_key(store: &dyn KeyStore, accounts: &BTreeSet<String>) -> Result<(), String> {
     let old = store.read(KEY_ACCOUNT)?;
     let now = fingerprint(old.as_ref().map(|key| key.as_str()));
-    let last = store.read(ADOPTED_ACCOUNT)?;
-    if last.as_ref().map(|last| last.as_str()) == Some(now.as_str()) {
-        return Ok(());
-    }
+    let recorded = store.read(ADOPTED_ACCOUNT)?;
+    let mut given: BTreeSet<String> = match recorded.as_ref().map(|r| r.as_str()) {
+        None => BTreeSet::new(),
+        Some(last) if last == now => return Ok(()),
+        Some(last) => match last.strip_prefix(PENDING) {
+            Some(list) => list
+                .split(',')
+                .filter(|each| !each.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            None => BTreeSet::from([last.to_owned()]),
+        },
+    };
+    let earlier = given.clone();
+    given.insert(now.clone());
+    store.replace(
+        ADOPTED_ACCOUNT,
+        &format!(
+            "{PENDING}{}",
+            given.iter().cloned().collect::<Vec<_>>().join(",")
+        ),
+    )?;
     for account in accounts {
         let copy = store.read(account)?;
-        let given = match (&copy, &last) {
-            (None, _) => true,
-            (Some(copy), Some(last)) => fingerprint(Some(copy.as_str())) == last.as_str(),
-            (Some(_), None) => false,
+        let ours = match &copy {
+            None => true,
+            Some(copy) => earlier.contains(&fingerprint(Some(copy.as_str()))),
         };
-        match (&old, given) {
+        match (&old, ours) {
             (_, false) => {}
             (Some(key), true) => store.replace(account, key)?,
             (None, true) if copy.is_some() => store.clear(account)?,
@@ -227,6 +247,10 @@ fn give_old_key(store: &dyn KeyStore, accounts: &BTreeSet<String>) -> Result<(),
     }
     store.replace(ADOPTED_ACCOUNT, &now)
 }
+
+/// Marks a recorded adoption still under way: the fingerprints after it,
+/// comma-separated, are those its copies may hold.
+const PENDING: &str = "pending:";
 
 /// A key's SHA-256 in hex, or `none`: enough to tell that the old key
 /// changed without saving it twice.

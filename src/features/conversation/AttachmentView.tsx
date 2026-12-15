@@ -14,17 +14,16 @@ import { RailSlot, type RailItem } from "../messages/PreviewRail";
 import { cardChoice, cardSize } from "../messages/card-sizes";
 
 const noRenderers: readonly Contribution<AttachmentRenderer>[] = [];
-const noSubscribe = () => () => {};
-const noSnapshot = () => noRenderers;
+const noRegistry = {
+  subscribe: () => () => {},
+  snapshot: () => noRenderers,
+};
 
 export function useAttachmentRenderers(
   registry: ContributionReader<AttachmentRenderer> | undefined,
 ) {
-  return useSyncExternalStore(
-    registry?.subscribe ?? noSubscribe,
-    registry?.snapshot ?? noSnapshot,
-    registry?.snapshot ?? noSnapshot,
-  );
+  const { subscribe, snapshot } = registry ?? noRegistry;
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
 /** The rail slot `attachment`'s card gets: small for the host's own card,
@@ -86,7 +85,7 @@ export function AttachmentCard({
     <ContributionBoundary key={contributionKey(entry)} fallback={failed}>
       <WithTargetOpener
         component={entry.component}
-        props={size && entry.rail ? { ...props, size } : props}
+        props={entry.rail ? { ...props, size } : props}
         registry={registry}
         entry={entry}
       />

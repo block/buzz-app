@@ -1482,7 +1482,7 @@ it("copies a channel link that opens the same channel", async () => {
   await copy();
   expect(await screen.findByText("Link copied.")).toBeInTheDocument();
   const [link] = writeText.mock.calls[0] ?? [];
-  expect(link).toBe("buzz://channel/beta");
+  expect(link).toBe("https://relay.test/open/channel/beta");
   expect(
     buzzLinkTarget(link, {
       viewer: "a".repeat(64),
@@ -1852,6 +1852,35 @@ it.each([
     expect(h.navigator.open).toHaveBeenCalledWith(
       expect.objectContaining({ route: { version: 1, params } }),
     );
+  } finally {
+    preferences.dispose();
+  }
+});
+
+it("keeps the unsent draft cue on a focused New chat tile in an icon card", async () => {
+  const preferences = createSidebarPreferencesStore({
+    read: async () => ({
+      sections: [],
+      assignments: {},
+      starred: ["alpha"],
+      muted: [],
+    }),
+    available: true,
+    write: async () => ({ sections: [], assignments: {} }),
+    writeStar: async () => [],
+  });
+  await preferences.queries.ensure();
+  const h = fixture(preferences.queries);
+  const scope = h.snapshot.scope;
+  assert.exists(scope);
+  writeView(scope, "solo:starred:new-draft", "Unsent idea");
+  writeView(scope, "sidebar:card-display", { starred: "icons" });
+  try {
+    render(h.view("beta"));
+    const draft = await screen.findByRole("button", { name: "New chat" });
+    act(() => draft.focus());
+    await screen.findByRole("tooltip");
+    expect(draft).toHaveAccessibleDescription(/unsent draft/i);
   } finally {
     preferences.dispose();
   }

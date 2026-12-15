@@ -122,6 +122,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
       ),
     CODEX_ROUTES,
     launcher,
+    ctx.host.probeDirectory?.bind(ctx.host),
   );
   setup.switched = () => runtime.recycleWhenIdle();
   // Failed turns' notices link to where Codex signs in.
@@ -304,6 +305,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
       ),
     id: TYPE_ID,
     conversationFolders: true,
+    turnFolderFallback: true,
     conversationSections: true,
     conversationAddsAttention: true,
     notes: true,

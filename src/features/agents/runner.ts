@@ -941,6 +941,8 @@ export class AgentRunners {
   /** Whether startup is over for Attention: plugins have finished starting,
    * or Attention has been shown, since this copy started. */
   private settled = false;
+  /** Whether the replacement page is still loading its initial plugins. */
+  private recoveryStarting: boolean;
   /** Whether Attention is still waiting for startup, so neither its checkpoints
    * nor the live events it would hear can be decided yet. */
   private starting() {
@@ -989,6 +991,7 @@ export class AgentRunners {
   private workingNow = false;
   private readonly workingListeners = new Set<() => void>();
   constructor(private readonly host: RunnerHost) {
+    this.recoveryStarting = host.recoveringPage === true;
     this.checkpoints = host.checkpoints.read();
     this.turns = this.left = this.stopped = host.interrupted.read();
   }
@@ -1706,7 +1709,7 @@ export class AgentRunners {
       scope,
       worked: new Set(),
       type,
-      recoveringMentions: this.host.recoveringPage === true && !type?.run,
+      recoveringMentions: this.recoveryStarting && !type?.run,
       protectionRevision: protectionRevision ?? 0,
       controller: new AbortController(),
       turns: new AbortController(),
@@ -2150,6 +2153,7 @@ export class AgentRunners {
     // is not read yet waits the same way, alone.
     const shown = this.host.attentionShown();
     const held = this.starting();
+    this.recoveryStarting &&= !this.host.pluginsSettled();
     for (const runner of this.runners.values()) {
       this.resumeTurns(runner);
       const agent = this.host.agent(runner.key);
@@ -2186,7 +2190,12 @@ export class AgentRunners {
         const checkpoint = this.checkpoints[stream.key];
         // A harness still loading in the replacement page has not stopped
         // listening. Keep the prior mention progress until it can read again.
-        if (stream.mentions && checkpoint && runner.recoveringMentions)
+        if (
+          stream.mentions &&
+          checkpoint &&
+          this.recoveryStarting &&
+          runner.recoveringMentions
+        )
           continue;
         // Mentions are answered with Attention off or not shown.
         const hidden = !shown && !stream.mentions;

@@ -40,15 +40,14 @@ pub(crate) fn terminated<R: Runtime>(webview: &tauri::Webview<R>) {
     let main = webview.label() == "main";
     let started = *STARTED.lock().unwrap_or_else(PoisonError::into_inner);
     let app = webview.app_handle();
-    if recovery(
-        main,
-        relaunch::is_recovery_launch(),
-        started,
-        Instant::now(),
-    ) == Recovery::Restart
-        && app
-            .get_webview_window("main")
-            .is_some_and(|window| can_relaunch_hidden(&window) && relaunch::request_recovery(app))
+    let recovered = relaunch::is_recovery_launch();
+    let launch_window = main.then(|| app.get_webview_window("main")).flatten();
+    let pending_show = !recovered && launch_window.as_ref().is_some_and(awaiting_first_show);
+    if !pending_show
+        && recovery(main, recovered, started, Instant::now()) == Recovery::Restart
+        && launch_window
+            .as_ref()
+            .is_some_and(|window| can_relaunch_hidden(window) && relaunch::request_recovery(app))
     {
         return;
     }
@@ -61,6 +60,22 @@ pub(crate) fn terminated<R: Runtime>(webview: &tauri::Webview<R>) {
         }
         eprintln!("Could not reload a webview after its web process ended");
     }
+    // The terminated welcome document can no longer run its reveal fallback.
+    if let Some(window) = launch_window.filter(|_| pending_show) {
+        if let Err(error) = window.show() {
+            eprintln!("Could not show the Buzz launch window: {error}");
+        }
+    }
+}
+
+fn awaiting_first_show<R: Runtime>(window: &WebviewWindow<R>) -> bool {
+    let Some(marker) = MainThreadMarker::new() else {
+        return false;
+    };
+    !NSApplication::sharedApplication(marker).isHidden()
+        && !crate::reshow::is_closed()
+        && matches!(window.is_visible(), Ok(false))
+        && matches!(window.is_minimized(), Ok(false))
 }
 
 fn can_relaunch_hidden<R: Runtime>(window: &WebviewWindow<R>) -> bool {

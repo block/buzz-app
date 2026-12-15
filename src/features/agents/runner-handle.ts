@@ -153,6 +153,8 @@ export type RunnerHandleHost = {
   workspaces?(agent: Agent): Workspaces | undefined;
   /** The owner's thread tabs as the agent's handle offers them. */
   tabs(agent: Agent): ReturnType<AgentHandle["tabs"]>;
+  /** The owner's sidebar sections, for a run's handle. */
+  sections?(agent: Agent): ReturnType<NonNullable<AgentHandle["sections"]>>;
   /** Buzz settings on this device, where there are any. */
   settings?(): DeviceSettings | undefined;
   /** The owner's Bestie as the agent's run handle offers it. */
@@ -727,6 +729,10 @@ export function createRunnerHandle(
       tabs: () => host.tabs(agent),
       // Only a run's: a plugin acting through the agent doesn't get them.
       ...(settings && { settings }),
+      ...(run &&
+        host.sections && {
+          sections: () => host.sections?.(agent),
+        }),
       notes: (channelId: string, root?: string) => {
         const pending = runner.notes.get(channelId) ?? [];
         const matches = (note: { root: string | undefined }) =>

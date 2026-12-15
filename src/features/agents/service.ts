@@ -230,6 +230,7 @@ import {
   withRoutes,
 } from "./model-routes";
 import { channelTabs } from "../../bundled/channels/useChannelTabState";
+import { sidebarSections } from "../relay/sidebar-agent-sections";
 import type { RelayData } from "../relay/service";
 import type { RelaySession } from "../relay/session";
 import { replyInvocationIntents } from "../relay/messages";
@@ -310,6 +311,7 @@ import {
   clearDeletedDefaultAgent,
   defaultAgentControl,
   forgetDefaultAgent,
+  readSavedAgent,
 } from "../solo/default-agent";
 import type { DeviceSettings } from "../../shared/device-settings";
 import {
@@ -1754,6 +1756,15 @@ export class AgentsService extends Service implements Agents {
       tabs: (agent) => {
         const session = this.bindingOf(agent)?.session;
         return session && channelTabs(session, ctx.navigation);
+      },
+      sections: (agent) => {
+        const binding = this.bindingOf(agent);
+        if (!binding) return undefined;
+        const { session, scope } = binding;
+        return sidebarSections(
+          session,
+          async () => (await readSavedAgent(session, scope)) === agent.pubkey,
+        );
       },
       settings: () => deviceSettings,
       bestie: (agent) => {

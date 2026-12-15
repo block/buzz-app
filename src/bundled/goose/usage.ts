@@ -3,8 +3,9 @@
 // session said is kept while the app runs, so a later read exports only the
 // sessions goose updated since, and what settled is kept in the usage cache
 // for the next time the app starts. A read lists only the sessions with a
-// message since the last listing, in memory or kept with that cache, so it
-// pages through goose's history about once a day, not on every read.
+// message since the last listing the app made while running, so it pages
+// through goose's history once per start and then about once a day, not on
+// every read.
 import {
   promptMessage,
   promptSections,
@@ -165,19 +166,11 @@ type Workspace = {
   /** Per community's cache, every agent that has read with it: the agents
    * whose sessions it keeps in full. */
   members: Map<UsageCache, Set<string>>;
-  /** What `reads` holds of goose's listing: every session with a message
-   * from `since` to `before` that goose listed, final. A read lists again
-   * only from `before`, less `RELIST_MS`. */
+  /** The listing this run made, kept in memory only. Its rule: every
+   * session in `folders` with a message from `since` to `before` is in
+   * `reads` as goose last listed it. A read lists again only from `before`,
+   * less `RELIST_MS`; anything that breaks the rule drops it (`forget`). */
   listed?: Listed | undefined;
-  /** Per community's cache, the listing it holds every session of, saved
-   * with them so a read after the next start lists only what is newer. */
-  held: WeakMap<UsageCache, Listed>;
-  /** Per community's cache, the sessions it holds, as `held` (`at`, and
-   * whether in full), so a cache is given only what it lacks. */
-  stored: WeakMap<UsageCache, Map<string, string>>;
-  /** The caches that could not be read: what they hold is unknown, so
-   * nothing is saved over it as a marker, and they keep no listing. */
-  unread: WeakSet<UsageCache>;
   /** Changes when `reads` loses sessions its listing held, so a read under
    * way then does not take that listing over. */
   epoch: number;
@@ -251,33 +244,22 @@ async function refresh(
 }
 
 /** The settled sessions the usage cache kept under `key`; a full one
- * replaces another community's marker no newer than it. Returns those it
- * kept as markers, whether it left out or dropped any session, which a
- * read must then list again, and the listing it kept with them, read in the
- * same load: a load that fails finds neither. */
+ * replaces another community's marker no newer than it. Returns those it kept as markers. */
 async function restore(state: Workspace, key: string, usage: UsageCache) {
   const prefix = `${JSON.stringify(key)}/`;
   const markers = new Set<string>();
-  let missing = false;
-  const stored = storedIn(state, usage);
-  const loaded = await usage.load<unknown>(HARNESS, JSON.stringify(key), {
-    strict: true,
-  });
-  for (const [id, { stamp, value: kept }] of loaded) {
-    if (!id.startsWith(prefix)) continue;
-    const value = kept as Saved;
+  for (const [id, { stamp, value }] of await usage.load<Saved>(
+    HARNESS,
+    prefix,
+  )) {
     const sessionId = id.slice(prefix.length);
-    stored.set(sessionId, holding(stamp, !value.marker));
     if (value.marker) markers.add(sessionId);
     // A member's session is read, not passed over for a marker.
     const member = [...state.members.values()].some(
       (agents) => !!value.owner && agents.has(value.owner),
     );
+    if (value.marker && member) continue;
     const known = state.reads.get(sessionId);
-    if (value.marker && member) {
-      missing ||= !known;
-      continue;
-    }
     const at = Number(stamp);
     // A marker newer than the full session drops, so the session is exported.
     if (known?.marker && !value.marker && at < known.at) {
@@ -286,7 +268,7 @@ async function restore(state: Workspace, key: string, usage: UsageCache) {
     } else if (!known || (known.marker && !value.marker))
       state.reads.set(sessionId, { at, settled: true, ...value });
   }
-  return { markers, missing, listed: loaded.get(listedKey(key))?.value };
+  return markers;
 }
 
 /** Drops `state`'s listing, as `reads` no longer holds all of it: the next
@@ -296,26 +278,6 @@ function forget(state: Workspace) {
   state.epoch += 1;
 }
 
-/** What a cache holds of a session: when goose updated it, and whether in
- * full or as a marker. */
-const holding = (stamp: string, full: boolean) =>
-  `${stamp}${full ? "" : "/marker"}`;
-function storedIn(state: Workspace, usage: UsageCache) {
-  const found = state.stored.get(usage) ?? new Map<string, string>();
-  state.stored.set(usage, found);
-  return found;
-}
-
-/** Where a community's cache keeps the listing it holds under `key`. */
-const listedKey = (key: string) => `${JSON.stringify(key)}#listed`;
-const isListed = (value: unknown): value is Listed =>
-  typeof value === "object" &&
-  value !== null &&
-  typeof (value as Listed).folders === "string" &&
-  Number.isFinite((value as Listed).since) &&
-  Number.isFinite((value as Listed).before) &&
-  Number.isFinite((value as Listed).whole);
-
 /** The sessions kept under `key` in `history`. */
 function workspaceOf(history: GooseHistory, key: string) {
   const workspaces = cache.get(history) ?? new Map<string, Workspace>();
@@ -324,9 +286,6 @@ function workspaceOf(history: GooseHistory, key: string) {
     reads: new Map(),
     restored: new WeakMap(),
     members: new Map(),
-    held: new WeakMap(),
-    stored: new WeakMap(),
-    unread: new WeakSet(),
     epoch: 0,
   };
   workspaces.set(key, state);
@@ -393,8 +352,7 @@ async function listing(
     sessionId: string,
     read: Read,
     member = true,
-  ) => {
-    storedIn(current, target).set(sessionId, holding(String(read.at), member));
+  ) =>
     target.save(
       HARNESS,
       `${JSON.stringify(key)}/${sessionId}`,
@@ -403,7 +361,6 @@ async function listing(
         ? { owner: read.owner, session: read.session }
         : { owner: read.owner, marker: true }) satisfies Saved,
     );
-  };
   if (usage) {
     let restored = current.restored.get(usage);
     if (!restored) {
@@ -412,32 +369,15 @@ async function listing(
       // purge takes none, so what was cleared stays cleared.
       const earlier = usage.purged ? [] : [...current.reads.keys()];
       const markers = new Set<string>();
-      // A listing the cache saved holds for memory only when memory held
-      // nothing before it: then the cache's sessions are all memory has.
-      const fresh = !current.reads.size && !current.listed;
-      const epoch = current.epoch;
       restored = {
         earlier,
         given: new Set(),
         markers,
         done: restore(current, key, usage).then(
           (found) => {
-            for (const id of found.markers) markers.add(id);
-            const { listed } = found;
-            if (
-              fresh &&
-              !found.missing &&
-              isListed(listed) &&
-              !current.listed &&
-              current.epoch === epoch
-            ) {
-              current.listed = listed;
-              current.held.set(usage, listed);
-            }
+            for (const id of found) markers.add(id);
           },
-          () => {
-            current.unread.add(usage);
-          },
+          () => {},
         ),
       };
       current.restored.set(usage, restored);
@@ -484,11 +424,8 @@ async function listing(
     const member = (target: UsageCache, read: Read) =>
       !!read.owner && !!current.members.get(target)?.has(read.owner);
     const saveSettled = (sessionId: string, read: Read) => {
-      for (const target of targets) {
-        const full = member(target, read);
-        if (!full && current.unread.has(target)) continue;
-        save(target, sessionId, read, full);
-      }
+      for (const target of targets)
+        save(target, sessionId, read, member(target, read));
     };
     // Lists only what is new since the last listing, when it covers the
     // period and the same folders and lists the whole period daily; else
@@ -505,35 +442,6 @@ async function listing(
     const from = prior ? Math.max(since, prior.before - RELIST_MS) : since;
     const epoch = current.epoch;
     const last = current.listed;
-    // Gives `target` every settled session memory holds that it lacks, so
-    // it holds all of the listing; false when it cannot. A cache made after
-    // a purge takes none, so what was cleared stays cleared.
-    const fill = (target: UsageCache) => {
-      if (target.purged || current.unread.has(target)) return false;
-      const stored = storedIn(current, target);
-      let whole = true;
-      for (const [sessionId, read] of current.reads) {
-        if (!read.settled) continue;
-        const full = member(target, read);
-        // A member's marker is read again, not saved as its session.
-        if (read.marker && full) {
-          whole = false;
-          continue;
-        }
-        const held = stored.get(sessionId);
-        const at = String(read.at);
-        // A full entry at the same stamp holds more than a marker would.
-        if (held === holding(at, full) || held === holding(at, true)) continue;
-        // An older full entry is kept for its agent's own read to replace,
-        // not lost to a marker; until then the cache lacks the session.
-        if (!full && held !== undefined && !held.endsWith("/marker")) {
-          whole = false;
-          continue;
-        }
-        save(target, sessionId, read, full);
-      }
-      return whole;
-    };
     const started: NonNullable<Workspace["reading"]> = {
       readers: 0,
       since,
@@ -568,18 +476,6 @@ async function listing(
                 }
               : mine;
           current.listed = listed;
-          // Each cache saved what this read found; one that held the last
-          // listing holds this one unless another read's was merged in, and
-          // any other is given what it lacks.
-          for (const target of targets) {
-            const holds =
-              listed === mine && !!prior && current.held.get(target) === prior;
-            if (!holds && !fill(target)) continue;
-            current.held.set(target, listed);
-            target.save(HARNESS, listedKey(key), String(before), listed, {
-              afterSaved: true,
-            });
-          }
         })
         .finally(() => {
           if (current.reading === started) current.reading = undefined;

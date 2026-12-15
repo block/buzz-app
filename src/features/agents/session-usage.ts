@@ -80,25 +80,9 @@ export type Saved<T> = Readonly<{ stamp: string; value: T }>;
 /** What usage reads keep across restarts, for one community and viewer. A
  * cache: reads that cannot reach it read their sources instead. */
 export type UsageCache = Readonly<{
-  /** The kept entries whose keys start with `prefix`. A cache that cannot
-   * be read finds none, or with `strict` rejects, so a caller can tell it
-   * from an empty one. */
-  load<T>(
-    harness: string,
-    prefix: string,
-    options?: Readonly<{ strict?: boolean }>,
-  ): Promise<Map<string, Saved<T>>>;
-  /** Keeps `value` under `key`. With `afterSaved`, only once every earlier
-   * save of `harness` is written: one that counts on them, such as a
-   * listing of the sessions saved before it, is dropped after a write of
-   * that harness failed. */
-  save(
-    harness: string,
-    key: string,
-    stamp: string,
-    value: unknown,
-    options?: Readonly<{ afterSaved?: boolean }>,
-  ): void;
+  /** The kept entries whose keys start with `prefix`. */
+  load<T>(harness: string, prefix: string): Promise<Map<string, Saved<T>>>;
+  save(harness: string, key: string, stamp: string, value: unknown): void;
   /** Made after its scope was purged: what memory held before is not its. */
   purged?: boolean;
 }>;
@@ -135,25 +119,19 @@ export function usageCache(agent: Pick<Agent, "relay" | "owner">) {
 
 /** Each scope's saves waiting to be written together, the work under way,
  * which reads, writes and purges follow in turn, and how many purges it has
- * had: a cache made before the latest writes nothing. `failed` holds the
- * harnesses a write lost saves of since the last purge, and `afterSaved` the
- * waiting saves that count on every earlier save of their harness. */
+ * had: a cache made before the latest writes nothing. */
 type Queue = {
   entries: Entry[];
-  afterSaved: Set<Entry>;
   timer?: ReturnType<typeof setTimeout> | undefined;
   writing: Promise<void>;
   generation: number;
-  failed: Set<string>;
 };
 const queues = new Map<string, Queue>();
 const queueOf = (scope: string) => {
   const queue = queues.get(scope) ?? {
     entries: [],
-    afterSaved: new Set<Entry>(),
     writing: Promise.resolve(),
     generation: 0,
-    failed: new Set<string>(),
   };
   queues.set(scope, queue);
   return queue;
@@ -176,35 +154,22 @@ function scopeCache(scope: string): UsageCache {
   const current = () => generation === queue.generation;
   const flush = () => {
     queue.timer = undefined;
-    const queued = queue.entries;
-    const { afterSaved } = queue;
+    const entries = queue.entries;
     queue.entries = [];
-    queue.afterSaved = new Set();
-    queue.writing = queue.writing.then(() => {
-      if (!current()) return;
-      // Decided once the writes before have ended.
-      const entries = queued.filter(
-        (entry) => !(afterSaved.has(entry) && queue.failed.has(entry.harness)),
-      );
-      if (!entries.length) return;
-      return usageDatabase()
-        .transact<void>("readwrite", ENTRIES, (tx) => {
-          const store = tx.objectStore(ENTRIES);
-          for (const entry of entries) store.put(entry);
-        })
-        .catch(() => {
-          if (current())
-            for (const entry of entries) queue.failed.add(entry.harness);
-        });
-    });
+    queue.writing = queue.writing.then(() =>
+      current()
+        ? usageDatabase()
+            .transact<void>("readwrite", ENTRIES, (tx) => {
+              const store = tx.objectStore(ENTRIES);
+              for (const entry of entries) store.put(entry);
+            })
+            .catch(() => {})
+        : undefined,
+    );
   };
   return {
     purged: generation > 0,
-    load: <T>(
-      harness: string,
-      prefix: string,
-      { strict = false }: Readonly<{ strict?: boolean }> = {},
-    ) =>
+    load: <T>(harness: string, prefix: string) =>
       queue.writing
         .then(() =>
           usageDatabase().transact<Map<string, Saved<T>>>(
@@ -231,23 +196,18 @@ function scopeCache(scope: string): UsageCache {
             },
           ),
         )
-        .catch((error: unknown) => {
-          if (strict) throw error;
-          return new Map<string, Saved<T>>();
-        }),
-    save(harness, key, stamp, value, { afterSaved = false } = {}) {
+        .catch(() => new Map<string, Saved<T>>()),
+    save(harness, key, stamp, value) {
       if (!current()) return;
       queue.timer ??= setTimeout(flush);
-      const entry: Entry = {
+      queue.entries.push({
         scope,
         harness,
         key,
         stamp,
         value,
         savedAt: Date.now(),
-      };
-      queue.entries.push(entry);
-      if (afterSaved) queue.afterSaved.add(entry);
+      });
     },
   };
 }
@@ -257,8 +217,6 @@ function scopeCache(scope: string): UsageCache {
 export async function purgeUsageCache(scope: string) {
   const queue = queueOf(scope);
   queue.generation += 1;
-  queue.failed = new Set();
-  queue.afterSaved = new Set();
   caches.delete(scope);
   clearTimeout(queue.timer);
   queue.timer = undefined;

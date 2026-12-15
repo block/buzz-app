@@ -14,7 +14,6 @@ import {
 const db = vi.hoisted(() => ({
   log: [] as string[],
   finish: () => {},
-  fail: () => {},
 }));
 vi.mock("../relay/cache-idb", () => ({
   createCacheDatabase: () => ({
@@ -29,14 +28,10 @@ vi.mock("../relay/cache-idb", () => ({
       };
       body({ objectStore: () => store });
       if (!wrote) return Promise.resolve();
-      return new Promise<void>((resolve, reject) => {
+      return new Promise<void>((resolve) => {
         db.finish = () => {
           db.log.push("written");
           resolve();
-        };
-        db.fail = () => {
-          db.log.push("failed");
-          reject(new Error("quota"));
         };
       });
     },
@@ -136,61 +131,5 @@ it("drops a community's saves not yet written when it is purged, and deletes aft
   vi.runAllTimers();
   await Promise.resolve();
   expect(db.log).toEqual(["put writing", "written", "delete"]);
-  vi.useRealTimers();
-});
-
-it("drops a save that counts on a write still in flight when that write fails", async () => {
-  vi.useFakeTimers();
-  db.log = [];
-  const agent = { relay: "wss://inflight.example", owner: "f".repeat(64) };
-  const cache = usageCache(agent);
-  cache.save("goose", "sessions", "1", {});
-  vi.runAllTimers();
-  await vi.waitFor(() => expect(db.log.at(-1)).toBe("put sessions"));
-  // Queued and flushed while the sessions write is still pending.
-  cache.save("goose", "listed", "1", {}, { afterSaved: true });
-  vi.runAllTimers();
-  db.fail();
-  await vi.waitFor(() => expect(db.log.at(-1)).toBe("failed"));
-  await vi.advanceTimersByTimeAsync(1_000);
-  expect(db.log).toEqual(["put sessions", "failed"]);
-  vi.useRealTimers();
-});
-
-it("keeps saving after a failed write, but drops a save that counts on the lost ones until a purge", async () => {
-  vi.useFakeTimers();
-  db.log = [];
-  const agent = { relay: "wss://failing.example", owner: "e".repeat(64) };
-  const scope = `https://failing.example:${"e".repeat(64)}`;
-  const cache = usageCache(agent);
-  const write = async () => {
-    vi.runAllTimers();
-    await vi.waitFor(() => expect(db.log.at(-1)).toMatch(/^put /));
-  };
-  cache.save("goose", "sessions", "1", {});
-  await write();
-  db.fail();
-  await vi.waitFor(() => expect(db.log.at(-1)).toBe("failed"));
-  // Another harness's save, and goose's own, still go; a goose listing of
-  // the sessions before it does not.
-  cache.save("claude-code", "digest", "1", {});
-  cache.save("goose", "listed", "1", {}, { afterSaved: true });
-  cache.save("goose", "newer", "1", {});
-  await write();
-  db.finish();
-  await vi.waitFor(() => expect(db.log.at(-1)).toBe("written"));
-  expect(db.log).toEqual([
-    "put sessions",
-    "failed",
-    "put digest",
-    "put newer",
-    "written",
-  ]);
-  await purgeUsageCache(scope);
-  db.log = [];
-  usageCache(agent).save("goose", "after", "1", {}, { afterSaved: true });
-  await write();
-  expect(db.log).toEqual(["put after"]);
-  db.finish();
   vi.useRealTimers();
 });

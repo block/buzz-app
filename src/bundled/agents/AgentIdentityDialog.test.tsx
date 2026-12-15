@@ -213,6 +213,10 @@ it("returns from a source's tab to the reframed upload, crop intact", async () =
     }),
   );
   expect(croppedAvatar).toHaveBeenCalledOnce();
+  expect(vi.mocked(croppedAvatar).mock.calls[0]?.[1]).toMatchObject({
+    zoom: 2,
+  });
+  expect(vi.mocked(uploadAvatar).mock.calls.at(-1)?.[0]).toBe(cropped);
 });
 
 it("keeps Save off on a source's tab with no pick over a new upload", async () => {

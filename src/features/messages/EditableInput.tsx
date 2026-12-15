@@ -184,16 +184,15 @@ const arrowDirections: Partial<
   ArrowUp: "up",
   ArrowDown: "down",
 };
-/** The source offsets of the line edges, between line breaks, around `offset`. */
-/** An empty inline image, as ProseMirror's own separator, that gives WebKit a
- * caret position before a token that starts a line. */
+/** An empty inline image, as ProseMirror's own separator, that gives the
+ * browser a caret position before a token that starts a line. */
 function lineStartSeparator() {
   const separator = document.createElement("img");
   separator.className = "ProseMirror-separator";
   separator.alt = "";
   return separator;
 }
-
+/** The source offsets of the line edges, between line breaks, around `offset`. */
 function lineBounds(text: string, offset: number) {
   const end = text.indexOf("\n", offset);
   return {
@@ -1087,10 +1086,11 @@ export function EditableInput({
                   "data-editor-selected": "",
                 }),
               );
-            // WebKit has no caret position between a line break and an
-            // uneditable node, so a caret before a token that starts a line is
-            // drawn, and typed into, at the end of the line above. ProseMirror
-            // gives a token that ends a line the same separator.
+            // Browsers have no caret position between a line break and an
+            // uneditable node: a caret before a token that starts a line is
+            // drawn and typed into on the line above in WebKit, and after the
+            // token in Chromium. ProseMirror gives a token that ends a line
+            // the same separator.
             const before = index > 0 ? parent?.child(index - 1) : undefined;
             if (
               before?.type === composerSchema.nodes.hard_break ||

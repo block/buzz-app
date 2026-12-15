@@ -12,3 +12,6 @@ relay acceptance or maximum-size evidence.
 `portrait.png` is a `564×1002` portrait-aspect image retained from an earlier
 shell background (see `NOTICE.md`) for gallery, inline-media, and thread
 performance tests.
+
+`gloopie.webp` is a 24-frame animation of the bundled `gloopies-1.png` poster,
+made with ffmpeg, for the avatar picker walkthrough.

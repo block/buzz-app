@@ -4,11 +4,17 @@ import {
   AgentAvatarPicker,
   type AvatarSelection,
 } from "../../src/bundled/agents/AgentAvatarPicker";
-import { randomAgentAvatar } from "../../src/features/agents/avatar-packs";
+import {
+  agentAvatars,
+  randomAgentAvatar,
+} from "../../src/features/agents/avatar-packs";
+import { AgentCard } from "../../src/bundled/agents/AgentCard";
 import type { RegisteredAgentAvatarSource } from "../../src/features/agents/service";
 import { bitties } from "../../src/bundled/bitties";
 import { communityDestination } from "../../src/features/communities/destination";
 import { Button } from "../../src/shared/design-system/ui/Button";
+import { Input } from "../../src/shared/design-system/ui/Input";
+import { SparklesIcon } from "../../src/shared/design-system/icons";
 import { useKeyboardFocusVisibility } from "../../src/shared/design-system/useKeyboardFocusVisibility";
 import { avatarMediaFixture } from "./avatar-media";
 import "../../src/shared/styles/globals.css";
@@ -19,6 +25,8 @@ const pageFetch = window.fetch.bind(window);
 const animation = "/tests/fixtures/attachment-media/animated.webp";
 window.fetch = async (input, init) => {
   const url = String(input);
+  // Media reads go to the network, where the walkthrough serves them.
+  if (url.includes("/media?")) return pageFetch(input, init);
   const upload = await media.request(url, init);
   if (upload) return upload;
   if (url.endsWith("/register"))
@@ -35,8 +43,98 @@ window.fetch = async (input, init) => {
   throw new Error(`Unexpected fixture request: ${url}`);
 };
 
+// A fill-layout source that shows its own picks: a prompt, four still
+// designs, then an animation to approve.
+// shortcut: every design animates as gloopies-1; fine for one walkthrough.
+const gloopie = "/tests/fixtures/attachment-media/gloopie.webp";
+const designs = ["gloopies-1", "gloopies-2", "gloopies-5", "gloopies-9"].map(
+  (id) => agentAvatars.find((avatar) => avatar.id === id)?.preview ?? "",
+);
+const animate = async () =>
+  new Blob([await (await pageFetch(gloopie)).arrayBuffer()], {
+    type: "image/webp",
+  });
+function Creator({
+  seed,
+  disabled,
+  choose,
+}: {
+  seed: string | undefined;
+  disabled: boolean;
+  choose(seed: string | null): void;
+}) {
+  const [prompt, setPrompt] = useState("");
+  const [design, setDesign] = useState<number>();
+  const [animation, setAnimation] = useState<string | "loading">();
+  if (seed)
+    return (
+      <div className="space-y-3 p-4">
+        <img src={designs[Number(seed)]} alt="Chosen design" width={160} />
+        <p className="m-0 text-body-sm">This design animates once saved.</p>
+        <Button
+          onClick={() => {
+            setAnimation(undefined);
+            choose(null);
+          }}
+        >
+          Back to picks
+        </Button>
+      </div>
+    );
+  if (animation && animation !== "loading" && design !== undefined)
+    return (
+      <div className="space-y-3 p-4">
+        <img src={animation} alt="Animation preview" width={160} />
+        <div className="flex gap-2">
+          <Button variant="primary" onClick={() => choose(String(design))}>
+            Use animation
+          </Button>
+          <Button onClick={() => setAnimation(undefined)}>Back to picks</Button>
+        </div>
+      </div>
+    );
+  return (
+    <div className="space-y-3 p-4">
+      <Input
+        aria-label="Describe your avatar"
+        placeholder="Describe your avatar"
+        value={prompt}
+        onValueChange={setPrompt}
+      />
+      <fieldset
+        aria-label="Designs"
+        className="m-0 grid grid-cols-4 gap-2 border-0 p-0"
+      >
+        {designs.map((src, index) => (
+          <button
+            key={src}
+            type="button"
+            aria-pressed={design === index}
+            aria-label={`Design ${index + 1}`}
+            className="rounded-lg border-2 border-transparent aria-pressed:border-current"
+            onClick={() => setDesign(index)}
+          >
+            <img src={src} alt="" />
+          </button>
+        ))}
+      </fieldset>
+      <Button
+        disabled={disabled || design === undefined}
+        loading={animation === "loading"}
+        onClick={async () => {
+          setAnimation("loading");
+          setAnimation(URL.createObjectURL(await animate()));
+        }}
+      >
+        Animate
+      </Button>
+    </div>
+  );
+}
+
 // `?bitties` adds the bundled Bitties source, as the app does once it is on.
 // `?animated` adds a source whose one pick is an animated WebP.
+// `?creator` adds the fill-layout Creator source above.
 const search = new URLSearchParams(location.search);
 const sources: readonly RegisteredAgentAvatarSource[] = [
   ...(search.has("bitties")
@@ -65,6 +163,21 @@ const sources: readonly RegisteredAgentAvatarSource[] = [
           component: ({ choose }: { choose(seed: string): void }) => (
             <Button onClick={() => choose("loop")}>Use animation</Button>
           ),
+        }),
+      ]
+    : []),
+  ...(search.has("creator")
+    ? [
+        Object.freeze({
+          id: "creator",
+          key: "example.creator/creator",
+          pluginId: "example.creator",
+          revision: "1",
+          title: "Creator",
+          icon: <SparklesIcon aria-hidden="true" />,
+          layout: "fill" as const,
+          image: animate,
+          component: Creator,
         }),
       ]
     : []),
@@ -107,11 +220,34 @@ function Fixture() {
       >
         Save
       </Button>
-      {saved && <img src={saved} alt="Saved avatar" width={128} height={128} />}
+      {saved &&
+        (search.has("creator") ? (
+          <AgentCard
+            aria-label="Agent in use"
+            agent={{ name, picture: saved }}
+            community={community}
+          />
+        ) : (
+          <img src={saved} alt="Saved avatar" width={128} height={128} />
+        ))}
       <p>Agents introduce themselves with this avatar.</p>
     </main>
   );
 }
+
+// The walkthrough reads uploaded media back from this tab to serve it.
+Object.assign(window, {
+  avatarMedia: (url: string) => {
+    const file = media.display(url);
+    return file && dataUrl(file);
+  },
+});
+const dataUrl = (file: Blob) =>
+  new Promise<string>((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.readAsDataURL(file);
+  });
 
 const root = document.getElementById("root");
 // Strict Mode, as the app runs in development: effects set up, clean up and

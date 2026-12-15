@@ -131,20 +131,17 @@ const row: ChannelMessage = {
 it("discloses an automatic failure reply while keeping its original text available", () => {
   const content =
     "Sorry, I couldn’t complete this request. Please try again in a new thread, or try a different model.";
-  const agent = "d".repeat(64);
-  const transcript = `buzz:profile?agent=${agent}&tab=activity`;
-  const canOpenLink = vi.fn(() => true);
   const props = {
     row: {
       ...row,
-      authorId: agent,
+      authorId: "d".repeat(64),
       content,
       notice: "execution-failure" as const,
     },
     profile: { name: "Spongebob", isAgent: true as const },
     media: () => undefined,
     onOpenLink: () => false,
-    canOpenLink,
+    canOpenLink: () => true,
     day: false,
     retry: undefined,
   };
@@ -155,7 +152,11 @@ it("discloses an automatic failure reply while keeping its original text availab
     });
     expect(details).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByText(content)).not.toBeInTheDocument();
-    expect(canOpenLink).not.toHaveBeenCalledWith(transcript);
+    // The row's own menu still offers its activity while collapsed; the
+    // disclosure builds its transcript control only once it opens.
+    expect(
+      screen.queryByRole("button", { name: "View transcript", hidden: true }),
+    ).not.toBeInTheDocument();
     fireEvent.click(details);
     expect(screen.getByText(content)).toBeVisible();
     expect(

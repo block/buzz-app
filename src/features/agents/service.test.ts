@@ -25368,6 +25368,44 @@ describe("a timer turn that fails before it starts", () => {
       await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
     });
 
+    it("follows an agent's own connection replaced while it waits", async () => {
+      const { service, run, native } = await setup();
+      await service.create({ type: "example/echo", name: "Echo" });
+      const own = () => {
+        const fake = fakeRelay("https://relay.example.test");
+        fake.signIn(bot);
+        const { session, scope } = fake.relay.snapshot();
+        const live = {
+          session,
+          scope: scope ?? "",
+          relay: fake.relay,
+          origin: "https://relay.example.test",
+        };
+        connectAgent(service, { key: bot, owner: viewer, pubkey: bot }, live);
+        return fake;
+      };
+      own();
+      let fail = (_: Error) => {};
+      native.query.mockImplementationOnce(
+        () => new Promise((_, reject) => (fail = reject)),
+      );
+      native.query.mockResolvedValue([event(root, { tags: [["h", channel]] })]);
+      await service.save(bot, {
+        attentionEnabled: true,
+        attention: { "watch/weekly": timer(1, root) },
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => expect(native.query).toHaveBeenCalledTimes(1));
+      fail(cut);
+      await vi.advanceTimersByTimeAsync(0);
+      // The old socket goes silent; only the swap says a new one is here.
+      const next = own();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(run).not.toHaveBeenCalled();
+      next.live({ checking: false });
+      await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+    });
+
     it("waits for discovery when the read fails after a reload is ready", async () => {
       const f = await setup();
       const { service, run, native, reload, connect, live } = f;

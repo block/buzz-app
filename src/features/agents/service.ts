@@ -8667,7 +8667,7 @@ export class AgentsService extends Service implements Agents {
         done = true;
         stopLive?.();
         stopChannels?.();
-        stopRelay?.();
+        for (const stop of stops) stop?.();
         signal.removeEventListener("abort", aborted);
         settle();
       };
@@ -8704,8 +8704,9 @@ export class AgentsService extends Service implements Agents {
         else if (live.status === "error" || live.status === "unavailable")
           end(() => reject(new Error("The live connection is down")));
       };
-      // Runs after the community's own listener rebinds it.
-      const stopRelay = relay?.subscribe(update);
+      // Runs after the community's own listener rebinds it; an agent's own
+      // connection is swapped through the service, not its old relay.
+      const stops = [this.subscribe(update), relay?.subscribe(update)];
       if (signal.aborted) return aborted();
       signal.addEventListener("abort", aborted, { once: true });
       update();

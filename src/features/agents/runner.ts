@@ -470,6 +470,8 @@ const summary = (
  * when the job starts, and the watches are recompiled only when its attention
  * changes. */
 type Runner = {
+  /** Before this replacement page has loaded the agent's harness. */
+  recoveringMentions: boolean;
   /** Its membership's key. */
   readonly key: AgentKey;
   /** The agent there, as custody signs and reads in that community. */
@@ -580,6 +582,8 @@ type Runner = {
 export type Connection = {
   epoch: number;
   start: number;
+  /** The prior document's listener boundary, only for mention catch-up. */
+  mentionStart?: number;
   since?: number | undefined;
 };
 /** An agent's community while it is live: one object for as long as its
@@ -659,6 +663,7 @@ export type RunnerMember = Readonly<{
 /** What the runner needs of its host. Each agent it names is a membership,
  * by its key. */
 export type RunnerHost = RunnerHandleHost & {
+  recoveringPage?: boolean;
   /** Session controls refresh when this copy gains or loses native custody. */
   ownershipChanged?(): void;
   /** A failed watch read set or cleared its retry status. */
@@ -1155,6 +1160,7 @@ export class AgentRunners {
         if (!this.host.ready(identity.key)) runner.changed = true;
         this.endRuns(runner);
         runner.type = type;
+        if (type?.run) runner.recoveringMentions = false;
         void this.drain(runner);
       }
     }
@@ -1700,6 +1706,7 @@ export class AgentRunners {
       scope,
       worked: new Set(),
       type,
+      recoveringMentions: this.host.recoveringPage === true && !type?.run,
       protectionRevision: protectionRevision ?? 0,
       controller: new AbortController(),
       turns: new AbortController(),
@@ -2177,6 +2184,10 @@ export class AgentRunners {
         held || (!!agent?.attentionPending && !stream.mentions);
       for (const stream of streams.filter((stream) => !waits(stream))) {
         const checkpoint = this.checkpoints[stream.key];
+        // A harness still loading in the replacement page has not stopped
+        // listening. Keep the prior mention progress until it can read again.
+        if (stream.mentions && checkpoint && runner.recoveringMentions)
+          continue;
         // Mentions are answered with Attention off or not shown.
         const hidden = !shown && !stream.mentions;
         if (!(stream.mentions ? runner.type?.run : on) || !stream.enabled) {
@@ -2856,6 +2867,7 @@ export class AgentRunners {
     const watches = new Map<string, WatchTrigger[]>();
     let taken = 0;
     let bytes = 0;
+    const { start, mentionStart = start } = pass.community.connection;
     for (const event of events) {
       const channel = channelOf(event);
       // Seen once its first watches have it; the rest still get it.
@@ -2881,7 +2893,7 @@ export class AgentRunners {
         };
       }
       const answerable =
-        event.created_at >= pass.community.connection.start &&
+        event.created_at >= mentionStart &&
         event.created_at >= seconds() - MISSED_MENTION_MAX_AGE;
       const triggers = heard.triggers.filter((trigger) =>
         trigger.type === "watch"

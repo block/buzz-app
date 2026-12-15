@@ -8507,8 +8507,20 @@ export class AgentsService extends Service implements Agents {
       connection,
       (heard) => heard.key === agent.key,
     );
-    // Its relay disconnecting stops it, as `alive` reads.
-    const stopRelay = live.relay.subscribe(() => this.update());
+    // Its relay disconnecting stops it, as `alive` reads; a relay that moves
+    // to another session or identity ends this connection.
+    const stopRelay = live.relay.subscribe(() => {
+      const next = live.relay.snapshot();
+      if (
+        next.session !== live.session ||
+        (next.status === "ready" &&
+          (next.viewer !== agent.pubkey ||
+            next.scope !== live.scope ||
+            next.origin !== live.origin))
+      )
+        entry.stop();
+      else this.update();
+    });
     const close = () => {
       stopRelay();
       stopLive();

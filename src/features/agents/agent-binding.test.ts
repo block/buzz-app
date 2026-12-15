@@ -585,6 +585,7 @@ it("refuses a connection not signed in as the agent, in its own partition", asyn
     [agent, sibling_],
     [agent, { ...mine, session: sibling_.session }],
     [agent, { ...mine, scope: `${origin}:${viewer}` }],
+    [agent, { ...mine, origin: "https://other.example.test" }],
     [{ ...agent, owner: bot }, mine],
   ] as const)
     expect(() => connectAgent(f.service, who, live)).toThrow(
@@ -603,6 +604,31 @@ it("stops an agent whose own relay disconnects", async () => {
   expect(f.service.snapshot().running).toHaveLength(1);
   mine.fake.connect(false);
   expect(f.service.snapshot().running).toHaveLength(0);
+});
+
+it("stops an agent whose own relay moves to another session or identity", async () => {
+  const f = await setup({
+    identities: agents.slice(0, 1).map((a) => ({ ...a })),
+  });
+  await vi.waitFor(() => expect(f.service.snapshot().running).toHaveLength(1));
+  for (const move of [
+    (mine: ReturnType<typeof own>) => mine.fake.connect(true),
+    (mine: ReturnType<typeof own>) => mine.fake.signIn(sibling),
+  ]) {
+    const mine = own(bot);
+    const stop = connectAgent(
+      f.service,
+      { key: bot, owner: viewer, pubkey: bot },
+      mine,
+    );
+    expect(f.service.relay(bot)).toBe(mine.relay);
+    move(mine);
+    expect(f.service.relay(bot)).not.toBe(mine.relay);
+    mine.fake.emit(mention("stale"));
+    await new Promise((done) => setTimeout(done, 20));
+    expect(f.run).not.toHaveBeenCalled();
+    stop();
+  }
 });
 
 it("tears down a replaced connection, and its stale stop leaves the new one", async () => {

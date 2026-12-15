@@ -481,3 +481,98 @@ esac
     assert.equal(usage.calls, 0);
   }
 });
+
+test("native protection runs for every file the native crates embed or read", () => {
+  const steps = parse(workflow).jobs.agent_protection.steps;
+  const gate = steps.find((step) => step.id === "native-changes");
+  const patterns = gate.env.NATIVE_PATHS.split("\n")
+    .filter(Boolean)
+    .map((pattern) => new RegExp(pattern));
+  const repo = fileURLToPath(new URL("../../", import.meta.url));
+  const files = spawnSync(
+    "git",
+    ["ls-files", "src-tauri", "crates", "src/bundled/mesh-compute/compute"],
+    { cwd: repo, encoding: "utf8" },
+  )
+    .stdout.split("\n")
+    .filter((file) => file.endsWith(".rs"));
+  const tracked = new Set(
+    spawnSync("git", ["ls-files"], {
+      cwd: repo,
+      encoding: "utf8",
+    }).stdout.split("\n"),
+  );
+  const inputs = new Set();
+  for (const file of files) {
+    const source = readFileSync(join(repo, file), "utf8");
+    // include_str!, include_bytes!, #[path] and test fixtures name these
+    // relative to the source file; build scripts join them onto the root.
+    for (const [, path] of source.matchAll(/"((?:\.\.\/)+[^"]+)"/g)) {
+      inputs.add(posix.normalize(posix.join(posix.dirname(file), path)));
+    }
+    if (file.endsWith("build.rs")) {
+      for (const [, path] of source.matchAll(/root\.join\("([^"]+)"\)/g)) {
+        inputs.add(path);
+      }
+    }
+  }
+  const missed = [...inputs]
+    .filter((input) => tracked.has(input))
+    .filter((input) => !patterns.some((pattern) => pattern.test(input)));
+  assert.deepEqual(missed, []);
+  assert.ok(
+    inputs.has("src/features/archive/schema.sql"),
+    "scan must find embedded files",
+  );
+  assert.deepEqual(
+    steps
+      .filter(
+        (step) => step.if === "steps.native-changes.outputs.native == 'true'",
+      )
+      .map((step) => step.name ?? step.uses),
+    [
+      "$/.github/actions/rust-cache",
+      "Native approval-state, window-state, Writing Tools and device-bound tests",
+    ],
+  );
+
+  const root = mkdtempSync(join(tmpdir(), "buzz-native-changes-"));
+  try {
+    const git = (...args) =>
+      spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], {
+        cwd: root,
+      });
+    git("init", "-q");
+    git("commit", "-q", "--allow-empty", "-m", "base");
+    const output = join(root, "output");
+    const native = (file, event = "pull_request") => {
+      mkdirSync(join(root, posix.dirname(file)), { recursive: true });
+      writeFileSync(join(root, file), String(Math.random()));
+      git("add", "-A");
+      git("commit", "-q", "-m", file);
+      writeFileSync(output, "");
+      const result = spawnSync("/bin/bash", ["-e", "-c", gate.run], {
+        cwd: root,
+        env: {
+          ...process.env,
+          ...gate.env,
+          EVENT_NAME: event,
+          GITHUB_OUTPUT: output,
+        },
+      });
+      assert.equal(result.status, 0, result.stderr?.toString());
+      return readFileSync(output, "utf8");
+    };
+    assert.equal(native("src/features/messages/view.tsx"), "native=false\n");
+    assert.equal(native("tests/browser/view.spec.mjs"), "native=false\n");
+    assert.equal(native("src/features/archive/schema.sql"), "native=true\n");
+    assert.equal(native("src/bundled/pi/manifest.json"), "native=true\n");
+    assert.equal(native("src-tauri/src/lib.rs"), "native=true\n");
+    assert.equal(
+      native("src/features/messages/view.tsx", "push"),
+      "native=true\n",
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

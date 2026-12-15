@@ -39,11 +39,14 @@ export function attachmentSlot(
 ): RailItem["slot"] | null {
   const entry = resolveMatch(renderers, attachment);
   if (!entry) return "small";
-  // `sizes` may read more than the URL, so two messages that share a file
-  // under different names or types get their own choice.
+  // `sizes` sees only these, so two messages that share a file under
+  // different names or types get their own choice, and nothing else can.
   const { url, name, mime, size } = attachment;
-  const key = JSON.stringify([url, name, mime, size]);
-  const choice = cardChoice(entry, attachment, key);
+  const choice = cardChoice(
+    entry,
+    { url, name, mime, size },
+    JSON.stringify([url, name, mime, size]),
+  );
   if (!choice) return undefined;
   if (cardSize(choice) === "small" || choice.large === undefined)
     return "small";

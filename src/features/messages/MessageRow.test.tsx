@@ -72,8 +72,11 @@ import {
   formatItemTimestamp,
 } from "../../shared/datetime";
 import { MessageManagement } from "./MessageManagement";
-import type { ChannelMessage, Profile } from "../relay/contracts";
-import type { AttachmentRendererProps } from "../conversation/contracts";
+import type { Attachment, ChannelMessage, Profile } from "../relay/contracts";
+import type {
+  AttachmentRendererProps,
+  CardSizes,
+} from "../conversation/contracts";
 import type { UnreadCapability, UnreadSnapshot } from "../relay/unread";
 import { createRelaySession, type RelaySession } from "../relay/session";
 import type { TypingEntry } from "../relay/typing";
@@ -3991,8 +3994,12 @@ it("puts photos first, then files, and link cards last", () => {
   );
 });
 
-it("draws a plugin's large file card in the large rail, ahead of large link cards", () => {
-  const plugin = (id: string, matches: (subject: never) => boolean) => ({
+it("draws a plugin's large file card in the large rail, ahead of large link cards, and one that prefers small in the small rail", () => {
+  const plugin = (
+    id: string,
+    matches: (subject: never) => boolean,
+    sizes: () => CardSizes = () => ({ large: { aspect: 1 } }),
+  ) => ({
     id,
     title: id,
     key: id,
@@ -4000,15 +4007,15 @@ it("draws a plugin's large file card in the large rail, ahead of large link card
     revision: "1",
     matches,
     rail: true,
-    sizes: () => ({ large: { aspect: 1 } }),
+    sizes,
     component: ({ size }: { size?: string }) => (
       <span>
         {id} {size}
       </span>
     ),
   });
-  const registry = (entry: unknown) => ({
-    snapshot: () => [entry],
+  const registry = (...entries: unknown[]) => ({
+    snapshot: () => entries,
     subscribe: () => () => {},
   });
   const html = renderToStaticMarkup(
@@ -4016,7 +4023,10 @@ it("draws a plugin's large file card in the large rail, ahead of large link card
       row={{
         ...row,
         content: "Latest frame https://frames.example/1",
-        attachments: [{ kind: "file", url: "https://files.test/notes.md" }],
+        attachments: [
+          { kind: "file", url: "https://files.test/notes.md" },
+          { kind: "file", url: "https://files.test/log.txt" },
+        ],
       }}
       extensions={
         {
@@ -4025,7 +4035,14 @@ it("draws a plugin's large file card in the large rail, ahead of large link card
               url.startsWith("https://frames.example/"),
             ),
           ),
-          attachments: registry(plugin("reader", () => true)),
+          attachments: registry(
+            plugin("reader", ({ url }: Attachment) => url.endsWith(".md")),
+            plugin(
+              "skim",
+              ({ url }: Attachment) => url.endsWith(".txt"),
+              () => ({ small: true, large: { aspect: 1 }, prefer: "small" }),
+            ),
+          ),
           inline: { snapshot: () => [], subscribe: () => () => {} },
           links: { snapshot: () => [], subscribe: () => () => {} },
         } as never
@@ -4043,6 +4060,9 @@ it("draws a plugin's large file card in the large rail, ahead of large link card
     document.querySelector('[aria-label="Large link previews and attachments"]')
       ?.textContent,
   ).toBe("reader largeframes large");
+  expect(
+    document.querySelector('[aria-label="Attachments"]')?.textContent,
+  ).toBe("skim small");
 });
 
 it("keeps the image runs a file splits, moves the file to the rail, and counts unavailable images but not unsafe URLs", () => {

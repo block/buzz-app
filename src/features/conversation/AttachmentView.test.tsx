@@ -4,7 +4,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import type { Contribution, MatchOrder } from "../../plugins/contributions";
 import type { Attachment } from "../relay/contracts";
-import { AttachmentView } from "./AttachmentView";
+import { AttachmentView, attachmentSlot } from "./AttachmentView";
 import type {
   AttachmentRenderer,
   AttachmentRendererProps,
@@ -136,4 +136,21 @@ it("tells only a renderer that sets rail, drawn in a rail, which slot it gets", 
   expect(screen.getByText("e.unsized/file own size")).toBeInTheDocument();
   expect(screen.getByText("f.either/file small")).toBeInTheDocument();
   expect(screen.getByText("host card")).toBeInTheDocument();
+});
+
+it("asks sizes again for a file that shares a URL under another type", () => {
+  const typed = Object.freeze({
+    ...renderer("h.typed/file"),
+    rail: true as const,
+    sizes: ({ mime }: { mime?: string | undefined }) =>
+      mime === "text/markdown"
+        ? { large: { aspect: 1 } }
+        : { small: true as const },
+  });
+  expect(
+    attachmentSlot([typed], { ...markdown, mime: "text/markdown" }),
+  ).toEqual({ large: 1 });
+  expect(attachmentSlot([typed], { ...markdown, mime: "text/plain" })).toBe(
+    "small",
+  );
 });

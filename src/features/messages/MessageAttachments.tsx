@@ -130,6 +130,7 @@ export function attachmentCards({
   onLent?: ((lent: boolean) => void) | undefined;
 }): RailItem[] {
   const handoff = handoffOf(row, reader);
+  const registry = extensions?.attachments;
   return attachments.flatMap((item): RailItem[] => {
     const url = safeMessageUrl(item.url);
     if (!url) return [];
@@ -138,11 +139,21 @@ export function attachmentCards({
     const host = (node: ReactNode): RailItem[] => [
       { key: url, kind: "attachment", slot: "small", render: () => node },
     ];
-    // A message's rails have a large one, so no card here gets null.
-    const slot = attachmentSlot(renderers, attachment) ?? undefined;
-    const viewed = (node: ReactNode): RailItem[] => [
-      { key: url, kind: "attachment", slot, render: () => node },
-    ];
+    // Only a renderer's card has a slot to choose, and a message's rails have
+    // a large one, so no card here gets null.
+    const viewed = (
+      card: (size: ReturnType<typeof slotSize>) => ReactNode,
+    ): RailItem[] => {
+      const slot = attachmentSlot(renderers, attachment) ?? undefined;
+      return [
+        {
+          key: url,
+          kind: "attachment",
+          slot,
+          render: () => card(slotSize(slot)),
+        },
+      ];
+    };
     const file = (
       <FileAttachment
         key={url}
@@ -152,20 +163,20 @@ export function attachmentCards({
       />
     );
     if (attachment.kind === "file")
-      return source && extensions?.attachments
-        ? viewed(
+      return source && registry
+        ? viewed((size) => (
             <AttachmentCard
               slotted
-              size={slotSize(slot)}
-              registry={extensions.attachments}
+              size={size}
+              registry={registry}
               attachment={attachment}
               source={source}
               placement="message"
               message={row}
               FileCard={FileAttachment}
               fallback={file}
-            />,
-          )
+            />
+          ))
         : host(file);
     if (!source || !(isProxySource(source) || isNativeMediaSource(source)))
       return host(file);
@@ -177,21 +188,21 @@ export function attachmentCards({
         {...(handoff ? { handoff, onLent } : {})}
       />
     );
-    return extensions?.attachments
-      ? viewed(
+    return registry
+      ? viewed((size) => (
           <AttachmentDownloadContext value={true}>
             <AttachmentCard
               slotted
-              size={slotSize(slot)}
-              registry={extensions.attachments}
+              size={size}
+              registry={registry}
               attachment={attachment}
               source={source}
               placement="message"
               message={row}
               fallback={player}
             />
-          </AttachmentDownloadContext>,
-        )
+          </AttachmentDownloadContext>
+        ))
       : host(player);
   });
 }

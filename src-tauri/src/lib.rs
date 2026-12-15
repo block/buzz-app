@@ -1077,6 +1077,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         jev::jev_classifier_clear_key,
         jev::jev_classifier_adopt,
         agent_state::app_agent_state_load,
+        agent_state::app_agent_state_entry,
         agent_state::app_agent_take_page_recovery,
         agent_state::app_agent_state_set,
         decisions::decide,

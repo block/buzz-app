@@ -1503,8 +1503,9 @@ async fn upload_file(
 }
 
 /// Tags for the upload's auth event. A known usage tells the relay which
-/// variant to build (block/buzz docs/media-handling.md, "Upload usage"); the
-/// allowlist mirrors `UPLOAD_USAGES` in src/features/relay/attachment-limits.ts.
+/// variant to build before its first request (block/buzz
+/// docs/nips/NIP-B7-labels.md); the allowlist mirrors `UPLOAD_USAGES` in
+/// src/features/relay/attachment-limits.ts.
 fn upload_tags(hash: &str, usage: Option<&str>) -> Vec<Vec<String>> {
     let mut tags = vec![vec!["x".into(), hash.into()]];
     if let Some(usage) = usage.filter(|usage| matches!(*usage, "emoji" | "attachment" | "avatar")) {

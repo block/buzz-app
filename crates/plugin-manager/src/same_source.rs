@@ -454,17 +454,21 @@ mod tests {
     }
 
     #[test]
-    fn another_reference_is_another_source() {
+    fn a_commit_known_on_one_reference_does_not_carry_to_another() {
         let mut fixture = Fixture::new();
         fixture.apply();
+        // The person reinstalls the same version from `side`, which starts at main's tip.
         let main = fixture.hosted.heads["main"].clone();
+        plain(
+            &fixture.hosted.path(),
+            &["update-ref", "refs/heads/side", &main],
+            b"",
+        );
         fixture.hosted.heads.insert("side".into(), main);
-        fixture.hosted.commit("side", &files("side 1", UPDATES));
-        // The person installs `side` instead: Buzz has no commit it knows on it.
         fixture.install("side");
         fixture.hosted.commit("side", &files("side 2", UPDATES));
         assert!(fixture.apply().is_empty());
-        assert!(fixture.code().contains("// side 1"));
+        assert!(fixture.code().contains("// 1"));
     }
 
     #[test]

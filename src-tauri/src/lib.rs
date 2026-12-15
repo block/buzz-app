@@ -1589,6 +1589,15 @@ pub fn run() {
     let app = {
         let mut app = app;
         if restore_activation_policy {
+            // Apply the policy before AppKit can activate the replacement.
+            // Tao applies its configured policy when AppKit finishes launching.
+            let marker = objc2::MainThreadMarker::new()
+                .expect("the macOS event loop runs on the main thread");
+            let native = objc2_app_kit::NSApplication::sharedApplication(marker);
+            if !native.setActivationPolicy(objc2_app_kit::NSApplicationActivationPolicy::Prohibited)
+            {
+                eprintln!("Could not prevent Buzz from activating during recovery startup");
+            }
             app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
         }
         app

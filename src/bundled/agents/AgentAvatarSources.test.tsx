@@ -1845,9 +1845,12 @@ it("leaves the draft alone when a render lands after the picker closes", async (
   expect(screen.queryByText("picked")).toBeNull();
 });
 
-it("still returns focus to the selected tab after Use still from upload finds no community", async () => {
+it("holds Use still from upload while no community is selected, then takes it once one is", async () => {
+  vi.mocked(uploadAvatar).mockResolvedValue("https://images.example/still");
   const { Harness } = pickerHarness();
   vi.mocked(readAnimatedAvatarImage).mockResolvedValue("still-only");
+  const still = new File(["still"], "avatar.png", { type: "image/png" });
+  vi.mocked(prepareAvatarStill).mockResolvedValue(still);
   const view = render(<Harness community="https://a.example" />);
   const user = userEvent.setup();
   await user.upload(
@@ -1857,16 +1860,27 @@ it("still returns focus to the selected tab after Use still from upload finds no
   const offer = await screen.findByRole("button", {
     name: "Use still from upload",
   });
-  // The community goes while the offer shows: taking it uploads nothing.
+  act(() => offer.focus());
+  // The community goes while the offer shows: its button turns off, says
+  // why, and focus on it moves to the selected tab, not the page.
   view.rerender(<Harness community="" />);
-  await user.click(offer);
-  expect(uploadAvatar).not.toHaveBeenCalled();
-  const faces = screen.getByRole("tab", { name: "Faces" });
-  act(() => faces.focus());
-  blurOnRemoval();
-  view.rerender(<Harness community="" shown={[]} />);
-  expect(faces).not.toBeInTheDocument();
+  expect(offer).toBeDisabled();
+  expect(offer).toHaveAccessibleDescription(
+    "Select a community to use this still.",
+  );
   expect(screen.getByRole("tab", { selected: true })).toHaveFocus();
+  // A community coming back turns the same offer on, and taking it uploads
+  // the still there.
+  view.rerender(<Harness community="https://b.example" />);
+  expect(offer).toBeEnabled();
+  expect(
+    screen.queryByText("Select a community to use this still."),
+  ).toBeNull();
+  await user.click(offer);
+  await waitFor(() => expect(uploadAvatar).toHaveBeenCalledOnce());
+  const [file, community] = vi.mocked(uploadAvatar).mock.calls[0] ?? [];
+  expect(file).toBe(still);
+  expect(community).toBe("https://b.example");
 });
 
 it("uploads a failed Save's file again to the community of each new Save", async () => {

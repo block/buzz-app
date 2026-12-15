@@ -12,6 +12,7 @@ import { EmojiSwap } from "./EmojiSwap";
 import {
   Suspense,
   useEffect,
+  useId,
   useLayoutEffect,
   useImperativeHandle,
   useRef,
@@ -1176,18 +1177,31 @@ export function AgentAvatarPicker({
   /** Renders an over-cap pick again as its still, which Save then uploads. */
   // Only the newest over-cap offer shows: an upload's replaces a source's
   // pick's, and a new pick clears an upload's. An upload's error still shows
-  // beside a source's offer.
+  // beside a source's offer. `blocked` turns the button off and says why, so
+  // the offer waits for what it needs instead of ignoring a click.
+  const blockedId = useId();
   const stillOffer = (
     label: string,
     use: (event: React.MouseEvent<HTMLButtonElement>) => void,
+    blocked?: string,
   ) => (
     <div className="flex flex-wrap items-center gap-2">
       <p role="status" className="m-0 text-body-sm text-secondary">
         {animateSizeError}
       </p>
-      <Button size="sm" disabled={locked} onClick={use}>
+      <Button
+        size="sm"
+        disabled={locked || !!blocked}
+        aria-describedby={blocked ? blockedId : undefined}
+        onClick={use}
+      >
         {label}
       </Button>
+      {blocked && (
+        <p id={blockedId} className="m-0 text-body-sm text-secondary">
+          {blocked}
+        </p>
+      )}
     </div>
   );
   const takeSourceStill = () => {
@@ -1816,15 +1830,19 @@ export function AgentAvatarPicker({
             </p>
           )
         ) : "still" in error ? (
-          stillOffer("Use still from upload", (event) => {
-            // The offer goes with the upload: focus that was on it follows,
-            // to Cancel upload, then the selected tab. A click in WebKit
-            // leaves a button unfocused, so the press counts as focus.
-            lastFocus.current = event.currentTarget;
-            newerUploads.current += 1;
-            retireKeptStills();
-            void upload(error.still, true);
-          })
+          stillOffer(
+            "Use still from upload",
+            (event) => {
+              // The offer goes with the upload: focus that was on it follows,
+              // to Cancel upload, then the selected tab. A click in WebKit
+              // leaves a button unfocused, so the press counts as focus.
+              lastFocus.current = event.currentTarget;
+              newerUploads.current += 1;
+              retireKeptStills();
+              void upload(error.still, true);
+            },
+            community ? undefined : "Select a community to use this still.",
+          )
         ) : (
           <FfmpegInstall
             file={error.file}

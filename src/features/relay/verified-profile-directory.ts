@@ -226,8 +226,10 @@ export function createVerifiedProfileDirectory(
             if (since !== undefined) {
               // A resume sends only changed heads; the batch was live until
               // its cursor, so an omitted subject keeps its status and head.
+              // A key evicted since may wait on a fresh batch's answer.
               for (const subject of seen) {
-                if (!wanted.has(subject) || checked.has(subject)) continue;
+                if (!batch.subjects.includes(subject) || checked.has(subject))
+                  continue;
                 checked.add(subject);
                 answered.add(subject);
                 dirty = true;

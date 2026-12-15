@@ -1182,6 +1182,18 @@ it("gives a full page of new subjects its own batch, leaving partial batches liv
   try {
     h.directory.ensure([alice.pubkey, ...keys.slice(0, 1023)]);
     await Promise.resolve();
+    // Alice's batch resumes after a planned renewal and sees keys[0] before
+    // the first wave evicts it.
+    const moved = keys[0] as string;
+    const original = h.subscriptions[0];
+    assert(original);
+    original.sink.eose();
+    original.sink.closed("disconnected: live connection lost", { since: 5 });
+    await Promise.resolve();
+    const stale = h.subscriptions.at(-1);
+    assert(stale);
+    expect(stale.since).toBe(5);
+    stale.sink.event(projection(10, moved, [], "Old", "old"));
     for (let start = 1023; start < keys.length; start += 128) {
       const issued = h.subscriptions.length;
       const page = keys.slice(start, start + 128);
@@ -1192,13 +1204,12 @@ it("gives a full page of new subjects its own batch, leaving partial batches liv
       ).toEqual([page]);
     }
     expect(
-      h.subscriptions.filter((item) => item.subjects.includes(alice.pubkey)),
-    ).toHaveLength(1);
+      h.subscriptions.filter(
+        (item) => !item.stopped && item.subjects.includes(alice.pubkey),
+      ),
+    ).toEqual([stale]);
     // The first wave evicted keys[0] from Alice's batch, which stays live.
-    // Back in a full page, keys[0] gets a fresh batch that answers first.
-    const moved = keys[0] as string;
-    const stale = h.subscriptions[0];
-    assert(stale);
+    // Back in a full page, keys[0] gets a fresh batch.
     expect(stale.subjects).toContain(moved);
     h.directory.ensure([
       moved,
@@ -1210,10 +1221,13 @@ it("gives a full page of new subjects its own batch, leaving partial batches liv
     const fresh = h.subscriptions.at(-1);
     assert(fresh);
     expect(fresh.subjects).toContain(moved);
+    // The old resume answers first: what it saw before the eviction checks
+    // nothing, so keys[0] waits for its new page.
+    stale.sink.eose();
+    expect(h.directory.checked().has(moved)).toBe(false);
     fresh.sink.event(projection(10, moved, [], "Zed", "zed"));
     fresh.sink.eose();
-    // The old batch's late answer and its failure leave keys[0] alone.
-    stale.sink.eose();
+    // The old batch's failure leaves keys[0] alone.
     stale.sink.closed("error: closed");
     expect(h.directory.snapshot().get(moved)).toMatchObject({
       displayName: "Zed",

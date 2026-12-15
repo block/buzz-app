@@ -25402,8 +25402,11 @@ describe("a timer turn that fails before it starts", () => {
       const next = own();
       await vi.advanceTimersByTimeAsync(10_000);
       expect(run).not.toHaveBeenCalled();
+      expect(native.query).toHaveBeenCalledTimes(1);
       next.live({ checking: false });
       await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+      // One retried root read, then the prompt's own read of the root.
+      expect(native.query).toHaveBeenCalledTimes(3);
     });
 
     it("waits for discovery when the read fails after a reload is ready", async () => {

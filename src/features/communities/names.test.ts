@@ -276,3 +276,20 @@ it("labels switcher rows by name, else the address's first part, and spells out 
     "tea",
   ]);
 });
+
+it("keeps resolving switcher clashes until every label is distinct", () => {
+  const labels = communitySwitcherLabels([
+    { id: "https://one.example", name: "one.example", publishedName: "Team" },
+    { id: "https://team.two.example", name: "team.two.example" },
+    {
+      id: "https://other.example",
+      name: "other.example",
+      publishedName: "one.example",
+    },
+  ]);
+  expect([...labels.values()]).toEqual([
+    "one.example",
+    "team.two.example",
+    "other.example",
+  ]);
+});

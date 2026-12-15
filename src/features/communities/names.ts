@@ -124,15 +124,21 @@ export function communitySwitcherLabels(
       real(membership.name);
     return { id: membership.id, address, label: named ?? short };
   });
-  // Labels that differ only in case read as the same name.
+  // Labels that differ only in case read as the same name. A clashing row
+  // falls back to its address, which can itself clash with another row's
+  // name, so this repeats until no label changes; addresses never change, so
+  // it ends within one pass per row.
   const key = (label: string) => label.toLowerCase();
-  const counts = new Map<string, number>();
-  for (const { label } of rows)
-    counts.set(key(label), (counts.get(key(label)) ?? 0) + 1);
-  return new Map(
-    rows.map(({ id, address, label }) => [
-      id,
-      (counts.get(key(label)) ?? 0) > 1 ? address : label,
-    ]),
-  );
+  for (let changed = true; changed; ) {
+    changed = false;
+    const counts = new Map<string, number>();
+    for (const { label } of rows)
+      counts.set(key(label), (counts.get(key(label)) ?? 0) + 1);
+    for (const row of rows)
+      if (row.label !== row.address && (counts.get(key(row.label)) ?? 0) > 1) {
+        row.label = row.address;
+        changed = true;
+      }
+  }
+  return new Map(rows.map(({ id, label }) => [id, label]));
 }

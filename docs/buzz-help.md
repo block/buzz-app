@@ -181,7 +181,8 @@ if that desktop app is up and running.
   groups:
   - **Community**: **Profile**, **Local settings** (community address,
     repositories folder, cache, **New Solo chats** lifetime), **Mobile app**
-    (or **Pair mobile**) and **Leave or remove**.
+    (or **Pair mobile**) and **Leave or remove**. Mobile pairing is built into
+    Settings and also available in **Personal space**.
   - **Community admin**: **Membership** for owners and admins.
   - **Buzz**: **Identity**, **Security** (desktop only), **Appearance**,
     **Notifications**, **Shortcuts**, **Agent setup**, **Decisions API**,
@@ -407,7 +408,9 @@ if that desktop app is up and running.
   action, such as a **+** button, to a workspace or Solo channel heading,
   **⋯** offers it too, even when the button is hidden.
   Plugins can add actions after **View channel details** in a Solo channel’s
-  **⋯** menu.
+  **⋯** menu. In a conversation’s sidebar and header menus, plugins can group
+  related actions into submenus; when a plugin adds actions to the notifications
+  group, **Mute** appears inside a **Notifications** submenu with them.
 - **Draft titles.** A plugin can show a workspace and parent in its draft title.
   These labels describe the draft. They do not set its destination.
   Open **Chat settings and draft location** to read the full path.
@@ -764,6 +767,11 @@ You can keep editing while a save is in progress. If a save fails, use Retry sav
 Unsaved drafts survive browsing within the connected session and are cleared
 when you restart the app.
 
+Beside Search, choose **Grid view** for previews or **List view** for compact
+rows. Docs remembers your choice on this device. In narrow panes, select the
+magnifying glass to search. Clear the query and press Escape or click outside
+the field to bring back the view controls.
+
 Docs supports up to 256 KiB of Markdown per save, subject to the community's
 relay limit. The Doc's top bar warns at 90% and autosave continues. Open the
 warning to see how much of the limit is in use. If the draft exceeds the
@@ -835,6 +843,13 @@ A remote agent's Attention runs on its host. When the host shows it to you, the
 same tab lists its Interests, watches and timers, but you can't change them:
 ask the agent instead. Buzz asks the host when you open the agent and again
 when you look after a minute, and **Retry** reads it again after an error.
+
+Agents, Attention and plugins ask for quick judgments through the **Decisions
+API**. **Settings → Buzz → Decisions API** chooses, for each community, which
+provider answers them: Builderlab (signed in to that community's server),
+TypeSafe (with that community's own API key) or **Off**. Until you choose, Builderlab
+answers where it's offered, otherwise TypeSafe. If the chosen provider can't
+answer, the row says why; no other provider answers instead.
 
 ## Saved
 

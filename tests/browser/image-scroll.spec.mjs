@@ -346,10 +346,7 @@ test("blurhash visibility, decode swap, failure and retired source lifetimes", a
       contentType: "application/json",
     });
   } finally {
-    try {
-      await page.unrouteAll({ behavior: "wait" });
-    } finally {
-    }
+    await page.unrouteAll({ behavior: "wait" });
   }
 });
 
@@ -375,10 +372,7 @@ test("original ready first cannot regress on late visibility; missing and invali
       await shown(page);
     }
   } finally {
-    try {
-      await page.unrouteAll({ behavior: "wait" });
-    } finally {
-    }
+    await page.unrouteAll({ behavior: "wait" });
   }
 });
 
@@ -403,10 +397,7 @@ test("original decode rejection retains blur and the next source still recovers"
     await shown(page);
     await expect(frame(page).locator("canvas")).toHaveCount(0);
   } finally {
-    try {
-      await page.unrouteAll({ behavior: "wait" });
-    } finally {
-    }
+    await page.unrouteAll({ behavior: "wait" });
   }
 });
 
@@ -434,10 +425,7 @@ for (const unavailable of ["canvas", "visibility"]) {
       await shown(page);
       await expect(frame(page).locator("canvas")).toHaveCount(0);
     } finally {
-      try {
-        await page.unrouteAll({ behavior: "wait" });
-      } finally {
-      }
+      await page.unrouteAll({ behavior: "wait" });
     }
   });
 }
@@ -622,9 +610,6 @@ test("decoded image resizing preserves reading and bottom following across remou
       await originalNode.dispose();
     }
   } finally {
-    try {
-      await page.unrouteAll({ behavior: "wait" });
-    } finally {
-    }
+    await page.unrouteAll({ behavior: "wait" });
   }
 });

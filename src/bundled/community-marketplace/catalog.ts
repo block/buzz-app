@@ -229,26 +229,112 @@ export function sorted(index: Pick<Index, "plugins">, sort: Sort): Listing[] {
   return [...index.plugins].sort(comparators[sort]);
 }
 
+const wordChar = /[\p{L}\p{N}]/u;
+
+// A loop rather than a lookbehind regex, which older WebKit builds reject.
+function startsWord(text: string, word: string, whole: boolean) {
+  for (
+    let at = text.indexOf(word);
+    at !== -1;
+    at = text.indexOf(word, at + 1)
+  ) {
+    if (at > 0 && wordChar.test(text[at - 1] ?? "")) continue;
+    if (whole && wordChar.test(text[at + word.length] ?? "")) continue;
+    return true;
+  }
+  return false;
+}
+
+const lower = (value: unknown) =>
+  typeof value === "string" ? value.toLowerCase() : "";
+
+// Where one query word matches, best first: a whole word of the name, a name word
+// starting with it, a whole word of the author or a tag, an author or tag word
+// starting with it, a word of the tagline or description, then inside a word
+// anywhere ("mail" in "email").
+const Tier = {
+  None: 0,
+  MidWord: 1,
+  Text: 2,
+  AuthorOrTagStart: 3,
+  AuthorOrTag: 4,
+  NameWordStart: 5,
+  NameWord: 6,
+} as const;
+type Tier = (typeof Tier)[keyof typeof Tier];
+
+function wordTier(plugin: Listing, word: string): Tier {
+  const name = lower(plugin.name);
+  const labels = [
+    lower(authorName(plugin)),
+    ...(Array.isArray(plugin.tags) ? plugin.tags : []).map(lower),
+  ].filter(Boolean);
+  const tagline = lower(plugin.tagline);
+  const description = lower(plugin.description);
+  if (startsWord(name, word, true)) return Tier.NameWord;
+  if (startsWord(name, word, false)) return Tier.NameWordStart;
+  if (labels.some((text) => startsWord(text, word, true)))
+    return Tier.AuthorOrTag;
+  if (labels.some((text) => startsWord(text, word, false)))
+    return Tier.AuthorOrTagStart;
+  if (startsWord(tagline, word, false) || startsWord(description, word, false))
+    return Tier.Text;
+  if (
+    [name, tagline, description, ...labels].some((text) => text.includes(word))
+  )
+    return Tier.MidWord;
+  return Tier.None;
+}
+
+const queryWords = (query: string) =>
+  query.toLowerCase().split(/\s+/).filter(Boolean);
+
 export function search(
   plugins: readonly Listing[],
   query: string,
   category: string | null,
 ) {
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  return plugins.filter((plugin) => {
-    if (category && plugin.category !== category) return false;
-    if (!words.length) return true;
-    const haystack = [
-      plugin.name,
-      plugin.tagline,
-      plugin.description,
-      authorName(plugin),
-      ...(plugin.tags ?? []),
-    ]
-      .join(" ")
-      .toLowerCase();
-    return words.every((word) => haystack.includes(word));
+  const words = queryWords(query);
+  return plugins.filter(
+    (plugin) =>
+      (!category || plugin.category === category) &&
+      words.every((word) => wordTier(plugin, word) !== Tier.None),
+  );
+}
+
+// Best match first; listings that score the same keep the order they came in.
+// Each word scores its tier times how rare it is in `catalog`, so a word that
+// sits in nearly every listing barely counts and the rarer words decide. An
+// exact name, then a name whose first words are the whole query, outrank any
+// score.
+export function rank(
+  plugins: readonly Listing[],
+  query: string,
+  catalog: readonly Listing[] = plugins,
+) {
+  const words = queryWords(query);
+  if (!words.length) return [...plugins];
+  const phrase = words.join(" ");
+  const rarity = words.map((word) => {
+    const found = catalog.filter(
+      (plugin) => wordTier(plugin, word) !== Tier.None,
+    ).length;
+    return Math.log((catalog.length + 1) / (found + 1)) + 0.01;
   });
+  const score = (plugin: Listing) => {
+    const name = lower(plugin.name);
+    if (name === phrase) return Infinity;
+    if (name.startsWith(phrase) && !wordChar.test(name[phrase.length] ?? ""))
+      return Number.MAX_VALUE;
+    return words.reduce(
+      (sum, word, index) => sum + wordTier(plugin, word) * (rarity[index] ?? 0),
+      0,
+    );
+  };
+  const scores = new Map(plugins.map((plugin) => [plugin, score(plugin)]));
+  return [...plugins].sort(
+    (a, b) => (scores.get(b) ?? 0) - (scores.get(a) ?? 0) || 0,
+  );
 }
 
 export function accessSummary(host: Listing["host"] | undefined): string[] {

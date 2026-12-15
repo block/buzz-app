@@ -23,6 +23,7 @@ import {
   loadIndex,
   parseIndex,
   parseKey,
+  rank,
   search,
   sorted,
 } from "./catalog";
@@ -433,6 +434,66 @@ describe("search and categories", () => {
       "Standup",
     ]);
     expect(search(listings, "no such plugin anywhere", null)).toEqual([]);
+  });
+
+  const listing = (name: string, fields: Partial<Listing> = {}) =>
+    ({
+      ...counter,
+      slug: name.toLowerCase().replace(/\W+/g, "-"),
+      key: `key-${name}`,
+      name,
+      tagline: "",
+      description: "",
+      tags: [],
+      ...fields,
+    }) as Listing;
+  const ranked = (plugins: readonly Listing[], query: string) =>
+    names(rank(search(plugins, query, null), query));
+
+  it("ranks a title match above tag, tagline and description matches", () => {
+    const plugins = [
+      listing("Channel Wiki", { description: "Keeps notes beside the chat." }),
+      listing("Pages", { tags: ["notes"] }),
+      listing("Notes"),
+    ];
+    expect(ranked(plugins, "notes")).toEqual([
+      "Notes",
+      "Pages",
+      "Channel Wiki",
+    ]);
+  });
+
+  it("boosts a name starting with the query only when the query ends a word", () => {
+    const plugins = [
+      listing("Meetings"),
+      listing("Ask Me Anything"),
+      listing("Me Time"),
+    ];
+    expect(ranked(plugins, "me")).toEqual([
+      "Me Time",
+      "Ask Me Anything",
+      "Meetings",
+    ]);
+  });
+
+  it("ranks matches inside a word last and finds part of an author", () => {
+    const plugins = [
+      listing("Ditto", { tagline: "Send email digests" }),
+      listing("Inbox", { tagline: "Read mail in Buzz" }),
+    ];
+    expect(ranked(plugins, "mail")).toEqual(["Inbox", "Ditto"]);
+    expect(names(search(listings, "ostrow", null))).toEqual(["PR Digest"]);
+  });
+
+  it("weighs words by their rarity in the catalog it is given", () => {
+    const zeta = listing("Zeta Tool", { tagline: "Has alpha support" });
+    const alpha = listing("Alpha Tool", { tagline: "Has zeta support" });
+    const others = ["One", "Two", "Three", "Four"].map((name) =>
+      listing(name, { tagline: "Alpha inside" }),
+    );
+    expect(
+      names(rank([alpha, zeta], "zeta alpha", [alpha, zeta, ...others])),
+    ).toEqual(["Zeta Tool", "Alpha Tool"]);
   });
 
   it("filters by category and combines it with search", () => {

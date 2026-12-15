@@ -4294,6 +4294,16 @@ it("keeps a recipient when a word is typed or inserted right after its chip, sep
   // Undo takes the paste and its space back together.
   act(() => p.input.undo(false));
   expect(p.input).toHaveValue("@Honey ");
+  // Backspace over the space keeps it, and the caret moves on to the chip.
+  const b = mount();
+  act(() => b.input.insertText("", honey));
+  await b.user.keyboard("help");
+  act(() => b.input.setSelectionRange(7, 7));
+  await b.user.keyboard("{Backspace}");
+  expect(b.input).toHaveValue("@Honey help");
+  expect(b.input.selectionStart).toBe(6);
+  await b.user.keyboard("{Backspace}{Backspace}");
+  expect(b.draft().recipients).toEqual([]);
   // A code toggle typed after the chip formats the word, not the space.
   const c = mount();
   act(() => c.input.insertText("", honey));

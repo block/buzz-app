@@ -1087,6 +1087,16 @@ export function EditableInput({
             tr.mapping.map(token.to),
             composerSchema.text(" ", token.node.marks),
           );
+        // A caret left at the chip's edge, as Backspace over the space leaves
+        // it, stays before the restored space, so the next Backspace reaches
+        // the chip.
+        const edge = joined.find(
+          (token) => state.selection.empty && state.selection.from === token.to,
+        );
+        if (edge)
+          tr.setSelection(
+            TextSelection.create(tr.doc, tr.mapping.map(edge.to, -1)),
+          );
         if (!tr.docChanged) return;
         // ProseMirror never passes a plugin its own appended transaction.
         mapPending(tr.mapping);

@@ -322,7 +322,7 @@ describe("native live verification", () => {
     }
   });
 
-  it("measures stamped frames at batch drain and skips the clock when recording is off", async () => {
+  it("measures queue wait by capture window and skips the clock when recording is off", async () => {
     vi.useFakeTimers({
       toFake: [
         "setTimeout",
@@ -349,29 +349,39 @@ describe("native live verification", () => {
       await h.first.receive(eose);
       expect(clock).not.toHaveBeenCalled();
 
-      // All three frames share the same drain. Only two were queued during capture.
       const unstamped = h.first.receive(eose);
-      const capture = runtimePerformance.capture(1000, () => () => {}, [
-        lifetime.signal,
-      ]);
-      void capture.catch(() => {});
+      const capture = () => {
+        const report = runtimePerformance.capture(1000, () => () => {}, [
+          lifetime.signal,
+        ]);
+        void report.catch(() => {});
+        return report;
+      };
+      const previous = capture();
+      const stale = h.first.receive(eose);
+      // Finish the first capture before MessageChannel lets the queue drain.
+      vi.advanceTimersByTime(1000);
+      expect((await previous).tallies["relay.queueWait"]).toBeUndefined();
+
+      const current = capture();
       const first = h.first.receive(eose);
       vi.advanceTimersByTime(10);
       const second = h.first.receive(eose);
       vi.advanceTimersByTime(20);
-      await Promise.all([unstamped, first, second]);
+      await Promise.all([unstamped, stale, first, second]);
       vi.advanceTimersByTime(970);
 
-      const report = await capture;
+      const report = await current;
       expect(report.tallies["relay.intake"]).toEqual({
         queued: 2,
         batches: 1,
-        frames: 3,
+        frames: 4,
       });
       expect(report.tallies["relay.queueWait"]).toEqual({
         samples: 2,
         totalMs: 50,
         maxMs: 30,
+        staleSamples: 1,
       });
     } finally {
       clock.mockRestore();

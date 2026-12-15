@@ -1839,6 +1839,7 @@ export function subscribeRelayTraffic(
       bytes: number;
       receivedAt: number;
       queuedAt?: number;
+      queueWindowId?: number;
       done: () => void;
     }[] = [];
     // Frames before `head` are delivered; the queue is `incoming.slice(head)`.
@@ -1877,10 +1878,15 @@ export function subscribeRelayTraffic(
             if (preparing) {
               const dequeuedAt = performance.now();
               let samples = 0;
+              let staleSamples = 0;
               let totalMs = 0;
               let maxMs = 0;
-              for (const { queuedAt } of batch) {
+              for (const { queuedAt, queueWindowId } of batch) {
                 if (queuedAt === undefined) continue;
+                if (queueWindowId !== preparing.windowId) {
+                  staleSamples++;
+                  continue;
+                }
                 const waitMs = dequeuedAt - queuedAt;
                 samples++;
                 totalMs += waitMs;
@@ -1891,6 +1897,12 @@ export function subscribeRelayTraffic(
                 runtimePerformance.tally("relay.queueWait", "totalMs", totalMs);
                 runtimePerformance.tallyMax("relay.queueWait", "maxMs", maxMs);
               }
+              if (staleSamples)
+                runtimePerformance.tally(
+                  "relay.queueWait",
+                  "staleSamples",
+                  staleSamples,
+                );
             }
             for (const { data } of batch) {
               if (data[0] !== "EVENT" || !active(data)) continue;
@@ -2151,7 +2163,10 @@ export function subscribeRelayTraffic(
               receivedAt: heardAt,
               done,
             };
-            if (frame) entry.queuedAt = performance.now();
+            if (frame) {
+              entry.queuedAt = performance.now();
+              entry.queueWindowId = frame.windowId;
+            }
             incoming.push(entry);
             incomingBytes += bytes;
             pendingSince ??= heardAt;

@@ -968,3 +968,57 @@ test.describe("Inline docs", () => {
     ).toBeVisible();
   });
 });
+
+recordedTest(
+  "compact search temporarily replaces the Docs actions",
+  async ({ page }) => {
+    // The field must take focus even while the toolbar is transitioning.
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.setViewportSize({ width: 390, height: 680 });
+    await page.goto("/tests/fixtures/bundled-docs.html");
+    const trigger = page.getByRole("button", {
+      name: "Search docs",
+      exact: true,
+    });
+    const field = page.getByRole("searchbox", {
+      name: "Search docs",
+      exact: true,
+    });
+    const views = page.getByRole("tablist", { name: "Docs view" });
+    const create = page.getByRole("button", { name: "New doc" });
+    const heading = page.getByRole("heading", { name: "Docs", exact: true });
+
+    await trigger.click();
+    await expect(field).toBeFocused();
+    await expect(views).toBeHidden();
+    await expect(create).toBeHidden();
+    await field.press("Escape");
+    await expect(trigger).toBeFocused();
+    await expect(views).toBeVisible();
+    await expect(create).toBeVisible();
+
+    await trigger.press("Enter");
+    await expect(field).toBeFocused();
+    await heading.click();
+    await expect(trigger).toBeVisible();
+    await trigger.click();
+    await field.fill("Connected");
+    await heading.click();
+    await expect(field).toBeVisible();
+    await expect(create).toBeHidden();
+
+    await page.setViewportSize({ width: 940, height: 680 });
+    await expect(field).toHaveValue("Connected");
+    await expect(create).toBeVisible();
+    await expect(views).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 680 });
+    await expect(create).toBeHidden();
+    await page.getByRole("button", { name: "Clear search docs" }).click();
+    await expect(field).toBeFocused();
+    await page.getByRole("button", { name: "Shared", exact: true }).click();
+    await expect(
+      page.getByRole("button", { name: "Search shared docs" }),
+    ).toBeFocused();
+    await expect(views).toBeVisible();
+  },
+);

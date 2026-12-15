@@ -1,8 +1,6 @@
 import { test, expect } from "./source-fixture.mjs";
 import { clickRow, hoverRow, virtuaIdle, wheel } from "./timeline.mjs";
 
-test.use({ video: "on" });
-
 async function hoverNeighborToolbar(page, history) {
   const neighbor = history.locator(`[data-message-id="${"4".repeat(64)}"]`);
   await hoverRow(

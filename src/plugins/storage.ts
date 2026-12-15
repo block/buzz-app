@@ -88,7 +88,7 @@ export function createPluginStorage(bundledCatalog: () => Catalog["plugins"]) {
       if (plugin.manifest.id === "buzz.channels") plugin.enabled = true;
     return { status: "ready", catalog, externalPluginsPaused: false };
   }
-  /** `inUse`: plugins whose running work an update with no review must not stop. */
+  /** `inUse`: plugins running agent work, which an update with no review must not stop. */
   async function getCatalog(inUse?: readonly string[]): Promise<StorageResult> {
     return desktop ? invoke("plugin_catalog", { inUse }) : webCatalog();
   }

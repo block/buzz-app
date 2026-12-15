@@ -573,6 +573,8 @@ type Runner = {
     watches: readonly CompiledWatch[];
   };
 };
+/** Whether a runner has a job in a lane or a turn still working. */
+const hasWork = (runner: Runner) => runner.busy.size > 0 || runner.working > 0;
 
 /** The session's live connection: `since` is when it last connected, and is
  * absent while it is down; `epoch` counts its connects; `start` is when its
@@ -992,6 +994,13 @@ export class AgentRunners {
   isWorking() {
     return this.workingNow;
   }
+  /** The plugins whose agent types have a job in a lane or a turn working. */
+  workingPlugins() {
+    const plugins = new Set<string>();
+    for (const runner of this.runners.values())
+      if (runner.type && hasWork(runner)) plugins.add(runner.type.pluginId);
+    return plugins;
+  }
   /** Whether an agent holds a voice seat, opening or live. */
   inVoiceCall() {
     return this.seats.size > 0;
@@ -1001,9 +1010,7 @@ export class AgentRunners {
     return () => void this.workingListeners.delete(listener);
   }
   private noteWorking() {
-    const working = [...this.runners.values()].some(
-      (runner) => runner.busy.size > 0 || runner.working > 0,
-    );
+    const working = [...this.runners.values()].some(hasWork);
     if (working === this.workingNow) return;
     this.workingNow = working;
     for (const listener of this.workingListeners) listener();

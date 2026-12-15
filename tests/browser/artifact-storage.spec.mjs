@@ -40,6 +40,9 @@ test("separates result access from storage callback work in snapshots", async ({
     const { runtimePerformance } = await import(
       "/src/features/developer/runtime-performance.ts"
     );
+    const { purgeArtifactStorage } = await import(
+      "/src/features/artifact-storage/store.ts"
+    );
     let clock = 0;
     const writer = window.artifactTest.open("viewer", "relay", "test", {
       project({ record }) {
@@ -52,27 +55,39 @@ test("separates result access from storage callback work in snapshots", async ({
     });
     const reader = window.artifactTest.open();
     await reader.get("task");
+    const disposable = window.artifactTest.open("purge-viewer");
+    await disposable.importBatch({ records: [{ id: "old", local: {} }] });
 
-    const result = Object.getOwnPropertyDescriptor(
-      IDBRequest.prototype,
-      "result",
-    );
+    const getters = [
+      [IDBRequest.prototype, "result"],
+      [IDBCursor.prototype, "primaryKey"],
+      [IDBCursorWithValue.prototype, "value"],
+    ].map(([prototype, key]) => ({
+      prototype,
+      key,
+      descriptor: Object.getOwnPropertyDescriptor(prototype, key),
+    }));
     const now = performance.now;
     let clockReads = 0;
-    let resultReads = 0;
+    let reads = { result: 0, primaryKey: 0, value: 0 };
     performance.now = () => {
       clockReads++;
       return clock;
     };
-    Object.defineProperty(IDBRequest.prototype, "result", {
-      ...result,
-      get() {
-        const value = result.get.call(this);
-        resultReads++;
-        clock++;
-        return value;
-      },
-    });
+    for (const { prototype, key, descriptor } of getters) {
+      Object.defineProperty(prototype, key, {
+        ...descriptor,
+        get() {
+          const value = descriptor.get.call(this);
+          // Database opens are outside artifact request timing.
+          if (!(this instanceof IDBOpenDBRequest)) {
+            reads[key]++;
+            clock++;
+          }
+          return value;
+        },
+      });
+    }
     const lifetime = new AbortController();
     try {
       async function readAndNotify(pinned) {
@@ -85,40 +100,54 @@ test("separates result access from storage callback work in snapshots", async ({
         });
         await writer.preferences.update("task", () => ({ pinned }));
         const stored = await reader.page({ index: "all", value: "" });
-        return { stored, change: await changed };
+        const known = await reader.knownIds({});
+        return { stored, known, change: await changed };
       }
 
       await readAndNotify(false);
-      const off = { clockReads, resultReads };
+      const off = { clockReads, reads };
       const subscribe = () => () => {};
       const started = await runtimePerformance.capture(1000, subscribe, [], {
         hold: { ms: 60000, lifetime: lifetime.signal },
       });
-      resultReads = 0;
-      const { stored, change } = await readAndNotify(true);
+      reads = { result: 0, primaryKey: 0, value: 0 };
+      const { stored, known, change } = await readAndNotify(true);
+      await purgeArtifactStorage("purge-viewer", "relay");
       const report = await runtimePerformance.capture(1000, subscribe, [], {
         holdId: started.nextHold.id,
       });
-      return { off, resultReads, stored, change, report };
+      return { off, reads, stored, known, change, report };
     } finally {
       lifetime.abort();
       performance.now = now;
-      Object.defineProperty(IDBRequest.prototype, "result", result);
+      for (const { prototype, key, descriptor } of getters)
+        Object.defineProperty(prototype, key, descriptor);
     }
   });
-  expect(evidence.off.resultReads).toBeGreaterThan(0);
+  expect(evidence.off.reads.result).toBeGreaterThan(0);
   expect(evidence.off.clockReads).toBe(0);
   expect(evidence.stored.entries[0].preference).toEqual({ pinned: true });
+  expect(evidence.known.ids).toEqual(["task"]);
   expect(evidence.change).toEqual({ ids: ["task"] });
   expect(evidence.report.missing).not.toContain("storage.result");
   expect(evidence.report.missing).not.toContain("storage.callback");
-  expect(evidence.report.missing).toContain("storage.relayCache");
+  expect(evidence.report.missing).toEqual(
+    expect.arrayContaining([
+      "storage.relayCache",
+      "storage.artifactTransactionLifecycle",
+      "storage.artifactPublication",
+    ]),
+  );
+  expect(evidence.reads.primaryKey).toBeGreaterThan(0);
+  expect(evidence.reads.value).toBeGreaterThan(0);
+  const resultReads =
+    evidence.reads.result + evidence.reads.primaryKey + evidence.reads.value;
   expect(evidence.report.timeLedger).toMatchObject({
     valid: true,
     groups: {
       "idb.result": {
-        count: evidence.resultReads,
-        selfMs: evidence.resultReads,
+        count: resultReads,
+        selfMs: resultReads,
       },
       "idb.next": { selfMs: 5 },
       "idb.broadcast": { count: 1 },

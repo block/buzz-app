@@ -159,11 +159,11 @@ function sourceBinding(saved: SavedSource | undefined, source: string) {
   throw new Error("Artifact collection query changed");
 }
 
-function readResult<T>(request: IDBRequest<T>): T {
+function readResult<T, K extends keyof T>(source: T, key: K): T[K] {
   const timing = runtimePerformance.begin("idb.result");
   try {
     // The first access can decode the stored value on the main thread.
-    return request.result;
+    return source[key];
   } finally {
     runtimePerformance.end(timing);
   }
@@ -243,7 +243,7 @@ export function createArtifactStore(viewer: string, relay: string) {
       const then: Then = (request, next) => {
         request.onsuccess = () =>
           guard(() => {
-            const result = readResult(request);
+            const result = readResult(request, "result");
             const timing = runtimePerformance.begin("idb.next");
             try {
               next(result);
@@ -445,10 +445,16 @@ export function createArtifactStore(viewer: string, relay: string) {
               return;
             }
             then(
-              tx.objectStore("preferences").get(key(cursor.value.id)),
+              tx
+                .objectStore("preferences")
+                .get(key(readResult(cursor, "value").id)),
               (pref: StoredPreference | undefined) =>
-                reindex(tx, then, cursor.value, pref?.value, () =>
-                  cursor.continue(),
+                reindex(
+                  tx,
+                  then,
+                  readResult(cursor, "value"),
+                  pref?.value,
+                  () => cursor.continue(),
                 ),
             );
           });
@@ -620,7 +626,7 @@ export function createArtifactStore(viewer: string, relay: string) {
         done({
           entries: rows.map((row, at) => {
             const request = saved[at];
-            const entry = request && readResult(request);
+            const entry = request && readResult(request, "result");
             if (!entry) throw new Error("Artifact index has no record");
             if (!values.has(row.id)) return { record: entry.record };
             const value = values.get(row.id) as JsonValue;
@@ -947,7 +953,9 @@ export function createArtifactStore(viewer: string, relay: string) {
                 });
                 return;
               }
-              ids.push(String((cursor.primaryKey as IDBValidKey[])[2]));
+              ids.push(
+                String((readResult(cursor, "primaryKey") as IDBValidKey[])[2]),
+              );
               cursor.continue();
             });
           },
@@ -1120,7 +1128,7 @@ export function createArtifactStore(viewer: string, relay: string) {
               if (--pending === 0) done();
               return;
             }
-            affected.add(cursor.value.collection);
+            affected.add(readResult(cursor, "value").collection);
             cursor.delete();
             cursor.continue();
           });

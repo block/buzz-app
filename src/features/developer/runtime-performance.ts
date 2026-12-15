@@ -211,6 +211,8 @@ export function createRuntimePerformance() {
           // Remove a stage here when its instrumentation ships.
           missing: [
             "storage.artifactDatabaseLifecycle",
+            "storage.artifactTransactionLifecycle",
+            "storage.artifactPublication",
             "storage.relayCache",
             "storage.relayOutbox",
             "storage.readState",

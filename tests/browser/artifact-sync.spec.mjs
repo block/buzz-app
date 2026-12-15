@@ -1,14 +1,11 @@
 import { test as base, expect } from "./source-fixture.mjs";
 
 const test = base.extend({
-  syncUrl: [
-    async ({ browserName, sourceOrigin }, use) => {
-      if (!["chromium", "webkit"].includes(browserName))
-        throw new Error("Unsupported test engine");
-      await use(`${sourceOrigin}/tests/fixtures/artifact-sync.html`);
-    },
-    { scope: "worker" },
-  ],
+  syncUrl: async ({ browserName, sourceOrigin }, use) => {
+    if (!["chromium", "webkit"].includes(browserName))
+      throw new Error("Unsupported test engine");
+    await use(`${sourceOrigin}/tests/fixtures/artifact-sync.html`);
+  },
 });
 async function open(page, url) {
   await page.goto(url);

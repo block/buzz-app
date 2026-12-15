@@ -140,13 +140,21 @@ it("registers and disposes GitHub code preview cards as the preference changes",
   expect(match(lineUrl)).toBeDefined();
   expect(match(fileUrl)).toBeUndefined();
 
+  // Same-task off->on while active must not collide with an in-flight dispose.
+  setShowGitHubCards(false);
+  setShowGitHubCards(true);
+  await vi.waitFor(() =>
+    expect(conversation.linkPreviews.snapshot()).toHaveLength(1),
+  );
+  expect(match(lineUrl)).toBeDefined();
+
   setShowGitHubCards(false);
   await vi.waitFor(() =>
     expect(conversation.linkPreviews.snapshot()).toHaveLength(0),
   );
   expect(match(lineUrl)).toBeUndefined();
 
-  // Rapid toggling must leave one current registration.
+  // Rapid toggling from off must leave one current registration.
   setShowGitHubCards(true);
   setShowGitHubCards(false);
   setShowGitHubCards(true);

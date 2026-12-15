@@ -835,6 +835,8 @@ export class AgentsService extends Service implements Agents {
   registerExecution(provider: AgentExecutionProvider) {
     this.executions.register(this.ctx, provider);
   }
+  /** The plugins whose execution providers have open agent sessions. */
+  readonly executionPlugins = () => this.executions.inUse();
   async bindExecution(
     key: AgentKey,
     binding: Readonly<{ id: string; config?: JsonValue }>,

@@ -1574,6 +1574,13 @@ impl Manager {
     pub fn apply_same_source_updates(&self) -> Result<Vec<automatic::Change>> {
         same_source::apply(self, &same_source::fetch)
     }
+    /// The plugins with running agent work, which an update with no review would stop:
+    /// [`Self::apply_same_source_updates`] leaves them until they are free.
+    pub fn hold_same_source_updates(&self, plugins: BTreeSet<String>) {
+        if let Ok(mut in_use) = self.same_source.in_use.lock() {
+            *in_use = plugins;
+        }
+    }
     /// Whether [`Self::apply_same_source_updates`] has a listed plugin to read now.
     pub fn same_source_updates_due(&self, catalog: &Catalog) -> bool {
         !self.external_plugins_paused() && same_source::due(&self.same_source, catalog)

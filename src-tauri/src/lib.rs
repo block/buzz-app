@@ -715,8 +715,13 @@ async fn with_manager<T: Send + 'static>(
 #[tauri::command]
 async fn plugin_catalog(
     manager: tauri::State<'_, PluginManager>,
+    in_use: Option<Vec<String>>,
 ) -> Result<InstallationResult, String> {
     with_manager(manager, |m| {
+        // The app reads the catalog every second, so the plugins it names stay current.
+        if let Some(in_use) = in_use {
+            m.hold_same_source_updates(in_use.into_iter().collect());
+        }
         Ok(match m.catalog() {
             Ok(catalog) => ready(&m, catalog),
             Err(reason) => InstallationResult::Recovery {
@@ -735,7 +740,7 @@ async fn plugin_managed_refresh(
     if let Ok(m) = &manager.0 {
         packaged_plugins::refresh(m).await;
     }
-    plugin_catalog(manager).await
+    plugin_catalog(manager, None).await
 }
 #[tauri::command]
 async fn plugin_change(

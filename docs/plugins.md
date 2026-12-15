@@ -242,6 +242,9 @@ A listed plugin updates with no review only when all of these hold:
 - No managed policy entry names the plugin, and Buzz has read the policy if there is one.
   Buzz checks the policy again just before it saves the update. Another app or profile
   that stores a new policy at that moment isn't waited for.
+- No agent runs through it. Replacing a plugin stops the agent sessions its execution
+  provider runs, so Buzz waits until they end and reads the branch then. A session that
+  starts in the few seconds while Buzz saves and loads the update can still stop.
 
 Every install check still runs: the [plugin trust file](plugin-trust.md),
 `BUZZ_REQUIRE_PLUGIN_SIGNATURES` and `minBuzzVersion`. Safe mode applies nothing. Any

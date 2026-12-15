@@ -40,12 +40,14 @@ pub fn listed(value: Option<&OsStr>) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
-/// Per app run: the listed plugins, one apply at a time, and when each was last read.
+/// Per app run: the listed plugins, one apply at a time, when each was last read, and the
+/// plugins whose running work an update would stop.
 #[derive(Clone, Default)]
 pub(crate) struct Session {
     pub(crate) listed: Arc<BTreeSet<String>>,
     running: Arc<Mutex<()>>,
     checked: Arc<Mutex<HashMap<String, Instant>>>,
+    pub(crate) in_use: Arc<Mutex<BTreeSet<String>>>,
 }
 impl Session {
     pub(crate) fn new(listed: BTreeSet<String>) -> Self {
@@ -89,6 +91,20 @@ fn stale(checked: &HashMap<String, Instant>, id: &str) -> bool {
     checked.get(id).is_none_or(|at| at.elapsed() >= INTERVAL)
 }
 
+/// Replacing a plugin stops the agent work it runs, so a plugin in use waits, and is read
+/// again once it is free.
+fn in_use(session: &Session, id: &str) -> bool {
+    session
+        .in_use
+        .lock()
+        .map_or(true, |in_use| in_use.contains(id))
+}
+
+/// Whether `plugin`'s source should be read now: not in the last hour, and not in use.
+fn due_now(session: &Session, checked: &HashMap<String, Instant>, plugin: &PluginInfo) -> bool {
+    stale(checked, &plugin.manifest.id) && !in_use(session, &plugin.manifest.id)
+}
+
 /// Whether a listed plugin is due for a read. Cheap enough to ask on every catalog read.
 pub(crate) fn due(session: &Session, catalog: &Catalog) -> bool {
     if session.listed.is_empty() {
@@ -100,7 +116,7 @@ pub(crate) fn due(session: &Session, catalog: &Catalog) -> bool {
     catalog
         .plugins
         .iter()
-        .any(|plugin| eligible(session, plugin).is_some() && stale(&checked, &plugin.manifest.id))
+        .any(|plugin| eligible(session, plugin).is_some() && due_now(session, &checked, plugin))
 }
 
 /// Reads the branch's tip. The caller's network and Git access apply.
@@ -130,7 +146,7 @@ pub(crate) fn apply(manager: &Manager, fetch: &Fetch) -> Result<Vec<Change>> {
             .plugins
             .iter()
             .filter_map(|plugin| Some((plugin, eligible(session, plugin)?)))
-            .filter(|(plugin, _)| stale(&checked, &plugin.manifest.id))
+            .filter(|(plugin, _)| due_now(session, &checked, plugin))
             .collect::<Vec<_>>();
         for (plugin, _) in &due {
             checked.insert(plugin.manifest.id.clone(), Instant::now());
@@ -230,9 +246,14 @@ fn apply_one(
         return Ok(None);
     }
     // A read can take a minute. Under the registry lock, recheck that the plugin is as it
-    // was, with the same publisher, and that nothing else now decides its updates.
+    // was, with the same publisher, that nothing else now decides its updates, and that no
+    // agent work started using it.
     let check = |registry: &Registry| -> Result<Option<bool>> {
         if manager.managed_names(id) != Some(false) {
+            return Ok(None);
+        }
+        if in_use(&manager.same_source, id) {
+            manager.same_source.checked.lock().map_err(err)?.remove(id);
             return Ok(None);
         }
         let Some(current) = registry.installed.get(id) else {
@@ -359,8 +380,13 @@ mod tests {
         }
         /// Runs one apply in a new app run, so each listed plugin is due.
         fn apply(&self) -> Vec<Change> {
-            let fetch = |_: &Manager, source: &GitSource| {
+            self.apply_in(&self.manager(), &|_| {})
+        }
+        /// Runs one apply in `manager`'s app run; `during` runs while the source is read.
+        fn apply_in(&self, manager: &Manager, during: &dyn Fn(&Manager)) -> Vec<Change> {
+            let fetch = |manager: &Manager, source: &GitSource| {
                 self.reads.set(self.reads.get() + 1);
+                during(manager);
                 imports::prepare_local_git(
                     &source.repository,
                     &source.reference,
@@ -368,7 +394,7 @@ mod tests {
                     true,
                 )
             };
-            apply(&self.manager(), &fetch).unwrap()
+            apply(manager, &fetch).unwrap()
         }
         fn code(&self) -> String {
             let manager = self.manager();
@@ -432,6 +458,27 @@ mod tests {
         fixture.hosted.commit("main", &files("3", UPDATES));
         assert_eq!(fixture.apply().len(), 1);
         assert!(fixture.code().contains("// 3"));
+    }
+
+    #[test]
+    fn a_plugin_running_agent_work_updates_once_the_work_ends() {
+        let mut fixture = Fixture::new();
+        fixture.hosted.commit("main", &files("2", UPDATES));
+        let manager = fixture.manager();
+        let busy = || BTreeSet::from([ID.to_owned()]);
+        manager.hold_same_source_updates(busy());
+        assert!(!manager.same_source_updates_due(&manager.catalog().unwrap()));
+        assert!(fixture.apply_in(&manager, &|_| {}).is_empty());
+        assert_eq!(fixture.reads.get(), 0);
+        // Work that starts while the source is read holds the update too.
+        manager.hold_same_source_updates(BTreeSet::new());
+        let start = |manager: &Manager| manager.hold_same_source_updates(busy());
+        assert!(fixture.apply_in(&manager, &start).is_empty());
+        assert!(fixture.code().contains("// 1"));
+        // Neither wait used up the hourly read.
+        manager.hold_same_source_updates(BTreeSet::new());
+        assert_eq!(fixture.apply_in(&manager, &|_| {}).len(), 1);
+        assert!(fixture.code().contains("// 2"));
     }
 
     #[test]

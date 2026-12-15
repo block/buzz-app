@@ -567,6 +567,10 @@ export function AgentAvatarPicker({
     uploadStill.current = typeof next === "object" && "still" in next;
     showError(next);
   };
+  // Counts uploads that are newer than any source render started before:
+  // each one whose still was taken, and each one that landed. Such a render
+  // landing over the cap is retired instead of offering its still.
+  const newerUploads = useRef(0);
   const sourceStill =
     selection.kind === "source" ? selection.failed?.still : undefined;
   const sourceAlert =
@@ -888,12 +892,12 @@ export function AgentAvatarPicker({
     if (now.kind !== "source" || !now.failed?.still) return;
     clearPick(now);
   };
-  /** Taking an upload's still retires the selected source pick still
-   * rendering too, so it can't land once that upload is cancelled. */
-  const dropPendingPick = () => {
-    const now = latest.current;
-    if (now.kind !== "source" || !pickWork.current.has(now.entry)) return;
-    clearPick(now);
+  /** Taking an upload's still retires every source's kept over-cap offer,
+   * so none comes back on its tab once that upload is cancelled. */
+  const retireKeptStills = () => {
+    for (const entry of live())
+      if (sourcePicks.current.get(entry)?.failed?.still)
+        sourcePicks.current.delete(entry);
   };
   const upload = async (file: File, stillOnly = false) => {
     if (!community || pending.current || disabled) return;
@@ -953,8 +957,17 @@ export function AgentAvatarPicker({
       if (request.signal.aborted) return;
       if (kept.current) URL.revokeObjectURL(kept.current.url);
       kept.current = null;
+      newerUploads.current += 1;
       setLocal({ url, fixed, picture: value });
-      onChange({ kind: "image", picture: value, community });
+      // The upload is the pick at once: a render landing before React shows
+      // it never replaces it.
+      const next: AvatarSelection = {
+        kind: "image",
+        picture: value,
+        community,
+      };
+      latest.current = next;
+      onChange(next);
     } catch (reason) {
       if (request.signal.aborted) return;
       restore();
@@ -1016,13 +1029,19 @@ export function AgentAvatarPicker({
     entry: RegisteredAgentAvatarSource,
     render: SourceRender,
     outcome: SourcePick | Error,
+    uploadsBefore: number,
   ) => {
     // A render from a source the registry has dropped lands nowhere, even
     // before React shows the source gone.
     if (closed.current || !live().includes(entry)) return;
     // An offer landing under a newer upload's offer is retired at once, as
-    // dropSourceStill retires one already shown: one offer at a time.
-    if (outcome instanceof StillOnly && uploadStill.current) {
+    // dropSourceStill retires one already shown: one offer at a time. So is
+    // one from before an upload that landed or whose still was taken. A
+    // render under the cap lands as usual.
+    if (
+      outcome instanceof StillOnly &&
+      (uploadStill.current || newerUploads.current !== uploadsBefore)
+    ) {
       if (sourcePicks.current.get(entry)?.render === render)
         sourcePicks.current.delete(entry);
       const now = latest.current;
@@ -1077,12 +1096,14 @@ export function AgentAvatarPicker({
     entry: RegisteredAgentAvatarSource,
     render: SourceRender,
     signal: AbortSignal,
-  ) =>
+  ) => {
+    const uploadsBefore = newerUploads.current;
     void render.done.then((outcome) => {
       if (signal.aborted) return;
       pickWork.current.delete(entry);
-      land(entry, render, outcome);
+      land(entry, render, outcome, uploadsBefore);
     });
+  };
   const clearPick = (now: SourceSelection) => {
     stopPickWork(now.entry);
     const next: SourceSelection = {
@@ -1738,7 +1759,8 @@ export function AgentAvatarPicker({
         ) : "still" in error ? (
           stillOffer("Use still from upload", () => {
             focusUpload.current = true;
-            dropPendingPick();
+            newerUploads.current += 1;
+            retireKeptStills();
             void upload(error.still, true);
           })
         ) : (

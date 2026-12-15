@@ -294,9 +294,7 @@ test("a cancelled newer upload leaves the retired pick's offer to take again", a
     mimeType: "image/webp",
     buffer: Buffer.from(huge.split(",")[1], "base64"),
   });
-  await expect(
-    page.getByRole("button", { name: "Use still from upload" }),
-  ).toHaveCount(1);
+  await expect(page.getByRole("button", { name: /^Use still/ })).toHaveCount(1);
   await expect(
     page.getByRole("button", { name: "Use still from upload" }),
   ).toBeEnabled();

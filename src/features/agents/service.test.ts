@@ -408,7 +408,7 @@ it("brings over an identity not already an agent, with its type's defaults and w
   ).rejects.toThrow("That agent type is not available");
 });
 
-it("binds a dedicated native agent and preserves its target when a provider change is refused", async () => {
+it("keeps execution bindings and model transforms independent when a provider change is refused", async () => {
   const storage = memoryStorage();
   const { ctx, plugin, service, native } = await setup({ storage });
   const retire = vi.fn(async () => {});
@@ -434,6 +434,7 @@ it("binds a dedicated native agent and preserves its target when a provider chan
       id: "internal",
       revision: "one",
       agentExecution: ["example/native"],
+      modelProxies: ["example/native"],
     },
   });
   adapter.agents.registerExecution({
@@ -441,6 +442,17 @@ it("binds a dedicated native agent and preserves its target when a provider chan
     harnesses: ["example/native"],
     connect: async () => target,
   });
+  adapter.agents.registerModelProxy({
+    id: "trim",
+    harness: "example/native",
+    run: ({ body }) => `${body}:trimmed`,
+  });
+  await expect(
+    plugin.agents.dispatchModelProxy("example/native", {
+      path: "/responses",
+      body: "original",
+    }),
+  ).resolves.toBe("original:trimmed");
   const agent = await service.create({
     type: "example/native",
     name: "Dedicated",

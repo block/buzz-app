@@ -65,6 +65,8 @@ export function controlRoute(
 /** The parts of Codex's normalized configuration (`config/read`) read here. */
 export type ProviderConfig = Readonly<{
   model_provider?: string | null;
+  openai_base_url?: string | null;
+  chatgpt_base_url?: string | null;
   model_providers?: Readonly<
     Record<
       string,

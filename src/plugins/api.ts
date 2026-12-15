@@ -22,8 +22,12 @@ export type PluginManifest = Readonly<{
     tags?: readonly string[];
   }>;
   host?: Readonly<{
+    /** Serve native model forwarding endpoints for a harness plugin. */
+    modelEndpoint?: boolean;
     /** Observe and influence native hook events for these agent type keys. */
     agentHooks?: readonly string[];
+    /** Read and transform model requests for these agent type keys. */
+    modelProxies?: readonly string[];
     /** Offer execution targets for these native agent type keys. */
     agentExecution?: readonly string[];
     /** Replace these sections of an agent's base instructions, by section
@@ -131,6 +135,8 @@ declare module "@deepseek-ai/cordis" {
       id: string;
       revision: string;
       agentHooks?: readonly string[];
+      /** Read and transform model requests for these agent type keys. */
+      modelProxies?: readonly string[];
       agentExecution?: readonly string[];
       agentPromptSections?: readonly string[];
       webhookGateway?: boolean;

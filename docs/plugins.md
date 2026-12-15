@@ -118,8 +118,11 @@ and revisions, and keeps the previous version for **Roll back**. Repositories th
 community sign-in aren't read.
 
 Anyone who can write to the branch now ships to you with no click, also by rewriting
-(force-pushing) its history, so list only plugins whose repository you trust as much as
-the plugin. On macOS, an app opened from Finder or the Dock doesn't see your shell's
+(force-pushing) its history. So can whoever controls the repository's address and its
+references: Buzz doesn't save whether your install came from a branch or a tag, or the
+address a redirect led to, so a tag replaced by a branch with the same name, or an address
+that now serves another repository directly, also moves the plugin. List only plugins
+whose repository you trust as much as the plugin. On macOS, an app opened from Finder or the Dock doesn't see your shell's
 environment; `launchctl setenv` sets a variable for apps opened after it, until you log
 out.
 

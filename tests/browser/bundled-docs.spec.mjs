@@ -203,6 +203,35 @@ recordedTest(
   },
 );
 
+recordedTest(
+  "creates and revisits a doc after a long search paste",
+  async ({ page }) => {
+    const errors = watchPageErrors(page);
+    await page.goto("/tests/fixtures/bundled-docs.html");
+    const field = page.getByRole("searchbox", { name: "Search docs" });
+    await field.focus();
+    await page.keyboard.insertText("x".repeat(513));
+    await expect(
+      page.getByText("No matching docs.", { exact: true }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "New doc" }).click();
+    const title = page.getByRole("textbox", { name: "Title" });
+    await expect(title).toBeFocused();
+    await title.fill("Long search draft");
+    const saved = page.getByRole("article", { name: "Long search draft" });
+    await expect(saved.getByRole("status")).toHaveText(/^Saved /);
+    await page.evaluate(() =>
+      window.dispatchEvent(new Event("buzz:history-back")),
+    );
+    await expect(field).toHaveValue("x".repeat(512));
+    await page.evaluate(() =>
+      window.dispatchEvent(new Event("buzz:history-forward")),
+    );
+    await expect(saved).toBeVisible();
+    expect(errors.unexplained()).toEqual([]);
+  },
+);
+
 test("continues editing through creation and a background save", async ({
   page,
 }) => {

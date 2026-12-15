@@ -25,6 +25,7 @@ export function SearchToolbar({
   ...field
 }: Pick<
   ComponentProps<typeof SearchField>,
+  | "maxLength"
   | "placeholder"
   | "value"
   | "onValueChange"

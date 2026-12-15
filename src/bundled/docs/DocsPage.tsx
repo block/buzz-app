@@ -37,6 +37,7 @@ import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
 import { Tabs } from "../../shared/design-system/ui/Tabs";
 import { SurfaceButton } from "../../shared/design-system/ui/SurfaceButton";
 import { DocAuthor, DocTime } from "./DocMetadata";
+import { MAX_QUERY_LENGTH } from "./working-route";
 import styles from "./DocsPage.module.css";
 
 const viewKey = "buzz-docs-view.v1";
@@ -269,6 +270,7 @@ export function DocsPage({
                     </span>
                   ) : undefined
                 }
+                maxLength={MAX_QUERY_LENGTH}
                 value={query}
                 onValueChange={(value) => search(value)}
                 onBlur={({ relatedTarget }) => {

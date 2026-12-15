@@ -135,6 +135,9 @@ export type AvatarSelection =
        * whatever its text. The picker shows it while this pick is selected,
        * unless `reported`: a Save that refused with it shows it instead. */
       failed?: { message: string; reported?: true; still?: File };
+      /** The pick is an over-cap animation's still, taken by **Use still
+       * picture**. A fill tab shows it in place of its source's designs. */
+      still?: true;
     };
 /** What a Save of a source's pick uploads: one image, or an animation and
  * its still, as the Upload tab takes them. */
@@ -331,6 +334,9 @@ export function AgentAvatarPicker({
       ? selection.entry
       : undefined;
   const fill = source?.layout === "fill";
+  // On a fill tab, a still taken from an over-cap pick replaces the designs,
+  // which would still promise the animation.
+  const fillStill = fill && selection.kind === "source" && !!selection.still;
   // A Save's attempt whose registration is gone stays, without tab or controls.
   const orphaned = selection.kind === "source" && !source;
   // Each registration's last pick, so returning to its tab restores it. A
@@ -923,6 +929,26 @@ export function AgentAvatarPicker({
     latest.current = next;
     onChange(next);
   };
+  const clearPick = (now: SourceSelection) => {
+    const next: SourceSelection = {
+      kind: "source",
+      entry: now.entry,
+      picture: "",
+      previous: now.previous,
+    };
+    sourcePicks.current.delete(now.entry);
+    latest.current = next;
+    onChange(next);
+  };
+  // After **Use still picture** on a fill tab, focus moves to Choose another,
+  // since the offer's button goes.
+  const focusStill = useRef(false);
+  const chooseAnotherButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!fillStill || !focusStill.current) return;
+    focusStill.current = false;
+    chooseAnotherButton.current?.focus();
+  }, [fillStill]);
   /** Renders an over-cap pick again as its still, which Save then uploads. */
   const takeSourceStill = () => {
     const now = latest.current;
@@ -936,7 +962,7 @@ export function AgentAvatarPicker({
         .catch((reason: unknown) => new Error(reasonText(reason, pickError))),
     });
     const { failed: _failed, ...rest } = now;
-    const next: SourceSelection = { ...rest, render };
+    const next: SourceSelection = { ...rest, render, still: true };
     keepPick(next);
     latest.current = next;
     onChange(next);
@@ -952,15 +978,7 @@ export function AgentAvatarPicker({
       // the choice beneath and no render of the old pick can land.
       if (seed === null) {
         if (now.seed === undefined && !now.render) return;
-        const next: SourceSelection = {
-          kind: "source",
-          entry,
-          picture: "",
-          previous: now.previous,
-        };
-        sourcePicks.current.delete(entry);
-        latest.current = next;
-        onChange(next);
+        clearPick(now);
         return;
       }
       if (!validSeed(seed)) {
@@ -1162,7 +1180,10 @@ export function AgentAvatarPicker({
         />
         <div className={styles.avatarBrowser} data-fill={fill || undefined}>
           {/* An upload shows its progress and Cancel, even from a fill tab. */}
-          <div className={styles.avatarStage} hidden={fill && !uploading}>
+          <div
+            className={styles.avatarStage}
+            hidden={fill && !uploading && !fillStill}
+          >
             <div ref={center} className={styles.avatarSelected}>
               {uploading ? (
                 <div className={styles.avatarUploading}>
@@ -1327,11 +1348,29 @@ export function AgentAvatarPicker({
                 />
               )}
             </div>
+            {fillStill && !uploading && (
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <p role="status" className="m-0 text-body-sm text-secondary">
+                  Still picture
+                </p>
+                <Button
+                  size="sm"
+                  ref={chooseAnotherButton}
+                  disabled={locked}
+                  onClick={() => {
+                    if (latest.current.kind === "source")
+                      clearPick(latest.current);
+                  }}
+                >
+                  Choose another
+                </Button>
+              </div>
+            )}
           </div>
           <div
             ref={dockSurface}
             className={styles.dockSurface}
-            hidden={fill && !!uploading}
+            hidden={fill && (!!uploading || fillStill)}
           >
             {!fill && (
               <div
@@ -1496,7 +1535,10 @@ export function AgentAvatarPicker({
                 size="sm"
                 disabled={locked}
                 onClick={() => {
-                  if (typeof error === "string") return takeSourceStill();
+                  if (typeof error === "string") {
+                    focusStill.current = true;
+                    return takeSourceStill();
+                  }
                   focusUpload.current = true;
                   void upload(error.still, true);
                 }}

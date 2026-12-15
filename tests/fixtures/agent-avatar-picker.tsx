@@ -50,10 +50,34 @@ const gloopie = "/tests/fixtures/attachment-media/gloopie.webp";
 const designs = ["gloopies-1", "gloopies-2", "gloopies-5", "gloopies-9"].map(
   (id) => agentAvatars.find((avatar) => avatar.id === id)?.preview ?? "",
 );
-const animate = async () =>
-  new Blob([await (await pageFetch(gloopie)).arrayBuffer()], {
-    type: "image/webp",
-  });
+const animate = async () => {
+  const bytes = new Uint8Array(await (await pageFetch(gloopie)).arrayBuffer());
+  return new Blob([huge ? overCap(bytes) : bytes], { type: "image/webp" });
+};
+// `?huge` repeats the animation's frames past the 3.5 MiB playback cap, so
+// the picker offers its still instead.
+const huge = new URLSearchParams(location.search).has("huge");
+function overCap(webp: Uint8Array) {
+  const chunks: Uint8Array[] = [];
+  for (let at = 12; at + 8 <= webp.length; ) {
+    const size = new DataView(webp.buffer, at + 4, 4).getUint32(0, true);
+    const end = at + 8 + size + (size % 2);
+    const chunk = webp.subarray(at, end);
+    const frame = String.fromCharCode(...chunk.subarray(0, 4)) === "ANMF";
+    for (let copy = 0; copy < (frame ? 32 : 1); copy++) chunks.push(chunk);
+    at = end;
+  }
+  const length = chunks.reduce((sum, chunk) => sum + chunk.length, 12);
+  const out = new Uint8Array(length);
+  out.set(webp.subarray(0, 12));
+  new DataView(out.buffer).setUint32(4, length - 8, true);
+  let at = 12;
+  for (const chunk of chunks) {
+    out.set(chunk, at);
+    at += chunk.length;
+  }
+  return out;
+}
 function Creator({
   seed,
   disabled,
@@ -134,7 +158,8 @@ function Creator({
 
 // `?bitties` adds the bundled Bitties source, as the app does once it is on.
 // `?animated` adds a source whose one pick is an animated WebP.
-// `?creator` adds the fill-layout Creator source above.
+// `?creator` adds the fill-layout Creator source above; `?huge` makes its
+// animation too large to play.
 const search = new URLSearchParams(location.search);
 const sources: readonly RegisteredAgentAvatarSource[] = [
   ...(search.has("bitties")

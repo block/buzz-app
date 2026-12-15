@@ -150,3 +150,27 @@ test("a chosen animation can be taken back and chosen again", async ({
   await page.getByRole("button", { name: "Use animation" }).click();
   await expect(page.getByRole("img", { name: "Chosen design" })).toBeVisible();
 });
+
+test("a fill tab shows a too-large animation's still once chosen", async ({
+  page,
+}) => {
+  await page.goto("/tests/fixtures/agent-avatar-picker.html?creator&huge");
+  await page.getByRole("tab", { name: "Creator", exact: true }).click();
+  await page.getByRole("button", { name: "Design 1" }).click();
+  await page.getByRole("button", { name: "Animate" }).click();
+  await page.getByRole("button", { name: "Use animation" }).click();
+  await page.getByRole("button", { name: "Use still picture" }).press("Enter");
+  // The still replaces the design that promised the animation, at full size.
+  const still = page
+    .getByRole("img", { name: "Selected avatar" })
+    .locator("img");
+  await expect(still).toHaveAttribute("src", /^data:image\/png;base64,/);
+  await expect(still).toBeVisible();
+  expect((await still.boundingBox())?.width).toBeGreaterThan(64);
+  await expect(page.getByText("Still picture", { exact: true })).toBeVisible();
+  await expect(page.getByText("This design animates once saved.")).toBeHidden();
+  await expect(
+    page.getByRole("button", { name: "Choose another" }),
+  ).toBeFocused();
+  await page.screenshot({ path: test.info().outputPath("fill-still.png") });
+});

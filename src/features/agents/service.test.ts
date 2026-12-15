@@ -24833,6 +24833,8 @@ describe("a timer turn that fails before it starts", () => {
       await service.save(bot, { attention: { "watch/weekly": null } });
       live({ checking: false });
       await vi.advanceTimersByTimeAsync(180_000);
+      // The removed wake reads nothing more after the socket proves itself.
+      expect(native.query).toHaveBeenCalledTimes(1);
       expect(run).not.toHaveBeenCalled();
       expect(await published(native, 9)).toHaveLength(0);
     });
@@ -24893,6 +24895,19 @@ describe("a due timer after the machine sleeps", () => {
     const { run, live } = await asleep();
     live({ checking: false });
     await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+  });
+
+  it("is not held by a live socket that ended in a final error", async () => {
+    const { service, run, live, native } = await setup();
+    await service.create({ type: "example/echo", name: "Echo" });
+    live({ status: "error" });
+    await service.save(bot, {
+      attentionEnabled: true,
+      attention: { "watch/weekly": weekly },
+    });
+    await vi.advanceTimersByTimeAsync(120_000);
+    const notices = await published(native, 9);
+    expect(run.mock.calls.length + notices.length).toBe(1);
   });
 
   it("waits for the probe when a save drains it before any tick", async () => {

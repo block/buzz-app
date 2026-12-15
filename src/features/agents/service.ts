@@ -1229,7 +1229,13 @@ export class AgentsService extends Service implements Agents {
         // A save or a turn ending can drain before the tick sees the sleep.
         this.probeAfterSleep();
         const live = this.bindingOf(agent)?.session.live.snapshot();
-        return live?.status === "connected" && !live.checking;
+        // Held only while the socket comes up or is checked: a final error
+        // runs the turn, which reports it.
+        return !(
+          live?.checking ||
+          live?.status === "connecting" ||
+          live?.status === "retrying"
+        );
       },
       recheck: (agent, signal) => this.recheck(agent, signal),
       settle: async (agent, signal, gateway) => {

@@ -4626,7 +4626,13 @@ export class AgentRunners {
         if (!delivery.current()) return;
         if (anchor.root) {
           if (
-            !(await this.wakeRoot(agent, anchor.channel, anchor.root, signal))
+            !(await this.wakeRoot(
+              agent,
+              anchor.channel,
+              anchor.root,
+              signal,
+              delivery.current,
+            ))
           ) {
             rootRefused = true;
             throw new Error("The delivery root is not in its channel");
@@ -5132,6 +5138,7 @@ export class AgentRunners {
     channel: string,
     root: string,
     signal: AbortSignal,
+    current: () => boolean,
   ) {
     try {
       return await this.rootInChannel(agent, channel, root);
@@ -5141,6 +5148,8 @@ export class AgentRunners {
       await this.host.recheck(agent, signal).catch(() => {
         throw error;
       });
+      // A wake no longer current reads nothing more; its caller drops it.
+      if (!current()) return true;
       return this.rootInChannel(agent, channel, root);
     }
   }

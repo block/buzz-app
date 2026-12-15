@@ -2407,6 +2407,16 @@ mod tests {
         status: &'static str,
         body: &'static str,
     ) -> (String, tokio::task::JoinHandle<String>) {
+        answer_cut(status, body, 0).await
+    }
+
+    /// As `answer_once`, but closes the connection `missing` bytes short of
+    /// the length it declared, as a network dropped mid-body does.
+    async fn answer_cut(
+        status: &'static str,
+        body: &'static str,
+        missing: usize,
+    ) -> (String, tokio::task::JoinHandle<String>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -2435,7 +2445,7 @@ mod tests {
             }
             let reply = format!(
                 "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
+                body.len() + missing
             );
             socket.write_all(reply.as_bytes()).await.unwrap();
             String::from_utf8(request).unwrap()
@@ -3009,6 +3019,40 @@ mod tests {
             assert_eq!(body.map(|b| b.len()).ok(), admitted.then_some(size));
             server.abort();
         }
+    }
+
+    #[tokio::test]
+    async fn read_cut_off_mid_body_fails_as_a_network_read() {
+        let key = Secret::generate().unwrap();
+        let (origin, served) = answer_cut("200 OK", r#"[{"kind""#, 64).await;
+        let failed = read(
+            &agent_at(origin, &key),
+            &key,
+            None,
+            &[serde_json::json!({})],
+        )
+        .await;
+        let error = failed.unwrap_err();
+        assert!(error.starts_with("Agent read failed: "), "{error}");
+        served.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn refusal_cut_off_mid_body_stays_a_refusal() {
+        let key = Secret::generate().unwrap();
+        let (origin, served) = answer_cut("403 Forbidden", r#"{"error":"#, 64).await;
+        let failed = read(
+            &agent_at(origin, &key),
+            &key,
+            None,
+            &[serde_json::json!({})],
+        )
+        .await;
+        assert_eq!(
+            failed,
+            Err("The community refused the agent read: status 403".into())
+        );
+        served.await.unwrap();
     }
 
     #[tokio::test]

@@ -209,7 +209,17 @@ export function createRuntimePerformance() {
           ),
           ...(hold ? { hold: { ...hold, expired: now >= deadline } } : {}),
           // Remove a stage here when its instrumentation ships.
-          missing: ["relay.queueWait", "relay.transport", "relay.apply"],
+          missing: [
+            "storage.artifactDatabaseLifecycle",
+            "storage.relayCache",
+            "storage.relayOutbox",
+            "storage.readState",
+            "storage.agentMessageDelivery",
+            "storage.soloModelPicks",
+            "relay.queueWait",
+            "relay.transport",
+            "relay.apply",
+          ],
           unsupported: [
             "process CPU",
             "heap bytes",

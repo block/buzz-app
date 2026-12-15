@@ -112,6 +112,7 @@ test("separates result access from storage callback work in snapshots", async ({
   expect(evidence.change).toEqual({ ids: ["task"] });
   expect(evidence.report.missing).not.toContain("storage.result");
   expect(evidence.report.missing).not.toContain("storage.callback");
+  expect(evidence.report.missing).toContain("storage.relayCache");
   expect(evidence.report.timeLedger).toMatchObject({
     valid: true,
     groups: {

@@ -5146,7 +5146,8 @@ export class AgentRunners {
       if (!this.host.recheck || !message(error).startsWith("Agent read failed"))
         throw error;
       // A wake no longer current reads nothing more; its caller drops it.
-      if (!current()) return true;
+      // An in-place reload only hides its binding: it waits for the new one.
+      if (!current() && !this.host.reloading?.(agent.key)) return true;
       await this.host.recheck(agent, signal).catch(() => {
         throw error;
       });

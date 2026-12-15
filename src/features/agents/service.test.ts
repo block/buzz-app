@@ -24857,6 +24857,31 @@ describe("a timer turn that fails before it starts", () => {
       expect(await published(native, 9)).toHaveLength(0);
     });
 
+    it("follows a reload that starts during the first read", async () => {
+      const { service, run, native, reload, connect, live } = await setup();
+      await service.create({ type: "example/echo", name: "Echo" });
+      let fail = (_: Error) => {};
+      native.query.mockImplementationOnce(
+        () => new Promise((_, reject) => (fail = reject)),
+      );
+      native.query.mockResolvedValue([event(root, { tags: [["h", channel]] })]);
+      await service.save(bot, {
+        attentionEnabled: true,
+        attention: { "watch/weekly": timer(1, root) },
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => expect(native.query).toHaveBeenCalledTimes(1));
+      reload();
+      fail(cut);
+      await vi.advanceTimersByTimeAsync(1_000);
+      connect(true);
+      await vi.advanceTimersByTimeAsync(0);
+      live({ checking: false });
+      await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(180_000);
+      expect(run).toHaveBeenCalledTimes(1);
+    });
+
     it("does not run when the timer is removed while it waits", async () => {
       const { service, run, native, live } = await failOnce();
       await service.save(bot, { attention: { "watch/weekly": null } });
@@ -24934,9 +24959,12 @@ describe("a due timer after the machine sleeps", () => {
       attentionEnabled: true,
       attention: { "watch/weekly": weekly },
     });
+    const settled = async () =>
+      run.mock.calls.length + (await published(native, 9)).length;
     await vi.advanceTimersByTimeAsync(120_000);
-    const notices = await published(native, 9);
-    expect(run.mock.calls.length + notices.length).toBe(1);
+    await vi.waitFor(async () => expect(await settled()).toBe(1));
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(await settled()).toBe(1);
   });
 
   it("waits for the probe when a save drains it before any tick", async () => {

@@ -129,6 +129,7 @@ export function InlineThreadSheet({
   moveToTab,
   onResolvedRoot,
   onShownThreadChange,
+  focusKey,
 }: {
   session: RelaySession;
   /** The thread's conversation. */
@@ -162,10 +163,11 @@ export function InlineThreadSheet({
   /** The thread's verified root, which a link to one of its replies names
    * only once the reply is read. */
   onResolvedRoot?: ((rootId: string) => void) | undefined;
+  focusKey?: string | undefined;
   /** Reports the sheet once the host can draw it, including after an offer. */
   onShownThreadChange?: (
     target:
-      | { channelId: string; addressId: string; threadId?: string }
+      | { channelId: string; sheetKey: string; threadId?: string }
       | undefined,
   ) => void;
 }) {
@@ -222,11 +224,13 @@ export function InlineThreadSheet({
     if (!shown || !onShownThreadChange) return;
     onShownThreadChange({
       channelId,
-      addressId: rootId,
+      sheetKey: focusKey ?? rootId,
       ...(threadId && { threadId }),
     });
-    return () => onShownThreadChange(undefined);
-  }, [shown, channelId, rootId, threadId, onShownThreadChange]);
+  }, [shown, channelId, focusKey, rootId, threadId, onShownThreadChange]);
+  useLayoutEffect(() => {
+    if (shown) return () => onShownThreadChange?.(undefined);
+  }, [shown, onShownThreadChange]);
   if (held)
     return (
       <ThreadLinkOffer

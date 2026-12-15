@@ -4,6 +4,7 @@ import type { PageNavigation } from "../../features/navigation/service";
 import {
   coversWorkspace,
   type NavigationScope,
+  type OpenTarget,
 } from "../../features/navigation/targets";
 import type { FocusSource, FocusedConversation } from "./conversation-focus";
 import { type ConversationTab, rootOfTab, tabPane } from "./useChannelTabState";
@@ -102,6 +103,8 @@ export function useConversationFocus(
   page?: PageFocus,
   inline?: Readonly<{
     shown?: Pick<FocusedConversation, "channelId" | "threadId"> | undefined;
+    /** A replacement address for the sheet already in view. */
+    continues?(target: OpenTarget): boolean;
   }>,
 ) {
   const latest = useRef({ navigation, scope, currentId, tabs, page, inline });
@@ -117,10 +120,23 @@ export function useConversationFocus(
         const { navigation, scope, currentId, tabs, page, inline } =
           latest.current;
         // Only a page told when its visit ends can know it is in view.
+        const visit = navigator.snapshot();
+        const target = visit.entry.target;
+        // Projecting or committing an inline link rebinds the visit's signal.
+        // The rendered Channels conversation stays in view across that handoff.
+        const sameConversation =
+          !page &&
+          !visit.ingress &&
+          visit.status !== "failed" &&
+          navigation?.entryId === visit.entry.id &&
+          target.kind === "conversation" &&
+          target.channelId === currentId;
         return scope &&
           !(page && !navigation) &&
-          !navigation?.signal.aborted &&
-          !coversWorkspace(navigator.snapshot().entry.target)
+          (!navigation?.signal.aborted ||
+            sameConversation ||
+            (inline?.shown && inline.continues?.(target))) &&
+          !coversWorkspace(target)
           ? page
             ? focusedPageConversation(scope, tabs, pane.current, page.available)
             : focusedConversation(

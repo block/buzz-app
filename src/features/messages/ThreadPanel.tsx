@@ -1380,9 +1380,13 @@ function ThreadMessages({
     )
       linkNavigation.complete({ status: "opened" });
   }, [linkNavigation, offeringLink, snapshot.status, snapshot.targetStatus]);
+  // Inline links keep their navigation handle after the offer ends.
+  const reportableRoot = linkNavigation
+    ? !offeringLink && verifiedRoot()
+    : resolvedRoot;
   useEffect(() => {
-    if (resolvedRoot && !linkNavigation) reportRoot.current?.(resolvedRoot);
-  }, [resolvedRoot, linkNavigation]);
+    if (reportableRoot) reportRoot.current?.(reportableRoot);
+  }, [reportableRoot]);
   // Ordinary opens are positioned, not revealed; so is a return to a saved place.
   const positionedVisit = rootTarget || returning;
   // Reopening an already-shown thread selects nothing new, so its reader needs

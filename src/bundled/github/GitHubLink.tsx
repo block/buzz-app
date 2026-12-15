@@ -6,6 +6,7 @@ import {
 import { GitCommitIcon } from "../../shared/design-system/icons/index";
 import inlineStyles from "../../shared/InlineReference.module.css";
 import { LinkLabel } from "../links/InlineLink";
+import { CodeLinkLabel } from "./CodePreview";
 import { PullLink } from "./PullLink";
 import type { PullStates } from "./pull-states";
 import { parseGitHubReference, type GitHubReference } from "./references";
@@ -61,8 +62,8 @@ function Intent({
 }
 
 /** A GitHub link in a message, named by what it links to: `owner/repo`, a
- * pull request or issue with its state, or `repo@abc1234`. An authored label
- * stays. */
+ * pull request or issue with its state, `repo@abc1234`, or a file and its
+ * lines. An authored label stays. */
 export function GitHubLink({
   url,
   states,
@@ -77,17 +78,18 @@ export function GitHubLink({
   // A composer decoration or preview is not clicked through.
   const live = useContext(LinkInteractiveContext);
   const reference = parseGitHubReference(url, { pullSubtargets: true });
+  if (!reference) return <CodeLinkLabel url={url} />;
   // What the panel shows: a pull request's files page opens on GitHub.
   const opens = parseGitHubReference(url);
   let content: ReactNode;
-  if (reference?.kind === "repository")
+  if (reference.kind === "repository")
     content = (
       <LinkLabel
         href={url}
         {...(!authored && { label: reference.repository })}
       />
     );
-  else if (reference?.kind === "commit") {
+  else if (reference.kind === "commit") {
     const repo = reference.repository.slice(
       reference.repository.indexOf("/") + 1,
     );

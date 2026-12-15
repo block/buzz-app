@@ -474,8 +474,9 @@ export function createRelaySession(
             onReceipt: (event, message) => workflows.receipt(event, message),
             // A chat this device is starting takes its events once the relay
             // has its create; its local agents hear its owner's messages now.
-            // The start's own create and member adds never wait.
-            holdPublish: (event) => {
+            // The start's own create and member adds never wait. A waiting
+            // send can still be withdrawn, so its agents hear only its echo.
+            holdPublish: (event, waits) => {
               if (event.kind === 9007 || event.kind === 9000) return;
               const id = event.tags.find(([name]) => name === "h")?.[1];
               if (!id) return;
@@ -484,7 +485,7 @@ export function createRelaySession(
                 event.kind === 9 ? channelWrites.prepareOpening(id) : undefined;
               if (opening) return opening;
               const ready = channelWrites.starting(id);
-              if (ready && event.kind === 9) hearStarting(event, id);
+              if (ready && event.kind === 9 && !waits) hearStarting(event, id);
               return ready;
             },
             preparePublish: async (event, signal, waits) => {

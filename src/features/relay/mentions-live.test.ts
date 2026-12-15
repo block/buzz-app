@@ -756,6 +756,7 @@ it("a restored waiting send waits again on retry and keeps its event", async () 
     agent = keypair();
   const event = signed(viewer, {
     kind: 9,
+    created_at: Math.floor(Date.now() / 1000),
     content: "@Agent",
     tags: [
       ["h", "c"],
@@ -779,4 +780,36 @@ it("a restored waiting send waits again on retry and keeps its event", async () 
   await vi.advanceTimersByTimeAsync(40_000);
   expect(h.sign).not.toHaveBeenCalled();
   expect(h.publish).toHaveBeenCalledExactlyOnceWith(event, expect.anything());
+});
+it("a restored waiting send stops unconfirmed, unpublished, once it is too old", async () => {
+  const viewer = keypair(),
+    relay = keypair(),
+    agent = keypair();
+  const event = signed(viewer, {
+    kind: 9,
+    created_at: Math.floor(Date.now() / 1000),
+    content: "@Agent",
+    tags: [
+      ["h", "c"],
+      ["p", agent.pubkey],
+    ],
+  });
+  const h = setup({
+    viewer,
+    relay,
+    agent,
+    records: [
+      { event, signed: event, delivery: "unknown", waits: true, recovery },
+    ],
+  });
+  await established(h);
+  h.holdPreflight();
+  h.session.messages.retry(event.id);
+  await vi.advanceTimersByTimeAsync(16 * 60_000);
+  // Its earlier attempt may have arrived, so it is not a known failure.
+  expect(entry(h, event.id)).toMatchObject({ delivery: "unknown" });
+  expect(entry(h, event.id)?.refused).toBeUndefined();
+  h.releasePreflights();
+  await vi.advanceTimersByTimeAsync(40_000);
+  expect(h.publish).not.toHaveBeenCalled();
 });

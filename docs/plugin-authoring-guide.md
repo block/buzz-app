@@ -539,7 +539,9 @@ The event keeps the time it was queued, and a relay refuses an event older
 than 15 minutes. A message that waits that long becomes `failed` without being
 published; queue a new one if it still matters. After a reload the entry is
 restored like any unconfirmed send and does not publish by itself; `retry`
-makes it wait again, inside the same 15 minutes. Older hosts omit
+makes it wait again, inside the same 15 minutes. A restored entry that
+reaches the limit stays unconfirmed, because its earlier attempt may have
+arrived; after the limit, `retry` is an ordinary send. Older hosts omit
 `sendWaiting`.
 
 ### Customize a thread-title gutter mark

@@ -126,7 +126,10 @@ export interface Outbox {
    * slot and no deadline; the attempt's deadline starts when the event is
    * published, after queued ordinary sends have had the free slots.
    * The checks themselves are the ones `send` runs. Restored after reload,
-   * the entry waits again on `retry`. Older hosts omit this method. */
+   * the entry waits again on `retry`, inside the same 15 minutes; at their
+   * end it stays unconfirmed, and a later `retry` is an ordinary send. A
+   * waiting message reaches a starting chat's local agents only through the
+   * relay. Older hosts omit this method. */
   sendWaiting?(
     input: OutboxInput,
     recovery?: OutboxRecovery,
@@ -248,6 +251,9 @@ export { browserOutboxStorage } from "./outbox-storage";
  * when the event cannot be read back. */
 export const OLD_EVENT_NOT_FOUND =
   "This event is too old to retry and was not found on the relay. Check the conversation before sending it again.";
+/** Why a waiting send stopped when an earlier attempt may have landed. */
+export const WAITED_TOO_LONG =
+  "This message waited too long for the relay. Retry to check whether it was sent.";
 /** Why a held entry restored after reload cannot take a plain retry. */
 export const HELD_RETRY_REFUSED = "Retry this from the plugin that sent it.";
 const abortError = () => new DOMException("Relay session closed", "AbortError");
@@ -323,8 +329,12 @@ export function createOutbox(
     ) => Promise<(() => void) | undefined>;
     /** Work a signed event waits for before it publishes, such as its
      * channel's creation. A held event takes no delivery slot, and its
-     * deadline starts when the hold ends; a rejected hold fails it. */
-    holdPublish?: (event: RelayEvent) => Promise<void> | undefined;
+     * deadline starts when the hold ends; a rejected hold fails it. `waits`
+     * marks a waiting send, which can still end unpublished after the hold. */
+    holdPublish?: (
+      event: RelayEvent,
+      waits: boolean,
+    ) => Promise<void> | undefined;
   } = {},
 ) {
   const awaitsReceipt = needsReceipt;
@@ -823,7 +833,14 @@ export function createOutbox(
   }
   async function deliver(id: string) {
     const attempt = attempts.get(id);
-    const waits = !!find(id)?.waits;
+    const record = find(id);
+    // The relay refuses an event older than this. A waiting send's whole wait
+    // ends there; past it, a retry is an ordinary send, which the desktop
+    // host settles by reading the event back.
+    const tooOld = () =>
+      !!record &&
+      record.event.created_at < Math.floor(Date.now() / 1000) - 15 * 60;
+    const waits = !!record?.waits && !tooOld();
     // A waiting send starts without a slot and takes one to publish.
     if (closed || !attempt || attempt.controller || (!waits && inflight() >= 3))
       return;
@@ -845,7 +862,21 @@ export function createOutbox(
       attempt.held = true;
       clearTimeout(attempt.timer);
     };
-    if (waits) wait();
+    /** Nothing sent this event before, so it cannot have landed. Otherwise
+     * an earlier attempt may have, and the entry stays unconfirmed. */
+    const outlived = () =>
+      attempt.previousDelivery === "failed"
+        ? new PublishRejected(OLD_EVENT_NOT_FOUND)
+        : new Error(WAITED_TOO_LONG);
+    let ageLimit: ReturnType<typeof setTimeout> | undefined;
+    if (waits) {
+      wait();
+      // Ends every wait below, an unanswered read included.
+      ageLimit = setTimeout(
+        () => controller.abort(outlived()),
+        (record.event.created_at + 15 * 60 + 1) * 1000 - Date.now(),
+      );
+    }
     const total = profiling.start("send.delivery", id);
     const aborted = new Promise<never>((_, reject) =>
       signal.addEventListener(
@@ -867,6 +898,8 @@ export function createOutbox(
       const initial = find(id);
       if (!initial || closed || signal.aborted) return;
       checkAdmission(id);
+      if (record?.waits && !waits && attempt.previousDelivery === "failed")
+        throw new PublishRejected(OLD_EVENT_NOT_FOUND);
       /** Runs a step up to publisher entry. A waiting send repeats it, after
        * a pause, each time its check has no answer yet. */
       const answered = async <T>(step: () => Promise<T>) => {
@@ -919,7 +952,7 @@ export function createOutbox(
         await Promise.race([callerHold(id), aborted]);
         if (closed || signal.aborted || !find(id)) return;
       }
-      const hold = holdPublish?.(signed);
+      const hold = holdPublish?.(signed, waits);
       if (hold) {
         if (!attempt.held) {
           attempt.held = true;
@@ -945,14 +978,6 @@ export function createOutbox(
         for (;;) {
           while (waits && inflight() >= 3)
             await Promise.race([waitingTurn(), aborted]);
-          // The relay refuses an event this old, and nothing sent it before,
-          // so waiting longer cannot deliver it.
-          if (
-            waits &&
-            attempt.previousDelivery === "failed" &&
-            signed.created_at < Math.floor(Date.now() / 1000) - 15 * 60
-          )
-            throw new PublishRejected(OLD_EVENT_NOT_FOUND);
           check = await prepare();
           // A waiting send asks without a slot and takes one only if it is
           // free the moment the answer arrives, so the answer is never stale
@@ -969,6 +994,9 @@ export function createOutbox(
             check?.();
             checkAdmission(id);
             if (waits) {
+              // The limit can pass while the last answer or the lock arrives.
+              if (tooOld()) throw outlived();
+              clearTimeout(ageLimit);
               delete attempt.waiting;
               startDeadline();
             }
@@ -1076,6 +1104,7 @@ export function createOutbox(
       }
       total();
       clearTimeout(attempt.timer);
+      clearTimeout(ageLimit);
       if (attempts.get(id) === attempt) attempts.delete(id);
       const observed = find(id);
       if (

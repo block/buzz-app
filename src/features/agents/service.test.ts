@@ -24955,6 +24955,16 @@ describe("a due timer after the machine sleeps", () => {
     await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
   });
 
+  it("waits while the socket is connecting until it is connected", async () => {
+    const { service, run, live } = await asleep();
+    live({ status: "connecting", checking: false });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(run).not.toHaveBeenCalled();
+    expect(service.find(bot)?.timers["watch/weekly"]?.used ?? 0).toBe(0);
+    live({ status: "connected" });
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+  });
+
   it("waits through a check that timed out until the socket reconnects", async () => {
     const { service, run, live } = await asleep();
     live({ status: "retrying", checking: false });

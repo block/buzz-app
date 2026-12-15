@@ -16,9 +16,8 @@ test.use({
   viewport: { width: 1100, height: 900 },
 });
 
-async function capture(dialog, info, name) {
+async function capture(dialog) {
   await animationsSettled(dialog, { subtree: true });
-  await dialog.screenshot({ path: info.outputPath(name) });
 }
 
 async function openSoloAccess(page, app) {

@@ -308,20 +308,16 @@ for (const colorScheme of ["light", "dark"])
   test(`keeps its actions in view in every state (${colorScheme})`, async ({
     page,
     entry,
-  }, info) => {
+  }) => {
     await page.setViewportSize({ width: 440, height: 300 });
     await page.emulateMedia({ colorScheme });
-    const shot = async (name) => {
+    const shot = async () => {
       const save = page.getByRole("button", { name: /^(Save|Replace)$/ });
       await expect(save).toBeInViewport({ ratio: 1 });
       await expect(page.getByLabel("API key")).toBeInViewport({ ratio: 1 });
       await expect(page.getByRole("button", { name: "Cancel" })).toBeInViewport(
         { ratio: 1 },
       );
-      await page.screenshot({
-        path: info.outputPath(`${name}-${colorScheme}.png`),
-        animations: "disabled",
-      });
     };
 
     await openForm(page, entry);

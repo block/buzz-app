@@ -5,7 +5,11 @@ import { MEDIA_TARGET_TAG } from "../relay/contracts";
 import { TEAM_MENTION_TAG } from "../relay/team-mentions";
 import { CONTEXT_TAG } from "../relay/context-size";
 import type { EventData } from "../relay/events";
-import { messageAuthor } from "../relay/fold";
+import {
+  chipsBound,
+  MESSAGE_TOKENS_TAG,
+  MESSAGE_TOKENS_TEXT_TAG,
+} from "../messages/message-tokens";
 import { relayedFromClaim } from "../relay/relayed-from";
 
 /** JSON with `<` and `>` escaped, so no text in it opens or closes a section. */
@@ -193,6 +197,9 @@ export const eventBody = (
     names?: ((pubkey: string) => AuthorNames | undefined) | undefined;
   }>,
 ) => {
+  // Chips an older build's edit left behind no longer describe the text, so
+  // the agent never sees them.
+  const stale = !!event.tags && !chipsBound(event);
   const shown = Object.fromEntries(
     Object.entries(event)
       .filter(([key]) => key !== "sig")
@@ -200,7 +207,14 @@ export const eventBody = (
         key,
         key === "tags"
           ? (value as EventData["tags"]).filter(
-              ([name]) => name !== "h" && !TRANSPORT_TAGS.has(name ?? ""),
+              ([name]) =>
+                name !== "h" &&
+                !TRANSPORT_TAGS.has(name ?? "") &&
+                !(
+                  stale &&
+                  (name === MESSAGE_TOKENS_TAG ||
+                    name === MESSAGE_TOKENS_TEXT_TAG)
+                ),
             )
           : value,
       ]),

@@ -135,10 +135,10 @@ it("keeps the visible row in place at the next frame after a burst of row change
   const sidebar = screen.getByRole("navigation");
   const rows = screen.getAllByRole("button");
   for (const row of rows) {
-    vi.spyOn(row, "getBoundingClientRect").mockImplementation(
-      () =>
+    Object.defineProperty(row, "getBoundingClientRect", {
+      value: () =>
         new DOMRect(0, Number(row.dataset.top) - sidebar.scrollTop, 240, 20),
-    );
+    });
   }
   const visibleRow = screen.getByRole("button", { name: "220" });
   const viewportOffset = () =>
@@ -148,6 +148,7 @@ it("keeps the visible row in place at the next frame after a burst of row change
   fireEvent.scroll(sidebar);
   await measure();
   const initialOffset = viewportOffset();
+  expect(initialOffset).toBe(20);
 
   // Simulate separate row mutation deliveries before the next frame.
   for (let step = 1; step <= 5; step++) {

@@ -1,3 +1,4 @@
+import { extraWindow } from "../../app/app-window";
 import {
   parseArtifactSummaries,
   type ArtifactSummary,
@@ -265,8 +266,9 @@ export type AgentsNative = {
 
 const verifyAgentRead = createEventVerifier(verifyNativeSignatures);
 
+// Local agents run in the main window only: every window shares one host.
 export const nativeAgents = (): AgentsNative | undefined =>
-  isTauri()
+  isTauri() && !extraWindow()
     ? {
         list: () => invoke("app_agent_list"),
         create: (destination, owner, agentType, name) =>

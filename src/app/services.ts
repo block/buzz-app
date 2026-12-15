@@ -105,6 +105,7 @@ import {
 } from "../plugins/installer";
 import { withTimeout } from "../plugins/timeout";
 import { createExternalApps } from "../features/agents/external-connection";
+import { extraWindow } from "./app-window";
 
 export function createServices() {
   const appearance = createAppearance();
@@ -261,9 +262,16 @@ export function createServices() {
     undefined,
     (target) => notificationAuthorized(communities, target),
   );
-  ctx.effect(() =>
-    bindMessageNotifications(notifications, communities, localActivity.reader),
-  );
+  // Once per app: the main window notifies, links and badges for every window.
+  const main = !extraWindow();
+  if (main)
+    ctx.effect(() =>
+      bindMessageNotifications(
+        notifications,
+        communities,
+        localActivity.reader,
+      ),
+    );
   const inviteIntent = createInviteIntent();
   // Every visit of one opening carries its token: the opening's in-memory
   // state, retirement and completion follow it, not the address it started on.
@@ -475,7 +483,7 @@ export function createServices() {
       },
     },
   };
-  ctx.effect(() => bindDeepLinks(deepLinks, communities));
+  if (main) ctx.effect(() => bindDeepLinks(deepLinks, communities));
   // Search ranks places by how often and how recently they were opened.
   ctx.effect(() =>
     bindSearchUsage(navigation, () => {
@@ -489,7 +497,7 @@ export function createServices() {
     allows: (target) => notifications.gated(target),
     subscribe: notifications.subscribeGates,
   };
-  if (notifications.indicator.available)
+  if (main && notifications.indicator.available)
     ctx.effect(() =>
       bindUnreadIndicator(
         communities,

@@ -650,12 +650,17 @@ fn build_contents(
 #[tauri::command]
 pub async fn browser_attach(
     app: AppHandle,
+    webview: Webview,
     url: String,
     bounds: BrowserBounds,
     storage: Option<String>,
     builderlab: Option<builderlab::ViewerAuth>,
     federated_identity: tauri::State<'_, crate::federated_identity::FederatedIdentity>,
 ) -> Result<String, builderlab::ViewerError> {
+    // Guests are hosted in, and cleared with, the main window only.
+    if webview.label() != "main" {
+        return Err("Buzz Browser opens only in the first Buzz window".into());
+    }
     let generation = DOCUMENT_GENERATION.load(Ordering::SeqCst);
     let defer_navigation = builderlab.is_some();
     let bootstrap = match builderlab {

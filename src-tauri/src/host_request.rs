@@ -65,8 +65,8 @@ impl HostCalls {
         }
     }
     fn context(&self, label: &str) -> Result<CallContext, String> {
-        if label != "main" {
-            return Err("Protected host calls require the main view".into());
+        if !crate::app_windows::is_app_window(label) {
+            return Err("Protected host calls require a Buzz window".into());
         }
         let state = self
             .claims
@@ -86,7 +86,7 @@ impl HostCalls {
         once: &Once,
         payload: [u8; 32],
     ) -> Result<(), String> {
-        if label != "main"
+        if !crate::app_windows::is_app_window(label)
             || [&once.boot, &once.activation, &once.call_id]
                 .iter()
                 .any(|tag| {

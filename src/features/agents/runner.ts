@@ -2876,7 +2876,14 @@ export class AgentRunners {
     const watches = new Map<string, WatchTrigger[]>();
     let taken = 0;
     let bytes = 0;
-    const { start, mentionStart = start } = pass.community.connection;
+    const { start, mentionStart } = pass.community.connection;
+    // A watch can lag behind the owner's mention stream when WebKit exits.
+    const mentionCheckpoint =
+      mentionStart !== undefined &&
+      slug !== MENTIONS &&
+      slug !== PRIVATE_MENTIONS
+        ? this.checkpoints[streamKey(runner.key, MENTIONS)]
+        : undefined;
     for (const event of events) {
       const channel = channelOf(event);
       // Seen once its first watches have it; the rest still get it.
@@ -2902,8 +2909,11 @@ export class AgentRunners {
         };
       }
       const answerable =
-        event.created_at >= mentionStart &&
-        event.created_at >= seconds() - MISSED_MENTION_MAX_AGE;
+        event.created_at >= (mentionStart ?? start) &&
+        event.created_at >= seconds() - MISSED_MENTION_MAX_AGE &&
+        (!mentionCheckpoint ||
+          !addressedTo(event, agent.pubkey) ||
+          undelivered(mentionCheckpoint, event));
       const triggers = heard.triggers.filter((trigger) =>
         trigger.type === "watch"
           ? !fanning?.done.has(trigger.slug) && this.missed(runner, trigger)
@@ -3024,6 +3034,18 @@ export class AgentRunners {
     slug: string,
     skipped: boolean,
   ) {
+    // The mention pass can still be behind a watch that admitted its turn.
+    if (mentions.length && slug !== MENTIONS && slug !== PRIVATE_MENTIONS) {
+      const key = streamKey(runner.key, MENTIONS);
+      let changed = false;
+      for (const { trigger } of mentions)
+        if (
+          trigger.type === "mention" &&
+          addressedTo(trigger.event, agent.pubkey)
+        )
+          changed = this.heardIn(key, trigger.event) || changed;
+      if (changed) this.saveCheckpoints();
+    }
     for (const { trigger, channel } of mentions)
       this.enqueue(runner, {
         trigger,

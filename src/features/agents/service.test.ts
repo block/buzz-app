@@ -126,6 +126,7 @@ import {
 import { CHANNEL_KINDS } from "../relay/live";
 import { fileStore, loadAgentStorage, type AgentStore } from "./state";
 import * as agentState from "./state";
+import { MentionListeners } from "./mention-listeners";
 import {
   INTERRUPTED_PREFIX,
   readInterrupted,
@@ -16167,6 +16168,74 @@ it("catches a watch up once on someone else's missed mention, as on their untagg
     await settle();
     expect(heard(second.run)).toEqual(["late"]);
   } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("does not repeat a recovered mention when a lagging watch reads it first", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const origin = "https://relay.example.test";
+  const start = nowSeconds();
+  const storage = memoryStorage() as AgentStore;
+  let release!: () => void;
+  const mentionRead = new Promise<void>((done) => {
+    release = done;
+  });
+  const recovered = vi
+    .spyOn(agentState, "agentPageRecovered")
+    .mockReturnValue(false);
+  try {
+    const first = await setup({ storage, identities: [echo] });
+    await first.service.save(bot, {
+      attentionEnabled: true,
+      attention: { ...chat, "watch/channel": null },
+    });
+    await settle();
+    new MentionListeners(storage, false).remember(origin, {
+      viewer,
+      scope: `${origin}:${viewer}`,
+      start,
+    });
+    const completed = ownerMessage(channel, "completed", start + 10, [
+      ["p", bot],
+    ]);
+    const missed = ownerMessage(channel, "missed", start + 11, [["p", bot]]);
+    const key = streamKey(bot, MENTIONS);
+    const prior = readCheckpoints(storage);
+    await writeCheckpoints(
+      storage,
+      { ...prior, [key]: { through: completed.created_at } },
+      prior,
+    );
+    first.connect(false);
+    recovered.mockReturnValue(true);
+    vi.setSystemTime((start + 60) * 1000);
+    const app = await setup({
+      storage,
+      identities: [echo],
+      history: [completed, missed, posted("watched", start + 12)],
+      extend: ({ session }) => {
+        const read = vi.mocked(session.readRemote);
+        const original = read.getMockImplementation();
+        read.mockImplementation(async (...args) => {
+          if (args[0][0]?.["#p"]?.includes(bot)) await mentionRead;
+          return (await original?.(...args)) ?? [];
+        });
+      },
+    });
+    await vi.waitFor(() =>
+      expect(heard(app.run)).toEqual(["missed", "watched"]),
+    );
+    expect(readCheckpoints(storage)[key]?.heard).toContainEqual({
+      id: missed.id,
+      created_at: missed.created_at,
+    });
+    release();
+    await settle();
+    expect(heard(app.run)).toEqual(["missed", "watched"]);
+  } finally {
+    release();
+    recovered.mockRestore();
     vi.useRealTimers();
   }
 });

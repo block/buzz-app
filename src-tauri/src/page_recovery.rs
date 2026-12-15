@@ -2,7 +2,8 @@
 //!
 //! Agent replies have stalled after WebKit ended the main page's process.
 //! Restarting Buzz recovered replies. A hidden main window can relaunch Buzz
-//! once per normal launch after the page runs for at least two minutes.
+//! once per normal launch after the page runs for at least two minutes,
+//! provided there are no open terminal sessions.
 //! Other terminations reload in place.
 
 use crate::relaunch;

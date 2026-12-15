@@ -53,7 +53,11 @@ mod macos {
 
     pub(crate) fn request_recovery<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
         // Only LaunchServices can open the replacement bundle in the background.
-        if bundle().is_none() {
+        if bundle().is_none()
+            || !app
+                .state::<crate::terminal::Terminals>()
+                .stop_admission_if_idle()
+        {
             return false;
         }
         request(app, Launch::Recovery);

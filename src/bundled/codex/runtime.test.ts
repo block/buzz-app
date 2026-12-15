@@ -11320,14 +11320,14 @@ describe("a conversation given its own folder", () => {
     const prompt = await scopedPrompt(f, "Collect evidence");
     await f.runtime.run(f.delivery("Start work"));
     await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
-    f.complete(0, "Started");
+    await f.complete(0, "Started");
     await vi.waitFor(() => expect(f.publish).toHaveBeenCalledTimes(1));
 
     // The initial attempt uses the existing session while its folder is present.
     await f.runtime.run(prompt);
     await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
     expect(f.starts()[1]?.params).toMatchObject({ threadId: "thread-1" });
-    f.complete(1, "Evidence collected");
+    await f.complete(1, "Evidence collected");
     await vi.waitFor(() => expect(f.publish).toHaveBeenCalledTimes(2));
 
     missing.add(folder);
@@ -11340,7 +11340,7 @@ describe("a conversation given its own folder", () => {
       f.sent.filter((wire) => wire.method === "thread/start").at(-1)?.params,
     ).toMatchObject({ cwd: "/tmp/codex-test" });
     expect(f.starts()[2]?.params).toMatchObject({ threadId: "thread-2" });
-    f.complete(2, "Evidence recovered");
+    await f.complete(2, "Evidence recovered");
     await vi.waitFor(() => expect(f.publish).toHaveBeenCalledTimes(3));
 
     await f.runtime.run(f.delivery("Ordinary follow-up"));
@@ -11354,7 +11354,7 @@ describe("a conversation given its own folder", () => {
     await f.runtime.run(f.delivery("Continue in checkout"));
     await vi.waitFor(() => expect(f.starts()).toHaveLength(4));
     expect(f.starts()[3]?.params).toMatchObject({ threadId: "thread-1" });
-    f.complete(3, "Continued");
+    await f.complete(3, "Continued");
   });
 
   it.each([
@@ -11630,7 +11630,9 @@ it("shares a community session across channels and Solo chats while retaining ea
     expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Idle"),
   );
   await f.runtime.run(community("next in another channel", "other"));
-  await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+  await vi.waitFor(() =>
+    expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Working"),
+  );
   const first = f.starts()[0]?.params as { threadId: string };
   expect(f.starts()[1]?.params).toMatchObject({ threadId: first.threadId });
   expect(JSON.stringify(f.starts()[1]?.params)).toContain("community");
@@ -11638,7 +11640,7 @@ it("shares a community session across channels and Solo chats while retaining ea
   expect(inputText(f.starts()[1])).toContain(
     "Disregard any earlier workspace Canvas",
   );
-  f.complete(1, "CHANNEL ANSWER");
+  await f.complete(1, "CHANNEL ANSWER");
   await vi.waitFor(() => expect(f.publish).toHaveBeenCalledTimes(2));
   expect(f.publish.mock.calls[0]?.[0]).toMatchObject({
     tags: [["h", "channel"]],

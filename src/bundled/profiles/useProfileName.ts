@@ -5,8 +5,13 @@ import { useProfileGeneration } from "../../features/relay/react";
 import type { RelaySession } from "../../features/relay/session";
 import { formatPublicKey } from "../../shared/identity/public-key";
 
-/** The name to show for `pubkey`, loading its profile in the background. */
-export function useProfileName(session: RelaySession, pubkey: string): string {
+/** The name to show for `pubkey`, loading its profile in the background
+ * unless `load` is false. */
+export function useProfileName(
+  session: RelaySession,
+  pubkey: string,
+  { load = true }: { load?: boolean } = {},
+): string {
   const selection = useMemo(
     () => selectProfiles(session.profiles, [pubkey]),
     [session.profiles, pubkey],
@@ -19,8 +24,9 @@ export function useProfileName(session: RelaySession, pubkey: string): string {
   const profileGeneration = useProfileGeneration(session.profiles);
   useEffect(() => {
     void profileGeneration;
+    if (!load) return;
     void session.profiles.ensure([pubkey], "background").catch(() => {});
-  }, [session, pubkey, profileGeneration]);
+  }, [session, pubkey, profileGeneration, load]);
   const identityName = useIdentityNames(session.names);
   return identityName(
     pubkey,

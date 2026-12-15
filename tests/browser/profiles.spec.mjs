@@ -1345,7 +1345,9 @@ for (const replaced of [true, false]) {
       expect(errors.unexplained()).toEqual([]);
       return;
     }
-    await expect(notice).toHaveText("This key was replaced by Pinky.");
+    await expect(notice).toHaveText(
+      "The community archive lists Pinky as this key’s replacement.",
+    );
     await notice
       .getByRole("button", { name: "Open new key profile: Pinky" })
       .click();

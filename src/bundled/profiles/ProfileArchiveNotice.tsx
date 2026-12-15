@@ -34,11 +34,12 @@ export function ProfileArchiveNotice({
   // Archive reads are finite snapshots, so each opening reads the current
   // one, and so does selecting a retained tab again, or a stale (idle)
   // snapshot, as after a new access or a reconnect. A hidden tab reads
-  // nothing.
+  // nothing. A read still in flight from before may predate a change, so the
+  // opening asks for one that starts after it.
   const shown = usePanelShown();
   useEffect(() => {
     void pubkey;
-    if (shown) void archives.refresh();
+    if (shown) void archives.refresh({ fresh: true });
   }, [archives, pubkey, shown]);
   const idle = snapshot.status === "idle";
   useEffect(() => {
@@ -55,14 +56,15 @@ export function ProfileArchiveNotice({
     >
       {successor ? (
         <>
-          This key was replaced by{" "}
+          The community archive lists{" "}
           <SuccessorLink
             session={session}
             successor={successor}
             canOpen={canOpen}
             open={open}
-          />
-          .
+            load={shown}
+          />{" "}
+          as this key’s replacement.
         </>
       ) : (
         "This key is archived in this community."
@@ -76,13 +78,16 @@ function SuccessorLink({
   successor,
   canOpen,
   open,
+  load,
 }: {
   session: RelaySession;
   successor: string;
   canOpen: ((target: string) => boolean) | undefined;
   open: ((target: string) => unknown) | undefined;
+  /** Whether to read the replacement's profile; a hidden tab reads nothing. */
+  load: boolean;
 }) {
-  const name = useProfileName(session, successor);
+  const name = useProfileName(session, successor, { load });
   const target = profileTarget(successor);
   return target && open && canOpen?.(target) ? (
     <Button

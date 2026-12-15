@@ -4720,7 +4720,7 @@ it("names an archived agent's replacement without a link when it is not one of y
     );
     await waitFor(() =>
       expect(screen.getByTestId("profile-archived")).toHaveTextContent(
-        /^This key was replaced by .+\.$/,
+        /^The community archive lists .+ as this key’s replacement\.$/,
       ),
     );
     expect(

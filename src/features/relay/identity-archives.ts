@@ -118,6 +118,9 @@ export function createIdentityArchives(
   let currentRead: { archived?: readonly string[] } | undefined;
   let controller: AbortController | undefined;
   let pending: Promise<void> | undefined;
+  // One shared read after the pending one, for callers that need a read
+  // started after their call (see `refresh({ fresh: true })`).
+  let followUp: Promise<void> | undefined;
   // Keep only the ordering fence across cache clears; never revive old contents.
   // This is session-local rollback resistance, not a cross-device durable fence.
   let head: Pick<RelayEvent, "id" | "created_at"> | undefined;
@@ -243,6 +246,17 @@ export function createIdentityArchives(
       }
     })();
     return completion;
+  }
+  /** A read that starts after this call. One already in flight may predate a
+   * change, so callers share one more read after it. */
+  function refreshFresh(): Promise<void> {
+    if (!pending) return refresh();
+    backgroundRead = false;
+    followUp ??= pending.then(() => {
+      followUp = undefined;
+      return refresh();
+    });
+    return followUp;
   }
   /** Render and submit guard: self, relay owner/admin from the relay-signed
    * 13534 roster, or verified NIP-OA owner. `auth` is ownership evidence even
@@ -399,6 +413,7 @@ export function createIdentityArchives(
   function stopRead() {
     retire = false;
     currentRead = undefined;
+    followUp = undefined;
     controller?.abort();
     controller = undefined;
     pending = undefined;
@@ -434,7 +449,10 @@ export function createIdentityArchives(
         if (snapshot.status !== "idle") return Promise.resolve();
         return refresh(background);
       },
-      refresh: () => refresh(),
+      /** With `fresh`, the read starts after this call: one already in flight
+       * is followed by one more, shared. */
+      refresh: ({ fresh = false }: { fresh?: boolean } = {}) =>
+        fresh ? refreshFresh() : refresh(),
       /** Whether this community advertises an archive authority; fixed per session. */
       supported: available,
       writable: !!writer,

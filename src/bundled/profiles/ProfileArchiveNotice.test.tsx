@@ -65,7 +65,8 @@ function delta(target: string, next: string) {
 /** `extra` events answer every filter of their kind, whatever its authors:
  * a relay that ignores the authors filter. While `failing.snapshots` is
  * set, snapshot reads fail. While `held.snapshots` is
- * set, snapshot reads wait for it. `tabbed` shows the profile as a retained
+ * set, snapshot reads wait for it. While `held.answered` is set, snapshot
+ * reads take their answer first and then wait: a response in flight. `tabbed` shows the profile as a retained
  * channel tab beside a thread tab, as Channels and Inbox do; `docked` puts
  * those tabs in a collapsible side dock, as Channels does. */
 function mount(
@@ -82,14 +83,15 @@ function mount(
   } = {},
 ) {
   const failing = { snapshots: false };
-  const held: { snapshots?: Promise<void> } = {};
+  const held: { snapshots?: Promise<void>; answered?: Promise<void> } = {};
   const query = vi.fn(async (filters: readonly ReadFilter[]) => {
     const snapshots = filters.some((filter) => filter.kinds?.includes(13535));
     // A read that starts while failing fails, also after it is held.
     const fails = snapshots && failing.snapshots;
     if (snapshots && held.snapshots) await held.snapshots;
     if (fails) throw new Error("relay unavailable");
-    return filters.flatMap((filter) => {
+    const answered = snapshots ? held.answered : undefined;
+    const answer = filters.flatMap((filter) => {
       const matches = events
         .filter(
           (event) =>
@@ -107,6 +109,8 @@ function mount(
         extra.filter((event) => filter.kinds?.includes(event.kind)),
       );
     });
+    if (answered) await answered;
+    return answer;
   });
   const viewer = keypair().pubkey;
   let live: LiveCallbacks | undefined;
@@ -236,7 +240,7 @@ it("links an archived key's replacement from the relay's archive snapshot", asyn
     name: "Open new key profile: New Key",
   });
   expect(screen.getByTestId("profile-archived")).toHaveTextContent(
-    "This key was replaced by New Key.",
+    "The community archive lists New Key as this key’s replacement.",
   );
   await userEvent.setup().click(link);
   expect(open).toHaveBeenCalledWith(profileTarget(successor.pubkey));
@@ -435,6 +439,65 @@ it("reads a retained profile tab's archive when it is selected again, and nothin
     expect(screen.queryByTestId("profile-archived")).toBeNull(),
   );
   expect(snapshotReads(query)).toBe(hidden + 1);
+});
+
+it("reads again when a retained tab is selected while an older read is still in flight", async () => {
+  const events: RelayEvent[] = [
+    ...people,
+    snapshot([[old.pubkey, successor.pubkey]]),
+  ];
+  const { held, archives } = mount(events, [], { tabbed: true });
+  const user = userEvent.setup();
+  await screen.findByRole("button", { name: "Open new key profile: New Key" });
+  await waitFor(() => expect(archives.snapshot().status).toBe("ready"));
+  // Another consumer's read takes the relay's answer, then is held in flight.
+  let release!: () => void;
+  held.answered = new Promise((resolve) => {
+    release = resolve;
+  });
+  void archives.refresh();
+  await user.click(screen.getByRole("tab", { name: "Thread" }));
+  // Another device unarchives the key, then the profile's tab is selected
+  // while that older answer is still in flight.
+  events.push(snapshot([], 1_700_000_050));
+  await user.click(screen.getByRole("tab", { name: "Old Key" }));
+  delete held.answered;
+  release();
+  await waitFor(() =>
+    expect(screen.queryByTestId("profile-archived")).toBeNull(),
+  );
+});
+
+it("reads no replacement's profile while its tab is hidden", async () => {
+  const later = keypair();
+  const events: RelayEvent[] = [
+    ...people,
+    profile(later, { name: "Later Key" }),
+    snapshot([[old.pubkey, successor.pubkey]]),
+  ];
+  const { query, archives } = mount(events, [], { tabbed: true });
+  const user = userEvent.setup();
+  await screen.findByRole("button", { name: "Open new key profile: New Key" });
+  await user.click(screen.getByRole("tab", { name: "Thread" }));
+  const profileReads = () =>
+    query.mock.calls
+      .flatMap(([filters]) => filters)
+      .filter(
+        (filter) =>
+          filter.kinds?.includes(0) && filter.authors?.includes(later.pubkey),
+      ).length;
+  // Another consumer reads a snapshot that names a new replacement.
+  events.push(snapshot([[old.pubkey, later.pubkey]], 1_700_000_050));
+  await act(async () => {
+    await archives.refresh();
+  });
+  await act(async () => {});
+  expect(profileReads()).toBe(0);
+  await user.click(screen.getByRole("tab", { name: "Old Key" }));
+  await screen.findByRole("button", {
+    name: "Open new key profile: Later Key",
+  });
+  expect(profileReads()).toBeGreaterThan(0);
 });
 
 it("reads a collapsed dock's profile tab again when the dock opens, and nothing while it is collapsed", async () => {

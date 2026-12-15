@@ -1,7 +1,6 @@
 import { ARTIFACT_KIND } from "../agents/agent-config-artifacts";
 import { getLogger, setLogLevel } from "../developer/logging";
 import { runtimePerformance } from "../developer/runtime-performance";
-import { createRelayProfiler } from "./profiling";
 import {
   verifyEvent,
   type EventTemplate,
@@ -194,17 +193,14 @@ describe("native live verification", () => {
     const h = setup([], undefined, undefined, undefined, host.check);
     const relay = keypair();
     const wire = scriptedTransport(h.key.pubkey, relay.pubkey);
-    const owner = createRelaySession(
-      {
-        ...wire.transport,
-        subscribe(callbacks) {
-          h.callbacks.receive.mockImplementation(callbacks.receive);
-          h.callbacks.state.mockImplementation(callbacks.state);
-          return h.owner;
-        },
+    const owner = createRelaySession({
+      ...wire.transport,
+      subscribe(callbacks) {
+        h.callbacks.receive.mockImplementation(callbacks.receive);
+        h.callbacks.state.mockImplementation(callbacks.state);
+        return h.owner;
       },
-      { profiling: createRelayProfiler(() => 0) },
-    );
+    });
     try {
       h.callbacks.receive([roster(relay, "a", [h.key.pubkey])]);
       await h.first.auth();
@@ -270,8 +266,30 @@ describe("native live verification", () => {
       expect(JSON.stringify(after)).not.toContain(first.content);
       expect(JSON.stringify(after)).not.toContain(first.id);
 
+      // The relay already reads clocks and updates maps. Count only calls
+      // made by the recorder during this recording-off delivery.
       const clock = vi.spyOn(performance, "now");
-      const begin = vi.spyOn(runtimePerformance, "begin");
+      const mapSet = vi.spyOn(Map.prototype, "set");
+      let clockReads = 0;
+      let mapWrites = 0;
+      const measure =
+        <Args extends unknown[], Result>(method: (...args: Args) => Result) =>
+        (...args: Args) => {
+          const reads = clock.mock.calls.length;
+          const writes = mapSet.mock.calls.length;
+          const result = method(...args);
+          clockReads += clock.mock.calls.length - reads;
+          mapWrites += mapSet.mock.calls.length - writes;
+          return result;
+        };
+      const begin = measure(runtimePerformance.begin);
+      vi.spyOn(runtimePerformance, "begin").mockImplementation(begin);
+      const end = measure(runtimePerformance.end);
+      vi.spyOn(runtimePerformance, "end").mockImplementation(end);
+      const tally = measure(runtimePerformance.tally);
+      vi.spyOn(runtimePerformance, "tally").mockImplementation(tally);
+      const tallyMax = measure(runtimePerformance.tallyMax);
+      vi.spyOn(runtimePerformance, "tallyMax").mockImplementation(tallyMax);
       try {
         const second = message(h.key, "a", "second example body", 1700000001);
         await h.first.receive(["EVENT", route[1], second]);
@@ -279,14 +297,24 @@ describe("native live verification", () => {
           { id: second.id },
           { id: first.id },
         ]);
-        expect(clock).not.toHaveBeenCalled();
-        expect(begin.mock.results.length).toBeGreaterThan(0);
+        expect(clockReads).toBe(0);
+        expect(mapWrites).toBe(0);
+        expect(runtimePerformance.begin).toHaveBeenCalled();
         expect(
-          begin.mock.results.every((result) => result.value === undefined),
+          vi
+            .mocked(runtimePerformance.begin)
+            .mock.results.every((result) => result.value === undefined),
         ).toBe(true);
+        expect(runtimePerformance.end).toHaveBeenCalled();
+        expect(runtimePerformance.tally).toHaveBeenCalled();
+        expect(runtimePerformance.tallyMax).toHaveBeenCalled();
       } finally {
+        vi.mocked(runtimePerformance.tallyMax).mockRestore();
+        vi.mocked(runtimePerformance.tally).mockRestore();
+        vi.mocked(runtimePerformance.end).mockRestore();
+        vi.mocked(runtimePerformance.begin).mockRestore();
+        mapSet.mockRestore();
         clock.mockRestore();
-        begin.mockRestore();
       }
     } finally {
       lifetime.abort();

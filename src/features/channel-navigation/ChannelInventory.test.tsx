@@ -1857,6 +1857,34 @@ it.each([
   }
 });
 
+it("draws the New chat draft as a tile in a Favorites card shown as icons", async () => {
+  const preferences = createSidebarPreferencesStore({
+    read: async () => ({
+      sections: [],
+      assignments: {},
+      starred: ["alpha"],
+      muted: [],
+    }),
+    available: true,
+    write: async () => ({ sections: [], assignments: {} }),
+    writeStar: async () => [],
+  });
+  await preferences.queries.ensure();
+  const h = fixture(preferences.queries);
+  const scope = h.snapshot.scope;
+  assert.exists(scope);
+  writeView(scope, "solo:starred:new-draft", "Unsent idea");
+  writeView(scope, "sidebar:card-display", { starred: "icons" });
+  try {
+    render(h.view("beta"));
+    const draft = await screen.findByRole("button", { name: "New chat" });
+    expect(draft).toHaveAttribute("data-variant", "avatar");
+    expect(draft.closest('[data-card-display="icons"]')).not.toBeNull();
+  } finally {
+    preferences.dispose();
+  }
+});
+
 it("keeps Huddle rooms out of the sidebar before and after metadata arrives", async () => {
   const h = fixture();
   const relay = keypair(),

@@ -199,7 +199,7 @@ appTest.describe("ordinary Solo rows", () => {
 // Browser seam: Base UI nested submenu focus handoff across ArrowRight,
 // ArrowLeft and Enter in real Chromium and WebKit.
 appTest(
-  "nested row menu submenus preserve keyboard focus across levels in row and header menus",
+  "nested row menu submenus preserve keyboard focus and cascade direction in row and header menus",
   async ({ page, app }) => {
     await page.goto(app.origin);
     await openPage(page, "Messages");
@@ -214,7 +214,12 @@ appTest(
     await beta.click();
     await expect(beta).toHaveAttribute("aria-current", "page");
 
-    const openNestedAndCheck = async (origin, actionName, expectedValue) => {
+    const openNestedAndCheck = async (
+      origin,
+      actionName,
+      expectedValue,
+      expectedSide,
+    ) => {
       const exportPopup = page.getByRole("menu", {
         name: "Export for Beta",
         exact: true,
@@ -227,6 +232,7 @@ appTest(
         name: "Export",
         exact: true,
       });
+      const rootMenu = page.getByRole("menu").filter({ has: exportTrigger });
       await expect(exportTrigger).toBeVisible();
       await exportTrigger.focus();
       await expect(exportTrigger).toBeFocused();
@@ -247,6 +253,45 @@ appTest(
         exact: true,
       });
       await expect(textItem).toBeFocused();
+      await expect(exportPopup).toHaveAttribute("data-side", expectedSide);
+      await expect(formatsPopup).toHaveAttribute("data-side", expectedSide);
+      await animationsSettled(exportPopup);
+      await animationsSettled(formatsPopup);
+      const [
+        rootBox,
+        exportTriggerBox,
+        exportBox,
+        formatsTriggerBox,
+        formatsBox,
+      ] = await Promise.all([
+        rootMenu.boundingBox(),
+        exportTrigger.boundingBox(),
+        exportPopup.boundingBox(),
+        formatsTrigger.boundingBox(),
+        formatsPopup.boundingBox(),
+      ]);
+      expect(rootBox).not.toBeNull();
+      expect(exportTriggerBox).not.toBeNull();
+      expect(exportBox).not.toBeNull();
+      expect(formatsTriggerBox).not.toBeNull();
+      expect(formatsBox).not.toBeNull();
+      if (expectedSide === "left") {
+        expect(exportBox.x + exportBox.width).toBeLessThanOrEqual(
+          exportTriggerBox.x,
+        );
+        expect(formatsBox.x + formatsBox.width).toBeLessThanOrEqual(
+          formatsTriggerBox.x,
+        );
+        expect(formatsBox.x + formatsBox.width).toBeLessThanOrEqual(rootBox.x);
+      } else {
+        expect(exportBox.x).toBeGreaterThanOrEqual(
+          exportTriggerBox.x + exportTriggerBox.width,
+        );
+        expect(formatsBox.x).toBeGreaterThanOrEqual(
+          formatsTriggerBox.x + formatsTriggerBox.width,
+        );
+        expect(formatsBox.x).toBeGreaterThanOrEqual(rootBox.x + rootBox.width);
+      }
       await page.keyboard.press("ArrowLeft");
       await expect(formatsPopup).toHaveCount(0);
       await expect(formatsTrigger).toBeFocused();
@@ -276,13 +321,13 @@ appTest(
 
     await beta.focus();
     await beta.press("Shift+F10");
-    await openNestedAndCheck(beta, "Calendar events", "beta:calendar");
+    await openNestedAndCheck(beta, "Calendar events", "beta:calendar", "right");
 
     const headerActions = page.getByRole("button", {
       name: "Channel actions",
       exact: true,
     });
     await headerActions.click();
-    await openNestedAndCheck(headerActions, "Text file", "beta:text");
+    await openNestedAndCheck(headerActions, "Text file", "beta:text", "left");
   },
 );

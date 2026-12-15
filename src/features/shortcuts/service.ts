@@ -16,6 +16,7 @@ import {
   isBindingList,
   matches,
   normalizeShortcut,
+  sameBinding,
   type KeyBinding,
   type NormalizedShortcut,
   type Shortcut,
@@ -145,9 +146,19 @@ export class ShortcutsService extends Service implements Shortcuts {
       const override = overrides?.resolve(key);
       return isBindingList(override) ? override : shortcut.binding;
     };
+    const hints = new WeakMap<
+      NormalizedShortcut,
+      { binding: KeyBinding; formatted: FormattedBinding }
+    >();
     this.formatShortcut = (shortcut, key) => {
       const binding = bindingsFor(shortcut, key)[0];
-      return binding && formatBinding(binding, apple);
+      if (!binding) return undefined;
+      const cached = hints.get(shortcut);
+      if (cached && sameBinding(cached.binding, binding))
+        return cached.formatted;
+      const formatted = formatBinding(binding, apple);
+      hints.set(shortcut, { binding: { ...binding }, formatted });
+      return formatted;
     };
     this.bindingOverrides = overrides;
     // Scopes run in capture phase, before any dialog or field sees the key,
@@ -312,15 +323,7 @@ export class ShortcutsService extends Service implements Shortcuts {
     return () => void stop();
   }
   hint(id: string) {
-    const owner = this.ctx.pluginOwner;
-    const shortcut = this.contributions
-      .snapshot()
-      .find(
-        (entry) =>
-          entry.pluginId === owner?.id &&
-          entry.revision === owner.revision &&
-          entry.id === id,
-      );
+    const shortcut = this.contributions.own(this.ctx, id);
     return shortcut && this.formatShortcut(shortcut, shortcut.key);
   }
   snapshot = () => this.contributions.snapshot();

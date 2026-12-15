@@ -458,6 +458,7 @@ it("resolves user overrides at match time for plugin and host bindings", async (
     root = new Context(),
     calls: string[] = [];
   let hint: (() => string | undefined) | undefined;
+  const initialHints: (string | undefined)[] = [];
   const changes = new Set<() => void>();
   const observed: (string | undefined)[] = [];
   const listenerError = new Error("Plugin binding observer failed");
@@ -478,6 +479,10 @@ it("resolves user overrides at match time for plugin and host bindings", async (
           calls.push(`${info.manifest.id}:${info.revision}`);
         },
       });
+      initialHints.push(hint());
+      expect(ctx.shortcuts.hint?.("action")).toBe(
+        ctx.shortcuts.hint?.("action"),
+      );
     },
   }));
   const service = new ShortcutsService(root, b.host, {
@@ -492,6 +497,7 @@ it("resolves user overrides at match time for plugin and host bindings", async (
   try {
     runtime.reconcile([plugin("a")]);
     await vi.waitFor(() => expect(service.snapshot()).toHaveLength(1));
+    expect(initialHints).toEqual(["Command K"]);
     expect(hint?.()).toBe("Command K");
     // No override: the registered default applies.
     b.key();

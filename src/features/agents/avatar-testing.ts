@@ -3,13 +3,14 @@ import { beforeEach, vi } from "vitest";
 /** Browser APIs absent from jsdom; geometry and motion are covered in Playwright. */
 export function stubAvatarBrowserApis() {
   beforeEach(() => {
-    class Observer {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    }
-    vi.stubGlobal("ResizeObserver", Observer);
-    vi.stubGlobal("IntersectionObserver", Observer);
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
     vi.stubGlobal("matchMedia", () => ({
       matches: false,
       addEventListener() {},

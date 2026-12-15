@@ -255,6 +255,22 @@ it("waits for desktop's whole-range response before watching for a stall", async
   }
 });
 
+it("settles desktop's too-large refusal as a still, without asking again", async () => {
+  const fetch = vi.fn(async () => new Response(null, { status: 413 }));
+  vi.stubGlobal("fetch", fetch);
+  try {
+    const source = `buzz-media://localhost/${encodeURIComponent(
+      `https://relay.example/media/${"4".repeat(64)}.gif`,
+    )}`;
+    const signal = new AbortController().signal;
+    expect(await avatarAnimationFits(source, "image/gif", signal)).toBe(false);
+    expect(await avatarAnimationFits(source, "image/gif", signal)).toBe(false);
+    expect(fetch).toHaveBeenCalledOnce();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("checks one URL saved as two types separately", async () => {
   const gif = fixture("gif");
   vi.stubGlobal("fetch", async (_: string, init: RequestInit) => {

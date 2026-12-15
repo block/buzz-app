@@ -258,6 +258,11 @@ async function readAnimationRange(
     headers: { Range: `bytes=0-${end}` },
     signal,
   });
+  // Desktop refuses a blob over the check's budget: it stays a still.
+  if (response.status === 413) {
+    void response.body?.cancel().catch(() => {});
+    return;
+  }
   if ((response.status !== 200 && response.status !== 206) || !response.body)
     throw new Error(`Avatar animation ${response.status}`);
   progress();

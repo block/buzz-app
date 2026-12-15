@@ -464,9 +464,15 @@ export function AgentAvatarPicker({
   // Any focus or press forgets the control, before any handler can stop it:
   // the card's own focus handler, which runs after, notes the new one. So a
   // control removed with no blur React saw is never restored after the user
-  // moved on.
+  // moved on. A press on the control itself keeps it: no focus event follows.
   useEffect(() => {
-    const forget = () => {
+    const forget = (event: Event) => {
+      if (
+        event.type === "pointerdown" &&
+        event.target instanceof Node &&
+        lastFocus.current?.contains(event.target)
+      )
+        return;
       lastFocus.current = null;
     };
     document.addEventListener("focusin", forget, true);
@@ -511,24 +517,25 @@ export function AgentAvatarPicker({
       }
     }
     // Focus on a tab or control that went away or turned disabled returns to
-    // the selected tab, as when a retired render clears the pick its source's
-    // controls showed. React may reuse the focused button as a disabled one,
-    // and a browser then drops focus to the page.
+    // Cancel upload while an upload runs, else the selected tab, as when a
+    // retired render clears the pick its source's controls showed. React may
+    // reuse the focused button as a disabled one, and a browser then drops
+    // focus to the page.
     const focused = lastFocus.current;
     const active = document.activeElement;
     if (
       !focused ||
-      // Cancel upload takes focus from Use still from upload.
-      focusUpload.current ||
       (focused.isConnected && !focused.matches(":disabled")) ||
       (active && active !== document.body && active !== focused)
     )
       return;
     lastFocus.current = null;
     (
+      cancelUploadButton.current ??
       tabList.current?.querySelector<HTMLElement>(
         '[role="tab"][aria-selected="true"]',
-      ) ?? tabList.current?.querySelector<HTMLElement>('[role="tab"]')
+      ) ??
+      tabList.current?.querySelector<HTMLElement>('[role="tab"]')
     )?.focus();
   });
   const picture = selection.kind === "emoji" ? "" : selection.picture;
@@ -1043,8 +1050,10 @@ export function AgentAvatarPicker({
   };
   const cancelUpload = () => {
     // Cancel upload goes with the upload: focus moves to the upload tab,
-    // which every layout keeps, instead of falling to the page.
-    focusUpload.current = true;
+    // which every layout keeps and a lock leaves focusable, not to the page.
+    tabList.current
+      ?.querySelector<HTMLElement>(`[role="tab"][title="${uploadTabLabel}"]`)
+      ?.focus();
     pending.current?.abort();
     pending.current = null;
     setReading(false);
@@ -1061,21 +1070,7 @@ export function AgentAvatarPicker({
   const locked = disabled || busy;
   const lockedRef = useRef(locked);
   lockedRef.current = locked;
-  // After **Use still from upload**, focus follows the upload: Cancel upload while
-  // it runs, then the upload tab, so it never falls to the page.
-  const focusUpload = useRef(false);
   const cancelUploadButton = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (!focusUpload.current) return;
-    if (busy) {
-      cancelUploadButton.current?.focus();
-      return;
-    }
-    focusUpload.current = false;
-    tabList.current
-      ?.querySelector<HTMLElement>(`[role="tab"][title="${uploadTabLabel}"]`)
-      ?.focus();
-  }, [busy]);
   /** Lands a render: in this source's kept pick, and in the draft if it is
    * still the newest pick there. An older render never replaces either. */
   const land = (
@@ -1182,7 +1177,10 @@ export function AgentAvatarPicker({
   // Only the newest over-cap offer shows: an upload's replaces a source's
   // pick's, and a new pick clears an upload's. An upload's error still shows
   // beside a source's offer.
-  const stillOffer = (label: string, use: () => void) => (
+  const stillOffer = (
+    label: string,
+    use: (event: React.MouseEvent<HTMLButtonElement>) => void,
+  ) => (
     <div className="flex flex-wrap items-center gap-2">
       <p role="status" className="m-0 text-body-sm text-secondary">
         {animateSizeError}
@@ -1818,8 +1816,11 @@ export function AgentAvatarPicker({
             </p>
           )
         ) : "still" in error ? (
-          stillOffer("Use still from upload", () => {
-            focusUpload.current = true;
+          stillOffer("Use still from upload", (event) => {
+            // The offer goes with the upload: focus that was on it follows,
+            // to Cancel upload, then the selected tab. A click in WebKit
+            // leaves a button unfocused, so the press counts as focus.
+            lastFocus.current = event.currentTarget;
             newerUploads.current += 1;
             retireKeptStills();
             void upload(error.still, true);

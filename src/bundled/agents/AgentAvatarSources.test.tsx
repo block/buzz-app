@@ -1161,6 +1161,43 @@ it("moves focus to the selected tab when a failed upload removes Cancel upload",
   expect(screen.getByRole("tab", { name: "Upload image" })).toHaveFocus();
 });
 
+it.each([
+  "presses plain text outside the card",
+  "focuses a field outside the card",
+] as const)(
+  "leaves focus where the user moved it after Use still from upload when the user %s and the upload fails",
+  async (move) => {
+    const { user } = setup();
+    vi.mocked(readAnimatedAvatarImage).mockResolvedValue("still-only");
+    vi.mocked(prepareAvatarStill).mockResolvedValue(
+      new File(["still"], "avatar.png", { type: "image/png" }),
+    );
+    const sending = later();
+    vi.mocked(uploadAvatar).mockReturnValueOnce(
+      sending.promise as Promise<string>,
+    );
+    await user.upload(
+      screen.getByLabelText("Upload an image"),
+      new File(["big"], "big.webp", { type: "image/webp" }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Use still from upload" }),
+    );
+    expect(
+      await screen.findByRole("button", { name: "Cancel upload" }),
+    ).toHaveFocus();
+    if (move === "focuses a field outside the card") {
+      const field = document.body.appendChild(document.createElement("input"));
+      onTestFinished(() => field.remove());
+      await user.click(field);
+    } else await user.click(screen.getByText("Change avatar"));
+    const moved = document.activeElement;
+    sending.reject(new Error("Upload failed"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Upload failed");
+    expect(document.activeElement).toBe(moved);
+  },
+);
+
 it("leaves focus where a press outside the card left it when a source goes after removing its own control", async () => {
   const { user, source, setSources } = setup();
   const Once = () => {
@@ -1187,21 +1224,29 @@ it("leaves focus where a press outside the card left it when a source goes after
   expect(document.activeElement).toBe(document.body);
 });
 
-it("returns focus to a tab when a source goes after a focus handler outside the card moved focus into it", async () => {
-  const { user, setSources } = setup();
-  await user.click(screen.getByRole("tab", { name: "Faces" }));
-  const blue = screen.getByRole("button", { name: "Blue face" });
-  // As a dialog's focus guard does, an element outside the card hands its
-  // focus to a control in the card while its own focus event still runs.
-  const guard = document.body.appendChild(document.createElement("button"));
-  onTestFinished(() => guard.remove());
-  guard.addEventListener("focusin", () => blue.focus());
-  act(() => guard.focus());
-  expect(blue).toHaveFocus();
-  blurOnRemoval();
-  setSources([]);
-  expect(screen.getByRole("tab", { name: "Upload image" })).toHaveFocus();
-});
+it.each(["outside", "inside"] as const)(
+  "returns focus to a tab when a source goes after a focus handler %s the card moved focus into it",
+  async (where) => {
+    const { user, setSources } = setup();
+    await user.click(screen.getByRole("tab", { name: "Faces" }));
+    const blue = screen.getByRole("button", { name: "Blue face" });
+    // As a dialog's focus guard does, an element hands its focus to a control
+    // in the card while its own focus event still runs. Inside, the guard is
+    // a tab that stays when the source goes.
+    let guard = screen.getByRole("tab", { name: "Gloopies" });
+    if (where === "outside") {
+      const outside = document.createElement("button");
+      guard = document.body.appendChild(outside);
+      onTestFinished(() => outside.remove());
+    }
+    guard.addEventListener("focusin", () => blue.focus());
+    act(() => guard.focus());
+    expect(blue).toHaveFocus();
+    blurOnRemoval();
+    setSources([]);
+    expect(screen.getByRole("tab", { name: "Upload image" })).toHaveFocus();
+  },
+);
 
 it("sends focus to a fill tab's own tab, not Choose another, after a still taken as its source went", async () => {
   const { user, source, setDraw, setSources } = setup();
@@ -1279,7 +1324,9 @@ it("lets Save wait for the newest pick's render and upload what it shows", async
   setDraw(() => blue.promise);
   await user.click(screen.getByRole("button", { name: "Blue face" }));
   // Enter in the source's field saves; the wait disables that field, so
-  // focus goes to the source's tab rather than the page.
+  // focus goes to the source's tab rather than the page. The field is
+  // pressed again while it has focus first.
+  await user.click(screen.getByLabelText("Face note"));
   await user.type(screen.getByLabelText("Face note"), "{Enter}");
   expect(save()).toBeDisabled();
   expect(screen.getByRole("tab", { name: "Faces" })).toHaveFocus();
@@ -1663,9 +1710,11 @@ function pickerHarness(source = faces()) {
   function Harness({
     community,
     open = true,
+    shown = sources,
   }: {
     community: string;
     open?: boolean;
+    shown?: typeof sources;
   }) {
     const [selection, setSelection] = useState<AvatarSelection>({
       kind: "image",
@@ -1682,7 +1731,7 @@ function pickerHarness(source = faces()) {
             selection={selection}
             disabled={false}
             community={community}
-            sources={sources}
+            sources={shown}
             onChange={(next) => {
               changes(next);
               setSelection(next);
@@ -1794,6 +1843,30 @@ it("leaves the draft alone when a render lands after the picker closes", async (
   await act(async () => red.resolve(png("red")));
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(screen.queryByText("picked")).toBeNull();
+});
+
+it("still returns focus to the selected tab after Use still from upload finds no community", async () => {
+  const { Harness } = pickerHarness();
+  vi.mocked(readAnimatedAvatarImage).mockResolvedValue("still-only");
+  const view = render(<Harness community="https://a.example" />);
+  const user = userEvent.setup();
+  await user.upload(
+    screen.getByLabelText("Upload an image"),
+    new File(["big"], "big.webp", { type: "image/webp" }),
+  );
+  const offer = await screen.findByRole("button", {
+    name: "Use still from upload",
+  });
+  // The community goes while the offer shows: taking it uploads nothing.
+  view.rerender(<Harness community="" />);
+  await user.click(offer);
+  expect(uploadAvatar).not.toHaveBeenCalled();
+  const faces = screen.getByRole("tab", { name: "Faces" });
+  act(() => faces.focus());
+  blurOnRemoval();
+  view.rerender(<Harness community="" shown={[]} />);
+  expect(faces).not.toBeInTheDocument();
+  expect(screen.getByRole("tab", { selected: true })).toHaveFocus();
 });
 
 it("uploads a failed Save's file again to the community of each new Save", async () => {

@@ -612,6 +612,8 @@ export function subscribeRelayTraffic(
   let checkDeadline: ReturnType<typeof setTimeout> | undefined;
   /** A check a relay cooldown postponed: no probe's answer ends it. */
   let checkDelay: ReturnType<typeof setTimeout> | undefined;
+  // A wake check that came while AUTH was pending runs once it succeeds.
+  let checkOnAuth = false;
   let answeredAt = 0;
   /** When the outstanding probe was sent: its answer proves the socket only
    * from then, so a probe sent before a sleep proves nothing after it. */
@@ -1696,6 +1698,7 @@ export function subscribeRelayTraffic(
     checkDeadline = undefined;
     clearTimeout(checkDelay);
     checkDelay = undefined;
+    checkOnAuth = false;
     for (const route of routes.values()) clearTimeout(route.deadline);
     awaitingReplay.clear();
     replayQueue.clear();
@@ -2036,7 +2039,11 @@ export function subscribeRelayTraffic(
         connection = "connected";
         recoveryTimer = setTimeout(recover, LIVE_RECOVERY_INTERVAL);
         pump();
-        notify();
+        // An AUTH OK buffered across a sleep proves nothing about the network.
+        if (checkOnAuth) {
+          checkOnAuth = false;
+          live.check?.(true);
+        } else notify();
         return;
       }
       if (data[0] === "OK" && presenceReceipt?.id === data[1]) {
@@ -2755,7 +2762,11 @@ export function subscribeRelayTraffic(
     },
     check(network = false) {
       // A socket not yet admitted has its own deadline.
-      if (closed || !authenticated || checkDelay) return;
+      if (closed || checkDelay) return;
+      if (!authenticated) {
+        checkOnAuth = true;
+        return;
+      }
       // A check's probe sent before a sleep is replaced, not waited on.
       if (checkDeadline) {
         if (Date.now() - probedAt < LIVE_CHECK_TIMEOUT_MS) return;

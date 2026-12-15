@@ -286,6 +286,9 @@ export type MessageRowProps = {
 // A thread keeps its request across row remounts. Plugins pass numbers.
 type InternalMessageRowProps = MessageRowProps & {
   mediaSeek?: MediaSeek | undefined;
+  /** The summary of the row's reply branch, from the host that draws the
+   * branch. It follows the message, above the work the message started. */
+  branchSummary?: ReactNode;
 };
 
 type MessageContentProps = InternalMessageRowProps & {
@@ -419,6 +422,7 @@ function MessageRowContent({
   anchoredAgents,
   anchorsWork,
   stoppedRequest,
+  branchSummary,
   alignViewer = true,
 
   mediaMode = "inline",
@@ -2061,6 +2065,7 @@ function MessageRowContent({
           {summaryContent()}
         </div>
       </div>
+      {branchSummary}
       {responseContent()}
     </div>
   );
@@ -2137,6 +2142,9 @@ export const MessageRow = memo(function AudienceMessageRow(
   const props = numericSeek
     ? { ...inputs, mediaSeek: inputs.mediaSeek ?? numericSeek }
     : inputs;
+  // Only a full row places its branch summary. A quiet line draws itself, so
+  // the summary follows it.
+  const { branchSummary, ...line } = props;
   const { onOpenLink, canOpenLink, row } = props;
   const rootId = row.threadRootId ?? row.id;
   const view = useComposerScope();
@@ -2167,14 +2175,26 @@ export const MessageRow = memo(function AudienceMessageRow(
               : {})}
           />
         ) : (
-          <AgentsMessageRow {...props} failure />
+          <>
+            <AgentsMessageRow {...line} failure />
+            {branchSummary}
+          </>
         )
       ) : row.relayedFrom?.verified ? (
-        <RelayedMessageRow {...props} />
+        <>
+          <RelayedMessageRow {...line} />
+          {branchSummary}
+        </>
       ) : titleLine(props, titleRenderer) ? (
-        <ThreadTitleRow {...props} />
+        <>
+          <ThreadTitleRow {...line} />
+          {branchSummary}
+        </>
       ) : row.audience === "agents" ? (
-        <AgentsMessageRow {...props} />
+        <>
+          <AgentsMessageRow {...line} />
+          {branchSummary}
+        </>
       ) : (
         <FullMessageRow {...props} />
       )}

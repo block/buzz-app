@@ -10,7 +10,8 @@ import { ContributionBoundary, contributionKey } from "./ContributionBoundary";
 import { WithTargetOpener } from "./opener";
 import { type Contribution, resolveMatch } from "../../plugins/contributions";
 import type { Attachment } from "../relay/contracts";
-import { RailSlot } from "../messages/PreviewRail";
+import { RailSlot, type RailItem } from "../messages/PreviewRail";
+import { cardChoice, cardSize } from "../messages/card-sizes";
 
 const noRenderers: readonly Contribution<AttachmentRenderer>[] = [];
 const noSubscribe = () => () => {};
@@ -26,30 +27,53 @@ export function useAttachmentRenderers(
   );
 }
 
-/** The rail slot `attachment`'s card gets: small for the host's own card or a
- * renderer that sets `rail`, none for a renderer that draws its own size. */
+/** The rail slot `attachment`'s card gets: small for the host's own card,
+ * none for a renderer that draws its own size, and for a renderer that sets
+ * `rail`, the size its `sizes` chose. Where large can't fit, a card that can
+ * be small draws small, and one that can only be large gets null: the host
+ * draws its own card instead. */
 export function attachmentSlot(
   renderers: readonly Contribution<AttachmentRenderer>[],
   attachment: Attachment,
-): "small" | undefined {
+  fitsLarge = true,
+): RailItem["slot"] | null {
   const entry = resolveMatch(renderers, attachment);
-  return !entry || entry.rail ? "small" : undefined;
+  if (!entry) return "small";
+  // `sizes` may read more than the URL, so two messages that share a file
+  // under different names or types get their own choice.
+  const { url, name, mime, size } = attachment;
+  const key = JSON.stringify([url, name, mime, size]);
+  const choice = cardChoice(entry, attachment, key);
+  if (!choice) return undefined;
+  if (cardSize(choice) === "small" || choice.large === undefined)
+    return "small";
+  if (fitsLarge) return { large: choice.large };
+  return choice.small ? "small" : null;
 }
+
+/** The size a slotted renderer is told. */
+export const slotSize = (slot: RailItem["slot"]) =>
+  slot && (slot === "small" ? "small" : "large");
 
 type ViewProps = Omit<AttachmentRendererProps, keyof TargetOpener | "size"> & {
   registry: ContributionReader<AttachmentRenderer>;
   fallback: ReactNode;
 };
 
-/** The card the renderer that claims the attachment draws, or `fallback`.
- * When `slotted`, a renderer that sets `rail` is told its small slot, and
- * `fallback` takes that slot when a renderer that draws its own size fails. */
+/** The card the renderer that claims the attachment draws, or `fallback`. In
+ * a rail (`slotted`), a renderer that sets `rail` is told `size`, its slot, and
+ * `fallback` takes the small slot when a renderer that draws its own size
+ * fails. */
 export function AttachmentCard({
   registry,
   fallback,
   slotted = false,
+  size,
   ...props
-}: ViewProps & { slotted?: boolean }) {
+}: ViewProps & {
+  slotted?: boolean;
+  size?: AttachmentRendererProps["size"];
+}) {
   const entries = useAttachmentRenderers(registry);
   const entry = resolveMatch(entries, props.attachment);
   if (!entry) return fallback;
@@ -59,9 +83,7 @@ export function AttachmentCard({
     <ContributionBoundary key={contributionKey(entry)} fallback={failed}>
       <WithTargetOpener
         component={entry.component}
-        props={
-          slotted && entry.rail ? { ...props, size: "small" as const } : props
-        }
+        props={size && entry.rail ? { ...props, size } : props}
         registry={registry}
         entry={entry}
       />
@@ -78,12 +100,12 @@ export function AttachmentView({
   rail?: boolean;
 }) {
   const entries = useAttachmentRenderers(props.registry);
-  const card = <AttachmentCard {...props} slotted={rail} />;
-  if (!rail || !resolveMatch(entries, props.attachment)) return card;
+  if (!rail || !resolveMatch(entries, props.attachment))
+    return <AttachmentCard {...props} />;
+  // The composer's row has no large slot.
+  const slot = attachmentSlot(entries, props.attachment, false);
+  if (slot === null) return props.fallback;
+  const card = <AttachmentCard {...props} slotted size={slotSize(slot)} />;
   // A block each in a row, so a copied selection puts each card on its own line.
-  return attachmentSlot(entries, props.attachment) ? (
-    <RailSlot>{card}</RailSlot>
-  ) : (
-    <div>{card}</div>
-  );
+  return slot ? <RailSlot>{card}</RailSlot> : <div>{card}</div>;
 }

@@ -3991,6 +3991,60 @@ it("puts photos first, then files, and link cards last", () => {
   );
 });
 
+it("draws a plugin's large file card in the large rail, ahead of large link cards", () => {
+  const plugin = (id: string, matches: (subject: never) => boolean) => ({
+    id,
+    title: id,
+    key: id,
+    pluginId: id,
+    revision: "1",
+    matches,
+    rail: true,
+    sizes: () => ({ large: { aspect: 1 } }),
+    component: ({ size }: { size?: string }) => (
+      <span>
+        {id} {size}
+      </span>
+    ),
+  });
+  const registry = (entry: unknown) => ({
+    snapshot: () => [entry],
+    subscribe: () => () => {},
+  });
+  const html = renderToStaticMarkup(
+    <MessageRow
+      row={{
+        ...row,
+        content: "Latest frame https://frames.example/1",
+        attachments: [{ kind: "file", url: "https://files.test/notes.md" }],
+      }}
+      extensions={
+        {
+          linkPreviews: registry(
+            plugin("frames", (url: string) =>
+              url.startsWith("https://frames.example/"),
+            ),
+          ),
+          attachments: registry(plugin("reader", () => true)),
+          inline: { snapshot: () => [], subscribe: () => () => {} },
+          links: { snapshot: () => [], subscribe: () => () => {} },
+        } as never
+      }
+      profile={undefined}
+      media={(url) => url}
+      onOpenLink={() => false}
+      onOpenMediaReview={() => {}}
+      day={false}
+      retry={undefined}
+    />,
+  );
+  const document = new DOMParser().parseFromString(html, "text/html");
+  expect(
+    document.querySelector('[aria-label="Large link previews and attachments"]')
+      ?.textContent,
+  ).toBe("reader largeframes large");
+});
+
 it("keeps the image runs a file splits, moves the file to the rail, and counts unavailable images but not unsafe URLs", () => {
   const html = renderToStaticMarkup(
     <MessageRow

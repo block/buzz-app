@@ -175,7 +175,7 @@ function linkSlot(
   renderer: Contribution<LinkPreviewRenderer>,
   url: string,
 ): RailItem["slot"] {
-  const choice = cardChoice(renderer, url);
+  const choice = cardChoice(renderer, url, url);
   if (!choice) return undefined;
   return cardSize(choice) === "large" && choice.large !== undefined
     ? { large: choice.large }

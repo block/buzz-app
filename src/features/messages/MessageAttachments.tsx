@@ -9,6 +9,7 @@ import {
   AttachmentCard,
   AttachmentView,
   attachmentSlot,
+  slotSize,
 } from "../conversation/AttachmentView";
 import { useConversationPresentation } from "../conversation/ConversationPresentation";
 import type {
@@ -137,13 +138,10 @@ export function attachmentCards({
     const host = (node: ReactNode): RailItem[] => [
       { key: url, kind: "attachment", slot: "small", render: () => node },
     ];
+    // A message's rails have a large one, so no card here gets null.
+    const slot = attachmentSlot(renderers, attachment) ?? undefined;
     const viewed = (node: ReactNode): RailItem[] => [
-      {
-        key: url,
-        kind: "attachment",
-        slot: attachmentSlot(renderers, attachment),
-        render: () => node,
-      },
+      { key: url, kind: "attachment", slot, render: () => node },
     ];
     const file = (
       <FileAttachment
@@ -158,6 +156,7 @@ export function attachmentCards({
         ? viewed(
             <AttachmentCard
               slotted
+              size={slotSize(slot)}
               registry={extensions.attachments}
               attachment={attachment}
               source={source}
@@ -183,6 +182,7 @@ export function attachmentCards({
           <AttachmentDownloadContext value={true}>
             <AttachmentCard
               slotted
+              size={slotSize(slot)}
               registry={extensions.attachments}
               attachment={attachment}
               source={source}

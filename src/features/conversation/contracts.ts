@@ -142,8 +142,9 @@ export type AttachmentRendererProps = Readonly<{
   onRemove?: (() => void) | undefined;
   /** The slot the host draws the card in, present only when its renderer
    * sets `rail` and the card sits in a message's preview rail, as
-   * `LinkPreviewProps.size` is. Buzz 1.0.16 and later. */
-  size?: "small" | undefined;
+   * `LinkPreviewProps.size` is: `large` only when its `sizes` declared it.
+   * Buzz 1.0.16 and later; `large` with `AttachmentRenderer.sizes`. */
+  size?: "small" | "large" | undefined;
 }> &
   TargetOpener;
 export type AttachmentRenderer = Readonly<{
@@ -158,6 +159,15 @@ export type AttachmentRenderer = Readonly<{
    * the rail. Buzz 1.0.16 and later; set `minBuzzVersion` rather than
    * checking. */
   rail?: true | undefined;
+  /** The sizes this renderer can draw `attachment`'s card at, with the rules
+   * of `LinkPreviewRenderer.sizes`: asked once per attachment, from what the
+   * message says about it (name, type, size) before anything loads, so it
+   * must be synchronous and side-effect free. Undefined means small only.
+   * Honoured only with `rail`. A large card goes in the message's rail of
+   * large cards, ahead of its large link cards. Draft attachments in the
+   * composer stay small. Hosts that honour it set
+   * `conversation.attachmentSizes`; older ones ignore it. */
+  sizes?: ((attachment: Attachment) => CardSizes | undefined) | undefined;
   component: ComponentType<AttachmentRendererProps>;
 }>;
 export type ReactionToolProps = Readonly<{
@@ -260,7 +270,8 @@ export type LinkPreviewProps = Readonly<{
    * sizes. Absent on hosts that predate it. */
   size?: "small" | "large" | undefined;
 }>;
-/** What a link's card can draw, from `LinkPreviewRenderer.sizes`. */
+/** What a link's or attachment's card can draw, from `LinkPreviewRenderer.sizes`
+ * or `AttachmentRenderer.sizes`. */
 export type CardSizes = Readonly<{
   /** Can draw the host's small card. */
   small?: true | undefined;

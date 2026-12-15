@@ -11,6 +11,7 @@ import {
 import { useClockPreference } from "../../shared/clock-preference";
 import { formatItemTimestamp } from "../../shared/datetime";
 import { useLocalDay } from "../../shared/use-local-day";
+import { MessageTimestamp, useMessageTimeVisible } from "./MessageTimestamp";
 import {
   ActivityOutcome,
   activityOutcomeLabel,
@@ -70,6 +71,8 @@ export function ActivityGroupPreview({
     working,
     outcomes,
   } = group;
+  const first = history[0] ?? row;
+  const showTime = useMessageTimeVisible(session?.channels, first.channelId);
   const live = useActivityIndicator(
     session,
     row,
@@ -173,6 +176,14 @@ export function ActivityGroupPreview({
             resolveName={resolveName}
           />
         </>
+      }
+      timestamp={
+        !expanded && (
+          <span className={showTime ? undefined : "sr-only select-none"}>
+            <span className="sr-only select-none">Activity started </span>
+            <MessageTimestamp createdAt={first.createdAt} visible={showTime} />
+          </span>
+        )
       }
       participants={participants.map((id) => ({
         id,

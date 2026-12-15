@@ -48,10 +48,12 @@ export function AgentResponsePreview({
   continues,
   stackNext = false,
   bylineHint,
+  timestamp,
   canOpenProfile,
   openProfile,
 }: {
   bylineHint?: ReactNode;
+  timestamp?: ReactNode;
   stackPrevious?: boolean;
   /** This preview is under a message of the sender it names, in a row that
    * offers its group. It continues that group: no byline, the spacing of a
@@ -214,29 +216,34 @@ export function AgentResponsePreview({
               </span>
             </div>
           )}
-          {!stackPrevious && (
+          {(!stackPrevious || timestamp) && (
             <div className={styles.messageHeader}>
               <div className={styles.byline}>
-                <strong className={styles.author}>
-                  <Author
-                    type={nameClick ? "button" : undefined}
-                    className={
-                      nameClick
-                        ? `${styles.agentProfileButton} ${styles.authorLink}`
-                        : undefined
-                    }
-                    data-buzz-ui={nameClick ? "" : undefined}
-                    data-focus-handoff-skip={nameClick ? "" : undefined}
-                    onClick={nameClick}
-                  >
-                    <RobotIcon
-                      aria-hidden="true"
-                      className={styles.authorAgentIcon}
-                    />
-                    {name}
-                  </Author>
-                </strong>
-                {bylineHint}
+                {!stackPrevious && (
+                  <>
+                    <strong className={styles.author}>
+                      <Author
+                        type={nameClick ? "button" : undefined}
+                        className={
+                          nameClick
+                            ? `${styles.agentProfileButton} ${styles.authorLink}`
+                            : undefined
+                        }
+                        data-buzz-ui={nameClick ? "" : undefined}
+                        data-focus-handoff-skip={nameClick ? "" : undefined}
+                        onClick={nameClick}
+                      >
+                        <RobotIcon
+                          aria-hidden="true"
+                          className={styles.authorAgentIcon}
+                        />
+                        {name}
+                      </Author>
+                    </strong>
+                    {bylineHint}
+                  </>
+                )}
+                {timestamp}
               </div>
             </div>
           )}

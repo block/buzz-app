@@ -1586,9 +1586,9 @@ async fn upload_file_authorized(
 /// limit, which also covers images. Video is read by `Range`; an origin that
 /// ignores it is spooled to disk up to `WHOLE_VIDEO_MAX` instead.
 const MAX_MEDIA: usize = 100 * 1024 * 1024;
-/// Largest image an origin that ignores `Range` may send whole to a ranged
-/// read. Only an animated avatar's playback check reads an image by range, and
-/// it reads at most its 3.5 MiB budget (`ANIMATION_MAX` in
+/// Largest blob an origin that ignores `Range` may send whole, of any type but
+/// video, to an animated avatar's playback check. The check reads at most its
+/// 3.5 MiB budget (`ANIMATION_MAX` in
 /// `src/features/relay/video-preparation.ts`).
 const RANGED_IMAGE_MAX: usize = 3 * 1024 * 1024 + 512 * 1024;
 /// Largest file the app may save for itself: an agent snapshot PNG.
@@ -1788,7 +1788,7 @@ async fn cached_media_range(
     if let Some((kind, body)) = cache.read(&keys, channel.as_deref()).await {
         return saved_range(kind, &body, range);
     }
-    let (url, response) = serve_media(host, fi, url, Some(range)).await?;
+    let (url, response) = serve_media_within(host, fi, url, Some(range), RANGED_IMAGE_MAX).await?;
     if let Some(kind) = whole_range_kind(&response) {
         let cache = cache.clone();
         let body = response.body().clone();
@@ -2503,11 +2503,21 @@ async fn serve_media(
     url: Url,
     range: Option<(u64, u64)>,
 ) -> std::result::Result<(Url, tauri::http::Response<Vec<u8>>), u16> {
-    match (
-        serve_blob(host, fi, url.clone(), range).await,
-        fallback(&url),
-    ) {
-        (Err(404), Some(other)) => Ok((other.clone(), serve_blob(host, fi, other, range).await?)),
+    serve_media_within(host, fi, url, range, MAX_MEDIA).await
+}
+
+/// `serve_media`, refusing anything other than video that an origin ignoring
+/// `range` sends whole past `whole_limit` bytes.
+async fn serve_media_within(
+    host: &IdentityHost,
+    fi: Option<&FederatedIdentity>,
+    url: Url,
+    range: Option<(u64, u64)>,
+    whole_limit: usize,
+) -> std::result::Result<(Url, tauri::http::Response<Vec<u8>>), u16> {
+    let blob = |url| serve_blob(host, fi, url, range, whole_limit);
+    match (blob(url.clone()).await, fallback(&url)) {
+        (Err(404), Some(other)) => Ok((other.clone(), blob(other).await?)),
         (response, _) => Ok((url, response?)),
     }
 }
@@ -2517,9 +2527,13 @@ async fn serve_blob(
     fi: Option<&FederatedIdentity>,
     url: Url,
     range: Option<(u64, u64)>,
+    whole_limit: usize,
 ) -> std::result::Result<tauri::http::Response<Vec<u8>>, u16> {
     match range {
-        Some((start, end)) => media_blocks::read(host, fi, &url, start, end, WHOLE_VIDEO_MAX).await,
+        Some((start, end)) => {
+            media_blocks::read_within(host, fi, &url, start, end, WHOLE_VIDEO_MAX, whole_limit)
+                .await
+        }
         None => fetch_media(host, fi, url, None).await,
     }
 }

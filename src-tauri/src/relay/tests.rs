@@ -3237,28 +3237,43 @@ async fn range_ignoring_upstreams_keep_the_whole_response_fallback() {
     }
 }
 
+/// Only an animated avatar's playback check is held to its budget, whatever
+/// type a relay that ignores `Range` declares, or none. Other ranged reads,
+/// such as the listener's, take the whole image.
 #[tokio::test]
-async fn range_ignoring_upstreams_send_an_image_whole_only_within_the_animation_budget() {
+async fn range_ignoring_upstreams_send_an_avatar_check_only_its_animation_budget() {
     let cap = super::RANGED_IMAGE_MAX as u64;
-    for (name, length, status) in [("1", cap, 200), ("2", cap + 1, 413)] {
-        let blob = media_blob(length);
-        let head = String::from_utf8_lossy(&media_response(
+    let dir = tempfile::tempdir().unwrap();
+    let cache = MediaCache::new(Some(dir.path().into()));
+    let host = IdentityHost::fixture();
+    let status = |read: std::result::Result<tauri::http::Response<Vec<u8>>, u16>| {
+        read.map_or_else(|status| status, |response| response.status().as_u16())
+    };
+    for (name, length, kind, check) in [
+        ("1", cap, "Content-Type: image/webp\r\n", 200),
+        ("2", cap + 1, "Content-Type: image/webp\r\n", 413),
+        ("3", cap + 1, "", 413),
+    ] {
+        let response = String::from_utf8_lossy(&media_response(
             "200 OK",
             &format!("Content-Length: {length}\r\n"),
             &[],
         ))
-        .replace("video/mp4", "image/webp")
+        .replace("Content-Type: video/mp4\r\n", kind)
         .into_bytes();
-        let (base, _) = scripted_media_server(vec![[head, blob].concat()]);
+        let response = [response, media_blob(length)].concat();
+        let (base, _) = scripted_media_server(vec![response.clone(), response]);
         let url = base
             .join(&format!("/media/{}.webp", name.repeat(64)))
             .unwrap();
-        let host = IdentityHost::fixture();
+        let request = MediaRequest {
+            range: Some((0, 29)),
+            ..image(url.clone(), None)
+        };
+        let read = serve_media_request(&cache, &host, None, request).await;
+        assert_eq!(status(read), check, "{name}");
         let read = media_blocks::read(&host, None, &url, 0, 29, WHOLE_VIDEO_MAX).await;
-        assert_eq!(
-            read.map_or_else(|status| status, |response| response.status().as_u16()),
-            status
-        );
+        assert_eq!(status(read), 200, "{name}");
     }
 }
 

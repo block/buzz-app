@@ -75,6 +75,7 @@ async fn fetch_block(
     assertion: Option<&Authorization>,
     url: &Url,
     index: u64,
+    whole_limit: usize,
 ) -> std::result::Result<Arc<Block>, Uncached> {
     let start = index * BLOCK;
     let upstream = send_media(
@@ -91,11 +92,7 @@ async fn fetch_block(
     if whole && kind.starts_with("video/") {
         return Err(Uncached::Video(Box::new(upstream)));
     }
-    let limit = if whole && kind.starts_with("image/") {
-        super::RANGED_IMAGE_MAX
-    } else {
-        super::MAX_MEDIA
-    };
+    let limit = if whole { whole_limit } else { super::MAX_MEDIA };
     let response = buffer_media(upstream, limit)
         .await
         .map_err(Uncached::Status)?;
@@ -133,8 +130,23 @@ pub(super) async fn read(
     end: u64,
     video_limit: u64,
 ) -> std::result::Result<tauri::http::Response<Vec<u8>>, u16> {
+    read_within(host, fi, url, start, end, video_limit, super::MAX_MEDIA).await
+}
+
+/// `read`, refusing anything other than video sent whole past `whole_limit`
+/// bytes, whatever type the upstream declares.
+pub(super) async fn read_within(
+    host: &IdentityHost,
+    fi: Option<&FederatedIdentity>,
+    url: &Url,
+    start: u64,
+    end: u64,
+    video_limit: u64,
+    whole_limit: usize,
+) -> std::result::Result<tauri::http::Response<Vec<u8>>, u16> {
     let assertion = super::evidence(host, fi, url).await.map_err(|_| 401u16)?;
-    let operation = read_inner(host, fi, assertion.as_ref(), url, start, end, video_limit);
+    let limits = (video_limit, whole_limit);
+    let operation = read_inner(host, fi, assertion.as_ref(), url, start, end, limits);
     if let (Some(fi), Some(assertion)) = (fi, assertion.as_ref()) {
         fi.during_admitted_operation(host, assertion, false, operation)
             .await
@@ -151,7 +163,7 @@ async fn read_inner(
     url: &Url,
     start: u64,
     end: u64,
-    video_limit: u64,
+    (video_limit, whole_limit): (u64, usize),
 ) -> std::result::Result<tauri::http::Response<Vec<u8>>, u16> {
     if let Some(spool) = media_spool::cached(url) {
         return media_spool::read(spool, start, end).await;
@@ -162,7 +174,7 @@ async fn read_inner(
     let (first, last) = loop {
         let index = at / BLOCK;
         let block = match slot(url, index)
-            .get_or_try_init(|| fetch_block(host, fi, assertion, url, index))
+            .get_or_try_init(|| fetch_block(host, fi, assertion, url, index, whole_limit))
             .await
         {
             Ok(block) => block.clone(),

@@ -2,8 +2,10 @@ import { assert, expect, it, vi } from "vitest";
 import { eventDto } from "./events";
 import { keypair, signed } from "./testing";
 import { createVerifiedProfileDirectory } from "./verified-profile-directory";
+import { PROFILE_CACHE_BASE } from "./budget";
 import {
   VERIFIED_PROFILE_BATCH,
+  VERIFIED_PROFILE_MAX_SYNCS,
   verifiedProfile,
   verifiedProfileAuthority,
   verifiedProfileDiscovery,
@@ -176,7 +178,7 @@ it("accepts a Relay-signed optional full name and validates it with the same nam
 function harness(
   refresh?: (signal: AbortSignal) => Promise<VerifiedProfileAuthority | null>,
   initial: VerifiedProfileAuthority | undefined = authority,
-  keep?: (subject: string) => boolean,
+  observed?: (subject: string) => boolean,
   kept?: (subject: string) => boolean,
 ) {
   const subscriptions: {
@@ -204,7 +206,7 @@ function harness(
     },
     changed,
     refresh,
-    keep,
+    observed,
     kept,
   );
   return { directory, subscriptions, changed };
@@ -1192,6 +1194,59 @@ it("gives a full page of new subjects its own batch, leaving partial batches liv
     expect(
       h.subscriptions.filter((item) => item.subjects.includes(alice.pubkey)),
     ).toHaveLength(1);
+    // The first wave evicted keys[0] from Alice's batch, which stays live.
+    // Back in a full page, keys[0] gets a fresh batch that answers first.
+    const moved = keys[0] as string;
+    const stale = h.subscriptions[0];
+    assert(stale);
+    expect(stale.subjects).toContain(moved);
+    h.directory.ensure([
+      moved,
+      ...Array.from({ length: 127 }, (_, index) =>
+        (keys.length + index).toString(16).padStart(64, "0"),
+      ),
+    ]);
+    await Promise.resolve();
+    const fresh = h.subscriptions.at(-1);
+    assert(fresh);
+    expect(fresh.subjects).toContain(moved);
+    fresh.sink.event(projection(10, moved, [], "Zed", "zed"));
+    fresh.sink.eose();
+    // The old batch's late answer and its failure leave keys[0] alone.
+    stale.sink.eose();
+    stale.sink.closed("error: closed");
+    expect(h.directory.snapshot().get(moved)).toMatchObject({
+      displayName: "Zed",
+      status: "checked",
+    });
+  } finally {
+    h.directory.dispose();
+  }
+});
+
+it("keeps live syncs within the pool after a large shrink", async () => {
+  const keys = Array.from({ length: 10_240 + 8 * 128 }, (_, index) =>
+    index.toString(16).padStart(64, "0"),
+  );
+  // One protected subject per batch keeps every old batch live after the shrink.
+  const h = harness(
+    undefined,
+    authority,
+    undefined,
+    (subject) => keys.indexOf(subject) % 128 === 0,
+  );
+  const live = () => h.subscriptions.filter((item) => !item.stopped).length;
+  try {
+    h.directory.resize(10_240);
+    h.directory.ensure(keys.slice(0, 10_240));
+    await Promise.resolve();
+    h.directory.resize(PROFILE_CACHE_BASE);
+    await Promise.resolve();
+    for (let start = 10_240; start < keys.length; start += 128) {
+      h.directory.ensure(keys.slice(start, start + 128));
+      await Promise.resolve();
+      expect(live()).toBeLessThanOrEqual(VERIFIED_PROFILE_MAX_SYNCS);
+    }
   } finally {
     h.directory.dispose();
   }

@@ -29,16 +29,16 @@ export function createVerifiedProfileDirectory(
     signal: AbortSignal,
   ) => Promise<VerifiedProfileAuthority | null>,
   /** Identities a view shows now; evicted last. */
-  keep?: (subject: string) => boolean,
+  observed?: (subject: string) => boolean,
   /** Identities the owner protects without a view, such as DM partners:
-   * evicted after unprotected ones and saved first by `heads`. */
+   * evicted before observed ones and saved first by `heads`. */
   kept?: (subject: string) => boolean,
 ) {
   let limit = PROFILE_CACHE_BASE;
   const heads = new ByteLru<RelayEvent>(
     limit,
     limit * PROFILE_ENTRY_BYTES,
-    (subject) => !!keep?.(subject) || !!kept?.(subject),
+    observed,
   );
   // Least recently ensured first.
   const wanted = new Set<string>();
@@ -196,7 +196,8 @@ export function createVerifiedProfileDirectory(
       const wasPending = batch.pending();
       batch.stop();
       batches.delete(batch);
-      for (const subject of chunk) checked.delete(subject);
+      // A subject evicted since may be live on another batch now.
+      for (const subject of batch.subjects) checked.delete(subject);
       changed(wasPending);
       // No hot retry loop. A later ensure or connection recovery restarts it.
     };
@@ -237,7 +238,7 @@ export function createVerifiedProfileDirectory(
             // A full response with missing subjects may be truncated. It is
             // never evidence that an omitted key has no current projection.
             const complete = count < chunk.length || seen.size === chunk.length;
-            for (const subject of chunk) {
+            for (const subject of batch.subjects) {
               const had = checked.has(subject);
               if (wanted.has(subject) && (seen.has(subject) || complete)) {
                 checked.add(subject);
@@ -342,8 +343,8 @@ export function createVerifiedProfileDirectory(
     const gone = new Set<string>();
     const tiers = protect
       ? [
-          (subject: string) => !keep?.(subject) && !kept?.(subject),
-          (subject: string) => !keep?.(subject),
+          (subject: string) => !observed?.(subject) && !kept?.(subject),
+          (subject: string) => !observed?.(subject),
           () => true,
         ]
       : [() => true];
@@ -413,16 +414,15 @@ export function createVerifiedProfileDirectory(
     holds: (subject: string) => enabled && !!heads.peek(subject),
     /** Up to `count` held heads, least valued first, for the device mirror:
      * protected identities last, the rest by least recent ensure. */
-    heads: (count: number) =>
-      [
-        ...[...wanted.keys()].filter((subject) => !kept?.(subject)),
-        ...[...wanted.keys()].filter((subject) => kept?.(subject)),
-      ]
-        .flatMap((subject) => {
-          const event = heads.peek(subject);
-          return event ? [event] : [];
-        })
-        .slice(-count),
+    heads(count: number) {
+      const rest: RelayEvent[] = [];
+      const protectedHeads: RelayEvent[] = [];
+      for (const subject of wanted) {
+        const event = heads.peek(subject);
+        if (event) (kept?.(subject) ? protectedHeads : rest).push(event);
+      }
+      return [...rest, ...protectedHeads].slice(-count);
+    },
     /** Heads an earlier session saved, shown as cached until a sync answers.
      * Restored subjects are the least recently ensured. A subject a sync has
      * already answered keeps that answer, even after a disconnect, so a

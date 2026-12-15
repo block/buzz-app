@@ -88,8 +88,12 @@ function setup(restored?: {
       ].filter((e) => filters.some((f) => matchesEvent(e, f)));
     },
   );
+  let holdPublish = false;
+  const publishes: (() => void)[] = [];
   const publish = vi.fn(async (_event: RelayEvent) => {
     if (loseAck) throw new Error("ACK connection lost");
+    if (holdPublish)
+      await new Promise<void>((resolve) => publishes.push(resolve));
   });
   const sign = vi.fn(async (template: EventTemplate) =>
     signed(viewer, template),
@@ -175,6 +179,15 @@ function setup(restored?: {
       members = [viewer.pubkey];
       time++;
     },
+    removeViewer() {
+      members = [agent.pubkey];
+      time++;
+    },
+    /** The relay stops answering publishes; `publishes` releases them. */
+    holdPublish() {
+      holdPublish = true;
+    },
+    publishes,
     failMetadata() {
       failMetadata = true;
     },
@@ -646,17 +659,59 @@ it("a waiting send outlasts a dropped stream and publishes once it returns", asy
   expect(h.publish).toHaveBeenCalledTimes(1);
   expect(h.publish.mock.calls[0]?.[0]).toMatchObject({ id });
 });
-it("a waiting send is refused, not published, when the relay answers that its recipient left", async () => {
+it.each(["recipient", "sender"] as const)(
+  "a waiting send is refused, not published, when the relay answers that its %s left",
+  async (who) => {
+    const h = setup();
+    await established(h);
+    h.holdPreflight();
+    const id = waitingSend(h);
+    await vi.advanceTimersByTimeAsync(11_000);
+    if (who === "recipient") h.removeAgent();
+    else h.removeViewer();
+    h.releasePreflights();
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(h.publish).not.toHaveBeenCalled();
+    expect(entry(h, id)).toMatchObject({ delivery: "failed", refused: true });
+  },
+);
+it("a waiting send leaves a free slot to a queued ordinary message", async () => {
+  const h = setup();
+  await established(h);
+  h.holdPublish();
+  for (const text of ["one", "two", "three"])
+    h.session.messages.send("c", text);
+  await vi.advanceTimersByTimeAsync(0);
+  const id = waitingSend(h);
+  h.session.messages.send("c", "four");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.publish).toHaveBeenCalledTimes(3);
+  h.publishes.shift()?.();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.publish.mock.calls.map(([event]) => event.content)).toEqual([
+    "one",
+    "two",
+    "three",
+    "four",
+  ]);
+  for (const release of h.publishes.splice(0)) release();
+  await vi.advanceTimersByTimeAsync(0);
+  h.publishes.shift()?.();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(
+    h.publish.mock.calls.filter(([event]) => event.id === id),
+  ).toHaveLength(1);
+});
+it("a waiting send fails, unpublished, once the relay would refuse it as too old", async () => {
   const h = setup();
   await established(h);
   h.holdPreflight();
   const id = waitingSend(h);
-  await vi.advanceTimersByTimeAsync(11_000);
-  h.removeAgent();
+  await vi.advanceTimersByTimeAsync(16 * 60_000);
+  expect(entry(h, id)).toMatchObject({ delivery: "failed", refused: true });
   h.releasePreflights();
   await vi.advanceTimersByTimeAsync(40_000);
   expect(h.publish).not.toHaveBeenCalled();
-  expect(entry(h, id)).toMatchObject({ delivery: "failed", refused: true });
 });
 it("a waiting send fails at once when this device cannot tell its recipient is a member", async () => {
   const h = setup();

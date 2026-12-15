@@ -121,8 +121,10 @@ export interface Outbox {
    * addresses are still members, the event stays `sending` and the checks
    * repeat with backoff. It fails only on a definite answer: a refusal, a
    * check that this device can fail on its own, a false `active`, or a
-   * dismissal, which ends the wait. The wait uses no delivery slot and no
-   * deadline; the attempt's deadline starts when the event is published.
+   * dismissal, which ends the wait, or 15 minutes after it was queued, when
+   * the relay would refuse the event as too old. The wait uses no delivery
+   * slot and no deadline; the attempt's deadline starts when the event is
+   * published, after queued ordinary sends have had the free slots.
    * The checks themselves are the ones `send` runs. Restored after reload,
    * the entry waits again on `retry`. Older hosts omit this method. */
   sendWaiting?(
@@ -436,8 +438,14 @@ export function createOutbox(
   function nextSlot() {
     return new Promise<void>((resolve) => slotWaiters.add(resolve));
   }
+  /** Waiting sends that found every slot taken. */
+  const waitingTurns = new Set<() => void>();
+  function waitingTurn() {
+    return new Promise<void>((resolve) => waitingTurns.add(resolve));
+  }
   /** Offers free slots to released holds before queued deliveries; each
-   * released hold pumps again when it ends. */
+   * released hold pumps again when it ends. Waiting sends come last, so they
+   * never take a slot a queued delivery could use. */
   function pumpDeliveries() {
     if (closed) return;
     if (slotWaiters.size) {
@@ -449,6 +457,10 @@ export function createOutbox(
     }
     for (const queued of snapshot)
       if (queued.delivery === "sending") void deliver(queued.event.id);
+    for (const resolve of [...waitingTurns]) {
+      waitingTurns.delete(resolve);
+      resolve();
+    }
   }
   let closed = false;
   let confirmedInvalidated = false;
@@ -929,17 +941,25 @@ export function createOutbox(
             )
           : undefined;
       const receipt = await answered(async () => {
-        let check = await prepare();
-        if (waits) {
-          let queued = false;
-          while (inflight() >= 3) {
-            queued = true;
-            await Promise.race([nextSlot(), aborted]);
-          }
-          delete attempt.held;
-          // The answer aged in the queue, so ask again with the slot in hand.
-          if (queued) check = await prepare();
+        let check: Awaited<ReturnType<typeof prepare>>;
+        for (;;) {
+          while (waits && inflight() >= 3)
+            await Promise.race([waitingTurn(), aborted]);
+          // The relay refuses an event this old, and nothing sent it before,
+          // so waiting longer cannot deliver it.
+          if (
+            waits &&
+            attempt.previousDelivery === "failed" &&
+            signed.created_at < Math.floor(Date.now() / 1000) - 15 * 60
+          )
+            throw new PublishRejected(OLD_EVENT_NOT_FOUND);
+          check = await prepare();
+          // A waiting send asks without a slot and takes one only if it is
+          // free the moment the answer arrives, so the answer is never stale
+          // and an idle wait never holds a slot.
+          if (!waits || inflight() < 3) break;
         }
+        if (waits) delete attempt.held;
         // Preparation cannot make delivery uncertain. Only entering the actual
         // transport publisher crosses that boundary, including for signed retries.
         if (closed || !find(id)) throw abortError();

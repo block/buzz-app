@@ -2852,6 +2852,7 @@ async fn an_image_checked_by_range_is_saved_and_loaded_without_a_second_download
         channel: Some("c".into()),
         range,
         cacheable: true,
+        original: None,
     };
     // A head probe holds part of the image, so nothing is saved yet.
     let head = serve_media_request(&cache, &host, None, request(Some((0, 29))))

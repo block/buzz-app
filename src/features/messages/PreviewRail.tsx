@@ -74,6 +74,9 @@ function railLabel(large: boolean, items: readonly RailItem[]) {
   return large ? `Large ${what}` : what.charAt(0).toUpperCase() + what.slice(1);
 }
 
+const holdsAttachments = (items: readonly RailItem[]) =>
+  items.some(({ kind }) => kind === "attachment");
+
 /** Whether a card's wrapper holds anything but hidden elements. */
 function draws(card: Element) {
   return [...card.childNodes].some((node) =>
@@ -238,6 +241,7 @@ const mediaHandlers = (
 function LargeRail({
   rail,
   drawn,
+  listed,
   label,
   sent,
   align,
@@ -247,6 +251,7 @@ function LargeRail({
 }: RowProps & {
   rail(node: HTMLDivElement): () => void;
   drawn: boolean;
+  listed: boolean;
   label: string;
   children: ReactNode;
 }) {
@@ -259,6 +264,7 @@ function LargeRail({
       aria-label={label}
       data-large-rail=""
       data-drawn={drawn ? "" : undefined}
+      data-message-attachments={listed ? true : undefined}
       data-sent={sent ? "" : undefined}
       data-align={align}
       {...(brief ? { [briefOf]: brief } : {})}
@@ -381,7 +387,9 @@ export function PreviewRail({
         ref={smallRail}
         className={`${styles.rail} ${styles.previews}`}
         role="group"
-        aria-label={railLabel(false, smallItems)}
+        // An empty small rail stays as the focus fallback, named for what the
+        // message holds.
+        aria-label={railLabel(false, smallItems.length ? smallItems : ordered)}
         tabIndex={-1}
         data-link-previews={
           ordered.some(({ kind }) => kind === "link") ? "" : undefined
@@ -389,7 +397,11 @@ export function PreviewRail({
         data-drawn={anyDrawn(smallItems) ? "" : undefined}
         data-sent={sent ? "" : undefined}
         data-align={align}
-        data-message-attachments={listed ? true : undefined}
+        // Only a rail that holds attachments is the list, so the action bar
+        // finds a large card when the small rail holds none.
+        data-message-attachments={
+          listed && holdsAttachments(smallItems) ? true : undefined
+        }
         {...(briefed ? { [briefOf]: briefed } : {})}
         {...mediaHandlers(onMedia)}
       >
@@ -400,6 +412,7 @@ export function PreviewRail({
           {...row}
           rail={largeRail}
           drawn={anyDrawn(largeItems)}
+          listed={!!listed && holdsAttachments(largeItems)}
           label={railLabel(true, largeItems)}
         >
           {largeItems.map(card)}

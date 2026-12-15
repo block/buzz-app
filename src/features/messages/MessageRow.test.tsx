@@ -4065,6 +4065,72 @@ it("draws a plugin's large file card in the large rail, ahead of large link card
   ).toBe("skim small");
 });
 
+it("reveals message actions over a captionless message's only card when it draws large, and names the empty small rail for it", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  vi.stubGlobal("matchMedia", () => ({
+    matches: true,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+  // Stable snapshots: useSyncExternalStore re-renders on every new array.
+  const nothing: never[] = [];
+  const none = { snapshot: () => nothing, subscribe: () => () => {} };
+  const reader = {
+    id: "reader",
+    title: "reader",
+    key: "reader",
+    pluginId: "reader",
+    revision: "1",
+    matches: () => true,
+    rail: true,
+    sizes: () => ({ large: { aspect: 1 } }),
+    component: ({ size }: { size?: string }) => <span>reader {size}</span>,
+  };
+  const readers = [reader];
+  const { container } = renderDom(
+    <MessageRow
+      row={{
+        ...row,
+        content: "",
+        attachments: [{ kind: "file", url: "https://files.test/notes.md" }],
+      }}
+      extensions={
+        {
+          linkPreviews: none,
+          attachments: { snapshot: () => readers, subscribe: () => () => {} },
+          inline: none,
+          links: none,
+        } as never
+      }
+      profile={undefined}
+      media={(url) => url}
+      onOpenLink={() => false}
+      onOpenMediaReview={() => {}}
+      day={false}
+      retry={undefined}
+    />,
+  );
+  expect(
+    screen.getByRole("group", { name: "Attachments" }),
+  ).toBeEmptyDOMElement();
+  const card = screen.getByText("reader large");
+  const message = container.firstElementChild as HTMLElement;
+  fireEvent.pointerEnter(message);
+  fireEvent.pointerOver(card, { relatedTarget: message });
+  await waitFor(() =>
+    expect(container.querySelector("[data-actions-revealed]")).not.toBeNull(),
+  );
+  expect(
+    screen.getByRole("button", { name: "More message actions", hidden: true }),
+  ).toBeInTheDocument();
+});
+
 it("keeps the image runs a file splits, moves the file to the rail, and counts unavailable images but not unsafe URLs", () => {
   const html = renderToStaticMarkup(
     <MessageRow

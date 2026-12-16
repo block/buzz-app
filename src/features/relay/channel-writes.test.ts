@@ -5,6 +5,7 @@ import { createChannelWrites } from "./channel-writes";
 import type { Outbox, OutgoingEvent } from "./outbox";
 import type { ChannelQueries, ChannelSummary } from "./contracts";
 import {
+  hostSigner,
   keypair,
   message,
   metadata,
@@ -15,7 +16,7 @@ import {
 } from "./testing";
 import { createRelaySession } from "./session";
 import { PublishRejected } from "./outbox";
-import { acceptPublish } from "./transport";
+import { acceptPublish, connectSignedTransport } from "./transport";
 import { canAddMembers } from "../channel-members/members";
 import type { ReadFilter, RelayEvent } from "./events";
 import type { LiveCallbacks } from "./live";
@@ -1880,22 +1881,26 @@ describe("strong roster reads", () => {
   const { id, viewer, before } = listedChannel();
   const other = "22222222-2222-4222-8222-222222222222";
   const relay = keypair();
+  const isStrongRosterRead = (filter: ReadFilter) =>
+    filter.consistency === "strong" &&
+    filter.kinds?.includes(39002) &&
+    !!filter["#d"]?.length;
   /** A service whose roster reads wait for the test, logged in order with
    * the calls that ask for them. */
   function held() {
     const test = setup(true, before, undefined, relay.pubkey);
     const log: string[] = [];
     const reads: {
-      id: string;
+      ids: readonly string[];
       resolve: (events: RelayEvent[]) => void;
       reject: (error: Error) => void;
     }[] = [];
     test.reader.read.mockImplementation(
       (filters) =>
         new Promise<RelayEvent[]>((resolve, reject) => {
-          const channelId = filters[0]?.["#d"]?.[0];
-          assert(channelId);
-          reads.push({ id: channelId, resolve, reject });
+          const ids = filters[0]?.["#d"] ?? [];
+          assert(ids.length);
+          reads.push({ ids, resolve, reject });
           log.push(`read ${reads.length}`);
         }),
     );
@@ -1917,12 +1922,20 @@ describe("strong roster reads", () => {
       test.setList({
         status: "ready",
         channels: [
-          ...test.channels.list().channels.filter(({ id }) => id !== read.id),
-          { id: read.id, name: `read ${n}`, members },
+          ...test.channels
+            .list()
+            .channels.filter(({ id }) => !read.ids.includes(id)),
+          ...read.ids.map((id) => ({
+            id,
+            name: `read ${n}`,
+            members,
+          })),
         ],
       });
-      const events = [metadata(relay, read.id, `read ${n}`)];
-      if (members.length) events.push(roster(relay, read.id, members));
+      const events = read.ids.flatMap((id) => [
+        metadata(relay, id, `read ${n}`),
+        ...(members.length ? [roster(relay, id, members)] : []),
+      ]);
       read.resolve(events);
       await flush();
     };
@@ -1967,19 +1980,188 @@ describe("strong roster reads", () => {
     await expect(idle).resolves.toBe("read 4");
   });
 
+  it("gives late callers the signed role downgrade and rejects a missing roster per channel", async () => {
+    const key = keypair();
+    const wire = scriptedTransport(key.pubkey, relay.pubkey);
+    const readChannels = [id, other];
+    const records = (role: string, time: number) =>
+      readChannels.flatMap((channelId) => [
+        metadata(relay, channelId, "Channel", time, [["private"]]),
+        signed(relay, {
+          kind: 39002,
+          content: "",
+          created_at: time,
+          tags: [
+            ["d", channelId],
+            ["p", key.pubkey, "", role],
+          ],
+        }),
+      ]);
+    const saved = records("member", 9);
+    const owner = createRelaySession({
+      ...wire.transport,
+      async query(filters, signal) {
+        if (filters.some(isStrongRosterRead))
+          return wire.transport.query(filters, signal);
+        return filters.flatMap((filter) =>
+          saved
+            .filter((event) => matchesEvent(event, filter))
+            .slice(0, filter.limit),
+        );
+      },
+      writer: {
+        kinds: [9007],
+        sign: async (template) => signed(key, template),
+        publish: async () => {},
+      },
+    });
+    const reads = () =>
+      wire.pending.filter(({ filters }) => filters.some(isStrongRosterRead));
+    const { channels, channelWrites } = owner.session;
+    const refresh = () =>
+      Promise.all(
+        readChannels.map((id) => channelWrites.refreshMembership(id)),
+      );
+
+    try {
+      channels.ensureList();
+      await vi.waitFor(() => expect(channels.list().status).toBe("ready"));
+      const initial = refresh();
+      void initial.catch(() => {});
+      await flush();
+      expect(reads()).toHaveLength(1);
+      const late = refresh();
+      void late.catch(() => {});
+      await flush();
+      expect(reads()).toHaveLength(1);
+      reads()[0]?.respond(records("member", 10));
+      expect((await initial).map(({ viewerRole }) => viewerRole)).toEqual([
+        "member",
+        "member",
+      ]);
+
+      await flush();
+      expect(reads()).toHaveLength(2);
+      reads()[1]?.respond(records("guest", 11));
+      for (const channel of await late)
+        expect(channel).toMatchObject({ viewerRole: "guest", readOnly: true });
+
+      const latest = Promise.allSettled(
+        readChannels.map((id) => channelWrites.refreshMembership(id)),
+      );
+      await flush();
+      expect(reads()).toHaveLength(3);
+      // The relay can return metadata without a roster for one channel.
+      reads()[2]?.respond(records("guest", 11).slice(0, 3));
+      expect(await latest).toMatchObject([
+        { status: "fulfilled", value: { id, viewerRole: "guest" } },
+        {
+          status: "rejected",
+          reason: expect.objectContaining({
+            message: "Could not refresh channel membership. Retry to continue.",
+          }),
+        },
+      ]);
+    } finally {
+      owner.dispose();
+    }
+  });
+
+  it("shares one batched read among callers that ask before it starts", async () => {
+    const { call, end, reads } = held();
+    const first = call("A");
+    const same = call("B");
+    const independent = call("C", other);
+    await flush();
+    expect(reads.map(({ ids }) => ids)).toEqual([[id, other]]);
+    await end(1);
+    await expect(Promise.all([first, same, independent])).resolves.toEqual([
+      "read 1",
+      "read 1",
+      "read 1",
+    ]);
+  });
+
   it("reads a second channel while the first channel is waiting", async () => {
     const { call, end, reads } = held();
     const first = call("A");
+    await flush();
     const waiting = call("B");
     const independent = call("C", other);
     await flush();
-    expect(reads.map(({ id }) => id)).toEqual([id, other]);
+    expect(reads.map(({ ids }) => ids)).toEqual([[id], [other]]);
     await end(2);
     await expect(independent).resolves.toBe("read 2");
     await end(1);
     await expect(first).resolves.toBe("read 1");
     await end(3);
     await expect(waiting).resolves.toBe("read 3");
+  });
+
+  it("sends two strong relay requests per wave of checks across 40 channels", async () => {
+    const key = keypair();
+    const ids = Array.from(
+      { length: 40 },
+      (_, n) => `${String(n).padStart(8, "0")}-2222-4222-8222-222222222222`,
+    );
+    const events = ids.flatMap((id) => [
+      metadata(relay, id, id),
+      roster(relay, id, [key.pubkey]),
+    ]);
+    const reads: ReadFilter[][] = [];
+    const { subscribe: _subscribe, ...transport } =
+      await connectSignedTransport(
+        hostSigner(key, async (url, body) => {
+          expect(url).toBe("https://roster.example.org/query");
+          const filters = JSON.parse(body) as ReadFilter[];
+          if (filters.some(isStrongRosterRead)) reads.push(filters);
+          return Response.json(
+            filters.flatMap((filter) =>
+              events
+                .filter((event) => matchesEvent(event, filter))
+                .slice(0, filter.limit),
+            ),
+          );
+        }),
+        "https://roster.example.org",
+        relay.pubkey,
+      );
+    assert(transport.writer);
+    const owner = createRelaySession({
+      ...transport,
+      writer: {
+        ...transport.writer,
+        kinds: [9007],
+      },
+    });
+    try {
+      const { channels, channelWrites } = owner.session;
+      channels.ensureList();
+      await vi.waitFor(() => expect(channels.list().status).toBe("ready"));
+      const publication = async (id: string) => {
+        for (let check = 0; check < 4; check++) {
+          const channel = await channelWrites.refreshMembership(id);
+          expect(channel).toMatchObject({ id, members: [key.pubkey] });
+        }
+      };
+      await Promise.all([...ids, ...ids].map(publication));
+      expect(reads).toHaveLength(8);
+      for (const filters of reads) {
+        expect(filters).toHaveLength(2);
+        const channels = filters[0]?.["#d"];
+        assert(channels);
+        expect(channels.length).toBeLessThanOrEqual(32);
+        for (const filter of filters)
+          expect(filter).toMatchObject({
+            authors: [relay.pubkey],
+            "#d": channels,
+            limit: channels.length,
+            consistency: "strong",
+          });
+      }
+    } finally {
+      owner.dispose();
+    }
   });
 
   it("does not serve a caller from a read that started before it asked", async () => {
@@ -2080,7 +2262,7 @@ describe("strong roster reads", () => {
   });
 
   it.each(["cache clear", "live disconnect", "access revocation", "dispose"])(
-    "cancels running and queued roster reads on %s",
+    "cancels running, queued and unsent roster reads on %s",
     async (reset) => {
       const key = keypair();
       const wire = scriptedTransport(key.pubkey, relay.pubkey);
@@ -2101,7 +2283,8 @@ describe("strong roster reads", () => {
         wire.pending.filter(({ filters }) =>
           filters.some(
             (filter) =>
-              filter.kinds?.includes(39002) && filter["#d"]?.includes(id),
+              filter.kinds?.includes(39002) &&
+              filter["#d"]?.some((value) => value === id || value === other),
           ),
         );
       try {
@@ -2119,6 +2302,11 @@ describe("strong roster reads", () => {
         });
         await flush();
         expect(exactReads()).toHaveLength(1);
+        const unsent = owner.session.channelWrites.refreshMembership(other);
+        const unsentCancelled = expect(unsent).rejects.toMatchObject({
+          name: "AbortError",
+        });
+        await Promise.resolve(); // The caller has joined a batch that has yet to start.
         switch (reset) {
           case "cache clear":
             await owner.clearCache();
@@ -2136,7 +2324,7 @@ describe("strong roster reads", () => {
         await flush();
         expect(exactReads()).toHaveLength(1);
         expect(exactReads()[0]?.signal?.aborted).toBe(true);
-        await Promise.all([initialCancelled, queuedCancelled]);
+        await Promise.all([initialCancelled, queuedCancelled, unsentCancelled]);
       } finally {
         owner.dispose();
       }

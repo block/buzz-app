@@ -102,6 +102,7 @@ import {
   hasUnsentDraft,
 } from "../features/messages/draft-places";
 import { hasUnsavedAttachment } from "../features/messages/attachment-draft";
+import { backgroundSendAtRisk } from "../features/messages/background-upload";
 import { voiceCaptureActive } from "../features/messages/useVoiceCapture";
 import {
   createPluginInstallCore,
@@ -244,15 +245,20 @@ export function createServices() {
   // An automatic install also waits for queued agent work, and holds new
   // turns from starting between its last check and the restart.
   const agentRestart = agentRestartControls(agents);
-  // It also waits for a voice note being captured, or a draft's file held
-  // only in memory, which the restart would lose even with Drafts & sent on.
+  // It also waits for a voice note being captured, a send in progress, or a
+  // draft's file held only in memory, in any held community: the restart
+  // would lose them even with Drafts & sent on.
+  const sendsAtRisk = () =>
+    [relay.snapshot().session, ...communities.heldSessions()].some(
+      (session) =>
+        hasUnsavedAttachment(session) || backgroundSendAtRisk(session),
+    );
   const automaticInstalls = createAutomaticInstalls(
     updates,
     {
       ...installGuards,
       agentsWorking: agentRestart.hasPendingWork,
-      attachmentsAtRisk: () =>
-        voiceCaptureActive() || hasUnsavedAttachment(relay.snapshot().session),
+      attachmentsAtRisk: () => voiceCaptureActive() || sendsAtRisk(),
     },
     agentRestart,
   );

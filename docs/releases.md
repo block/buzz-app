@@ -82,9 +82,11 @@ as usual, and Buzz installs it with the same signature check and restart as
 **Install and restart**. It installs the release already downloaded; a newer
 one replaces it at the next hourly check. The install waits while a local agent
 has a turn or queued work, a call is connected, unsent drafts would have nothing
-to list them after the restart, a voice note is being recorded, an open composer
-or a saved draft holds a file that is not uploaded or not saved, or a terminal
-session is open. Unlike the daily
+to list them after the restart, a voice note is being recorded, a message with files is
+still sending, an open composer or a saved draft holds a file that is not
+uploaded or not saved, a failed send keeps files that its draft could not take
+back, or a terminal session is open. The file checks cover every community
+that holds a session, not only the open one. Unlike the daily
 install schedule, it never stops a working agent, because the restart loses work
 an agent started for a watch, timer or plugin; only turns started by a mention
 can resume. No terminal can start from the moment Buzz commits to the install

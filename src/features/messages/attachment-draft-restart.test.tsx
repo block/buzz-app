@@ -10,7 +10,13 @@ import {
   attachmentDraft,
   hasUnsavedAttachment,
   type AttachmentDraft,
+  type DraftAttachment,
 } from "./attachment-draft";
+import {
+  backgroundSendAtRisk,
+  sendInBackground,
+  useBackgroundUploads,
+} from "./background-upload";
 import { useVoiceCapture, voiceCaptureActive } from "./useVoiceCapture";
 
 // The automatic app restart waits on these module-wide reads, so this file
@@ -218,4 +224,63 @@ it("counts a voice capture until it is attached, and keeps counting when attachi
   act(() => void accept?.(recording));
   expect(voiceCaptureActive()).toBe(false);
   view.unmount();
+});
+
+it("counts a background send until it publishes, and a kept failed send until its notice goes", async () => {
+  const { session } = relay();
+  const destination = { name: "#one", link: "buzz://channel/one" };
+  const sent = (id: string): DraftAttachment => ({
+    id,
+    file: note(),
+    status: "ready",
+    uploaded: descriptor,
+  });
+  let publish: (() => void) | undefined;
+  act(() =>
+    sendInBackground(
+      session,
+      "one",
+      "one",
+      destination,
+      [sent("published")],
+      () =>
+        new Promise<void>((resolve) => {
+          publish = resolve;
+        }),
+      () => true,
+    ),
+  );
+  expect(backgroundSendAtRisk(session)).toBe(true);
+  await waitFor(() => expect(publish).toBeDefined());
+  expect(backgroundSendAtRisk(session)).toBe(true);
+  await act(async () => publish?.());
+  await waitFor(() => expect(backgroundSendAtRisk(session)).toBe(false));
+
+  // The publish fails and the draft cannot take the files back, so only the
+  // recovery notice still reaches them.
+  const queue = renderHook(() => useBackgroundUploads(session));
+  const recover = vi.fn(() => false);
+  act(() =>
+    sendInBackground(
+      session,
+      "one",
+      "one",
+      destination,
+      [sent("kept")],
+      () => Promise.reject(new Error("relay down")),
+      recover,
+    ),
+  );
+  await waitFor(() => expect(queue.result.current.uploading).toBe(false));
+  expect(recover).toHaveBeenCalledOnce();
+  expect(backgroundSendAtRisk(session)).toBe(true);
+
+  // A failed retry keeps it counted; a retry that restores the files ends it.
+  const kept = () => queue.result.current.notices.find((n) => n.retry);
+  act(() => kept()?.retry?.());
+  expect(backgroundSendAtRisk(session)).toBe(true);
+  recover.mockReturnValue(true);
+  act(() => kept()?.retry?.());
+  expect(backgroundSendAtRisk(session)).toBe(false);
+  queue.unmount();
 });

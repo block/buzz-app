@@ -338,7 +338,7 @@ test("the app runtime exposes ready bundled pages and removes them on disable", 
     // Conversation presentation is host-owned in Appearance, not a second plugin page.
     assert.equal(services.settingsCards.has("buzz.channels/messages"), false);
     await vi.waitFor(() =>
-      assert.equal(services.conversation.tools.snapshot().length, 4),
+      assert.equal(services.conversation.tools.snapshot().length, 5),
     );
     assert.deepEqual(
       services.conversation.attachments
@@ -378,6 +378,7 @@ test("the app runtime exposes ready bundled pages and removes them on disable", 
     const tools = services.conversation.tools.snapshot();
     const inline = services.conversation.inline.snapshot();
     assert.deepEqual(tools.map((tool) => tool.pluginId).sort(), [
+      "buzz.channels",
       "buzz.emoji",
       "buzz.mentions",
       "buzz.repos",

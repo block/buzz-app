@@ -1,3 +1,4 @@
+import { registerChatActions } from "./chat-actions";
 import type { SidebarContextProps } from "../../features/sidebar/contracts";
 import { useSyncExternalStore } from "react";
 import { MessagesSidebar } from "./MessagesSidebar";
@@ -78,6 +79,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
   });
   ctx.reflect.get("sidebarSections")?.registerSource?.(soloSidebarSource);
   ctx.reflect.get("sidebarSections")?.registerSource?.(teamSidebarSource);
+  registerChatActions(ctx);
   registerCanvas(ctx);
   registerPins(ctx);
   ctx.conversation.registerCompletion({

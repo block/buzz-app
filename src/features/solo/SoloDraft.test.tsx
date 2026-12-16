@@ -335,7 +335,7 @@ it("uses restored explicit mentions, not a separate picker", async () => {
     undefined,
     false,
     undefined,
-    { admins: ["b".repeat(64)] },
+    { channelType: "stream", fromNewChat: true },
   );
   expect(test.channelWrites.addAgents).not.toHaveBeenCalled();
   expect(test.messages.send).toHaveBeenCalledWith(id, "@Outside agent Help", [
@@ -343,41 +343,36 @@ it("uses restored explicit mentions, not a separate picker", async () => {
   ]);
 });
 
-it.each([true, false])(
-  "applies verified ownership equally to workspace defaults (owned=%s)",
-  async (workspaceOwned) => {
-    const test = await projectSetup(["b".repeat(64)]);
-    const admins = workspaceOwned
-      ? ["a".repeat(64), "b".repeat(64)]
-      : ["a".repeat(64)];
-    vi.mocked(ownedSoloAgents).mockResolvedValueOnce(new Set(admins));
-    writeView(
-      "test",
-      "solo:project:work:new-draft",
-      taggedDraft("Use the workspace"),
-    );
-    render(
-      <SoloDraft
-        session={test.session}
-        scope="test"
-        projectId="work"
-        onStarted={vi.fn()}
-      />,
-    );
-    await userEvent.click(screen.getByRole("button", { name: "Send message" }));
-    await waitFor(() => expect(test.messages.send).toHaveBeenCalledOnce());
-    expect(test.channelWrites.start.mock.calls[0]?.[2]).toEqual([
-      "a".repeat(64),
-      "b".repeat(64),
-    ]);
-    expect(startOptions(test)).toMatchObject({ admins });
-    expect(test.messages.send.mock.calls[0]?.[2]).toEqual(["a".repeat(64)]);
-  },
-);
+it("includes workspace agents as members without granting Admin", async () => {
+  const test = await projectSetup(["b".repeat(64)]);
+  writeView(
+    "test",
+    "solo:project:work:new-draft",
+    taggedDraft("Use the workspace"),
+  );
+  render(
+    <SoloDraft
+      session={test.session}
+      scope="test"
+      projectId="work"
+      onStarted={vi.fn()}
+    />,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() => expect(test.messages.send).toHaveBeenCalledOnce());
+  expect(test.channelWrites.start.mock.calls[0]?.[2]).toEqual([
+    "a".repeat(64),
+    "b".repeat(64),
+  ]);
+  expect(startOptions(test)).toEqual({
+    channelType: "stream",
+    fromNewChat: true,
+  });
+  expect(test.messages.send.mock.calls[0]?.[2]).toEqual(["a".repeat(64)]);
+});
 
 it("sends to a shared opening agent without requesting Admin", async () => {
   const test = setup();
-  vi.mocked(ownedSoloAgents).mockResolvedValueOnce(new Set());
   writeView(
     "test",
     "solo:new-draft",
@@ -386,7 +381,10 @@ it("sends to a shared opening agent without requesting Admin", async () => {
   render(<SoloDraft session={test.session} scope="test" onStarted={vi.fn()} />);
   await userEvent.click(screen.getByRole("button", { name: "Send message" }));
   await waitFor(() => expect(test.messages.send).toHaveBeenCalledOnce());
-  expect(startOptions(test)).toMatchObject({ admins: [] });
+  expect(startOptions(test)).toEqual({
+    channelType: "stream",
+    fromNewChat: true,
+  });
   expect(test.messages.send.mock.calls[0]?.[2]).toEqual(["b".repeat(64)]);
 });
 type User = ReturnType<typeof userEvent.setup>;
@@ -534,7 +532,7 @@ it("a refused start gives its prompt, files and settings back to a blank New cha
     undefined,
     true,
     undefined,
-    { admins: ["a".repeat(64)] },
+    { channelType: "stream", fromNewChat: true },
   );
   expect(test.messages.send).toHaveBeenLastCalledWith(
     retry,
@@ -1061,7 +1059,7 @@ it("keeps the chosen agent through draft remount, first send, refused-start reco
     undefined,
     false,
     undefined,
-    { admins: ["b".repeat(64)] },
+    { channelType: "stream", fromNewChat: true },
   );
   expect(test.messages.send).toHaveBeenLastCalledWith(retry, "Hello", [
     "b".repeat(64),
@@ -1575,7 +1573,7 @@ it.each([true, false])(
       undefined,
       false,
       undefined,
-      { admins: ["a".repeat(64)] },
+      { channelType: "stream", fromNewChat: true },
     );
     expect(test.messages.send).toHaveBeenCalledWith(
       id,
@@ -2593,7 +2591,7 @@ it.each([false, true])(
       channels: [] as {
         id: string;
         name: string;
-        channelType: "solo";
+        channelType: "stream";
         creator: string;
         members: string[];
       }[],
@@ -2611,7 +2609,7 @@ it.each([false, true])(
               .map(({ event }) => ({
                 id: event.tags.find(([key]) => key === "h")?.[1] ?? "",
                 name: "Chosen title",
-                channelType: "solo",
+                channelType: "stream",
                 creator: viewer.pubkey,
                 members: [viewer.pubkey],
               })),
@@ -2689,7 +2687,9 @@ it.each([false, true])(
         "name",
         explicit ? "Chosen title" : "Original #design prompt",
       ]);
-      expect(created?.tags).toContainEqual(["t", SOLO_LABEL]);
+      expect(created?.tags).toContainEqual(["channel_type", "stream"]);
+      expect(created?.tags).toContainEqual(["visibility", "private"]);
+      expect(created?.tags).not.toContainEqual(["t", SOLO_LABEL]);
       expect(created?.tags.some(([key]) => key === "about")).toBe(false);
       expect(created?.tags).toContainEqual(["ttl", "600"]);
       expect(publish.mock.calls.map(([event]) => event.kind)).toEqual([
@@ -2772,7 +2772,8 @@ it.each(["remember", "off"])(
       expect(f.messages.send).toHaveBeenCalledOnce();
       expect(f.channelWrites.create).toHaveBeenCalledOnce();
       expect((f.channelWrites.start.mock.calls[0] as unknown[])[6]).toEqual({
-        admins: recipients.map((recipient) => recipient.pubkey),
+        channelType: "stream",
+        fromNewChat: true,
       });
       const id = started.mock.calls[0]?.[0];
       expect(readView("first-followup", `draft:${id}`, null)).toEqual({
@@ -2917,9 +2918,10 @@ it("a first message that can't go out waits in the new chat's composer with its 
   await user.click(screen.getByRole("button", { name: "Send message" }));
   await waitFor(() => expect(onStarted).toHaveBeenCalledOnce());
   const [id] = onStarted.mock.calls[0] ?? [];
-  expect(readView("test", `draft:${id}`, null)).toEqual(
-    taggedDraft("See attached"),
-  );
+  expect(readView("test", `draft:${id}`, null)).toEqual({
+    ...taggedDraft("See attached"),
+    privateReaders: [test.session.viewer, "a".repeat(64)],
+  });
   expect(
     attachmentDraft(test.session, `test:draft:${id}`, id)
       .snapshot()
@@ -3954,7 +3956,7 @@ it("shows an editable ordinary source link and sends it to the pill's default ag
     undefined,
     false,
     undefined,
-    { admins: ["a".repeat(64)] },
+    { channelType: "stream", fromNewChat: true },
   );
   expect(t.messages.send).toHaveBeenCalledWith(
     id,
@@ -4156,7 +4158,7 @@ function soloDraftWithInventory(
         undefined,
         false,
         undefined,
-        { admins: [aaron.pubkey] },
+        { channelType: "stream", fromNewChat: true },
       );
       expect(test.messages.send).toHaveBeenCalledWith(id, "@Aaron hi", [
         aaron.pubkey,
@@ -5071,22 +5073,27 @@ it("does not create when an embedded visit ends during preparation", async () =>
   const t = setup(),
     user = userEvent.setup(),
     fixture = embeddedFixture(t);
-  let finish!: (value: Set<string>) => void;
-  vi.mocked(ownedSoloAgents).mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        finish = resolve;
-      }),
-  );
+  let finish!: () => void;
+  const pending = new Promise<typeof notes>((resolve) => {
+    finish = () => resolve(notes);
+  });
+  const uploadForNewChat = vi.fn(() => pending);
+  Object.assign(t.session, { attachments: { uploadForNewChat } });
   writeView("test", "solo:new-draft", taggedDraft("Keep this"));
   const { EmbeddedNewChat } = await import("./EmbeddedNewChat");
   render(
     <EmbeddedNewChat {...fixture} extensions={withPill} onCreated={vi.fn()} />,
   );
-  await user.click(screen.getByRole("button", { name: "Send message" }));
-  await waitFor(() => expect(finish).toBeDefined());
+  await user.upload(
+    screen.getByLabelText("Choose attachments"),
+    new File(["notes"], "notes.txt", { type: "text/plain" }),
+  );
+  await waitFor(() => expect(uploadForNewChat).toHaveBeenCalledOnce());
+  const send = screen.getByRole("button", { name: "Send message" });
+  await user.click(send);
+  await waitFor(() => expect(send).toBeDisabled());
   fixture.controller.abort();
-  await act(async () => finish(new Set()));
+  await act(async () => finish());
   expect(t.channelWrites.start).not.toHaveBeenCalled();
   expect(readView("test", "solo:new-draft", null)).toMatchObject({
     text: expect.stringContaining("Keep this"),

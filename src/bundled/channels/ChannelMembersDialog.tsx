@@ -1,3 +1,7 @@
+import {
+  privateHistory,
+  rememberPrivateHistory,
+} from "../../features/solo/private-history";
 import { ChannelHeaderIdentity, memberAccess } from "./ChannelHeaderIdentity";
 import { useHeaderChannel } from "../../features/relay/listed-channel";
 import {
@@ -68,7 +72,11 @@ import {
   canAddToDirectMessage,
   canShareSoloChat,
 } from "../../features/channel-members/members";
-import { ownSolo, soloShareDisclosure } from "../../features/solo/labels";
+import {
+  currentVisibility,
+  ownSolo,
+  soloShareDisclosure,
+} from "../../features/solo/labels";
 import { soloChatLink } from "../../features/solo/share";
 import {
   canonicalPublicKey,
@@ -135,6 +143,10 @@ const accessFilterLabel = (role: MemberRole | undefined) =>
   role === undefined || role === "unknown"
     ? undefined
     : memberAccessLabel(role);
+
+const sharingLimit =
+  "You won’t be able to make this chat Public or View only, even after you remove them.";
+const invitationWarning = `They’ll be able to read the full history, including threads and Canvas. ${sharingLimit}`;
 
 const additionRoles = [
   {
@@ -629,6 +641,7 @@ export type ChannelMembersDialogProps = {
 
 /** Host navigation and visit lifetimes stay outside the plugin contract. */
 type HostChannelMembersDialogProps = ChannelMembersDialogProps & {
+  enableThreads?: (() => void) | undefined;
   agents?: Agents;
   communities?: CommunityReader | undefined;
   navigator?: Navigation | undefined;
@@ -656,6 +669,7 @@ export function ChannelMembersDialog({
   communities,
   navigator,
   signal,
+  enableThreads,
   visit = false,
 }: HostChannelMembersDialogProps) {
   const [changingMember, setChangingMember] = useState(false);
@@ -1778,15 +1792,20 @@ export function ChannelMembersDialog({
       rest > 0 ? [...shown, `${rest} more`] : shown,
     );
   };
+  const [invitation, setInvitation] = useState<{
+    people: readonly string[];
+    done?: string;
+  }>();
   // Suffix search scans the whole roster; redo it only when the keys change.
   const candidateKeyList = [...candidates.keys()].join(":");
   const keys = useMemo(
     () =>
       publicKeyLabels([
         ...members,
+        ...(invitation?.people ?? []),
         ...(candidateKeyList ? candidateKeyList.split(":") : []),
       ]),
-    [members, candidateKeyList],
+    [members, candidateKeyList, invitation],
   );
   // A naming plugin is optional: same-named rows still need a visible difference.
   const baseShownNames = useMemo(() => {
@@ -1837,6 +1856,23 @@ export function ChannelMembersDialog({
     return () => cancelAnimationFrame(frame);
   }, [memberKey, offering]);
   const [dmChoice, setDmChoice] = useState<string>();
+  const privateReader = useCallback(
+    (key: string) => {
+      if (
+        dm ||
+        memberActions ||
+        (channel && currentVisibility(channel) === "public") ||
+        key === session.viewer
+      )
+        return false;
+      const owner = session.profiles.owner?.(key) ?? ownership.owners.get(key);
+      const agent = known.get(key);
+      return owner
+        ? owner !== session.viewer
+        : !(agent?.managed || agent?.messageable);
+    },
+    [dm, memberActions, channel, session, ownership.owners, known],
+  );
   const changeMember = useCallback(
     async (change: MemberChange, signal: AbortSignal) => {
       if (
@@ -1865,6 +1901,9 @@ export function ChannelMembersDialog({
           }
           await memberActions.change(change, signal);
         } else await session.memberAdministration.run(channelId, change);
+        // The relay counts every membership, including post-only and removed members.
+        if (channel?.visibility === "private" && privateReader(change.pubkey))
+          rememberPrivateHistory(session.scope, channelId);
         return !signal.aborted;
       } catch (error) {
         if (!signal.aborted)
@@ -1881,13 +1920,24 @@ export function ChannelMembersDialog({
         }
       }
     },
-    [memberActions, session, channelId],
+    [memberActions, session, channelId, channel, privateReader],
+  );
+  const admit = useCallback(
+    async (key: string) => {
+      await session.memberAdditions.add(channelId, key);
+      if (privateReader(key)) rememberPrivateHistory(session.scope, channelId);
+    },
+    [session, channelId, privateReader],
   );
   const add = useCallback(
     async (key: string, name: string, includeHistory?: boolean) => {
       const signal = lifetime.current?.signal;
       if (!signal || memberPending || (memberActions && !memberActions.canAdd))
         return;
+      if (!includeHistory && privateReader(key)) {
+        setInvitation({ people: [key] });
+        return;
+      }
       setNotice("");
       if (memberActions) {
         // Plugin writes disable Add. Hand off before the dialog trap can queue
@@ -1937,13 +1987,15 @@ export function ChannelMembersDialog({
               signal,
             )
           : channelId;
-        if (!dm && direct)
+        if (!dm && direct) {
           await session.channelWrites.addAgents(
             channelId,
             [key],
             () => !signal.aborted,
           );
-        else if (!dm) await session.memberAdditions.add(channelId, key);
+          if (privateReader(key))
+            rememberPrivateHistory(session.scope, channelId);
+        } else if (!dm) await admit(key);
         if (!signal.aborted) {
           recordChoice(session.scope, typed, personKey(key));
           if (direct) {
@@ -2008,33 +2060,43 @@ export function ChannelMembersDialog({
       memberActions,
       memberPending,
       changeMember,
+      privateReader,
+      admit,
     ],
   );
 
   // Adds a team or retries a refused group; `done` is announced only once
   // every addition lands. Failed members share one alert and Retry per reason.
   const addAll = useCallback(
-    async (keys: readonly string[], done: string) => {
+    async (keys: readonly string[], done: string, confirmed = false) => {
       const signal = lifetime.current?.signal;
       if (!signal || memberActions || memberPending) return;
+      if (!confirmed && keys.some(privateReader)) {
+        setInvitation({ people: keys, done });
+        return;
+      }
       setNotice("");
-      const added = await Promise.allSettled(
-        keys.map((key) => session.memberAdditions.add(channelId, key)),
-      );
+      const added = await Promise.allSettled(keys.map(admit));
       if (!signal.aborted && added.every((item) => item.status === "fulfilled"))
         setNotice(done);
     },
-    [session, channelId, memberActions, memberPending],
+    [memberActions, memberPending, privateReader, admit],
   );
 
-  // Typed text highlights the first person not in the channel, so Enter adds
-  // them. Rows keep their own buttons; the highlight only marks one of them.
+  // Choosing a search result never grants access. Private readers must
+  // confirm, and the remaining rows expose their existing Add action.
   const highlight = useSearchHighlight({
     query,
     keys: offering ? visibleCandidates.map((person) => person.pubkey) : [],
     onChoose: (key) => {
-      if (!busy.has(key) && !rosterBusy && !rosterError)
-        void add(key, label(key));
+      if (busy.has(key) || rosterBusy || rosterError) return;
+      if (dm || memberActions) void add(key, label(key));
+      else if (privateReader(key)) setInvitation({ people: [key] });
+      else
+        document
+          .getElementById(highlight.rowId(key))
+          ?.querySelector<HTMLButtonElement>(`.${styles.addAction} button`)
+          ?.focus();
     },
   });
   const latestHighlight = useRef(highlight);
@@ -2383,7 +2445,7 @@ export function ChannelMembersDialog({
       />
       <span className="sr-only" role="status">
         {highlightedPerson
-          ? `${label(highlightedPerson.pubkey, highlightedPerson.name)}. Press Enter to add.`
+          ? `${label(highlightedPerson.pubkey, highlightedPerson.name)}. Press Enter to ${dm || memberActions ? "add" : "select"}.`
           : ""}
       </span>
     </div>
@@ -2394,6 +2456,8 @@ export function ChannelMembersDialog({
     ) : generalAccess ? (
       <ChannelGeneralAccess
         key={channelId}
+        privacyScope={session.scope}
+        privateHistory={privateHistory(session, channel)}
         capability={session.channelDetails}
         recovery={session.recovery}
         channelId={channelId}
@@ -2451,7 +2515,7 @@ export function ChannelMembersDialog({
             <span className="min-w-0 break-words">{selectedName}</span>
           </span>
         ) : (
-          description
+          (description ?? (!memberActions && !dm ? channel?.name : undefined))
         )
       }
       closeLabel={selection ? "Back to members" : "Close"}
@@ -2514,6 +2578,10 @@ export function ChannelMembersDialog({
               ? `${selectedName} becomes the owner of this ${place} and you'll become an admin. They can change your role, remove you or delete the ${place}. Only an owner can make you an owner again.`
               : (selectedAddition?.description ??
                 `Change access from ${memberAccessLabel(selection.expectedRole)} to ${memberAccessLabel(selection.role)}. ${selection.role === "admin" ? `Admins can manage this ${place} and its members.` : selection.role === "writer" ? `They can post in this ${place} but can't read it.` : `This changes what they can do in this ${place}.`}`)}
+            {(selection.expectedRole === "absent" ||
+              selection.expectedRole === "writer") &&
+              privateReader(selection.pubkey) &&
+              ` ${selection.role === "writer" ? sharingLimit : invitationWarning}`}
           </p>
         )
       ) : (
@@ -2622,6 +2690,28 @@ export function ChannelMembersDialog({
             data-refreshing={refreshing}
           >
             {accessControl}
+            {solo &&
+              enableThreads &&
+              !channel?.readOnly &&
+              (channel?.viewerRole === "owner" ||
+                channel?.viewerRole === "admin" ||
+                (!channel?.viewerRole && ownSolo(channel, session.viewer))) && (
+                <div className="flex items-center justify-between gap-2 px-control-inset py-2">
+                  <span className="text-caption text-subtle">
+                    Allow threaded replies or open participation.
+                  </span>
+                  <Button
+                    size="sm"
+                    disabled={memberPending || share.busy}
+                    onClick={() => {
+                      close();
+                      enableThreads();
+                    }}
+                  >
+                    Turn on threads
+                  </Button>
+                </div>
+              )}
             {!memberActions &&
               !canAdd &&
               !readOnlyAccess &&
@@ -3069,6 +3159,56 @@ export function ChannelMembersDialog({
             </>
           }
         />
+      )}
+      {invitation && (
+        <AlertDialog
+          title="Share full history?"
+          description={channel?.name}
+          onClose={() => setInvitation(undefined)}
+          initialFocus={cancelShare}
+          finalFocus={input}
+          actions={
+            <>
+              <Button
+                ref={cancelShare}
+                onClick={() => setInvitation(undefined)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="prominent"
+                disabled={
+                  memberPending ||
+                  rosterBusy ||
+                  !!rosterError ||
+                  !(canAddPeople || canAddSoloAgents) ||
+                  invitation.people.some(
+                    (key) => busy.has(key) || members.has(key),
+                  )
+                }
+                onClick={() => {
+                  const { people, done } = invitation;
+                  setInvitation(undefined);
+                  if (done) void addAll(people, done, true);
+                  else if (people[0])
+                    void add(people[0], label(people[0]), true);
+                }}
+              >
+                Share history
+              </Button>
+            </>
+          }
+        >
+          <p>{invitationWarning}</p>
+          <ul>
+            {invitation.people.map((key) => (
+              <li key={key} className="break-words">
+                {label(key, candidates.get(key)?.name ?? teamNames.get(key))} (
+                {keys.get(key) ?? key})
+              </li>
+            ))}
+          </ul>
+        </AlertDialog>
       )}
       {dmChoice && (
         <AlertDialog

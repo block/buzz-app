@@ -466,8 +466,27 @@ it("shows Public without offering Public and changes its admission to Guest", as
     "Everyone in this community will be able to read this chat’s full history and Canvas, including its workspace folders and agent instructions. People already in the chat keep their access. You won’t be able to switch back to Public here.",
   );
   expect(t.published).toEqual([]);
+  const signer = t.detailsSign.getMockImplementation();
+  if (!signer) throw new Error("Missing signer fixture");
+  let finish!: () => void;
+  const held = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  t.detailsSign.mockImplementationOnce(async (...args) => {
+    await held;
+    return signer(...args);
+  });
   await user.click(screen.getByRole("button", { name: "Change access" }));
+  const done = screen.getByRole("button", { name: "Done" });
+  try {
+    await waitFor(() => expect(done).toBeDisabled());
+    await user.keyboard("{Escape}");
+    expect(audience).toBeInTheDocument();
+  } finally {
+    finish();
+  }
   await waitFor(() => expect(audience).toBeEnabled());
+  expect(done).toBeEnabled();
   expect(audience).toHaveTextContent("View only");
   expect(t.published).toHaveLength(1);
   expect(t.published[0]).toMatchObject({ kind: 9002 });
@@ -678,7 +697,7 @@ const waitForAccess = (dialog: HTMLElement) =>
     ).toBeNull(),
   );
 
-it("adds a person at once under the chat's share rule, by Add or Enter", async () => {
+it("confirms history before adding a person by Enter or Add", async () => {
   const t = fixture();
   await t.ready();
   const user = userEvent.setup();
@@ -693,6 +712,12 @@ it("adds a person at once under the chat's share rule, by Add or Enter", async (
   await within(results).findByRole("button", { name: /^Add Aria/ });
   expect(results).not.toHaveTextContent(formatPublicKey(t.aria.pubkey) ?? "");
   await user.keyboard("{Enter}");
+  const confirm = await screen.findByRole("alertdialog");
+  expect(confirm).toHaveTextContent("Aria");
+  expect(t.published).toHaveLength(0);
+  await user.click(
+    within(confirm).getByRole("button", { name: "Share history" }),
+  );
   await waitFor(() =>
     expect(t.published.map((event) => event.kind)).toEqual([9000]),
   );
@@ -706,8 +731,11 @@ it("adds a person at once under the chat's share rule, by Add or Enter", async (
   await user.click(
     await within(dialog).findByRole("button", { name: /^Add Dev/ }),
   );
+  expect(t.members.get(source)).not.toContain(t.dev.pubkey);
+  await user.click(
+    await screen.findByRole("button", { name: "Share history" }),
+  );
   await waitFor(() => expect(t.members.get(source)).toContain(t.dev.pubkey));
-  // People are added; nothing waits for a footer Share.
   expect(within(dialog).getByRole("button", { name: "Done" })).toBeEnabled();
 });
 
@@ -1501,6 +1529,15 @@ it("distinguishes namesakes in results and adds only the chosen identity", async
     firstAdd.getAttribute("aria-label")?.match(/\((npub…\w+)\)/)?.[1],
   );
   await user.click(firstAdd);
+  const confirm = await screen.findByRole("alertdialog");
+  expect(confirm).toHaveTextContent(`Morgan (${labels.get(first.pubkey)})`);
+  expect(confirm).not.toHaveTextContent(
+    `Morgan (${labels.get(second.pubkey)})`,
+  );
+  expect(t.published).toHaveLength(0);
+  await user.click(
+    within(confirm).getByRole("button", { name: "Share history" }),
+  );
   await waitFor(() =>
     expect(t.published.map((event) => event.kind)).toEqual([9000]),
   );

@@ -1,3 +1,4 @@
+import { soloLabels } from "../solo/labels";
 import { retryRead } from "./read-retry";
 import {
   channelRowKind,
@@ -758,6 +759,7 @@ export function createChannelStore(
         old.cached === channel.cached &&
         old.pending === channel.pending &&
         sameKeys(old.members, channel.members) &&
+        sameKeys(old.readers, channel.readers) &&
         sameKeys(old.owners, channel.owners) &&
         sameKeys(old.participants, channel.participants);
       if (!same || list.channels[index] !== old) previewsOnly = false;
@@ -4576,7 +4578,10 @@ export function createChannelStore(
       discovery.start({
         id: channel.id,
         name: channel.name,
-        channelType: "solo",
+        channelType: soloLabels(channel.labels) ? "solo" : "stream",
+        ...(channel.visibility === "public"
+          ? { visibility: "public" as const }
+          : { private: true, visibility: "private" as const }),
         members: publishStable(
           [...new Set([transport.viewer, ...channel.members])].sort(),
         ),

@@ -28,8 +28,11 @@ export function metadataName(event: RelayEvent): string | undefined {
 
 const noMembers: readonly string[] = Object.freeze([]);
 
-/** Distinct valid member keys of a signed roster, optionally with one role. */
-function rosterKeys(roster: RelayEvent, role?: string): readonly string[] {
+/** Distinct valid member keys of a signed roster, optionally restricted to owners or readers. */
+function rosterKeys(
+  roster: RelayEvent,
+  role?: "owner" | "reader",
+): readonly string[] {
   // biome-ignore lint/plugin: signed roster members stay frozen in production; frozen arrays count as stable
   return Object.freeze(
     [
@@ -38,7 +41,7 @@ function rosterKeys(roster: RelayEvent, role?: string): readonly string[] {
           name === "p" &&
           value &&
           /^[0-9a-f]{64}$/.test(value) &&
-          (!role || hint === role)
+          (role === "reader" ? hint !== "writer" : !role || hint === role)
             ? [value]
             : [],
         ),
@@ -290,7 +293,7 @@ export class DiscoveryState {
     if (accessible && !this.canAccess(id)) this.accessRevision++;
     return true;
   }
-  /** Lists a Solo chat this device is creating until the relay confirms it. */
+  /** Lists a chat this device is creating until the relay confirms it. */
   start(channel: ChannelSummary) {
     if (this.metadata.has(channel.id) || this.rosters.has(channel.id)) return;
     this.starting.set(channel.id, Object.freeze({ ...channel, pending: true }));
@@ -454,6 +457,7 @@ export class DiscoveryState {
       member: boolean;
       members: readonly string[];
       owners: readonly string[];
+      readers?: readonly string[];
       viewerRole: ChannelSummary["viewerRole"];
     }
   >();
@@ -468,6 +472,11 @@ export class DiscoveryState {
         member: entries.length > 0,
         members: rosterKeys(roster),
         owners: rosterKeys(roster, "owner"),
+        ...(roster.tags.some(
+          ([key, , , role]) => key === "p" && role === "writer",
+        )
+          ? { readers: rosterKeys(roster, "reader") }
+          : {}),
         // A contradictory guest entry cannot restore writing through another role.
         viewerRole: entries.some((entry) => entry[3] === "guest")
           ? "guest"
@@ -518,7 +527,8 @@ export class DiscoveryState {
     return !!event && event.tags.some(([name]) => name === "auto_join");
   }
   isSolo(id: string): boolean {
-    if (this.starting.has(id)) return true;
+    const pending = this.starting.get(id);
+    if (pending) return pending.channelType === "solo";
     const event = this.metadata.get(id);
     return !!event && soloChannelMetadata(event);
   }
@@ -613,6 +623,7 @@ export class DiscoveryState {
         : {}),
       members: parsed?.members ?? noMembers,
       ...(parsed ? { owners: parsed.owners } : {}),
+      ...(parsed?.readers ? { readers: parsed.readers } : {}),
       ...(this.hidden(id) ? { hidden: true } : {}),
       ...(this.isPrivate(id) ? { private: true } : {}),
       ...(this.autoJoin(id) ? { autoJoin: true } : {}),

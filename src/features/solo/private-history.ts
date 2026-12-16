@@ -1,0 +1,74 @@
+import { readView, writeView } from "../../shared/view-state";
+import type { RelaySession } from "../relay/session";
+import { currentVisibility } from "./labels";
+import type { ChannelSummary } from "../relay/contracts";
+
+export const unverifiedAudience =
+  "Can’t verify who can read this message yet. Try sending again when the chat reconnects.";
+
+// The last private roster is a baseline for typing through a reconnect.
+// Only current metadata can authorize the actual send.
+export function draftBaseline(chat: ChannelSummary | undefined) {
+  if (!chat || chat.channelType === "dm") return;
+  if (chat.visibility === "private") return chat.readers ?? chat.members ?? [];
+  if (chat.visibility === "public")
+    return currentVisibility(chat) === "public" ? ("public" as const) : [];
+}
+
+export function draftAudience(chat: ChannelSummary | undefined) {
+  if (!chat || chat.channelType === "dm") return;
+  const visibility = currentVisibility(chat);
+  if (visibility === "public") return "public" as const;
+  if (visibility === "private") return chat.readers ?? chat.members;
+}
+
+export function widerAudienceThan(
+  session: Pick<RelaySession, "viewer" | "profiles">,
+  readers: readonly string[] | "public",
+  previous: readonly string[] | "public",
+) {
+  if (previous === "public" || readers === previous) return false;
+  if (readers === "public") return true;
+  const allowed = new Set(previous);
+  return readers.some(
+    (key) =>
+      !allowed.has(key) &&
+      (!session.viewer ||
+        (key !== session.viewer &&
+          session.profiles.owner?.(key) !== session.viewer)),
+  );
+}
+
+// Only a hint. The relay also knows about people who joined on other devices.
+export function rememberPrivateHistory(scope: string, id: string) {
+  writeView(scope, `chat:private-history:${id}`, true);
+}
+
+export function privateHistory(
+  session: RelaySession,
+  channel: ChannelSummary | undefined,
+) {
+  if (
+    channel?.visibility !== "private" ||
+    channel.cached ||
+    channel.metadataCached
+  )
+    return false;
+  if (readView(session.scope, `chat:private-history:${channel.id}`, false))
+    return true;
+  const { identities } = session.agentChoices.snapshot();
+  return (
+    channel.members?.some((key) => {
+      if (
+        key === session.viewer ||
+        identities.some((agent) => agent.pubkey === key)
+      )
+        return false;
+      const profile = session.profiles.snapshot().get(key);
+      return profile && !profile.isAgent && !profile.nameIsFallback;
+    }) ?? false
+  );
+}
+
+export const HISTORY_WARNING =
+  "This chat can’t be made public because someone besides you and your agents has been a member. Use Share a copy for one message.";

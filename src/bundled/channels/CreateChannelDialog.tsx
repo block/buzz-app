@@ -112,6 +112,7 @@ function OpenCreateChannelDialog({
   // Read once per opening: changing the setting mid-edit never flips a draft.
   const [startPrivate] = useState(newChannelsPrivatePreference);
   const [privateChannel, setPrivateChannel] = useState(startPrivate);
+  const created = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [groupId, setGroupId] = useState("");
@@ -313,7 +314,7 @@ function OpenCreateChannelDialog({
       )
         throw new Error(
           groupsReady
-            ? "This workspace is no longer available. Choose another workspace or Team."
+            ? "This workspace is no longer available. Choose another workspace or the default section."
             : "Wait for saved workspaces to load, then try again.",
         );
       await onCreate({
@@ -335,7 +336,10 @@ function OpenCreateChannelDialog({
             }
           : {}),
       });
-      if (mounted.current) onOpenChange(false);
+      if (mounted.current) {
+        created.current = true;
+        onOpenChange(false);
+      }
     } catch (reason) {
       if (mounted.current)
         setError(
@@ -408,7 +412,9 @@ function OpenCreateChannelDialog({
           : "Close channel creation"
       }
       initialFocus={input}
-      finalFocus={finalFocus}
+      finalFocus={() =>
+        created.current ? false : (finalFocus?.current ?? true)
+      }
       actions={
         confirmDiscard ? (
           <>
@@ -531,7 +537,10 @@ function OpenCreateChannelDialog({
                 {
                   label: "",
                   options: [
-                    { value: "", label: "Team" },
+                    {
+                      value: "",
+                      label: "Team",
+                    },
                     ...(groupId && !destination
                       ? [{ value: groupId, label: "Saved workspace" }]
                       : []),

@@ -1899,9 +1899,10 @@ it("counts only fresh subjects against a rebuilt batch's full answer", async () 
     const rebuilt = active()[0];
     assert(rebuilt && rebuilt !== first);
     expect(rebuilt.fresh).toEqual([bob.pubkey, carol]);
-    // Alice changed and Bob has a first profile. Carol's absence is a real
-    // answer only if Alice's event took none of the two fresh slots.
-    rebuilt.sink.event(projection(20, alice.pubkey, [], "Alice Two"));
+    // Alice changed after the cursor and Bob has a first profile. Carol's
+    // absence is a real answer only if Alice's event took none of the two
+    // fresh slots.
+    rebuilt.sink.event(projection(701, alice.pubkey, [], "Alice Two"));
     rebuilt.sink.event(projection(10, bob.pubkey, [], "Bob", "bob"));
     rebuilt.sink.eose();
     expect(h.directory.snapshot().get(alice.pubkey)?.displayName).toBe(

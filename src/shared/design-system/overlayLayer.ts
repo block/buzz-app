@@ -115,7 +115,7 @@ export function behindModal(element: Element | null) {
 export function behindActiveOverlay(
   element: Element,
   own?: Element | null,
-  covers?: (popup: Element) => boolean,
+  covers: (popup: Element) => boolean = () => true,
 ) {
   const document = element.ownerDocument;
   const candidates = document.querySelectorAll(
@@ -160,7 +160,7 @@ export function behindActiveOverlay(
       surface === popup || surface?.getAttribute("role") === "presentation";
     // Base UI marks interactive popups open; closing surfaces no longer own
     // interaction or focus. Custom completions expose an accessible owner link.
-    if (portal && positioned) return covers?.(popup) ?? true;
+    if (portal && positioned) return covers(popup);
     if (!popup.id) return false;
     if (!triggers)
       triggers = [
@@ -171,7 +171,7 @@ export function behindActiveOverlay(
         trigger.getAttribute("aria-expanded") !== "false" &&
         trigger.getAttribute("aria-controls")?.split(/\s+/).includes(popup.id),
     );
-    return triggered && (covers?.(popup) ?? true);
+    return triggered && covers(popup);
   });
 }
 

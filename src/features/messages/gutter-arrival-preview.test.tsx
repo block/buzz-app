@@ -859,14 +859,12 @@ it("coalesces bursts to newest 2 items + earlier footer, supersedes older seams,
     b4,
     dividerChat,
     newerSeam,
-  ];
-  rows.push(
     makeMessage("blurred-arrival", {
       createdAt: 1792152040,
       content: "Arrived while unfocused",
       threadTitle: true,
     }),
-  );
+  ];
   h.update(rows);
   const blurredItem = screen.getByRole("button", {
     name: /Open thread: Arrived while unfocused/,

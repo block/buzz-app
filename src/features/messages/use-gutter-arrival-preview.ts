@@ -71,16 +71,14 @@ export function isGutterPaneVisible(
     // Only ComposerSheet is pane-local. Menus and popovers opened inside
     // the sheet still own interaction across the window.
     if (!popup.hasAttribute("data-details-sheet-surface")) return true;
-    if (
-      popup.closest("[data-overlay-boundary]") !==
-      element.closest("[data-overlay-boundary]")
-    )
-      return false;
-    const sheet = popup.closest("[data-details-sheet]");
-    if (
-      !sheet?.querySelector(":scope > [data-sheet-scrim][data-scroll-behind]")
-    )
-      return true;
+    const samePane =
+      popup.closest("[data-overlay-boundary]") ===
+      element.closest("[data-overlay-boundary]");
+    if (!samePane) return false;
+    const scrollBehind = popup
+      .closest("[data-details-sheet]")
+      ?.querySelector(":scope > [data-sheet-scrim][data-scroll-behind]");
+    if (!scrollBehind) return true;
     onScrollBehind?.(popup);
     return false;
   });
@@ -419,15 +417,14 @@ export function useGutterArrivalPreview({
       const current = activeRef.current;
       // Ignore stale pause/unpause events from a superseded callout version.
       if (version !== undefined && current?.version !== version) return;
-      // A blurred window remembers activeElement. It can show arrivals,
-      // but remembered focus must not pause a new burst indefinitely.
-      if (
-        paused &&
-        (source === "mark-focus" || source === "card-focus") &&
-        !document.hasFocus()
-      )
-        return;
       if (paused) {
+        // A blurred window remembers activeElement. It can show arrivals,
+        // but remembered focus must not pause a new burst indefinitely.
+        if (
+          (source === "mark-focus" || source === "card-focus") &&
+          !document.hasFocus()
+        )
+          return;
         pauseSources.current.add(source);
         if (!current) return;
         stopLoop();

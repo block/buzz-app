@@ -235,14 +235,14 @@ export function pickWho(
   expects: number | undefined,
 ): Readonly<{ pick?: string; tie: boolean }> {
   const [top, p = 0] = ranked[0] ?? [];
-  const runnerUp = ranked[1]?.[1] ?? 0;
-  const tie = top !== undefined && runnerUp === p;
+  const tie = ranked[1]?.[1] === p;
   if (top === undefined || tie) return { tie };
   if (p > WHO_THRESHOLD) return { pick: top, tie };
+  const lead = p - (ranked[1]?.[1] ?? 0);
+  // EPSILON so float error can't reject a lead of exactly the margin.
   return expects !== undefined &&
     expects > WHO_THRESHOLD &&
-    // In whole points, so float error can't flip a lead of exactly the margin.
-    Math.round((p - runnerUp) * 100) >= WHO_MARGIN * 100
+    lead + Number.EPSILON >= WHO_MARGIN
     ? { pick: top, tie }
     : { tie };
 }

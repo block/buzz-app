@@ -10,7 +10,7 @@ import { threadReference } from "../../features/relay/thread-reference";
 import { bundledPlugins } from "..";
 import * as plugin from ".";
 import manifest from "./manifest.json";
-import { ELSEWHERE_NOTE, EXPECTS_KEY, WHERE_KEYS } from "./where";
+import { ELSEWHERE_NOTE, EXPECTS_KEY, pickWho, WHERE_KEYS } from "./where";
 
 const hex = (c: string) => c.repeat(64);
 const OWNER = hex("a");
@@ -955,22 +955,15 @@ describe("smart routing", () => {
         ["e", EARLIER, "", "reply"],
         ...tags,
       ]);
-    /** The thread so far: Pat's root, ART's report to the owner, and
-     * optionally mbot answering ART. */
-    const thread = async (agentToAgent: boolean) => {
+    const reply = (id: string, pubkey: string, s: number, p: string) => ({
+      ...inThread(id, `reply ${id}`, [["p", p]]),
+      kind: 9,
+      pubkey,
+      created_at: s,
+    });
+    /** Pat's thread root, then `replies` from the relay. */
+    const thread = async (replies: ReturnType<typeof reply>[]) => {
       const f = await setup();
-      const at = (
-        id: string,
-        pubkey: string,
-        s: number,
-        text: string,
-        p: string,
-      ) => ({
-        ...inThread(id, text, [["p", p]]),
-        kind: 9,
-        pubkey,
-        created_at: s,
-      });
       f.session.read.mockResolvedValue([
         {
           id: EARLIER,
@@ -980,10 +973,7 @@ describe("smart routing", () => {
           tags: [["h", CH]],
           content: "please review the plan",
         },
-        at("2", ART, 101, "@baxen review done: two findings", OWNER),
-        ...(agentToAgent
-          ? [at("6", MBOT, 102, "@ART agreed on the first", ART)]
-          : []),
+        ...replies,
       ] as never);
       return f;
     };
@@ -997,27 +987,73 @@ describe("smart routing", () => {
       return JSON.parse(await f.tool().call(f.clientFor(ART), {}, {}))
         .entries[0];
     };
+    const hint = (f: Awaited<ReturnType<typeof setup>>) =>
+      JSON.parse(f.calls[0]?.state ?? "{}").new_message.replying_after;
 
-    it.each([
-      ["right after an agent's report to the owner", false],
-      ["past a later agent-to-agent reply", true],
-    ])(
-      "%s goes to the agent who addressed him",
-      async (_name, agentToAgent) => {
-        const f = await thread(agentToAgent);
-        f.state.who = { ART: 0.4, mbot: 0.12, [EXPECTS_KEY]: 0.9 };
-        await f.send(inThread("3", "why not fix the second one too?"));
-        await vi.waitFor(() => expect(f.delivered).toHaveLength(1));
-        expect(f.delivered[0]?.key).toBe(ART);
-        expect(
-          JSON.parse(f.calls[0]?.state ?? "{}").new_message.replying_after,
-        ).toBe("ART (agent), who addressed baxen");
-        expect(await entry(f)).toMatchObject({ agent: "ART", expects: 0.9 });
-      },
-    );
+    it("right after an agent's report to the owner goes to that agent", async () => {
+      const f = await thread([reply("2", ART, 101, OWNER)]);
+      f.state.who = { ART: 0.4, mbot: 0.12, [EXPECTS_KEY]: 0.9 };
+      await f.send(inThread("3", "why not fix the second one too?"));
+      await vi.waitFor(() => expect(f.delivered).toHaveLength(1));
+      expect(f.delivered[0]?.key).toBe(ART);
+      expect(hint(f)).toBe("ART (agent), who addressed baxen");
+      expect(await entry(f)).toMatchObject({ agent: "ART", expects: 0.9 });
+    });
+
+    it("finds a cached report outside the last ten messages, past agent-to-agent replies", async () => {
+      const f = await thread([]);
+      const row = (
+        id: string,
+        authorId: string,
+        s: number,
+        mention: string,
+      ) => ({
+        id: hex(id),
+        authorId,
+        createdAt: s,
+        content: `reply ${id}`,
+        threadRootId: EARLIER,
+        mentions: [mention],
+      });
+      f.session.channels.window = () =>
+        ({
+          status: "ready",
+          hasMore: false,
+          rows: [
+            row("2", ART, 101, OWNER),
+            ..."3456789bde"
+              .split("")
+              .map((id, n) => row(id, MBOT, 102 + n, ART)),
+          ],
+        }) as never;
+      f.state.who = { ART: 0.24, mbot: 0.12, [EXPECTS_KEY]: 0.9 };
+      await f.send(inThread("f", "why not fix the second one too?"));
+      await vi.waitFor(() => expect(f.delivered).toHaveLength(1));
+      expect(f.delivered[0]?.key).toBe(ART);
+      expect(hint(f)).toBe("ART (agent), who addressed baxen");
+      expect(
+        JSON.parse(f.calls[0]?.state ?? "{}").recent_messages,
+      ).toHaveLength(10);
+    });
+
+    it("names the owner's agent who addressed him last, even one this copy can't wake", async () => {
+      const f = await thread([
+        reply("2", ART, 101, OWNER),
+        reply("6", MBOT, 102, OWNER),
+      ]);
+      f.state.deliverable.delete(MBOT);
+      f.state.who = { ART: 0.3, [EXPECTS_KEY]: 0.9 };
+      await f.send(inThread("3", "why?"));
+      await vi.waitFor(() => expect(f.calls).toHaveLength(1));
+      expect(whoKeys(f.calls[0])).toEqual(["ART"]);
+      expect(hint(f)).toBe("mbot (agent), who addressed baxen");
+    });
 
     it("goes to another agent the owner names", async () => {
-      const f = await thread(true);
+      const f = await thread([
+        reply("2", ART, 101, OWNER),
+        reply("6", MBOT, 102, ART),
+      ]);
       f.state.who = { ART: 0.3, mbot: 0.8, [EXPECTS_KEY]: 0.9 };
       await f.send(inThread("3", "mbot, what did you agree with?"));
       await vi.waitFor(() => expect(f.delivered).toHaveLength(1));
@@ -1028,7 +1064,7 @@ describe("smart routing", () => {
       ["needs no answer", { ART: 0.4, mbot: 0.12, [EXPECTS_KEY]: 0.1 }],
       ["is a near-tie", { ART: 0.24, mbot: 0.23, [EXPECTS_KEY]: 0.9 }],
     ])("wakes no one when it %s", async (_name, who) => {
-      const f = await thread(false);
+      const f = await thread([reply("2", ART, 101, OWNER)]);
       f.state.who = who;
       await f.send(inThread("3", "thanks"));
       expect(await entry(f)).toMatchObject({
@@ -1037,5 +1073,49 @@ describe("smart routing", () => {
       });
       expect(f.delivered).toHaveLength(0);
     });
+  });
+
+  it("asks whether anyone should answer only when no agent's question has to go, and never under an agent's name", async () => {
+    const f = await setup();
+    const extra = Array.from({ length: 25 }, (_, n) => {
+      const pubkey = (n + 10).toString(16).padStart(2, "0").repeat(32);
+      f.state.deliverable.add(pubkey);
+      return f.agent(pubkey, n ? `bot${n}` : EXPECTS_KEY);
+    });
+    f.running.push(...extra);
+    const members = [OWNER, MBOT, ART, ...extra.map((agent) => agent.pubkey)];
+    f.session.channels.list = () =>
+      ({
+        channels: [{ id: CH, name: "work", channelType: "stream", members }],
+      }) as never;
+    // 26 agents and 6 where questions fill the 32.
+    await f.send(top("4", "who has this?"));
+    expect(whoKeys(f.calls[0])).toHaveLength(26);
+    expect(f.calls[0]?.questions[EXPECTS_KEY]).toBeUndefined();
+    expect(whoKeys(f.calls[0])).toContain(
+      `${EXPECTS_KEY} (${extra[0]?.pubkey.slice(0, 6)})`,
+    );
+    // In a thread there is room, and the agent keeps its own key.
+    await f.send(top("5", "and now?", [["e", EARLIER, "", "reply"]]));
+    await vi.waitFor(() => expect(f.calls).toHaveLength(2));
+    expect(f.calls[1]?.questions[EXPECTS_KEY]?.instructions).toContain(
+      "expect one of his AI agents",
+    );
+  });
+
+  it.each([
+    ["a lead of exactly 0.10", [0.3, 0.2], 0.9, "A"],
+    ["a lead just under 0.10", [0.216, 0.12], 0.9, undefined],
+    ["a reply expected at exactly 0.50", [0.4, 0.12], 0.5, undefined],
+    ["a lone agent at 0.10", [0.1], 0.9, "A"],
+    ["a top yes of exactly 0.50", [0.5, 0.45], 0.1, undefined],
+    ["a top yes over 0.50 with no reply expected", [0.51, 0.45], 0.1, "A"],
+  ])("picks by rule for %s", (_name, scores, expects, pick) => {
+    const ranked = scores.map((p, n) => ["AB"[n] ?? "", p] as const);
+    expect(pickWho(ranked, expects).pick).toBe(pick);
+  });
+
+  it("a lone agent at zero is not a tie", () => {
+    expect(pickWho([["A", 0]], 0.9)).toEqual({ tie: false });
   });
 });

@@ -447,7 +447,9 @@ export const apply: PluginModule["apply"] = (ctx) => {
     if (decideBudgetMs <= 0)
       return { failed: "timeout", ms: Date.now() - started } as const;
     const addressedBy = context.addressedOwner
-      .filter((pubkey) => ask.some((agent) => agent.pubkey === pubkey))
+      .filter((pubkey) =>
+        all.some((agent) => agent.owner === viewer && agent.pubkey === pubkey),
+      )
       .at(-1);
     const humans = channel.members.filter((pubkey) => !isAgent(pubkey)).length;
     const { state, labels, recent } = buildState({

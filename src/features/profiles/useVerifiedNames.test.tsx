@@ -549,17 +549,52 @@ it("matches a search's verified names only while the authority that signed them 
   // A later lookup found them renamed; one that began earlier cannot undo it.
   rememberVerified(
     profiles,
-    { authority: signer, profiles: new Map([[key(1), name("rsmith")]]), at: 3 },
+    {
+      authority: signer,
+      profiles: new Map([[key(1), name("rsmith")]]),
+      at: new Map([[key(1), 3]]),
+    },
     [key(1)],
     3,
   );
   rememberVerified(
     profiles,
-    { authority: signer, profiles: new Map([[key(1), name("rvale")]]), at: 2 },
+    {
+      authority: signer,
+      profiles: new Map([[key(1), name("rvale")]]),
+      at: new Map([[key(1), 2]]),
+    },
     [key(1)],
     3,
   );
   expect(searchedNames(profiles, person)).not.toContain("rvale");
+  expect(searchedNames(profiles, person)).toContain("rsmith");
+  // Each person's evidence keeps its own time within one batch.
+  const renamed = {
+    ...person,
+    pubkey: key(2),
+    searchedAs: { ...person.searchedAs, names: ["bea"] },
+  };
+  rememberVerified(
+    profiles,
+    { authority: signer, profiles: new Map() },
+    [key(2)],
+    3,
+  );
+  rememberVerified(
+    profiles,
+    {
+      authority: signer,
+      profiles: new Map([[key(2), name("bvale")]]),
+      at: new Map([
+        [key(1), 1],
+        [key(2), Date.now() + 1],
+      ]),
+    },
+    [key(1), key(2)],
+    3,
+  );
+  expect(searchedNames(profiles, renamed)).toContain("bvale");
   expect(searchedNames(profiles, person)).toContain("rsmith");
   for (const next of [undefined, { pubkey: key(98), multipleIssuers: false }]) {
     authority = next;

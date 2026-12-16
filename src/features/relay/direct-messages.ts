@@ -226,8 +226,8 @@ export function createDirectMessages(
       | {
           authority: VerifiedProfileAuthority;
           profiles: ReadonlyMap<string, VerifiedProfile>;
-          /** When the oldest evidence used was obtained. */
-          at?: number;
+          /** When each subject's evidence was obtained. */
+          at?: ReadonlyMap<string, number>;
         }
       | undefined
     > {
@@ -238,11 +238,14 @@ export function createDirectMessages(
       // taken only once every read succeeds, so a failed one leaves them
       // newer than any earlier lookup.
       const answered = searchProfiles.verifiedHeads(pubkeys, authority, true);
-      // When the oldest evidence used was obtained, so it cannot replace a
-      // newer lookup's answer.
-      const at = Math.min(
-        Date.now(),
-        searchProfiles.answeredAt([...answered.keys()]),
+      // When each person's evidence was obtained, so it cannot replace a
+      // newer lookup's answer: their search answer's time, or now for a read.
+      const start = Date.now();
+      const at = new Map(
+        pubkeys.map((pubkey) => [
+          pubkey,
+          (answered.has(pubkey) && searchProfiles.answeredAt(pubkey)) || start,
+        ]),
       );
       const unasked = pubkeys.filter((pubkey) => !answered.has(pubkey));
       const active = AbortSignal.any([lifetime, signal]);

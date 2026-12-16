@@ -174,16 +174,18 @@ export function rememberVerified(
   result: {
     authority: VerifiedProfileAuthority;
     profiles: ReadonlyMap<string, VerifiedProfile>;
-    /** When its evidence was obtained; an answer known since outranks it. */
-    at?: number;
+    /** When each subject's evidence was obtained; an answer known since
+     * outranks it. */
+    at?: ReadonlyMap<string, number>;
   },
   wanted: readonly string[],
   revision: number,
 ) {
   if (result.authority !== profiles.verifiedAuthority?.()) return;
   const found = foundFor(profiles, result.authority);
-  const at = result.at ?? Date.now();
+  const now = Date.now();
   for (const pubkey of wanted) {
+    const at = result.at?.get(pubkey) ?? now;
     if ((found.get(pubkey)?.at ?? -Infinity) > at) continue;
     found.delete(pubkey);
     if (!superseded(profiles, pubkey, revision))

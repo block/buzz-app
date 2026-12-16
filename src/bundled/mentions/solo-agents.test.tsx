@@ -5234,7 +5234,12 @@ it.each([
         {
           authority,
           profiles: new Map(),
-          at: warm === "expired" ? Date.now() - 5 * 60_000 : Date.now(),
+          at: new Map(
+            [scout, outsideJose].map((pubkey) => [
+              pubkey,
+              warm === "expired" ? Date.now() - 5 * 60_000 : Date.now(),
+            ]),
+          ),
         },
         [scout, outsideJose],
         0,

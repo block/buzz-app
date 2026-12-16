@@ -912,7 +912,7 @@ describe("verified names for a search page", () => {
         {
           verifiedHeads: () => new Map(),
           take() {},
-          answeredAt: () => Infinity,
+          answeredAt: () => undefined,
         } as never,
         () => authority,
       );

@@ -109,11 +109,9 @@ export function createProfileSearch(
     }
     return taken;
   }
-  /** When the oldest answer held for `pubkeys` was given, or Infinity. */
-  function answeredAt(pubkeys: readonly string[]) {
-    return Math.min(
-      ...pubkeys.map((pubkey) => answers.get(pubkey)?.at ?? Infinity),
-    );
+  /** When the answer held for `pubkey` was given. */
+  function answeredAt(pubkey: string) {
+    return answers.get(pubkey)?.at;
   }
   /** Takes the kept answers in `used` that no newer search replaced. */
   function take(used: ReadonlyMap<string, RelayEvent | undefined>) {

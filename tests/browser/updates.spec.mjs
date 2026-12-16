@@ -168,7 +168,7 @@ const commands = (page) =>
 test("the channel picker retires the old update action and restores its saved choice", async ({
   page,
   app,
-}, info) => {
+}) => {
   await nativeUpdater(page, {
     checkResults: [null, true],
     channels: {
@@ -195,7 +195,6 @@ test("the channel picker retires the old update action and restores its saved ch
   await expect(status).toHaveText(
     "Version 1.2.3 is ready to install. Buzz will restart.",
   );
-  await page.screenshot({ path: info.outputPath("newer-stable-release.png") });
   await picker.focus();
   await picker.press("ArrowDown");
   await page.getByRole("option", { name: "Beta", exact: true }).click();
@@ -259,7 +258,6 @@ test("a manual check on Stable waits for a compatible older release before offer
     "Version 0.9.0 is older than your installed version. Buzz will restart.",
   );
   await expect(button(page, "Install older version")).toBeEnabled();
-  await page.screenshot({ path: info.outputPath("older-stable-release.png") });
   expect(await commands(page)).toEqual([
     "update_channel_check",
     "update_channel_check",
@@ -276,9 +274,6 @@ test("a manual check on Stable waits for a compatible older release before offer
     await expect(action).toBeInViewport({ ratio: 1 });
     await expect(action).toHaveText("Install older version 0.9.0");
   }
-  await action.screenshot({
-    path: info.outputPath("older-stable-top-bar.png"),
-  });
   await action.click();
   await expect.poll(() => commands(page)).toContain("update_restart");
   expect(
@@ -291,7 +286,7 @@ test("a manual check on Stable waits for a compatible older release before offer
 test("update checks recover from failure, download, and restart from the top bar", async ({
   page,
   app,
-}, info) => {
+}) => {
   // The startup background check finds nothing; manual checks consume the rest.
   await nativeUpdater(page, {
     checkResults: [null, null, "network down", true],
@@ -329,9 +324,6 @@ test("update checks recover from failure, download, and restart from the top bar
         }),
       )
       .toBe(true);
-    await page.screenshot({
-      path: info.outputPath(`update-card-${width}.png`),
-    });
     await action.focus();
     await page.keyboard.press("Tab");
     await expect(disclosure).toBeFocused();
@@ -358,9 +350,6 @@ test("update checks recover from failure, download, and restart from the top bar
       })
       .toBe(true);
     await expect(action).toBeInViewport({ ratio: 1 });
-    await page.screenshot({
-      path: info.outputPath(`update-build-details-${width}.png`),
-    });
     await disclosure.click();
     await expect(disclosure).toHaveAttribute("aria-expanded", "false");
     await expect(disclosure).toBeFocused();
@@ -469,7 +458,7 @@ test("retry after a failed install releases native update resources before check
 test("the top-bar update action fits narrow windows and confirms a replacement from the keyboard", async ({
   page,
   app,
-}, info) => {
+}) => {
   await nativeUpdater(page, { checkResults: [true, { version: "1.2.4" }] });
   const status = await openUpdates(page, app);
   await page.evaluate(() => window.finishDownload());
@@ -483,9 +472,6 @@ test("the top-bar update action fits narrow windows and confirms a replacement f
     await expect(action).toBeInViewport({ ratio: 1 });
     await expect(action).toHaveText("Update to 1.2.3");
   }
-  await action.screenshot({
-    path: info.outputPath("newer-update-top-bar.png"),
-  });
   await expect(
     page.getByRole("region", { name: "App notifications" }).getByRole("dialog"),
   ).toHaveCount(0);
@@ -504,9 +490,6 @@ test("the top-bar update action fits narrow windows and confirms a replacement f
   const downloading = button(page, "Downloading 1.2.4");
   await expect(downloading).toBeFocused();
   await expect(downloading).toHaveText("Downloading 1.2.4…");
-  await downloading.screenshot({
-    path: info.outputPath("newer-update-downloading.png"),
-  });
   await page.evaluate(() => window.finishDownload());
   const replacement = button(page, "Update to 1.2.4. Buzz will restart.");
   await expect(replacement).toBeFocused();

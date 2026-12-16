@@ -1,4 +1,6 @@
 import { useImageGalleryMotion } from "./use-image-gallery-motion";
+import { useGalleryReadAhead } from "./use-gallery-read-ahead";
+import { useImageDetail } from "./use-image-detail";
 import { MIN_ZOOM, useImageViewport } from "./use-image-viewport";
 import { useMediaControls } from "./use-media-controls";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -30,6 +32,7 @@ import styles from "./Messages.module.css";
 import { MediaDownloadAction } from "./MediaDownloadAction";
 import { copyImageToClipboard, supportsImageCopy } from "./image-copy";
 import { copyNativeImage } from "./native-image-copy";
+import { MediaContextMenu } from "./MediaContextMenu";
 
 const ZOOM_STEP = 0.25;
 const ZOOM_PRESETS = [0.5, 1, 1.5, 2];
@@ -41,9 +44,12 @@ const CLICK_SLOP = 4;
 type ImageReviewStageProps = {
   attachments: readonly Attachment[];
   selectedUrl: string;
-  media(url: string): string | undefined;
+  /** `size` names a relay variant; hosts without variants ignore it. */
+  media(url: string, size?: "medium" | "large"): string | undefined;
   select(url: string): void;
   onOpenLink(url: string): boolean;
+  /** The selected image's source failed to load or decode. */
+  onImageError?(source: string): void;
   allowCopy?: boolean;
 };
 
@@ -53,6 +59,7 @@ export function ImageReviewStage({
   media,
   select,
   onOpenLink,
+  onImageError,
   allowCopy = true,
 }: ImageReviewStageProps) {
   const stage = useRef<HTMLDivElement>(null);
@@ -79,6 +86,7 @@ export function ImageReviewStage({
   );
   const selected = attachments[selectedIndex] ?? attachments[0];
   const source = selected ? media(selected.url) : undefined;
+  const levels = selected ? detailLevels(media, selected.url) : [];
   // A press that outlives its image must not zoom any later one, even when
   // navigation returns to the same source.
   useLayoutEffect(() => {
@@ -105,7 +113,8 @@ export function ImageReviewStage({
     toggleZoomAt,
     panTo,
     constrain,
-  } = useImageViewport(stage, image, source);
+  } = useImageViewport(stage, image, source, selected?.dimensions);
+  const { shown, inspect, fail } = useImageDetail(image, stage, levels, zoom);
   const copyFeedbackVisible = copying || copyNotice !== undefined;
   const feedbackVisible = copyFeedbackVisible || downloadFeedbackVisible;
   const idle = useMediaControls(stage, source, feedbackVisible);
@@ -115,7 +124,7 @@ export function ImageReviewStage({
     stage,
     image,
     selected?.url,
-    source,
+    shown,
   );
 
   const clearCopyNoticeTimer = useCallback(() => {
@@ -127,6 +136,12 @@ export function ImageReviewStage({
     clearCopyNoticeTimer();
     setCopyNotice(undefined);
   }, [clearCopyNoticeTimer]);
+  const previousItem = attachments[selectedIndex - 1];
+  const nextItem = attachments[selectedIndex + 1];
+  useGalleryReadAhead(image, shown, [
+    nextItem && detailLevels(media, nextItem.url)[0],
+    previousItem && detailLevels(media, previousItem.url)[0],
+  ]);
   const showCopyNotice = useCallback(
     (notice: "success" | "error") => {
       clearCopyNoticeTimer();
@@ -151,7 +166,7 @@ export function ImageReviewStage({
       // The broker path must invoke clipboard.write synchronously in the gesture.
       // Native media instead stays in the authenticated host boundary.
       if (nativeSource && source) await copyNativeImage(source);
-      else await copyImageToClipboard(image.current);
+      else await copyImageToClipboard(image.current, source);
       if (selectedUrlRef.current === copiedUrl) showCopyNotice("success");
     } catch {
       if (selectedUrlRef.current === copiedUrl) showCopyNotice("error");
@@ -218,8 +233,16 @@ export function ImageReviewStage({
       event.preventDefault();
       choose(selectedIndex + (event.key === "ArrowRight" ? 1 : -1));
     };
+    // A dialog may stop arrow keys inside it, as the composer-attached sheet's
+    // popup does, so listen at the viewer too. Its handled keys are
+    // prevented, so the document only acts when focus is on the body.
+    const viewer = stage.current?.closest<HTMLElement>('[role="dialog"]');
+    viewer?.addEventListener("keydown", keydown);
     document.addEventListener("keydown", keydown);
-    return () => document.removeEventListener("keydown", keydown);
+    return () => {
+      viewer?.removeEventListener("keydown", keydown);
+      document.removeEventListener("keydown", keydown);
+    };
   }, [attachments.length, selectedIndex, choose]);
 
   useEffect(() => clearCopyNoticeTimer, [clearCopyNoticeTimer]);
@@ -231,220 +254,260 @@ export function ImageReviewStage({
       </p>
     );
   return (
-    // biome-ignore lint/a11y/useSemanticElements: This groups gallery media and navigation, not form fields.
-    <div
-      ref={stage}
-      role="group"
-      aria-label="Image gallery"
-      tabIndex={-1}
-      data-controls-idle={idle || undefined}
-      data-controls-revealed={feedbackVisible || undefined}
-      data-review-zoomed={zoom !== 1 || undefined}
-      className={`${styles.imageReviewStage} ${pannable ? styles.imageReviewPannable : ""} ${dragging ? styles.imageReviewDragging : ""}`}
-      onPointerDown={(event) => {
-        if (event.button !== 0) return;
-        if (press.current) {
-          // Multi-touch is not a click; the first contact keeps the pan.
-          press.current.click = false;
-          return;
-        }
-        press.current = {
-          pointer: event.pointerId,
-          origin: { x: event.clientX, y: event.clientY },
-          offset,
-          panning: pannable,
-          click: event.isPrimary && event.target === image.current,
-        };
-        // Capture so the release always ends this press, even off the stage.
-        event.currentTarget.setPointerCapture(event.pointerId);
-        setDragging(pannable);
-      }}
-      onPointerMove={(event) => {
-        const active = press.current;
-        if (!active || active.pointer !== event.pointerId) return;
-        const dx = event.clientX - active.origin.x;
-        const dy = event.clientY - active.origin.y;
-        if (Math.hypot(dx, dy) > CLICK_SLOP) active.click = false;
-        if (active.panning)
-          panTo({ x: active.offset.x + dx, y: active.offset.y + dy });
-      }}
-      onPointerUp={(event) => {
-        const active = press.current;
-        if (active?.pointer !== event.pointerId) return;
-        press.current = undefined;
-        setDragging(false);
-        event.currentTarget.releasePointerCapture(event.pointerId);
-        if (active.click) toggleZoomAt(event.clientX, event.clientY);
-      }}
-      onLostPointerCapture={(event) => {
-        if (press.current?.pointer !== event.pointerId) return;
-        press.current = undefined;
-        setDragging(false);
-      }}
-      onPointerCancel={(event) => {
-        if (press.current?.pointer !== event.pointerId) return;
-        press.current = undefined;
-        setDragging(false);
-      }}
+    <MediaContextMenu
+      kind="image"
+      url={selected.url}
+      source={source}
+      name={selected.name}
+      allowCopy={allowCopy}
     >
-      {[
-        ...(departing && departing.url !== selected.url ? [departing] : []),
-        {
-          url: selected.url,
-          source,
-          transform:
-            zoom === 1
-              ? "none"
-              : `translate(${offset.x}px, ${offset.y}px) scale(${zoom})`,
-        },
-      ].map((item) => {
-        const current = item.url === selected.url;
-        return item.source ? (
-          <img
-            key={item.url}
-            ref={current ? image : undefined}
-            data-review-media={current ? "" : undefined}
-            data-gallery-departing={!current ? "" : undefined}
-            data-review-chrome={!current ? "" : undefined}
-            src={item.source}
-            alt={current ? "Attachment preview" : ""}
-            aria-describedby={current ? zoomHint : undefined}
-            aria-hidden={!current || undefined}
-            draggable={false}
-            onLoad={current ? constrain : undefined}
-            style={{ transform: item.transform }}
-          />
-        ) : (
-          <p
-            key={item.url}
-            className={styles.mediaReviewUnavailable}
-            role="status"
-          >
-            Image unavailable
-          </p>
-        );
-      })}
-      <p id={zoomHint} className="sr-only">
-        Click the image to zoom.
-      </p>
+      {/* biome-ignore lint/a11y/useSemanticElements: This groups gallery media and navigation, not form fields. */}
       <div
-        className={styles.imageReviewToolbar}
-        data-image-controls=""
-        data-review-chrome=""
-        onPointerDown={(event) => event.stopPropagation()}
+        ref={stage}
+        role="group"
+        aria-label="Image gallery"
+        tabIndex={-1}
+        data-controls-idle={idle || undefined}
+        data-controls-revealed={feedbackVisible || undefined}
+        data-review-zoomed={zoom !== 1 || undefined}
+        className={`${styles.imageReviewStage} ${pannable ? styles.imageReviewPannable : ""} ${dragging ? styles.imageReviewDragging : ""}`}
+        onPointerDown={(event) => {
+          if (event.button !== 0) return;
+          if (press.current) {
+            // Multi-touch is not a click; the first contact keeps the pan.
+            press.current.click = false;
+            return;
+          }
+          press.current = {
+            pointer: event.pointerId,
+            origin: { x: event.clientX, y: event.clientY },
+            offset,
+            panning: pannable,
+            click: event.isPrimary && event.target === image.current,
+          };
+          // Capture so the release always ends this press, even off the stage.
+          event.currentTarget.setPointerCapture(event.pointerId);
+          setDragging(pannable);
+        }}
+        onPointerMove={(event) => {
+          const active = press.current;
+          if (!active || active.pointer !== event.pointerId) return;
+          const dx = event.clientX - active.origin.x;
+          const dy = event.clientY - active.origin.y;
+          if (Math.hypot(dx, dy) > CLICK_SLOP) active.click = false;
+          if (active.panning)
+            panTo({ x: active.offset.x + dx, y: active.offset.y + dy });
+        }}
+        onPointerUp={(event) => {
+          const active = press.current;
+          if (active?.pointer !== event.pointerId) return;
+          press.current = undefined;
+          setDragging(false);
+          event.currentTarget.releasePointerCapture(event.pointerId);
+          if (active.click) toggleZoomAt(event.clientX, event.clientY);
+        }}
+        onLostPointerCapture={(event) => {
+          if (press.current?.pointer !== event.pointerId) return;
+          press.current = undefined;
+          setDragging(false);
+        }}
+        onPointerCancel={(event) => {
+          if (press.current?.pointer !== event.pointerId) return;
+          press.current = undefined;
+          setDragging(false);
+        }}
       >
-        {attachments.length > 1 && (
-          <div className={styles.imageReviewSwitcher}>
-            <IconButton
-              size="sm"
-              type="button"
-              ref={previousButton}
-              aria-label="Previous image"
-              disabled={selectedIndex === 0}
-              onClick={() => choose(selectedIndex - 1)}
-              icon={<CaretLeftIcon size={18} aria-hidden="true" />}
+        {[
+          ...(departing && departing.url !== selected.url ? [departing] : []),
+          {
+            url: selected.url,
+            source: shown,
+            transform:
+              zoom === 1
+                ? "none"
+                : `translate(${offset.x}px, ${offset.y}px) scale(${zoom})`,
+          },
+        ].map((item) => {
+          const current = item.url === selected.url;
+          return item.source ? (
+            <img
+              key={item.url}
+              ref={current ? image : undefined}
+              data-review-media={current ? "" : undefined}
+              data-gallery-departing={!current ? "" : undefined}
+              data-review-chrome={!current ? "" : undefined}
+              src={item.source}
+              alt={current ? "Attachment preview" : ""}
+              aria-describedby={current ? zoomHint : undefined}
+              aria-hidden={!current || undefined}
+              draggable={false}
+              onLoad={
+                current
+                  ? () => {
+                      constrain();
+                      inspect();
+                    }
+                  : undefined
+              }
+              onError={
+                current
+                  ? () => {
+                      if (!fail() && source) onImageError?.(source);
+                    }
+                  : undefined
+              }
+              style={{ transform: item.transform }}
             />
-            <span aria-live="polite" aria-atomic="true">
-              {selectedIndex + 1} / {attachments.length}
-            </span>
+          ) : (
+            <p
+              key={item.url}
+              className={styles.mediaReviewUnavailable}
+              role="status"
+            >
+              Image unavailable
+            </p>
+          );
+        })}
+        <p id={zoomHint} className="sr-only">
+          Click the image to zoom.
+        </p>
+        <div
+          className={styles.imageReviewToolbar}
+          data-image-controls=""
+          data-review-chrome=""
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          {attachments.length > 1 && (
+            <div className={styles.imageReviewSwitcher}>
+              <IconButton
+                size="sm"
+                type="button"
+                ref={previousButton}
+                aria-label="Previous image"
+                disabled={selectedIndex === 0}
+                onClick={() => choose(selectedIndex - 1)}
+                icon={<CaretLeftIcon size={18} aria-hidden="true" />}
+              />
+              <span aria-live="polite" aria-atomic="true">
+                {selectedIndex + 1} / {attachments.length}
+              </span>
+              <IconButton
+                size="sm"
+                type="button"
+                ref={nextButton}
+                aria-label="Next image"
+                disabled={selectedIndex === attachments.length - 1}
+                onClick={() => choose(selectedIndex + 1)}
+                icon={<CaretRightIcon size={18} aria-hidden="true" />}
+              />
+            </div>
+          )}
+          <div className={styles.imageReviewZoom}>
             <IconButton
               size="sm"
               type="button"
-              ref={nextButton}
-              aria-label="Next image"
-              disabled={selectedIndex === attachments.length - 1}
-              onClick={() => choose(selectedIndex + 1)}
-              icon={<CaretRightIcon size={18} aria-hidden="true" />}
+              aria-label="Zoom out"
+              disabled={zoom <= MIN_ZOOM}
+              onClick={() => setBoundedZoom(zoom - ZOOM_STEP)}
+              icon={<MinusIcon size={16} aria-hidden="true" />}
+            />
+            <Button
+              variant="ghost"
+              size="sm"
+              type="button"
+              aria-label={`Image zoom: ${Math.round(zoom * 100)}%. Zoom to ${nextZoom * 100}%`}
+              onClick={() => setBoundedZoom(nextZoom)}
+            >
+              {Math.round(zoom * 100)}%
+            </Button>
+            <IconButton
+              size="sm"
+              type="button"
+              aria-label="Zoom in"
+              disabled={zoom >= maxZoom}
+              onClick={() => setBoundedZoom(zoom + ZOOM_STEP)}
+              icon={<PlusIcon size={16} aria-hidden="true" />}
             />
           </div>
-        )}
-        <div className={styles.imageReviewZoom}>
-          <IconButton
-            size="sm"
-            type="button"
-            aria-label="Zoom out"
-            disabled={zoom <= MIN_ZOOM}
-            onClick={() => setBoundedZoom(zoom - ZOOM_STEP)}
-            icon={<MinusIcon size={16} aria-hidden="true" />}
-          />
-          <Button
-            variant="ghost"
-            size="sm"
-            type="button"
-            aria-label={`Image zoom: ${Math.round(zoom * 100)}%. Zoom to ${nextZoom * 100}%`}
-            onClick={() => setBoundedZoom(nextZoom)}
-          >
-            {Math.round(zoom * 100)}%
-          </Button>
-          <IconButton
-            size="sm"
-            type="button"
-            aria-label="Zoom in"
-            disabled={zoom >= maxZoom}
-            onClick={() => setBoundedZoom(zoom + ZOOM_STEP)}
-            icon={<PlusIcon size={16} aria-hidden="true" />}
-          />
+          {canCopyImage && (
+            <IconButton
+              hint="familiar"
+              size="sm"
+              type="button"
+              aria-label="Copy image"
+              title="Copy image"
+              disabled={!canCopyImage}
+              loading={copying}
+              onClick={() => void copyImage()}
+              icon={<CopyIcon size={17} aria-hidden="true" />}
+            />
+          )}
+          {copyNotice && (
+            <span role={copyNotice === "error" ? "alert" : "status"}>
+              {copyNotice === "success"
+                ? "Image copied"
+                : "Couldn't copy image"}
+            </span>
+          )}
+          {nativeSource && source && (
+            <MediaDownloadAction
+              key={JSON.stringify([selected.url, source, selected.name])}
+              kind="image"
+              source={source}
+              name={selected.name ?? ""}
+              onFeedbackVisible={setDownloadFeedbackVisible}
+            />
+          )}
+          {proxySource && !nativeSource && (
+            <IconButton
+              nativeButton={false}
+              role="link"
+              render={<a href={source} download />}
+              size="sm"
+              aria-label="Download image"
+              title="Download image"
+              icon={<DownloadIcon size={17} />}
+            />
+          )}
+          {source && externalSource && (
+            <IconButton
+              nativeButton={false}
+              role="link"
+              render={
+                <a
+                  href={source}
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={(event) => {
+                    if (event.metaKey || event.ctrlKey || event.shiftKey)
+                      return;
+                    if (onOpenLink(source)) event.preventDefault();
+                  }}
+                />
+              }
+              size="sm"
+              aria-label="Open image in browser"
+              title="Open image in browser"
+              icon={<ArrowSquareOutIcon size={17} />}
+            />
+          )}
         </div>
-        {canCopyImage && (
-          <IconButton
-            hint="familiar"
-            size="sm"
-            type="button"
-            aria-label="Copy image"
-            title="Copy image"
-            disabled={!canCopyImage}
-            loading={copying}
-            onClick={() => void copyImage()}
-            icon={<CopyIcon size={17} aria-hidden="true" />}
-          />
-        )}
-        {copyNotice && (
-          <span role={copyNotice === "error" ? "alert" : "status"}>
-            {copyNotice === "success" ? "Image copied" : "Couldn't copy image"}
-          </span>
-        )}
-        {nativeSource && source && (
-          <MediaDownloadAction
-            key={JSON.stringify([selected.url, source, selected.name])}
-            kind="image"
-            source={source}
-            name={selected.name ?? ""}
-            onFeedbackVisible={setDownloadFeedbackVisible}
-          />
-        )}
-        {proxySource && !nativeSource && (
-          <IconButton
-            nativeButton={false}
-            role="link"
-            render={<a href={source} download />}
-            size="sm"
-            aria-label="Download image"
-            title="Download image"
-            icon={<DownloadIcon size={17} />}
-          />
-        )}
-        {source && externalSource && (
-          <IconButton
-            nativeButton={false}
-            role="link"
-            render={
-              <a
-                href={source}
-                target="_blank"
-                rel="noreferrer"
-                onClick={(event) => {
-                  if (event.metaKey || event.ctrlKey || event.shiftKey) return;
-                  if (onOpenLink(source)) event.preventDefault();
-                }}
-              />
-            }
-            size="sm"
-            aria-label="Open image in browser"
-            title="Open image in browser"
-            icon={<ArrowSquareOutIcon size={17} />}
-          />
-        )}
       </div>
-    </div>
+    </MediaContextMenu>
   );
+}
+
+/** The files the stage can draw for `url`, smallest first. A host without
+ * relay variants maps every size to the same source. */
+function detailLevels(
+  media: ImageReviewStageProps["media"],
+  url: string,
+): string[] {
+  const source = media(url);
+  const medium = media(url, "medium");
+  const large = media(url, "large");
+  if (!source) return [];
+  return medium && large && medium !== source
+    ? [medium, large, source]
+    : [source];
 }

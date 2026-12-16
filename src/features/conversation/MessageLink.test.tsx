@@ -22,6 +22,7 @@ import { keypair, signed } from "../relay/testing";
 import { SOLO_NAMED_LABEL, SOLO_LABEL } from "../solo/labels";
 import { soloChatLinkMessage } from "../solo/share";
 import { MessageMarkdown } from "../messages/MessageMarkdown";
+import { useReferenceDirectory } from "../messages/ReferenceText";
 import { ConversationPresentation } from "./ConversationPresentation";
 import { LinkThreadTabContext } from "./LinkLabelContext";
 
@@ -290,25 +291,36 @@ it("preserves ordinary pane interception and modified or middle-click fallback",
   expect(onOpenLink).not.toHaveBeenCalled();
 });
 
-function desktopOpener() {
+function desktopOpener(platform = "MacIntel") {
   const invoke = vi.fn().mockResolvedValue(undefined);
   vi.stubGlobal("isTauri", true);
   vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+  vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
   return invoke;
 }
 
 it.each([
-  "https://github.com/block/buzz-app/pull/1?view=all#discussion_r1",
-  "http://example.com/path?query=yes#section",
-])(
-  "opens desktop Command-click in the browser with the exact URL: %s",
-  (target) => {
-    const invoke = desktopOpener();
+  [
+    "MacIntel",
+    { metaKey: true },
+    "https://github.com/block/buzz-app/pull/1?view=all#discussion_r1",
+  ],
+  ["MacIntel", { metaKey: true }, "http://example.com/path?query=yes#section"],
+  [
+    "Linux x86_64",
+    { ctrlKey: true },
+    "https://github.com/block/buzz-app/pull/1?view=all#discussion_r1",
+  ],
+  ["Win32", { ctrlKey: true }, "http://example.com/path?query=yes#section"],
+] as const)(
+  "opens desktop primary-modified click (%s) in the browser with the exact URL: %s",
+  (platform, modifier, target) => {
+    const invoke = desktopOpener(platform);
     const { anchor, onOpenLink } = mount(target);
     const event = new MouseEvent("click", {
       bubbles: true,
       cancelable: true,
-      metaKey: true,
+      ...modifier,
     });
     fireEvent(anchor, event);
     expect(event.defaultPrevented).toBe(true);
@@ -322,6 +334,29 @@ it.each([
     expect(onOpenLink).not.toHaveBeenCalled();
   },
 );
+
+it("does not invoke the desktop browser opener for the wrong platform modifier", () => {
+  const invoke = desktopOpener("MacIntel");
+  const { anchor, onOpenLink } = mount();
+  const ctrlOnMac = new MouseEvent("click", {
+    bubbles: true,
+    cancelable: true,
+    ctrlKey: true,
+  });
+  let prevented: boolean | undefined;
+  document.addEventListener(
+    "click",
+    (click) => {
+      prevented = click.defaultPrevented;
+      click.preventDefault();
+    },
+    { once: true },
+  );
+  fireEvent(anchor, ctrlOnMac);
+  expect(prevented).toBe(false);
+  expect(invoke).not.toHaveBeenCalled();
+  expect(onOpenLink).not.toHaveBeenCalled();
+});
 
 it("keeps ordinary desktop clicks in the pane", () => {
   const invoke = desktopOpener();
@@ -341,7 +376,9 @@ it("reports a failed desktop browser open and clears the error on retry", async 
   ).toBeInTheDocument();
   fireEvent.click(anchor, { metaKey: true });
   expect(
-    screen.queryByText("Couldn’t open the link in your browser."),
+    screen.queryByRole("dialog", {
+      name: "Couldn’t open the link in your browser.",
+    }),
   ).not.toBeInTheDocument();
   expect(invoke).toHaveBeenCalledTimes(2);
   expect(onOpenLink).not.toHaveBeenCalled();
@@ -467,21 +504,17 @@ it("a signed chosen rename repaints the session card without changing authored l
     await waitFor(() =>
       expect(owner.session.channels.list().status).toBe("ready"),
     );
-    const label = `Session · ${id.slice(0, 8)}`;
     render(
       <MessageLink
         session={owner.session}
         url={`buzz://channel/${id}`}
         registry={undefined}
         onOpenLink={() => true}
-        label={label}
-      >
-        {label}
-      </MessageLink>,
+      />,
     );
-    // An unnamed chat shows its starting title, not the authored short ID.
+    // Raw chat links resolve their current title without acquiring card chrome.
     const anchor = screen.getByRole("link", {
-      name: "Open Chat: First prompt",
+      name: "First prompt",
     });
     anchor.focus();
     const base = await owner.session.channelDetails.load(id);
@@ -493,14 +526,14 @@ it("a signed chosen rename repaints the session card without changing authored l
     );
     expect(
       await screen.findByRole("link", {
-        name: "Open Chat: Accessible contrast",
+        name: "Accessible contrast",
       }),
     ).toBe(anchor);
     expect(anchor).toHaveFocus();
     expect(owner.session.channels.list().channels[0]?.labels).toContain(
       SOLO_NAMED_LABEL,
     );
-    expect(anchor).toHaveAttribute("data-link-label", label);
+    expect(anchor).toHaveAttribute("data-link-label", "");
     expect(publish).not.toHaveBeenCalled();
   } finally {
     cleanup();
@@ -508,8 +541,182 @@ it("a signed chosen rename repaints the session card without changing authored l
   }
 });
 
+it("shows a completed channel link's current name through a rename, keeping custom link text", async () => {
+  const id = "22222222-2222-4222-8222-222222222222",
+    viewer = keypair(),
+    relay = keypair();
+  let clock = 100,
+    name = "launch";
+  const events = () =>
+    [
+      [39000, ["name", name], ["t", "stream"], ["public"]],
+      [39001, ["p", viewer.pubkey, "owner"]],
+      [39002, ["p", viewer.pubkey, "", "owner"]],
+    ].map(([kind, ...tags]) =>
+      signed(relay, {
+        kind: kind as number,
+        created_at: clock,
+        content: "",
+        tags: [["d", id], ...(tags as string[][])],
+      }),
+    );
+  const owner = createRelaySession({
+    channelIdentity: true,
+    viewer: viewer.pubkey,
+    relayAuthor: relay.pubkey,
+    media: () => undefined,
+    query: async (filters) =>
+      events().filter((event) =>
+        filters.some((filter) => matchesEvent(event, filter)),
+      ),
+    channelDetails: {
+      sign: async (template) => signed(viewer, template),
+      publish: async (event) => {
+        name = event.tags.find(([key]) => key === "name")?.[1] ?? name;
+        clock++;
+      },
+    },
+  });
+  // The first label was written under an earlier name.
+  const content = `[\\#kickoff](buzz://channel/${id}) [the plan room](buzz://channel/${id}) [**#kickoff**](buzz://channel/${id})`;
+  function Message({ interactive }: { interactive: boolean }) {
+    return (
+      <MessageMarkdown
+        row={{
+          id: "message",
+          channelId: id,
+          authorId: "author",
+          content,
+          createdAt: 1,
+          mentions: [],
+          attachments: [],
+          reactions: [],
+          replyCount: 0,
+          participants: [],
+        }}
+        directory={useReferenceDirectory(owner.session)}
+        session={owner.session}
+        media={() => undefined}
+        onOpenLink={() => true}
+        interactive={interactive}
+      />
+    );
+  }
+  const shown = () =>
+    screen.getAllByRole("link").map((link) => link.textContent);
+  try {
+    owner.session.channels.ensureList();
+    await waitFor(() =>
+      expect(owner.session.channels.list().status).toBe("ready"),
+    );
+    const view = render(<Message interactive />);
+    expect(shown()).toEqual(["#launch", "the plan room", "#kickoff"]);
+    const base = await owner.session.channelDetails.load(id);
+    await act(async () =>
+      owner.session.channelDetails.save(base, { ...base, name: "liftoff" }),
+    );
+    expect(shown()).toEqual(["#liftoff", "the plan room", "#kickoff"]);
+    const chip = screen.getByRole("link", { name: "#liftoff" });
+    expect(chip).toHaveAttribute("href", `buzz://channel/${id}`);
+    // A draft or preview names a joined channel the same way, without a lookup.
+    view.rerender(<Message interactive={false} />);
+    expect(view.container).toHaveTextContent("#liftoff the plan room #kickoff");
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("keeps a completed channel link's written name while the channel is unnamed or a restored Solo chat", async () => {
+  const id = "22222222-2222-4222-8222-222222222222",
+    chat = "33333333-3333-4333-8333-333333333333",
+    viewer = keypair(),
+    relay = keypair();
+  // The relay's roster arrives; its metadata, and so the name, never does.
+  const events = [
+    [39001, ["p", viewer.pubkey, "owner"]],
+    [39002, ["p", viewer.pubkey, "", "owner"]],
+  ].map(([kind, ...tags]) =>
+    signed(relay, {
+      kind: kind as number,
+      created_at: 100,
+      content: "",
+      tags: [["d", id], ...(tags as string[][])],
+    }),
+  );
+  const owner = createRelaySession({
+    channelIdentity: true,
+    viewer: viewer.pubkey,
+    relayAuthor: relay.pubkey,
+    media: () => undefined,
+    query: async (filters) =>
+      events.filter((event) =>
+        filters.some((filter) => matchesEvent(event, filter)),
+      ),
+  });
+  // A Solo chat downloaded before the relay confirmed its roster.
+  const list = {
+    status: "ready",
+    channels: [
+      { id: chat, name: "Release notes", channelType: "solo", cached: true },
+    ],
+  };
+  const restored = {
+    channels: { list: () => list, subscribeList: () => () => {} },
+  } as unknown as typeof owner.session;
+  function Message({
+    session,
+    to,
+  }: {
+    session: typeof owner.session;
+    to: string;
+  }) {
+    return (
+      <MessageMarkdown
+        row={{
+          id: "message",
+          channelId: to,
+          authorId: "author",
+          content: `[\\#launch](buzz://channel/${to}) buzz://channel/${to}`,
+          createdAt: 1,
+          mentions: [],
+          attachments: [],
+          reactions: [],
+          replyCount: 0,
+          participants: [],
+        }}
+        directory={useReferenceDirectory(session)}
+        session={session}
+        media={() => undefined}
+        onOpenLink={() => true}
+      />
+    );
+  }
+  const shown = () =>
+    screen.getAllByRole("link").map((link) => link.textContent);
+  try {
+    owner.session.channels.ensureList();
+    await waitFor(() =>
+      expect(owner.session.channels.list().channels).toHaveLength(1),
+    );
+    const view = render(<Message session={owner.session} to={id} />);
+    await act(async () => {});
+    // A raw link has only the placeholder to show.
+    expect(shown()).toEqual(["#launch", "#22222222"]);
+    expect(screen.getAllByRole("link")[0]).toHaveAttribute(
+      "data-link-label",
+      "#launch",
+    );
+    view.rerender(<Message session={restored} to={chat} />);
+    expect(shown()).toEqual(["#launch", "#Release notes"]);
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
 it.each(["Session · 12345678", "Session: PR 45 fixes", "Chat: PR 45 fixes"])(
-  "renders sent session labels as cards without membership: %s",
+  "preserves legacy chat labels as ordinary inline links: %s",
   (label) => {
     render(
       <MessageLink
@@ -522,12 +729,66 @@ it.each(["Session · 12345678", "Session: PR 45 fixes", "Chat: PR 45 fixes"])(
       </MessageLink>,
     );
     const link = screen.getByRole("link", {
-      name: `Open Chat: ${label.replace(/^(?:Session|Chat)(?::| ·)\s+/, "")}`,
+      name: label,
     });
-    expect(
-      link.querySelector("svg.tabler-icon-message-circle"),
-    ).toBeInTheDocument();
-    expect(link).toHaveTextContent("Chat:");
+    expect(link).toHaveTextContent(label);
+    expect(link.querySelector("svg")).toBeNull();
+    expect(link).not.toHaveAttribute("data-solo-link");
+  },
+);
+
+const probe = vi.fn((_props: object) => <span>Probe face</span>);
+const probed = [{ ...entry, component: probe }];
+const probeRegistry = {
+  snapshot: () => probed,
+  subscribe: () => () => {},
+};
+const noInline: never[] = [];
+const none = { snapshot: () => noInline, subscribe: () => () => {} };
+const extensions = { links: probeRegistry, inline: none } as never;
+const messageRow = (extra: object = {}) => ({
+  id: "message",
+  channelId: "channel",
+  authorId: "author",
+  content: `See ${url}`,
+  createdAt: 1,
+  mentions: [],
+  attachments: [],
+  reactions: [],
+  replyCount: 0,
+  participants: [],
+  ...extra,
+});
+
+it.each([
+  ["See URL", "bare", true],
+  ["See <URL>", "angle", true],
+  ["See [URL](URL)", "labeled", true],
+  ["See [the docs](URL)", "labeled", true],
+  ["See URL", "bare", false],
+] as const)(
+  "tells a link renderer how %s was written, and its message",
+  (content, written, interactive) => {
+    probe.mockClear();
+    render(
+      <MessageMarkdown
+        row={messageRow({ content: content.replaceAll("URL", url) })}
+        extensions={extensions}
+        media={() => undefined}
+        onOpenLink={() => true}
+        interactive={interactive}
+      />,
+    );
+    expect(probe).toHaveBeenLastCalledWith(
+      {
+        url,
+        written,
+        messageId: interactive ? "message" : undefined,
+        interactive,
+        dismiss: undefined,
+      },
+      undefined,
+    );
   },
 );
 
@@ -551,7 +812,100 @@ it("shows escaped chosen names faithfully when only the sent label is available"
       onOpenLink={() => true}
     />,
   );
+  expect(screen.getByRole("link", { name })).toHaveTextContent(name);
+});
+
+it("lets registered renderers own chat link presentation like other links", () => {
+  const entries = [entry];
+  const registry = { snapshot: () => entries, subscribe: () => () => {} };
+  render(
+    <MessageLink
+      url="buzz://channel/session"
+      label="Chat: Work"
+      registry={registry}
+      onOpenLink={() => true}
+    />,
+  );
+  const link = screen.getByRole("link", { name: "Chat: Work" });
+  expect(link).toHaveTextContent("Link face");
+});
+
+it("treats same-community HTTPS /open/ links as internal Buzz links and leaves other origins external", async () => {
+  const user = userEvent.setup();
+  const origin = "https://community.example";
+  const scope = `${origin}:${"f".repeat(64)}`;
+  const id = "a".repeat(64);
+  const rootId = "b".repeat(64);
+  const sameHref = `${origin}/open/message?channel=alpha&id=${id}&thread=${rootId}`;
+  const otherHref = `https://other.example/open/message?channel=alpha&id=${id}&thread=${rootId}`;
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  const openThreadTab = vi.fn(() => true);
+  const onOpenLink = vi.fn(() => true);
+  const externalRenderer: Contribution<LinkRenderer> = {
+    ...entry,
+    key: "test/https-catchall",
+    order: 0,
+    matches: (href) => href.startsWith("https://"),
+    component: () => <span>External face</span>,
+  };
+  const buzzRenderer: Contribution<LinkRenderer> = {
+    ...entry,
+    key: "test/buzz",
+    order: 0,
+    matches: (href) => href.startsWith("buzz://"),
+    component: () => <span>Buzz face</span>,
+  };
+  const entries = [externalRenderer, buzzRenderer];
+  const registry = {
+    snapshot: () => entries,
+    subscribe: () => () => {},
+  };
+  const view = render(
+    <ToastProvider>
+      <LinkThreadTabContext value={openThreadTab}>
+        <MessageLink
+          url={sameHref}
+          scope={scope}
+          registry={registry}
+          onOpenLink={onOpenLink}
+        />
+      </LinkThreadTabContext>
+    </ToastProvider>,
+  );
+  const sameLink = screen.getByRole("link");
+  expect(sameLink).toHaveTextContent("Buzz face");
+  expect(sameLink).toHaveAttribute("href", sameHref);
+  // Click opens in-app instead of following the HTTPS link externally.
+  const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+  fireEvent(sameLink, click);
+  expect(click.defaultPrevented).toBe(true);
+  expect(onOpenLink).toHaveBeenCalledWith(sameHref);
+  // Context menu matches buzz://message: Open link + Copy link, no Open in browser.
+  fireEvent.contextMenu(sameLink);
+  await screen.findByRole("menu");
   expect(
-    screen.getByRole("link", { name: `Open Chat: ${name}` }),
-  ).toHaveTextContent(name);
+    screen.getAllByRole("menuitem").map((item) => item.textContent),
+  ).toEqual(["Open link", "Copy link"]);
+  await user.click(screen.getByRole("menuitem", { name: "Copy link" }));
+  await waitFor(() => expect(write).toHaveBeenCalledWith(sameHref));
+  // Another community's /open/ link stays an external web link.
+  view.rerender(
+    <ToastProvider>
+      <LinkThreadTabContext value={openThreadTab}>
+        <MessageLink
+          url={otherHref}
+          scope={scope}
+          registry={registry}
+          onOpenLink={onOpenLink}
+        />
+      </LinkThreadTabContext>
+    </ToastProvider>,
+  );
+  const otherLink = screen.getByRole("link");
+  expect(otherLink).toHaveTextContent("External face");
+  fireEvent.contextMenu(otherLink);
+  await screen.findByRole("menu");
+  expect(
+    screen.getAllByRole("menuitem").map((item) => item.textContent),
+  ).toEqual(["Open in browser", "Copy link"]);
 });

@@ -9,8 +9,10 @@ export type FixtureChoice = {
   aliases?: string[];
   member: boolean;
   agent?: boolean;
+  offered?: boolean;
   elsewhere?: string;
   owned?: boolean;
+  attested?: boolean;
   managed?: boolean;
 };
 export type MentionConformance = {
@@ -20,6 +22,13 @@ export type MentionConformance = {
     label: string;
     query: string;
     expected: 0 | 1 | 2 | 3 | null;
+  }[];
+  /** People search only: matching with `peopleSearch` (tier 4 allowed). */
+  peopleSearch: {
+    name: string;
+    label: string;
+    query: string;
+    expected: 0 | 1 | 2 | 3 | 4 | null;
   }[];
   ranking: {
     name: string;
@@ -81,6 +90,7 @@ export function fixtureChoice(choice: FixtureChoice): MentionChoice {
     agent: !!choice.agent,
     ...(choice.elsewhere ? { elsewhere: choice.elsewhere } : {}),
     owned: !!choice.owned,
+    ...(choice.attested ? { attested: true as const } : {}),
     managed: !!choice.managed,
   };
 }

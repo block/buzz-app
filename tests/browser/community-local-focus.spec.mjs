@@ -1,8 +1,10 @@
 import { test, expect } from "./source-fixture.mjs";
+import { animationsSettled } from "./animations.mjs";
+import { pauseClock } from "./clock.mjs";
 
 // Native disabled/blur behavior requires real engines, not jsdom. The fixture
 // mounts the actual forms/service; IPC is held at the native boundary only.
-test("local settings retain keyboard focus through save, recovery, cancel and reset without stealing it", async ({
+test("the repositories folder keeps keyboard focus through save, recovery, cancel and reset without stealing it", async ({
   page,
 }) => {
   await page.addInitScript(() => {
@@ -25,24 +27,10 @@ test("local settings retain keyboard focus through save, recovery, cancel and re
     };
   });
   await page.goto("/tests/fixtures/community-local-settings.html");
-  const name = page.getByLabel("Display name", { exact: true });
   const folder = page.getByLabel("Repositories folder", { exact: true });
   const button = (label) =>
     page.getByRole("button", { name: label, exact: true });
-  const nameForm = name.locator("xpath=ancestor::form");
   const folderForm = folder.locator("xpath=ancestor::form");
-  await name.fill("Draft");
-  await nameForm.getByRole("button", { name: "Cancel", exact: true }).focus();
-  await page.keyboard.press("Enter");
-  await expect(name).toBeFocused();
-  await name.fill("Saved name");
-  await nameForm.getByRole("button", { name: "Save", exact: true }).focus();
-  await page.keyboard.press("Enter");
-  await expect(name).toBeFocused();
-  await button("Reset name").focus();
-  await page.keyboard.press("Enter");
-  await expect(name).toBeFocused();
-
   await button("Choose folder…").focus();
   await page.keyboard.press("Enter");
   await expect(folder).toHaveValue("~/Development");
@@ -103,4 +91,51 @@ test("local settings retain keyboard focus through save, recovery, cancel and re
       window.finishFolder?.({ error: "Fixture cleanup" }),
     );
   }
+});
+
+// Whether a label holds its width is the browser's to say: jsdom lays nothing
+// out. Copy URL is a label with no icon, which gains one with its result.
+test("Copy URL shows a copy in the button, which keeps its size and its neighbour's place", async ({
+  page,
+}) => {
+  await page.goto("/tests/fixtures/community-local-settings.html");
+  const copy = page.getByRole("button", { name: "Copy URL", exact: true });
+  const edit = page.getByRole("button", {
+    name: "Edit connection",
+    exact: true,
+  });
+  await expect(copy).toBeVisible();
+  await page.evaluate(() => {
+    window.copiedUrls = [];
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (value) => window.copiedUrls.push(value) },
+    });
+  });
+  const layout = async () => [
+    await copy.boundingBox(),
+    await edit.boundingBox(),
+  ];
+  await animationsSettled(page.locator("body"), { subtree: true });
+  // The button shows a copy for 1.5 seconds. Hold the clock so the result
+  // stays until it has been read.
+  await pauseClock(page);
+  const atRest = await layout();
+  await copy.click();
+  await expect(copy).toHaveText("Copied");
+  await expect(copy.locator(".tabler-icon-check")).toBeVisible();
+  await expect(copy).toHaveAccessibleName("Copy URL");
+  await expect(
+    page.getByRole("status").filter({ hasText: /^Copied$/ }),
+  ).toHaveCount(1);
+  expect(await layout()).toEqual(atRest);
+  expect(await page.evaluate(() => window.copiedUrls)).toEqual([
+    await page.getByLabel("Community address", { exact: true }).inputValue(),
+  ]);
+  await page.clock.runFor(1500);
+  await expect(copy).toHaveText("Copy URL");
+  await expect(copy.locator("svg")).toHaveCount(0);
+  // The clock a toast mounts on has run.
+  await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
+  expect(await layout()).toEqual(atRest);
 });

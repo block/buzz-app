@@ -1,7 +1,14 @@
 import { Field } from "../../shared/design-system/ui/Field";
 import { Input } from "../../shared/design-system/ui/Input";
 import { Textarea } from "../../shared/design-system/ui/Textarea";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import {
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { DotsThreeIcon } from "../../shared/design-system/icons";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -15,9 +22,15 @@ import { Tabs } from "../../shared/design-system/ui/Tabs";
 import { ConfirmAction } from "./ConfirmAction";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
 import { WorkflowForm, type WorkflowSelection } from "./WorkflowForm";
+import type { WebhookAddressSurface } from "./WorkflowWebhookSecretDialog";
 import { conditionRowError } from "./workflowConditionExpression";
 import { draftIssue } from "./editor-model";
 import { getWorkflowActivationWarning } from "./workflowActivationWarning";
+import {
+  getAgentMentionWarning,
+  type WorkflowAgentMentions,
+} from "./workflowAgentMentionWarning";
+import { WorkflowMentionMembers } from "./WorkflowMessageText";
 import {
   formStateToYaml,
   yamlToFormState,
@@ -47,9 +60,11 @@ export function WorkflowEditor({
   runs,
   details,
   status,
+  webhook,
   children,
   create = false,
   chooseChannel = false,
+  agentMentions = "any",
 }: {
   yaml: string;
   initialYaml?: string | undefined;
@@ -69,9 +84,13 @@ export function WorkflowEditor({
   runs?: ReactNode;
   details?: ReactNode;
   status?: ReactNode;
+  /** The saved webhook address, worded for the surface it appears on. */
+  webhook?: ((surface: WebhookAddressSurface) => ReactNode) | undefined;
   children?: ReactNode;
   create?: boolean;
   chooseChannel?: boolean;
+  /** The community's NIP-11 `workflow_agent_mentions`. */
+  agentMentions?: WorkflowAgentMentions | undefined;
 }) {
   const id = useId();
   const heading = useRef<HTMLSpanElement>(null);
@@ -135,6 +154,8 @@ export function WorkflowEditor({
     onChange(next);
   };
   const warning = getWorkflowActivationWarning(yaml);
+  const members = useContext(WorkflowMentionMembers);
+  const mentionWarning = getAgentMentionWarning(yaml, members, agentMentions);
   const submit = () => {
     if (readOnly || busy || locked || blocked || error) return;
     const wasEnabled =
@@ -152,18 +173,19 @@ export function WorkflowEditor({
         : chooseChannel
           ? "Choose a channel before editing."
           : !fields.editable
-            ? "Correct the YAML before changing the name or configuration."
+            ? "Correct the YAML before changing the name or enabling or disabling this workflow."
             : undefined));
   const enableReason = fields.enabled === false ? enableBlocked : undefined;
+  // Run history is read only in the Runs tab, which replaces this row, so the
+  // editor cannot say here whether a run is in progress.
+  const enableDescription =
+    enableReason ??
+    // In YAML view the status line directly below already shows the reason.
+    (mode === "form" || readOnly ? controlReason : undefined);
   const enableSwitch = fields.editable ? (
     <SwitchPreferenceRow
-      label="Enabled in configuration"
-      description={
-        enableReason ??
-        // In YAML view the status line directly below already shows the reason.
-        (mode === "form" || readOnly ? controlReason : undefined) ??
-        "Configuration changes apply on save. Turning off does not confirm runs have stopped or cancel active runs."
-      }
+      label="Enabled"
+      {...(enableDescription ? { description: enableDescription } : {})}
       checked={fields.enabled !== false}
       disabled={disabled || !!enableReason}
       onCheckedChange={(enabled) =>
@@ -311,6 +333,7 @@ export function WorkflowEditor({
               disabled={disabled}
               selection={selection}
               onSelect={setSelection}
+              webhook={webhook?.("trigger-settings")}
               overview={
                 <div className="workflow-form">
                   <Field
@@ -379,6 +402,8 @@ export function WorkflowEditor({
                 />
               </Field>
               {enableSwitch}
+              {/* The saved address shows here too; it's the only place for definitions Form mode can't show. */}
+              {webhook?.("yaml")}
               {details}
             </div>
           )}
@@ -404,6 +429,11 @@ export function WorkflowEditor({
               className="text-body-sm text-secondary"
             >
               {controlReason}
+            </p>
+          )}
+          {!readOnly && mentionWarning && (
+            <p role="status" className="text-body-sm text-warning">
+              {mentionWarning}
             </p>
           )}
           {status}

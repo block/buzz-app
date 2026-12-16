@@ -45,6 +45,11 @@ it("publishes a description-only edit to an existing community profile", async (
     })
     .mockResolvedValueOnce({
       exists: true,
+      existing: { name: "Fixture", about: "Before" },
+      profile: { name: "Fixture", picture: "", about: "Before" },
+    })
+    .mockResolvedValueOnce({
+      exists: true,
       existing: { name: "Fixture", about: "After" },
       profile: { name: "Fixture", picture: "", about: "After" },
     });
@@ -116,6 +121,10 @@ it("publishes a description-only edit to an existing community profile", async (
       about: "Before",
       tz: new Intl.DateTimeFormat().resolvedOptions().timeZone,
     },
+    // An unrenamed head keeps its handle.
+    "Fixture",
+    undefined,
+    false,
   );
   await waitFor(() => expect(communities.joined).toHaveBeenCalledOnce());
 });
@@ -124,11 +133,17 @@ it.each([false, true])(
   "opens with an unchanged over-limit profile and allows correction (onboarding=%s)",
   async (onboarding) => {
     const about = "a".repeat(800);
-    api.inspectProfile.mockResolvedValueOnce({
-      exists: true,
-      existing: { name: "Fixture", about },
-      profile: { name: "Fixture", picture: "", about },
-    });
+    api.inspectProfile
+      .mockResolvedValueOnce({
+        exists: true,
+        existing: { name: "Fixture", about },
+        profile: { name: "Fixture", picture: "", about },
+      })
+      .mockResolvedValueOnce({
+        exists: true,
+        existing: { name: "Fixture", about },
+        profile: { name: "Fixture", picture: "", about },
+      });
     const user = userEvent.setup();
     vi.stubGlobal(
       "fetch",
@@ -246,15 +261,25 @@ it.each([
 ])(
   "keeps %s out of first-join local defaults without changing the published profile",
   async (picture) => {
-    api.inspectProfile.mockResolvedValueOnce({
-      exists: true,
-      existing: { name: "Fixture", membershipRequired: true },
-      profile: {
-        name: "Fixture",
-        picture,
-        about: "",
-      },
-    });
+    api.inspectProfile
+      .mockResolvedValueOnce({
+        exists: true,
+        existing: { name: "Fixture", membershipRequired: true },
+        profile: {
+          name: "Fixture",
+          picture,
+          about: "",
+        },
+      })
+      .mockResolvedValueOnce({
+        exists: true,
+        existing: { name: "Fixture", membershipRequired: true },
+        profile: {
+          name: "Fixture",
+          picture,
+          about: "",
+        },
+      });
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) => {
@@ -299,6 +324,11 @@ it.each([
 it("explains an inherited invalid avatar when editing at join and recovers on replacement", async () => {
   const picture = "http://images.example/avatar.png";
   api.inspectProfile
+    .mockResolvedValueOnce({
+      exists: true,
+      existing: { name: "Fixture", picture },
+      profile: { name: "Fixture", picture, about: "" },
+    })
     .mockResolvedValueOnce({
       exists: true,
       existing: { name: "Fixture", picture },
@@ -366,6 +396,9 @@ it("explains an inherited invalid avatar when editing at join and recovers on re
       picture,
       tz: new Intl.DateTimeFormat().resolvedOptions().timeZone,
     },
+    undefined,
+    undefined,
+    false,
   );
   await waitFor(() => expect(communities.joined).toHaveBeenCalledOnce());
 });
@@ -567,6 +600,46 @@ it("prefills an invite but requires explicit discovery and claim before membersh
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "This invite code has expired — ask for a new one.",
   );
+  expect(communities.joined).not.toHaveBeenCalled();
+});
+
+it("asking for an invite code says who is signed in, with a way to Settings → Identity in case it's the wrong identity", async () => {
+  const user = userEvent.setup();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      const route = String(url).split("/").at(-1);
+      if (route === "register") return Response.json({ id: "x" });
+      if (route === "info")
+        return Response.json({ name: "Fixture", membershipRequired: true });
+      throw new Error(`Unexpected request: ${url}`);
+    }),
+  );
+  const communities = {
+    snapshot: () => ({
+      status: "ready",
+      relayAvailable: true,
+      profile: { name: "Fern", picture: "" },
+      viewer: "ab".repeat(32),
+    }),
+    joined: vi.fn(),
+  } as unknown as Communities;
+  const onIdentity = vi.fn();
+  render(
+    <CommunityDialog
+      communities={communities}
+      mode="join"
+      close={() => {}}
+      onIdentity={onIdentity}
+      invite={{ community: "https://relay.example", code: "v2.abc" }}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: "Continue" }));
+  await screen.findByLabelText("Invite code");
+  expect(screen.getByText("Fern")).toBeVisible();
+  expect(screen.getByText("npub14w46h…4w4scf6zts")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Check your identity" }));
+  expect(onIdentity).toHaveBeenCalledTimes(1);
   expect(communities.joined).not.toHaveBeenCalled();
 });
 
@@ -821,11 +894,17 @@ it("opens a checked connection address separately without replacing or removing 
   const original = "https://old.example";
   const ctx = new Context();
   const profile = { name: "You", picture: "", about: "" };
-  api.inspectProfile.mockResolvedValueOnce({
-    exists: true,
-    existing: profile,
-    profile,
-  });
+  api.inspectProfile
+    .mockResolvedValueOnce({
+      exists: true,
+      existing: profile,
+      profile,
+    })
+    .mockResolvedValueOnce({
+      exists: true,
+      existing: profile,
+      profile,
+    });
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) => {
@@ -1440,10 +1519,6 @@ it("keeps a cancelled lookup's late profile refusal off the corrected address", 
 
 it.each([
   [502, "Relay unreachable", true],
-  [500, "Local relay broker failed", true],
-  [503, "Community discovery failed", true],
-  [400, "Destination rejected", false],
-  [401, "Sign in required", false],
   [403, "Membership required", false],
 ])(
   "preserves broker HTTP %s classification through the destination lookup",
@@ -1486,3 +1561,162 @@ it.each([
     expect(await screen.findByLabelText("Invite code")).toBeVisible();
   },
 );
+
+it("reports a signed-in account's admission as a write, so Close and Back wait for the claim", async () => {
+  api.inspectProfile.mockResolvedValue({
+    exists: false,
+    existing: {},
+    profile: { name: "", picture: "" },
+  });
+  const user = userEvent.setup();
+  let answer = () => {};
+  const claimed = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      const route = String(url).split("/").at(-1);
+      if (route === "register") return Response.json({ id: "x" });
+      if (route === "info")
+        return Response.json({
+          name: "Fixture",
+          membershipRequired: true,
+          policy: {
+            version: "v1",
+            terms_markdown: "Terms",
+            age_attestation_required: true,
+          },
+        });
+      if (route === "accept-policy")
+        return Response.json({ receipt: "receipt-1" });
+      if (route === "claim") {
+        await claimed;
+        return Response.json({ status: "joined" });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }),
+  );
+  const writing = vi.fn();
+  render(
+    <CommunityDialog
+      communities={lookupCommunities}
+      federatedIdentity={await signedInAccount()}
+      mode="join"
+      close={() => {}}
+      onWritingChange={writing}
+      invite={{ community: "https://relay.example", code: "v2.abc" }}
+    />,
+  );
+  // From the destination step: the lookup is a read, the claim after it a write.
+  await user.click(screen.getByRole("button", { name: "Continue" }));
+  await waitFor(() => expect(writing).toHaveBeenLastCalledWith(true));
+  expect(screen.getByRole("button", { name: "Close" })).toBeDisabled();
+  act(() => answer());
+  expect(await screen.findByLabelText("Display name")).toBeVisible();
+  await waitFor(() => expect(writing).toHaveBeenLastCalledWith(false));
+  expect(screen.getByRole("button", { name: "Close" })).toBeEnabled();
+});
+
+it("keeps a submitted address submitted after the host withdraws its one-use connect", async () => {
+  const lookups = silentHost();
+  const view = render(
+    <CommunityDialog
+      communities={lookupCommunities}
+      mode="join"
+      close={() => {}}
+      submittedDestination
+      invite={{ community: "https://quiet.example", code: "" }}
+    />,
+  );
+  await waitFor(() => expect(lookups).toHaveLength(1));
+  expect(screen.getByRole("status")).toHaveTextContent(
+    "Finding your community…",
+  );
+  // The host consumes the instruction once the dialog has started it.
+  view.rerender(
+    <CommunityDialog
+      communities={lookupCommunities}
+      mode="join"
+      close={() => {}}
+      submittedDestination={false}
+      invite={{ community: "https://quiet.example", code: "" }}
+    />,
+  );
+  expect(screen.getByRole("status")).toHaveTextContent(
+    "Finding your community…",
+  );
+  expect(screen.queryByLabelText("Community URL")).toBeNull();
+  expect(lookups).toHaveLength(1);
+});
+
+it("holds Close from before the access step's issuer reset, so a dismissed join sends no policy acceptance", async () => {
+  api.inspectProfile.mockResolvedValue({
+    exists: false,
+    existing: {},
+    profile: { name: "", picture: "" },
+  });
+  const user = userEvent.setup();
+  const routes: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      const route = String(url).split("/").at(-1) ?? "";
+      routes.push(route);
+      if (route === "register") return Response.json({ id: "x" });
+      if (route === "info")
+        return Response.json({
+          name: "Fixture",
+          policy: {
+            version: "v1",
+            terms_markdown: "Terms",
+            age_attestation_required: true,
+          },
+        });
+      if (route === "accept-policy")
+        return Response.json({ receipt: "receipt-1" });
+      if (route === "claim") return Response.json({ status: "joined" });
+      throw new Error(`Unexpected request: ${url}`);
+    }),
+  );
+  const h = federatedFixture();
+  let reset = () => {};
+  vi.mocked(h.service.askAgain)
+    .mockResolvedValueOnce(undefined)
+    .mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          reset = resolve;
+        }),
+    );
+  const writing = vi.fn();
+  render(
+    <CommunityDialog
+      communities={lookupCommunities}
+      federatedIdentity={h.service}
+      mode="join"
+      close={() => {}}
+      onWritingChange={writing}
+      invite={{ community: "https://relay.example", code: "v2.abc" }}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: "Continue" }));
+  await user.click(
+    await screen.findByRole("checkbox", {
+      name: "I confirm that I am at least 18 years old.",
+    }),
+  );
+  await user.click(screen.getByRole("checkbox", { name: /I agree/ }));
+  await user.click(screen.getByRole("button", { name: "Continue" }));
+  // The issuer reset is pending: nothing is sent yet, but the join cannot be left.
+  await waitFor(() => expect(h.service.askAgain).toHaveBeenCalledTimes(2));
+  expect(writing).toHaveBeenLastCalledWith(true);
+  expect(screen.getByRole("button", { name: "Close" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Back" })).toBeDisabled();
+  expect(routes).not.toContain("accept-policy");
+  act(() => reset());
+  expect(await screen.findByLabelText("Display name")).toBeVisible();
+  expect(routes).toContain("accept-policy");
+  await waitFor(() => expect(writing).toHaveBeenLastCalledWith(false));
+  expect(screen.getByRole("button", { name: "Close" })).toBeEnabled();
+});

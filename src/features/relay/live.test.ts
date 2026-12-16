@@ -1,4 +1,6 @@
+import { ARTIFACT_KIND } from "../agents/agent-config-artifacts";
 import { getLogger, setLogLevel } from "../developer/logging";
+import { runtimePerformance } from "../developer/runtime-performance";
 import {
   verifyEvent,
   type EventTemplate,
@@ -11,8 +13,10 @@ import {
   LIVE_CHECK_TIMEOUT_MS,
   LIVE_RECOVERY_INTERVAL,
   liveChannels,
+  LIVE_RESTART_SPREAD_MS,
   liveReconnectDelay,
   LIVE_RESUME_LAG,
+  liveReplayLag,
   liveResumeSince,
   SETUP_TIMEOUT_MS,
   liveSlowRetryDelay,
@@ -26,6 +30,7 @@ import {
   roster,
   signed,
   scriptedTransport,
+  verifyTestSignatures,
 } from "./testing";
 import type { SignatureVerifier } from "./events";
 import type { ReadTransport } from "./transport";
@@ -116,8 +121,10 @@ function setup(
   channels = ["a", "b"],
   admission = createLiveAdmission(),
   batchSize = 10,
-  random?: () => number,
-  signatures?: SignatureVerifier,
+  // Zero keeps the drop of an authenticated connection from waiting out the
+  // reconnect spread in tests that are not about it.
+  random: () => number = () => 0,
+  signatures: SignatureVerifier = vi.fn(verifyTestSignatures),
 ) {
   const key = keypair(),
     sockets: Socket[] = [];
@@ -133,6 +140,7 @@ function setup(
     async (event) => signed(key, event),
     key.pubkey,
     callbacks,
+    signatures,
     () => {
       const socket = new Socket();
       sockets.push(socket);
@@ -143,12 +151,11 @@ function setup(
     undefined,
     batchSize,
     random,
-    signatures,
   );
   owner.update(channels);
   const first = sockets[0];
   assert.exists(first);
-  return { key, sockets, callbacks, owner, first };
+  return { key, sockets, callbacks, owner, first, signatures };
 }
 
 describe("native live verification", () => {
@@ -171,13 +178,273 @@ describe("native live verification", () => {
     return route;
   };
 
+  it("reports page intake and view work in separate windows across native verification", async () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+    vi.stubGlobal(
+      "document",
+      Object.assign(new EventTarget(), { hidden: false }),
+    );
+    const lifetime = new AbortController();
+    const capture = () =>
+      runtimePerformance.capture(1000, () => () => {}, [lifetime.signal]);
+    const host = gate();
+    const h = setup([], undefined, undefined, undefined, host.check);
+    const relay = keypair();
+    const wire = scriptedTransport(h.key.pubkey, relay.pubkey);
+    const owner = createRelaySession({
+      ...wire.transport,
+      subscribe(callbacks) {
+        h.callbacks.receive.mockImplementation(callbacks.receive);
+        h.callbacks.state.mockImplementation(callbacks.state);
+        return h.owner;
+      },
+    });
+    try {
+      h.callbacks.receive([roster(relay, "a", [h.key.pubkey])]);
+      await h.first.auth();
+      const route = channelRequest(h.first);
+      const view = owner.session.observe(
+        [{ kinds: [9], "#h": ["a"], limit: 10 }],
+        {
+          passive: true,
+        },
+      );
+      const listener = vi.fn();
+      view.subscribe(listener);
+      const first = message(h.key, "a", "example body", 1700000000);
+      owner.session.thread("a", first.id);
+
+      const intake = capture();
+      void intake.catch(() => {});
+      const pending = h.first.receive(["EVENT", route[1], first]);
+      await vi.waitFor(() => expect(host.check).toHaveBeenCalledOnce());
+      await vi.advanceTimersByTimeAsync(1000);
+      const before = await intake;
+      expect(before.timeLedger.valid).toBe(true);
+      expect(before.timeLedger.groups).toMatchObject({
+        "relay.frame": { count: 1 },
+        "relay.prepare": { count: 1 },
+      });
+      expect(before.timeLedger.groups["relay.deliver"]).toBeUndefined();
+      expect(before.tallies["relay.intake"]).toEqual({
+        batches: 1,
+        frames: 1,
+        queued: 1,
+      });
+      expect(view.snapshot().events).toEqual([]);
+
+      const apply = capture();
+      void apply.catch(() => {});
+      host.release();
+      await pending;
+      expect(view.snapshot().events).toMatchObject([{ id: first.id }]);
+      expect(listener).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1000);
+      const after = await apply;
+      expect(after.timeLedger.valid).toBe(true);
+      expect(after.timeLedger.groups).toMatchObject({
+        "relay.deliver": { count: 1 },
+        "relay.apply": { count: 1 },
+        "events.reconcile.acceptors.recent": { count: 1 },
+        "events.reconcile.views": { count: 1 },
+        "access.local": { count: expect.any(Number) },
+        "view.observed": { count: 1 },
+        "view.observed.match": { count: 1 },
+        "view.observed.merge": { count: 1 },
+        "view.observed.retain": { count: 1 },
+        "view.refilter": { count: 1 },
+        "view.thread": { count: 1 },
+        "view.listeners": { count: 1 },
+      });
+      expect(after.missing).toContain("relay.transport");
+      expect(after.missing).not.toContain("relay.queueWait");
+      expect(after.missing).not.toContain("relay.apply");
+      expect(after.tallies["view.observed"]).toMatchObject({
+        events: 1,
+        matched: 1,
+      });
+      expect(JSON.stringify(after)).not.toContain(first.content);
+      expect(JSON.stringify(after)).not.toContain(first.id);
+
+      // The relay already reads clocks and updates maps. Count only calls
+      // made by the recorder during this recording-off delivery.
+      const clock = vi.spyOn(performance, "now");
+      const mapSet = vi.spyOn(Map.prototype, "set");
+      let clockReads = 0;
+      let mapWrites = 0;
+      const measure =
+        <Args extends unknown[], Result>(method: (...args: Args) => Result) =>
+        (...args: Args) => {
+          const reads = clock.mock.calls.length;
+          const writes = mapSet.mock.calls.length;
+          const result = method(...args);
+          clockReads += clock.mock.calls.length - reads;
+          mapWrites += mapSet.mock.calls.length - writes;
+          return result;
+        };
+      const begin = measure(runtimePerformance.begin);
+      vi.spyOn(runtimePerformance, "begin").mockImplementation(begin);
+      const end = measure(runtimePerformance.end);
+      vi.spyOn(runtimePerformance, "end").mockImplementation(end);
+      const tally = measure(runtimePerformance.tally);
+      vi.spyOn(runtimePerformance, "tally").mockImplementation(tally);
+      const tallyMax = measure(runtimePerformance.tallyMax);
+      vi.spyOn(runtimePerformance, "tallyMax").mockImplementation(tallyMax);
+      try {
+        const second = message(h.key, "a", "second example body", 1700000001);
+        await h.first.receive(["EVENT", route[1], second]);
+        expect(view.snapshot().events).toMatchObject([
+          { id: second.id },
+          { id: first.id },
+        ]);
+        expect(clockReads).toBe(0);
+        expect(mapWrites).toBe(0);
+        expect(
+          vi
+            .mocked(runtimePerformance.begin)
+            .mock.results.every((result) => result.value === undefined),
+        ).toBe(true);
+      } finally {
+        vi.mocked(runtimePerformance.tallyMax).mockRestore();
+        vi.mocked(runtimePerformance.tally).mockRestore();
+        vi.mocked(runtimePerformance.end).mockRestore();
+        vi.mocked(runtimePerformance.begin).mockRestore();
+        mapSet.mockRestore();
+        clock.mockRestore();
+      }
+    } finally {
+      lifetime.abort();
+      host.release();
+      owner.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("counts frames from an expired hold separately and skips the clock when recording is off", async () => {
+    vi.useFakeTimers({
+      toFake: [
+        "setTimeout",
+        "clearTimeout",
+        "setInterval",
+        "clearInterval",
+        "performance",
+      ],
+    });
+    vi.stubGlobal(
+      "document",
+      Object.assign(new EventTarget(), { hidden: false }),
+    );
+    const lifetime = new AbortController();
+    const h = setup(["a"]);
+    const fakeNow = performance.now.bind(performance);
+    const clock = vi.spyOn(performance, "now");
+    try {
+      await h.first.auth();
+      const route = channelRequest(h.first);
+      const eose = ["EOSE", route[1]];
+      await h.first.receive(eose);
+
+      clock.mockClear();
+      await h.first.receive(eose);
+      expect(clock).not.toHaveBeenCalled();
+
+      const capture = (
+        options?: Parameters<typeof runtimePerformance.capture>[3],
+      ) => {
+        const report = runtimePerformance.capture(
+          1000,
+          () => () => {},
+          [lifetime.signal],
+          options,
+        );
+        void report.catch(() => {});
+        return report;
+      };
+      const initial = capture({
+        hold: { ms: 1000, lifetime: lifetime.signal },
+      });
+      vi.advanceTimersByTime(1000);
+      const { nextHold } = await initial;
+      assert.exists(nextHold);
+
+      const stale = h.first.receive(eose);
+      const encoded = JSON.stringify(eose);
+      assert.exists(h.first.onmessage);
+      const late = h.first.onmessage({
+        get data() {
+          // Parsing can cross the deadline before the hold timer can run.
+          clock.mockImplementation(() => fakeNow() + 1000);
+          return encoded;
+        },
+      });
+      clock.mockImplementation(fakeNow);
+      // Expire the hold before MessageChannel lets the queue drain.
+      vi.advanceTimersByTime(1000);
+      const previous = await capture({ holdId: nextHold.id });
+      expect(previous.hold?.expired).toBe(true);
+      expect(previous.tallies["relay.queueWait"]).toBeUndefined();
+
+      const unstamped = h.first.receive(eose);
+      const current = capture();
+      const first = h.first.receive(eose);
+      vi.advanceTimersByTime(10);
+      const second = h.first.receive(eose);
+      vi.advanceTimersByTime(20);
+      await Promise.all([unstamped, stale, late, first, second]);
+      vi.advanceTimersByTime(970);
+
+      const report = await current;
+      expect(report.tallies["relay.intake"]).toEqual({
+        queued: 2,
+        batches: 1,
+        frames: 5,
+      });
+      expect(report.tallies["relay.queueWait"]).toEqual({
+        samples: 2,
+        totalMs: 50,
+        maxMs: 30,
+        staleSamples: 1,
+      });
+
+      const next = capture({ hold: { ms: 1000, lifetime: lifetime.signal } });
+      vi.advanceTimersByTime(1000);
+      const { nextHold: drainHold } = await next;
+      assert.exists(drainHold);
+      const pending = h.first.receive(eose);
+      vi.advanceTimersByTime(995);
+      let now = fakeNow();
+      // Time can advance between clock reads within the same drain.
+      clock.mockImplementation(() => now++);
+      await pending;
+      clock.mockImplementation(fakeNow);
+      vi.advanceTimersByTime(5);
+
+      const finished = await capture({ holdId: drainHold.id });
+      const wait = finished.tallies["relay.queueWait"];
+      expect(wait).toEqual({
+        samples: 1,
+        totalMs: expect.any(Number),
+        maxMs: wait?.totalMs,
+      });
+      expect(wait?.totalMs).toBeGreaterThan(0);
+    } finally {
+      clock.mockRestore();
+      lifetime.abort();
+      h.owner.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("batches a burst without JS signatures and delivers valid events before EOSE and CLOSED", async () => {
     const host = gate();
     const h = setup(["a"], undefined, undefined, undefined, host.check);
     const delivered: string[] = [];
-    h.callbacks.receive.mockImplementation(([event], provenance) =>
-      delivered.push(`${event?.content}:${provenance?.phase}`),
-    );
+    h.callbacks.receive.mockImplementation((events, provenance) => {
+      for (const event of events)
+        delivered.push(`${event.content}:${provenance?.phase}`);
+    });
     h.callbacks.established.mockImplementation((channel) => {
       if (channel === "a") delivered.push("EOSE");
     });
@@ -218,6 +485,81 @@ describe("native live verification", () => {
       h.owner.dispose();
     }
   });
+
+  it.each(["same-channel", "mixed-channel"])(
+    "preserves session order and provenance for a 120-event %s replay",
+    async (scenario) => {
+      const host = gate();
+      const h = setup([], undefined, undefined, undefined, host.check);
+      const relay = keypair();
+      const wire = scriptedTransport(h.key.pubkey, relay.pubkey);
+      const session = createRelaySession({
+        ...wire.transport,
+        subscribe(callbacks) {
+          h.callbacks.receive.mockImplementation(callbacks.receive);
+          h.callbacks.state.mockImplementation(callbacks.state);
+          return h.owner;
+        },
+      });
+      const replay = vi.fn();
+      session.session.subscribeLive(replay, { replay: true });
+      try {
+        h.callbacks.receive(
+          ["a", "b"].map((id) => roster(relay, id, [h.key.pubkey])),
+        );
+        h.callbacks.receive.mockClear();
+        await h.first.auth();
+        const routes = ["a", "b"].map((id) => {
+          const route = h.first
+            .requests()
+            .find((request) => scopeOf(request).includes(id));
+          assert.exists(route);
+          return route[1];
+        });
+        const events = Array.from({ length: 120 }, (_, index) =>
+          message(
+            h.key,
+            scenario === "mixed-channel" && index % 2 ? "b" : "a",
+            `replayed ${index}`,
+            1700000120 - index,
+          ),
+        );
+        const frames = events.map((event, index) =>
+          h.first.receive([
+            "EVENT",
+            routes[scenario === "mixed-channel" ? index % 2 : 0],
+            event,
+          ]),
+        );
+        const eose = [...new Set(routes)].map((id) =>
+          h.first.receive(["EOSE", id]),
+        );
+        await vi.waitFor(() => expect(host.check).toHaveBeenCalledOnce());
+        host.release();
+        await Promise.all([...frames, ...eose]);
+
+        const calls = h.callbacks.receive.mock.calls;
+        if (scenario === "same-channel")
+          expect(calls.length).toBeLessThanOrEqual(12);
+        expect(
+          replay.mock.calls.flatMap(([batch]) =>
+            batch.events.map(({ id }: VerifiedEvent) => id),
+          ),
+        ).toEqual(events.map(({ id }) => id));
+        for (const [batch] of replay.mock.calls) {
+          expect(batch.replay).toBe(true);
+          for (const event of batch.events)
+            expect(event.tags).toContainEqual(["h", batch.channelId]);
+        }
+        expect(h.callbacks.established).toHaveBeenCalledWith(
+          expect.arrayContaining(["a", "b"]),
+        );
+      } finally {
+        host.release();
+        session.dispose();
+      }
+    },
+  );
 
   it.each(["retire", "disconnect", "dispose"])(
     "discards native results after %s",
@@ -333,6 +675,43 @@ describe("native live verification", () => {
       }
     },
   );
+  it("counts only what is still queued against the backlog cap while it drains", async () => {
+    const host = gate();
+    const h = setup(["a"], undefined, undefined, () => 0, host.check);
+    try {
+      await h.first.auth();
+      const route = channelRequest(h.first);
+      const event = message(h.key, "a", "first", 1700000000);
+      const pending = h.first.receive(["EVENT", route[1], event]);
+      await vi.waitFor(() => expect(host.check).toHaveBeenCalledOnce());
+      const frames = Array.from({ length: 32_000 }, () =>
+        h.first.receive(["EOSE", route[1]]),
+      );
+      host.release();
+      // Half way through, the delivered frames plus new ones exceed the cap,
+      // but only the 17,000 still queued and the new 10,000 count.
+      await frames[15_000];
+      frames.push(
+        ...Array.from({ length: 10_000 }, () =>
+          h.first.receive(["EOSE", route[1]]),
+        ),
+      );
+      await Promise.all([pending, ...frames]);
+      expect(h.callbacks.state.mock.lastCall?.[0].status).not.toBe("retrying");
+      expect(h.callbacks.receive).toHaveBeenCalledOnce();
+      // Behind the drained frames, a later event still arrives in order.
+      host.release();
+      await h.first.receive([
+        "EVENT",
+        route[1],
+        message(h.key, "a", "later", 1700000001),
+      ]);
+      expect(h.callbacks.receive).toHaveBeenCalledTimes(2);
+    } finally {
+      host.release();
+      h.owner.dispose();
+    }
+  }, 60_000);
 });
 /** The relay's member-added notice for `channel` on the viewer's membership
  * route: the one event that makes a live batch re-send its REQ. */
@@ -1274,6 +1653,8 @@ it("replaces a socket that looks open but does not answer a wake check", async (
     await vi.advanceTimersByTimeAsync(20_000);
     h.owner.check?.();
     expect(h.first.probes()).toHaveLength(1);
+    // Until it answers, `connected` is unproven.
+    expect(h.callbacks.state.mock.lastCall?.[0].checking).toBe(true);
     // A frame handled now may have waited through the sleep: it is no answer.
     await h.first.receive(["NOTICE", "queued before sleep"]);
     await vi.advanceTimersByTimeAsync(LIVE_CHECK_TIMEOUT_MS - 1);
@@ -1286,8 +1667,193 @@ it("replaces a socket that looks open but does not answer a wake check", async (
       status: "retrying",
       error: "Live connection did not answer a wake check",
     });
+    expect(h.callbacks.state.mock.lastCall?.[0].checking).toBeUndefined();
     await vi.advanceTimersByTimeAsync(1000);
     expect(h.sockets).toHaveLength(2);
+  } finally {
+    h.owner.dispose();
+  }
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+describe("a probe sent before a sleep", () => {
+  async function asleep() {
+    vi.useFakeTimers();
+    const h = setup(["a"]);
+    await h.first.auth();
+    for (const [, id] of h.first.requests())
+      await h.first.receive(["EOSE", id]);
+    h.first.silent = true;
+    return h;
+  }
+  const state = (h: ReturnType<typeof setup>) =>
+    h.callbacks.state.mock.lastCall?.[0];
+
+  it("is no fresh answer when it answers after the sleep", async () => {
+    const h = await asleep();
+    try {
+      // A minute of silence leaves a probe outstanding as the lid closes.
+      await vi.advanceTimersByTimeAsync(120_000);
+      const [earlier] = h.first.probes();
+      assert.exists(earlier);
+      vi.setSystemTime(Date.now() + 60_000);
+      await h.first.receive(["EOSE", earlier[1]]);
+      h.owner.check?.();
+      expect(h.first.probes()).toHaveLength(2);
+      expect(state(h)?.checking).toBe(true);
+      const latest = h.first.probes().at(-1);
+      assert.exists(latest);
+      await h.first.receive(["EOSE", latest[1]]);
+      expect(state(h)?.checking).toBeUndefined();
+    } finally {
+      h.owner.dispose();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("probes once an AUTH OK buffered across a sleep arrives", async () => {
+    vi.useFakeTimers();
+    const h = setup(["a"]);
+    try {
+      // The lid closes after AUTH is sent; the wake check finds it pending.
+      h.first.silent = true;
+      h.owner.check?.(true);
+      vi.setSystemTime(Date.now() + 60_000);
+      await h.first.auth();
+      expect(state(h)?.status).toBe("connected");
+      expect(state(h)?.checking).toBe(true);
+      const probe = h.first.probes().at(-1);
+      assert.exists(probe);
+      await h.first.receive(["EOSE", probe[1]]);
+      expect(state(h)?.checking).toBeUndefined();
+    } finally {
+      h.owner.dispose();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("probes a reconnect whose AUTH OK was buffered across a second sleep", async () => {
+    const h = await asleep();
+    try {
+      h.first.close();
+      h.owner.retry();
+      const next = h.sockets[1];
+      assert.exists(next);
+      next.silent = true;
+      // The machine sleeps again with the reconnect's AUTH pending.
+      h.owner.check?.(true);
+      vi.setSystemTime(Date.now() + 60_000);
+      await next.auth();
+      expect(state(h)?.status).toBe("connected");
+      expect(state(h)?.checking).toBe(true);
+      const probe = next.probes().at(-1);
+      assert.exists(probe);
+      await next.receive(["EOSE", probe[1]]);
+      expect(state(h)?.checking).toBeUndefined();
+    } finally {
+      h.owner.dispose();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("probes when a buffered AUTH OK beats the wake check", async () => {
+    const h = await asleep();
+    try {
+      h.first.close();
+      h.owner.retry();
+      const next = h.sockets[1];
+      assert.exists(next);
+      next.silent = true;
+      await next.receive(["AUTH", "challenge"]);
+      const auth = next.sent.find((entry) => entry[0] === "AUTH")?.[1] as {
+        id: string;
+      };
+      // Asleep with AUTH sent; its OK arrives before anything checks.
+      vi.setSystemTime(Date.now() + 60_000);
+      await next.receive(["OK", auth.id, true]);
+      expect(state(h)?.status).toBe("connected");
+      expect(state(h)?.checking).toBe(true);
+      const probe = next.probes().at(-1);
+      assert.exists(probe);
+      await next.receive(["EOSE", probe[1]]);
+      expect(state(h)?.checking).toBeUndefined();
+    } finally {
+      h.owner.dispose();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("is no answer to a check when it arrives past the check's deadline", async () => {
+    const h = await asleep();
+    try {
+      await vi.advanceTimersByTimeAsync(20_000);
+      h.owner.check?.(true);
+      const [earlier] = h.first.probes();
+      assert.exists(earlier);
+      // Asleep before the deadline fired; the buffered answer comes first.
+      vi.setSystemTime(Date.now() + 20_000);
+      await h.first.receive(["EOSE", earlier[1]]);
+      expect(state(h)?.checking).toBe(true);
+      expect(h.first.probes()).toHaveLength(2);
+      const latest = h.first.probes().at(-1);
+      assert.exists(latest);
+      await h.first.receive(["EOSE", latest[1]]);
+      expect(state(h)?.checking).toBeUndefined();
+    } finally {
+      h.owner.dispose();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("is replaced when a wake check finds it pending", async () => {
+    const h = await asleep();
+    try {
+      await vi.advanceTimersByTimeAsync(20_000);
+      h.owner.check?.();
+      const [earlier] = h.first.probes();
+      assert.exists(earlier);
+      vi.setSystemTime(Date.now() + 60_000);
+      h.owner.check?.();
+      expect(h.first.probes()).toHaveLength(2);
+      await h.first.receive(["EOSE", earlier[1]]);
+      expect(state(h)?.checking).toBe(true);
+      const latest = h.first.probes().at(-1);
+      assert.exists(latest);
+      await h.first.receive(["EOSE", latest[1]]);
+      expect(state(h)?.checking).toBeUndefined();
+    } finally {
+      h.owner.dispose();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+it("keeps a cooldown's check waiting when an earlier probe answers", async () => {
+  vi.useFakeTimers();
+  const admission = createLiveAdmission();
+  const h = setup(["a"], admission);
+  try {
+    await h.first.auth();
+    for (const [, id] of h.first.requests())
+      await h.first.receive(["EOSE", id]);
+    // A minute of silence leaves a probe outstanding.
+    h.first.silent = true;
+    await vi.advanceTimersByTimeAsync(120_000);
+    const [earlier] = h.first.probes();
+    assert.exists(earlier);
+    h.first.silent = false;
+    admission.pause(10);
+    h.owner.check?.(true);
+    expect(h.callbacks.state.mock.lastCall?.[0].checking).toBe(true);
+    // The earlier probe's answer is no answer to the check still to come.
+    await h.first.receive(["EOSE", earlier[1]]);
+    expect(h.callbacks.state.mock.lastCall?.[0].checking).toBe(true);
+    expect(h.first.probes()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(h.first.probes()).toHaveLength(2);
+    await vi.waitFor(() =>
+      expect(h.callbacks.state.mock.lastCall?.[0].checking).toBeUndefined(),
+    );
   } finally {
     h.owner.dispose();
   }
@@ -1302,11 +1868,21 @@ it("keeps a socket that answers a wake check, and skips one it just heard", asyn
     await h.first.auth();
     for (const [, id] of h.first.requests())
       await h.first.receive(["EOSE", id]);
-    // Not yet admitted sockets and relay cooldowns send no probe.
+    // A relay cooldown sends no probe, but the socket stays unproven until
+    // the cooldown lets it ask: nothing may treat it as checked meanwhile.
     admission.pause(10);
     h.owner.check?.();
     expect(h.first.probes()).toHaveLength(0);
-    await vi.advanceTimersByTimeAsync(11_000);
+    expect(h.callbacks.state.mock.lastCall?.[0].checking).toBe(true);
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(h.first.probes()).toHaveLength(0);
+    expect(h.callbacks.state.mock.lastCall?.[0].checking).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(h.first.probes()).toHaveLength(1);
+    // The same socket's answer proves it again.
+    await vi.waitFor(() =>
+      expect(h.callbacks.state.mock.lastCall?.[0].checking).toBeUndefined(),
+    );
     h.owner.check?.();
     expect(h.first.probes()).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(LIVE_CHECK_TIMEOUT_MS);
@@ -1438,7 +2014,7 @@ function captureLog() {
 
 it("verifies a reconnect's replayed events once and still rejects a changed copy", async () => {
   vi.useFakeTimers();
-  const h = setup(["a"], undefined, undefined, () => 0.5);
+  const h = setup(["a"], undefined, undefined);
   const log = captureLog();
   try {
     await h.first.auth();
@@ -1446,8 +2022,10 @@ it("verifies a reconnect's replayed events once and still rejects a changed copy
     assert.exists(route);
     const event = message(keypair(), "a", "heard before the drop", 1700000000);
     vi.mocked(verifyEvent).mockClear();
+    vi.mocked(h.signatures).mockClear();
     await h.first.receive(["EVENT", route[1], event]);
-    expect(verifyEvent).toHaveBeenCalledTimes(1);
+    expect(verifyEvent).not.toHaveBeenCalled();
+    expect(h.signatures).toHaveBeenCalledTimes(1);
     await h.first.receive(["EOSE", route[1]]);
     h.first.close();
     await vi.advanceTimersByTimeAsync(500);
@@ -1457,10 +2035,12 @@ it("verifies a reconnect's replayed events once and still rejects a changed copy
     const replay = next.requests().find((r) => scopeOf(r).includes("a"));
     assert.exists(replay);
     vi.mocked(verifyEvent).mockClear();
+    vi.mocked(h.signatures).mockClear();
     h.callbacks.receive.mockClear();
     // The resume window sends it again, as fresh wire bytes.
     await next.receive(["EVENT", replay[1], JSON.parse(JSON.stringify(event))]);
     expect(verifyEvent).not.toHaveBeenCalled();
+    expect(h.signatures).not.toHaveBeenCalled();
     expect(h.callbacks.receive).toHaveBeenCalledWith(
       [event],
       expect.anything(),
@@ -1735,7 +2315,7 @@ it("isolates denial, fences removed/readded routes and late sockets, and dispose
 });
 it("restores prompt reconnects after each healthy connection across repeated rollouts", async () => {
   vi.useFakeTimers();
-  const h = setup([]);
+  const h = setup([], undefined, undefined, () => 0.5);
   try {
     for (let cycle = 0; cycle < 7; cycle++) {
       const socket = h.sockets[cycle];
@@ -1746,8 +2326,12 @@ it("restores prompt reconnects after each healthy connection across repeated rol
         await socket.receive(["EOSE", request[1]]);
       await vi.advanceTimersByTimeAsync(60000);
       expect(h.callbacks.state.mock.lastCall?.[0].status).toBe("connected");
+      // Half the spread each time: without the reset, the sixth drop's
+      // backoff (16s) would widen it to 8s.
       socket.close();
-      await vi.advanceTimersByTimeAsync(500);
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(h.sockets).toHaveLength(cycle + 1);
+      await vi.advanceTimersByTimeAsync(1);
       expect(h.sockets).toHaveLength(cycle + 2);
     }
   } finally {
@@ -1760,19 +2344,24 @@ it.each([0, 0.5])(
   "keeps jittered recovery capped through auth flaps and a prolonged outage (random=%s)",
   async (sample) => {
     vi.useFakeTimers();
-    const random = vi.spyOn(Math, "random").mockReturnValue(sample);
-    const h = setup([]);
+    const h = setup([], undefined, undefined, () => sample);
     try {
       const ceilings = [500, 1000, 2000, 4000, 8000, 16000, 30000, 30000];
       for (const [cycle, ceiling] of ceilings.entries()) {
         const socket = h.sockets[cycle];
         assert.exists(socket);
-        // Authentication alone must not reset backoff on a flapping relay.
-        if (cycle < 4) await socket.auth();
+        // Authentication alone must not reset backoff on a flapping relay;
+        // the drop of an authenticated connection is spread instead.
+        const established = cycle < 4;
+        if (established) await socket.auth();
         socket.close();
-        const delay = ceiling * (0.5 + sample / 2);
-        await vi.advanceTimersByTimeAsync(delay - 1);
-        expect(h.sockets).toHaveLength(cycle + 1);
+        const delay = established
+          ? sample * Math.max(LIVE_RESTART_SPREAD_MS, ceiling)
+          : ceiling * (0.5 + sample / 2);
+        if (delay > 0) {
+          await vi.advanceTimersByTimeAsync(delay - 1);
+          expect(h.sockets).toHaveLength(cycle + 1);
+        }
         await vi.advanceTimersByTimeAsync(1);
         expect(h.sockets).toHaveLength(cycle + 2);
       }
@@ -1792,7 +2381,6 @@ it.each([0, 0.5])(
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       h.owner.dispose();
-      random.mockRestore();
     }
   },
 );
@@ -1825,13 +2413,22 @@ it.each([
   ["other closes back off at half the backoff", 1006, 500, 0, 250],
   ["other closes back off at three quarters", undefined, 500, 0.5, 375],
   ["other closes back off at most the backoff", 1000, 8000, 1, 8000],
+  ["an established drop is spread from zero", 1006, 500, 0, 0, true],
+  [
+    "an established drop without a code is spread",
+    undefined,
+    500,
+    0.5,
+    5000,
+    true,
+  ],
+  ["an established drop widens with the backoff", 1006, 16000, 0.5, 8000, true],
 ] as const)(
   "liveReconnectDelay: %s",
-  (_name, code, backoff, sample, expected) => {
-    expect(liveReconnectDelay(code, backoff, () => sample)).toBeCloseTo(
-      expected,
-      6,
-    );
+  (_name, code, backoff, sample, expected, established?: boolean) => {
+    expect(
+      liveReconnectDelay(code, backoff, () => sample, established),
+    ).toBeCloseTo(expected, 6);
   },
 );
 
@@ -1863,7 +2460,7 @@ it("resumes a rebuilt route sixteen minutes before its connection last heard the
     const heard = Math.floor(Date.now() / 1000);
     await vi.advanceTimersByTimeAsync(30_000);
     h.first.close();
-    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(5000);
     const first = Math.floor(Date.now() / 1000) - 300;
     const next = h.sockets[1];
     assert.exists(next);
@@ -1889,7 +2486,7 @@ it("resumes a rebuilt route sixteen minutes before its connection last heard the
 
 it("never resumes from before the session's first window", async () => {
   vi.useFakeTimers({ now: 1_700_000_000_000 });
-  const h = setup(["a"], undefined, undefined, () => 0.5);
+  const h = setup(["a"], undefined, undefined);
   try {
     await h.first.auth();
     await vi.advanceTimersByTimeAsync(750);
@@ -1911,7 +2508,7 @@ it("never resumes from before the session's first window", async () => {
 
 it("takes a batch's resume point from its earliest channel", async () => {
   vi.useFakeTimers({ now: 1_700_000_000_000 });
-  const h = setup([], undefined, undefined, () => 0.5);
+  const h = setup([], undefined, undefined);
   try {
     age();
     h.owner.update(["a", "b"], ["a", "b"]);
@@ -1941,7 +2538,7 @@ it("takes a batch's resume point from its earliest channel", async () => {
 
 it("resumes from when a silent socket last answered, not from when it was replaced", async () => {
   vi.useFakeTimers({ now: 1_700_000_000_000 });
-  const h = setup(["a"], undefined, undefined, () => 0.5);
+  const h = setup(["a"], undefined, undefined);
   try {
     age();
     await h.first.auth();
@@ -1996,7 +2593,7 @@ async function rebuilt(h: ReturnType<typeof setup>) {
 
 it("resumes large live batches and their separate replay from the established cursor", async () => {
   vi.useFakeTimers({ now: 1_700_000_000_000 });
-  const h = setup([], undefined, 2048, () => 0.5);
+  const h = setup([], undefined, 2048);
   try {
     age();
     const ids = Array.from({ length: 11 }, (_, i) => `channel-${i}`);
@@ -2067,7 +2664,7 @@ describe("a joined batch over the replay batch size", () => {
 
   it("establishes each channel when its replay ends, with that replay's continuity", async () => {
     vi.useFakeTimers({ now: 1_700_000_000_000 });
-    const h = setup([], undefined, 2048, () => 0.5);
+    const h = setup([], undefined, 2048);
     try {
       const { next, replay } = await reconnected(h);
       expect(scopeOf(replay)).toEqual(ids);
@@ -2096,7 +2693,7 @@ describe("a joined batch over the replay batch size", () => {
 
   it("reports a combined replay continuous only for channels it finished on a page below the limit", async () => {
     vi.useFakeTimers({ now: 1_700_000_000_000 });
-    const h = setup([], undefined, 2048, () => 0.5);
+    const h = setup([], undefined, 2048);
     try {
       const { next, replay } = await reconnected(h);
       const now = Math.floor(Date.now() / 1000);
@@ -2149,7 +2746,7 @@ describe("a joined batch over the replay batch size", () => {
 
   it("does not report a channel continuous when the limit cut its replay", async () => {
     vi.useFakeTimers({ now: 1_700_000_000_000 });
-    const h = setup([], undefined, 2048, () => 0.5);
+    const h = setup([], undefined, 2048);
     try {
       const { next, replay } = await reconnected(h);
       const now = Math.floor(Date.now() / 1000);
@@ -2173,7 +2770,7 @@ describe("a joined batch over the replay batch size", () => {
 
   it("establishes a channel whose replay failed at once, to catch up", async () => {
     vi.useFakeTimers({ now: 1_700_000_000_000 });
-    const h = setup([], undefined, 2048, () => 0.5);
+    const h = setup([], undefined, 2048);
     try {
       const { next, replay } = await reconnected(h);
       await next.receive(["CLOSED", replay[1], "error: replay unavailable"]);
@@ -2185,7 +2782,7 @@ describe("a joined batch over the replay batch size", () => {
 
   it("reports no channel continuous when a grant re-sends the batch during its replay", async () => {
     vi.useFakeTimers({ now: 1_700_000_000_000 });
-    const h = setup([], undefined, 2048, () => 0.5);
+    const h = setup([], undefined, 2048);
     try {
       const { next, replay } = await reconnected(h);
       await grant(h, "channel-3", next);
@@ -2205,7 +2802,7 @@ describe("a joined batch over the replay batch size", () => {
 
   it("reports no channel continuous when a grant during its retry re-sends the batch during its replay", async () => {
     vi.useFakeTimers({ now: 1_700_000_000_000 });
-    const h = setup([], undefined, 2048, () => 0.5);
+    const h = setup([], undefined, 2048);
     try {
       const { next, replay } = await reconnected(h);
       const batch = next
@@ -2242,7 +2839,7 @@ describe("a joined batch over the replay batch size", () => {
 
   it("establishes a channel whose live batch failed during its replay only when the batch is live again", async () => {
     vi.useFakeTimers({ now: 1_700_000_000_000 });
-    const h = setup([], undefined, 2048, () => 0.5);
+    const h = setup([], undefined, 2048);
     try {
       const { next, replay } = await reconnected(h);
       const batch = next
@@ -2271,7 +2868,7 @@ describe("a joined batch over the replay batch size", () => {
 
   it("keeps the earlier cursor of a channel whose replay a drop interrupted", async () => {
     vi.useFakeTimers({ now: 1_700_000_000_000 });
-    const h = setup([], undefined, 2048, () => 0.5);
+    const h = setup([], undefined, 2048);
     try {
       age();
       h.owner.update(ids, ids);
@@ -2307,7 +2904,7 @@ describe("a joined batch over the replay batch size", () => {
 
 it("resumes a joined batch closed during its renewal from the source it kept", async () => {
   vi.useFakeTimers({ now: 1_700_000_000_000 });
-  const h = setup([], undefined, undefined, () => 0.5);
+  const h = setup([], undefined, undefined);
   try {
     const { heard } = await renewing(h);
     h.first.close();
@@ -2322,7 +2919,7 @@ it("resumes a joined batch closed during its renewal from the source it kept", a
 
 it("resumes a joined batch whose renewal failed but kept its source", async () => {
   vi.useFakeTimers({ now: 1_700_000_000_000 });
-  const h = setup([], undefined, undefined, () => 0.5);
+  const h = setup([], undefined, undefined);
   try {
     const { heard, renewal } = await renewing(h);
     // After one tick, a frame proves the relay only as far as the AUTH.
@@ -2339,7 +2936,7 @@ it("resumes a joined batch whose renewal failed but kept its source", async () =
 
 it("resumes a silent joined batch from its last frame, though its renewal never answered", async () => {
   vi.useFakeTimers({ now: 1_700_000_000_000 });
-  const h = setup([], undefined, undefined, () => 0.5);
+  const h = setup([], undefined, undefined);
   try {
     age();
     h.owner.update(["a", "b"], ["a", "b"]);
@@ -2370,7 +2967,7 @@ it("resumes a silent joined batch from its last frame, though its renewal never 
 
 it("gives a renewal's kept source no cursor for a channel the renewal dropped", async () => {
   vi.useFakeTimers({ now: 1_700_000_000_000 });
-  const h = setup([], undefined, undefined, () => 0.5);
+  const h = setup([], undefined, undefined);
   try {
     age();
     h.owner.update(["a", "b"], ["a", "b"]);
@@ -2397,7 +2994,7 @@ it("gives a renewal's kept source no cursor for a channel the renewal dropped", 
 
 it("resumes a batch rebuilt before its EOSE from the cursor, not the last five minutes", async () => {
   vi.useFakeTimers({ now: 1_700_000_000_000 });
-  const h = setup([], undefined, undefined, () => 0.5);
+  const h = setup([], undefined, undefined);
   try {
     age();
     h.owner.update(["a", "b", "c"], ["a", "b", "c"]);
@@ -2502,7 +3099,7 @@ it.each([
 
 it("keeps a route's cursor through a connection that never established it", async () => {
   vi.useFakeTimers({ now: 1_700_000_000_000 });
-  const h = setup(["a"], undefined, undefined, () => 0.5);
+  const h = setup(["a"], undefined, undefined);
   try {
     age();
     await h.first.auth();
@@ -2540,7 +3137,7 @@ it.each([
   "requires the full resume lag for channel and global continuity at session age %is",
   async (seconds, continuous) => {
     vi.useFakeTimers({ now: 1_700_000_000_000 });
-    const h = setup(["a"], undefined, 10, () => 0.5);
+    const h = setup(["a"], undefined, 10);
     try {
       // The original replay starts 300s before startup; the cursor needs another
       // 660s before its full 960s safety window fits beyond that floor.
@@ -2565,7 +3162,7 @@ it.each([
 
 it("reports a global route continuous only when it resumed from a cursor and its replay stayed under the limit", async () => {
   vi.useFakeTimers({ now: 1_700_000_000_000 });
-  const h = setup([], undefined, undefined, () => 0.5);
+  const h = setup([], undefined, undefined);
   const globals = () =>
     h.callbacks.established.mock.calls.flatMap(([channels, global]) =>
       channels === undefined ? [global] : [],
@@ -2615,7 +3212,7 @@ it("reports a global route continuous only when it resumed from a cursor and its
 
 it("reports per channel which replays closed their gap: a cursor and fewer events than the limit", async () => {
   vi.useFakeTimers({ now: 1_700_000_000_000 });
-  const h = setup([], undefined, 10, () => 0.5);
+  const h = setup([], undefined, 10);
   const channels = () =>
     h.callbacks.established.mock.calls.flatMap((call) =>
       call[0] === undefined ? [] : [call],
@@ -2686,7 +3283,7 @@ it("reports per channel which replays closed their gap: a cursor and fewer event
 
 it("reports a channel continuous only when the session can apply its whole replay", async () => {
   vi.useFakeTimers({ now: 1_700_000_000_000 });
-  const h = setup([], undefined, 10, () => 0.5);
+  const h = setup([], undefined, 10);
   const channels = () =>
     h.callbacks.established.mock.calls.flatMap((call) =>
       call[0] === undefined ? [] : [call],
@@ -2757,7 +3354,7 @@ it.each([
   "catches up a channel granted while its refused batch was %s",
   async (_, after) => {
     vi.useFakeTimers({ now: 1_700_000_000_000 });
-    const h = setup([], undefined, 10, () => 0.5);
+    const h = setup([], undefined, 10);
     try {
       age();
       h.owner.update(["a", "b", "c"], ["a", "b", "c"]);
@@ -2808,7 +3405,7 @@ it.each([
   "keeps a channel owed when it is granted %s while that REQ is in flight",
   async (_, shift) => {
     vi.useFakeTimers({ now: 1_700_000_000_000 });
-    const h = setup([], undefined, 10, () => 0.5);
+    const h = setup([], undefined, 10);
     try {
       age();
       h.owner.update(["a", "b"], ["a", "b"]);
@@ -2853,7 +3450,7 @@ it.each([
   "resumes a granted channel on the next connection only %s",
   async (_, finish, continuous) => {
     vi.useFakeTimers({ now: 1_700_000_000_000 });
-    const h = setup([], undefined, 10, () => 0.5);
+    const h = setup([], undefined, 10);
     try {
       age();
       h.owner.update(["a", "b"], ["a", "b"]);
@@ -2880,7 +3477,7 @@ it.each([
 
 it("catches up a channel granted while its batch waits to retry its first REQ", async () => {
   vi.useFakeTimers({ now: 1_700_000_000_000 });
-  const h = setup([], undefined, 10, () => 0.5);
+  const h = setup([], undefined, 10);
   try {
     age();
     h.owner.update(["a", "b"], ["a", "b"]);
@@ -2927,7 +3524,7 @@ it.each([
   "reports no channel of a batch continuous after it dropped %s",
   async (_, event) => {
     vi.useFakeTimers({ now: 1_700_000_000_000 });
-    const h = setup([], undefined, 10, () => 0.5);
+    const h = setup([], undefined, 10);
     const log = captureLog();
     try {
       age();
@@ -2956,7 +3553,7 @@ it.each([
 
 it("reports a global route not continuous after it dropped an undecodable replay event, and counts it against the limit", async () => {
   vi.useFakeTimers({ now: 1_700_000_000_000 });
-  const h = setup([], undefined, undefined, () => 0.5);
+  const h = setup([], undefined, undefined);
   const log = captureLog();
   const globals = () =>
     h.callbacks.established.mock.calls.flatMap(([channels, global]) =>
@@ -3006,7 +3603,7 @@ it("reports a global route not continuous after it dropped an undecodable replay
 
 it("reports a singleton channel route's continuity with its establishment", async () => {
   vi.useFakeTimers({ now: 1_700_000_000_000 });
-  const h = setup(["a"], undefined, 10, () => 0.5);
+  const h = setup(["a"], undefined, 10);
   try {
     age();
     await establish(h.first);
@@ -3025,7 +3622,7 @@ it("reports a singleton channel route's continuity with its establishment", asyn
 
 it("forgets the cursor of a channel that left the interests before a rebuild", async () => {
   vi.useFakeTimers({ now: 1_700_000_000_000 });
-  const h = setup(["a", "b"], undefined, undefined, () => 0.5);
+  const h = setup(["a", "b"], undefined, undefined);
   try {
     age();
     await h.first.auth();
@@ -3118,7 +3715,7 @@ it("does not take a late EOSE for a superseded REQ as the replacement's catch-up
     await h.first.receive(["EOSE", first[1]]);
     await vi.advanceTimersByTimeAsync(30_000);
     h.first.close();
-    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(5000);
     const floor = Math.floor(Date.now() / 1000) - 300;
     const next = h.sockets[1];
     assert.exists(next);
@@ -3133,7 +3730,7 @@ it("does not take a late EOSE for a superseded REQ as the replacement's catch-up
 
 it("keeps an earlier cursor when the replacement REQ on the same socket has not caught up", async () => {
   vi.useFakeTimers({ now: 1_700_000_000_000 });
-  const h = setup(["a"], undefined, undefined, () => 0.5);
+  const h = setup(["a"], undefined, undefined);
   try {
     age();
     await h.first.auth();
@@ -3169,7 +3766,7 @@ it("keeps an earlier cursor when the replacement REQ on the same socket has not 
 
 it("keeps the earlier cursor when a channel is unsubscribed and subscribed again before its late EOSE", async () => {
   vi.useFakeTimers({ now: 1_700_000_000_000 });
-  const h = setup(["a"], undefined, undefined, () => 0.5);
+  const h = setup(["a"], undefined, undefined);
   try {
     age();
     await h.first.auth();
@@ -3214,20 +3811,29 @@ it("keeps the earlier cursor when a channel is unsubscribed and subscribed again
   }
 });
 
-it.each([
-  [1012, 9000],
-  [1001, 9000],
-  [1006, 475],
-  [undefined, 475],
-])(
-  "waits for the jitter its close code calls for before reconnecting (code %s)",
-  async (code, delay) => {
+it("spreads the reconnect after an authenticated connection drops", async () => {
+  vi.useFakeTimers();
+  const h = setup(["a"], undefined, undefined, () => 0.9);
+  try {
+    await h.first.auth();
+    h.first.close(1006);
+    await vi.advanceTimersByTimeAsync(8999);
+    expect(h.sockets).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.sockets).toHaveLength(2);
+  } finally {
+    h.owner.dispose();
+  }
+});
+
+it.each([1006, undefined])(
+  "keeps the fast backoff for a connection that never authenticated (code %s)",
+  async (code) => {
     vi.useFakeTimers();
     const h = setup(["a"], undefined, undefined, () => 0.9);
     try {
-      await h.first.auth();
       h.first.close(code);
-      await vi.advanceTimersByTimeAsync(delay - 1);
+      await vi.advanceTimersByTimeAsync(474);
       expect(h.sockets).toHaveLength(1);
       await vi.advanceTimersByTimeAsync(1);
       expect(h.sockets).toHaveLength(2);
@@ -3237,17 +3843,52 @@ it.each([
   },
 );
 
-it("reconnects at once when the spread draws zero, then backs off normally after a plain failure", async () => {
+it.each([
+  ["an authenticated", true, 9000],
+  ["a never-authenticated", false, 475],
+])(
+  "times the reconnect from the error when %s socket errors before closing",
+  async (_, authenticated, delay) => {
+    vi.useFakeTimers();
+    const h = setup(["a"], undefined, undefined, () => 0.9);
+    try {
+      if (authenticated) await h.first.auth();
+      // An abrupt TCP drop fires error, then close 1006.
+      // The close arrives later, so only the error can meet the deadline.
+      // A local close() stays silent: the one close notification is the
+      // socket's own, 10ms after the error.
+      const socket = h.first;
+      socket.close = () => {
+        socket.readyState = 3;
+      };
+      socket.onerror?.(new Event("error"));
+      await vi.advanceTimersByTimeAsync(10);
+      socket.readyState = 3;
+      socket.onclose?.({ code: 1006 });
+      await vi.advanceTimersByTimeAsync(delay - 11);
+      expect(h.sockets).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.sockets).toHaveLength(2);
+      // The late close must not schedule a second reconnect, which would
+      // come at the doubled backoff.
+      await vi.advanceTimersByTimeAsync(500);
+      expect(h.sockets).toHaveLength(2);
+    } finally {
+      h.owner.dispose();
+    }
+  },
+);
+
+it("spreads only the first reconnect after an authenticated drop, then backs off normally", async () => {
   vi.useFakeTimers();
   const draws = [0, 0.5];
   const h = setup(["a"], undefined, undefined, () => draws.shift() ?? 0.5);
   try {
     await h.first.auth();
-    h.first.close(1012);
+    h.first.close(1006);
     await vi.advanceTimersByTimeAsync(0);
     const second = h.sockets[1];
     assert.exists(second);
-    // The restart spread leaves the backoff to double: a failure now waits 750ms.
     second.close(1006);
     await vi.advanceTimersByTimeAsync(749);
     expect(h.sockets).toHaveLength(2);
@@ -3302,6 +3943,7 @@ it("retries a failed live signature slowly, but never a signer that does not mat
       established: vi.fn(),
       denied: vi.fn(),
     },
+    verifyTestSignatures,
     () => {
       const socket = new Socket();
       sockets.push(socket);
@@ -3436,6 +4078,7 @@ it("surfaces invalid signatures and terminal auth failure without an automatic p
     async (event) => signed(key, event),
     keypair().pubkey,
     { state, receive: vi.fn(), established: vi.fn(), denied: vi.fn() },
+    verifyTestSignatures,
     () => socket as unknown as WebSocket,
   );
   await socket.receive(["AUTH", "challenge"]);
@@ -3459,6 +4102,7 @@ it.each([false, true])(
       async (event) => signed(key, event),
       key.pubkey,
       { receive() {}, state() {}, established() {}, denied() {} },
+      verifyTestSignatures,
       () => socket as unknown as WebSocket,
       undefined,
       16,
@@ -3541,6 +4185,7 @@ it("preserves host cooldown across subscription replacement and stops bounded qu
       async (e) => signed(key, e),
       key.pubkey,
       callbacks,
+      verifyTestSignatures,
       () => socket as unknown as WebSocket,
       admission,
     );
@@ -3895,6 +4540,53 @@ it("live channel provenance excludes observer telemetry while preserving members
   }
 });
 
+it("holds an observing publication until the observer route is live, as it goes out", async () => {
+  vi.useFakeTimers();
+  const h = setup([]);
+  try {
+    await h.first.auth();
+    await vi.advanceTimersByTimeAsync(500);
+    assert.exists(h.owner.publish);
+    const events = () => h.first.sent.filter((frame) => frame[0] === "EVENT");
+    const route = () => {
+      const request = h.first
+        .requests()
+        .filter((frame) => frame[2]?.kinds?.[0] === 24200)
+        .at(-1);
+      assert.exists(request);
+      return request[1] as string;
+    };
+    const stop = (content: string) =>
+      signed(h.key, { kind: 24200, content, tags: [] });
+    // Queued before the observer route is live: it waits for its EOSE.
+    h.owner.observe?.(1);
+    await vi.advanceTimersByTimeAsync(250);
+    const first = stop("first");
+    void h.owner
+      .publish(first, new AbortController().signal, { observing: true })
+      .catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(events()).toEqual([]);
+    await h.first.receive(["EOSE", route()]);
+    expect(events()).toEqual([["EVENT", JSON.parse(JSON.stringify(first))]]);
+    // Replaced while queued, as after an access change: it waits again.
+    h.owner.observe?.(2);
+    const second = stop("second");
+    void h.owner
+      .publish(second, new AbortController().signal, { observing: true })
+      .catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(events()).toHaveLength(1);
+    await h.first.receive(["EOSE", route()]);
+    expect(events().at(-1)).toEqual([
+      "EVENT",
+      JSON.parse(JSON.stringify(second)),
+    ]);
+  } finally {
+    h.owner.dispose();
+  }
+});
+
 it("observer route is optional, live-only at dispatch/retry, separately fenced and never ordinary replay", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(1800000000000);
@@ -3908,19 +4600,30 @@ it("observer route is optional, live-only at dispatch/retry, separately fenced a
   await vi.advanceTimersByTimeAsync(250);
   const first = h.first.requests().at(-1);
   assert.exists(first);
+  const since = Math.floor(Date.now() / 1000);
+  // The relay fences live frames by `since` too: ask early enough to hear an
+  // agent whose clock runs behind.
   expect(first[2]).toEqual({
     kinds: [24200],
     "#p": [h.key.pubkey],
-    since: Math.floor(Date.now() / 1000),
+    since: since - 300,
   });
-  const event = signed(h.key, {
-    kind: 24200,
-    content: "opaque",
-    tags: [],
-    created_at: Math.floor(Date.now() / 1000),
-  });
+  const frame = (createdAt: number) =>
+    signed(h.key, {
+      kind: 24200,
+      content: "opaque",
+      tags: [],
+      created_at: createdAt,
+    });
+  const event = frame(since);
   await h.first.receive(["EVENT", first[1], event]);
-  expect(telemetry).toHaveBeenCalledWith(event, 1);
+  expect(telemetry).toHaveBeenCalledWith(event, 1, false);
+  // A frame from before the route started may carry only an answer to a stop.
+  const behind = frame(since - 60);
+  await h.first.receive(["EVENT", first[1], behind]);
+  expect(telemetry).toHaveBeenLastCalledWith(behind, 1, true);
+  await h.first.receive(["EVENT", first[1], frame(since - 301)]);
+  expect(telemetry).toHaveBeenCalledTimes(2);
   expect(h.callbacks.receive).not.toHaveBeenCalled();
   await h.first.receive(["EOSE", first[1]]);
   expect(h.callbacks.established).not.toHaveBeenCalled();
@@ -3934,7 +4637,7 @@ it("observer route is optional, live-only at dispatch/retry, separately fenced a
   await vi.advanceTimersByTimeAsync(250);
   await h.first.receive(["EVENT", first[1], event]);
   await h.first.receive(["EVENT", retried[1], event]);
-  expect(telemetry).toHaveBeenCalledTimes(1);
+  expect(telemetry).toHaveBeenCalledTimes(2);
   h.owner.observe?.(null);
   expect(
     h.first.sent
@@ -3944,6 +4647,131 @@ it("observer route is optional, live-only at dispatch/retry, separately fenced a
   expect(h.sockets).toHaveLength(1);
   h.owner.dispose();
   expect(vi.getTimerCount()).toBe(0);
+});
+
+/** Advances a second at a time, at most `limit` ms, until `socket` sends
+ * another REQ, so a jittered wait doesn't run into the setup timeout. */
+async function nextRequest(socket: Socket, limit: number) {
+  const before = socket.requests().length;
+  for (let waited = 0; waited < limit; waited += 1000) {
+    await vi.advanceTimersByTimeAsync(1000);
+    if (socket.requests().length > before) return socket.requests().at(-1);
+  }
+  return undefined;
+}
+
+it("control route listens live with room for clock skew, and keeps admitted agents when the relay refuses an added one", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1800000000000);
+  const h = setup([]);
+  const control = vi.fn();
+  Object.assign(h.callbacks, { control });
+  await h.first.auth();
+  await vi.advanceTimersByTimeAsync(500);
+  const agents = Array.from({ length: 65 }, (_, index) =>
+    index.toString(16).padStart(64, "0"),
+  );
+  h.owner.controlAgents?.([...agents].reverse());
+  await vi.advanceTimersByTimeAsync(250);
+  const first = h.first.requests().at(-1);
+  assert.exists(first);
+  // The relay takes at most 64 agents in one filter. A frame from a device
+  // whose clock is behind, within the relay's freshness window, still matches.
+  const since = Math.floor(Date.now() / 1000) - 300;
+  expect(first.slice(2)).toEqual([
+    { kinds: [24200], "#p": agents.slice(0, 64), since },
+    { kinds: [24200], "#p": agents.slice(64), since },
+  ]);
+  const event = signed(h.key, {
+    kind: 24200,
+    content: "opaque",
+    tags: [["p", agents[0] as string]],
+    created_at: Math.floor(Date.now() / 1000) - 60,
+  });
+  await h.first.receive(["EVENT", first[1], event]);
+  expect(control).toHaveBeenCalledWith(event);
+  expect(h.callbacks.receive).not.toHaveBeenCalled();
+  await h.first.receive(["EOSE", first[1]]);
+  // An agent the relay doesn't know as the owner's yet: the others keep
+  // listening on their wire throughout, and it is asked for again later.
+  const added = "f".repeat(64);
+  const agentsOf = (request: unknown[] | undefined) =>
+    request?.slice(2).flatMap((filter) => (filter as { "#p": string[] })["#p"]);
+  const closed = () =>
+    h.first.sent.filter(
+      (entry) => entry[0] === "CLOSE" && entry[1] === first[1],
+    );
+  h.owner.controlAgents?.([...agents, added]);
+  await vi.advanceTimersByTimeAsync(250);
+  const second = h.first.requests().at(-1);
+  expect(agentsOf(second)).toEqual([...agents, added]);
+  await h.first.receive(["CLOSED", second?.[1], "restricted: not owner"]);
+  await vi.advanceTimersByTimeAsync(250);
+  expect(h.first.requests().at(-1)).toBe(second);
+  const later = signed(h.key, {
+    kind: 24200,
+    content: "opaque",
+    tags: [["p", agents[1] as string]],
+    created_at: Math.floor(Date.now() / 1000),
+  });
+  await h.first.receive(["EVENT", first[1], later]);
+  expect(control).toHaveBeenLastCalledWith(later);
+  const third = await nextRequest(h.first, 30_000);
+  expect(agentsOf(third)).toEqual([...agents, added]);
+  await h.first.receive(["CLOSED", third?.[1], "restricted: not owner"]);
+  await vi.advanceTimersByTimeAsync(250);
+  const latest = signed(h.key, {
+    kind: 24200,
+    content: "opaque",
+    tags: [["p", agents[2] as string]],
+    created_at: Math.floor(Date.now() / 1000),
+  });
+  await h.first.receive(["EVENT", first[1], latest]);
+  expect(control).toHaveBeenLastCalledWith(latest);
+  expect(closed()).toHaveLength(0);
+  // Once the relay knows it, the wider wire takes over.
+  const fourth = await nextRequest(h.first, 60_000);
+  expect(agentsOf(fourth)).toEqual([...agents, added]);
+  await h.first.receive(["EOSE", fourth?.[1]]);
+  expect(closed()).toHaveLength(1);
+  expect(h.sockets).toHaveLength(1);
+  h.owner.dispose();
+});
+
+it("control route asks again with backoff when the relay refuses its first agent before knowing its owner", async () => {
+  vi.useFakeTimers();
+  const h = setup([]);
+  await h.first.auth();
+  await vi.advanceTimersByTimeAsync(500);
+  h.owner.controlAgents?.(["a".repeat(64)]);
+  await vi.advanceTimersByTimeAsync(250);
+  const controls = () =>
+    h.first
+      .requests()
+      .filter((request) =>
+        request
+          .slice(2)
+          .some(
+            (filter) =>
+              typeof filter !== "string" && filter.kinds?.includes(24200),
+          ),
+      );
+  const [first] = controls();
+  assert.exists(first);
+  await h.first.receive(["CLOSED", first[1], "restricted: not owner"]);
+  h.owner.retry();
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(controls()).toHaveLength(1);
+  const second = await nextRequest(h.first, 30_000);
+  expect(controls()).toHaveLength(2);
+  await h.first.receive(["CLOSED", second?.[1], "restricted: not owner"]);
+  const third = await nextRequest(h.first, 60_000);
+  expect(controls()).toHaveLength(3);
+  await h.first.receive(["EOSE", third?.[1]]);
+  await vi.advanceTimersByTimeAsync(20 * 60_000);
+  expect(controls()).toHaveLength(3);
+  expect(h.sockets).toHaveLength(1);
+  h.owner.dispose();
 });
 
 it("presence holds its receipt without delaying ordinary setup and shares correlated cooldown", async () => {
@@ -4008,6 +4836,7 @@ it.each(["reconnect", "cooldown"])(
       },
       key.pubkey,
       callbacks,
+      verifyTestSignatures,
       () => {
         const s = new Socket();
         sockets.push(s);
@@ -4027,7 +4856,7 @@ it.each(["reconnect", "cooldown"])(
     expect(admission.presenceIdle()).toBe(false);
     if (mode === "reconnect") {
       first.close();
-      await vi.advanceTimersByTimeAsync(500);
+      await vi.advanceTimersByTimeAsync(LIVE_RESTART_SPREAD_MS);
       const next = sockets[1];
       assert.exists(next);
       await next.auth();
@@ -4382,6 +5211,43 @@ it("fills three publication slots at one clock instant and refills on matching O
     h.owner.dispose();
   }
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it("publishes a message while artifact updates occupy their reserved slots", async () => {
+  vi.useFakeTimers();
+  const h = setup([]);
+  const results: Promise<unknown>[] = [];
+  try {
+    assert.exists(h.owner.publish);
+    const signal = new AbortController().signal;
+    const artifacts = Array.from({ length: 3 }, (_, index) =>
+      signed(h.key, { kind: ARTIFACT_KIND, content: String(index), tags: [] }),
+    );
+    const publish = h.owner.publish;
+    results.push(...artifacts.map((event) => publish(event, signal)));
+    await h.first.auth();
+    const writes = () =>
+      h.first.sent
+        .filter((frame) => frame[0] === "EVENT")
+        .map((frame) => (frame[1] as { id: string }).id);
+    expect(writes()).toEqual(artifacts.slice(0, 2).map((event) => event.id));
+    const chat = message(h.key, "a", "priority message", 1700000000);
+    const sentChat = publish(chat, signal);
+    results.push(sentChat);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writes().at(-1)).toEqual(chat.id);
+    await h.first.receive(["OK", chat.id, true, ""]);
+    await sentChat;
+    expect(writes()).toHaveLength(3);
+    await h.first.receive(["OK", artifacts[0]?.id, true, ""]);
+    expect(writes().at(-1)).toEqual(artifacts[2]?.id);
+    for (const event of artifacts.slice(1))
+      await h.first.receive(["OK", event.id, true, ""]);
+    await Promise.all(results);
+  } finally {
+    h.owner.dispose();
+    await Promise.allSettled(results);
+  }
 });
 
 it("presence and ordinary publications correlate independently and share only real cooldown", async () => {
@@ -5928,6 +6794,7 @@ it("backs off a relay's sign-in refusal and stops on a local terminal one", asyn
       async (event) => signed(keypair(), event),
       keypair().pubkey,
       { state, receive: vi.fn(), established: vi.fn(), denied: vi.fn() },
+      verifyTestSignatures,
       () => {
         const socket = new Socket();
         sockets.push(socket);
@@ -6013,6 +6880,44 @@ it("establishes a carried batch whose renewal replay carried a reply", async () 
   }
   expect(vi.getTimerCount()).toBe(0);
 });
+it("keeps a channel continuous when its renewal replay carried a pin list", async () => {
+  vi.useFakeTimers();
+  const h = setup([]);
+  try {
+    h.owner.update(["a", "b", "c"], ["a", "b"]);
+    await establish(h.first);
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    for (const request of h.first.requests())
+      await h.first.receive(["EOSE", request[1]]);
+    h.callbacks.established.mockClear();
+    renew(h.first);
+    const second = h.sockets[1];
+    assert.exists(second);
+    await second.auth();
+    await vi.advanceTimersByTimeAsync(750);
+    const batch = second.requests().find((r) => scopeOf(r).includes("a"));
+    assert.exists(batch);
+    // Its `e` tags name pins, not replies: no thread changed.
+    const pins = signed(keypair(), {
+      kind: 30623,
+      content: "",
+      created_at: 1700000000,
+      tags: [
+        ["d", "a"],
+        ["h", "a"],
+        ["e", "1".repeat(64)],
+      ],
+    });
+    await second.receive(["EVENT", batch[1], pins]);
+    for (const request of second.requests())
+      await second.receive(["EOSE", request[1]]);
+    // As with a renewal that carried nothing, no channel owes catch-up.
+    expect(h.callbacks.established).not.toHaveBeenCalled();
+  } finally {
+    h.owner.dispose();
+  }
+  expect(vi.getTimerCount()).toBe(0);
+});
 it("keeps a planned renewal connected and skips catch-up for carried routes", async () => {
   vi.useFakeTimers();
   const h = setup([]);
@@ -6031,7 +6936,13 @@ it("keeps a planned renewal connected and skips catch-up for carried routes", as
     renew(h.first);
     const second = h.sockets[1];
     assert.exists(second);
+    // Still shown connected, but unproven until the replacement authenticates.
+    expect(h.callbacks.state.mock.lastCall?.[0]).toMatchObject({
+      status: "connected",
+      checking: true,
+    });
     await second.auth();
+    expect(h.callbacks.state.mock.lastCall?.[0].checking).toBeUndefined();
     await vi.advanceTimersByTimeAsync(750);
     const batch = second.requests().find((r) => scopeOf(r).includes("a"));
     assert.exists(batch);
@@ -6261,8 +7172,10 @@ it.each(["complete", "cut", "closed", "renewed"] as const)(
         expect(reads).not.toContainEqual([
           expect.objectContaining({ kinds: [39002] }),
         ]);
+        // The head read carries the channel's newest notices.
         expect(reads).toContainEqual([
           expect.objectContaining({ "#h": ["a"], top_level: true }),
+          expect.objectContaining({ "#h": ["a"], kinds: [40099] }),
         ]);
       }
     } finally {
@@ -6571,4 +7484,23 @@ it("delivers a canonical sidebar event through the emitted wire into the real se
   } finally {
     owner.dispose();
   }
+});
+
+it("liveReplayLag reads send_later.limitation.release_window and floors at LIVE_RESUME_LAG", () => {
+  expect(liveReplayLag({})).toBeUndefined();
+  expect(
+    liveReplayLag({ scheduled_send: { limitation: { release_window: 3600 } } }),
+  ).toBeUndefined();
+  const sl = (release_window: number) => ({
+    supported_extensions: ["nip-sl"],
+    send_later: { limitation: { release_window } },
+  });
+  expect(liveReplayLag(sl(900))).toBe(LIVE_RESUME_LAG);
+  expect(liveReplayLag(sl(3600))).toBe(3660);
+  // Without NIP-SL listed, or past the bound, the window is ignored.
+  expect(
+    liveReplayLag({ send_later: { limitation: { release_window: 3600 } } }),
+  ).toBeUndefined();
+  expect(liveReplayLag(sl(86_401))).toBeUndefined();
+  expect(liveReplayLag(sl(Number.MAX_SAFE_INTEGER))).toBeUndefined();
 });

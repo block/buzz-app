@@ -11,6 +11,7 @@ import { PublishRejected } from "../../features/relay/outbox";
 import { refusal } from "../../features/agents/agent-config-artifacts";
 import type { PullState, PullStates } from "./pull-states";
 import { parseGitHubReference } from "./references";
+import { ownSolo } from "../../features/solo/labels";
 
 export const SOLO_PULL_TYPE = "buzz.solo.pr";
 /** How soon shown chats whose links could not be read try again. */
@@ -118,6 +119,16 @@ async function readLinks(
     }
   }
   return links;
+}
+
+/** Whether the signed-in `viewer` manages `channel`'s link: their own Solo
+ * chat, or one their agent `agent` started for them. */
+export function linksSolo(
+  channel: Parameters<typeof ownSolo>[0],
+  viewer: string | undefined,
+  agent?: string | undefined,
+) {
+  return ownSolo(channel, viewer) || (!!viewer && ownSolo(channel, agent));
 }
 
 /** Each chat's link change in progress, so this app's changes apply in turn. */

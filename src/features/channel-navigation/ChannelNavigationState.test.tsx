@@ -9,12 +9,17 @@ import {
   renderHook,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { ApiPaused } from "../relay/http-admission";
 import type { RelayData, RelaySnapshot } from "../relay/service";
 import type { RelaySession } from "../relay/session";
+import {
+  ChannelLifecycleStale,
+  ChannelLifecycleUnconfirmed,
+} from "../relay/channel-lifecycle";
 import { PanelWorkspace } from "../panels/PanelWorkspace";
 import {
   ChannelNavigationProvider,
@@ -24,6 +29,7 @@ import {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   localStorage.clear();
 });
 function fixture(
@@ -34,14 +40,24 @@ function fixture(
   ) => Promise<void> = async () => {},
 ) {
   let ids = ["existing"];
+  // A stable snapshot per roster, as the session's list is.
+  let listed = { ids, list: { channels: ids.map((id) => ({ id })) } };
+  const list = () => {
+    if (listed.ids !== ids)
+      listed = { ids, list: { channels: ids.map((id) => ({ id })) } };
+    return listed.list;
+  };
+  const refreshList = vi.fn();
+  const refreshVisibility = vi.fn(async () => {});
   const session = () =>
     ({
       channels: {
-        list: () => ({ channels: ids.map((id) => ({ id })) }),
+        list,
         subscribeList: () => () => {},
+        refreshList,
       },
       sidebarPreferences: { setMute: async () => [] },
-      channelLifecycle: { run },
+      channelLifecycle: { run, refreshVisibility },
     }) as unknown as RelaySession;
   let snapshot: RelaySnapshot = {
     status: "ready",
@@ -62,6 +78,8 @@ function fixture(
   } as RelayData;
   return {
     relay,
+    refreshList,
+    refreshVisibility,
     roster: (next: string[]) => {
       ids = next;
     },
@@ -335,6 +353,10 @@ it("retires only the originating header confirmation and rejects its deferred re
 });
 
 it("runs a chat archive's Undo through the lifecycle gate, after any action holding it", async () => {
+  // The slow-Undo notice is due after the dialog's own 1 s timer; drive that
+  // clock so a busy runner cannot race it.
+  vi.useFakeTimers();
+  const settle = () => act(() => vi.advanceTimersByTimeAsync(0));
   const pending = new Map<string, () => void>();
   const run = vi.fn(
     (action: string, id: string) =>
@@ -344,14 +366,17 @@ it("runs a chat archive's Undo through the lifecycle gate, after any action hold
   const planning = { id: "a", name: "Planning", channelType: "solo" as const };
   const roadmap = { id: "b", name: "Roadmap", channelType: "solo" as const };
   act(() => view.result.current.openLifecycle(planning, "archive"));
-  await waitFor(() => expect(pending.has("archive:a")).toBe(true));
+  await settle();
+  expect(pending.has("archive:a")).toBe(true);
   await act(async () => pending.get("archive:a")?.());
-  await screen.findByRole("dialog", { name: "Chat archived: Planning" });
+  await settle();
+  screen.getByRole("dialog", { name: "Chat archived: Planning" });
   expect(view.result.current.lifecycleDialog).toBeUndefined();
 
   // Another archive holds the session's one lifecycle slot.
   act(() => view.result.current.openLifecycle(roadmap, "archive"));
-  await waitFor(() => expect(pending.has("archive:b")).toBe(true));
+  await settle();
+  expect(pending.has("archive:b")).toBe(true);
   const [undo] = screen.getAllByRole("button", { name: "Undo" });
   if (!undo) throw new Error("Missing Undo");
   fireEvent.click(undo);
@@ -359,13 +384,12 @@ it("runs a chat archive's Undo through the lifecycle gate, after any action hold
   expect(view.result.current.lifecycleDialog?.channel).toBe(roadmap);
 
   await act(async () => pending.get("archive:b")?.());
+  await settle();
   // Undo then holds the gate, so lifecycle menus stay disabled until it settles.
-  await waitFor(() =>
-    expect(run).toHaveBeenLastCalledWith(
-      "unarchive",
-      "a",
-      expect.any(AbortSignal),
-    ),
+  expect(run).toHaveBeenLastCalledWith(
+    "unarchive",
+    "a",
+    expect.any(AbortSignal),
   );
   expect(view.result.current.lifecycleDialog).toMatchObject({
     channel: planning,
@@ -373,15 +397,19 @@ it("runs a chat archive's Undo through the lifecycle gate, after any action hold
     confirmed: true,
   });
   // A slow Undo is announced instead of leaving the click unanswered.
+  await act(() => vi.advanceTimersByTimeAsync(999));
+  await settle();
   expect(
-    await screen.findByRole(
-      "dialog",
-      { name: "Unarchiving chat…" },
-      { timeout: 2000 },
-    ),
+    screen.queryByRole("dialog", { name: "Unarchiving chat…" }),
+  ).toBeNull();
+  await act(() => vi.advanceTimersByTimeAsync(1));
+  await settle();
+  expect(
+    screen.getByRole("dialog", { name: "Unarchiving chat…" }),
   ).toBeDefined();
   await act(async () => pending.get("unarchive:a")?.());
-  await screen.findByRole("dialog", { name: "Chat unarchived: Planning" });
+  await settle();
+  screen.getByRole("dialog", { name: "Chat unarchived: Planning" });
   expect(view.result.current.lifecycleDialog).toBeUndefined();
   expect(run).toHaveBeenCalledTimes(3);
 });
@@ -407,4 +435,126 @@ it("keeps a paused delete's confirmation open in place of the failure toast, the
   await screen.findByRole("dialog", { name: "Channel deleted: Plans" });
   expect(run).toHaveBeenCalledTimes(2);
   expect(view.result.current.lifecycleDialog).toBeUndefined();
+});
+
+it.each([
+  [{}, ""],
+  [
+    { archived: true },
+    " You may need an invitation to rejoin a private channel.",
+  ],
+  [
+    { metadataCached: true },
+    " You may need an invitation to rejoin a private channel.",
+  ],
+] as const)(
+  "drops the invitation warning only for a live, unarchived public channel (%o)",
+  (extra, rejoin) => {
+    const view = mount(fixture().relay, true);
+    act(() =>
+      view.result.current.openLifecycle(
+        { id: "news", name: "News", visibility: "public", ...extra },
+        "leave",
+      ),
+    );
+    expect(
+      screen.getByRole("dialog", { name: "Leave channel: News" }),
+    ).toHaveAccessibleDescription(
+      `Leave this channel and remove it from your sidebar.${rejoin}`,
+    );
+  },
+);
+
+it("offers Refresh channels when a lifecycle action failed on stale state", async () => {
+  const stale = new ChannelLifecycleStale(
+    "This action is no longer permitted. Refresh channels to see what you can do now.",
+  );
+  const h = fixture(async () => {
+    throw stale;
+  });
+  const view = mount(h.relay, true);
+  act(() =>
+    view.result.current.openLifecycle(
+      { id: "channel", name: "Channel" },
+      "archive",
+    ),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Archive channel" }),
+  );
+  const toast = await screen.findByRole("dialog", {
+    name: "Archive channel failed",
+  });
+  expect(toast).toHaveAccessibleDescription(stale.message);
+  const refresh = within(toast).getByRole("button", {
+    name: "Refresh channels",
+  });
+  // The shared card puts its dismiss control first, then the actions.
+  expect(within(toast).getAllByRole("button")).toEqual([
+    within(toast).getByRole("button", { name: "Dismiss notification" }),
+    refresh,
+  ]);
+  fireEvent.click(refresh);
+  expect(h.refreshList).toHaveBeenCalledExactlyOnceWith({
+    consistency: "strong",
+  });
+  expect(h.refreshVisibility).not.toHaveBeenCalled();
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("dialog", { name: "Archive channel failed" }),
+    ).toBeNull(),
+  );
+});
+
+it("also rereads DM visibility from the writer after an unconfirmed Hide", async () => {
+  const unconfirmed = new ChannelLifecycleUnconfirmed(
+    new Error("Relay connection lost"),
+  );
+  const h = fixture(async () => {
+    throw unconfirmed;
+  });
+  const view = mount(h.relay, true);
+  act(() =>
+    view.result.current.openLifecycle({ id: "dm", name: "Alice" }, "hide"),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Hide conversation" }),
+  );
+  const toast = await screen.findByRole("dialog", {
+    name: "Hide conversation failed",
+  });
+  expect(toast).toHaveAccessibleDescription(unconfirmed.message);
+  fireEvent.click(
+    within(toast).getByRole("button", { name: "Refresh channels" }),
+  );
+  expect(h.refreshList).toHaveBeenCalledExactlyOnceWith({
+    consistency: "strong",
+  });
+  // Whether the DM was hidden is in its visibility, not the channel list.
+  expect(h.refreshVisibility).toHaveBeenCalledExactlyOnceWith(undefined, {
+    consistency: "strong",
+  });
+});
+
+it("keeps other lifecycle failures' toasts to Dismiss", async () => {
+  const h = fixture(async () => {
+    throw new Error("Archive check unavailable. Try again.");
+  });
+  const view = mount(h.relay, true);
+  act(() =>
+    view.result.current.openLifecycle(
+      { id: "channel", name: "Channel" },
+      "archive",
+    ),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Archive channel" }),
+  );
+  const toast = await screen.findByRole("dialog", {
+    name: "Archive channel failed",
+  });
+  expect(within(toast).getAllByRole("button")).toEqual([
+    within(toast).getByRole("button", { name: "Dismiss notification" }),
+  ]);
+  expect(h.refreshList).not.toHaveBeenCalled();
 });

@@ -3,7 +3,6 @@ import type { MessageLinkOrigin } from "./MessageRow";
 import {
   useCallback,
   useContext,
-  useMemo,
   useRef,
   useSyncExternalStore,
   type RefObject,
@@ -13,8 +12,9 @@ import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { InfoIcon, StopIcon, XIcon } from "../../shared/design-system/icons";
 import { AgentsContext, useAgentsSnapshot } from "../agents/react";
+import { useChannelActivitySnapshot } from "../agents/use-channel-agent-activity";
 import { requestWork } from "../agents/request-work";
-import { workStop } from "../agents/work-stop";
+import { requestStopRoot, workStop } from "../agents/work-stop";
 import { useWorkStops } from "../agents/use-work-stops";
 import {
   openProfileTranscript,
@@ -22,10 +22,7 @@ import {
 } from "../profiles/target";
 import type { RelaySession } from "../relay/session";
 import type { Profile } from "../relay/contracts";
-import {
-  useChannelActivitySnapshot,
-  type ActivityPresentation,
-} from "./activity-presentation";
+import type { ActivityPresentation } from "./activity-presentation";
 
 const noSubscribe = () => () => {};
 
@@ -74,10 +71,9 @@ export function ActivityGroupActions({
   const stopping = useRef(false);
   const tracking = active || stopping.current;
   const channelId = group.latest.channelId;
-  const channels = useMemo(() => new Set([channelId]), [channelId]);
   const snapshot = useChannelActivitySnapshot(
     tracking ? session.agentActivity : undefined,
-    channels,
+    channelId,
   );
   const choices = useSyncExternalStore(
     tracking ? session.agentChoices.subscribe : noSubscribe,
@@ -106,7 +102,12 @@ export function ActivityGroupActions({
       {
         channelId: latest.channelId,
         messageId: requestId,
-        threadRootId: latest.threadRootId ?? requestId,
+        threadRootId: requestStopRoot(
+          entry,
+          entry.selected.records,
+          latest.channelId,
+          latest.threadRootId ?? requestId,
+        ),
       },
       session.agentActivity,
       agents,

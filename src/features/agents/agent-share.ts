@@ -8,11 +8,21 @@ import { newer, type EventData } from "../relay/events";
 import type { RelaySession } from "../relay/session";
 import { AGENT_CATALOG_KIND, object } from "./catalog-envelope";
 import { delivered } from "./relay-removal";
+import { sharedModel, sharedRoute } from "./synced-route";
 import type { Agent, RegisteredAgentType } from "./service";
 import type { SharedAgent } from "./shared-agents";
+import {
+  importedAttention,
+  type ImportedAttention,
+  type SnapshotAttention,
+} from "./snapshot-attention";
 
 /** A shared agent apart from who shared it. */
 export type SharedDefinition = Omit<SharedAgent, "id" | "owner">;
+/** A snapshot file's agent: what a share carries, and the attention only a
+ * file can. */
+export type SnapshotDefinition = SharedDefinition &
+  Readonly<{ attention?: ImportedAttention }>;
 
 const MAX_JSON_BYTES = 5 * 1024 * 1024;
 export const MAX_PNG_BYTES = 10 * 1024 * 1024;
@@ -151,7 +161,9 @@ export function shareable(
 /** A kind 30175 body, in NIP-AP field order. Agents here run on stock
  * transport, which a shared head names. */
 export function catalogContent(definition: SharedDefinition): string {
-  const { name, picture, instructions, runtime, model, provider } = definition;
+  const { name, picture, instructions, runtime, provider } = definition;
+  // A route goes in `model_route`, so an older reader runs its default.
+  const { model, route } = sharedRoute(definition.model);
   return JSON.stringify({
     display_name: name,
     system_prompt: instructions,
@@ -159,6 +171,7 @@ export function catalogContent(definition: SharedDefinition): string {
     ...(picture && { avatar_url: picture }),
     runtime,
     ...(model && { model }),
+    ...(route && { model_route: route }),
     ...(provider && { provider }),
   });
 }
@@ -240,9 +253,14 @@ export async function unshare(
     throw new Error("Its catalog share is still listed. Try again.");
 }
 
-/** A buzz-agent-snapshot v1 `.agent.json` without memory. */
-export function snapshotJson(definition: SharedDefinition): string {
-  const { name, picture, instructions, runtime, model, provider } = definition;
+/** A buzz-agent-snapshot v1 `.agent.json` without memory, with `attention`
+ * when given. */
+export function snapshotJson(
+  definition: SharedDefinition,
+  attention?: SnapshotAttention,
+): string {
+  const { name, picture, instructions, runtime, provider } = definition;
+  const { model, route } = sharedRoute(definition.model);
   return JSON.stringify(
     {
       format: "buzz-agent-snapshot",
@@ -252,10 +270,12 @@ export function snapshotJson(definition: SharedDefinition): string {
         ...(instructions && { systemPrompt: instructions }),
         runtime,
         ...(model && { model }),
+        ...(route && { modelRoute: route }),
         ...(provider && { provider }),
       },
       profile: { displayName: name, ...(picture && { avatarUrl: picture }) },
       memory: { level: "none", entries: [] },
+      ...(attention && { attention }),
     },
     null,
     2,
@@ -326,7 +346,7 @@ function pngManifest(bytes: Uint8Array): Uint8Array {
 /** Reads an `.agent.json` or `.agent.png` snapshot, refusing an oversized one
  * before reading it in. What a Buzz agent has no place for, such as memory or
  * an inline avatar, stays behind. */
-export async function readSnapshot(file: Blob): Promise<SharedDefinition> {
+export async function readSnapshot(file: Blob): Promise<SnapshotDefinition> {
   const head = new Uint8Array(await file.slice(0, PNG.length).arrayBuffer());
   const png = PNG.every((byte, i) => head[i] === byte);
   if (file.size > (png ? MAX_PNG_BYTES : MAX_JSON_BYTES))
@@ -351,12 +371,14 @@ export async function readSnapshot(file: Blob): Promise<SharedDefinition> {
   const instructions =
     typeof definition.systemPrompt === "string" ? definition.systemPrompt : "";
   checkText(name, instructions);
+  const attention = importedAttention(snapshot.attention);
   return {
     name,
     ...(picture && { picture }),
-    model: text(definition.model),
+    model: sharedModel(text(definition.model), definition.modelRoute),
     ...(runtime && { runtime }),
     ...(provider && { provider }),
     instructions,
+    ...(attention && { attention }),
   };
 }

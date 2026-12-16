@@ -10,7 +10,11 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import { keypair, signed } from "../features/relay/testing";
+import {
+  keypair,
+  nativeSignatureChecks,
+  signed,
+} from "../features/relay/testing";
 import { stubAvatarBrowserApis } from "../features/agents/avatar-testing";
 import type { RelayEvent } from "../features/relay/events";
 import type { Context } from "@deepseek-ai/cordis";
@@ -76,10 +80,6 @@ vi.mock("../bundled", async () => ({
           });
         },
       },
-    },
-    {
-      manifest: { id: "buzz.pairing", name: "Pair mobile", apiVersion: 1 },
-      module: await import("../bundled/pairing"),
     },
   ],
 }));
@@ -391,6 +391,10 @@ function membershipFixture() {
     vi.fn(async (url: string, options?: RequestInit) => {
       if (url.endsWith("/identity"))
         return Response.json({ viewer: viewer.pubkey });
+      if (url.endsWith("/verify-signatures"))
+        return Response.json(
+          nativeSignatureChecks(JSON.parse(String(options?.body))),
+        );
       const community = decodeURIComponent(url.split("/").at(-2) ?? "");
       if (url.endsWith("/session")) {
         if (offline)
@@ -740,7 +744,7 @@ it("keeps a return path for addressed plugin settings through Back and Forward",
     version: 1,
     kind: "settings",
     section: "plugins",
-    pluginId: "buzz.pairing",
+    pluginId: "test.gated",
     scope: null,
   } as const;
   const list = {
@@ -756,7 +760,7 @@ it("keeps a return path for addressed plugin settings through Back and Forward",
   );
   void current.navigation.open(target);
   expect(
-    await screen.findByRole("complementary", { name: "Pair mobile details" }),
+    await screen.findByRole("complementary", { name: "Gated details" }),
   ).toBeVisible();
   current.navigation.back();
   await waitFor(() =>
@@ -764,12 +768,12 @@ it("keeps a return path for addressed plugin settings through Back and Forward",
   );
   await waitFor(() =>
     expect(
-      screen.queryByRole("complementary", { name: "Pair mobile details" }),
+      screen.queryByRole("complementary", { name: "Gated details" }),
     ).not.toBeInTheDocument(),
   );
   current.navigation.forward();
   expect(
-    await screen.findByRole("complementary", { name: "Pair mobile details" }),
+    await screen.findByRole("complementary", { name: "Gated details" }),
   ).toBeVisible();
 });
 
@@ -793,7 +797,7 @@ it("retires every visit to addressed plugin settings on Close", async () => {
     version: 1,
     kind: "settings",
     section: "plugins",
-    pluginId: "buzz.pairing",
+    pluginId: "test.gated",
     scope: null,
   } as const;
   const list = {
@@ -809,14 +813,14 @@ it("retires every visit to addressed plugin settings on Close", async () => {
   );
   // An earlier details visit stays behind Appearance; Close must retire it too.
   void current.navigation.open(target);
-  await screen.findByRole("complementary", { name: "Pair mobile details" });
+  await screen.findByRole("complementary", { name: "Gated details" });
   const appearance = { ...list, section: "appearance" };
   void current.navigation.open(appearance);
   await waitFor(() =>
     expect(current.navigation.snapshot().status).toBe("opened"),
   );
   void current.navigation.open(target);
-  await screen.findByRole("complementary", { name: "Pair mobile details" });
+  await screen.findByRole("complementary", { name: "Gated details" });
   fireEvent.click(screen.getByRole("button", { name: "Close plugin details" }));
   await waitFor(() =>
     expect(current.navigation.snapshot().entry.target).toEqual({
@@ -835,7 +839,7 @@ it("retires every visit to addressed plugin settings on Close", async () => {
     expect(current.navigation.snapshot().entry.target).toEqual(list),
   );
   expect(
-    screen.queryByRole("complementary", { name: "Pair mobile details" }),
+    screen.queryByRole("complementary", { name: "Gated details" }),
   ).not.toBeInTheDocument();
 });
 

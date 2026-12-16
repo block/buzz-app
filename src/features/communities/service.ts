@@ -4,15 +4,24 @@ import type { LocalAgents } from "../agents/local";
 import type { IdentityNames } from "../identity-names/service";
 import { createPresenceActivity } from "../presence/activity";
 import { Context } from "@deepseek-ai/cordis";
-import { provideRelay, type RelayData } from "../relay/service";
+import {
+  provideRelay,
+  type RelayData,
+  type RelaySnapshot,
+} from "../relay/service";
+import type { NavigationScope } from "../navigation/targets";
 import { connectBrokerTransport, type ReadTransport } from "../relay/transport";
 import {
   communityDestination,
   isCommunityAlias,
   relayAddress,
+  configuredRelayPolicy,
+  assertRelayRemovable,
+  RelayPolicyError,
 } from "./destination";
 import { purgeCommunityDeviceState, type PurgeFailure } from "./device-state";
 import { fetchCommunityPresentation } from "./community-icon";
+import type { QuietAgentRegistry } from "../relay/quiet-agents";
 import {
   emptySync,
   enqueue,
@@ -20,23 +29,26 @@ import {
   type PendingOp,
   type SyncState,
 } from "./known-communities";
-import {
-  localCommunityNameKey,
-  readLocalCommunityName,
-  saveLocalCommunityName,
-} from "./names";
 
 export const PROFILE_ABOUT_MAX_LENGTH = 500;
+/** Native relay sockets the app may hold at once, one per session; mirrors
+ * the admission check in `src-tauri/src/federated_identity/socket.rs`. */
+export const SESSION_LIMIT = 32;
+/** Sessions on the browser development broker. Each holds a live stream on
+ * one same-origin HTTP/1.1 connection, and browsers open about six per
+ * origin, so the rest stay free for ordinary requests. */
+export const BROKER_SESSION_LIMIT = 3;
 export type PersonalProfile = { name: string; picture: string; about?: string };
 export type Membership = {
   id: string;
   /** Last-known default from joining; never inferred to be a personal override. */
   name: string;
   icon?: string;
-  localName?: string | undefined;
   /** Optional current public metadata; not ownership or membership evidence. */
   publishedName?: string | undefined;
   publishedIcon?: string | undefined;
+  /** Added by a policy build's pin, not joined: never uploaded to the account. */
+  seeded?: true;
 };
 type Saved = {
   profile: PersonalProfile;
@@ -56,11 +68,17 @@ export type ClientSnapshot = Saved & {
 export type CommunityReader = {
   snapshot(): ClientSnapshot;
   subscribe(listener: () => void): () => void;
+  /** The current viewer's joined community's session state, only if a session
+   * is already retained for it. Never connects or promotes one. */
+  retained(scope: NavigationScope): RelaySnapshot | undefined;
 };
 /** Known-community sync for its one upload owner: read the record and the
  * outbox, write back what the server settled and the memberships a server
  * list adds. Never joins, selects, forgets or contacts a relay. */
-export type KnownCommunities = CommunityReader & {
+export type KnownCommunities = Pick<
+  CommunityReader,
+  "snapshot" | "subscribe"
+> & {
   pending(): PendingOp[];
   apply(next: SyncState, add?: string[]): Promise<void>;
 };
@@ -87,6 +105,7 @@ export function createCommunities(
   localAgents?: LocalAgentSource,
   verifyStored?: ReadTransport["verifyStored"],
   askAgain?: (relay: string) => Promise<void>,
+  quietAgents?: QuietAgentRegistry,
 ) {
   const connect = live
     ? (id: string, signal: AbortSignal) =>
@@ -111,7 +130,9 @@ export function createCommunities(
   const membershipVersions = new Map<string, number>();
   const listeners = new Set<() => void>();
   const relayListeners = new Set<() => void>();
+  const heldListeners = new Set<() => void>();
   const sessions = new Map<string, ReturnType<typeof provideRelay>>();
+  const sessionLimit = live ? BROKER_SESSION_LIMIT : SESSION_LIMIT;
   // Each session owns a scope so leaving can dispose exactly that one.
   const sessionScopes = new Map<string, Context>();
   const scopes: Context[] = [];
@@ -133,6 +154,9 @@ export function createCommunities(
   const emitRelay = () => {
     for (const fn of relayListeners) fn();
   };
+  const emitHeld = () => {
+    for (const fn of heldListeners) fn();
+  };
   const update = (
     patch: Partial<ClientSnapshot>,
     persist = true,
@@ -149,10 +173,11 @@ export function createCommunities(
           JSON.stringify({
             profile: next.profile,
             memberships: [...next.memberships, ...unresolvedMemberships].map(
-              ({ id, name, icon }) => ({
+              ({ id, name, icon, seeded }) => ({
                 id,
                 name,
                 ...(icon ? { icon } : {}),
+                ...(seeded ? { seeded } : {}),
               }),
             ),
             selected: next.selected ?? selection,
@@ -174,14 +199,40 @@ export function createCommunities(
     for (const fn of listeners) fn();
     emitRelay();
   };
-  const acquire = (id: string, viewer = state.viewer) => {
+  // Sessions held only for a switcher badge, oldest first. They give their
+  // socket to a session opened for its own work; a closed one stays closed
+  // until that community is opened for its own work.
+  const badgeOnly = new Set<string>();
+  const closed = new Set<string>();
+  const acquire = (id: string, viewer = state.viewer, badge = false) => {
     if (!connect) return disconnected;
+    // The selected community is always its own work, whichever caller asks
+    // first, so it is never badge-only and never closed for another.
+    badge &&= id !== state.selected;
     let session = sessions.get(id);
+    if (!badge) {
+      badgeOnly.delete(id);
+      closed.delete(id);
+    }
     if (!session) {
+      // A badge leaves the last slot free, so work it is never closed for
+      // does not wait on a socket another session is still releasing.
+      if (badge && (closed.has(id) || sessions.size >= sessionLimit - 1))
+        return undefined;
+      let room: Promise<unknown> = Promise.resolve();
+      const oldest = [...badgeOnly][0];
+      const evicted = sessions.size >= sessionLimit && oldest;
+      if (evicted) {
+        badgeOnly.delete(oldest);
+        closed.add(oldest);
+        // Close before connecting so the native socket is free first.
+        room = dispose(oldest);
+      }
+      if (badge) badgeOnly.add(id);
       const scope = newScope();
       session = provideRelay(
         scope,
-        (signal) => connect(id, signal),
+        (signal) => room.then(() => connect(id, signal)),
         presenceActivity,
         identityNames,
         agentChoices,
@@ -189,23 +240,29 @@ export function createCommunities(
         localAgents,
         verifyStored,
         askAgain,
+        quietAgents,
       );
       sessions.set(id, session);
       sessionScopes.set(id, scope);
       session.subscribe(() => {
+        emitHeld();
         if (state.selected === id) emitRelay();
       });
+      // Only once the slot is held: listeners open sessions themselves.
+      emitHeld();
+      if (evicted) for (const fn of listeners) fn();
     }
     return session;
   };
-  /** Disposes a forgotten community's retained session. Reported, never
-   * thrown: the membership is already gone, so only a report can reach the
-   * viewer, and it is named for what it is, a session that would not shut
-   * down, not a store that would not clear. */
-  const release = async (id: string): Promise<PurgeFailure[]> => {
+  /** Disposes a retained session without touching its device state. Reported,
+   * never thrown: only a report can reach the viewer, and it is named for
+   * what it is, a session that would not shut down.
+   * Held listeners are not notified here: every caller runs `emitHeld()`. */
+  const dispose = async (id: string): Promise<PurgeFailure[]> => {
     const scope = sessionScopes.get(id);
     sessions.delete(id);
     sessionScopes.delete(id);
+    badgeOnly.delete(id);
     if (!scope) return [];
     // Every session scope comes from `newScope()`, so this always finds
     // it; guarding keeps a miss from splicing another community's scope.
@@ -216,7 +273,7 @@ export function createCommunities(
       return [];
     } catch (error) {
       console.warn(
-        `Couldn't dispose the session for ${communityDestination(id).url} after forgetting it`,
+        `Couldn't dispose the session for ${communityDestination(id).url}`,
         error,
       );
       return [{ store: "session", error }];
@@ -235,6 +292,8 @@ export function createCommunities(
     tryAgain: () => current().tryAgain(),
     disconnect: () => current().disconnect(),
     clearCache: () => current().clearCache(),
+    selected: () =>
+      state.selected ? communityDestination(state.selected).url : undefined,
   };
   ctx.provide("relay", relay);
   const identity =
@@ -256,8 +315,11 @@ export function createCommunities(
         if (disposed) return;
         let saved = empty();
         let seeded = false;
+        let hadRecord = false;
+        let hadSelection = false;
         try {
           const stored = localStorage.getItem(`buzz-client.v1:${viewer}`);
+          hadRecord = stored !== null;
           const raw = JSON.parse(stored ?? "null");
           if (raw)
             saved = {
@@ -293,14 +355,19 @@ export function createCommunities(
                         m.icon.startsWith("https://")
                           ? { icon: m.icon }
                           : {}),
+                        ...("seeded" in m && m.seeded === true
+                          ? { seeded: true as const }
+                          : {}),
                       };
                       try {
                         return [
                           { ...membership, id: communityDestination(m.id).id },
                         ];
-                      } catch {
+                      } catch (error) {
+                        // Keep aliases and policy-blocked relays stored, hidden.
                         if (
-                          isCommunityAlias(m.id) &&
+                          (isCommunityAlias(m.id) ||
+                            error instanceof RelayPolicyError) &&
                           !unresolvedMemberships.some(
                             (entry) => entry.id === m.id,
                           )
@@ -322,10 +389,21 @@ export function createCommunities(
             // Any stored record, including Personal space or one this reader
             // cannot understand, wins over the seed.
             const { id, name } = communityDestination(openRelay);
-            saved = { ...saved, memberships: [{ id, name }], selected: id };
+            // A default that is the pin is as automatic as the policy seed.
+            const seed =
+              configuredRelayPolicy &&
+              communityDestination(configuredRelayPolicy.pinned).id === id
+                ? { seeded: true as const }
+                : {};
+            saved = {
+              ...saved,
+              memberships: [{ id, name, ...seed }],
+              selected: id,
+            };
             seeded = true;
           }
           if (typeof raw?.selected === "string") {
+            hadSelection = true;
             try {
               saved.selected = communityDestination(raw.selected).id;
             } catch {
@@ -338,12 +416,24 @@ export function createCommunities(
         }
         if (!saved.memberships.some((m) => m.id === saved.selected))
           saved.selected = null;
+        if (configuredRelayPolicy) {
+          const pinned = communityDestination(configuredRelayPolicy.pinned);
+          if (!saved.memberships.some((m) => m.id === pinned.id)) {
+            saved.memberships.unshift({
+              id: pinned.id,
+              name: pinned.name,
+              seeded: true,
+            });
+            seeded = true;
+          }
+          // A fresh install starts on the pin, even over a default community.
+          // Preserve a deliberate Personal space selection; replace a blocked
+          // startup destination with the pinned relay.
+          if (!hadRecord || (!saved.selected && hadSelection))
+            saved.selected = pinned.id;
+        }
         presenceActivity.setViewer(viewer);
         if (saved.selected) acquire(saved.selected, viewer);
-        saved.memberships = saved.memberships.map((membership) => ({
-          ...membership,
-          localName: readLocalCommunityName(membership.id, viewer),
-        }));
         // A seeded record is saved once so later configuration changes cannot revoke it.
         update({ ...saved, viewer, status: "ready" }, seeded);
         refreshPresentation();
@@ -359,6 +449,7 @@ export function createCommunities(
     presenceActivity.dispose();
     listeners.clear();
     relayListeners.clear();
+    heldListeners.clear();
     return Promise.all(scopes.map((scope) => scope.fiber.dispose()));
   });
   // The picker and Settings share the old bounded icon read, now including names.
@@ -417,39 +508,6 @@ export function createCommunities(
       }),
     );
   }
-  const syncLocalNames = (event: StorageEvent) => {
-    const viewer = state.viewer;
-    if (!viewer) return;
-    try {
-      if (event.storageArea !== localStorage) return;
-      let changed = false;
-      const memberships = state.memberships.map((membership) => {
-        if (
-          event.key !== null &&
-          event.key !== localCommunityNameKey(membership.id, viewer)
-        )
-          return membership;
-        const localName = readLocalCommunityName(
-          membership.id,
-          viewer,
-          membership.localName,
-        );
-        if (localName === membership.localName) return membership;
-        changed = true;
-        const next = { ...membership, localName };
-        return next;
-      });
-      if (changed) update({ memberships }, false);
-    } catch {
-      // Closing/unavailable storage is not a reset command.
-    }
-  };
-  if (typeof window !== "undefined") {
-    window.addEventListener("storage", syncLocalNames);
-    ctx.effect(
-      () => () => window.removeEventListener("storage", syncLocalNames),
-    );
-  }
   return {
     presence: presenceActivity,
     relay,
@@ -457,6 +515,11 @@ export function createCommunities(
      * session refused, not only the selected one. */
     reauthorize() {
       for (const session of sessions.values()) session.reauthorize();
+    },
+    /** Cmd+R: every open community reads everything from its relay again,
+     * keeping the page, its plugins and running agents. */
+    reload() {
+      for (const session of sessions.values()) session.reload();
     },
     snapshot: () => state,
     subscribe(fn: () => void) {
@@ -471,29 +534,6 @@ export function createCommunities(
         if (--presentationReaders === 0) presentationRead?.abort();
       };
     },
-    setLocalName(id: string, viewer: string, value: string) {
-      id = communityDestination(id).id;
-      const membership = state.memberships.find((entry) => entry.id === id);
-      if (
-        disposed ||
-        state.status !== "ready" ||
-        state.viewer !== viewer ||
-        !membership
-      )
-        throw new Error(
-          "This account or community changed. Open Local settings again.",
-        );
-      const localName = saveLocalCommunityName(id, viewer, value);
-      const next = { ...membership, localName };
-      update(
-        {
-          memberships: state.memberships.map((entry) =>
-            entry === membership ? next : entry,
-          ),
-        },
-        false,
-      );
-    },
     select(id: string | null) {
       if (id) id = communityDestination(id).id;
       if (id && !state.memberships.some((m) => m.id === id))
@@ -501,12 +541,47 @@ export function createCommunities(
       if (id) acquire(id);
       update({ selected: id });
     },
+    /** Moves a joined community to the place another holds. The saved
+     * membership order is the switcher's order and its numbered shortcuts'. */
+    reorder(id: string, over: string) {
+      const memberships = [...state.memberships];
+      const from = memberships.findIndex((m) => m.id === id);
+      const to = memberships.findIndex((m) => m.id === over);
+      if (from === -1 || to === -1 || from === to) return;
+      memberships.splice(to, 0, ...memberships.splice(from, 1));
+      update({ memberships });
+    },
+    retained({ viewer, communityOrigin }: NavigationScope) {
+      const { id } = communityDestination(communityOrigin);
+      return viewer === state.viewer &&
+        state.memberships.some((m) => m.id === id)
+        ? sessions.get(id)?.snapshot()
+        : undefined;
+    },
+    /** The communities a session is held for now, whoever opened it and
+     * for whatever reason, oldest first. For following those sessions, each
+     * read with `retained`: it never connects, promotes or keeps one. */
+    held: (): readonly string[] => [...sessions.keys()],
+    /** The relay sessions held now, for checks that must cover every held
+     * community, such as work an app restart would lose. */
+    heldSessions: () =>
+      [...sessions.values()].map((session) => session.snapshot().session),
+    /** Runs `fn` when a session starts or stops being held, and when a held
+     * session's state changes. */
+    subscribeHeld(fn: () => void) {
+      heldListeners.add(fn);
+      return () => {
+        heldListeners.delete(fn);
+      };
+    },
     /** A joined community's session, connected without selecting it, for
-     * background work such as agents; it lives until the community is left. */
-    open(id: string): RelayData | undefined {
+     * background work such as agents; it lives until the community is left.
+     * `badge` asks only for unread: it never takes the last socket, yields it
+     * to other work, and stays closed until opened for its own work. */
+    open(id: string, badge = false): RelayData | undefined {
       id = communityDestination(id).id;
       return state.memberships.some((m) => m.id === id)
-        ? acquire(id)
+        ? acquire(id, state.viewer, badge)
         : undefined;
     },
     saveProfile(profile: PersonalProfile) {
@@ -516,9 +591,6 @@ export function createCommunities(
       membership = {
         ...membership,
         id: communityDestination(membership.id).id,
-        ...(state.viewer
-          ? { localName: readLocalCommunityName(membership.id, state.viewer) }
-          : {}),
       };
       presentations.delete(membership.id);
       membershipVersions.set(
@@ -527,10 +599,12 @@ export function createCommunities(
       );
       update(
         {
-          memberships: [
-            ...state.memberships.filter((m) => m.id !== membership.id),
-            membership,
-          ],
+          // A community already held keeps its place; a new one goes last.
+          memberships: state.memberships.some((m) => m.id === membership.id)
+            ? state.memberships.map((m) =>
+                m.id === membership.id ? membership : m,
+              )
+            : [...state.memberships, membership],
           profile: state.profile.name ? state.profile : profile,
           selected: membership.id,
           sync: enqueue(state.sync, relayAddress(membership.id), false),
@@ -538,8 +612,10 @@ export function createCommunities(
         true,
         !!nativeConnect && !live,
       );
-      if (sessions.has(membership.id)) sessions.get(membership.id)?.retry();
-      else acquire(membership.id);
+      // A session a badge already opened is promoted, then retried.
+      const existing = sessions.has(membership.id);
+      acquire(membership.id);
+      if (existing) sessions.get(membership.id)?.retry();
       emitRelay();
       refreshPresentation();
     },
@@ -562,6 +638,7 @@ export function createCommunities(
       id: string,
       { purge = true }: { purge?: boolean } = {},
     ): Promise<PurgeFailure[]> {
+      assertRelayRemovable(id);
       id = communityDestination(id).id;
       if (!state.memberships.some((m) => m.id === id)) return [];
       const { viewer } = state;
@@ -579,7 +656,10 @@ export function createCommunities(
       presentations.delete(id);
       membershipVersions.set(id, (membershipVersions.get(id) ?? 0) + 1);
       refreshPresentation();
-      const failures = await release(id);
+      closed.delete(id);
+      const disposing = dispose(id);
+      emitHeld();
+      const failures = await disposing;
       // The session is gone (or at least detached), so nothing below can
       // refill the purged stores.
       if (purge && viewer)
@@ -598,13 +678,7 @@ export function createCommunities(
       for (const url of add) {
         const { id, name } = communityDestination(url);
         if (memberships.some((m) => m.id === id)) continue;
-        memberships.push({
-          id,
-          name,
-          ...(state.viewer
-            ? { localName: readLocalCommunityName(id, state.viewer) }
-            : {}),
-        });
+        memberships.push({ id, name });
       }
       const added = memberships.length > state.memberships.length;
       update({ memberships, sync: next }, true, !!nativeConnect && !live);

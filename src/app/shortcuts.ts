@@ -1,15 +1,34 @@
+import { isPlainCommandArrow } from "../shared/keyboard-key";
 import { isTauri } from "@tauri-apps/api/core";
 import { isApplePlatform } from "../features/shortcuts/format";
-import type { ShortcutsService } from "../features/shortcuts/service";
+import { inEditable } from "../features/shortcuts/bindings";
+import type { ComposerInputElement } from "../features/messages/composer-dom";
+import type {
+  BindingOverrides,
+  ShortcutsService,
+} from "../features/shortcuts/service";
+import type { CommandsService } from "../features/commands/service";
 import type { Appearance } from "../shared/theme/service";
 import { statusShortcut } from "../features/user-status/status-shortcut";
 import {
   activeMessageList,
+  canMoveMessageStep,
+  canOpenSelectedMessageThread,
+  canSelectBoundaryMessage,
+  moveMessageStep,
+  openSelectedMessageActions,
+  openSelectedMessageThread,
+  pageMessageSelection,
   reactionTrigger,
   replyTrigger,
+  selectBoundaryMessage,
   selectedMessage,
   selectNewestMessage,
 } from "../features/messages/message-selection";
+import {
+  adjacentConversation,
+  stepConversation,
+} from "../bundled/channels/conversation-rows";
 import {
   quotableSelection,
   quoteSelection,
@@ -18,6 +37,7 @@ import {
   composerFocusTarget,
   focusKeyboardTarget,
   paneFocusTarget,
+  sidebarActiveTarget,
 } from "./focus-navigation";
 
 /** Host actions use the same binding/dispatch rules as plugins, without fake plugin ownership. */
@@ -46,6 +66,7 @@ export const HOST_SHORTCUT_ORDER = {
   deleteMessage: 93,
   quoteSelection: 94,
   reload: 95,
+  restart: 96,
 } as const;
 
 export function registerAppShortcuts(
@@ -53,8 +74,16 @@ export function registerAppShortcuts(
   appearance: Appearance,
   openSettings: () => void,
   ready: boolean,
+  /** Reloads every community in place, keeping running agents. */
+  reload: () => void,
+  overrides?: BindingOverrides,
+  commands?: CommandsService,
 ) {
   const apple = isApplePlatform(navigator.platform);
+  // macOS Buzz → Settings… owns ⌘, as Close owns ⌘W, so the page leaves the
+  // default chord to the menu and handles only a rebound one.
+  const menuSettings = isTauri() && apple;
+  let fromMenu = false;
   const remove = [
     shortcuts.registerHost({
       id: "focus-composer",
@@ -99,9 +128,12 @@ export function registerAppShortcuts(
       id: "settings",
       title: "Open Settings",
       binding: { key: ",", mod: true },
+      protectFromScopes: true,
       order: HOST_SHORTCUT_ORDER.settings,
       allowInEditable: true,
-      when: () => ready,
+      when: () =>
+        ready &&
+        (fromMenu || !menuSettings || !!overrides?.resolve("settings")),
       run: openSettings,
     }),
     ...(
@@ -153,6 +185,21 @@ export function registerAppShortcuts(
       title: "Reload Buzz",
       binding: { key: "r", mod: true },
       order: HOST_SHORTCUT_ORDER.reload,
+      protectFromScopes: true,
+      allowInEditable: true,
+      allowInModal: true,
+      run: () => {
+        shortcuts.notifyReload();
+        reload();
+      },
+    }),
+    // The whole page loads again, which restarts running agents.
+    shortcuts.registerHost({
+      id: "app-restart",
+      title: "Reload Buzz and restart agents",
+      binding: { key: "r", mod: true, shift: true },
+      order: HOST_SHORTCUT_ORDER.restart,
+      protectFromScopes: true,
       allowInEditable: true,
       allowInModal: true,
       run: () => window.location.reload(),
@@ -167,6 +214,7 @@ export function registerAppShortcuts(
         title: "Close tab",
         binding: { key: "w", mod: true },
         order: HOST_SHORTCUT_ORDER.close,
+        protectFromScopes: true,
         allowInEditable: true,
         // xterm hands keys to this dispatcher before writing PTY bytes. Keep
         // Ctrl+W as shell word deletion in both the terminal tab and drawer.
@@ -205,12 +253,170 @@ export function registerAppShortcuts(
   }
   // macOS Buzz → Settings… runs the Open Settings shortcut, with its own
   // eligibility.
-  const settings = () => shortcuts.runHost("settings");
+  const settings = () => {
+    fromMenu = true;
+    try {
+      shortcuts.runHost("settings");
+    } finally {
+      fromMenu = false;
+    }
+  };
   window.addEventListener("buzz:open-settings", settings);
   remove.push(() => window.removeEventListener("buzz:open-settings", settings));
+  if (commands) {
+    remove.push(...registerHostCommands(commands, openSettings));
+  }
   return () => {
     for (const dispose of remove) dispose();
   };
+}
+
+/** Public host commands reachable by plugins via `ctx.commands.run(id)`. */
+function registerHostCommands(
+  commands: CommandsService,
+  openSettings: () => void,
+) {
+  return [
+    commands.registerHost({
+      id: "settings.open",
+      title: "Open Settings",
+      forPlugins: true,
+      run: openSettings,
+    }),
+    commands.registerHost({
+      id: "conversation.next",
+      title: "Next conversation",
+      forPlugins: true,
+      when: () => !!adjacentConversation("next", false),
+      run: () => stepConversation("next", false),
+    }),
+    commands.registerHost({
+      id: "conversation.prev",
+      title: "Previous conversation",
+      forPlugins: true,
+      when: () => !!adjacentConversation("previous", false),
+      run: () => stepConversation("previous", false),
+    }),
+    commands.registerHost({
+      id: "conversation.nextUnread",
+      title: "Next unread conversation",
+      forPlugins: true,
+      when: () => !!adjacentConversation("next", true),
+      run: () => stepConversation("next", true),
+    }),
+    commands.registerHost({
+      id: "conversation.prevUnread",
+      title: "Previous unread conversation",
+      forPlugins: true,
+      when: () => !!adjacentConversation("previous", true),
+      run: () => stepConversation("previous", true),
+    }),
+    commands.registerHost({
+      id: "sidebar.focusActive",
+      title: "Focus active sidebar item",
+      forPlugins: true,
+      when: () => !!sidebarActiveTarget(),
+      run: () => focusKeyboardTarget(sidebarActiveTarget()),
+    }),
+    commands.registerHost({
+      id: "pane.focusNext",
+      title: "Focus next pane",
+      forPlugins: true,
+      when: () => !!paneFocusTarget(undefined, 1),
+      run: () => focusKeyboardTarget(paneFocusTarget(undefined, 1)),
+    }),
+    commands.registerHost({
+      id: "pane.focusPrev",
+      title: "Focus previous pane",
+      forPlugins: true,
+      when: () => !!paneFocusTarget(undefined, -1),
+      run: () => focusKeyboardTarget(paneFocusTarget(undefined, -1)),
+    }),
+    commands.registerHost({
+      id: "pane.close",
+      title: "Close active pane or tab",
+      forPlugins: true,
+      // As the Close tab shortcut: a terminal keeps its own tab.
+      when: () => !document.activeElement?.closest(".xterm"),
+      run: () => {
+        window.dispatchEvent(
+          new Event("buzz:close-active-tab", { cancelable: true }),
+        );
+      },
+    }),
+    commands.registerHost({
+      id: "message.focusNext",
+      title: "Focus next message",
+      forPlugins: true,
+      when: () => canMoveMessageStep("next"),
+      run: () => {
+        moveMessageStep("next");
+      },
+    }),
+    commands.registerHost({
+      id: "message.focusPrev",
+      title: "Focus previous message",
+      forPlugins: true,
+      when: () => canMoveMessageStep("prev"),
+      run: () => {
+        moveMessageStep("prev");
+      },
+    }),
+    commands.registerHost({
+      id: "message.focusFirst",
+      title: "Focus first message",
+      forPlugins: true,
+      when: () => canSelectBoundaryMessage("first"),
+      run: () => {
+        selectBoundaryMessage("first");
+      },
+    }),
+    commands.registerHost({
+      id: "message.focusLast",
+      title: "Focus last message",
+      forPlugins: true,
+      when: () => canSelectBoundaryMessage("last"),
+      run: () => {
+        selectBoundaryMessage("last");
+      },
+    }),
+    commands.registerHost({
+      id: "message.pageUp",
+      title: "Page up in messages",
+      forPlugins: true,
+      when: () => canMoveMessageStep("prev"),
+      run: () => {
+        pageMessageSelection("up");
+      },
+    }),
+    commands.registerHost({
+      id: "message.pageDown",
+      title: "Page down in messages",
+      forPlugins: true,
+      when: () => canMoveMessageStep("next"),
+      run: () => {
+        pageMessageSelection("down");
+      },
+    }),
+    commands.registerHost({
+      id: "message.openActions",
+      title: "Open selected message actions",
+      forPlugins: true,
+      when: () => !!selectedMessage(),
+      run: () => {
+        openSelectedMessageActions();
+      },
+    }),
+    commands.registerHost({
+      id: "message.openThread",
+      title: "Open selected message thread",
+      forPlugins: true,
+      when: () => canOpenSelectedMessageThread(),
+      run: () => {
+        openSelectedMessageThread();
+      },
+    }),
+  ];
 }
 
 const nextFrame = () =>
@@ -275,7 +481,7 @@ function registerMessageShortcuts(shortcuts: ShortcutsService) {
     }),
     shortcuts.registerHost({
       id: "mark-message-unread",
-      title: "Mark unread from selected message",
+      title: "Mark as unread from selected message",
       binding: { key: "u" },
       order: HOST_SHORTCUT_ORDER.markMessageUnread,
       when: () => {
@@ -338,6 +544,19 @@ export function registerNavigationShortcuts(
   shortcuts: ShortcutsService,
   navigation: import("../features/navigation/controller").Navigation,
 ) {
+  const apple = isApplePlatform(navigator.platform);
+  const canNavigate = (event: KeyboardEvent) => {
+    if (!apple || !isPlainCommandArrow(event) || !inEditable(event))
+      return true;
+    // Command arrows keep their editing meaning except in an empty composer.
+    return event.composedPath().some((target) => {
+      const input = target as ComposerInputElement;
+      return (
+        input.matches?.("[data-composer-input]") &&
+        input.isEmptyForShortcuts?.()
+      );
+    });
+  };
   const remove = [
     shortcuts.registerHost({
       id: "home",
@@ -365,21 +584,33 @@ export function registerNavigationShortcuts(
       id: "navigation-back",
       title: "Go back",
       order: HOST_SHORTCUT_ORDER.navigationBack,
-      binding: { key: "[", mod: true },
+      binding: apple
+        ? [
+            { key: "[", mod: true },
+            { key: "ArrowLeft", mod: true },
+          ]
+        : { key: "[", mod: true },
       allowInEditable: true,
-      // Back closes a dialog that is its own visit (docs/navigation-history.md).
+      // Back closes a dialog that is its own visit.
       allowInVisit: true,
       when: () => navigation.snapshot().canGoBack,
+      whenKeyboard: canNavigate,
       run: navigation.back,
     }),
     shortcuts.registerHost({
       id: "navigation-forward",
       title: "Go forward",
       order: HOST_SHORTCUT_ORDER.navigationForward,
-      binding: { key: "]", mod: true },
+      binding: apple
+        ? [
+            { key: "]", mod: true },
+            { key: "ArrowRight", mod: true },
+          ]
+        : { key: "]", mod: true },
       allowInEditable: true,
       allowInVisit: true,
       when: () => navigation.snapshot().canGoForward,
+      whenKeyboard: canNavigate,
       run: navigation.forward,
     }),
   ];

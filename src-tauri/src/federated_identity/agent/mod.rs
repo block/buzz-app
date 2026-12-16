@@ -5,7 +5,7 @@ pub(crate) mod grant;
 
 use super::{
     config::canonical_relay,
-    protocol::{self, now, Failure},
+    protocol::{self, Failure},
     FederatedIdentity, SessionChange, Snapshot,
 };
 use base64::{
@@ -23,14 +23,53 @@ use zeroize::{Zeroize, Zeroizing};
 
 const GRANT_PATH: &str = "/v1/nip-fi/agent-grant";
 const ASSERTION_PATH: &str = "/v1/nip-fi/agent-assertion";
-const GRANT_TOKEN_TYPE: &str = "urn:builderlab:params:oauth:token-type:nip-fi-agent-grant";
+const GRANT_TOKEN_TYPE: &str = "urn:nostr:params:oauth:token-type:nip-fi-agent-grant";
 const SIGN_IN: &str = "Sign in to your organization to enroll this agent";
 const STOPPED: &str =
-    "Your organization no longer accepts this agent; sign in again to re-enroll it";
+    "This agent is disconnected. After re-pairing, approve it in Settings → Identity → Relink local agents; otherwise sign in again";
 const CHANGED: &str = "Your organization sign-in changed; try again";
 const SHORT_LIVED: &str =
     "The community's sign-in does not last long enough for Git. Ask its administrator to lengthen it.";
 const DELETED: &str = "This agent was deleted";
+
+/// Curated enrollment failures safe to present outside native credential custody.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RelinkFailure {
+    Refused,
+    Changed,
+    Storage,
+    Unavailable,
+}
+impl RelinkFailure {
+    pub(crate) fn outcome(self) -> &'static str {
+        if self == Self::Refused {
+            "refused"
+        } else {
+            "failed"
+        }
+    }
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::Refused => {
+                "The identity service refused re-enrollment. Sign in and approve this agent again."
+            }
+            Self::Changed => "The sign-in or local agent changed. Check the list again.",
+            Self::Storage => {
+                "Secure storage could not save the new approval. Check permissions and retry."
+            }
+            Self::Unavailable => {
+                "Re-enrollment did not finish. Check your connection and sign-in, then retry."
+            }
+        }
+    }
+    fn commit(message: String) -> Self {
+        if message == CHANGED || message == DELETED {
+            Self::Changed
+        } else {
+            Self::Storage
+        }
+    }
+}
 
 /// Lists every agent's owner and pubkey, for retiring all grants at once.
 type Agents = dyn Fn() -> Result<Vec<(String, String)>, String> + Send + Sync;
@@ -124,12 +163,15 @@ struct Slot {
 struct Cached {
     /// The owner's retirements when it was minted; any later one retires it.
     retirements: u64,
+    /// The owner's sign-ins before it was minted; any later one retires it.
+    sign_ins: u64,
     /// The account that enrolled its grant; any other signed-in account retires it.
     account: String,
     relay: String,
     header: Zeroizing<String>,
-    refresh_at: u64,
+    refresh_at: tokio::time::Instant,
     expires_at: tokio::time::Instant,
+    received: super::assertion::Received,
     grants: u64,
 }
 
@@ -169,7 +211,7 @@ impl Admission {
         if self
             .cached
             .as_ref()
-            .is_some_and(|cached| cached.expires_at <= tokio::time::Instant::now())
+            .is_some_and(|cached| cached.expires_at <= cached.received.now())
         {
             return Err("Agent assertion expired before dispatch".into());
         }
@@ -575,16 +617,17 @@ impl AgentTokens {
             return Err(DELETED.into());
         }
         let retirements = self.admit().await?;
-        let now = now()? as u64;
+        let sign_ins = self.0.identity.sign_ins();
         let account = self.account();
         if let Some(cached) = &slot.assertion {
             if cached.retirements == retirements
+                && cached.sign_ins == sign_ins
                 && account
                     .as_ref()
                     .is_none_or(|account| *account == cached.account)
                 && cached.relay == relay
-                && cached.refresh_at > now
-                && cached.expires_at > tokio::time::Instant::now() + valid_for
+                && cached.refresh_at > cached.received.now()
+                && cached.expires_at > cached.received.now() + valid_for
             {
                 return Ok(Some(cached.clone()));
             }
@@ -657,6 +700,7 @@ impl AgentTokens {
         }
         let cached = Cached {
             retirements,
+            sign_ins,
             grants: lock(&self.0.incarnations)
                 .get(&agent.pubkey)
                 .copied()
@@ -665,7 +709,7 @@ impl AgentTokens {
             ..cached
         };
         slot.assertion = Some(cached.clone());
-        if cached.expires_at <= tokio::time::Instant::now() + valid_for {
+        if cached.expires_at <= cached.received.now() + valid_for {
             return Err(SHORT_LIVED.into());
         }
         Ok(Some(cached))
@@ -891,7 +935,6 @@ impl AgentTokens {
                 .issuer_auth(key, endpoint.as_str(), body.as_bytes())
                 .and_then(nostr)
         };
-        proof().map_err(|_| "invalid-proof")?;
         #[derive(Deserialize)]
         struct Issued {
             assertion: String,
@@ -899,40 +942,192 @@ impl AgentTokens {
             expires_at: u64,
         }
         let client = protocol::client()?;
-        let issued: Issued = protocol::json(|| {
-            let request = client
+        let (issued, request_start): (Issued, _) = protocol::json_with(|| async {
+            let proof = proof().map_err(|_| Failure::from("invalid-proof"))?;
+            Ok(client
                 .post(endpoint.clone())
                 .bearer_auth(&grant.token)
                 .header("Content-Type", "application/json")
-                .body(body.clone());
-            match proof() {
-                Ok(proof) => request.header("Nostr-Authorization", proof),
-                Err(_) => request,
-            }
+                .body(body.clone())
+                .header("Nostr-Authorization", proof))
         })
         .await?;
         let assertion = Zeroizing::new(issued.assertion);
-        let now = now()? as u64;
+        let monotonic_now = tokio::time::Instant::now();
+        let wall_now = protocol::wall_now();
+        let now = wall_now
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| "clock-unavailable")?
+            .as_secs();
         if issued.nostr_pubkey != agent.pubkey || issued.expires_at <= now {
             return Err("invalid-assertion".into());
         }
-        validate(&assertion, agent, grant, &relay, issued.expires_at, now)?;
+        let minted = validate(&assertion, agent, grant, &relay, issued.expires_at, now)?;
+        let (expires_at, _) = super::assertion::token_deadline(
+            request_start,
+            minted,
+            issued.expires_at,
+            wall_now,
+            monotonic_now,
+        )
+        .ok_or("invalid-assertion")?;
         Ok(Cached {
             header: Zeroizing::new(format!("Bearer {}", assertion.as_str())),
             // One with 30s or less to live is used once, never reused.
-            refresh_at: issued.expires_at.saturating_sub(30),
-            expires_at: super::assertion::monotonic_expiry(
-                issued.expires_at,
-                std::time::SystemTime::now(),
-                tokio::time::Instant::now(),
-            )
-            .ok_or("invalid-assertion")?
-            .0,
+            refresh_at: expires_at
+                .checked_sub(std::time::Duration::from_secs(30))
+                .unwrap_or(monotonic_now),
+            expires_at,
+            received: super::assertion::Received::at(monotonic_now, wall_now),
             grants: 0,
             retirements: 0,
+            sign_ins: 0,
             account: grant.account.clone(),
             relay,
         })
+    }
+
+    /// Read-only local candidate and stopped indicator. An idle fenced agent
+    /// may still hold an old token, so absence of `stopped` never excludes it.
+    pub(crate) async fn relink_candidate(
+        &self,
+        agent: &AppAgent,
+        server: &str,
+        session: &str,
+    ) -> Result<Option<bool>, String> {
+        let Ok(tokens) = self.server_for(&agent.relay) else {
+            return Ok(None);
+        };
+        let matches = tokens
+            .0
+            .identity
+            .0
+            .config
+            .as_ref()
+            .is_some_and(|config| config.matches_relay(&agent.relay).unwrap_or(false));
+        if !matches || !tokens.relink_session(server, session) {
+            return Ok(None);
+        }
+        let at = tokens.grant_key(agent);
+        let grant = tokens.storage(move |store| store.read(&at)).await?;
+        if !tokens.relink_session(server, session) {
+            return Err(CHANGED.into());
+        }
+        if grant
+            .as_ref()
+            .is_some_and(|grant| grant.owner != agent.owner || grant.agent != agent.pubkey)
+        {
+            return Err("Stored agent grant changed; check the account".into());
+        }
+        Ok(Some(grant.is_some_and(|grant| {
+            grant.stopped.is_some() || grant.token.is_empty()
+        })))
+    }
+
+    fn relink_session(&self, server: &str, session: &str) -> bool {
+        self.0
+            .identity
+            .0
+            .config
+            .as_ref()
+            .is_some_and(|config| config.id == server && config.dpop.is_none())
+            && self.session_revision().as_deref() == Some(session)
+    }
+
+    /// Explicit approval resets only this agent's stopped grant. Enrollment on
+    /// the server still requires a live generation-bound consent receipt.
+    pub(crate) async fn relink(
+        &self,
+        agent: &AppAgent,
+        key: &Secret,
+        server: &str,
+        session: &str,
+    ) -> Result<(), RelinkFailure> {
+        let tokens = self
+            .server_for(&agent.relay)
+            .map_err(|_| RelinkFailure::Changed)?;
+        // Serialize with native session replacement/sign-out; enrollment must
+        // never pick up a newer session after this command's revision check.
+        let _session = tokens.0.identity.0.operation.lock().await;
+        if !tokens.relink_session(server, session)
+            || !tokens
+                .0
+                .identity
+                .0
+                .config
+                .as_ref()
+                .is_some_and(|config| config.matches_relay(&agent.relay).unwrap_or(false))
+        {
+            return Err(RelinkFailure::Changed);
+        }
+        let stamp = tokens
+            .stamp(&agent.pubkey, &agent.relay)
+            .map_err(|_| RelinkFailure::Changed)?;
+        if !tokens.admits(&agent.pubkey, &agent.relay, stamp) {
+            return Err(RelinkFailure::Changed);
+        }
+        let slot = tokens.slot(&agent.pubkey);
+        let mut slot = slot.lock().await;
+        if !tokens.relink_session(server, session) {
+            return Err(RelinkFailure::Changed);
+        }
+        let retirements = tokens.admit().await.map_err(RelinkFailure::commit)?;
+        let at = tokens.grant_key(agent);
+        let previous = tokens
+            .storage(move |store| store.read(&at))
+            .await
+            .map_err(|_| RelinkFailure::Storage)?;
+        let working = if let Some(grant) = previous {
+            if grant.owner != agent.owner
+                || grant.agent != agent.pubkey
+                || tokens.signed_in().as_deref() != Some(grant.account.as_str())
+            {
+                return Err(RelinkFailure::Changed);
+            }
+            !grant.token.is_empty() && grant.stopped.is_none()
+        } else {
+            false
+        };
+        if !tokens.relink_session(server, session)
+            || !tokens.admits(&agent.pubkey, &agent.relay, stamp)
+        {
+            return Err(RelinkFailure::Changed);
+        }
+        let failed = |error: Error| {
+            if error.refused {
+                RelinkFailure::Refused
+            } else {
+                RelinkFailure::Unavailable
+            }
+        };
+        if working {
+            // No stop reservation may overwrite a usable grant. A refusal or
+            // transport failure leaves both the stored grant and cache intact.
+            let grant = tokens.enroll(agent, key).await.map_err(failed)?;
+            tokens
+                .commit_with_stamp(agent, grant, retirements, Some(stamp))
+                .await
+                .map_err(RelinkFailure::commit)?;
+        } else {
+            // A stopped/missing grant has no working proof to preserve. Keep
+            // the existing fail-closed fence while reserving its enrollment.
+            slot.assertion = None;
+            lock(&tokens.0.incarnations)
+                .entry(agent.pubkey.clone())
+                .or_default()
+                .grants += 1;
+            tokens
+                .enrolled_with_stamp(agent, key, retirements, false, Some(stamp))
+                .await
+                .map_err(failed)?;
+        }
+        slot.assertion = None;
+        if !tokens.relink_session(server, session)
+            || !tokens.admits(&agent.pubkey, &agent.relay, stamp)
+        {
+            return Err(RelinkFailure::Changed);
+        }
+        Ok(())
     }
 
     /// Retires a deleted agent's grant. Its incarnation closes at once, so a
@@ -1042,6 +1237,17 @@ impl AgentTokens {
         retirements: u64,
         replacement: bool,
     ) -> Result<Grant, Error> {
+        self.enrolled_with_stamp(agent, key, retirements, replacement, None)
+            .await
+    }
+    async fn enrolled_with_stamp(
+        &self,
+        agent: &AppAgent,
+        key: &Secret,
+        retirements: u64,
+        replacement: bool,
+        stamp: Option<Stamp>,
+    ) -> Result<Grant, Error> {
         let mut reserved = Grant::new(
             agent.owner.clone(),
             agent.pubkey.clone(),
@@ -1055,7 +1261,9 @@ impl AgentTokens {
         match self.enroll(agent, key).await {
             Ok(mut grant) => {
                 grant.replacement = replacement;
-                Ok(self.commit(agent, grant, retirements).await?)
+                Ok(self
+                    .commit_with_stamp(agent, grant, retirements, stamp)
+                    .await?)
             }
             Err(error) if error.refused => Err(error),
             Err(error) => {
@@ -1085,6 +1293,16 @@ impl AgentTokens {
         grant: Grant,
         retirements: u64,
     ) -> Result<Grant, String> {
+        self.commit_with_stamp(agent, grant, retirements, None)
+            .await
+    }
+    async fn commit_with_stamp(
+        &self,
+        agent: &AppAgent,
+        grant: Grant,
+        retirements: u64,
+        stamp: Option<Stamp>,
+    ) -> Result<Grant, String> {
         #[cfg(test)]
         {
             let gate = lock(&self.0.before_commit).take();
@@ -1098,12 +1316,35 @@ impl AgentTokens {
             self.0.identity.clone(),
             self.0.retired.clone(),
         );
+        let incarnations = self.0.incarnations.clone();
+        let agent_key = agent.pubkey.clone();
+        let row = stamp
+            .map(|_| row_key(&agent.pubkey, &agent.relay))
+            .transpose()?;
         self.storage(move |store| {
             let retired = lock(&retired);
+            let mut fences = stamp.map(|_| lock(&incarnations));
             if retired.pending != Some(false) || identity.retirements() != retirements {
                 return Err(CHANGED);
             }
-            store.write(&at, &grant).map(|()| grant)
+            if let (Some(stamp), Some(at), Some(row)) = (stamp, fences.as_ref(), row.as_ref()) {
+                let key = at.get(&agent_key).copied().unwrap_or_default();
+                let row = at.get(row).copied().unwrap_or_default();
+                if key.closed
+                    || key.generation != stamp.key
+                    || row.closed
+                    || row.generation != stamp.row
+                {
+                    return Err(DELETED);
+                }
+            }
+            store.write(&at, &grant)?;
+            // Grant replacement and retirement of already-dispatched evidence
+            // linearize under the same retirement/incarnation transaction.
+            if let Some(at) = fences.as_mut() {
+                at.entry(agent_key).or_default().grants += 1;
+            }
+            Ok(grant)
         })
         .await
     }
@@ -1114,37 +1355,29 @@ impl AgentTokens {
     async fn enroll(&self, agent: &AppAgent, key: &Secret) -> Result<Grant, Error> {
         let identity = &self.0.identity;
         let account = self.signed_in().ok_or(SIGN_IN)?;
-        let (form, revision, endpoint) = identity
-            .with_session(|token, revision, config| {
-                let form = url::form_urlencoded::Serializer::new(String::new())
-                    .append_pair(
-                        "grant_type",
-                        "urn:ietf:params:oauth:grant-type:token-exchange",
-                    )
-                    .append_pair("subject_token", token)
-                    .append_pair(
-                        "subject_token_type",
-                        "urn:builderlab:params:oauth:token-type:bb-session",
-                    )
-                    .append_pair("requested_token_type", GRANT_TOKEN_TYPE)
-                    .append_pair("agent_pubkey", &agent.pubkey)
-                    .append_pair("runtime", "local")
-                    .append_pair("owner_attestation", &agent.auth)
-                    .finish();
-                (
-                    Zeroizing::new(form),
-                    revision.to_owned(),
-                    config.endpoint(GRANT_PATH),
-                )
-            })
-            .ok_or(SIGN_IN)?;
+        let (auth, revision) = identity.authorization().ok_or(SIGN_IN)?;
+        let endpoint = auth.config.endpoint(GRANT_PATH);
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair(
+                "grant_type",
+                "urn:ietf:params:oauth:grant-type:token-exchange",
+            )
+            .append_pair("subject_token", auth.token.as_str())
+            .append_pair(
+                "subject_token_type",
+                "urn:nostr:params:oauth:token-type:nip-fa-session",
+            )
+            .append_pair("requested_token_type", GRANT_TOKEN_TYPE)
+            .append_pair("agent_pubkey", &agent.pubkey)
+            .append_pair("owner_attestation", &agent.auth)
+            .finish();
+        let form = Zeroizing::new(form);
         if form.len() > 8192 {
             return Err("This agent's enrollment is too large".into());
         }
         let cancel = identity.cancellation_for(&revision)?;
         // Each attempt is signed anew: the issuer refuses a replayed proof.
         let proof = || nostr(agent.issuer_auth(key, endpoint.as_str(), form.as_bytes())?);
-        proof()?;
         let client = protocol::client()?;
         #[derive(Deserialize)]
         struct Enrolled {
@@ -1154,15 +1387,18 @@ impl AgentTokens {
             nostr_owner_pubkey: String,
             nip_fi_issuer: String,
         }
-        let request = protocol::json::<Enrolled>(|| {
-            let request = client
-                .post(endpoint.clone())
-                .header("Content-Type", "application/x-www-form-urlencoded")
-                .body(form.as_bytes().to_vec());
-            match proof() {
-                Ok(proof) => request.header("Nostr-Agent-Proof", proof),
-                Err(_) => request,
-            }
+        let request = protocol::json_signed::<Enrolled, _>(|| async {
+            let proof = proof().map_err(|_| Failure::from("invalid-proof"))?;
+            Ok(auth
+                .owner_proof(
+                    client
+                        .post(endpoint.clone())
+                        .header("Content-Type", "application/x-www-form-urlencoded")
+                        .body(form.as_bytes().to_vec())
+                        .header("Nostr-Authorization", proof),
+                    &endpoint,
+                )
+                .await?)
         });
         let enrolled = tokio::select! {
             () = cancel.cancelled() => return Err(CHANGED.into()),
@@ -1206,6 +1442,8 @@ fn nostr(event: serde_json::Value) -> Result<String, String> {
 }
 
 /// Local misuse checks on an agent assertion; the relay verifies its signature.
+/// A future `iat` past `CLOCK_SKEW_SECS` is `invalid-assertion` here on
+/// purpose: `clock-skew` is only the human sign-in's diagnosis.
 fn validate(
     token: &str,
     agent: &AppAgent,
@@ -1213,7 +1451,7 @@ fn validate(
     relay: &str,
     expires_at: u64,
     now: u64,
-) -> Result<(), Failure> {
+) -> Result<u64, Failure> {
     let invalid = || Failure::from("invalid-assertion");
     let parts: Vec<_> = token.split('.').collect();
     if token.len() > 8192 || parts.len() != 3 || parts.iter().any(|part| part.is_empty()) {
@@ -1225,19 +1463,21 @@ fn validate(
     };
     let (header, claims) = (decode(parts[0])?, decode(parts[1])?);
     let text = |name: &str| claims.get(name).and_then(serde_json::Value::as_str);
-    let minted = claims.get("iat").and_then(serde_json::Value::as_u64);
+    let minted = super::protocol::numeric_date(&claims, "iat").map(|iat| iat.ceil() as u64);
     let audience = format!("https://{}", &relay["wss://".len()..]);
     if header.get("typ").and_then(serde_json::Value::as_str) != Some("nip-fi-agent+jwt")
         || text("nostr_pubkey") != Some(&agent.pubkey)
         || text("nostr_owner_pubkey") != Some(&agent.owner)
         || text("iss") != Some(&grant.issuer)
         || text("aud") != Some(&audience)
-        || claims.get("exp").and_then(serde_json::Value::as_u64) != Some(expires_at)
-        || !minted.is_some_and(|minted| minted <= now + 5 && minted <= expires_at)
+        || super::protocol::numeric_date(&claims, "exp") != Some(expires_at as f64)
+        || !minted.is_some_and(|minted| {
+            minted <= now + super::protocol::CLOCK_SKEW_SECS && minted <= expires_at
+        })
     {
         return Err(invalid());
     }
-    Ok(())
+    minted.ok_or_else(invalid)
 }
 
 /// A failed enrollment, and whether the organization refused it (rather than
@@ -1269,8 +1509,11 @@ impl From<Failure> for Error {
                 "adapter-refused"
                     | "authorization-denied"
                     | "binding-mismatch"
-                    | "invalid-proof"
+                    | "fresh-authentication-required"
                     | "grant-refused"
+                    | "invalid-dpop-proof"
+                    | "invalid-proof"
+                    | "sign-in-again"
             ),
         }
     }

@@ -219,11 +219,15 @@ it("preserves an adapter's reset error and permits a new session", async () => {
 it("retires owned processes on adapter unload and never opens local execution for a saved binding", async () => {
   const f = await setup();
   await f.registry.bind(f.plugin, agent, harness, input);
+  expect(f.registry.inUse()).toEqual([]);
   const execution = await f.registry.open(f.native, agent, harness, session);
   if (!execution) throw new Error("Missing bound execution");
+  // Updates without review wait for this plugin while its session is open.
+  expect(f.registry.inUse()).toEqual(["internal"]);
   const process = await execution.spawn("node");
   f.deactivate();
   expect(execution.signal.aborted).toBe(true);
+  expect(f.registry.inUse()).toEqual([]);
   await expect(process.write("prompt")).rejects.toBe(execution.signal.reason);
   await expect(execution.readFile("result")).rejects.toThrow();
   await expect(
@@ -380,4 +384,18 @@ it("waits for authoritative selection and rejects an unreadable selection", asyn
     failed.registry.open(failed.native, agent, harness, session),
   ).rejects.toThrow("Saved state is unavailable");
   expect(failed.connect).not.toHaveBeenCalled();
+});
+
+it("reuses a parsed binding until its saved text changes", async () => {
+  const storage = memoryStorage();
+  const f = await setup(storage);
+  expect(() => f.registry.read("bad")).toThrow("Invalid agent membership key");
+  const key = `buzz.agent.execution.v1:${agent}`;
+  storage.setItem(key, JSON.stringify({ provider: "internal/remote" }));
+  const first = f.registry.read(agent);
+  expect(f.registry.read(agent)).toBe(first);
+  storage.setItem(key, JSON.stringify({ provider: "internal/other" }));
+  expect(f.registry.read(agent)?.provider).toBe("internal/other");
+  storage.removeItem(key);
+  expect(f.registry.read(agent)).toBeUndefined();
 });

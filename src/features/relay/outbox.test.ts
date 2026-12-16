@@ -4,13 +4,17 @@ import {
   HELD_RETRY_REFUSED,
   PublishNotSent,
   PublishRejected,
+  authRefusal,
   createOutbox,
+  isRelayRefusal,
+  relayRefusal,
   type OutboxStorage,
   type OutgoingEvent,
 } from "./outbox";
 import type { EventTemplate } from "nostr-tools";
 import type { RelayEvent } from "./events";
 import { byteSize } from "./budget";
+import { formatItemTimestamp } from "../../shared/datetime";
 import { LIVE_CANVAS_BYTES } from "../channel-templates/canvas-limits.ts";
 import {
   bounds,
@@ -33,7 +37,11 @@ function memoryStorage(): OutboxStorage {
   };
 }
 const owners: ReturnType<typeof createRelaySession>[] = [];
-function setup(storage = memoryStorage(), timeoutMs = 10000) {
+function setup(
+  storage = memoryStorage(),
+  timeoutMs = 10000,
+  backgroundReads?: number,
+) {
   const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
   const query = vi.spyOn(wire.transport, "query");
   const signatures: {
@@ -57,7 +65,11 @@ function setup(storage = memoryStorage(), timeoutMs = 10000) {
   );
   const owner = createRelaySession(
     { ...wire.transport, writer: { sign, publish } },
-    { outboxStorage: storage, deliveryTimeoutMs: timeoutMs },
+    {
+      outboxStorage: storage,
+      deliveryTimeoutMs: timeoutMs,
+      ...(backgroundReads ? { backgroundReads } : {}),
+    },
   );
   owners.push(owner);
   const outbox = owner.session.outbox;
@@ -190,15 +202,36 @@ it("a send held back before the relay saw it fails without being refused", async
   expect(h.outbox.snapshot()[0]).toMatchObject({ delivery: "failed" });
   expect(h.outbox.snapshot()[0]?.refused).toBeUndefined();
 });
-it("failed sends remain retryable, and retry republishes exactly the same signed event", async () => {
+it("publishes an artifact deletion with only the supplied envelope tags", async () => {
   const h = setup();
-  await h.open();
-  const id = h.send();
-  const event = await h.signNext();
-  const rejectedPublication = h.publications.shift();
+  await h.outbox.ready();
+  const tags = [
+    ["ar", "1"],
+    ["d", "2776d1c2-1a5a-4b88-b656-5dc6c86b66b8"],
+    ["h", "732c5a1a-8545-42e9-b5b2-c6405ee7f198"],
+    ["type", "test.subscription"],
+    ["op", "delete"],
+    ["prev", "a".repeat(64)],
+  ];
+  const id = h.outbox.send({ kind: 45010, content: "", tags });
+  await h.signNext();
+  expect(h.publications[0]?.event).toMatchObject({ id, content: "", tags });
+});
+it("failed sends remain retryable, and retry republishes exactly the same signed event", async () => {
+  const storage = memoryStorage();
+  const before = setup(storage);
+  await before.open();
+  const id = before.send();
+  const event = await before.signNext();
+  const rejectedPublication = before.publications.shift();
   assert.exists(rejectedPublication);
   rejectedPublication.reject(new PublishRejected("Not allowed"));
   await flush();
+  expect(before.outbox.snapshot()[0]?.refused).toBe(true);
+  // The refusal survives a restart.
+  before.dispose();
+  const h = setup(storage);
+  await h.open();
   expect(h.session.channels.window("c").rows[0]).toMatchObject({
     delivery: "failed",
     deliveryError: "Not allowed",
@@ -208,7 +241,8 @@ it("failed sends remain retryable, and retry republishes exactly the same signed
   h.outbox.retry(id);
   expect(h.outbox.snapshot()[0]?.refused).toBeUndefined();
   await flush();
-  expect(h.sign).toHaveBeenCalledTimes(1);
+  expect(before.sign).toHaveBeenCalledTimes(1);
+  expect(h.sign).not.toHaveBeenCalled();
   expect(h.publications).toHaveLength(1);
   expect(h.publications[0]?.event).toEqual(event);
   const publication = h.publications.shift();
@@ -218,6 +252,172 @@ it("failed sends remain retryable, and retry republishes exactly the same signed
   h.next().respond([event]);
   await flush();
   expect(h.outbox.snapshot()).toHaveLength(0);
+});
+it.each([
+  [
+    "a relay receipt",
+    new PublishRejected("duplicate: reaction already exists"),
+  ],
+  [
+    "an HTTP refusal",
+    new PublishRejected(
+      "Reaction already exists",
+      "duplicate: reaction already exists",
+    ),
+  ],
+])(
+  "a reaction refused as a duplicate in %s retires the send instead of leaving it to retry",
+  async (_, refusal) => {
+    const storage = memoryStorage();
+    const h = setup(storage);
+    await h.open();
+    const id = h.outbox.send({
+      kind: 7,
+      content: "❌",
+      tags: [["h", "c"]],
+    });
+    await h.signNext();
+    const publication = h.publications.shift();
+    assert.exists(publication);
+    publication.reject(refusal);
+    await flush();
+    expect(h.outbox.snapshot()).toHaveLength(0);
+    expect((await storage.load()).some((item) => item.event.id === id)).toBe(
+      false,
+    );
+    h.outbox.retry(id);
+    await flush();
+    expect(h.publications).toHaveLength(0);
+  },
+);
+it("a duplicate refusal of anything but a reaction stays failed for its caller to verify", async () => {
+  const h = setup();
+  await h.open();
+  const id = h.send();
+  await h.signNext();
+  const publication = h.publications.shift();
+  assert.exists(publication);
+  publication.reject(new PublishRejected("duplicate: channel already exists"));
+  await flush();
+  expect(h.outbox.snapshot()).toMatchObject([
+    { event: { id }, delivery: "failed", refused: true },
+  ]);
+});
+it("drops duplicate reaction refusals that an earlier version saved, and keeps other kinds' duplicate refusals", async () => {
+  const savedRefusals: readonly Pick<OutgoingEvent, "delivery" | "error">[] = [
+    { delivery: "failed", error: "duplicate: reaction already exists" },
+    {
+      delivery: "unknown",
+      error: "Retry blocked: duplicate: reaction already exists",
+    },
+    { delivery: "failed", error: "Reaction already exists" },
+    { delivery: "unknown", error: "Retry blocked: Reaction already exists" },
+  ];
+  const savedReactions = savedRefusals.map((refusal, index) => {
+    const reaction = signed(viewer, {
+      kind: 7,
+      content: `❌${index}`,
+      tags: [["h", "c"]],
+    });
+    return { event: reaction, signed: reaction, ...refusal };
+  });
+  const message = signed(viewer, {
+    kind: 9,
+    content: "taken channel",
+    tags: [["h", "c"]],
+  });
+  let records: readonly OutgoingEvent[] = [
+    ...savedReactions,
+    {
+      event: message,
+      signed: message,
+      delivery: "failed",
+      error: "duplicate: channel already exists",
+    },
+  ];
+  const h = setup({
+    load: () => structuredClone(records),
+    save: (next) => {
+      records = structuredClone(next);
+    },
+  });
+  await h.outbox.ready();
+  await flush();
+  expect(h.outbox.snapshot().map((item) => item.event.id)).toEqual([
+    message.id,
+  ]);
+  expect(records.map((item) => item.event.id)).toEqual([message.id]);
+});
+it("at the pending limit, clears expired sends that hold no unsent text", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const saved = (kind: number, content: string, created_at = now - 3600) =>
+    signed(viewer, { kind, content, tags: [["h", "c"]], created_at });
+  const reactions = Array.from({ length: 253 }, (_, index) => ({
+    event: saved(7, `+${index}`),
+    delivery: (index % 2 ? "failed" : "unknown") as OutgoingEvent["delivery"],
+    error: "Delivery timed out; check or retry this message",
+  }));
+  const unsent = saved(9, "unsent text");
+  const draft = saved(9, "draft");
+  const recent = saved(9, "recent", now);
+  let records: readonly OutgoingEvent[] = [
+    ...reactions,
+    { event: unsent, delivery: "failed", error: "Signing failed" },
+    {
+      event: draft,
+      delivery: "failed",
+      recovery: { key: "follow-up:c", value: "draft" },
+    },
+    { event: recent, delivery: "failed" },
+  ];
+  // Another window takes one reaction for recovery after this one loads it,
+  // so storage refuses any save that retires it.
+  const taken = reactions[0]?.event.id;
+  assert.exists(taken);
+  // Like the browser store, a save leaves rows this window forgot alone.
+  const forgotten = new Set<string>();
+  const h = setup({
+    load: () => structuredClone(records),
+    save: (next, options) => {
+      if (taken && options?.retired?.includes(taken))
+        throw new Error("This save is in progress in another window.");
+      const ids = new Set(next.map((item) => item.event.id));
+      records = structuredClone([
+        ...next,
+        ...records.filter(
+          (item) => forgotten.has(item.event.id) && !ids.has(item.event.id),
+        ),
+      ]);
+    },
+    forget: (id) => forgotten.add(id),
+  });
+  await h.outbox.ready();
+  records = records.map((item) =>
+    item.event.id === taken
+      ? { ...item, recovery: { key: "other", value: "window" } }
+      : item,
+  );
+  const clearing = "Clearing sends too old to retry. Try again in a moment.";
+  expect(() => h.send()).toThrow(clearing);
+  await flush();
+  // Nothing was removed from storage, and the taken row still counts.
+  expect(records).toHaveLength(256);
+  expect(() => h.send()).toThrow(clearing);
+  await flush();
+  const id = h.send();
+  await flush();
+  const kept = [unsent.id, draft.id, recent.id, id];
+  expect(h.outbox.snapshot().map((item) => item.event.id)).toEqual(kept);
+  expect(records.map((item) => item.event.id)).toEqual([...kept, taken]);
+  // A restart loads the journal.
+  const reopened = setup({
+    load: () => structuredClone(records),
+    save: () => {},
+  });
+  await reopened.outbox.ready();
+  expect(reopened.outbox.snapshot()).toHaveLength(5);
+  expect(records[0]?.event.content).toBe("unsent text");
+  expect(records[4]?.recovery).toEqual({ key: "other", value: "window" });
 });
 it("persists before publish, restores uncertain writes without auto-sending, and retries using the same event ID", async () => {
   const storage = memoryStorage();
@@ -237,6 +437,27 @@ it("persists before publish, restores uncertain writes without auto-sending, and
   expect(second.sign).not.toHaveBeenCalled();
   expect(second.publications[0]?.event.id).toBe(event.id);
 });
+it.each([40010, 40011])(
+  "completes accepted kind %i, which the relay never echoes",
+  async (kind) => {
+    const storage = memoryStorage();
+    const first = setup(storage);
+    first.outbox.send({
+      kind,
+      content: "",
+      tags: [
+        ["h", "c"],
+        ["e", "a".repeat(64)],
+      ],
+    });
+    await first.signNext();
+    first.publications[0]?.resolve();
+    await flush();
+    expect(first.outbox.snapshot()).toEqual([]);
+    first.dispose();
+    expect(setup(storage).outbox.snapshot()).toEqual([]);
+  },
+);
 it("never publishes when durable storage fails and reports that failure on the shared event", async () => {
   const h = setup({
     load: () => [],
@@ -253,6 +474,28 @@ it("never publishes when durable storage fails and reports that failure on the s
   });
   expect(h.publish).not.toHaveBeenCalled();
   expect(h.sign).not.toHaveBeenCalled();
+});
+it("reports a send as unsaved while its save is pending or failed, until a later save writes it", async () => {
+  let full = true;
+  const h = setup({
+    load: () => [],
+    save: () => {
+      if (full) throw new Error("disk full");
+    },
+  });
+  const failed = h.send();
+  expect(h.outbox.unsaved?.()).toBe(true);
+  await flush();
+  expect(h.outbox.snapshot()[0]).toMatchObject({
+    event: { id: failed },
+    delivery: "failed",
+  });
+  expect(h.outbox.unsaved?.()).toBe(true);
+  // Each save writes every visible record, so the next one saves both.
+  full = false;
+  h.send();
+  await flush();
+  expect(h.outbox.unsaved?.()).toBe(false);
 });
 it("two identical sends in the same second are separate events", () => {
   const h = setup();
@@ -299,7 +542,7 @@ it("times out a non-cooperating publisher as unknown, then reconciles a relay ob
 });
 it("confirms an accepted send ahead of held author enrichment, but retries in background", async () => {
   vi.useFakeTimers();
-  const h = setup();
+  const h = setup(undefined, undefined, 1);
   const id = h.send();
   await vi.advanceTimersByTimeAsync(0);
   const signature = h.signatures.shift();
@@ -1177,6 +1420,257 @@ it("refuses a Canvas past its allowance, at admission, without blocking messages
   });
   expect(h.outbox.snapshot().some((item) => item.error)).toBe(false);
 });
+it("replaces a failed Canvas inside a full allowance and drops it in the same save", async () => {
+  const storage = memoryStorage();
+  const content = "a".repeat(LIVE_CANVAS_BYTES);
+  const failed = Array.from({ length: 7 }, (_, i) =>
+    signed(viewer, {
+      kind: 40100,
+      content,
+      tags: [["h", `c${i}`]],
+      created_at: 1700000000 + i,
+    }),
+  );
+  await storage.save(
+    failed.map((event) => ({ event, signed: event, delivery: "failed" })),
+  );
+  const save = vi.spyOn(storage, "save");
+  const h = setup(storage);
+  await vi.waitFor(() => expect(h.outbox.snapshot()).toHaveLength(7));
+  const retired = failed[0]?.id ?? "";
+  const input = { kind: 40100, content, tags: [["h", "c0"]] };
+  expect(() => h.outbox.send(input)).toThrow("Outbox storage is full");
+  const id = (await h.outbox.replace?.(input, [retired])) ?? "";
+  const saved = (await storage.load()).map((item) => item.event.id);
+  expect(saved).toContain(id);
+  expect(saved).not.toContain(retired);
+  for (const [rows] of save.mock.calls) {
+    const ids = rows.map((item) => item.event.id);
+    expect(ids.includes(id) && ids.includes(retired)).toBe(false);
+  }
+  expect(h.outbox.snapshot()).toHaveLength(7);
+  await expect(
+    h.outbox.replace?.(input, [failed[1]?.id ?? "", id]),
+  ).rejects.toThrow("still sending");
+});
+it("keeps a full outbox loadable when a replacement's journal write fails", async () => {
+  const storage = memoryStorage();
+  const canvas = signed(viewer, {
+    kind: 40100,
+    content: "lost",
+    tags: [["h", "c"]],
+    created_at: 1700000000,
+  });
+  const messages = Array.from({ length: 255 }, (_, i) =>
+    signed(viewer, {
+      kind: 9,
+      content: `m${i}`,
+      tags: [["h", "c"]],
+      created_at: 1700000000 + i,
+    }),
+  );
+  await storage.save(
+    [canvas, ...messages].map((event) => ({
+      event,
+      signed: event,
+      delivery: "failed" as const,
+    })),
+  );
+  const save = storage.save;
+  let failed = false;
+  storage.save = (rows) => {
+    if (!failed && !rows.some((item) => item.event.id === canvas.id)) {
+      failed = true;
+      throw new Error("Disk full");
+    }
+    return save(rows);
+  };
+  const h = setup(storage);
+  await vi.waitFor(() => expect(h.outbox.snapshot()).toHaveLength(256));
+  const error = await Promise.resolve(
+    h.outbox.replace?.({ kind: 40100, content: "new", tags: [["h", "c"]] }, [
+      canvas.id,
+    ]),
+  ).catch((reason: unknown) => reason);
+  await flush();
+  expect(failed).toBe(true);
+  expect(h.outbox.snapshot().map((item) => item.event.id)).toContain(canvas.id);
+  expect(await storage.load()).toHaveLength(256);
+  h.dispose();
+  const restored = setup(storage);
+  await vi.waitFor(() => expect(restored.outbox.snapshot()).toHaveLength(256));
+  expect(String(error)).toMatch("Disk full");
+});
+it("never saves a replacement beside the entry it retires, even from a queued write", async () => {
+  const storage = memoryStorage();
+  const old = signed(viewer, {
+    kind: 40100,
+    content: "lost",
+    tags: [["h", "c"]],
+    created_at: 1700000000,
+  });
+  await storage.save([{ event: old, signed: old, delivery: "failed" }]);
+  const save = storage.save;
+  const rows: string[][] = [];
+  let release = () => {};
+  let hold = false;
+  storage.save = async (next) => {
+    rows.push(next.map((item) => item.event.id));
+    if (hold) {
+      hold = false;
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    }
+    return save(next);
+  };
+  const h = setup(storage);
+  await vi.waitFor(() => expect(h.outbox.snapshot()).toHaveLength(1));
+  hold = true;
+  h.send("first");
+  await vi.waitFor(() => expect(hold).toBe(false));
+  h.send("queued before the swap");
+  const replacing = h.outbox.replace?.(
+    { kind: 40100, content: "new", tags: [["h", "c"]] },
+    [old.id],
+  );
+  release();
+  const id = (await replacing) ?? "";
+  await vi.waitFor(async () =>
+    expect((await storage.load()).map((item) => item.event.id)).toContain(id),
+  );
+  for (const ids of rows)
+    expect(ids.includes(old.id) && ids.includes(id)).toBe(false);
+});
+it("lets only one replacement claim a failed entry at the pending limit", async () => {
+  const storage = memoryStorage();
+  const lost = signed(viewer, {
+    kind: 40100,
+    content: "lost",
+    tags: [["h", "c"]],
+    created_at: 1700000000,
+  });
+  const messages = Array.from({ length: 255 }, (_, i) =>
+    signed(viewer, {
+      kind: 9,
+      content: `m${i}`,
+      tags: [["h", "c"]],
+      created_at: 1700000000 + i,
+    }),
+  );
+  await storage.save(
+    [lost, ...messages].map((event) => ({
+      event,
+      signed: event,
+      delivery: "failed" as const,
+    })),
+  );
+  const h = setup(storage);
+  await vi.waitFor(() => expect(h.outbox.snapshot()).toHaveLength(256));
+  const input = { kind: 40100, content: "new", tags: [["h", "c"]] };
+  const results = await Promise.allSettled([
+    h.outbox.replace?.(input, [lost.id]),
+    h.outbox.replace?.(input, [lost.id]),
+  ]);
+  expect(results.map((result) => result.status).sort()).toEqual([
+    "fulfilled",
+    "rejected",
+  ]);
+  await flush();
+  expect(await storage.load()).toHaveLength(256);
+  h.dispose();
+  const restored = setup(storage);
+  await vi.waitFor(() => expect(restored.outbox.snapshot()).toHaveLength(256));
+});
+it("counts a pending replacement beside its predecessor when admitting another Canvas", async () => {
+  const storage = memoryStorage();
+  const content = "a".repeat(LIVE_CANVAS_BYTES);
+  const full = Array.from({ length: 6 }, (_, i) =>
+    signed(viewer, {
+      kind: 40100,
+      content,
+      tags: [["h", `c${i}`]],
+      created_at: 1700000000 + i,
+    }),
+  );
+  const small = signed(viewer, {
+    kind: 40100,
+    content: "small",
+    tags: [["h", "s"]],
+    created_at: 1700000010,
+  });
+  await storage.save(
+    [...full, small].map((event) => ({
+      event,
+      signed: event,
+      delivery: "failed" as const,
+    })),
+  );
+  const save = storage.save;
+  let release: (() => void) | undefined;
+  storage.save = async (rows) => {
+    if (!rows.some((item) => item.event.id === small.id))
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    return save(rows);
+  };
+  const h = setup(storage);
+  await vi.waitFor(() => expect(h.outbox.snapshot()).toHaveLength(7));
+  const replacing = h.outbox.replace?.(
+    { kind: 40100, content, tags: [["h", "s"]] },
+    [small.id],
+  );
+  await vi.waitFor(() => expect(release).toBeDefined());
+  expect(() =>
+    h.outbox.send({ kind: 40100, content, tags: [["h", "other"]] }),
+  ).toThrow("Outbox storage is full");
+  release?.();
+  await replacing;
+  expect(h.outbox.snapshot()).toHaveLength(7);
+});
+it("drops an entry another window already replaced, so a retry stops naming it", async () => {
+  // Like the browser journal: windows share rows and write only their own changes.
+  const rows = new Map<string, OutgoingEvent>();
+  const journal = (): OutboxStorage => {
+    let owned = new Set<string>();
+    return {
+      load(options) {
+        if (!options?.readOnly) owned = new Set(rows.keys());
+        return structuredClone([...rows.values()]);
+      },
+      save(next, options) {
+        const retired = options?.retired ?? [];
+        if (retired.some((id) => !rows.has(id)))
+          throw new Error("This save was replaced in another window.");
+        const ids = new Set(next.map((item) => item.event.id));
+        for (const id of [...owned, ...retired])
+          if (!ids.has(id)) rows.delete(id);
+        for (const item of next)
+          if (rows.has(item.event.id) || !owned.has(item.event.id))
+            rows.set(item.event.id, structuredClone(item));
+        owned = ids;
+      },
+    };
+  };
+  const lost = signed(viewer, {
+    kind: 40100,
+    content: "lost",
+    tags: [["h", "c"]],
+    created_at: 1700000000,
+  });
+  rows.set(lost.id, { event: lost, signed: lost, delivery: "failed" });
+  const first = setup(journal());
+  const stale = setup(journal());
+  await vi.waitFor(() => expect(stale.outbox.snapshot()).toHaveLength(1));
+  const input = { kind: 40100, content: "new", tags: [["h", "c"]] };
+  const replacement = await first.outbox.replace?.(input, [lost.id]);
+  await expect(stale.outbox.replace?.(input, [lost.id])).rejects.toThrow(
+    "replaced in another window",
+  );
+  expect([...rows.keys()]).toEqual([replacement]);
+  expect(stale.outbox.snapshot()).toEqual([]);
+});
 it("refuses a message past its allowance without blocking a Canvas", async () => {
   const storage = memoryStorage();
   const h = setup(storage);
@@ -1403,7 +1897,12 @@ it("admits a live Canvas up to its own limits, persists it, and retries the same
   second.outbox.retry(id);
   await flush();
   // Canvas publication first refreshes channel membership.
-  second.next().respond([roster(relay, "c", [viewer.pubkey])]);
+  second
+    .next()
+    .respond([
+      roster(relay, "c", [viewer.pubkey]),
+      metadata(relay, "c", "General"),
+    ]);
   await flush();
   expect(second.sign).not.toHaveBeenCalled();
   expect(second.publications[0]?.event).toEqual(event);
@@ -1549,3 +2048,94 @@ it("restores an entry saved before held sends existed and retries it as before",
   await flush();
   expect(h.publications.map(({ event }) => event.id)).toEqual([event.id]);
 });
+
+it.each([
+  [
+    "the relay's own words",
+    true,
+    new PublishRejected("Bad tag", "invalid: bad tag"),
+  ],
+  // The reason's prefix decides, whatever the transport made of the message.
+  [
+    "a kept prefix",
+    false,
+    new PublishRejected("Sign in", "auth-required: sign in"),
+  ],
+  [
+    "a prefixed message",
+    true,
+    new PublishRejected("invalid: bad tag", "invalid: bad tag"),
+  ],
+  [
+    "no relay reason",
+    false,
+    new PublishRejected("Relay rejected the message (403)"),
+  ],
+  [
+    "a write that was not sent",
+    false,
+    new PublishNotSent("Bad tag", "invalid: bad tag"),
+  ],
+])("%s is a relay refusal: %s", (_, refused, error) => {
+  expect(isRelayRefusal(error)).toBe(refused);
+  expect(relayRefusal(error)).toBe(refused ? error.message : undefined);
+});
+it("shows a timeout refusal's expiry as a local date and time", () => {
+  vi.useFakeTimers();
+  // At :10 past the hour, the local clock is nowhere near midnight in any zone,
+  // so a minute later is still today and reads as a bare clock time.
+  const now = Date.UTC(2026, 10, 7, 12, 10);
+  vi.setSystemTime(now);
+  const until = now / 1000 + 60;
+  const refusal = (reason: string) =>
+    relayRefusal(
+      new PublishRejected(
+        reason.replace(/^\w+(?:-\w+)?:\s*(.)/, (_, c: string) =>
+          c.toUpperCase(),
+        ),
+        reason,
+      ),
+    );
+  const shown = refusal(`restricted: you are timed out until ${until}`);
+  expect(shown).toMatch(/^You are timed out until \d{1,2}:\d{2}(?: [AP]M)?$/);
+  expect(shown).toBe(
+    `You are timed out until ${formatItemTimestamp(until, { withTime: true })}`,
+  );
+  // Only the relay's exact form is a timeout; other text is shown as sent.
+  expect(refusal("restricted: you are timed out until soon")).toBe(
+    "You are timed out until soon",
+  );
+  expect(refusal(`restricted: timed out until ${until}`)).toBe(
+    `Timed out until ${until}`,
+  );
+  expect(refusal(`blocked: you are timed out until ${until}`)).toBe(
+    `You are timed out until ${until}`,
+  );
+});
+it.each([
+  [
+    "a refused sign-in",
+    new PublishRejected("auth-required: sign in", "auth-required: sign in"),
+    "Sign in",
+  ],
+  [
+    "a sign-in refusal without words",
+    new PublishRejected("auth-required: ", "auth-required: "),
+    undefined,
+  ],
+  [
+    "another relay refusal",
+    new PublishRejected("Bad tag", "invalid: bad tag"),
+    undefined,
+  ],
+  [
+    "a write that was not sent",
+    new PublishNotSent("auth-required: sign in", "auth-required: sign in"),
+    undefined,
+  ],
+])(
+  "shows the relay's sign-in words only for its sign-in refusal: %s",
+  (_, error, words) => {
+    expect(authRefusal(error)).toBe(words);
+  },
+);

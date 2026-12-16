@@ -10,7 +10,7 @@ test.use({
 test("Messages receives scoped typing through authenticated live traffic and expires it without publishing", async ({
   page,
   app,
-}, testInfo) => {
+}) => {
   await open(page, app);
   await expect
     .poll(() =>
@@ -46,7 +46,6 @@ test("Messages receives scoped typing through authenticated live traffic and exp
   await expect(dots.first()).not.toHaveCSS("animation-name", "none");
   await page.emulateMedia({ reducedMotion: "reduce" });
   await expect(dots.first()).toHaveCSS("animation-name", "none");
-  await page.screenshot({ path: testInfo.outputPath("messages-typing.png") });
   app.activity({ kind: 9 });
   await expect(indicator).toContainText("is typing");
   app.activity({ kind: 9, author: 1 });
@@ -79,13 +78,11 @@ test("Messages receives scoped typing through authenticated live traffic and exp
   ).toContainText("is typing");
   await expect(indicator).toHaveCount(1);
   await expect(
-    composer
+    page
+      .locator("[data-composer-dock]", { has: composer })
       .locator("..")
       .getByRole("status", { name: "Conversation activity" }),
   ).toBeEmpty();
-  await page.screenshot({
-    path: testInfo.outputPath("messages-thread-typing.png"),
-  });
   await page.emulateMedia({ colorScheme: "dark" });
   await page.setViewportSize({ width: 800, height: 700 });
   // Stress the real label's CSS with an unbroken name, without adding profile
@@ -105,9 +102,6 @@ test("Messages receives scoped typing through authenticated live traffic and exp
     threadComposer.x + threadComposer.width,
   );
   expect(narrowBounds.y + narrowBounds.height).toBeLessThan(threadComposer.y);
-  await page.screenshot({
-    path: testInfo.outputPath("messages-thread-typing-dark-narrow.png"),
-  });
   // Real browser timer, signed timestamp TTL, no polling transport or fixture cleanup.
   await expect(indicator).toHaveCount(0, { timeout: 10000 });
   await expect(
@@ -120,7 +114,7 @@ for (const scope of ["channel", "thread"]) {
   test(`${scope} typing preserves viewport bounds and the visible bottom through completion and expiry`, async ({
     page,
     app,
-  }, testInfo) => {
+  }) => {
     await open(page, app);
     await expect
       .poll(() =>
@@ -139,12 +133,16 @@ for (const scope of ["channel", "thread"]) {
         .locator(`[data-channel-timeline] [data-message-id="${root.id}"]`)
         .getByRole("button", { name: /^View thread:/ })
         .click();
-      // One nested descendant is collapsed; the root plus 32 direct replies mount.
+      // Every reply is unread: the thread has opened once the reader is
+      // placed at the oldest of them.
+      const thread = page.getByRole("region", {
+        name: "Thread messages",
+        exact: true,
+      });
       await expect(
-        page
-          .getByRole("region", { name: "Thread messages", exact: true })
-          .locator("[data-message-id]"),
-      ).toHaveCount(33);
+        thread.getByText("Unread reply 0", { exact: true }),
+      ).toBeInViewport();
+      await expect(thread).toHaveAttribute("aria-busy", "false");
     } else {
       await end(page);
     }
@@ -156,7 +154,9 @@ for (const scope of ["channel", "thread"]) {
       name: scope === "thread" ? "Reply to thread" : "Send a message to Alpha",
       exact: true,
     });
-    const indicator = composer
+    // Activity floats beside the composer's dock, not inside it.
+    const indicator = page
+      .locator("[data-composer-dock]", { has: composer })
       .locator("..")
       .locator('[aria-hidden="true"]')
       .filter({ hasText: /is typing$/ });
@@ -238,9 +238,6 @@ for (const scope of ["channel", "thread"]) {
     await expect(history).toBeFocused();
     await expect.poll(gap).toBeLessThan(2);
     await expect.poll(tailGap).toBeGreaterThanOrEqual(endPadding - 1);
-    await page.screenshot({
-      path: testInfo.outputPath(`${scope}-composer-no-gap.png`),
-    });
     const stable = async () => {
       expect(await history.boundingBox()).toEqual(idle);
       expect(await composer.boundingBox()).toEqual(idleComposer);
@@ -305,7 +302,10 @@ for (const scope of ["channel", "thread"]) {
         .locator(`[data-channel-timeline] [data-message-id="${root.id}"]`)
         .getByRole("button", { name: /^View thread:/ })
         .click();
-      await expect(history.locator("[data-message-id]")).toHaveCount(33);
+      await expect(
+        history.getByText("Unread reply 0", { exact: true }),
+      ).toBeInViewport();
+      await expect(history).toHaveAttribute("aria-busy", "false");
     }
     await edge(page, 1, history);
     // Created after the app's observers, so it reports each resize as painted.

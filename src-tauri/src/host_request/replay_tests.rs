@@ -25,6 +25,7 @@ fn input() -> HostRequest {
         headers: BTreeMap::new(),
         body: Some("{}".into()),
         timeout_ms: Some(1000),
+        secret_slot: None,
     }
 }
 fn ipc(
@@ -87,6 +88,8 @@ impl App {
         let app = mock_builder()
             .manage(PluginManager(Ok(manager)))
             .manage(HostCalls::default())
+            .manage(crate::agent_env::AgentEnvs::new())
+            .manage(crate::claude_key::ClaudeKey::new())
             .invoke_handler(crate::commands())
             .build(crate::app_context())
             .unwrap();

@@ -8,37 +8,52 @@ import {
 import { knownAgentPubkeys } from "../../features/agents/known";
 import type { Agent } from "../../features/agents/service";
 import { communityHost } from "../../features/messages/community-host";
+import { matchPerson, normalizeName } from "../../features/search/person-match";
+import { typedPublicKey } from "../../shared/identity/public-key";
 import {
   allowsOutsideMentions,
+  directMessageAddsAgents,
+  mentionChannel,
   archivedMention,
   mentionAdmission,
 } from "../../features/messages/mention-admission";
 
-/** The viewer's agents offered outside a stream or forum when the viewer can add members. */
+/** The viewer's agents offered outside a stream or forum when the viewer can
+ * add members, and outside a DM when `dms`. */
 function availableMentionAgents<T extends { pubkey: string }>(
   channel: ChannelSummary | undefined,
   agents: readonly T[],
   canInvite: boolean | undefined,
+  dms = false,
 ) {
   if (
     !channel?.members ||
-    (channel.channelType !== "stream" && channel.channelType !== "forum") ||
-    !canInvite
+    !(channel.channelType === "dm"
+      ? dms
+      : (channel.channelType === "stream" || channel.channelType === "forum") &&
+        canInvite)
   )
     return [];
   const members = new Set(channel.members);
   return agents.filter((agent) => !members.has(agent.pubkey));
 }
 
-/** Row detail for an outside choice. Nobody can be added to a DM. */
+/** Row detail for an outside choice. A DM adds only agents, and only when
+ * `joins` (directMessageAddsAgents); a Solo chat adds only the viewer's agents
+ * (outsideMentionReferences). */
 export function outsideMentionDetail(
   channel: Pick<ChannelSummary, "channelType"> | undefined,
   elsewhere?: string,
+  joins = false,
 ) {
   if (elsewhere) return `In ${elsewhere}`;
   return channel?.channelType === "dm"
-    ? "Not in DM · Will not be notified"
-    : "Not in channel";
+    ? joins
+      ? "Not in DM"
+      : "Not in DM · Will not be notified"
+    : channel?.channelType === "solo"
+      ? "Not in chat · Will not be notified"
+      : "Not in channel";
 }
 
 /**
@@ -71,6 +86,80 @@ type DirectoryPerson = MentionRecipient & {
 };
 type ElsewhereAgent = Pick<Agent, "pubkey" | "name" | "relay">;
 const none: readonly never[] = [];
+
+/**
+ * The owner's agents from their other communities that the chooser offers for
+ * `query` (README section 1): none named like one of the owner's unarchived
+ * agents here, which already has that name, except the one whose exact public
+ * key `query` is: a key names only its owner. Teams still reach them by key.
+ * None until a complete read lists the owner's agents here (`elsewhereMatches`):
+ * a failed or partial one may omit the agent here that has the name, or the
+ * key, which then takes its row here.
+ */
+export function offeredElsewhere(
+  session: ComposerSession,
+  elsewhere: readonly ElsewhereAgent[] | undefined,
+  query = "",
+) {
+  if (!elsewhere?.length) return elsewhere;
+  const agents = session.agentChoices.snapshot();
+  if (!agents.complete) return none;
+  const here = new Set(
+    agents.identities
+      .filter((agent) => !archivedMention(session, agent.pubkey))
+      .map((agent) => normalizeName(agent.name)),
+  );
+  const key = typedPublicKey(query);
+  return elsewhere.filter(
+    (agent) => agent.pubkey === key || !here.has(normalizeName(agent.name)),
+  );
+}
+
+/**
+ * Whether the chooser would offer here one of the owner's agents from other
+ * communities that `query` matches (any, for no query). Their name rule needs
+ * the owner's agents here, so the chooser loads those and holds such agents
+ * until they are known (README section 6). Meanwhile, for a query they match,
+ * the agent list is loading: Space waits as for invited agents. After a failed
+ * read only local choices here can take Space. An agent matches by the names
+ * its row has without the directory (`buildCandidates` aliases), such as the
+ * name cached here for one archived here, or by its exact public key
+ * (`matchingMentions`), which no name matches.
+ */
+export function elsewhereMatches(
+  session: ComposerSession,
+  channelId: string,
+  inviteAgents: boolean | undefined,
+  roster: readonly MentionRecipient[] | undefined,
+  elsewhere: readonly ElsewhereAgent[] | undefined,
+  /** The page's `FixedDirectMessage`, as `mentionCandidates` takes it. */
+  fixed: string | undefined,
+  query = "",
+) {
+  if (roster || inviteAgents || !elsewhere?.length) return false;
+  const channel = mentionChannel(session, channelId);
+  const profiles = session.profiles.snapshot();
+  const here = session.agentChoices.snapshot().identities;
+  const key = typedPublicKey(query);
+  // Where `mentionCandidates` offers them: a DM offers them when it adds agents.
+  return availableMentionAgents(
+    channel,
+    elsewhere,
+    session.outbox?.supports(9000),
+    directMessageAddsAgents(session, channel, fixed),
+  ).some((agent) => {
+    if (key !== undefined) return agent.pubkey === key;
+    const profile = profiles.get(agent.pubkey);
+    return [
+      agent.name,
+      profile?.name,
+      profile?.verified?.fullName,
+      profile?.verified?.username,
+      ...here.flatMap((a) => (a.pubkey === agent.pubkey ? [a.name] : [])),
+    ].some((name) => name !== undefined && !!matchPerson(name, query));
+  });
+}
+
 // Rows change only with their sources, not with each keystroke. Snapshots are
 // immutable, so identity is their revision; `joinable()` copies on each call.
 // Each directory array keeps its own rows: the chooser and its team rows pass
@@ -104,12 +193,14 @@ export function mentionCandidates(
   directory: readonly DirectoryPerson[] = none,
   /** The owner's agents in their other communities (`agents.joinable()`). */
   elsewhere: readonly ElsewhereAgent[] = none,
+  /** The page's `FixedDirectMessage`, where a tag adds no one. */
+  fixed?: string,
 ): readonly MentionCandidate[] {
   // Every session store that buildCandidates and its admission rules read; a
   // test fails when they read one more. The viewer is fixed per session.
   const sources = [
     // Only this channel's row; activity elsewhere replaces the list, not it.
-    session.channels.list().channels.find((c) => c.id === channelId),
+    mentionChannel(session, channelId),
     session.agentChoices.snapshot(),
     session.profiles.snapshot(),
     session.archives?.snapshot(),
@@ -119,7 +210,7 @@ export function mentionCandidates(
       elsewhere.map(({ pubkey, name, relay }) => [pubkey, name, relay]),
     ),
   ];
-  const key = JSON.stringify([channelId, inviteAgents]);
+  const key = JSON.stringify([channelId, inviteAgents, fixed]);
   const channels: Map<
     string,
     Map<readonly DirectoryPerson[], Built>
@@ -142,6 +233,7 @@ export function mentionCandidates(
     roster,
     directory,
     elsewhere,
+    fixed,
   );
   recent(cache, directory, { sources, rows }, 3);
   return rows;
@@ -177,10 +269,9 @@ function buildCandidates(
   roster: readonly MentionRecipient[] | undefined,
   directory: readonly DirectoryPerson[],
   elsewhere: readonly ElsewhereAgent[],
+  fixed: string | undefined,
 ) {
-  const channel = session.channels
-    .list()
-    .channels.find((c) => c.id === channelId);
+  const channel = mentionChannel(session, channelId);
   const members = roster?.map((p) => p.pubkey) ?? channel?.members ?? [];
   const memberKeys = new Set(members);
   // A saved chat's roster also offers agents that are not in the chat. Its
@@ -204,9 +295,10 @@ function buildCandidates(
           channel,
           agents,
           session.outbox?.supports(9000),
+          true,
         )))
     choices.set(person.pubkey, { pubkey: person.pubkey, name: person.name });
-  if (!roster && !inviteAgents && allowsOutsideMentions(channel))
+  if (allowsOutsideMentions(channel, roster, inviteAgents))
     for (const person of directory) choices.set(person.pubkey, person);
   // Another community's agent is never a member or an agent here; it only
   // takes a row no one in this community has. Sending asks before it joins.
@@ -216,6 +308,8 @@ function buildCandidates(
       channel,
       elsewhere,
       session.outbox?.supports(9000),
+      // Reads only this channel and what is fixed per session.
+      directMessageAddsAgents(session, channel, fixed),
     )) {
       const host = communityHost(agent.relay);
       // Its row here, archived when it was removed, is the one it takes.
@@ -266,6 +360,12 @@ function buildCandidates(
     ]);
     if (agent.managed) managed.add(agent.pubkey);
   }
+  // The viewer's saved and hosted agents, here and in their other
+  // communities. An unverified owner claim never makes an agent the viewer's;
+  // the menu adds agents whose verified owner is the viewer (README, Scope and
+  // authority).
+  const mine = (pubkey: string) =>
+    !!session.viewer && (agentNames.has(pubkey) || hosts.has(pubkey));
   return [...choices.values()]
     .filter((p) => admits(p.pubkey))
     .map((recipient) => {
@@ -273,7 +373,11 @@ function buildCandidates(
       const shared = profiles.get(recipient.pubkey)?.verified;
       const searched = verified.get(recipient.pubkey);
       const fullName = shared?.fullName ?? searched?.fullName;
-      const username = shared?.username ?? searched?.username;
+      // Without a verified profile, kind:0's own handle still finds them.
+      const username =
+        shared || searched
+          ? (shared?.username ?? searched?.username)
+          : profiles.get(recipient.pubkey)?.username;
       // A searched person's name already is their verified label.
       const otherName = shared
         ? otherVerifiedName(verifiedLabel(shared), shared)
@@ -300,9 +404,7 @@ function buildCandidates(
           hosts.has(recipient.pubkey) ||
           known.has(recipient.pubkey) ||
           directoryAgents.has(recipient.pubkey),
-        owned:
-          !!session.viewer &&
-          profiles.get(recipient.pubkey)?.ownerPubkey === session.viewer,
+        owned: mine(recipient.pubkey),
         managed: managed.has(recipient.pubkey),
         aliases: [
           ...new Set(

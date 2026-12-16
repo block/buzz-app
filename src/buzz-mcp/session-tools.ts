@@ -21,6 +21,7 @@ import {
 import { BESTIE_TOOLS, callBestieTool, isBestieTool } from "./bestie";
 import type { BuzzClient, Context } from "./client";
 import {
+  callAddedTool,
   callToolOperation,
   type AgentToolOperation,
   type AgentToolProof,
@@ -60,11 +61,7 @@ export type AddedTool = Readonly<{
 }>;
 type Listed = Pick<AddedTool, "name" | "description" | "inputSchema">;
 
-export {
-  isFinalMessage,
-  isMessageTool,
-  MESSAGE_TOOLS,
-} from "./message-tools";
+export { isFinalMessage, isMessageTool, MESSAGE_TOOLS } from "./message-tools";
 
 export type BuzzSession = Readonly<{ tools: readonly Tool[] }>;
 
@@ -96,11 +93,47 @@ const listed = ({ name, description, inputSchema }: AddedTool): Listed => ({
  * never grows what every turn carries. */
 export type SessionTool = Listed & Readonly<{ load: "always" | "search" }>;
 
+/** Buzz tools most turns don't use, which a session finds by search. */
+const SEARCHED = new Set([
+  "buzz_help",
+  "agent_types",
+  "agent_create",
+  "agent_update",
+  "agent_read",
+  "team_read",
+  "team_update",
+  "pin",
+  "workspace_list",
+  "workspace_conversations",
+  "conversation_workspace",
+  "channel_create",
+  "channel_move",
+  "channel_update",
+  "channel_join",
+  "channel_leave",
+  "channel_archive",
+  "channel_unarchive",
+  "channel_delete",
+  "member_list",
+  "member_add",
+  "member_remove",
+  "notes_rm",
+  "canvas_get",
+  "canvas_set",
+  "canvas_history",
+  "canvas_restore",
+  "repo",
+  "tabs",
+]);
+
 /** The tools a session lists: the Buzz tools, then those plugins add. */
 export const sessionTools = (
   added: readonly AddedTool[] = [],
 ): readonly SessionTool[] => [
-  ...TOOLS.map((tool) => ({ ...tool, load: "always" as const })),
+  ...TOOLS.map((tool) => ({
+    ...tool,
+    load: SEARCHED.has(tool.name) ? ("search" as const) : ("always" as const),
+  })),
   ...ATTENTION_TOOLS.map((tool) => ({ ...tool, load: "search" as const })),
   ...SOLO_WORKER_TOOLS.map((tool) => ({ ...tool, load: "search" as const })),
   ...PLUGIN_TOOLS.map((tool) => ({ ...tool, load: "search" as const })),
@@ -116,7 +149,7 @@ export function sessionHint(added: readonly AddedTool[] = []) {
   const plugins = added.length
     ? " and tools from enabled plugins. Search by capability to discover specific plugin tools"
     : "";
-  return `Read and act in Buzz as this agent. Search for the rest when you need them: your attention (Interests, event watches and timers; interest_set and watch_add say how they work), this device's plugins (plugin_list; install, update, enable and remove are requests your owner confirms)${plugins}.`;
+  return `Read and act in Buzz as this agent. Search for the rest when you need them: agents and teams (read, types, drafts), canvases, channel admin and members, workspaces, repos, tabs, pins, product help, your attention (Interests, event watches and timers; interest_set and watch_add say how they work), this device's plugins (plugin_list; install, update, enable and remove are requests your owner confirms)${plugins}. To answer from Buzz history, you can search again with a reformulated query or other filters when the results don't answer the question.`;
 }
 
 /** Changes when the added tools change, so a session that keeps the list it
@@ -145,6 +178,7 @@ export function turnNote(
     Pick<AgentHandle, "instructions" | "conversationInstructions">,
   channelId?: string,
   root?: string,
+  clearAbsent = false,
 ) {
   const attention = client?.attention;
   const review = !attention
@@ -156,23 +190,39 @@ export function turnNote(
         : ATTENTION_NONE;
   const notes = [
     pluginInstructions(client?.instructions?.()),
-    channelId &&
-      ownerInstructions(client?.conversationInstructions?.(channelId, root)),
+    ownerInstructions(
+      channelId
+        ? client?.conversationInstructions?.(channelId, root)
+        : undefined,
+      clearAbsent,
+    ),
     review,
   ].filter(Boolean);
   return notes.length ? notes.join("\n\n") : undefined;
 }
 
+/** A client, or what builds one when the call runs. */
+export type ClientSource =
+  | BuzzClient
+  | undefined
+  | (() => BuzzClient | undefined);
+
 /** Answers one tool call. Throws when the tool cannot run now; the message
  * is for the agent. Without a client, no tool can be called yet. `added`
- * are the tools plugins add now. */
+ * are the tools plugins add now. A builder is built again once its
+ * community's reload settles, so the call reads the new session. */
 export async function callSessionTool(
-  client: BuzzClient | undefined,
+  source: ClientSource,
   context: Context,
   name: string,
   args: Record<string, unknown>,
   added: readonly AddedTool[] = [],
 ): Promise<Reply> {
+  let client = typeof source === "function" ? source() : source;
+  if (client?.settle) {
+    await client.settle();
+    if (typeof source === "function") client = source();
+  }
   if (!client) throw new Error("Buzz is not ready yet. Try again.");
   const operation = added.find((tool) => tool.name === name && tool.operation);
   if (operation) {
@@ -237,11 +287,7 @@ async function dispatchSessionTool(
   added: readonly AddedTool[],
 ): Promise<Reply> {
   const tool = added.find((tool) => tool.name === name);
-  if (tool) {
-    // A plugin's tool doesn't get the agent's device settings or Bestie.
-    const { settings: _, bestie: __, ...plugin } = client;
-    return tool.call(plugin, context, args);
-  }
+  if (tool) return callAddedTool(client, context, tool, { args });
   if (isSoloWorkerTool(name)) return callSoloWorkerTool(client, name, args);
   if (isPluginTool(name)) return callPluginTool(client, context, name, args);
   if (isSettingsTool(name)) return callSettingsTool(client, name, args);

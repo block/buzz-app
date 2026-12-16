@@ -8,6 +8,7 @@ use std::{
     cell::{Cell, OnceCell, RefCell},
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
@@ -91,6 +92,8 @@ pub enum BrowserAction {
 struct BrowserSession {
     instance: String,
     host: Webview,
+    // Dropped before the guest: it ends the guest's fullscreen and observation.
+    fullscreen: platform::Fullscreen,
     guest: WebView,
     // WKWebView's UI and navigation delegate references are weak.
     _permissions: platform::Permissions,
@@ -100,6 +103,33 @@ struct BrowserSession {
     handoff: Rc<Handoff>,
     // WebKit requires suspend and resume calls in pairs.
     media_suspended: Cell<bool>,
+    presentation: Presentation,
+}
+
+/// The latest presentation the host asked for while WebKit owned a fullscreen
+/// guest, to apply when WebKit gives the guest back.
+#[derive(Default)]
+struct Presentation(Cell<Option<(BrowserBounds, bool)>>);
+
+impl Presentation {
+    /// What to apply now: nothing while fullscreen, where the request waits.
+    fn request(
+        &self,
+        fullscreen: bool,
+        bounds: BrowserBounds,
+        visible: bool,
+    ) -> Option<(BrowserBounds, bool)> {
+        if fullscreen {
+            self.0.set(Some((bounds, visible)));
+            return None;
+        }
+        self.0.set(None);
+        Some((bounds, visible))
+    }
+
+    fn after_fullscreen(&self) -> Option<(BrowserBounds, bool)> {
+        self.0.take()
+    }
 }
 
 impl BrowserSession {
@@ -144,6 +174,11 @@ impl BrowserSession {
     }
 
     fn set_media_suspended(&self, suspended: bool) -> Result<(), String> {
+        if suspended {
+            // Only detach suspends: no view shows the page any more, so it must
+            // not stay fullscreen. A suspend for another reason must not do this.
+            platform::leave_fullscreen(&self.guest);
+        }
         if self.media_suspended.get() == suspended {
             return Ok(());
         }
@@ -153,6 +188,20 @@ impl BrowserSession {
     }
 
     fn set_bounds(&self, bounds: BrowserBounds, visible: bool) -> Result<(), String> {
+        // A fullscreen page has left the panel: entering fullscreen hides the main
+        // window, and hiding or placing the guest would blank the fullscreen
+        // window. WebKit can also report the exit before the page is back in
+        // the panel. The latest request applies once WebKit gives the page back.
+        let fullscreen = platform::fullscreen(&self.guest);
+        let away = fullscreen
+            || (self.fullscreen.returning() && !platform::in_host_window(&self.guest, &self.host));
+        let Some((bounds, visible)) = self.presentation.request(away, bounds, visible) else {
+            if !fullscreen {
+                // No fullscreen change is left to report its return.
+                self.fullscreen.reconcile_soon();
+            }
+            return Ok(());
+        };
         self.guest
             .set_visible(false)
             .map_err(|error| error.to_string())?;
@@ -195,6 +244,31 @@ fn with_browser<T>(
     })
 }
 
+/// Applies what the host asked for while the guest was fullscreen, such as a
+/// hide from a view that closed meanwhile. Returns false to be asked again
+/// when the guest cannot be placed yet.
+fn present_after_fullscreen(instance: &str) -> bool {
+    BROWSERS.with(|browsers| {
+        let Ok(browsers) = browsers.try_borrow() else {
+            return false;
+        };
+        let Some(browser) = browsers.iter().find(|browser| browser.instance == instance) else {
+            return true;
+        };
+        // WebKit can report the exit before it puts the guest back in the panel;
+        // a request can arrive meanwhile.
+        if !platform::in_host_window(&browser.guest, &browser.host) {
+            return false;
+        }
+        if let Some((bounds, visible)) = browser.presentation.after_fullscreen() {
+            if let Err(error) = browser.set_bounds(bounds, visible) {
+                browser.snapshot.borrow_mut().error = Some(error);
+            }
+        }
+        true
+    })
+}
+
 pub(crate) fn shutdown() {
     BROWSERS.with(|browsers| browsers.borrow_mut().clear());
 }
@@ -220,6 +294,9 @@ pub(crate) fn window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
         tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. } => {
             BROWSERS.with(|browsers| {
                 for browser in browsers.borrow().iter() {
+                    if platform::fullscreen(&browser.guest) {
+                        continue;
+                    }
                     if let Err(error) = browser.guest.set_visible(false) {
                         browser.snapshot.borrow_mut().error = Some(error.to_string());
                     }
@@ -281,6 +358,9 @@ struct Approvals {
     /// address), so a page cannot open a stream of tabs, even by reloading
     /// itself.
     opened: bool,
+    /// When the system browser last opened a page for the guest. Within
+    /// `WINDOW_GESTURE` of it, the same click may still be asking.
+    last_open: Option<Instant>,
 }
 
 impl Approvals {
@@ -302,6 +382,7 @@ impl Approvals {
     fn moved_on(&mut self) {
         *self = Self {
             opened: self.opened,
+            last_open: self.last_open,
             ..Self::default()
         };
     }
@@ -317,9 +398,24 @@ struct Handoff {
     // The guest's own URL, set once the guest exists. The shared snapshot
     // misses a page's own history changes, such as pushState.
     location: OnceCell<Box<dyn Fn() -> Option<String>>>,
+    now: Box<dyn Fn() -> Instant>,
 }
 
+/// WebKit lets a page keep a click's permission to open windows, which Buzz
+/// opening the window elsewhere does not use up: through timers for a
+/// second, and through a fetch for up to ten. So a click opens at most one
+/// page a second, and at most ten in all.
+const WINDOW_GESTURE: Duration = Duration::from_secs(1);
+
 impl Handoff {
+    /// Whether the system browser opened a page for the guest so recently
+    /// that the same click may be asking again.
+    fn recently_opened(&self, approvals: &Approvals) -> bool {
+        approvals
+            .last_open
+            .is_some_and(|opened| (self.now)().duration_since(opened) < WINDOW_GESTURE)
+    }
+
     /// The page the guest shows, when it is on `app`: only the app being
     /// opened hands off its own portal pages.
     fn shown(&self, app: &str) -> Option<Url> {
@@ -358,7 +454,7 @@ impl Handoff {
         }
         {
             let mut approvals = self.approvals.borrow_mut();
-            if approvals.opened {
+            if approvals.opened || self.recently_opened(&approvals) {
                 let mut snapshot = self.snapshot.borrow_mut();
                 if !approving {
                     approvals.held = Some(next);
@@ -391,6 +487,28 @@ impl Handoff {
         true
     }
 
+    /// Opens a page the guest asked to show in a new window in the system
+    /// browser, at most once per `WINDOW_GESTURE`.
+    fn open_window(&self, target: &str, policy: &NavigationPolicy) {
+        // A page's own window.open skips the navigation handler.
+        if self.intercept(target) {
+            return;
+        }
+        let Ok(url) = policy.validate(target) else {
+            return;
+        };
+        {
+            let mut approvals = self.approvals.borrow_mut();
+            if self.recently_opened(&approvals) {
+                return;
+            }
+            approvals.last_open = Some((self.now)());
+        }
+        if !(self.open)(url.as_str()) {
+            self.snapshot.borrow_mut().error = Some(format!("Open {url} in your web browser"));
+        }
+    }
+
     /// Opens a page the guest asked for and the user chose to open.
     fn open_page(&self, next: Approval) {
         let page = next.page.clone();
@@ -413,6 +531,7 @@ impl Handoff {
             returning: opened,
             held: None,
             opened: true,
+            last_open: Some((self.now)()),
         };
         opened
     }
@@ -457,6 +576,7 @@ fn build_contents(
         approvals: approvals.clone(),
         snapshot: snapshot.clone(),
         location: OnceCell::new(),
+        now: Box::new(Instant::now),
     });
     let navigation_handoff = handoff.clone();
     // No URL is loaded until native permission handlers replace Wry's defaults.
@@ -496,11 +616,21 @@ fn build_contents(
         .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny);
     let guest = platform::build_guest(builder, &host.window())?;
     let _ = handoff.location.set(platform::location(&guest));
-    let permissions = platform::deny_permissions(&guest)?;
+    let window_policy = policy.clone();
+    let window_handoff = handoff.clone();
+    // A link for a new tab or window opens in the system browser.
+    let permissions = platform::deny_permissions(&guest, move |target| {
+        window_handoff.open_window(target, &window_policy);
+    })?;
     let navigation = platform::observe_navigation(&guest)?;
+    let instance = uuid::Uuid::new_v4().to_string();
+    let exited = instance.clone();
+    let fullscreen =
+        platform::observe_fullscreen(&guest, move || present_after_fullscreen(&exited))?;
     let browser = BrowserSession {
-        instance: uuid::Uuid::new_v4().to_string(),
+        instance,
         host,
+        fullscreen,
         guest,
         _permissions: permissions,
         navigation,
@@ -508,6 +638,7 @@ fn build_contents(
         policy,
         handoff,
         media_suspended: Cell::new(false),
+        presentation: Presentation::default(),
     };
     platform::resize_guest(&browser.guest, &browser.host, bounds)?;
     if !defer_navigation {
@@ -839,6 +970,7 @@ mod handoff_tests {
                 ..BrowserSnapshot::default()
             })),
             location: OnceCell::new(),
+            now: Box::new(Instant::now),
         };
         (handoff, opened)
     }
@@ -1027,6 +1159,57 @@ mod handoff_tests {
         assert!(approvals.opened);
     }
 
+    /// A handoff whose clock reads `clock`.
+    fn handoff_at(clock: &Rc<Cell<Instant>>) -> (Handoff, Rc<RefCell<Vec<String>>>) {
+        let (mut handoff, opened) = handoff();
+        let clock = clock.clone();
+        handoff.now = Box::new(move || clock.get());
+        (handoff, opened)
+    }
+
+    #[test]
+    fn a_click_opens_one_page_in_the_system_browser() {
+        let clock = Rc::new(Cell::new(Instant::now()));
+        let (handoff, opened) = handoff_at(&clock);
+        let policy = NavigationPolicy::new(None);
+        let click = clock.get();
+        handoff.open_window("https://example.org/1", &policy);
+        // The same click, still allowed to open windows, opens no more:
+        // neither another window nor a portal page.
+        handoff.open_window("https://example.org/2", &policy);
+        assert!(handoff.intercept(&format!(
+            "{CONNECT}?extension=github&app=a.apps.builderlab.xyz"
+        )));
+        clock.set(click + WINDOW_GESTURE - Duration::from_millis(1));
+        handoff.open_window("https://example.org/3", &policy);
+        // Neither does a page Buzz cannot open as a website.
+        clock.set(click + WINDOW_GESTURE);
+        handoff.open_window("file:///etc/hosts", &policy);
+        handoff.open_window("https://example.org/4", &policy);
+        assert_eq!(
+            *opened.borrow(),
+            ["https://example.org/1", "https://example.org/4"]
+        );
+        // The held portal page still opens from Open in browser.
+        let held = handoff.approvals.borrow_mut().held.take().unwrap();
+        handoff.open_page(held);
+        assert_eq!(opened.borrow().len(), 3);
+    }
+
+    #[test]
+    fn a_portal_page_holds_new_windows_from_the_same_click() {
+        let clock = Rc::new(Cell::new(Instant::now()));
+        let (handoff, opened) = handoff_at(&clock);
+        let policy = NavigationPolicy::new(None);
+        handoff.open_window(&format!("{GATE}?app=a.apps.builderlab.xyz"), &policy);
+        handoff.open_window("https://example.org/1", &policy);
+        assert_eq!(opened.borrow().len(), 1);
+        // Buzz's own controls start over at once.
+        handoff.approvals.borrow_mut().reset();
+        handoff.open_window("https://example.org/2", &policy);
+        assert_eq!(opened.borrow().len(), 2);
+    }
+
     #[test]
     fn a_failed_open_names_the_page_to_open() {
         let (mut handoff, _) = handoff();
@@ -1038,5 +1221,39 @@ mod handoff_tests {
             .error
             .as_deref()
             .is_some_and(|error| error.contains("gate?app=a.apps.builderlab.xyz")));
+    }
+}
+
+#[cfg(test)]
+mod presentation_tests {
+    use super::{BrowserBounds, Presentation};
+
+    fn bounds(x: f64) -> BrowserBounds {
+        BrowserBounds {
+            x,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        }
+    }
+
+    #[test]
+    fn fullscreen_holds_the_latest_presentation_until_it_ends() {
+        let presentation = Presentation::default();
+        assert_eq!(presentation.request(true, bounds(1.0), false), None);
+        assert_eq!(presentation.request(true, bounds(2.0), true), None);
+        assert_eq!(presentation.after_fullscreen(), Some((bounds(2.0), true)));
+        assert_eq!(presentation.after_fullscreen(), None);
+    }
+
+    #[test]
+    fn a_presentation_applied_after_fullscreen_replaces_the_held_one() {
+        let presentation = Presentation::default();
+        assert_eq!(presentation.request(true, bounds(1.0), false), None);
+        assert_eq!(
+            presentation.request(false, bounds(2.0), true),
+            Some((bounds(2.0), true))
+        );
+        assert_eq!(presentation.after_fullscreen(), None);
     }
 }

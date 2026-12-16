@@ -1,7 +1,18 @@
+import { workspaceSectionOrder } from "../../features/relay/sidebar-preferences";
+import {
+  unreadsFirst,
+  useSidebarUnreadsFirst,
+  useWaitingChannels,
+} from "./SidebarUnreadsFirst";
 import { FadingLabel } from "./FadingLabel";
 import { ChannelSidebarRows } from "../../features/channel-navigation/ChannelSidebarRows";
 import { createPortal } from "react-dom";
-import type { ComposeWorkspaces } from "../../features/channel-navigation/WorkspaceComposition";
+import type {
+  ComposeWorkspaces,
+  WorkspaceHeaderTrailing,
+} from "../../features/channel-navigation/WorkspaceComposition";
+import type { WorkspaceSidebarComposition } from "./sidebar-environment";
+import { sidebarDropRowKinds } from "./sidebar-sections";
 import { prepareSoloMove } from "../../features/channel-navigation/solo-navigation";
 import { useChatConversions } from "../../features/solo/conversion";
 import { ConvertToChannel } from "../../features/solo/ConvertToChannel";
@@ -22,10 +33,13 @@ import { useDroppable } from "@dnd-kit/core";
 import {
   ChannelSidebarDnd,
   DraggableChannel,
+  useSidebarSectionDrag,
 } from "../../features/channel-navigation/ChannelSidebarDnd";
 import { WorkspaceSettings } from "../../features/solo/WorkspaceSettings";
 import {
   memo,
+  cloneElement,
+  isValidElement,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -37,6 +51,7 @@ import {
   type ReactNode,
   type ReactElement,
   type RefObject,
+  type SyntheticEvent,
 } from "react";
 import type { RelaySession } from "../../features/relay/session";
 import { readView, writeView } from "../../shared/view-state";
@@ -50,9 +65,12 @@ import {
   MenuTrigger,
   MenuPopup,
   MenuItem,
+  MenuIcon,
 } from "../../shared/design-system/ui/Menu";
 import {
   CaretDownIcon,
+  ArrowUpIcon,
+  ArrowDownIcon,
   DotsThreeIcon,
   PlusIcon,
 } from "../../shared/design-system/icons";
@@ -61,7 +79,10 @@ import {
   NavigationItem,
 } from "../../shared/design-system/ui/NavigationItem";
 import type { Navigation } from "../../features/navigation/controller";
-import { NewWorkspaceDialog, SoloChatMenuItems } from "./SoloChatMenu";
+import { SoloChatMenuItems } from "./SoloChatMenu";
+import { MarkAllReadItem } from "../../features/communities/CommunityPickerItem";
+import { useToastNotification } from "../../shared/design-system/ui/Toast";
+import { NewWorkspace } from "../../features/solo/NewWorkspace";
 import styles from "./SoloWorkspaces.module.css";
 import channelStyles from "./Channels.module.css";
 import {
@@ -83,6 +104,25 @@ export type ChatListItem = Readonly<{
 /** Each workspace lists its most recent chats; Show more adds a step. */
 export const SOLO_CHAT_CAP = 7;
 export const SOLO_CHAT_STEP = 10;
+const workspaceSectionKey = (id: string) => (id ? `group:${id}` : "solo");
+
+function soloMenuFocusTarget(id: string, disclosure = false) {
+  const row = document.querySelector(
+    `[data-solo-menu-id="${CSS.escape(id)}"]:not([inert] *)`,
+  );
+  if (disclosure)
+    return (
+      row?.querySelector<HTMLElement>("[data-solo-disclosure]") ??
+      row?.querySelector<HTMLElement>(
+        "button[aria-expanded]:not([aria-haspopup])",
+      )
+    );
+  return (
+    row?.querySelector<HTMLElement>("[data-solo-workspace-id]") ??
+    row?.querySelector<HTMLElement>("[data-solo-destination-id]") ??
+    row?.querySelector<HTMLElement>("button")
+  );
+}
 
 /** The existing relay preference service owns delivery, rollback and retry. */
 export function SoloWorkspaces({
@@ -95,20 +135,22 @@ export function SoloWorkspaces({
   renderChatMenu,
   onNew,
   onConverted,
-  visit,
   drafts = [],
   sidebarRows = emptyRows,
   compose,
+  workspaceComposition,
+  open: openChat,
 }: {
   compose?: ComposeWorkspaces | undefined;
+  /** The open chat keeps its unreads-first place until you leave it. */
+  open?: string | undefined;
+  workspaceComposition?: WorkspaceSidebarComposition | undefined;
   drafts?: readonly {
     id: string;
     projectId?: string | undefined;
-    selected: boolean;
     content: ReactNode;
   }[];
   onConverted?: ((id: string) => void) | undefined;
-  visit?: AbortSignal;
   session: RelaySession;
   navigator?: Navigation | undefined;
   scope: string;
@@ -137,7 +179,7 @@ export function SoloWorkspaces({
         pluginHiddenRows.current.delete(id);
     };
   }, []);
-  const preferences = session.soloPreferences;
+  const preferences = session.sidebarPreferences;
   const rowHosts = useRef(new Map<string, WorkspaceRowsHost>());
   const collapsedKey = "solo:collapsed-projects";
   const expandedKey = "solo:expanded-projects";
@@ -153,12 +195,18 @@ export function SoloWorkspaces({
   useEffect(() => {
     if (channels.status === "ready") void preferences.ensure();
   }, [preferences, channels.status]);
-  const [collapsed, setCollapsed] = useState<string[]>(() => {
+  const [localCollapsed, setCollapsed] = useState<string[]>(() => {
+    if (workspaceComposition) return [];
     const saved = readView<unknown>(scope, collapsedKey, []);
     return Array.isArray(saved)
       ? saved.filter((id): id is string => typeof id === "string")
       : [];
   });
+  const collapsed = workspaceComposition
+    ? workspaceComposition.collapsed.flatMap((key) =>
+        key === "solo" ? [""] : key.startsWith("group:") ? [key.slice(6)] : [],
+      )
+    : localCollapsed;
   // Extra chats each workspace shows past the cap, remembered like collapse.
   const [expanded, setExpanded] = useState<Record<string, number>>(() => {
     const saved = readView<unknown>(scope, expandedKey, {});
@@ -184,8 +232,6 @@ export function SoloWorkspaces({
   const [sharing, setSharing] = useState<{
     id: string;
     visit: AbortSignal | undefined;
-    /** The shared mark that opened it; menu launches return to the row. */
-    trigger?: HTMLElement;
   }>();
   const sharingChannel = channels.channels.find(
     (channel) => channel.id === sharing?.id,
@@ -194,8 +240,8 @@ export function SoloWorkspaces({
     id: string;
     visit: AbortSignal | undefined;
   }>();
-  const currentVisit = useRef(visit);
-  currentVisit.current = visit;
+  // Read when an action fires: a thread move aborts the visit without rendering here.
+  const currentVisit = () => navigationController?.snapshot().attempt.signal;
   const [chatSettings, setChatSettings] = useState<{
     item: ChatListItem;
     visit: AbortSignal | undefined;
@@ -216,18 +262,13 @@ export function SoloWorkspaces({
       )?.id ?? "";
     // Resolve against current visibility when focus is restored, including when
     // collapse was requested after the asynchronous save began.
-    const target =
-      collapsed.includes(project) && !rowHosts.current.get(project)?.unframed
-        ? `project-${project}`
-        : rowFocus;
-    document
-      .querySelector<HTMLElement>(
-        `[data-solo-menu-id="${target}"]:not([inert] *) button`,
-      )
-      ?.focus({ preventScroll: true });
+    const closed =
+      collapsed.includes(project) && !rowHosts.current.get(project)?.unframed;
+    const target = closed ? `project-${project}` : rowFocus;
+    soloMenuFocusTarget(target, closed)?.focus({ preventScroll: true });
     setRowFocus(undefined);
   }, [rowFocus, collapsed, snapshot.data]);
-  // Show more and Show less each unmount once spent; focus stays on the row,
+  // Show more and Show fewer each unmount once spent; focus stays on the row,
   // or moves to the workspace's last chat when nothing is left to show or fold.
   const [stepFocus, setStepFocus] = useState<string>();
   useLayoutEffect(() => {
@@ -252,53 +293,106 @@ export function SoloWorkspaces({
     id: string;
     name: string;
   }>();
-  const groups = snapshot.data?.sections ?? [];
+  const order = workspaceSectionOrder(snapshot.data);
+  const sections = snapshot.data?.sections ?? [];
+  const groups = snapshot.data?.sectionOrder
+    ? order.flatMap((key) => sections.filter(({ id }) => key === `group:${id}`))
+    : sections;
+  const orderWritable = preferences.sectionOrderWritable;
+  const [orderFocus, setOrderFocus] = useState<string>();
+  useLayoutEffect(() => {
+    if (!orderFocus) return;
+    soloMenuFocusTarget(`project-${orderFocus}`)?.focus({
+      preventScroll: true,
+    });
+    setOrderFocus(undefined);
+  }, [orderFocus]);
+  const moveProject = (id: string, to: number) => {
+    if (workspaceComposition) {
+      const key = workspaceSectionKey(id);
+      const next = order.filter((section) => section !== key);
+      next.splice(to, 0, key);
+      void preferences.reorderSections(key, next).catch(() => {});
+      return;
+    }
+    const ids = groups.map((group) => group.id).filter((key) => key !== id);
+    ids.splice(to, 0, id);
+    if (!snapshot.data?.sectionOrder) {
+      void preferences.reorderSections(id, ids).catch(() => {});
+      return;
+    }
+    let next = 0;
+    const reordered = order.map((key) =>
+      key.startsWith("group:") ? `group:${ids[next++]}` : key,
+    );
+    void preferences.reorderSections(`group:${id}`, reordered).catch(() => {});
+  };
+  const showsUnreadsFirst = useSidebarUnreadsFirst(scope);
+  const notify = useToastNotification();
+  const waiting = useWaitingChannels(
+    session.unread,
+    snapshot.data?.muted,
+    openChat,
+  );
   const assigned = snapshot.data?.assignments ?? {};
   const assignmentFor = (item: ChatListItem) =>
     dormantAssignments?.has(item.id) ? undefined : assigned[item.id];
   const ids = new Set(groups.map((group) => group.id));
-  const activeDraft = drafts.find((draft) => draft.selected);
-  const draftProject = activeDraft
-    ? ids.has(activeDraft.projectId ?? "")
-      ? (activeDraft.projectId ?? "")
-      : ""
-    : undefined;
-  useEffect(() => {
-    if (draftProject === undefined) return;
-    setCollapsed((current) => {
-      if (!current.includes(draftProject)) return current;
-      const next = current.filter((id) => id !== draftProject);
-      writeView(scope, collapsedKey, next);
-      return next;
-    });
-  }, [draftProject, scope]);
+  // Chats that wait on you lead a workspace that shows unreads first.
+  const ordered = (id: string, rows: readonly ChatListItem[]) =>
+    showsUnreadsFirst(workspaceSectionKey(id))
+      ? unreadsFirst(rows, waiting, (item) => item.id)
+      : rows;
   const projects = [
     ...groups.map((group) => ({
       ...group,
-      rows: chats.filter((item) => assignmentFor(item) === group.id),
+      rows: ordered(
+        group.id,
+        chats.filter((item) => assignmentFor(item) === group.id),
+      ),
     })),
     {
       id: "",
       name: "Chats",
-      rows: chats.filter((item) => !ids.has(assignmentFor(item) ?? "")),
+      rows: ordered(
+        "",
+        chats.filter((item) => !ids.has(assignmentFor(item) ?? "")),
+      ),
     },
-  ];
+  ].filter(
+    (project) =>
+      !workspaceComposition ||
+      workspaceComposition.sections.has(workspaceSectionKey(project.id)),
+  );
   // A collapse request takes effect after the editor closes. Keep its draft and
   // save owner mounted and reachable, including when a save needs recovery.
   const renamingProject = projects.find((project) =>
     project.rows.some((item) => item.id === renaming),
   )?.id;
-  const move = (id: string, projectId?: string) => {
+  const move = (id: string, projectId?: string) =>
+    place(id, () => preferences.assign(id, projectId));
+  const star = (id: string, starred: boolean) =>
+    place(
+      id,
+      () => preferences.setStar(id, starred),
+      // A favorite leaves Solo for the sidebar's Favorites row.
+      starred ? handoff?.muteRecovery.current?.focusPlacement : undefined,
+    );
+  const place = (
+    id: string,
+    operation: () => Promise<unknown>,
+    focusPlacement?: (id: string, saving: Promise<unknown>) => void,
+  ) => {
     const refusal = prepareSoloMove(session, id);
     if (refusal) {
       setProjectError(refusal);
       return;
     }
     setProjectError("");
-    const saving = preferences.assign(id, projectId);
-    toggle(projectId ?? "", true);
+    const saving = operation();
     hold([id]);
-    setRowFocus(id);
+    if (focusPlacement) focusPlacement(id, saving);
+    else setRowFocus(id);
     void saving.catch(() => {
       // A rollback remounts the original row. Do not steal focus if the user moved on.
       if (
@@ -355,6 +449,10 @@ export function SoloWorkspaces({
     );
   };
   const toggle = (id: string, open: boolean) => {
+    if (workspaceComposition) {
+      workspaceComposition.toggle(workspaceSectionKey(id), open);
+      return;
+    }
     const next = collapsed.filter((key) => key !== id);
     if (!open) next.push(id);
     setCollapsed(next);
@@ -449,18 +547,14 @@ export function SoloWorkspaces({
     !renaming && deleting !== projectId && canEditLifetime(session, channel);
   // Rows find their actions here when used, so their props stay stable.
   const actions: ChatEntryActions = {
-    share: (id, trigger) =>
-      setSharing({
-        id,
-        visit: currentVisit.current,
-        ...(trigger ? { trigger } : {}),
-      }),
-    convert: (id) => setConverting({ id, visit: currentVisit.current }),
+    share: (id) => setSharing({ id, visit: currentVisit() }),
+    convert: (id) => setConverting({ id, visit: currentVisit() }),
     move,
+    star,
     newWorkspace: (id) => setCreatingFor(chats.find((item) => item.id === id)),
     settings: (id) => {
       const item = chats.find((item) => item.id === id);
-      if (item) setChatSettings({ item, visit: currentVisit.current });
+      if (item) setChatSettings({ item, visit: currentVisit() });
     },
     rename: (id) => {
       const project = projects.find((project) =>
@@ -490,6 +584,15 @@ export function SoloWorkspaces({
       chats.some((item) => item.id === move.channelId),
     ) ?? [];
   const entries = visible.map((project) => {
+    const sharedFrame = !!workspaceComposition && !!project.id;
+    const projectKey = sharedFrame
+      ? workspaceSectionKey(project.id)
+      : DROP + project.id;
+    const groupIndex = workspaceComposition
+      ? order.indexOf(projectKey)
+      : groups.findIndex((group) => group.id === project.id);
+    const lastIndex = (workspaceComposition ? order.length : groups.length) - 1;
+    const reorderable = !!project.id && orderWritable;
     const open =
       !collapsed.includes(project.id) || renamingProject === project.id;
     const changeOpen = (open: boolean) =>
@@ -499,9 +602,19 @@ export function SoloWorkspaces({
       );
     const frame = (children: ReactNode) => (
       <DropProject
-        projectKey={DROP + project.id}
+        projectKey={projectKey}
+        shared={sharedFrame}
+        registerFrame={
+          project.id ? workspaceComposition?.registerFrame : undefined
+        }
+        groupIndex={groupIndex}
+        reorderable={reorderable}
+        disabled={
+          !preferences.writable || (!!workspaceComposition && !sharedFrame)
+        }
         key={project.id}
         className={`${styles.project} ${channelStyles.channelSection}`}
+        data-sidebar-card=""
         data-project={project.id ? "" : undefined}
         open={!collapsed.includes(project.id) || renamingProject === project.id}
         onOpenChange={(open) =>
@@ -519,17 +632,50 @@ export function SoloWorkspaces({
     );
     const header = (
       primary: ReactNode,
-      trailing?: ReactNode,
+      createAction?: ReactNode,
       actions?: ReactNode,
+      trailing?: WorkspaceHeaderTrailing,
     ) => (
       <ChatActionsMenu
         id={`project-${project.id}`}
         title={project.name}
         className={styles.workspaceHeader}
         enabled={!!project.id}
-        content={
+        independentControls={trailing?.hasInteractiveDecoration ?? false}
+        content={(menuAnchor) => (
           <>
             {actions}
+            {trailing?.metadata != null &&
+              typeof trailing.metadata !== "boolean" &&
+              project.id &&
+              workspaceComposition?.newAction(
+                project.id,
+                project.name,
+                menuAnchor,
+              )}
+            <MenuItem
+              disabled={!orderWritable || groupIndex <= 0}
+              onClick={() => moveProject(project.id, groupIndex - 1)}
+            >
+              <MenuIcon>
+                <ArrowUpIcon size={14} />
+              </MenuIcon>
+              Move up
+            </MenuItem>
+            <MenuItem
+              disabled={!orderWritable || groupIndex >= lastIndex}
+              onClick={() => moveProject(project.id, groupIndex + 1)}
+            >
+              <MenuIcon>
+                <ArrowDownIcon size={14} />
+              </MenuIcon>
+              Move down
+            </MenuItem>
+            <MarkAllReadItem
+              unread={session.unread}
+              channelIds={new Set(project.rows.map(({ id }) => id))}
+              notify={notify}
+            />
             <MenuItem onClick={() => setSettingsFor(project)}>
               Workspace settings
             </MenuItem>
@@ -559,29 +705,64 @@ export function SoloWorkspaces({
               Delete workspace
             </MenuItem>
           </>
-        }
+        )}
       >
         {(overflow) => (
           <NavigationSectionHeading
             disclosure
-            revealActions
+            revealActions={trailing ? "in-flow" : project.id ? "overlay" : true}
+            trailing={
+              trailing && {
+                metadata: trailing.metadata,
+                accessory: trailing.accessory != null &&
+                  typeof trailing.accessory !== "boolean" && (
+                    // Keep the accessory above the primary button's full-header hit area.
+                    <div
+                      className="relative flex shrink-0 items-center"
+                      data-solo-workspace-accessory=""
+                    >
+                      {trailing.accessory}
+                    </div>
+                  ),
+              }
+            }
             actions={
               <>
                 {overflow}
-                {trailing ??
-                  (onNew && (!compose || !project.id) && (
-                    <IconButton
-                      size="compact"
-                      aria-label={`New chat in ${project.name}`}
-                      title="New chat"
-                      icon={<PlusIcon size={15} strokeWidth={2.5} />}
-                      onClick={() => onNew(project.id || undefined)}
-                    />
-                  ))}
+                {createAction == null &&
+                  (trailing?.metadata == null ||
+                    typeof trailing.metadata === "boolean") && (
+                    <>
+                      {project.id &&
+                        workspaceComposition?.newAction(
+                          project.id,
+                          project.name,
+                        )}
+                      {onNew &&
+                        !workspaceComposition &&
+                        (!compose || !project.id) && (
+                          <IconButton
+                            size="compact"
+                            aria-label={`New chat in ${project.name}`}
+                            title="New chat"
+                            icon={<PlusIcon size={15} strokeWidth={2.5} />}
+                            onClick={() => onNew(project.id || undefined)}
+                          />
+                        )}
+                    </>
+                  )}
+                {createAction}
               </>
             }
           >
-            {primary}
+            <WorkspaceDragHandle
+              sectionKey={projectKey}
+              groupIndex={groupIndex}
+              reorderable={reorderable}
+              groupScope={sharedFrame ? "workspace" : undefined}
+            >
+              {primary}
+            </WorkspaceDragHandle>
           </NavigationSectionHeading>
         )}
       </ChatActionsMenu>
@@ -635,9 +816,11 @@ export function SoloWorkspaces({
                 id={item.id}
                 title={item.title}
                 pinned={item.pinned}
-                projectKey={DROP + project.id}
+                projectKey={projectKey}
+                movable={!dormantAssignments?.has(item.id)}
                 sectionKey={project.id}
                 channel={channel}
+                selected={openChat === item.id}
                 renameable={canRename(project.id, channel)}
                 lifecycle={!!handoff}
                 session={session}
@@ -683,7 +866,7 @@ export function SoloWorkspaces({
               <NavigationItem
                 variant="text"
                 data-solo-show-more-fold=""
-                label="Show less"
+                label="Show fewer"
                 aria-label={`Show fewer chats in ${project.name}`}
                 onClick={() => expand(project.id, 0)}
               />
@@ -752,7 +935,6 @@ export function SoloWorkspaces({
       name: project.name,
       open,
       toggle: changeOpen,
-      newChat: onNew ? () => onNew(project.id || undefined) : undefined,
       frame,
       header,
       panel,
@@ -768,6 +950,19 @@ export function SoloWorkspaces({
     for (const id of rowHosts.current.keys())
       if (!live.has(id)) rowHosts.current.delete(id);
   });
+  const composed = (
+    <>
+      {entries.map((entry) => entry.rows)}
+      {compose
+        ? compose({
+            chats: entries.find((entry) => !entry.id)?.ordinary,
+            chatList: entries.map((entry) => entry.chatList),
+            workspaces: entries,
+            ordinary: entries.map((entry) => entry.ordinary),
+          })
+        : entries.map((entry) => entry.ordinary)}
+    </>
+  );
   return (
     <>
       {(snapshot.status === "idle" || snapshot.status === "loading") && (
@@ -793,32 +988,85 @@ export function SoloWorkspaces({
           {readError.message}
         </p>
       )}
-      <ChannelSidebarDnd
-        writable={preferences.writable}
-        onMove={(id, key) => move(id, key.slice(DROP.length) || undefined)}
-        // Solo projects keep their saved order; only chats drag.
-        onReorder={() => {}}
-        overlay={(id) => {
-          const item = chats.find((item) => item.id === id);
-          return (
-            item && (
-              <div className={channelStyles.channelDragOverlay}>
-                <span>{item.title}</span>
-              </div>
-            )
-          );
-        }}
-      >
-        {entries.map((entry) => entry.rows)}
-        {compose
-          ? compose({
-              chats: entries.find((entry) => !entry.id)?.ordinary,
-              chatList: entries.map((entry) => entry.chatList),
-              workspaces: entries,
-              ordinary: entries.map((entry) => entry.ordinary),
-            })
-          : entries.map((entry) => entry.ordinary)}
-      </ChannelSidebarDnd>
+      {workspaceComposition ? (
+        composed
+      ) : (
+        <ChannelSidebarDnd
+          writable={preferences.writable}
+          onMove={(id, key) => move(id, key.slice(DROP.length) || undefined)}
+          onReorder={(key, over) => {
+            const id = key.slice(DROP.length);
+            const to = groups.findIndex((group) => DROP + group.id === over);
+            if (groups.some((group) => group.id === id) && to >= 0)
+              moveProject(id, to);
+          }}
+          overlay={(id, group) => {
+            if (group) {
+              const project = groups.find(
+                (project) => DROP + project.id === id,
+              );
+              return (
+                project && (
+                  <span className={channelStyles.sectionTitle}>
+                    {project.name}
+                  </span>
+                )
+              );
+            }
+            const item = chats.find((item) => item.id === id);
+            return (
+              item && (
+                <div className={channelStyles.channelDragOverlay}>
+                  <span>{item.title}</span>
+                </div>
+              )
+            );
+          }}
+        >
+          {composed}
+        </ChannelSidebarDnd>
+      )}
+      {snapshot.orderError && (
+        <div role="alert" className={styles.listMessage}>
+          <p>
+            Couldn’t save the move for{" "}
+            {groups.find(({ id }) => id === snapshot.orderError?.sectionId)
+              ?.name ?? "this workspace"}
+            . {snapshot.orderError.error}
+          </p>
+          <p>
+            The previous order is shown. A partial save may already exist on the
+            relay.
+          </p>
+          {!orderWritable && (
+            <p>
+              Refresh saved workspace preferences before retrying this move.
+            </p>
+          )}
+          <Button
+            disabled={!orderWritable}
+            onClick={() => {
+              const failed = preferences.snapshot().orderError;
+              if (failed) {
+                void preferences
+                  .reorderSections(failed.sectionId, failed.sectionIds)
+                  .catch(() => {});
+                setOrderFocus(failed.sectionId);
+              }
+            }}
+          >
+            Retry move
+          </Button>
+          <Button
+            onClick={() => {
+              setOrderFocus(snapshot.orderError?.sectionId);
+              preferences.dismissOrderError();
+            }}
+          >
+            Dismiss
+          </Button>
+        </div>
+      )}
       {converting && (
         <ConvertToChannel
           key={converting.id}
@@ -842,14 +1090,11 @@ export function SoloWorkspaces({
           navigator={navigationController}
           signal={sharing.visit}
           trigger={{
-            // Read on close: the mark is gone once the chat stops being shared.
+            // Read on close: focus returns to the row's current button.
             get current() {
-              return sharing.trigger?.isConnected &&
-                !sharing.trigger.closest("[inert]")
-                ? sharing.trigger
-                : document.querySelector<HTMLElement>(
-                    `[data-solo-menu-id="${sharing.id}"]:not([inert] *) button`,
-                  );
+              return document.querySelector<HTMLElement>(
+                `[data-solo-menu-id="${sharing.id}"]:not([inert] *) button`,
+              );
             },
           }}
           close={() => setSharing(undefined)}
@@ -910,23 +1155,18 @@ export function SoloWorkspaces({
         />
       )}
       {creatingFor && (
-        <NewWorkspaceDialog
+        <NewWorkspace
           key={creatingFor.id}
-          name={creatingFor.title}
+          session={session}
+          moveConversation
           close={() => setCreatingFor(undefined)}
-          create={(name) => {
+          create={(section) => {
             if (
               !preferences.writable ||
               prepareSoloMove(session, creatingFor.id)
             )
-              return false;
-            const id = crypto.randomUUID();
-            void preferences
-              .createAndAssign(creatingFor.id, { id, name })
-              .catch(() => {});
-            toggle(id, true);
-            setCreatingFor(undefined);
-            return true;
+              throw new Error("Workspaces are unavailable. Try again.");
+            return preferences.createAndAssign(creatingFor.id, section);
           }}
         />
       )}
@@ -969,9 +1209,10 @@ const DROP = "project:";
 
 /** A listed chat's actions, read when used so a row's props stay stable. */
 type ChatEntryActions = {
-  share(id: string, trigger?: HTMLElement): void;
+  share(id: string): void;
   convert(id: string): void;
   move(id: string, projectId?: string): void;
+  star(id: string, starred: boolean): void;
   newWorkspace(id: string): void;
   settings(id: string): void;
   rename(id: string): boolean;
@@ -986,8 +1227,10 @@ const SoloChatEntry = memo(function SoloChatEntry({
   title,
   pinned,
   projectKey,
+  movable,
   sectionKey,
   channel,
+  selected,
   renameable,
   lifecycle,
   session,
@@ -1001,8 +1244,10 @@ const SoloChatEntry = memo(function SoloChatEntry({
   title: string;
   pinned: boolean | undefined;
   projectKey: string;
+  movable: boolean;
   sectionKey: string;
   channel: ChannelSummary | undefined;
+  selected: boolean;
   renameable: boolean;
   lifecycle: boolean;
   session: RelaySession;
@@ -1013,17 +1258,16 @@ const SoloChatEntry = memo(function SoloChatEntry({
   onHiddenChange: (id: string, hidden: boolean) => () => void;
 }) {
   const rename = renameable ? () => actions.current.rename(id) : undefined;
+  const row = renderChat(
+    { id, title, ...(pinned === undefined ? {} : { pinned }) },
+    rename,
+    channel,
+  );
   const Default = (
     <ChatActionsMenu
       id={id}
       title={title}
-      indicator={
-        <ChatSharedMark
-          session={session}
-          channel={channel}
-          onOpen={(trigger) => actions.current.share(id, trigger)}
-        />
-      }
+      indicator={<ChatSharedMark session={session} channel={channel} />}
       className={styles.organizedRow}
       content={
         channel && (
@@ -1035,6 +1279,7 @@ const SoloChatEntry = memo(function SoloChatEntry({
               onShare={() => actions.current.share(id)}
               onConvert={() => actions.current.convert(id)}
               onMove={(projectId) => actions.current.move(id, projectId)}
+              onStar={(starred) => actions.current.star(id, starred)}
               onNewWorkspace={() => actions.current.newWorkspace(id)}
               onSettings={() => actions.current.settings(id)}
               onRename={rename && (() => void rename())}
@@ -1049,13 +1294,13 @@ const SoloChatEntry = memo(function SoloChatEntry({
         )
       }
     >
-      <DraggableChannel channelId={id} sectionKey={projectKey}>
-        {renderChat(
-          { id, title, ...(pinned === undefined ? {} : { pinned }) },
-          rename,
-          channel,
-        )}
-      </DraggableChannel>
+      {movable ? (
+        <DraggableChannel channelId={id} sectionKey={projectKey} rowKind="solo">
+          {row}
+        </DraggableChannel>
+      ) : (
+        row
+      )}
     </ChatActionsMenu>
   );
   return channel && sidebarRows.some((entry) => entry.render) ? (
@@ -1063,6 +1308,7 @@ const SoloChatEntry = memo(function SoloChatEntry({
       session={session}
       channel={channel}
       sectionKey={sectionKey}
+      selected={selected}
       entries={sidebarRows}
       onHiddenChange={onHiddenChange}
     >
@@ -1077,6 +1323,7 @@ function ContributedSoloRow({
   session,
   channel,
   sectionKey,
+  selected,
   entries,
   children,
   onHiddenChange,
@@ -1084,6 +1331,7 @@ function ContributedSoloRow({
   session: RelaySession;
   channel: ChannelSummary;
   sectionKey: string;
+  selected: boolean;
   entries: readonly RegisteredSidebarRows[];
   children: ReactElement;
   onHiddenChange: (id: string, hidden: boolean) => () => void;
@@ -1102,8 +1350,8 @@ function ContributedSoloRow({
   );
   const unread = useSyncExternalStore(subscribe, snapshot, snapshot);
   const row = useMemo(
-    () => sidebarRow(channel, sectionKey, unread),
-    [channel, sectionKey, unread],
+    () => sidebarRow(channel, sectionKey, unread, selected),
+    [channel, sectionKey, unread, selected],
   );
   return (
     <SidebarRowRenderer
@@ -1119,22 +1367,77 @@ function ContributedSoloRow({
 /** A drop reports only its destination, so it saves exactly like Move to. */
 function DropProject({
   projectKey,
+  shared,
+  registerFrame,
+  groupIndex,
+  reorderable,
+  disabled,
   ...props
-}: ComponentProps<typeof Collapsible.Root> & { projectKey: string }) {
-  const { setNodeRef, isOver, active } = useDroppable({ id: projectKey });
+}: ComponentProps<typeof Collapsible.Root> & {
+  projectKey: string;
+  shared: boolean;
+  registerFrame?: WorkspaceSidebarComposition["registerFrame"] | undefined;
+  groupIndex: number;
+  reorderable: boolean;
+  disabled: boolean;
+}) {
+  useLayoutEffect(
+    () => registerFrame?.(projectKey),
+    [projectKey, registerFrame],
+  );
+  const { setNodeRef, isOver, active } = useDroppable({
+    id: projectKey,
+    data: {
+      group: reorderable,
+      groupIndex,
+      groupScope: shared ? "workspace" : undefined,
+      accepts: shared ? sidebarDropRowKinds(projectKey) : undefined,
+    },
+    disabled,
+    resizeObserverConfig: { updateMeasurementsFor: [] },
+  });
+  const group = !!active?.data.current?.group;
   return (
     <Collapsible.Root
       {...props}
+      data-sidebar-section={shared ? projectKey : undefined}
       ref={setNodeRef}
       data-drop-target={
-        (isOver && active?.data.current?.sectionKey !== projectKey) || undefined
+        (!group && isOver && active?.data.current?.sectionKey !== projectKey) ||
+        undefined
       }
+      data-drop-edge={
+        group && isOver && active?.id !== projectKey
+          ? active?.data.current?.groupIndex < groupIndex
+            ? "after"
+            : "before"
+          : undefined
+      }
+      data-section-dragging={(group && active?.id === projectKey) || undefined}
     />
   );
 }
 
+function WorkspaceDragHandle({
+  children,
+  ...options
+}: {
+  children: ReactNode;
+  sectionKey: string;
+  groupIndex: number;
+  reorderable: boolean;
+  groupScope?: string | undefined;
+}) {
+  const drag = useSidebarSectionDrag(options);
+  // Preserve the heading recipe's direct trigger and the composed workspace's
+  // existing label/disclosure layout. Actions stay outside this handle.
+  return drag.handle && isValidElement<ComponentProps<"div">>(children)
+    ? cloneElement(children, { ref: drag.handle.ref, ...drag.handle.listeners })
+    : children;
+}
+
 /** Both entry points use one action list; right-click never selects the row. */
-export function ChatActionsMenu({
+function ChatActionsMenu({
   id,
   title,
   className,
@@ -1142,6 +1445,7 @@ export function ChatActionsMenu({
   content,
   indicator,
   enabled = true,
+  independentControls = false,
 }: {
   id: string;
   title: string;
@@ -1149,22 +1453,26 @@ export function ChatActionsMenu({
   /** A function places the overflow action itself, such as in a heading's
    * actions; otherwise it follows the children. */
   children: ReactNode | ((overflow: ReactNode) => ReactNode);
-  content: ReactNode;
+  content:
+    | ReactNode
+    | ((trigger: RefObject<HTMLButtonElement | null>) => ReactNode);
   indicator?: ReactNode;
   enabled?: boolean;
+  independentControls?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [anchor, setAnchor] = useState<HTMLElement>();
-  const restoreFocus = () => {
-    const row = document.querySelector(
-      `[data-solo-menu-id="${id}"]:not([inert] *)`,
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menuContent =
+    typeof content === "function" ? content(trigger) : content;
+  // React bubbles events from portalled content through this trigger.
+  const ownsContextTarget = ({ target, currentTarget }: SyntheticEvent) =>
+    target instanceof Element &&
+    currentTarget.contains(target) &&
+    !target.closest(
+      "[data-solo-workspace-accessory], [data-solo-leading-action]",
     );
-    return (
-      row?.querySelector<HTMLElement>("[data-solo-destination-id]") ??
-      row?.querySelector<HTMLElement>("button") ??
-      false
-    );
-  };
+  const restoreFocus = () => soloMenuFocusTarget(id) ?? false;
   if (!enabled)
     return (
       <div className={className} data-solo-menu-id={id}>
@@ -1174,6 +1482,7 @@ export function ChatActionsMenu({
   const overflow = (
     <MenuRoot>
       <MenuTrigger
+        ref={trigger}
         render={(props) => (
           <IconButton
             {...props}
@@ -1190,10 +1499,11 @@ export function ChatActionsMenu({
       />
       <MenuPopup
         aria-label={`Actions for ${title}`}
-        align="end"
+        side="right"
+        align="start"
         finalFocus={restoreFocus}
       >
-        {content}
+        {menuContent}
       </MenuPopup>
     </MenuRoot>
   );
@@ -1207,7 +1517,16 @@ export function ChatActionsMenu({
     >
       <ContextMenuTrigger
         render={<div className={className} data-solo-menu-id={id} />}
+        onContextMenu={(event) => {
+          if (independentControls && !ownsContextTarget(event))
+            event.preventBaseUIHandler();
+        }}
+        onTouchStart={(event) => {
+          if (independentControls && !ownsContextTarget(event))
+            event.preventBaseUIHandler();
+        }}
         onKeyDown={(event) => {
+          if (independentControls && !ownsContextTarget(event)) return;
           if (
             event.key === "ContextMenu" ||
             (event.shiftKey && event.key === "F10")
@@ -1234,7 +1553,7 @@ export function ChatActionsMenu({
         anchor={anchor}
         finalFocus={restoreFocus}
       >
-        {content}
+        {menuContent}
       </MenuPopup>
     </ContextMenuRoot>
   );

@@ -7,6 +7,10 @@ import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools";
 import { relayBrokerPlugin } from "../../browser-host/relay-broker.mjs";
 import { brokerSocket } from "../broker-socket.mjs";
 import { fixtureAliases, fixtureRelayUrl } from "../relay-config.ts";
+import {
+  gripTipKey,
+  sidebarTourKey,
+} from "../../src/bundled/channels/seen-keys.ts";
 import { buildApp } from "./build.mjs";
 import { watchPageErrors } from "./page-errors.mjs";
 
@@ -21,6 +25,9 @@ const test = base.extend({
   pairingFixture: [false, { scope: "worker" }],
   localAgentActivity: [false, { scope: "worker" }],
   startupFailureFixture: [false, { scope: "worker" }],
+  diagnostics: [false, { scope: "worker" }],
+  installOnlyRecommendations: [[], { scope: "worker" }],
+  relayPolicy: [undefined, { scope: "worker" }],
   compiledApp: [buildApp, { scope: "worker" }],
   directorySize: [35, { option: true }],
   app: async ({ compiledApp, page, context, directorySize }, use) => {
@@ -222,7 +229,7 @@ const test = base.extend({
     await context.routeWebSocket("**/*", (socket) => socket.close());
     const errors = watchPageErrors(page);
     await page.addInitScript(
-      ({ viewer }) => {
+      ({ viewer, seenKeys }) => {
         if (!localStorage.getItem("buzzodz.plugins.v1"))
           localStorage.setItem(
             "buzzodz.plugins.v1",
@@ -238,12 +245,16 @@ const test = base.extend({
               selected: "primary",
             }),
           );
+        // An existing viewer: keep the sidebar tour and grip tip away, as the
+        // shared fixture does.
+        for (const seen of seenKeys)
+          localStorage.setItem(`buzz.seen.v1:${viewer}:${seen}`, "1");
         window.removalSounds = 0;
         HTMLMediaElement.prototype.play = async function () {
           if (this.src.includes("plop.m4a")) window.removalSounds++;
         };
       },
-      { viewer },
+      { viewer, seenKeys: [sidebarTourKey, gripTipKey] },
     );
     try {
       await use({
@@ -339,7 +350,8 @@ async function open(page, app) {
 test("empty compose, keyboard selection, pagination, removal effects, retry, then confirmed normal timeline", async ({
   page,
   app,
-}, info) => {
+}) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
   app.holdPeople();
   app.holdBackground();
   await open(page, app);
@@ -366,7 +378,6 @@ test("empty compose, keyboard selection, pagination, removal effects, retry, the
       ),
     )
     .toContain("peopleShimmer");
-  await page.screenshot({ path: info.outputPath("new-message-loading.png") });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await expect
     .poll(() =>
@@ -443,7 +454,6 @@ test("empty compose, keyboard selection, pagination, removal effects, retry, the
     await expect(tool).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   }
   await expect(page.locator("[data-message-id]")).toHaveCount(0);
-  await page.screenshot({ path: info.outputPath("new-message-empty.png") });
   const loadedPeople = await page
     .getByRole("option")
     .evaluateAll((rows) =>
@@ -536,9 +546,6 @@ test("empty compose, keyboard selection, pagination, removal effects, retry, the
   await expect
     .poll(() => picker.evaluate((element) => element.scrollHeight))
     .toBe(336);
-  await page.screenshot({
-    path: info.outputPath("new-message-short-results.png"),
-  });
   await input.fill("Person");
   await expect(page.getByRole("option").first()).toHaveAttribute(
     "aria-setsize",
@@ -562,9 +569,6 @@ test("empty compose, keyboard selection, pagination, removal effects, retry, the
   await expect
     .poll(() => picker.evaluate((element) => element.clientHeight))
     .toBe(48);
-  await page.screenshot({
-    path: info.outputPath("new-message-one-result.png"),
-  });
   // The reopened picker searches the relay again behind the local match.
   await expect
     .poll(() => app.reads.filter((filter) => filter.search).length)
@@ -579,9 +583,6 @@ test("empty compose, keyboard selection, pagination, removal effects, retry, the
     page.getByRole("button", { name: "Remove Avery Chen" }),
   ).toBeVisible();
   await page.getByRole("option", { name: "Person 03", exact: true }).click();
-  await page.screenshot({
-    path: info.outputPath("new-message-recipients.png"),
-  });
   // Record the short-lived effect before input. The browser can complete its
   // entire animation while Playwright is waiting for the audio assertion.
   const removal = await page.evaluateHandle(() => {
@@ -726,7 +727,6 @@ test("empty compose, keyboard selection, pagination, removal effects, retry, the
   await expect(
     page.getByRole("textbox", { name: "Message #Avery Chen" }),
   ).toBeVisible();
-  await page.screenshot({ path: info.outputPath("new-message-delivered.png") });
   // Give this DM a real above-bottom reading position. A short timeline masks
   // a lost setSent -> select handoff when New message resolves the selected DM.
   const dmInput = page.getByRole("textbox", { name: "Message #Avery Chen" });
@@ -793,7 +793,7 @@ test("empty compose, keyboard selection, pagination, removal effects, retry, the
   expect(app.errors.unexplained()).toEqual([]);
 });
 
-test("profile Message opens a fresh DM and restores a hidden one", async ({
+test("profile Message drafts a new DM and restores a hidden one", async ({
   page,
   app,
 }) => {
@@ -817,14 +817,43 @@ test("profile Message opens a fresh DM and restores a hidden one", async ({
       .locator("[data-message-id]", { hasText: "Hello from Avery" })
       .getByRole("button", { name: "View Avery Chen profile" })
       .click();
-    const profile = page.getByRole("complementary", {
-      name: "Profile",
-      exact: true,
-    });
+    // Inline, the default, opens the profile as a sheet over the channel.
+    const profile = page.getByRole("dialog", { name: "Profile", exact: true });
     await profile.getByRole("button", { name: "Message", exact: true }).click();
   };
   await expect(sidebarDm).toHaveCount(0);
+  // Without a DM, Message drafts one: Avery sees nothing until a send.
   await openProfileMessage();
+  await expect(
+    page.getByRole("region", { name: "New message", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Remove Avery Chen" }),
+  ).toBeVisible();
+  await expect(sidebarDm).toHaveCount(0);
+  expect(app.commands).toHaveLength(0);
+  // Back to the draft keeps a recipient chosen since, not the person it was
+  // opened from.
+  await page.getByRole("button", { name: "Remove Avery Chen" }).click();
+  await page.getByRole("option", { name: "Person 03", exact: true }).click();
+  // A written draft makes the visit a Back stop.
+  await page
+    .getByRole("textbox", { name: "Message Person 03", exact: true })
+    .fill("Hi Avery");
+  await general.click();
+  await page.goBack();
+  await expect(
+    page.getByRole("button", { name: "Remove Person 03" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Remove Avery Chen" }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "Remove Person 03" }).click();
+  await page.getByRole("option", { name: "Avery Chen", exact: true }).click();
+  await expect(
+    page.getByRole("textbox", { name: "Message Avery Chen", exact: true }),
+  ).toHaveText("Hi Avery");
+  await page.getByRole("button", { name: "Send message", exact: true }).click();
   await expect(sidebarDm).toBeVisible();
   await expect(
     page.getByRole("textbox", { name: "Message #Avery Chen" }),

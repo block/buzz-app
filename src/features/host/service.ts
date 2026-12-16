@@ -1,9 +1,65 @@
+import { runtimePerformance } from "../developer/runtime-performance";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { Service, type Context } from "@deepseek-ai/cordis";
 import type {} from "../../plugins/api";
+import type { Inherited } from "../agents/gateway/forwarding";
+import { writeClipboardText } from "../../shared/clipboard";
 import { nativeIdentityEnabled } from "../identity/service";
 import type { SoloRegionBinding } from "../channel-navigation/solo-navigation-contract";
 import { repositoryFolders } from "../communities/repositories";
+import { createElement, type ReactElement } from "react";
+import {
+  declaredCredential,
+  savedCredentials,
+  type SecretStatus,
+} from "./secrets";
+import { PluginSecretEntryButton } from "./CredentialEntryButton";
+import { communityDestination } from "../communities/destination";
+import type { CommunityReader } from "../communities/service";
+import { isBundledOwner } from "../../plugins/provenance";
+
+export type HostListedFile = Readonly<{ path: string; mtimeMs: number }>;
+export type HostFileStat = Readonly<{
+  size: number;
+  mtimeMs: number;
+  ctimeMs: number;
+  fileId: string;
+}>;
+export type HostCopyOptions = Readonly<{
+  keepMtime?: boolean;
+  noClobber?: boolean;
+  ensureTrailingNewline?: boolean;
+  replaceLink?: boolean;
+  followFrom?: boolean;
+  unchanged?: Readonly<{ size: number; mtimeMs: number }>;
+}>;
+export type HostPlatform = Readonly<{ os: string; arch: string }>;
+
+/** Versions of a managed process. `install` streams `url` (an https origin
+ * the manifest declares) into its version folder, checking `sha256`; `use`
+ * makes a version current under `lock` and prunes all but it, the previous,
+ * newer ones, `keep` and pinned artifacts; a held `lock` ends with the page
+ * or the plugin. */
+export type HostManaged = Readonly<{
+  install(
+    processId: string,
+    release: Readonly<{
+      version: string;
+      url: string;
+      sha256: string;
+      archive?: "tar.gz";
+    }>,
+  ): Promise<"installed" | "already-installed">;
+  current(processId: string): Promise<string | null>;
+  use(
+    processId: string,
+    version: string,
+    options: Readonly<{ keep: readonly string[]; lock: string }>,
+  ): Promise<
+    Readonly<{ previous: string | null; pruned: string[]; skipped: string[] }>
+  >;
+  lock(processId: string, lock: string): Promise<() => Promise<void>>;
+}>;
 
 export type HostRequest = Readonly<{
   url: string;
@@ -12,6 +68,9 @@ export type HostRequest = Readonly<{
   body?: string;
   /** Native deadline in milliseconds, 1–180000. Defaults to 30000. */
   timeoutMs?: number;
+  /** A credential slot this plugin declares. Buzz adds the saved value to the
+   * request natively and removes its echoes from the response. */
+  secretSlot?: string;
 }>;
 /** A multipart POST of one local `.tar.gz` file in the home directory, with
  * text fields beside it, to an origin the plugin declares. */
@@ -41,6 +100,35 @@ export type HostByteUpload = Readonly<{
   /** At most 16 text fields, safe names, each value at most 8192 UTF-8 bytes. */
   fields?: Readonly<Record<string, string>>;
 }>;
+/** A credential the manifest declares: whether one is saved, and ways for
+ * the user to enter or remove it. A plugin never reads or sets the value. */
+export type HostSecrets = Readonly<{
+  /** A failure to find out rejects; it never reports "missing". */
+  status(slot: string): Promise<SecretStatus>;
+  /** Shows the slot in this plugin's Settings, where the user can set it. */
+  openSettings(slot: string): Promise<void>;
+  /** A host button that opens Buzz's own form for this slot when the user
+   * activates it, then reports how that form ended. */
+  entryButton(
+    slot: string,
+    options: HostSecretEntryButtonOptions,
+  ): ReactElement;
+  /** Removes the saved credential for this slot only. */
+  clear(slot: string): Promise<void>;
+}>;
+/** "saved" means stored, not that the provider accepts it. An error is
+ * never a cancellation, and may follow a save. */
+export type HostSecretEntryResult =
+  | Readonly<{ outcome: "saved" | "cancelled" }>
+  | Readonly<{ outcome: "error"; error: Error }>;
+export type HostSecretEntryButtonOptions = Readonly<{
+  label: string;
+  disabled?: boolean;
+  /** Called once per form the button opens, while the plugin and this
+   * button still stand for its slot. */
+  onResult(result: HostSecretEntryResult): void;
+}>;
+export type { SecretStatus };
 export type HostResponse = Readonly<{
   status: number;
   headers: Readonly<Record<string, string>>;
@@ -60,6 +148,18 @@ export type HostByteRequest = Readonly<{
   timeoutMs?: number;
 }>;
 export type HostByteResponse = Readonly<{
+  status: number;
+  headers: Readonly<Record<string, string>>;
+  body: Uint8Array;
+}>;
+/** Raw byte POST to an exact declared HTTPS origin. Desktop only. */
+export type HostBytePostRequest = Readonly<{
+  url: string;
+  headers?: Readonly<Record<string, string>>;
+  /** 1–180000 milliseconds; defaults to 30000. */
+  timeoutMs?: number;
+}>;
+export type HostBytePostResponse = Readonly<{
   status: number;
   headers: Readonly<Record<string, string>>;
   body: Uint8Array;
@@ -87,6 +187,8 @@ export type HostSavedBytes = Readonly<{
   sha256: string;
   /** Host wall-clock Unix milliseconds, not a deletion timer. */
   expiresAt: number;
+  /** Native recorded process-local, same-human-owner consent; not a deletion receipt. */
+  releaseAfterSend?: true;
 }>;
 /** Reusable NIP-OA proof for one agent key; preparing it does not submit it. */
 export type NipOaAuthorization = readonly [
@@ -118,10 +220,21 @@ export type HostProcessOptions = Readonly<{
   /** Set by agent protection: the agent a protected engine is launched for.
    * Native checks that the agent's saved protection names this plugin. */
   protectedAgent?: Readonly<{ pubkey: string; relay: string }>;
-  /** Secrets native code holds, set in its environment after `env`; one that
-   * is not saved is left unset. Each is only for the processes it belongs
-   * to: `anthropic-api-key` (`ANTHROPIC_API_KEY`) for Buzz's Claude. */
-  secrets?: readonly "anthropic-api-key"[];
+  /** Secrets native code holds; one that is not saved is left unset. Each is
+   * only for the processes it belongs to: `anthropic-api-key`
+   * (`ANTHROPIC_API_KEY`) for Buzz's Claude, set after `env`, and `agent-env`,
+   * the environment variables saved for every local agent, then those of the
+   * local agent `envAgent`, set before `env` so the harness's own win. */
+  secrets?: readonly ("anthropic-api-key" | "agent-env")[];
+  /** The local agent (pubkey) whose own environment variables `agent-env`
+   * adds. Native checks it is a local, unprotected agent here. */
+  envAgent?: string;
+  /** The version of a managed process to run; required for one, refused for
+   * any other. A version that is not installed fails with `not-installed`. */
+  version?: string;
+  /** The MCP slots of `envAgent` whose values `agent-env` adds: those of the
+   * servers the process starts itself, as 16 upper-case hex digits. */
+  mcpSlots?: readonly string[];
   onStdout?(data: string): void;
   onStderr?(data: string): void;
 }>;
@@ -194,6 +307,51 @@ type McpEvent =
  * This permits token reuse after initialization. The handler must bind identity
  * itself and grant every client the same authority. Defaults to false. */
 export type HostMcpOptions = Readonly<{ sharedSession?: boolean }>;
+/** What a rejected gateway call carries. A call rejects on a non-2xx answer,
+ * a 2xx that isn't a JSON object, a redirect, a sign-in or proxy page, or a
+ * local failure. `status` and the gateway's `error` code are `null` when the
+ * gateway never answered with one. `current` is the gateway's revision when it
+ * reports one, as a `stale_revision` conflict does. A write was refused only
+ * when `status` is a 4xx and `code` is set. Any other rejection may have been
+ * applied, so retry it with the same `operation_id` and revision. A delete has
+ * no `operation_id` and a repeat delete returns 404, so after an uncertain
+ * delete, a 404 or the webhook's absence from `listIntegrations` means it's
+ * gone. */
+export type WebhookGatewayError = Error &
+  Readonly<{
+    status: number | null;
+    code: string | null;
+    current: number | null;
+  }>;
+export interface WebhookGatewayHost {
+  /** Gateway management origin from `relay`'s NIP-11 `webhook_gateway_api`, or null. */
+  discover(relay: string): Promise<string | null>;
+  /** Create a webhook and return its gateway-assigned ID and delivery URL. */
+  createIntegration(
+    relay: string,
+    body: Record<string, unknown>,
+  ): Promise<Record<string, unknown>>;
+  /** Update the integration at the given ID. */
+  putIntegration(
+    relay: string,
+    integrationId: string,
+    body: Record<string, unknown>,
+  ): Promise<Record<string, unknown>>;
+  /** Set or rotate the provider signing secret of the integration at the given ID. */
+  putIntegrationSecret(
+    relay: string,
+    integrationId: string,
+    body: Record<string, unknown>,
+  ): Promise<Record<string, unknown>>;
+  listIntegrations(
+    relay: string,
+    after?: string,
+  ): Promise<Record<string, unknown>>;
+  deleteIntegration(
+    relay: string,
+    integrationId: string,
+  ): Promise<Record<string, unknown>>;
+}
 export type HostRepositoryFolder = Readonly<{
   name: string;
   path: string;
@@ -223,6 +381,54 @@ export interface Host {
     path: string,
     options?: Readonly<{ cwd?: string }>,
   ) => Promise<Uint8Array>;
+  /** Files under `dir`, at any depth, whose names end in `suffix`, with
+   * their modification times; links are not followed. `host.files`. */
+  listFiles?: (
+    dir: string,
+    options: Readonly<{ suffix: string }>,
+  ) => Promise<readonly HostListedFile[]>;
+  /** A file's size, times and identity (which changes when the file is
+   * replaced). `host.files`. */
+  stat?: (path: string) => Promise<HostFileStat>;
+  /** Bytes `start` to `end` of a file, at most 32 MiB, with its size measured
+   * after the read. `host.files`. */
+  readFilePage?: (
+    path: string,
+    start: number,
+    end: number,
+  ) => Promise<Readonly<{ bytes: Uint8Array; size: number }>>;
+  /** The names directly in the folder `dir`, which must not be a link.
+   * `host.files`. */
+  listEntries?: (dir: string) => Promise<readonly string[]>;
+  /** What the link at `path` names, or `null` when it is not a link.
+   * `host.files`. */
+  readLink?: (path: string) => Promise<string | null>;
+  /** The folder the variable `name` names in the environment the declared
+   * process would start with, when that is an absolute path, for a name in its `managed.envFolders`; bundled plugins only. */
+  envFolder?: (processId: string, name: string) => Promise<string | null>;
+  /** Buzz's private folder `name` beside its data, created only the user can
+   * open; refuses one that is a link. `host.files`. */
+  privateFolder?: (name: string) => Promise<string>;
+  /** Whether `name`, one the manifest lists in the process's
+   * `managed.envPresence`, is set in the environment it would start with,
+   * `envAgent`'s list included. Never the value. */
+  envPresent?: (
+    processId: string,
+    name: string,
+    options?: Readonly<{ envAgent?: string }>,
+  ) => Promise<boolean>;
+  /** NO_PROXY and no_proxy, empty where unset, as the process would start
+   * with them, and whether it would start with a proxy, whose value (it may
+   * hold a password) is never read. */
+  proxyEnvironment?: (
+    processId: string,
+    options?: Readonly<{ envAgent?: string }>,
+  ) => Promise<Inherited>;
+  /** The host's OS and processor, as Rust names them (`macos`, `aarch64`). */
+  platform?: () => Promise<HostPlatform>;
+  /** Buzz's own copies of a manifest `managed` process: one folder per
+   * version under the OS data folder. Desktop only. */
+  managed?: HostManaged;
   /** `path`, absolute or `~/…`, as an absolute directory without symbolic
    * links, created if missing, for a plugin whose manifest declares
    * `host.files`. With `create: false`, a missing path or one that is not a
@@ -231,6 +437,8 @@ export interface Host {
     path: string,
     options?: Readonly<{ create?: boolean }>,
   ) => Promise<string>;
+  /** Bundled desktop harnesses can distinguish absence from a failed check. */
+  probeDirectory?: (path: string) => Promise<string | null>;
   /** The immediate folders, sorted by name, of the repositories folder that
    * `binding`'s community and account configured, for a plugin whose manifest
    * declares `host.files`. Never creates it or follows a linked child. Rejects
@@ -240,6 +448,8 @@ export interface Host {
     signal: AbortSignal,
   ) => Promise<readonly HostRepositoryFolder[]>;
   request(input: HostRequest): Promise<HostResponse>;
+  /** Saved credentials for the slots in `host.secrets`. Desktop only. */
+  secrets?: HostSecrets;
   /** POST-only, desktop and compatible native host required. A repeated call
    * authority rejects with unknown outcome, never resubmits or caches success.
    * Blocks IPC-fallback resends only, not fresh calls or upstream retries.
@@ -257,6 +467,11 @@ export interface Host {
   ) => Promise<HostResponse>;
   /** No automatic replay protection or text/array fallback. */
   requestBytes?: (input: HostByteRequest) => Promise<HostByteResponse>;
+  /** POST raw bytes to an exact declared HTTPS origin; returns raw response bytes. Desktop only. */
+  postBytes?: (
+    bytes: Uint8Array,
+    input: HostBytePostRequest,
+  ) => Promise<HostBytePostResponse>;
   /** One GET for a public HTTPS page, for a plugin whose manifest declares
    * `host.publicPages`. No cookies and no redirects followed. Desktop only. */
   readPage?: (
@@ -264,10 +479,16 @@ export interface Host {
     options?: Readonly<{ timeoutMs?: number }>,
   ) => Promise<HostPage>;
   /** Requires host.managedFiles, not host.files. Keep bytes immutable through
-   * hashing/save. An ambiguous failure must not be automatically retried. */
+   * hashing/save. An ambiguous failure must not be automatically retried.
+   * releaseAfterSend defaults off. True requires compatible native acknowledgement
+   * and may refuse if native identity is unavailable/busy at commit. After the
+   * same human Nostr owner's confirmed attachment post, native makes one bounded
+   * best-effort release attempt. Consent is not durable or cross-process.
+   * Cleanup may never happen automatically; expiry only makes a file eligible for removal during a later save.
+   * Owner deletion, expiry sweeping, erasure and disk loss remain independent. */
   saveBytes?: (
     bytes: Uint8Array,
-    input: Readonly<{ sha256: string }>,
+    input: Readonly<{ sha256: string; releaseAfterSend?: boolean }>,
   ) => Promise<HostSavedBytes>;
   /** Removes this plugin's own managed file. Await attachment sends first;
    * Conservatively refuses app-wide while any plugin's host.readFile call or
@@ -279,7 +500,46 @@ export interface Host {
     agentPubkey: string,
     signal?: AbortSignal,
   ) => Promise<NipOaAuthorization>;
+  /** Copies plain text as Buzz itself does: natively on macOS, where WebKit
+   * often rejects `navigator.clipboard` writes. Needs no manifest grant. */
+  writeClipboardText?: (text: string) => Promise<void>;
+  /** Present only on desktop, for a plugin whose manifest declares
+   * `host.webhookGateway`. `relay` names one of the user's communities by its
+   * `wss://` or `https://` origin; any other is refused here before a
+   * request, though the native command itself accepts any relay.
+   * Every call re-reads the gateway from its relay info and signs as the
+   * signed-in user. */
+  readonly webhookGateway?: WebhookGatewayHost | undefined;
 }
+
+/** File writes only bundled plugins get, through {@link bundledFileWrites};
+ * no write follows a link. Kept off `Host`, so installed plugins never see
+ * them. */
+export type HostFileWrites = Readonly<{
+  /** Writes `bytes` to `path`, replacing it whole through a temp file beside
+   * it, at most 4 MiB. Refuses a link at `path` or any folder above it, as
+   * every write does. `host.fileWrites`, bundled plugins only. */
+  writeFile: (path: string, bytes: Uint8Array) => Promise<void>;
+  /** Copies `from` to `to`: `keepMtime` gives it `from`'s time,
+   * `ensureTrailingNewline` finishes an unfinished last line, and `noClobber`
+   * adds it only when nothing is at `to`, resolving `false` if something was,
+   * `replaceLink` replaces a link at `to` without following it, and
+   * `followFrom` reads a link at `from` as the file it names.
+   * `host.fileWrites`, bundled plugins only. */
+  copyFile: (
+    from: string,
+    to: string,
+    options?: HostCopyOptions,
+  ) => Promise<boolean>;
+  /** Removes a file; a missing one is fine. `host.fileWrites`, bundled plugins only. */
+  removeFile: (path: string) => Promise<void>;
+  /** Deletes a whole private folder, or anything in one; a link goes, never
+   * what it names. `host.fileWrites`, bundled plugins only. */
+  deletePrivate: (path: string) => Promise<void>;
+  /** Links `path` to `target` unless something is there: a symlink, or on
+   * Windows a junction, for folders only. `host.fileWrites`, bundled plugins only. */
+  link: (target: string, path: string) => Promise<void>;
+}>;
 
 declare module "@deepseek-ai/cordis" {
   interface Context {
@@ -360,13 +620,73 @@ const callContexts = new WeakMap<
   }
 >();
 
-export class HostService extends Service implements Host {
+export class HostService extends Service implements Host, HostFileWrites {
   constructor(context: Context) {
     super(context, "host");
   }
 
   prepareRemoteAgentAuthorization(agentPubkey: string, signal?: AbortSignal) {
     return prepareRemoteAgentAuthorization(agentPubkey, signal);
+  }
+
+  writeClipboardText(text: string) {
+    return writeClipboardText(text);
+  }
+
+  get webhookGateway(): WebhookGatewayHost | undefined {
+    const owner = this.ctx.pluginOwner;
+    if (!owner?.webhookGateway || !isTauri()) return undefined;
+    const reader = this.ctx.communityReader;
+    const call = <T>(
+      command: string,
+      { relay, ...args }: { relay: string } & Record<string, unknown>,
+    ) => {
+      const community = joinedCommunity(reader, relay);
+      if (!community)
+        return Promise.reject(
+          Object.assign(new Error("Not one of your communities"), {
+            status: null,
+            code: null,
+            current: null,
+          }),
+        );
+      return invoke<T>(command, {
+        id: owner.id,
+        revision: owner.revision,
+        relay: community,
+        ...args,
+      }).catch(gatewayFailure);
+    };
+    return {
+      discover: (relay) =>
+        call<string | null>("webhook_gateway_discover", { relay }),
+      createIntegration: (relay, body) =>
+        call<Record<string, unknown>>("webhook_gateway_create_integration", {
+          relay,
+          body,
+        }),
+      putIntegration: (relay, integrationId, body) =>
+        call<Record<string, unknown>>("webhook_gateway_put_integration", {
+          relay,
+          integrationId,
+          body,
+        }),
+      putIntegrationSecret: (relay, integrationId, body) =>
+        call<Record<string, unknown>>(
+          "webhook_gateway_put_integration_secret",
+          { relay, integrationId, body },
+        ),
+      listIntegrations: (relay, after) =>
+        call<Record<string, unknown>>("webhook_gateway_list_integrations", {
+          relay,
+          after,
+        }),
+      deleteIntegration: (relay, integrationId) =>
+        call<Record<string, unknown>>("webhook_gateway_delete_integration", {
+          relay,
+          integrationId,
+        }),
+    };
   }
 
   async runCommand(id: string, input?: string): Promise<string | null> {
@@ -419,6 +739,9 @@ export class HostService extends Service implements Host {
       agentCredential: options.agentCredential ?? false,
       protectedAgent: options.protectedAgent ?? null,
       ...(options.secrets?.length && { secrets: options.secrets }),
+      ...(options.envAgent && { envAgent: options.envAgent }),
+      ...(options.version && { version: options.version }),
+      ...(options.mcpSlots?.length && { mcpSlots: options.mcpSlots }),
       onEvent,
     });
     // The host takes at most 1 MiB a write, so a longer one goes in pieces,
@@ -531,14 +854,20 @@ export class HostService extends Service implements Host {
         });
       const reply = await answerMcp(handler, body);
       try {
-        await send(reply === undefined ? null : JSON.stringify(reply));
+        await send(
+          reply === undefined
+            ? null
+            : runtimePerformance.serializeMcpReply(reply),
+        );
       } catch (error) {
         // A reply that will not encode or is too large still answers the
         // request, so the agent is not left waiting. When the agent has
         // stopped waiting, this fails too.
-        await send(JSON.stringify(mcpError(requestId(body), error))).catch(
-          () => undefined,
-        );
+        await send(
+          runtimePerformance.serializeMcpReply(
+            mcpError(requestId(body), error),
+          ),
+        ).catch(() => undefined);
       }
     };
     const onEvent = new Channel<McpEvent>((event) => {
@@ -642,6 +971,175 @@ export class HostService extends Service implements Host {
     return new Uint8Array(data);
   }
 
+  /** A file command only bundled plugins may call, refused before any IPC. */
+  private bundled<T>(command: string, args: Record<string, unknown>) {
+    const owner = this.ctx.pluginOwner;
+    if (!owner || !isBundledOwner(owner))
+      return Promise.reject(new Error("Only a bundled plugin can do this"));
+    return this.files<T>(command, args);
+  }
+
+  private files<T>(command: string, args: Record<string, unknown>) {
+    const owner = this.ctx.pluginOwner;
+    if (!owner || !isTauri())
+      return Promise.reject(
+        new Error("Files require an installed desktop plugin"),
+      );
+    return invoke<T>(command, {
+      id: owner.id,
+      revision: owner.revision,
+      ...args,
+    }).catch(rethrow);
+  }
+
+  listFiles(dir: string, { suffix }: Readonly<{ suffix: string }>) {
+    return this.files<HostListedFile[]>("plugin_host_list_files", {
+      dir,
+      suffix,
+    });
+  }
+
+  stat(path: string) {
+    return this.files<HostFileStat>("plugin_host_stat", { path });
+  }
+
+  async readFilePage(path: string, start: number, end: number) {
+    const data = new Uint8Array(
+      await this.files<ArrayBuffer>("plugin_host_read_file_page", {
+        path,
+        start,
+        end,
+      }),
+    );
+    // The host puts the size after the bytes, as 8 little-endian bytes.
+    const at = data.length - 8;
+    const size = Number(
+      new DataView(data.buffer, data.byteOffset + at, 8).getBigUint64(0, true),
+    );
+    return { bytes: data.subarray(0, at), size };
+  }
+
+  privateFolder(name: string) {
+    return this.files<string>("plugin_host_private_folder", { name });
+  }
+
+  writeFile(path: string, bytes: Uint8Array) {
+    return this.bundled<void>("plugin_host_write_file", {
+      path,
+      bytes: Array.from(bytes),
+    });
+  }
+
+  copyFile(from: string, to: string, options: HostCopyOptions = {}) {
+    return this.bundled<boolean>("plugin_host_copy_file", {
+      from,
+      to,
+      options,
+    });
+  }
+
+  removeFile(path: string) {
+    return this.bundled<void>("plugin_host_remove_file", { path });
+  }
+
+  deletePrivate(path: string) {
+    return this.bundled<void>("plugin_host_delete_private", { path });
+  }
+
+  link(target: string, path: string) {
+    return this.bundled<void>("plugin_host_link", { target, path });
+  }
+
+  listEntries(dir: string) {
+    return this.files<string[]>("plugin_host_list_entries", { dir });
+  }
+
+  readLink(path: string) {
+    return this.files<string | null>("plugin_host_read_link", { path });
+  }
+
+  envFolder(processId: string, name: string) {
+    return this.bundled<string | null>("plugin_host_env_folder", {
+      processId,
+      name,
+    });
+  }
+
+  envPresent(
+    processId: string,
+    name: string,
+    { envAgent }: Readonly<{ envAgent?: string }> = {},
+  ) {
+    return this.files<boolean>("plugin_host_env_present", {
+      processId,
+      name,
+      ...(envAgent && { envAgent }),
+    });
+  }
+
+  proxyEnvironment(
+    processId: string,
+    { envAgent }: Readonly<{ envAgent?: string }> = {},
+  ) {
+    return this.files<Inherited>("plugin_host_proxy_environment", {
+      processId,
+      ...(envAgent && { envAgent }),
+    });
+  }
+
+  platform() {
+    if (!isTauri())
+      return Promise.reject(new Error("The platform is desktop only"));
+    return invoke<HostPlatform>("plugin_host_platform").catch(rethrow);
+  }
+
+  get managed(): HostManaged {
+    const call = <T>(command: string, args: Record<string, unknown>) => {
+      const owner = this.ctx.pluginOwner;
+      if (!owner || !isTauri())
+        return Promise.reject(
+          new Error("Managed copies require an installed desktop plugin"),
+        );
+      return invoke<T>(command, {
+        id: owner.id,
+        revision: owner.revision,
+        ...args,
+      }).catch(rethrow);
+    };
+    return Object.freeze({
+      install: (processId, install) =>
+        call("plugin_host_managed_install", { processId, install }),
+      current: (processId) =>
+        call("plugin_host_managed_current", { processId }),
+      use: (processId, version, options) =>
+        call("plugin_host_managed_use", { processId, version, options }),
+      lock: async (processId, lock) => {
+        const id = this.ctx.pluginOwner?.id;
+        const handle = await call<number>("plugin_host_managed_lock", {
+          processId,
+          lock,
+        });
+        const unlock = () =>
+          invoke<void>("plugin_host_managed_unlock", { id, handle }).catch(
+            () => undefined,
+          );
+        // The lock ends with the plugin, including one taken as it was
+        // unloading.
+        let release: () => void;
+        try {
+          release = this.ctx.effect(() => () => void unlock(), "lock");
+        } catch (error) {
+          void unlock();
+          throw error;
+        }
+        return async () => {
+          release();
+          await unlock();
+        };
+      },
+    });
+  }
+
   async resolveDirectory(
     path: string,
     { create = true }: Readonly<{ create?: boolean }> = {},
@@ -654,6 +1152,19 @@ export class HostService extends Service implements Host {
       revision: owner.revision,
       path,
       ...(create ? {} : { create }),
+    }).catch(rethrow);
+  }
+
+  /** A canonical directory or null for confirmed absence. All other failures reject. */
+  async probeDirectory(path: string): Promise<string | null> {
+    const owner = this.ctx.pluginOwner;
+    if (!owner || !isBundledOwner(owner) || !isTauri())
+      throw new Error("Files require an installed desktop plugin");
+    return invoke<string | null>("plugin_host_resolve_directory", {
+      id: owner.id,
+      revision: owner.revision,
+      path,
+      probe: true,
     }).catch(rethrow);
   }
 
@@ -676,15 +1187,85 @@ export class HostService extends Service implements Host {
     );
   }
 
+  // A getter, not a field: `this.ctx` is then the calling plugin's scope.
+  get secrets(): HostSecrets {
+    const ctx = this.ctx;
+    const uid = ctx.fiber.uid;
+    const current = () => {
+      if (uid === null || ctx.fiber.uid !== uid)
+        throw new Error("This plugin isn’t running");
+    };
+    const declared = (slot: string) => {
+      current();
+      return declaredCredential(ctx, slot);
+    };
+    return Object.freeze({
+      async status(slot: string) {
+        const { id, revision } = declared(slot);
+        const status = await savedCredentials
+          .status({ id, revision, slot })
+          .catch(rethrow);
+        current();
+        return status;
+      },
+      async openSettings(slot: string) {
+        const { id } = declared(slot);
+        const navigation = ctx.reflect.get("navigation");
+        if (!navigation) throw new Error("Settings are unavailable");
+        const opened = await navigation.open({
+          version: 1,
+          kind: "settings",
+          section: "plugins",
+          pluginId: id,
+          secretSlot: slot,
+        });
+        current();
+        if (opened.status === "failed")
+          throw new Error("Settings couldn’t be opened");
+        if (opened.status !== "opened")
+          throw new Error("Settings weren’t opened");
+      },
+      entryButton(slot: string, options: HostSecretEntryButtonOptions) {
+        const { id, revision } = declared(slot);
+        const { label, disabled, onResult } = options ?? {};
+        if (typeof label !== "string" || !label)
+          throw new TypeError("entryButton needs a label");
+        if (typeof onResult !== "function")
+          throw new TypeError("entryButton needs onResult");
+        // An element of one stable type, so a fresh `secrets` each render
+        // keeps the same button. It opens only for this caller and slot.
+        return createElement(PluginSecretEntryButton, {
+          caller: ctx,
+          uid: ctx.fiber.uid,
+          target: Object.freeze({ id, revision, slot }),
+          label,
+          disabled: disabled === true,
+          onResult,
+        });
+      },
+      async clear(slot: string) {
+        const { id, revision } = declared(slot);
+        await savedCredentials.clear({ id, revision, slot }).catch(rethrow);
+        current();
+      },
+    });
+  }
+
   async request(input: HostRequest): Promise<HostResponse> {
-    const owner = this.ctx.pluginOwner;
+    const ctx = this.ctx;
+    const owner = ctx.pluginOwner;
     if (!owner || !isTauri())
       throw new Error("Host requests require an installed desktop plugin");
-    return invoke<HostResponse>("plugin_host_request", {
+    const uid = ctx.fiber.uid;
+    const request = snapshotRequest(ctx, input);
+    const response = await invoke<HostResponse>("plugin_host_request", {
       id: owner.id,
       revision: owner.revision,
-      request: input,
+      request,
     }).catch(rethrow);
+    if (request.secretSlot !== undefined && ctx.fiber.uid !== uid)
+      throw new Error("This plugin isn’t running; outcome unknown");
+    return response;
   }
 
   async requestOnce(
@@ -694,7 +1275,8 @@ export class HostService extends Service implements Host {
     const owner = this.ctx.pluginOwner;
     if (!owner || !isTauri())
       throw new Error("Protected requests require an installed desktop plugin");
-    if (input.method !== "POST" || !UUID.test(callId))
+    const request = snapshotRequest(this.ctx, input);
+    if (request.method !== "POST" || !UUID.test(callId))
       throw new Error(
         "Protected requests require POST and a canonical UUID callId",
       );
@@ -702,7 +1284,7 @@ export class HostService extends Service implements Host {
       invoke<HostResponse>("plugin_host_request", {
         id: owner.id,
         revision: owner.revision,
-        request: input,
+        request,
         once,
       }),
     );
@@ -770,6 +1352,44 @@ export class HostService extends Service implements Host {
     }
   }
 
+  async postBytes(
+    bytes: Uint8Array,
+    input: HostBytePostRequest,
+  ): Promise<HostBytePostResponse> {
+    const ctx = this.ctx;
+    const owner = ctx.pluginOwner;
+    if (!owner || !isTauri())
+      throw new Error("Byte requests require an installed desktop plugin");
+    if (
+      !(bytes instanceof Uint8Array) ||
+      bytes.byteLength > POST_BYTE_LIMIT ||
+      typeof input?.url !== "string" ||
+      (input.timeoutMs !== undefined &&
+        (!Number.isInteger(input.timeoutMs) ||
+          input.timeoutMs < 1 ||
+          input.timeoutMs > 180_000))
+    )
+      throw new Error("Invalid byte post request");
+    const snapshot = new Uint8Array(bytes);
+    const metadata = asciiJson({
+      id: owner.id,
+      revision: owner.revision,
+      request: input,
+    });
+    if (metadata.length > UPLOAD_METADATA_LIMIT)
+      throw new Error("Byte post metadata is too large");
+    const lifetime = byteLifetime(ctx);
+    try {
+      const frame = await invoke<unknown>("plugin_host_post_bytes", snapshot, {
+        headers: { "x-buzz-post-bytes": metadata },
+      }).catch(rethrow);
+      lifetime.active();
+      return decodeByteFrame(frame, BYTE_LIMIT);
+    } finally {
+      lifetime.release();
+    }
+  }
+
   async readPage(
     url: string,
     options?: Readonly<{ timeoutMs?: number }>,
@@ -802,7 +1422,10 @@ export class HostService extends Service implements Host {
 
   async saveBytes(
     bytes: Uint8Array,
-    { sha256 }: Readonly<{ sha256: string }>,
+    {
+      sha256,
+      releaseAfterSend,
+    }: Readonly<{ sha256: string; releaseAfterSend?: boolean }>,
   ): Promise<HostSavedBytes> {
     const ctx = this.ctx;
     const owner = ctx.pluginOwner;
@@ -812,7 +1435,8 @@ export class HostService extends Service implements Host {
       !(bytes instanceof Uint8Array) ||
       bytes.byteLength < 1 ||
       bytes.byteLength > BYTE_LIMIT ||
-      !/^[0-9a-f]{64}$/.test(sha256)
+      !/^[0-9a-f]{64}$/.test(sha256) ||
+      (releaseAfterSend !== undefined && typeof releaseAfterSend !== "boolean")
     )
       throw new Error("Invalid managed save bytes or SHA256");
     const size = bytes.byteLength;
@@ -826,6 +1450,9 @@ export class HostService extends Service implements Host {
             "x-buzz-plugin-id": owner.id,
             "x-buzz-plugin-revision": owner.revision,
             "x-buzz-sha256": sha256,
+            ...(releaseAfterSend === true && {
+              "x-buzz-release-after-send": "1",
+            }),
           },
         },
       ).catch(rethrow);
@@ -841,6 +1468,10 @@ export class HostService extends Service implements Host {
         saved.expiresAt <= 0
       )
         throw new Error("Invalid managed save result; outcome unknown");
+      if (releaseAfterSend === true && saved.releaseAfterSend !== true)
+        throw new Error(
+          "Release after send is unsupported; possibly saved, do not retry",
+        );
       return saved;
     } finally {
       lifetime.release();
@@ -957,6 +1588,7 @@ async function protectedCall<T>(
   return result;
 }
 
+const POST_BYTE_LIMIT = 1024 * 1024;
 const BYTE_LIMIT = 16 * 1024 * 1024;
 
 /** Per-operation cooperative lifetime, deliberately independent of POST context. */
@@ -1036,9 +1668,87 @@ function decodeByteFrame(frame: unknown, maxBytes: number): HostByteResponse {
   };
 }
 
+/** Copy the request's fields as primitives, the slot's absence included,
+ * before waiting for POST authority, so no getter or `toJSON` can change
+ * what is sent after it was checked. */
+function snapshotRequest(ctx: Context, input: HostRequest): HostRequest {
+  const { url, method, headers, body, timeoutMs, secretSlot } = input;
+  if (secretSlot !== undefined) declaredCredential(ctx, secretSlot);
+  const optional = (value: unknown, type: string) =>
+    value === undefined || typeof value === type;
+  if (
+    typeof url !== "string" ||
+    !optional(method, "string") ||
+    !optional(body, "string") ||
+    !optional(timeoutMs, "number") ||
+    !optional(headers, "object") ||
+    headers === null ||
+    Array.isArray(headers)
+  )
+    throw new Error("Invalid host request");
+  const fields = headers && Object.entries(headers);
+  if (fields?.some(([, value]) => typeof value !== "string"))
+    throw new Error("Request header values must be strings");
+  return {
+    url,
+    ...(method !== undefined && { method }),
+    ...(fields && { headers: Object.fromEntries(fields) }),
+    ...(body !== undefined && { body }),
+    ...(timeoutMs !== undefined && { timeoutMs }),
+    ...(secretSlot !== undefined && { secretSlot }),
+  };
+}
+
 /** A native command's failure, which arrives as its message, as an Error. */
 function rethrow(error: unknown): never {
   throw typeof error === "string" ? new Error(error) : error;
+}
+
+function joinedCommunity(
+  reader: CommunityReader | undefined,
+  relay: string,
+): string | undefined {
+  const url = destinationUrl(relay);
+  if (!url || !reader) return undefined;
+  return reader
+    .snapshot()
+    .memberships.some((membership) => destinationUrl(membership.id) === url)
+    ? url
+    : undefined;
+}
+
+function destinationUrl(value: string): string | undefined {
+  try {
+    return communityDestination(value).url;
+  } catch {
+    return undefined;
+  }
+}
+
+function gatewayFailure(error: unknown): never {
+  if (typeof error !== "object" || error === null || error instanceof Error) {
+    const failure =
+      error instanceof Error
+        ? error
+        : new Error(
+            typeof error === "string" ? error : "Webhook gateway failed",
+          );
+    throw Object.assign(failure, { status: null, code: null, current: null });
+  }
+  const { status, code, current, message } = error as Record<string, unknown>;
+  throw Object.assign(
+    new Error(typeof message === "string" ? message : "Webhook gateway failed"),
+    {
+      status: typeof status === "number" ? status : null,
+      code: typeof code === "string" ? code : null,
+      current:
+        typeof current === "number" &&
+        Number.isSafeInteger(current) &&
+        current >= 0
+          ? current
+          : null,
+    },
+  );
 }
 
 /** The reply to one HTTP body, which carries one message: MCP has no batches
@@ -1083,5 +1793,18 @@ function mcpError(id: unknown, error: unknown) {
       code: -32603,
       message: error instanceof Error ? error.message : String(error),
     },
+  };
+}
+
+/** `host`'s file writes, for a bundled plugin: the host refuses them to any
+ * other. */
+export function bundledFileWrites(host: Host): HostFileWrites | undefined {
+  if (!(host instanceof HostService)) return undefined;
+  return {
+    writeFile: host.writeFile.bind(host),
+    copyFile: host.copyFile.bind(host),
+    removeFile: host.removeFile.bind(host),
+    deletePrivate: host.deletePrivate.bind(host),
+    link: host.link.bind(host),
   };
 }

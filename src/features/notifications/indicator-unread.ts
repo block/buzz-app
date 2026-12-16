@@ -1,39 +1,101 @@
 import type { Communities } from "../communities/service";
 import type { RelaySession } from "../relay/session";
 import { communityDestination } from "../communities/destination";
-import type { OpenTarget } from "../navigation/targets";
+import { hasUnread } from "../relay/inbox";
+import { observeCommunityUnread, type UnreadGates } from "./community-unread";
 
 /** Notification gates: only conversations they allow light the indicator. */
-export type IndicatorGates = Readonly<{
-  allows(target: OpenTarget): boolean;
-  subscribe(listener: () => void): () => void;
-}>;
+export type IndicatorGates = UnreadGates;
 
-/** A host projection of existing evidence, never a count or a new read owner. */
+/** Activity conversations that may notify: muted conversations contribute only
+ * their explicit mentions, including DMs. The Activity list stays unchanged. */
+function observeCommunityActivity(
+  session: RelaySession,
+  scope: Readonly<{ viewer: string; communityOrigin: string }>,
+  publish: (count: number) => void,
+  gates?: IndicatorGates,
+) {
+  const changed = () => {
+    // While the live connection is down the count could be stale, so the Dock hides it.
+    if (session.live.snapshot().status !== "connected") return publish(0);
+    const preferences = session.sidebarPreferences.snapshot();
+    // Unknown mutes must not briefly show muted activity as a notification.
+    if (
+      preferences.cached ||
+      (preferences.status !== "ready" && preferences.status !== "unsupported")
+    )
+      return publish(0);
+    const muted = new Set(preferences.data?.muted);
+    publish(
+      session.unread.inbox().items.filter((item) => {
+        // DMs use the direct category even for signed mentions, so their
+        // mention projection is absent. Check the existing message evidence.
+        const unread = !muted.has(item.channelId)
+          ? hasUnread(item)
+          : item.target.kind === "channel"
+            ? item.messages.some(
+                (message) =>
+                  message.mentioned &&
+                  session.unread.attention(item.channelId, message.id).unread,
+              )
+            : !!item.mention && hasUnread(item.mention);
+        return (
+          unread &&
+          (!gates ||
+            gates.allows({
+              version: 1,
+              kind: "conversation",
+              scope,
+              channelId: item.channelId,
+            }))
+        );
+      }).length,
+    );
+  };
+  // The live view also changes with catch-up and roster progress; only its
+  // status matters here.
+  let status = session.live.snapshot().status;
+  const stops = [
+    session.unread.subscribeInbox(changed),
+    session.sidebarPreferences.subscribe(changed),
+    session.live.subscribe(() => {
+      const next = session.live.snapshot().status;
+      if (next === status) return;
+      status = next;
+      changed();
+    }),
+    gates?.subscribe(changed) ?? (() => {}),
+  ];
+  changed();
+  return () => {
+    for (const stop of stops) stop();
+  };
+}
+
+/** A host projection of the selected community's existing evidence, never a
+ * new read owner. The dot excludes muted rows; the count includes only explicit
+ * mentions in muted conversations. */
 export function bindUnreadIndicator(
   communities: Communities,
   project: (unread: boolean) => void,
   gates?: IndicatorGates,
+  projectActivity?: (count: number) => void,
 ) {
   let closed = false;
   let session: RelaySession | undefined;
   let identity = "";
   let previous: boolean | undefined;
-  let stopRoster = () => {};
-  let refresh = () => {};
-  let stopPreferences = () => {};
-  const channels = new Map<string, () => void>();
+  let previousActivity: number | undefined;
+  let stopObserving = () => {};
   const publish = (unread: boolean) => {
     if (unread === previous) return;
     previous = unread;
     project(unread);
   };
-  const clear = () => {
-    stopRoster();
-    stopPreferences();
-    refresh = () => {};
-    for (const stop of channels.values()) stop();
-    channels.clear();
+  const publishActivity = (count: number) => {
+    if (!projectActivity || count === previousActivity) return;
+    previousActivity = count;
+    projectActivity(count);
   };
   const update = () => {
     if (closed) return;
@@ -48,94 +110,48 @@ export function bindUnreadIndicator(
         ? relay.session
         : undefined;
     if (session === owned && identity === next) return;
-    clear();
+    stopObserving();
+    stopObserving = () => {};
     session = owned;
     identity = next;
     publish(false);
+    publishActivity(0);
     if (!owned) return;
     const viewer = client.viewer as string;
-    const scope = gates && {
-      viewer,
-      communityOrigin: communityDestination(client.selected as string).url,
-    };
-    const valid = () => !closed && session === owned && identity === next;
-    const changed = () => {
-      if (!valid()) return;
-      const preferences = owned.sidebarPreferences.snapshot();
-      if (
-        preferences.status !== "ready" &&
-        preferences.status !== "unsupported"
-      ) {
-        publish(false);
-        return;
-      }
-      const muted = new Set(preferences.data?.muted ?? []);
-      publish(
-        [...channels.keys()].some((channelId) => {
-          if (muted.has(channelId)) return false;
-          const snapshot = owned.unread.snapshot({
-            kind: "channel",
-            channelId,
-          });
-          // The dock follows the sidebar rows, which opening a channel quiets.
-          const count = snapshot.row?.observedCount ?? snapshot.observedCount;
-          return snapshot.manual !== "none" || (count ?? 0) > 0;
-        }),
-      );
-    };
-    stopPreferences = owned.sidebarPreferences.subscribe(changed);
-    changed();
-    const roster = () => {
-      if (!valid()) return;
-      const ids = new Set(
-        owned.channels
-          .list()
-          .channels.filter(
-            (channel) =>
-              !channel.huddle &&
-              !channel.metadataPending &&
-              channel.members?.includes(viewer) &&
-              (!gates ||
-                !scope ||
-                gates.allows({
-                  version: 1,
-                  kind: "conversation",
-                  scope,
-                  channelId: channel.id,
-                })),
+    const communityOrigin = communityDestination(client.selected as string).url;
+    const stops = [
+      observeCommunityUnread(
+        owned,
+        viewer,
+        communityOrigin,
+        (state) => publish(!!state?.unread),
+        gates,
+        { excludeMuted: true },
+      ),
+      projectActivity
+        ? observeCommunityActivity(
+            owned,
+            { viewer, communityOrigin },
+            publishActivity,
+            gates,
           )
-          .map((channel) => channel.id),
-      );
-      for (const [id, stop] of channels) {
-        if (ids.has(id)) continue;
-        stop();
-        channels.delete(id);
-      }
-      for (const channelId of ids) {
-        if (!channels.has(channelId))
-          channels.set(
-            channelId,
-            owned.unread.subscribe({ kind: "channel", channelId }, changed),
-          );
-      }
-      changed();
+        : () => {},
+    ];
+    stopObserving = () => {
+      for (const stop of stops) stop();
     };
-    stopRoster = owned.channels.subscribeList(roster);
-    refresh = roster;
-    roster();
   };
   const stop = communities.subscribe(update);
   const stopRelay = communities.relay.subscribe(update);
-  const stopGates = gates?.subscribe(() => refresh()) ?? (() => {});
   update();
   return () => {
     if (closed) return;
     closed = true;
     stop();
     stopRelay();
-    stopGates();
-    clear();
+    stopObserving();
     session = undefined;
     publish(false);
+    publishActivity(0);
   };
 }

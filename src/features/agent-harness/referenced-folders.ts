@@ -1,7 +1,8 @@
 // Folders and skills an owner's message references with `!` and `/` chips,
 // handed to the agent for that turn. Anyone in a chat can sign a chip, so only
-// the owner's own chips count: a folder only when their repositories folder on
-// this device lists it now, a skill only when it names this agent.
+// the owner's own chips count, not those in another agent's text the owner's
+// account relayed: a folder only when their repositories folder on this
+// device lists it now, a skill only when it names this agent.
 import { invoke } from "@tauri-apps/api/core";
 import {
   repositoryFolders,
@@ -9,6 +10,7 @@ import {
 } from "../communities/repositories";
 import { readMessageTokens } from "../messages/message-tokens";
 import type { EventData } from "../relay/events";
+import { relayedSource } from "./turn-records";
 
 export type ReferencedFolders = Readonly<{
   /** The prompt section; empty when there are none. */
@@ -38,6 +40,7 @@ export async function referencedFolders(
     invoke<readonly RepositoryFolder[]>("repositories_folder_list", { path }),
 ): Promise<ReferencedFolders> {
   if (!owner || !scope || event.pubkey !== owner) return NONE;
+  if (relayedSource(owner, event)) return NONE;
   let ids: string[];
   try {
     ids = readMessageTokens(event.tags)
@@ -60,7 +63,7 @@ export async function referencedFolders(
     const directories = ids.filter((id) => listed.has(id));
     if (!directories.length) return NONE;
     return {
-      section: `<referenced-folders>\nThe owner's message references these folders on this device (literal paths): ${quoted(directories)}. \`cd\` into the one you need; your workspace keeps your notes.\n</referenced-folders>`,
+      section: `<referenced-folders>\nThe owner's message references these folders on this device (literal paths): ${quoted(directories)}. They are context for this request, like a path in a message. You can read them. They do not choose where you work; your working-location rule does.\n</referenced-folders>`,
       directories,
     };
   } catch (error) {
@@ -77,7 +80,8 @@ export function referencedSkills(
   owner: string | undefined,
   agent: string,
 ) {
-  if (!owner || event.pubkey !== owner) return "";
+  if (!owner || event.pubkey !== owner || relayedSource(owner, event))
+    return "";
   let paths: string[];
   try {
     paths = readMessageTokens(event.tags)

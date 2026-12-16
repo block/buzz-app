@@ -152,8 +152,8 @@ const MIXER_ALLOWED = new Map([
 /** Specific `path:line` escapes, each with a reason. */
 const OVERRIDES = new Map([
   // Preserve the existing, designer-approved availability capsule when moving
-  // its recipe out of feature CSS. These are not new contrast exemptions:
-  // docs/presence.md records the measured Online shortfall in both themes.
+  // its recipe out of feature CSS. These are not new contrast exemptions: the
+  // Online label is a known, accepted shortfall (see the token registry).
   ["styles/materials.css:197", "Availability resting status mix: 12%."],
   ["styles/materials.css:202", "Availability hover status mix: 18%."],
   ["styles/materials.css:207", "Availability pressed/open status mix: 24%."],
@@ -223,11 +223,20 @@ auditLayers();
  */
 function auditLayers() {
   const css = readFileSync(TOKENS_FILE, "utf8");
+  const artworkColors = new Set(
+    Array.from(
+      css
+        .slice(0, css.indexOf("LAYER 1 — FAMILIES"))
+        .matchAll(/^\s*(--paint-[a-z-]+):\s*#[0-9a-f]{6};$/gm),
+      ([, name]) => `var(${name})`,
+    ),
+  );
   // Artwork endpoints follow the same palette ownership as other aliases.
   // Complete plugin gradients may compose their own two palette-backed endpoints.
   for (const match of css.matchAll(/(--art-[a-z0-9-]+):\s*([^;]+);/g)) {
     const [declaration, name, value] = match;
     const alias =
+      artworkColors.has(value.trim()) ||
       /^var\(--(?:(?:amber|blue|cyan|green|orange|purple|red)-(?:[1-9]|1[0-2])|(?:bee|citrus|mono|flame|magenta|iris|cobalt|jade)-(?:[1-9]|1[0-2]))\)$/.test(
         value.trim(),
       );
@@ -235,12 +244,12 @@ function auditLayers() {
     const composition =
       category &&
       value.replace(/\s+/g, " ").trim() ===
-        `linear-gradient( to bottom in oklch, var(--art-plugin-${category}-start), var(--art-plugin-${category}-end) )`;
+        `radial-gradient( ellipse 100% 105% at 35% -10% in oklch, var(--art-plugin-${category}-start) 8%, var(--art-plugin-${category}-end) 100% )`;
     if (!alias && !composition)
       failures.push({
         at: "styles/tokens.css",
         found: declaration,
-        why: "Artwork must reference an existing family step or compose its own palette-backed endpoints.",
+        why: "Artwork must reference a named palette color or compose its own palette-backed endpoints.",
       });
   }
 
@@ -423,6 +432,6 @@ for (const { at, found, why } of failures) {
   console.error(`        ${why}\n`);
 }
 console.error(
-  "Add the step to the palette in tokens.css, or add a documented override\nin scripts/design-system/check-color.mjs with a reason. See DESIGN.md § Colour discipline.",
+  "Add the step to the palette in tokens.css, or add a documented override\nin scripts/design-system/check-color.mjs with a reason. See DESIGN.md § Colour structure.",
 );
 process.exit(1);

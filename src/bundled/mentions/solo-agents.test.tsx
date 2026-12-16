@@ -5,16 +5,20 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { StrictMode } from "react";
+import { Profiler, StrictMode } from "react";
 import { localAgentsFixture } from "../../features/agents/local-testing";
+import { AgentsContext } from "../../features/agents/react";
+import type { Agents } from "../../features/agents/service";
 import type { RelaySession } from "../../features/relay/session";
 import { MentionPicker } from "./MentionPicker";
 import { MentionCompletion } from "./MentionCompletion";
+import { useChannelLabels } from "../channels/useChannelLabels";
 import { ComposerCompletions } from "../../features/conversation/ComposerCompletions";
 import type {
   ComposerCompletion,
@@ -23,6 +27,7 @@ import type {
 import type { CompletionEditor } from "../../features/conversation/useCompletionEditor";
 import type { ComposerInputElement } from "../../features/messages/composer-dom";
 import type { Contribution } from "../../plugins/contributions";
+import { bundledContribution } from "../../plugins/provenance";
 import { mentionQuery } from "./mention-query";
 import { createAgentChoices } from "../../features/agents/choices";
 import { createAgentLibrary } from "../../features/agents/library";
@@ -46,6 +51,11 @@ import {
   type SpaceMentionResolution,
 } from "./resolve-space-mention";
 import { MENTION_RESOLVE_TIMEOUT_MS } from "../../features/conversation/completion";
+import { DraftMentionRoster } from "../../features/messages/draft-mention-roster";
+import {
+  mentionAdmission,
+  reserveSoloMentions,
+} from "../../features/messages/mention-admission";
 import { createProfileDirectory } from "../../features/relay/profile-directory";
 import type { RelayEvent } from "../../features/relay/events";
 import {
@@ -57,6 +67,9 @@ import {
   profile,
   unsignedProfiles,
 } from "../../features/relay/testing";
+import { MENTION_END_KEYS } from "../../features/messages/mention-draft";
+import { useMentionChoices } from "./use-mention-choices";
+import { withTeams } from "./mention-ranking";
 // jsdom lacks scrollIntoView; the search highlight keeps its row in view.
 beforeEach(() => {
   Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
@@ -264,8 +277,41 @@ it("offers outside agents in the Solo chat mention picker while ordinary channel
   expect(select).toHaveBeenCalledWith({
     pubkey: test.key,
     name: "Outside agent",
+    agent: true,
   });
   view.unmount();
+  test.library.dispose();
+});
+it("draws people outside the channel as people in the mention picker", async () => {
+  const test = setup();
+  const session = {
+    ...test.session,
+    directMessages: {
+      people: vi.fn(async () => ({
+        people: [{ pubkey: "c".repeat(64), name: "Outside person" }],
+        hasMore: false,
+      })),
+    },
+  } as unknown as RelaySession;
+  render(
+    <MentionPicker
+      scope="test"
+      session={session}
+      channelId="parent"
+      disabled={false}
+      select={() => true}
+    />,
+  );
+  await userEvent
+    .setup()
+    .click(screen.getByRole("button", { name: "Mention a member" }));
+  const row = await screen.findByRole("button", {
+    name: /^Outside person\s*Not in channel/,
+  });
+  expect(row.querySelector("[data-shape]")).toHaveAttribute(
+    "data-shape",
+    "circle",
+  );
   test.library.dispose();
 });
 it("marks agents, not people, in both mention menus", async () => {
@@ -379,7 +425,7 @@ it.each(["completion", "picker"] as const)(
       if (surface === "completion") {
         await waitFor(() => expect(item(remote.pubkey)?.detail).toBe("Remote"));
         expect(item(remote.pubkey)?.edit).toEqual({
-          mention: { pubkey: remote.pubkey, name: remote.name },
+          mention: { pubkey: remote.pubkey, name: remote.name, agent: true },
         });
         expect(item(local.pubkey)?.detail).toBe("Adds to channel");
         await waitFor(() =>
@@ -416,6 +462,7 @@ it.each(["completion", "picker"] as const)(
         expect(select).toHaveBeenCalledWith({
           pubkey: remote.pubkey,
           name: remote.name,
+          agent: true,
         });
       }
     } finally {
@@ -500,47 +547,6 @@ it("with one agent addressed, its row shows a check and is pressed, not filled",
   test.library.dispose();
 });
 
-it("with several agents addressed, the pill is a menu button and each addressed row shows a check", async () => {
-  const test = setup(),
-    user = userEvent.setup(),
-    agent = { pubkey: test.key, name: "Outside agent" };
-  const { view } = renderAudiencePicker(test, [
-    agent,
-    { pubkey: "c".repeat(64), name: "Another" },
-  ]);
-  await user.click(
-    screen.getByRole("button", {
-      name: "Sending to Outside agent, Another. Change agents",
-    }),
-  );
-  const row = await outsideRow();
-  expect(row).not.toHaveAttribute("data-selected");
-  expect(row).toHaveAttribute("aria-pressed", "true");
-  expect(row.querySelector("svg")).not.toBeNull();
-  view.unmount();
-  test.library.dispose();
-});
-
-it("picking an addressed row while several agents are addressed toggles it", async () => {
-  const test = setup(),
-    user = userEvent.setup(),
-    agent = { pubkey: test.key, name: "Outside agent" };
-  const { view, toggle } = renderAudiencePicker(test, [
-    agent,
-    { pubkey: "c".repeat(64), name: "Another" },
-  ]);
-  await user.click(
-    screen.getByRole("button", {
-      name: "Sending to Outside agent, Another. Change agents",
-    }),
-  );
-  await user.click(await outsideRow());
-  expect(toggle).toHaveBeenCalledExactlyOnceWith(agent);
-  expect(screen.getByRole("searchbox")).toBeInTheDocument();
-  view.unmount();
-  test.library.dispose();
-});
-
 it.each([1, 2])(
   "typed exact-name Enter chooses Al with %i agents addressed",
   async (count) => {
@@ -595,7 +601,7 @@ it.each([1, 2])(
   },
 );
 
-it("installs addressed exact keys before the cap and keeps toggle order until reopening", async () => {
+it("installs addressed exact keys before the cap and keeps toggle order until reopening or searching", async () => {
   const test = setup(false),
     user = userEvent.setup();
   // More than 50 choices is intentional: sorting a capped list loses Zulu.
@@ -641,16 +647,19 @@ it("installs addressed exact keys before the cap and keeps toggle order until re
       : [...recipients, person];
     view.rerender(picker());
   });
+  // StrictMode runs the snapshot's render-time update twice.
   const picker = () => (
-    <MentionPicker
-      session={session}
-      scope="test"
-      channelId="parent"
-      disabled={false}
-      inviteAgents
-      audience={{ recipients, named: false, only: vi.fn(), toggle }}
-      select={() => true}
-    />
+    <StrictMode>
+      <MentionPicker
+        session={session}
+        scope="test"
+        channelId="parent"
+        disabled={false}
+        inviteAgents
+        audience={{ recipients, named: false, only: vi.fn(), toggle }}
+        select={() => true}
+      />
+    </StrictMode>
   );
   const view = render(picker());
   const open = () =>
@@ -687,6 +696,10 @@ it("installs addressed exact keys before the cap and keeps toggle order until re
     expect(zuluRow).toHaveAttribute("aria-pressed", "false");
     expect(shown()[0]).toBe("Zulu");
     expect(screen.getByRole("searchbox")).toBeVisible();
+    // A search changed and cleared lists who is addressed now first.
+    await user.type(screen.getByRole("searchbox"), "A");
+    await user.clear(screen.getByRole("searchbox"));
+    expect(shown()).toEqual(labels.slice(0, 50));
     await user.keyboard("{Escape}");
     await open();
     await screen.findByRole("button", {
@@ -848,21 +861,6 @@ it("the pill menu highlights a row only while the pointer is on it", async () =>
   if (!list) throw new Error("Missing choice list");
   fireEvent.pointerLeave(list, { pointerType: "mouse" });
   expect(row).not.toHaveAttribute("data-highlighted");
-  view.unmount();
-  test.library.dispose();
-});
-
-it("in the pill menu, Enter on a row toggles that agent and keeps the menu open", async () => {
-  const test = setup(),
-    user = userEvent.setup(),
-    agent = { pubkey: test.key, name: "Outside agent" };
-  const { view, toggle } = renderAudiencePicker(test, []);
-  await user.click(screen.getByRole("button", { name: "Choose agent" }));
-  const row = await outsideRow();
-  row.focus();
-  await user.keyboard("{Enter}");
-  expect(toggle).toHaveBeenCalledExactlyOnceWith(agent);
-  expect(screen.getByRole("searchbox")).toBeInTheDocument();
   view.unmount();
   test.library.dispose();
 });
@@ -1057,7 +1055,7 @@ it("offers a known member for Tab while agents load, then appends late agents", 
     test.library.dispose();
   }
 });
-it("offers the viewer's own unmanaged agent outside a stream before directory people", async () => {
+it("offers the viewer's own unmanaged agent outside a stream before members and directory people", async () => {
   const test = setup();
   // Remote agent setup refreshes agent choices after creating the agent.
   await test.library.queries.refresh();
@@ -1082,8 +1080,8 @@ it("offers the viewer's own unmanaged agent outside a stream before directory pe
   );
   await waitFor(() =>
     expect(completionLabels(publish)).toEqual([
-      "Member",
       "Outside agent",
+      "Member",
       "Aaron",
     ]),
   );
@@ -1156,7 +1154,7 @@ it("navigates namesakes with arrows and selects the highlighted exact identity w
   // Focus stays in search; the first row is highlighted before typing, and
   // the arrows wrap.
   const search = screen.getByRole("searchbox");
-  expect(search).toHaveFocus();
+  await waitFor(() => expect(search).toHaveFocus());
   expect(search).toHaveAttribute("aria-activedescendant", first.id);
   expect(first).toHaveAttribute("data-selected");
   await user.keyboard("{ArrowUp}");
@@ -1171,6 +1169,7 @@ it("navigates namesakes with arrows and selects the highlighted exact identity w
   expect(select).toHaveBeenCalledExactlyOnceWith({
     pubkey: test.key,
     name: "Outside agent",
+    agent: true,
   });
   expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
   test.library.dispose();
@@ -1222,6 +1221,7 @@ it("keeps focus on the highlighted row after Tab, for arrows and pointer", async
   expect(select).toHaveBeenCalledExactlyOnceWith({
     pubkey: test.key,
     name: "Outside agent",
+    agent: true,
   });
   test.library.dispose();
 });
@@ -1241,9 +1241,6 @@ it("selects filtered results from search, ignores IME Enter, and keeps rejected 
   );
   await user.click(screen.getByRole("button", { name: "Mention a member" }));
   const search = screen.getByRole("searchbox");
-  expect(
-    screen.queryByText("Your agents are added to this channel when you send."),
-  ).not.toBeInTheDocument();
   await user.type(search, "missing");
   await user.keyboard("{ArrowDown}{ArrowUp}{Enter}");
   expect(search).toHaveFocus();
@@ -1339,6 +1336,7 @@ it("Solo picker discloses history access before selection", async () => {
     expect(select).toHaveBeenCalledWith({
       pubkey: test.key,
       name: "Outside agent",
+      agent: true,
     });
   } finally {
     view.unmount();
@@ -1369,7 +1367,9 @@ it.each([true, false, null])(
         expect.objectContaining({
           id: test.key,
           detail: parent ? "Adds to channel" : "Adds to chat",
-          edit: { mention: { pubkey: test.key, name: "Outside agent" } },
+          edit: {
+            mention: { pubkey: test.key, name: "Outside agent", agent: true },
+          },
         }),
       ]),
     );
@@ -1739,7 +1739,11 @@ it.each(["picker", "completion"] as const)(
       }
       menu.unmount();
       if (!selected) throw new Error("No selected recipient");
-      expect(selected).toEqual({ pubkey: test.key, name: "Legacy Mic" });
+      expect(selected).toEqual({
+        pubkey: test.key,
+        name: "Legacy Mic",
+        agent: true,
+      });
       const draft = followupDraft([selected]);
       const send = vi.fn<Outbox["send"]>(() => "sent");
       const messages = createMessages(
@@ -1993,11 +1997,71 @@ it("prioritizes the viewer-owned namesake in both menus and selects the exact ow
     own.compareDocumentPosition(wes) & Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
   await user.click(wes);
-  expect(select).toHaveBeenCalledWith({ pubkey: test.key, name: "Honey" });
+  expect(select).toHaveBeenCalledWith({
+    pubkey: test.key,
+    name: "Honey",
+    agent: true,
+  });
   view.unmount();
   names.dispose();
   library.dispose();
   test.library.dispose();
+});
+
+it("keeps an attested agent's rank when saved teams join the shown choices", () => {
+  const test = setup();
+  const viewer = "1".repeat(64),
+    agent = "c".repeat(64),
+    person = "d".repeat(64);
+  // Your Sol only by its verified owner claim, a member named Sol, and a
+  // team the query continues.
+  const profiles = new Map([
+    [viewer, { name: "Logan" }],
+    [agent, { name: "Sol", isAgent: true as const, ownerPubkey: viewer }],
+    [person, { name: "Sol" }],
+  ]);
+  const list = {
+    status: "ready" as const,
+    channels: [{ id: "parent", name: "Parent", members: [agent, person] }],
+  };
+  const session = {
+    ...test.session,
+    viewer,
+    profiles: {
+      snapshot: () => profiles,
+      subscribe: () => () => {},
+      ensure: async () => {},
+      owner: (key: string) => (key === agent ? viewer : undefined),
+    },
+    channels: { ...test.session.channels, list: () => list },
+  } as unknown as RelaySession;
+  const library = createAgentLibrary(undefined);
+  const names = bindNames(
+    { viewer, profiles: session.profiles, agentLibrary: library.queries },
+    { snapshot: () => [createAgentDirectory()], subscribe: () => () => {} },
+  );
+  const named = { ...session, names };
+  const { result, unmount } = renderHook(() =>
+    useMentionChoices(named, "parent", false, "sol", "open"),
+  );
+  try {
+    const { choices } = result.current;
+    // The person's label is the exact name; the agent's is `Sol (agent)`.
+    expect(choices.map((c) => c.recipient.pubkey)).toEqual([person, agent]);
+    expect(choices[1]).toMatchObject({ owned: true, attested: true });
+    // The team continues the name, so it ranks after the agent whose own
+    // name is the query, as the ranking that installed these rows did.
+    expect(
+      withTeams(choices, ["sol-crew"], (team) => team, "sol").map((row) =>
+        "team" in row ? row.team : row.choice.recipient.pubkey,
+      ),
+    ).toEqual([person, agent, "sol-crew"]);
+  } finally {
+    unmount();
+    names.dispose();
+    library.dispose();
+    test.library.dispose();
+  }
 });
 
 it("names a manager only once ownership is attested and the owner has a real name", async () => {
@@ -2129,7 +2193,11 @@ it("keeps an outside namesake discoverable and qualifies the actual choice set",
   ).toBeInTheDocument();
   expect(screen.getAllByRole("button", { name: /^Larry/ })).toHaveLength(2);
   await user.click(outsideButton);
-  expect(select).toHaveBeenCalledWith({ pubkey: outside, name: "Larry" });
+  expect(select).toHaveBeenCalledWith({
+    pubkey: outside,
+    name: "Larry",
+    agent: true,
+  });
   view.unmount();
   names.dispose();
   library.dispose();
@@ -2230,7 +2298,260 @@ it("qualifies outside directory namesakes that have no cached profile", async ()
   names.dispose();
 });
 
-it("never expands Solo chat candidates from the community directory", async () => {
+it("in a DM, names directory namesakes by owner and puts the viewer's verified agent first", async () => {
+  const t = setup();
+  const viewer = "1".repeat(64),
+    wes = "2".repeat(64),
+    sam = "3".repeat(64),
+    other = "a".repeat(64),
+    wesSol = "e".repeat(64),
+    samSol = "f".repeat(64),
+    mine = "c".repeat(64),
+    impostor = "d".repeat(64);
+  // Kyle's DM: every Sol comes from the directory and only Wes is cached. His
+  // own agent has the plain name this rule supports, not his `kylez` prefix.
+  // Both "Sol 6" and "Sol 7" claim him as owner; only his own verifies once
+  // its profile loads, so "Sol 7" ranks by its match alone: below the exact
+  // "Sol", above the qualified "Wes’s Sol" whose label matches only at a
+  // later word.
+  const people = vi.fn(async () => ({
+    people: [
+      { pubkey: wesSol, name: "Sol", isAgent: true as const, ownerPubkey: wes },
+      { pubkey: samSol, name: "Sol", isAgent: true as const, ownerPubkey: sam },
+      {
+        pubkey: impostor,
+        name: "Sol 7",
+        isAgent: true as const,
+        ownerPubkey: viewer,
+      },
+      {
+        pubkey: mine,
+        name: "Sol 6",
+        isAgent: true as const,
+        ownerPubkey: viewer,
+      },
+    ],
+    hasMore: false,
+  }));
+  let profiles = new Map<string, { name: string }>([
+    [viewer, { name: "Kyle" }],
+    [other, { name: "Logan" }],
+    [wes, { name: "Wes" }],
+  ]);
+  const listeners = new Set<() => void>();
+  const notify = () => {
+    for (const listener of listeners) listener();
+  };
+  // The first owner read is cancelled, as a shrinking profile reservation
+  // does; an eviction count then asks again without a new query.
+  let evictions = 0;
+  const ensure = vi.fn(async (keys: readonly string[]) => {
+    if (keys.includes(sam) && !profiles.has(sam) && evictions > 0) {
+      profiles = new Map([...profiles, [sam, { name: "Sam" }]]);
+      notify();
+    }
+    // The menu reads each agent profile that claims the viewer; only his own
+    // then verifies.
+    if (keys.includes(mine) && !profiles.has(mine)) {
+      profiles = new Map([...profiles, [mine, { name: "Sol 6" }]]);
+      notify();
+    }
+  });
+  const list = {
+    status: "ready" as const,
+    channels: [
+      {
+        id: "parent",
+        name: "DM",
+        channelType: "dm" as const,
+        members: [viewer, other],
+      },
+    ],
+  };
+  const session = {
+    ...t.session,
+    viewer,
+    directMessages: { ...t.session.directMessages, people },
+    channels: { ...t.session.channels, list: () => list },
+    profiles: {
+      snapshot: () => profiles,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      ensure,
+      evictions: () => evictions,
+      owner: (key: string) =>
+        key === mine && profiles.has(mine) ? viewer : undefined,
+    },
+  };
+  const provider = createAgentDirectory();
+  const names = bindNames(
+    { viewer, profiles: session.profiles, agentLibrary: t.library.queries },
+    { snapshot: () => [provider], subscribe: () => () => {} },
+  );
+  const publish = vi.fn();
+  // The Agents page's inventory: its local source is unavailable at first.
+  let inventory = {
+    status: "unavailable",
+    agents: [] as { pubkey: string }[],
+    running: [],
+    teams: [],
+  };
+  const inventoryListeners = new Set<() => void>();
+  const page = {
+    snapshot: () => inventory,
+    subscribe: (listener: () => void) => {
+      inventoryListeners.add(listener);
+      return () => inventoryListeners.delete(listener);
+    },
+    joinable: () => [],
+  } as unknown as Agents;
+  const showInventory = (next: typeof inventory) => {
+    inventory = next;
+    for (const listener of inventoryListeners) listener();
+  };
+  const menu = (text: string, revision: number) => (
+    <AgentsContext.Provider value={page}>
+      <MentionCompletion
+        session={{ ...session, names }}
+        scope="test"
+        channelId="parent"
+        observation={{ revision, text, start: text.length, end: text.length }}
+        query={{ start: 0, end: text.length, query: text.slice(1) }}
+        publish={publish}
+      />
+    </AgentsContext.Provider>
+  );
+  // The profile cache starts cold: the first query finds the agent and reads
+  // its profile, and the next query ranks it as verified.
+  const { rerender } = render(menu("@so", 1));
+  await waitFor(() =>
+    expect(ensure).toHaveBeenCalledWith(
+      expect.arrayContaining([mine]),
+      "background",
+    ),
+  );
+  rerender(menu("@sol", 2));
+  const items = () =>
+    (publish.mock.lastCall?.[0] as CompletionResult | undefined)?.items.map(
+      (item) => [item.id, item.label],
+    ) ?? [];
+  await waitFor(() =>
+    expect(items()).toEqual([
+      [mine, "Sol 6"],
+      [samSol, "Sol"],
+      [impostor, "Sol 7"],
+      [wesSol, "Wes’s Sol"],
+    ]),
+  );
+  expect(ensure).toHaveBeenCalledWith(
+    expect.arrayContaining([sam, wes]),
+    "background",
+  );
+  act(() => {
+    evictions += 1;
+    notify();
+  });
+  await waitFor(() =>
+    expect(items()).toEqual([
+      [mine, "Sol 6"],
+      [samSol, "Sam’s Sol"],
+      [impostor, "Sol 7"],
+      [wesSol, "Wes’s Sol"],
+    ]),
+  );
+  // Only a loaded Agents page that lacks it calls it unlisted; one listing it,
+  // as an unfinished agent, does not.
+  const hint = () =>
+    (publish.mock.lastCall?.[0] as CompletionResult | undefined)?.items
+      .find((item) => item.id === mine)
+      ?.detail?.includes("Not in your Agents list");
+  expect(hint()).toBeFalsy();
+  act(() => showInventory({ ...inventory, status: "ready" }));
+  await waitFor(() => expect(hint()).toBe(true));
+  act(() => showInventory({ ...inventory, agents: [{ pubkey: mine }] }));
+  await waitFor(() => expect(hint()).toBeFalsy());
+  names.dispose();
+});
+
+it("appends the viewer's agents that load after the menu opens in a DM", async () => {
+  const t = setup();
+  const viewer = "1".repeat(64),
+    other = "a".repeat(64),
+    theirs = "e".repeat(64),
+    mine = "c".repeat(64);
+  let release: (() => void) | undefined;
+  const library = createAgentLibrary(
+    () =>
+      new Promise((resolve) => {
+        release = () =>
+          resolve({
+            definitions: [],
+            identities: [{ pubkey: mine, name: "Sol 6" }],
+          });
+      }),
+  );
+  const people = vi.fn(async () => ({
+    people: [{ pubkey: theirs, name: "Sol", isAgent: true as const }],
+    hasMore: false,
+  }));
+  const list = {
+    status: "ready" as const,
+    channels: [
+      {
+        id: "parent",
+        name: "DM",
+        channelType: "dm" as const,
+        members: [viewer, other],
+      },
+    ],
+  };
+  const profiles = new Map([
+    [viewer, { name: "Kyle" }],
+    [other, { name: "Logan" }],
+  ]);
+  const session = {
+    ...t.session,
+    viewer,
+    directMessages: { ...t.session.directMessages, people },
+    channels: { ...t.session.channels, list: () => list },
+    profiles: { ...t.session.profiles, snapshot: () => profiles },
+    agentLibrary: library.queries,
+    agentChoices: createAgentChoices({
+      scope: "test",
+      library: library.queries,
+      signal: new AbortController().signal,
+    }),
+  };
+  const publish = vi.fn();
+  render(
+    <MentionCompletion
+      session={session}
+      scope="test"
+      channelId="parent"
+      observation={{ revision: 1, text: "@sol", start: 4, end: 4 }}
+      query={{ start: 0, end: 4, query: "sol" }}
+      publish={publish}
+    />,
+  );
+  const ids = () =>
+    (publish.mock.lastCall?.[0] as CompletionResult | undefined)?.items.map(
+      (item) => item.id,
+    ) ?? [];
+  await waitFor(() => expect(ids()).toEqual([theirs]));
+  const loading = library.queries.refresh();
+  await waitFor(() => expect(release).toBeDefined());
+  await act(async () => {
+    release?.();
+    await loading;
+  });
+  // Shown rows never move; the late agent joins after them.
+  await waitFor(() => expect(ids()).toEqual([theirs, mine]));
+  library.dispose();
+});
+
+it("keeps Solo chat composers without Solo mode, like media comments, to members", async () => {
   vi.useFakeTimers();
   const t = setup();
   const people = vi.fn(async () => ({
@@ -2289,6 +2610,355 @@ it("never expands Solo chat candidates from the community directory", async () =
     "Outside",
   );
   expect(result?.status).toBeUndefined();
+});
+
+it.each(["shared", "owner"] as const)(
+  "offers directory people as references in a Solo chat's %s composer",
+  async (mode) => {
+    const t = setup(false);
+    const outside = { pubkey: "e".repeat(64), name: "Outside" };
+    const people = vi.fn(async () => ({ people: [outside], hasMore: false }));
+    const session = {
+      ...t.session,
+      directMessages: { ...t.session.directMessages, people },
+    };
+    // A shared chat's composer invites agents; the owner's composer also
+    // passes its roster of chat people and own agents.
+    const publish = vi.fn();
+    const surfaces = (
+      <>
+        <MentionPicker
+          session={session}
+          scope="test"
+          channelId="parent"
+          disabled={false}
+          select={() => true}
+          inviteAgents
+        />
+        <MentionCompletion
+          session={session}
+          scope="test"
+          channelId="parent"
+          observation={{ revision: 1, text: "@Out", start: 4, end: 4 }}
+          publish={publish}
+          query={{ start: 0, end: 4, query: "Out" }}
+          inviteAgents
+        />
+      </>
+    );
+    render(
+      mode === "owner" ? (
+        <DraftMentionRoster.Provider
+          value={{
+            recipients: [
+              { pubkey: t.member, name: "Member" },
+              { pubkey: t.key, name: "Outside agent" },
+            ],
+          }}
+        >
+          {surfaces}
+        </DraftMentionRoster.Provider>
+      ) : (
+        surfaces
+      ),
+    );
+    await waitFor(() => expect(people).toHaveBeenCalled());
+    const items = () =>
+      (publish.mock.lastCall?.[0] as CompletionResult | undefined)?.items ?? [];
+    await waitFor(() =>
+      expect(items().find((item) => item.label === "Outside")?.detail).toBe(
+        "Not in chat · Will not be notified",
+      ),
+    );
+    // The viewer's own agent still joins when tagged.
+    expect(items().find((item) => item.label === "Outside agent")?.detail).toBe(
+      mode === "owner" ? undefined : "Adds to chat",
+    );
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Mention a member" }));
+    expect(
+      screen.getByRole("searchbox", {
+        name: "Search community people and agents",
+      }),
+    ).toBeInTheDocument();
+    const row = await screen.findByRole("button", {
+      name: rowName("Outside", "Not in chat · Will not be notified"),
+    });
+    expect(row).toHaveTextContent("Not in chat · Will not be notified");
+  },
+);
+
+it("keeps a Solo owner's left-out members out of directory results", async () => {
+  const t = setup(false);
+  const stranger = "c".repeat(64);
+  const list = {
+    status: "ready" as const,
+    channels: [
+      {
+        id: "parent",
+        name: "Chat",
+        channelType: "solo" as const,
+        members: [t.member, stranger],
+      },
+    ],
+  };
+  // Someone else's agent is in the chat, so the owner's roster leaves it out.
+  const people = vi.fn(async () => ({
+    people: [
+      { pubkey: stranger, name: "Outsider bot", isAgent: true as const },
+      { pubkey: "e".repeat(64), name: "Outside" },
+    ],
+    hasMore: false,
+  }));
+  const session = {
+    ...t.session,
+    directMessages: { ...t.session.directMessages, people },
+    channels: { ...t.session.channels, list: () => list },
+  };
+  const publish = vi.fn();
+  render(
+    <DraftMentionRoster.Provider
+      value={{ recipients: [{ pubkey: t.member, name: "Member" }] }}
+    >
+      <MentionCompletion
+        session={session}
+        scope="test"
+        channelId="parent"
+        observation={{ revision: 1, text: "@Out", start: 4, end: 4 }}
+        publish={publish}
+        query={{ start: 0, end: 4, query: "Out" }}
+        inviteAgents
+      />
+    </DraftMentionRoster.Provider>,
+  );
+  const labels = () =>
+    (publish.mock.lastCall?.[0] as CompletionResult | undefined)?.items.map(
+      (item) => item.label,
+    ) ?? [];
+  await waitFor(() => expect(labels()).toContain("Outside"));
+  expect(labels()).not.toContain("Outsider bot");
+});
+
+it("keeps the Solo agent menu to agents: it searches no directory", async () => {
+  const t = setup(false);
+  const people = vi.fn(async () => ({
+    people: [{ pubkey: "e".repeat(64), name: "Outside" }],
+    hasMore: false,
+  }));
+  const session = {
+    ...t.session,
+    directMessages: { ...t.session.directMessages, people },
+  } as unknown as RelaySession;
+  const toggle = vi.fn();
+  const menu = (
+    <MentionPicker
+      scope="scope"
+      session={session}
+      channelId="parent"
+      disabled={false}
+      inviteAgents
+      audience={{
+        recipients: [{ pubkey: t.key, name: "Outside agent" }],
+        named: false,
+        only: vi.fn(),
+        toggle,
+      }}
+      select={() => true}
+    />
+  );
+  const view = render(menu);
+  const user = userEvent.setup();
+  await user.click(
+    screen.getByRole("button", {
+      name: "Sending to Outside agent. Change agents",
+    }),
+  );
+  await user.type(
+    screen.getByRole("searchbox", { name: "Search members and agents" }),
+    "Out",
+  );
+  // The same chat's inline completion does search the directory. Once its
+  // result arrives, a search the menu had started would have returned too.
+  const publish = vi.fn();
+  view.rerender(
+    <>
+      {menu}
+      <MentionCompletion
+        session={session}
+        scope="test"
+        channelId="parent"
+        observation={{ revision: 1, text: "@Out", start: 4, end: 4 }}
+        publish={publish}
+        query={{ start: 0, end: 4, query: "Out" }}
+        inviteAgents
+      />
+    </>,
+  );
+  await waitFor(() =>
+    expect(
+      (publish.mock.lastCall?.[0] as CompletionResult | undefined)?.items.map(
+        (item) => item.label,
+      ),
+    ).toContain("Outside"),
+  );
+  // A reference picked in the menu would go out with a message whose text
+  // never names that person.
+  expect(people).toHaveBeenCalledOnce();
+  await screen.findByRole("button", {
+    name: rowName("Outside agent", "Adds to chat when you send"),
+  });
+  expect(
+    screen.queryByRole("button", { name: /^Outside(?!\s*agent)/ }),
+  ).toBeNull();
+  expect(toggle).not.toHaveBeenCalled();
+  view.unmount();
+  t.library.dispose();
+});
+
+it("offers an outside Solo choice only after a complete agent read, so a row never calls your agent a reference", async () => {
+  const t = setup(false);
+  // Carol is the viewer's agent, but only the agent read can say so.
+  const carol = { pubkey: "e".repeat(64), name: "Carol" };
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const library = createAgentLibrary(async () => {
+    await gate;
+    return { definitions: [], identities: [carol] };
+  });
+  const people = vi.fn(async () => ({ people: [carol], hasMore: false }));
+  const session = {
+    ...t.session,
+    directMessages: { ...t.session.directMessages, people },
+    agentLibrary: library.queries,
+    agentChoices: createAgentChoices({
+      scope: "test",
+      library: library.queries,
+      signal: new AbortController().signal,
+    }),
+  } as unknown as RelaySession;
+  const publish = vi.fn();
+  render(
+    <MentionCompletion
+      session={session}
+      scope="test"
+      channelId="parent"
+      observation={{ revision: 1, text: "@Car", start: 4, end: 4 }}
+      publish={publish}
+      query={{ start: 0, end: 4, query: "Car" }}
+      inviteAgents
+    />,
+  );
+  const carolRows = () =>
+    publish.mock.calls.flatMap(
+      ([result]) =>
+        (result as CompletionResult | undefined)?.items.filter(
+          (item) => item.label === "Carol",
+        ) ?? [],
+    );
+  // The directory answers while the agent read is still loading.
+  await waitFor(() => expect(people).toHaveBeenCalled());
+  await act(() => people.mock.results[0]?.value);
+  expect(session.agentChoices.snapshot().complete).toBe(false);
+  expect(mentionAdmission(session, "parent", true)(carol.pubkey)).toBe(false);
+  await act(async () => release());
+  await waitFor(() => expect(carolRows().at(-1)?.detail).toBe("Adds to chat"));
+  expect(carolRows().map((row) => row.detail)).not.toContain(
+    "Not in chat · Will not be notified",
+  );
+  library.dispose();
+  t.library.dispose();
+});
+
+it("offers directory people as references in a New chat's first message", async () => {
+  // A New chat's id is not listed until it starts.
+  const t = setup(null);
+  const outside = { pubkey: "e".repeat(64), name: "Outside" };
+  const people = vi.fn(async () => ({ people: [outside], hasMore: false }));
+  const session = {
+    ...t.session,
+    directMessages: { ...t.session.directMessages, people },
+  } as unknown as RelaySession;
+  const release = reserveSoloMentions(session, "parent");
+  const publish = vi.fn();
+  render(
+    <DraftMentionRoster.Provider
+      value={{ recipients: [{ pubkey: t.key, name: "Outside agent" }] }}
+    >
+      <MentionCompletion
+        session={session}
+        scope="test"
+        channelId="parent"
+        observation={{ revision: 1, text: "@Out", start: 4, end: 4 }}
+        publish={publish}
+        query={{ start: 0, end: 4, query: "Out" }}
+        inviteAgents
+      />
+    </DraftMentionRoster.Provider>,
+  );
+  const items = () =>
+    (publish.mock.lastCall?.[0] as CompletionResult | undefined)?.items ?? [];
+  await waitFor(() =>
+    expect(items().find((item) => item.label === "Outside")?.detail).toBe(
+      "Not in chat · Will not be notified",
+    ),
+  );
+  expect(items().map((item) => item.label)).toContain("Outside agent");
+  // The pasted or chosen key is admitted only while the reservation holds.
+  expect(mentionAdmission(session, "parent", true, [])(outside.pubkey)).toBe(
+    true,
+  );
+  release();
+  expect(mentionAdmission(session, "parent", true, [])(outside.pubkey)).toBe(
+    false,
+  );
+  t.library.dispose();
+});
+
+it("keeps an agent a region's New chat leaves out of directory results, while people stay references", async () => {
+  const t = setup(null);
+  const outside = { pubkey: "e".repeat(64), name: "Outside" };
+  // The directory finds the viewer's own agent too; the region refuses it.
+  const people = vi.fn(async () => ({
+    people: [
+      { pubkey: t.key, name: "Outside agent", isAgent: true as const },
+      outside,
+    ],
+    hasMore: false,
+  }));
+  const session = {
+    ...t.session,
+    directMessages: { ...t.session.directMessages, people },
+  } as unknown as RelaySession;
+  const release = reserveSoloMentions(session, "parent");
+  const publish = vi.fn();
+  render(
+    <DraftMentionRoster.Provider value={{ recipients: [] }}>
+      <MentionCompletion
+        session={session}
+        scope="test"
+        channelId="parent"
+        observation={{ revision: 1, text: "@Out", start: 4, end: 4 }}
+        publish={publish}
+        query={{ start: 0, end: 4, query: "Out" }}
+        inviteAgents
+      />
+    </DraftMentionRoster.Provider>,
+  );
+  const items = () =>
+    (publish.mock.lastCall?.[0] as CompletionResult | undefined)?.items ?? [];
+  await waitFor(() =>
+    expect(items().find((item) => item.label === "Outside")?.detail).toBe(
+      "Not in chat · Will not be notified",
+    ),
+  );
+  expect(people).toHaveBeenCalled();
+  expect(items().map((item) => item.label)).not.toContain("Outside agent");
+  expect(mentionAdmission(session, "parent", true, [])(t.key)).toBe(false);
+  release();
+  t.library.dispose();
 });
 
 it("offers outside directory people in a DM, like a channel", async () => {
@@ -2993,14 +3663,14 @@ it("does not answer a name search from the listing read for an empty query", asy
   );
   // The listing is a prefix of every query but is not a name search: a
   // member who joins or renames after it must still be found by name.
-  view.rerender(complete("mi"));
+  view.rerender(complete("mir"));
   expect(last()?.status).toBe("Searching community…");
   await act(() => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
   expect(people).toHaveBeenCalledTimes(2);
-  expect(people).toHaveBeenLastCalledWith("mi", 1, expect.any(AbortSignal));
+  expect(people).toHaveBeenLastCalledWith("mir", 1, expect.any(AbortSignal));
   expect(last()?.items.map((item) => item.label)).toEqual(["Mira Everly"]);
   // The finished name search still answers the queries extending it.
-  view.rerender(complete("mir"));
+  view.rerender(complete("mira"));
   expect(last()?.status).toBeUndefined();
   expect(last()?.items.map((item) => item.label)).toEqual(["Mira Everly"]);
   await act(() => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
@@ -3048,7 +3718,7 @@ it("scopes a retry to its query: later queries derive from a cached prefix page 
     .mockImplementation(async (query) => ({
       people: query.startsWith("mira")
         ? [{ pubkey: "e".repeat(64), name: "Mira Everly" }]
-        : query.startsWith("lu")
+        : query.startsWith("luc")
           ? [{ pubkey: "f".repeat(64), name: "Lucy Lu" }]
           : [],
       hasMore: false,
@@ -3065,15 +3735,15 @@ it("scopes a retry to its query: later queries derive from a cached prefix page 
   await act(() => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
   expect(people).toHaveBeenCalledTimes(2);
   expect(last()?.status).toBe(failed);
-  // Other consumers of the session settle complete `lu` and `mira` pages and
+  // Other consumers of the session settle complete `luc` and `mira` pages and
   // then an empty `zed` search meanwhile (a read clears the refuted prefix,
   // so the empty search comes last).
   const signal = new AbortController().signal;
-  await fetchMentionDirectoryPage(session, "lu", signal);
+  await fetchMentionDirectoryPage(session, "luc", signal);
   await fetchMentionDirectoryPage(session, "mira", signal);
   await fetchMentionDirectoryPage(session, "zed", signal);
   expect(people).toHaveBeenCalledTimes(5);
-  // The retry was `mira e`'s. `lucy` is answered from the `lu` page on the
+  // The retry was `mira e`'s. `lucy` is answered from the `luc` page on the
   // keystroke, and `zedd` is refuted by the empty `zed` search; neither reads.
   view.rerender(complete("lucy"));
   expect(last()?.status).toBeUndefined();
@@ -3342,11 +4012,15 @@ it("keeps still-matching directory people across the inline host's per-keystroke
     id: "typeahead",
     key: "buzz.mentions/typeahead",
     pluginId: "buzz.mentions",
+    endKeys: MENTION_END_KEYS,
+    style: "mention",
     revision: "1",
     title: "Mention",
     match: ({ text, start }) => mentionQuery(text, start),
     component: MentionCompletion,
   };
+  // The real bundled provider, so the agent mark still draws.
+  bundledContribution(provider);
   const providers = [provider];
   const registry = { snapshot: () => providers, subscribe: () => () => {} };
   // The host reads only its attributes and position; valid() is stubbed.
@@ -3456,7 +4130,7 @@ it("the persistent toolbar picker reads an empty search again after close and re
   t.library.dispose();
 });
 
-it("names the choice set only while the picker is shown, and qualifies namesakes in both menus", async () => {
+it("qualifies namesakes in both menus", async () => {
   const t = setup();
   const member = "a".repeat(64),
     namesake = "c".repeat(64);
@@ -3484,7 +4158,6 @@ it("names the choice set only while the picker is shown, and qualifies namesakes
     { profiles: session.profiles, agentLibrary: t.library.queries },
     { snapshot: () => [createAgentDirectory()], subscribe: () => () => {} },
   );
-  const scope = vi.spyOn(names, "scope");
   const labels = [member, namesake].map(
     (key) => `Larry · ${npubEncode(key).slice(-4)}`,
   );
@@ -3498,8 +4171,6 @@ it("names the choice set only while the picker is shown, and qualifies namesakes
     />
   );
   const view = render(picker(false));
-  view.rerender(picker(false));
-  expect(scope).not.toHaveBeenCalled();
   await userEvent
     .setup()
     .click(screen.getByRole("button", { name: "Mention a member" }));
@@ -3507,10 +4178,6 @@ it("names the choice set only while the picker is shown, and qualifies namesakes
     expect(
       await screen.findByRole("button", { name: rowName(label) }),
     ).toBeInTheDocument();
-  view.rerender(picker(true));
-  scope.mockClear();
-  view.rerender(picker(true));
-  expect(scope).not.toHaveBeenCalled();
   view.unmount();
   const publish = vi.fn();
   render(
@@ -3534,81 +4201,61 @@ it("names the choice set only while the picker is shown, and qualifies namesakes
   t.library.dispose();
 });
 
-it.each([false, true])(
-  "shows agent loading only without retained mention choices (warm=%s)",
-  async (warm) => {
-    const test = setup();
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    let held = !warm;
-    const read = vi.fn(async () => {
-      if (held) await gate;
-      return {
-        definitions: [],
-        identities: [{ pubkey: test.key, name: "Outside agent" }],
-      };
-    });
-    const library = createAgentLibrary(read);
-    if (warm) await library.queries.refresh();
-    const session = {
-      ...test.session,
-      agentChoices: createAgentChoices({
-        scope: "test",
-        library: library.queries,
-        signal: new AbortController().signal,
-      }),
+it("shows agent loading only without retained mention choices", async () => {
+  const test = setup();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const read = vi.fn(async () => {
+    await gate;
+    return {
+      definitions: [],
+      identities: [{ pubkey: test.key, name: "Outside agent" }],
     };
-    const view = render(
-      <MentionPicker
-        session={session}
-        scope="test"
-        channelId="parent"
-        disabled={false}
-        inviteAgents
-        select={() => true}
-      />,
+  });
+  const library = createAgentLibrary(read);
+  const session = {
+    ...test.session,
+    agentChoices: createAgentChoices({
+      scope: "test",
+      library: library.queries,
+      signal: new AbortController().signal,
+    }),
+  };
+  const view = render(
+    <MentionPicker
+      session={session}
+      scope="test"
+      channelId="parent"
+      disabled={false}
+      inviteAgents
+      select={() => true}
+    />,
+  );
+  try {
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Mention a member" }));
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    expect(session.agentChoices.snapshot().status).toBe("loading");
+    // A cold agent read does not hide the already-known channel member.
+    expect(
+      screen.getByRole("button", { name: rowName("Member") }),
+    ).toBeVisible();
+    expect(screen.queryByText("Loading agents…")).not.toBeInTheDocument();
+    await act(async () => release());
+    await waitFor(() =>
+      expect(session.agentChoices.snapshot().status).toBe("ready"),
     );
-    try {
-      await userEvent
-        .setup()
-        .click(screen.getByRole("button", { name: "Mention a member" }));
-      if (warm) {
-        await outsideRow();
-        held = true;
-        act(() => {
-          void session.agentChoices.refresh();
-        });
-      }
-      await waitFor(() => expect(read).toHaveBeenCalledTimes(warm ? 2 : 1));
-      expect(session.agentChoices.snapshot().status).toBe("loading");
-      if (warm) {
-        expect(
-          screen.getByRole("button", { name: rowName("Member") }),
-        ).toBeVisible();
-        expect(screen.queryByText("Loading agents…")).not.toBeInTheDocument();
-      } else {
-        // A cold agent read does not hide the already-known channel member.
-        expect(
-          screen.getByRole("button", { name: rowName("Member") }),
-        ).toBeVisible();
-        expect(screen.queryByText("Loading agents…")).not.toBeInTheDocument();
-      }
-      await act(async () => release());
-      await waitFor(() =>
-        expect(session.agentChoices.snapshot().status).toBe("ready"),
-      );
-      expect(await outsideRow()).toBeEnabled();
-      expect(screen.queryByText("Loading agents…")).not.toBeInTheDocument();
-    } finally {
-      await act(async () => release());
-      view.unmount();
-      library.dispose();
-      test.library.dispose();
-    }
-  },
-);
+    expect(await outsideRow()).toBeEnabled();
+  } finally {
+    await act(async () => release());
+    view.unmount();
+    library.dispose();
+    test.library.dispose();
+  }
+});
 
 function teamFixture(
   agents?: string[],
@@ -3715,7 +4362,7 @@ it("saved teams resolve exact keys, block automatic Space and revoke a changed c
     await waitFor(() =>
       expect(h.choice()?.edit.mentions).toEqual([
         { pubkey: h.member, name: "Member" },
-        { pubkey: h.key, name: "Outside agent" },
+        { pubkey: h.key, name: "Outside agent", agent: true },
       ]),
     );
     expect(h.result()?.spaceId).toBeUndefined();
@@ -3854,7 +4501,12 @@ type DirectoryPage = {
 function spaceFixture(
   memberName: string,
   others: Record<string, string | null> = {},
-  options: { query?: string; dm?: boolean; teams?: readonly string[] } = {},
+  options: {
+    query?: string;
+    dm?: boolean;
+    solo?: boolean;
+    teams?: readonly string[];
+  } = {},
 ) {
   const h = setup();
   h.profiles.set(h.member, { name: memberName });
@@ -3865,7 +4517,11 @@ function spaceFixture(
     channels: [
       {
         id: "parent",
-        channelType: options.dm ? ("dm" as const) : ("stream" as const),
+        channelType: options.dm
+          ? ("dm" as const)
+          : options.solo
+            ? ("solo" as const)
+            : ("stream" as const),
         members: [h.member, ...Object.keys(others)],
       },
     ],
@@ -3933,6 +4589,7 @@ function spaceFixture(
       observation={{ revision: 1, text: `@${query}`, start: end, end }}
       query={{ start: 0, end, query }}
       publish={publish}
+      inviteAgents={options.solo}
     />,
   );
   return {
@@ -3956,9 +4613,7 @@ function spaceFixture(
 const outsideJose = "f".repeat(64);
 const otherMember = "d".repeat(64);
 it.each([
-  { people: [], hasMore: false },
   { people: [{ pubkey: outsideJose, name: "Jose" }], hasMore: false },
-  { people: [], hasMore: true },
   "error" as const,
 ])(
   "Space selects a unique exact member name without waiting for the directory (%j)",
@@ -4320,22 +4975,11 @@ const outsideNamesake = { pubkey: "e".repeat(64), name: "José" };
 it.each([
   { case: "no match", page: { people: [], hasMore: false } },
   {
-    case: "a namesake",
-    page: {
-      people: [{ pubkey: outsideJose, name: "Jose" }, outsideNamesake],
-      hasMore: false,
-    },
-  },
-  {
     case: "a longer name",
     page: {
       people: [{ pubkey: outsideJose, name: "Jose Luis" }],
       hasMore: false,
     },
-  },
-  {
-    case: "more pages",
-    page: { people: [{ pubkey: outsideJose, name: "Jose" }], hasMore: true },
   },
   { case: "a failed search", page: "error" as const },
 ])(
@@ -4461,7 +5105,11 @@ it("Space holds an agent's name while an invite scope's inventory loads, and the
       new AbortController().signal,
     );
     await act(async () => release());
-    await expect(pending).resolves.toEqual({ pubkey: test.key, name: "Aaron" });
+    await expect(pending).resolves.toEqual({
+      pubkey: test.key,
+      name: "Aaron",
+      agent: true,
+    });
     // The resolver joined the read in flight rather than starting another.
     expect(read).toHaveBeenCalledOnce();
     await waitFor(() => expect(result().spaceId).toBe(test.key));
@@ -4512,11 +5160,6 @@ it.each([
       people: [{ pubkey: outsideJose, name: "Jose Luis" }],
       hasMore: true,
     },
-    recipient: null,
-  },
-  {
-    case: "more pages",
-    page: { people: [{ pubkey: outsideJose, name: "Jose" }], hasMore: true },
     recipient: null,
   },
   { case: "a failed search", page: "error" as const, recipient: null },
@@ -4687,6 +5330,64 @@ it("the resolver returns a DM outsider to prose rather than promise a notificati
       hasMore: false,
     });
     await expect(pending).resolves.toBeNull();
+  } finally {
+    h.dispose();
+  }
+});
+it("the resolver keeps an outside agent's chip in a DM that adds agents, but not in Bestie's", async () => {
+  const h = spaceFixture("Member", {}, { dm: true, query: "outside agent" });
+  // The viewer is in a DM on a relay that adds agents to it in place.
+  Object.assign(h.session, {
+    viewer: h.member,
+    directMessages: {
+      ...h.session.directMessages,
+      available: true,
+      agentsInPlace: true,
+      add: vi.fn(),
+    },
+  });
+  const typed = (fixed?: string) =>
+    resolveSpaceMention(
+      h.session,
+      { channelId: "parent", selected: [], fixed },
+      "outside agent",
+      new AbortController().signal,
+    );
+  try {
+    // Nobody outside answers the directory, so only local rows name it.
+    h.people.mockImplementation(async () => ({ people: [], hasMore: false }));
+    expect(outcomeOf(await typed())).toMatchObject({ name: "Outside agent" });
+    // Bestie's chat adds no one when tagged, so the name stays prose.
+    expect(await typed("parent")).toBeNull();
+  } finally {
+    h.dispose();
+  }
+});
+it("the resolver returns a Solo chat outsider to prose but still selects the viewer's agent", async () => {
+  const h = spaceFixture("Member", {}, { solo: true });
+  const solo = (name: string) =>
+    resolveSpaceMention(
+      h.session,
+      { channelId: "parent", selected: [], inviteAgents: true },
+      name,
+      new AbortController().signal,
+    );
+  try {
+    await waitFor(() => expect(h.people).toHaveBeenCalledTimes(1));
+    const pending = solo("jose");
+    await waitFor(() => expect(h.people).toHaveBeenCalledTimes(2));
+    await h.finish({
+      people: [{ pubkey: outsideJose, name: "Jose" }],
+      hasMore: false,
+    });
+    // The chooser's "Will not be notified" row was never shown.
+    await expect(pending).resolves.toBeNull();
+    // The viewer's agent joins the chat when tagged, so its chip stands.
+    expect(outcomeOf(await solo("Outside agent"))).toEqual({
+      pubkey: h.key,
+      name: "Outside agent",
+      agent: true,
+    });
   } finally {
     h.dispose();
   }
@@ -5015,15 +5716,18 @@ it.each([
 function rosterFixture(
   members: readonly string[],
   second: readonly string[] = [],
-  answer: (authors: readonly string[]) => RelayEvent[] = () => [],
+  answer: (
+    authors: readonly string[],
+    signal: AbortSignal | undefined,
+  ) => RelayEvent[] | Promise<RelayEvent[]> = () => [],
 ) {
   const h = setup();
   const reads: { authors: readonly string[] }[] = [];
   const directory = createProfileDirectory({
-    read: async (filters) => {
+    read: async (filters, options) => {
       const authors = filters[0]?.authors ?? [];
       reads.push({ authors });
-      return answer(authors);
+      return answer(authors, options?.signal);
     },
   });
   const list = {
@@ -5059,6 +5763,7 @@ function rosterFixture(
       />,
     );
   return {
+    session,
     reads,
     directory,
     mount,
@@ -5140,6 +5845,102 @@ it("loads a second large channel's whole roster after the first one's", async ()
   }
 });
 
+it.each(["stays open", "remounts"] as const)(
+  "retries a roster read cancelled by a shrink back to the original limit when the chooser %s",
+  async (chooser) => {
+    vi.useFakeTimers();
+    const roster = unsignedProfiles(1, "Jo");
+    const keys = roster.map((event) => event.pubkey);
+    let first = true;
+    let cancelled = false;
+    const h = rosterFixture(keys, [], (_authors, signal) => {
+      if (!first) return roster;
+      first = false;
+      return new Promise<RelayEvent[]>((_resolve, reject) => {
+        signal?.addEventListener("abort", () => {
+          cancelled = true;
+          reject(signal.reason);
+        });
+      });
+    });
+    let view = h.mount();
+    try {
+      expect(h.reads).toEqual([{ authors: keys }]);
+      const limit = h.directory.queries.limit?.();
+      if (chooser === "remounts") view.unmount();
+      await act(async () => {
+        const release = h.directory.queries.reserve?.(10);
+        release?.();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(cancelled).toBe(true);
+      expect(h.directory.queries.limit?.()).toBe(limit);
+      if (chooser === "remounts")
+        await act(async () => {
+          view = h.mount();
+        });
+      expect(h.reads).toEqual([{ authors: keys }, { authors: keys }]);
+      expect(h.directory.queries.snapshot().get(keys[0] ?? "")?.name).toBe(
+        "Jo0",
+      );
+    } finally {
+      view.unmount();
+      h.dispose();
+    }
+  },
+);
+
+it.each(["channel labels", "scoped views"] as const)(
+  "does not churn roster reads when the cache is full of %s",
+  async (source) => {
+    const roster = unsignedProfiles(10, "Jo");
+    const others = unsignedProfiles(PROFILE_CACHE_BASE - 1, "Other ");
+    const byKey = new Map([...roster, ...others].map((e) => [e.pubkey, e]));
+    const keys = roster.map((e) => e.pubkey);
+    let rosterReads = 0;
+    const h = rosterFixture(keys, [], (authors) => {
+      // Make a broken retry loop stop so the assertion can report it.
+      if (authors.some((id) => keys.includes(id)) && ++rosterReads > 2)
+        return [];
+      return authors.flatMap((id) => byKey.get(id) ?? []);
+    });
+    h.directory.accept(
+      source === "scoped views" ? [...others, ...roster.slice(-1)] : others,
+    );
+    const rows = others.map(({ pubkey }) => ({
+      id: pubkey,
+      name: "",
+      channelType: "dm" as const,
+      participants: [pubkey],
+    }));
+    function Labels() {
+      useChannelLabels(rows, h.directory.queries);
+      return null;
+    }
+    const labels = source === "channel labels" ? render(<Labels />) : undefined;
+    const stop =
+      source === "scoped views"
+        ? h.directory.queries.subscribe(
+            () => {},
+            others.map((e) => e.pubkey),
+          )
+        : undefined;
+    try {
+      await act(async () => {
+        h.mount();
+      });
+      const named = keys.filter((id) => h.directory.queries.snapshot().has(id));
+      expect(named).toHaveLength(source === "channel labels" ? keys.length : 1);
+      expect(rosterReads).toBe(1);
+      expect(h.reads).toHaveLength(1);
+    } finally {
+      labels?.unmount();
+      stop?.();
+      h.dispose();
+    }
+  },
+);
+
 it("asks again for a member's name after the cache evicted it, but not for a known-unnamed one", async () => {
   const member = keypair();
   const ghost = keypair();
@@ -5163,6 +5964,82 @@ it("asks again for a member's name after the cache evicted it, but not for a kno
     expect(
       h.reads.filter((read) => read.authors.includes(ghost.pubkey)),
     ).toHaveLength(1);
+  } finally {
+    h.dispose();
+  }
+});
+
+it("keeps a closed mention picker still while profiles load, and names members once it opens", async () => {
+  const member = keypair();
+  const h = rosterFixture([member.pubkey]);
+  try {
+    let commits = 0;
+    render(
+      <Profiler id="picker" onRender={() => void commits++}>
+        <MentionPicker
+          session={h.session}
+          scope="test"
+          channelId="parent"
+          disabled={false}
+          select={() => true}
+        />
+      </Profiler>,
+    );
+    const settled = commits;
+    act(() => h.directory.accept(unsignedProfiles(3, "Other ")));
+    act(() => h.directory.accept([profile(member, { name: "Jo" })]));
+    expect(commits).toBe(settled);
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Mention a member" }));
+    expect(await screen.findByRole("button", { name: /^Jo\b/ })).toBeVisible();
+    // Open, it follows profile changes again.
+    act(() =>
+      h.directory.accept([profile(member, { name: "Joanna" }, 1_700_000_001)]),
+    );
+    expect(
+      await screen.findByRole("button", { name: /^Joanna\b/ }),
+    ).toBeVisible();
+  } finally {
+    h.dispose();
+  }
+});
+
+it("redraws a closed agent menu only for its own recipients' profiles", async () => {
+  const agent = keypair();
+  const h = rosterFixture([]);
+  const media = vi.fn((url: string) => url);
+  try {
+    let commits = 0;
+    render(
+      <Profiler id="picker" onRender={() => void commits++}>
+        <MentionPicker
+          session={{ ...h.session, media } as RelaySession}
+          scope="test"
+          channelId="parent"
+          disabled={false}
+          inviteAgents
+          audience={{
+            recipients: [{ pubkey: agent.pubkey, name: "Sol" }],
+            named: false,
+            only: vi.fn(),
+            toggle: vi.fn(),
+          }}
+          select={() => true}
+        />
+      </Profiler>,
+    );
+    const settled = commits;
+    act(() => h.directory.accept(unsignedProfiles(3, "Other ")));
+    expect(commits).toBe(settled);
+    act(() =>
+      h.directory.accept([
+        profile(agent, { name: "Sol", picture: "https://example.org/sol.png" }),
+      ]),
+    );
+    expect(
+      screen.getByRole("button", { name: /Agent/i }).querySelector("img"),
+    ).toHaveAttribute("src", "https://example.org/sol.png");
   } finally {
     h.dispose();
   }

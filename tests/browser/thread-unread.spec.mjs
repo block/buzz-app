@@ -10,6 +10,9 @@ import {
 import { openPage } from "./navigation.mjs";
 import { channelUnread } from "./unread-state.mjs";
 
+// Each journey owns its app, relay state and browser context.
+test.describe.configure({ mode: "parallel" });
+
 test.use({
   productionBroker: true,
   readState: true,
@@ -29,7 +32,7 @@ test.describe("mentioned reply priority", () => {
     app,
   }) => {
     await holdReadingFocus(page);
-    await open(page, app);
+    await open(page, app, { cold: true });
     const alpha = page.locator('button[data-channel-id="alpha"]');
     // The open channel's row is quiet; its activity popover still lists threads.
     await expect
@@ -64,7 +67,7 @@ test.describe("mentioned reply priority", () => {
     // thread cannot earn it while it opens.
     await page.clock.install();
     await holdReadingFocus(page);
-    await open(page, app);
+    await open(page, app, { cold: true });
     const root = app.histories
       .get("primary/alpha")
       .find((row) => row.content === "Thread root 1");
@@ -141,7 +144,7 @@ test.describe("mentioned reply priority", () => {
     // Hold the clock so the thread cannot be read before Activity opens it.
     await page.clock.install();
     await holdReadingFocus(page);
-    await open(page, app);
+    await open(page, app, { cold: true });
     const root = app.histories
       .get("primary/alpha")
       .find((row) => row.content === "Thread root 1");
@@ -206,7 +209,7 @@ test.describe("mentioned reply priority", () => {
   }) => {
     await page.clock.install();
     await holdReadingFocus(page);
-    await open(page, app);
+    await open(page, app, { cold: true });
     const rows = app.histories.get("primary/alpha");
     const [x, t] = ["Thread root 1", "Thread root 0"].map((content) =>
       rows.find((row) => row.content === content),
@@ -280,7 +283,7 @@ test.describe("mentioned reply priority", () => {
     // As above, hold the clock so the thread cannot be read while it opens.
     await page.clock.install();
     await holdReadingFocus(page);
-    await open(page, app);
+    await open(page, app, { cold: true });
     const root = app.histories
       .get("primary/alpha")
       .find((row) => row.content === "Thread root 1");
@@ -321,7 +324,7 @@ test.describe("mentioned reply priority", () => {
     const read = new Promise((resolve) => {
       sawRead = resolve;
     });
-    await page.route("**/api/relay/**/query", async (route) => {
+    await page.route("**/api/relay/primary/query", async (route) => {
       if (held) {
         sawRead();
         await gate;
@@ -350,11 +353,11 @@ test.describe("mentioned reply priority", () => {
     await expect(composer).toHaveText("Still typing");
   });
 
-  test("search's Unread row opens the previewed thread reply with focus, and reading it updates the row", async ({
+  test("search's Unread row opens the previewed thread at its first unread reply with focus, and reading it updates the row", async ({
     page,
     app,
   }) => {
-    await open(page, app);
+    await open(page, app, { cold: true });
     const unread = () =>
       page.evaluate(() => {
         const { unread } = window.fixtureRelay.snapshot().session;
@@ -397,17 +400,18 @@ test.describe("mentioned reply priority", () => {
       name: "Thread",
       exact: true,
     });
+    // It opens at the thread's first unread reply, below a line.
     await expect(
-      thread.locator(`[data-message-id="${newest.latestMessageId}"]`),
+      thread.getByRole("separator", { name: "New messages" }),
     ).toBeVisible();
-    // The thread takes focus from search, so it reads without another gesture.
-    await expect
-      .poll(() =>
-        page.evaluate(
-          () => !!document.activeElement?.closest("[data-reading-surface]"),
-        ),
-      )
-      .toBe(true);
+    await expect(
+      thread.getByRole("textbox", { name: "Reply to thread", exact: true }),
+    ).toBeFocused();
+    // Unread replies nested under another reply wait in their branch.
+    for (const branch of await thread
+      .getByRole("button", { name: /new in available replies/ })
+      .all())
+      await branch.click();
     await expect
       .poll(async () => (await unread()).items.map(({ rootId }) => rootId))
       .toEqual([other.rootId]);
@@ -421,13 +425,13 @@ test.describe("mentioned reply priority", () => {
 test("thread buttons show observed unread independently, clear only after reading, and expose hover/focus affordance", async ({
   page,
   app,
-}, testInfo) => {
+}) => {
   // Reading needs a 300ms dwell (use-reading.ts). An installed clock still
   // flows, so pause it wherever an open surface must not earn that dwell, and
   // run the deadline exactly where the test proves reading.
   await page.clock.install();
   await holdReadingFocus(page);
-  await open(page, app);
+  await open(page, app, { cold: true });
   const roots = app.histories
     .get("primary/alpha")
     .filter((row) => row.content.startsWith("Thread root"));
@@ -454,29 +458,28 @@ test("thread buttons show observed unread independently, clear only after readin
   await expect(dot(other)).toBeVisible();
   await expect(broadcast).toHaveAccessibleName(/Observed unread replies/);
   const alpha = page.locator('button[data-channel-id="alpha"]');
-  const activity = alpha.getByRole("img", { name: /unread threads?/ });
-  // The open channel's row is quiet while its threads stay unread.
+  // The open channel's row is quiet (not bold) while its threads stay unread.
   await expect
     .poll(async () => (await channelUnread(page, "alpha")).threads)
     .toBe(2);
-  await expect(activity).toHaveCount(0);
-  await expect(alpha.getByText("Alpha", { exact: true })).not.toHaveCSS(
-    "font-weight",
-    "600",
-  );
+  await expect(
+    alpha.locator("xpath=ancestor::*[@data-channel-sidebar-row]"),
+  ).not.toHaveAttribute("data-ordinary", "true");
   await openChannelDetails(page);
   await page.getByText("Diagnostics", { exact: true }).click();
   await page
-    .getByRole("button", { name: "Mark unread on this device", exact: true })
+    .getByRole("button", { name: "Mark as unread", exact: true })
     .click();
   await page
     .getByRole("button", { name: "Close Channel settings tab", exact: true })
     .click();
+  // The thread replies wait on the viewer, so the row's one status leads with
+  // their count and still says the channel is marked unread.
   await expect(
-    alpha.getByRole("img", { name: /Marked unread on this device only/ }),
+    alpha.getByRole("img", { name: /^\d+ unread\. Marked unread$/ }),
   ).toBeAttached();
   // Marking it unread shows the whole row again, its threads included.
-  await expect(activity).toHaveAccessibleName(/unread threads?/);
+  await expect(alpha.locator("[data-channel-needs-you]")).toBeAttached();
   await page.evaluate(() => {
     document.documentElement.dataset.colorMode = "dark";
   });
@@ -486,9 +489,6 @@ test("thread buttons show observed unread independently, clear only after readin
   await expect(
     popover.getByText("Activity in Alpha", { exact: true }),
   ).toHaveCount(0);
-  await popover.screenshot({
-    path: testInfo.outputPath("activity-popover.png"),
-  });
   // The viewer's own thread and the peer thread the viewer joined. Channel
   // evidence never returns the viewer's displaced reply, so only the
   // conversation lookup can make the second thread count.
@@ -550,6 +550,24 @@ test("thread buttons show observed unread independently, clear only after readin
     .click();
   await expect(alpha).toBeFocused();
   await page.clock.resume();
+  // The channel mark syncs and forces every reply unread. End only that mark
+  // before reading the threads: their own unread indications must remain.
+  await page.evaluate(() =>
+    window.fixtureRelay
+      .snapshot()
+      .session.unread.clearUnreadLocal({ kind: "channel", channelId: "alpha" }),
+  );
+  await expect(alpha.getByRole("img", { name: /Marked unread/ })).toHaveCount(
+    0,
+  );
+  await expect
+    .poll(async () => (await channelUnread(page, "alpha")).threads)
+    .toBe(2);
+  await expect(broadcast).toHaveAccessibleName(/Observed unread replies/);
+  // The paused clock also held the timeline's animation frames, so the scroll
+  // that re-places it after the pane closed runs only now. Hovering first can
+  // leave the pointer over the row's old place.
+  await virtuaIdle(page);
   const beforeRect = await first.boundingBox();
   await first.hover();
   const afterRect = await first.boundingBox();
@@ -564,9 +582,6 @@ test("thread buttons show observed unread independently, clear only after readin
   });
   expect(hover.border).toBe("0px");
   expect(hover.radius).not.toBe("0px");
-  await first.screenshot({
-    path: testInfo.outputPath("thread-button-hover.png"),
-  });
   // WebKit's macOS tab policy skips buttons; keyboard input still selects
   // focus-visible modality, then focus the actual control in both engines.
   await page.keyboard.press("Tab");
@@ -740,7 +755,7 @@ test("same-thread sidebar activity replaces timeline focus return", async ({
   app,
 }) => {
   await holdReadingFocus(page);
-  await open(page, app);
+  await open(page, app, { cold: true });
   const root = app.histories
     .get("primary/alpha")
     .find((row) => row.content === "Thread root 0");
@@ -754,7 +769,7 @@ test("same-thread sidebar activity replaces timeline focus return", async ({
     release = resolve;
   });
   let requested = false;
-  await page.route("**/api/relay/**/query", async (route) => {
+  await page.route("**/api/relay/primary/query", async (route) => {
     if (
       route
         .request()
@@ -813,66 +828,25 @@ test("same-thread sidebar activity replaces timeline focus return", async ({
   }
 });
 
-// Browser-only contract: fitting rows generate no scroll/resize when an empty
-// legacy continuation finishes. Opening alone must still earn reading dwell.
-test("opening a fitting thread reads after unchanged-row continuation without another gesture", async ({
+test("retargeting a fitting thread transfers reading focus and observes its reply", async ({
   page,
   app,
 }) => {
-  await page.clock.install();
-  await open(page, app);
+  await open(page, app, { cold: true });
   const root = app.histories
     .get("primary/alpha")
     .find((row) => row.content === "Thread root 1");
   const button = page
     .locator(`[data-channel-timeline] [data-message-id="${root.id}"]`)
     .getByRole("button", { name: /^View thread:/ });
-  await expect(button).toHaveAccessibleName(/Observed unread replies/);
-  let release;
-  const gate = new Promise((resolve) => {
-    release = resolve;
-  });
-  let continuation = false;
-  await page.route("**/query", async (route) => {
-    const filters = route.request().postDataJSON();
-    if (
-      filters.some(
-        (filter) =>
-          filter.depth_limit &&
-          filter["#e"]?.[0] === root.id &&
-          filter.thread_cursor !== undefined,
-      )
-    ) {
-      continuation = true;
-      await gate;
-    }
-    await route.continue();
-  });
   const panel = page.getByRole("complementary", {
     name: "Thread",
     exact: true,
   });
-  const history = panel.getByRole("region", { name: "Thread messages" });
-  try {
-    await button.click();
-    await expect.poll(() => continuation).toBe(true);
-    await expect(
-      panel.getByText("Unread reply 1", { exact: true }),
-    ).toBeInViewport();
-    await expect(
-      panel.getByRole("textbox", { name: "Reply to thread", exact: true }),
-    ).toBeFocused();
-    expect(
-      await history.evaluate(
-        (element) => element.scrollHeight <= element.clientHeight,
-      ),
-    ).toBe(true);
-    await page.clock.runFor(300);
-    await expect(button).toHaveAccessibleName(/Observed unread replies/);
-  } finally {
-    release();
-  }
-  await expect(button).not.toHaveAccessibleName(/Observed unread replies/);
+  await button.click();
+  await expect(
+    panel.getByText("Unread reply 1", { exact: true }),
+  ).toBeInViewport();
   // An explicit retarget of the still-open panel also transfers reading focus.
   const otherRoot = app.histories
     .get("primary/alpha")
@@ -902,11 +876,133 @@ test("opening a fitting thread reads after unchanged-row continuation without an
     .toBe(false);
 });
 
+test("a line placed just short of the latest reply stays in view", async ({
+  page,
+  app,
+}) => {
+  await open(page, app, { cold: true });
+  const root = app.histories
+    .get("primary/alpha")
+    .find((row) => row.content === "Thread root 1");
+  const button = page
+    .locator(`[data-channel-timeline] [data-message-id="${root.id}"]`)
+    .getByRole("button", { name: /^View thread:/ });
+  const panel = page.getByRole("complementary", {
+    name: "Thread",
+    exact: true,
+  });
+  const history = panel.getByRole("region", { name: "Thread messages" });
+  const line = panel.getByRole("separator", { name: "New messages" });
+  const close = async () => {
+    await history.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    await expect(button).not.toHaveAccessibleName(/Observed unread replies/);
+    await page
+      .locator(
+        '.buzz-tabs-item:has([data-tab-value^="thread:"][aria-selected="true"]) > button:not([role="tab"])',
+      )
+      .click();
+    await expect(panel).toHaveCount(0);
+  };
+  const reopen = async () => {
+    for (let index = 0; index < 6; index++) app.reply(root.id);
+    await expect(button).toHaveAccessibleName(/Observed unread replies/);
+    // The shorter viewport can leave the button clipped by the timeline's
+    // edge, and the click's own scroll would land in Virtua's pointer hold.
+    await button.evaluate((element) =>
+      element.scrollIntoView({ block: "center" }),
+    );
+    await clickRow(page, button);
+    await expect(line).toBeVisible();
+    await expect(history).not.toHaveAttribute("data-positioning");
+    return measure();
+  };
+  const measure = async () => {
+    // Scroll events and resize observations of the placement have run.
+    await page.evaluate(
+      () =>
+        new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve)),
+        ),
+    );
+    return history.evaluate((element) => {
+      const top =
+        element
+          .querySelector("[data-new-messages-boundary]")
+          .getBoundingClientRect().top - element.getBoundingClientRect().top;
+      return {
+        top,
+        block: element.scrollHeight - element.scrollTop - top,
+        height: element.clientHeight,
+        below: element.scrollHeight - element.clientHeight - element.scrollTop,
+      };
+    });
+  };
+  await button.click();
+  await close();
+  // Six new replies well over the viewport start at their line.
+  const { width } = page.viewportSize();
+  await page.setViewportSize({ width, height: 400 });
+  const overflowing = await reopen();
+  expect(overflowing.block - overflowing.height).toBeGreaterThan(80);
+  expect(Math.abs(overflowing.top)).toBeLessThan(1);
+  await close();
+  // The next six overflow it by less than the bottom tolerance.
+  await page.setViewportSize({
+    width,
+    height: Math.round(400 + overflowing.block - overflowing.height - 40),
+  });
+  const placed = await reopen();
+  expect(placed.below).toBeGreaterThan(0);
+  expect(placed.below).toBeLessThan(80);
+  expect(Math.abs(placed.top)).toBeLessThan(1);
+  // Its placement did not make the reader follow the latest reply on reflow.
+  await page.setViewportSize({
+    width: width - 40,
+    height: page.viewportSize().height,
+  });
+  expect(Math.abs((await measure()).top)).toBeLessThan(1);
+  // Nor does the panel's own correction for a row above growing, as late
+  // media would.
+  await history.evaluate((element) => {
+    element.querySelector("[data-message-id]").style.paddingBottom = "30px";
+  });
+  expect(Math.abs((await measure()).top)).toBeLessThan(1);
+  await page.setViewportSize({ width, height: page.viewportSize().height });
+  expect(Math.abs((await measure()).top)).toBeLessThan(1);
+  // The reader's own scrolling still decides following: back at the latest
+  // reply, a new one is followed.
+  await history.hover();
+  await page.mouse.wheel(0, -200);
+  await expect.poll(async () => (await measure()).below).toBeGreaterThan(100);
+  await page.mouse.wheel(0, 1000);
+  await expect.poll(async () => (await measure()).below).toBeLessThan(1);
+  const followed = app.reply(root.id);
+  await expect(
+    history.locator(`[data-message-id="${followed.id}"]`),
+  ).toBeInViewport();
+  expect((await measure()).below).toBeLessThan(1);
+  await close();
+  // Scrolled up from a fitting line that follows, a new reply leaves it there.
+  await page.setViewportSize({ width, height: 950 });
+  expect((await reopen()).below).toBeLessThan(1);
+  await history.hover();
+  await page.mouse.wheel(0, -200);
+  await expect.poll(async () => (await measure()).below).toBeGreaterThan(100);
+  const away = (await measure()).below;
+  app.reply(root.id);
+  await expect(
+    history.getByRole("button", { name: "1 new message", exact: true }),
+  ).toBeVisible();
+  expect((await measure()).below).toBeGreaterThan(away);
+});
+
 test("channel bottom quiets ordinary replies newer than the latest top-level message without reading their threads", async ({
   page,
   app,
 }) => {
-  await open(page, app);
+  await open(page, app, { cold: true });
   const alpha = page.locator('button[data-channel-id="alpha"]');
   const root = app.histories
     .get("primary/alpha")
@@ -918,10 +1014,9 @@ test("channel bottom quiets ordinary replies newer than the latest top-level mes
   await page
     .getByRole("textbox", { name: "Message #Alpha", exact: true })
     .focus();
-  await expect(alpha.getByText("Alpha", { exact: true })).toHaveCSS(
-    "font-weight",
-    "400",
-  );
+  await expect(
+    alpha.locator("xpath=ancestor::*[@data-channel-sidebar-row]"),
+  ).not.toHaveAttribute("data-ordinary", "true");
   await expect(button).toHaveAccessibleName(/Observed unread replies/);
 });
 
@@ -939,7 +1034,7 @@ for (const { paneOpen, width } of [
     await page.setViewportSize({ width, height: 950 });
     await page.clock.install();
     await holdReadingFocus(page);
-    await open(page, app);
+    await open(page, app, { cold: true });
     const root = app.histories
       .get("primary/alpha")
       .find((row) => row.content === "Thread root 1");
@@ -1021,7 +1116,7 @@ test("opening a message link reads the channel but not its already-open thread",
 }) => {
   await page.clock.install();
   await holdReadingFocus(page);
-  await open(page, app);
+  await open(page, app, { cold: true });
   const history = app.histories.get("primary/alpha");
   const root = history.find((row) => row.content === "Thread root 1");
   // An ordinary message, not the open thread's root: a link to the root can
@@ -1087,7 +1182,7 @@ test("a live reply in a main-pane thread stays unread while focus is in the side
 }) => {
   await page.clock.install();
   await holdReadingFocus(page);
-  await open(page, app);
+  await open(page, app, { cold: true });
   const roots = app.histories
     .get("primary/alpha")
     .filter((row) => row.content.startsWith("Thread root"));
@@ -1171,7 +1266,7 @@ test.describe("top-level mention activity", () => {
     page,
     app,
   }) => {
-    await open(page, app);
+    await open(page, app, { cold: true });
     // Load Beta's window first: an exact opening that arrives while the window
     // is still settling opens the message as its own tab instead.
     const beta = page.locator('button[data-channel-id="beta"]');
@@ -1201,9 +1296,8 @@ test.describe("top-level mention activity", () => {
       .filter({ has: page.getByRole("button", { name: / in #Beta$/ }) });
     await expect(row.getByRole("img", { name: "Unread" })).toBeVisible();
     await openPage(page, "Messages");
-    // A mention alone keeps the priority dot.
-    await expect(beta.locator("[data-channel-priority]")).toBeVisible();
-    await expect(beta.locator("[data-channel-activity]")).toHaveCount(0);
+    // A mention alone shows the needs-you dot.
+    await expect(beta.locator("[data-channel-needs-you]")).toBeVisible();
     await beta.hover();
     const popover = page.getByRole("dialog", { name: "Activity in Beta" });
     const item = popover
@@ -1242,7 +1336,7 @@ test.describe("top-level mention activity", () => {
     page,
     app,
   }) => {
-    await open(page, app);
+    await open(page, app, { cold: true });
     // Leave Alpha, its window loaded, so its new messages arrive unseen.
     await page.locator('button[data-channel-id="beta"]').click();
     await expect(

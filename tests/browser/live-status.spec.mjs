@@ -21,7 +21,7 @@ test.describe("held setup", () => {
       window.__bannerSeen = [];
       window.__bannerObserver = new MutationObserver(() => {
         for (const status of document.querySelectorAll(
-          '[role="status"][aria-label="Live updates limited"], .buzz-toast',
+          '[role="status"][aria-label="Live updates limited"], [data-recovery-notice]',
         )) {
           window.__bannerSeen.push(status.textContent);
         }
@@ -43,7 +43,9 @@ test.describe("held setup", () => {
     await expect.poll(() => app.relay.hasRoute("primary", "beta")).toBe(true);
     await expect(warning).toHaveCount(0);
     const streams = () =>
-      app.report.brokerRequests.filter((r) => r.url.endsWith("/stream")).length;
+      app.report.brokerRequests.filter(
+        (r) => r.url === "/api/relay/primary/stream",
+      ).length;
     const before = streams();
     await page.getByRole("button", { name: "Beta", exact: true }).click();
     await expect(
@@ -86,17 +88,14 @@ test.describe("held setup", () => {
   });
 });
 
-const notice = (page) =>
-  page.getByRole("dialog", {
-    name: "Buzz is having trouble connecting",
-    exact: true,
-  });
+/** The one notice: a line above the open conversation's composer. */
+const notice = (page) => page.locator("[data-recovery-notice]");
 
 for (const target of ["alpha", "profiles"]) {
   test(`quota recovery for ${target} stays quiet until attempts exhaust, then keeps retrying automatically until EOSE`, async ({
     page,
     app,
-  }, testInfo) => {
+  }) => {
     // Count inside the page: fetch settlement and its consumer's continuation
     // drain in one microtask checkpoint, even while the page clock is held.
     await page.addInitScript(() => {
@@ -142,9 +141,13 @@ for (const target of ["alpha", "profiles"]) {
         (r) => r.community === "primary" && r.routes.includes(target),
       );
     const streams = () =>
-      app.report.brokerRequests.filter((r) => r.url.endsWith("/stream")).length;
+      app.report.brokerRequests.filter(
+        (r) => r.url === "/api/relay/primary/stream",
+      ).length;
     const streamCount = streams();
-    const sockets = app.relay.sockets.length;
+    const sockets = app.relay.sockets.filter(
+      (s) => s.community === "primary",
+    ).length;
     for (let attempt = 0; attempt < 4; attempt++) {
       const before = requests().length;
       app.relay.failRoute("primary", target, rejected);
@@ -167,7 +170,7 @@ for (const target of ["alpha", "profiles"]) {
       }
     }
     // The notice keeps showing while the retried REQ waits for EOSE, and it
-    // floats above the composer without covering Send.
+    // sits above the composer, inside the window.
     for (const width of [390, 800, 1440]) {
       await page.setViewportSize({ width, height: 950 });
       await page
@@ -182,6 +185,12 @@ for (const target of ["alpha", "profiles"]) {
       await expect(notice(page)).toHaveCount(1); // Diagnostics must not duplicate it.
       await expect(warning).toHaveCount(0);
       await expect(notice(page)).toBeInViewport({ ratio: 1 });
+      // Announced once, also at 390 px where the sidebar is closed and inert.
+      await expect(
+        page.getByRole("status").filter({
+          hasText: "Buzz is having trouble connecting. Retrying automatically.",
+        }),
+      ).toHaveCount(1);
       const composer = page
         .getByRole("textbox", {
           name: "Message #Alpha",
@@ -201,9 +210,6 @@ for (const target of ["alpha", "profiles"]) {
           exact: true,
         })
         .click({ trial: true });
-      await page.screenshot({
-        path: testInfo.outputPath(`recovery-app-${target}-${width}.png`),
-      });
       await openChannelDetails(page);
       await openDiagnostics(page);
       await expect(notice(page)).toHaveCount(1);
@@ -216,16 +222,18 @@ for (const target of ["alpha", "profiles"]) {
     ).toBeVisible();
     await expect(warning).toHaveCount(0);
     expect(streams()).toBe(streamCount);
-    expect(app.relay.sockets).toHaveLength(sockets);
+    expect(
+      app.relay.sockets.filter((s) => s.community === "primary"),
+    ).toHaveLength(sockets);
   });
 }
 
 // Browser layout: a long, unbroken relay reason stays out of the notice,
-// which floats above the composer at enlarged text size without covering Send.
+// which sits above the composer at enlarged text size without covering Send.
 test("long recovery stays above the composer at enlarged text size", async ({
   page,
   app,
-}, testInfo) => {
+}) => {
   await page.setViewportSize({ width: 390, height: 600 });
   await page.clock.install();
   await page.goto(app.origin);
@@ -271,26 +279,26 @@ test("long recovery stays above the composer at enlarged text size", async ({
       );
     })
     .toBe(true);
-  await expect(warning).toHaveText(
-    /^Buzz is having trouble connectingRetrying automatically\.$/,
-  );
-  await expect(warning.getByRole("button")).toHaveCount(0);
+  // Recovery retries on its own: nothing to press.
+  await expect(page.getByRole("button", { name: /Retry/ })).toHaveCount(0);
   await form
     .getByRole("button", { name: "Send message", exact: true })
     .click({ trial: true });
-  await page.screenshot({
-    path: testInfo.outputPath("recovery-long-enlarged.png"),
-  });
   app.relay.releaseEose("alpha");
-  await expect(notice(page)).toHaveCount(0);
+  await expect(warning).toHaveCount(0);
   await expect(input).toHaveText("Unsent recovery draft");
 });
 
 async function openDiagnostics(page) {
   // A quick reopen can retain the outgoing settings DOM during its exit.
   const summary = page.getByText("Diagnostics", { exact: true });
-  if ((await summary.locator("..").getAttribute("open")) === null)
-    await summary.click();
+  // A recovery toast can cover the bottom of Channel settings.
+  if ((await summary.locator("..").getAttribute("open")) === null) {
+    await summary.focus();
+    await page.keyboard.press("Enter");
+    // Move the mouse off Channel actions, which a wider viewport puts over Activity's hover preview.
+    await summary.hover({ force: true });
+  }
   await expect(summary.locator("..")).toHaveAttribute("open", "");
 }
 
@@ -332,7 +340,7 @@ test.describe("public preview recovery", () => {
     const headGate = new Promise((resolve) => {
       releaseHead = resolve;
     });
-    await page.route("**/api/relay/**/query", async (route) => {
+    await page.route("**/api/relay/primary/query", async (route) => {
       const isPreviewHead = route
         .request()
         .postDataJSON()
@@ -373,7 +381,7 @@ test.describe("public preview recovery", () => {
       // No click: a scheduled retry reads the head again.
       await expect.poll(() => retryRequested, { timeout: 20_000 }).toBe(true);
       await expect(
-        history.getByText("Loading messages…", { exact: true }),
+        history.getByRole("status").filter({ hasText: "Loading messages…" }),
       ).toBeVisible();
       releaseHead();
       await expect(history.locator("[data-message-scroller]")).toBeVisible();
@@ -383,9 +391,9 @@ test.describe("public preview recovery", () => {
       releaseHead();
     }
   });
-  // Real browser geometry: the wrapped notice floats above the invitation and
-  // leaves Join usable.
-  test("keeps wrapped recovery clear of Join", async ({ page, app }) => {
+  // Real browser geometry: the notice stays one line above the invitation
+  // and leaves Join usable.
+  test("keeps recovery on one line clear of Join", async ({ page, app }) => {
     await page.setViewportSize({ width: 390, height: 700 });
     await page.clock.install();
     await page.goto(app.origin);
@@ -438,10 +446,17 @@ test.describe("public preview recovery", () => {
       await expect(warning).toBeVisible();
       await expect
         .poll(async () => {
-          const capsule = await invitation.boundingBox();
+          // The region pads its capsule; the line sits in that padding.
+          const capsule = await invitation
+            .locator("[data-ready]")
+            .boundingBox();
           const recovery = await warning.boundingBox();
           return (
-            !!capsule && !!recovery && recovery.y + recovery.height <= capsule.y
+            !!capsule &&
+            !!recovery &&
+            recovery.y + recovery.height <= capsule.y &&
+            // One caption line at the enlarged size, not two.
+            recovery.height < 40
           );
         })
         .toBe(true);

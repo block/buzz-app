@@ -3873,3 +3873,274 @@ it.each(["readable", "temporarily unreadable"] as const)(
     }
   },
 );
+
+/** Another copy's storage on the shared `disk`, saving onto a record only
+ * over what it expects, as the desktop does, with its reads before saving
+ * failing while `unreadable` says so. */
+function waitingStore(disk: Map<string, string>, unreadable: () => boolean) {
+  return fileStore(
+    new Map(disk),
+    async (key, value) => {
+      if (value === null) disk.delete(key);
+      else disk.set(key, value);
+    },
+    undefined,
+    async (key) => {
+      if (key === record && unreadable()) throw new Error("record unreadable");
+      return disk.get(key) ?? null;
+    },
+    undefined,
+    async (key, value, expected) => {
+      const current = disk.get(key) ?? null;
+      if (current !== expected) return { status: "changed", current };
+      disk.set(key, value);
+      return { status: "saved" };
+    },
+  );
+}
+
+it.each(["can read the record", "can't read the record once"] as const)(
+  "never replays a one-shot reminder another copy delivered when this copy that %s takes the agent over on an event",
+  async (when) => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    const { disk, open } = sharedFiles();
+    const snapshot = () => JSON.parse(disk.get(record) ?? "{}");
+    let fail = false;
+    const first = await setup({ identities: [echo], storage: open() });
+    await first.service.save(bot, {
+      attentionEnabled: true,
+      attention: {
+        "watch/once": { ...timer, prompt: "once", max_occurrences: 1 },
+        "watch/heard": { ...watch, interest_id: "default" },
+      },
+    });
+    const second = await setup({
+      identities: [echo],
+      storage: waitingStore(disk, () => {
+        if (!fail) return false;
+        fail = false;
+        return true;
+      }),
+      extend: ({ native }) => native.claim.mockResolvedValue(false),
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(61_000);
+      await vi.waitFor(() => expect(first.run).toHaveBeenCalledOnce());
+      await vi.waitFor(() =>
+        expect(snapshot().attention["watch/once"]).toBeUndefined(),
+      );
+      // The first copy also saves a wake of the watch.
+      first.emit({
+        events: [event("e0", { content: "e0", created_at: 1_065 })],
+      });
+      await vi.waitFor(() => expect(first.run).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() =>
+        expect(snapshot().attentionHistory?.["watch/heard"]).toBeDefined(),
+      );
+      expect(second.service.find(bot)?.timers["watch/once"]).toMatchObject({
+        used: 0,
+      });
+      // Its watch runs first, saving its wake's history.
+      fail = when === "can't read the record once";
+      first.native.claim.mockResolvedValue(false);
+      second.native.claim.mockResolvedValue(true);
+      second.emit({
+        events: [event("e1", { content: "e1", created_at: 1_070 })],
+      });
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(
+        second.run.mock.calls.map(([{ trigger }]) => trigger.type),
+      ).toEqual(["watch"]);
+      const saved = snapshot();
+      expect(saved.attention["watch/once"]).toBeUndefined();
+      expect(saved.timers?.["watch/once"]).toBeUndefined();
+      // The wake the first copy saved stays beside this copy's.
+      expect(
+        saved.attentionHistory["watch/heard"].events.map(
+          ({ text }: { text: string }) => text,
+        ),
+      ).toEqual(["e0", "e1"]);
+    } finally {
+      await second.ctx.fiber.dispose();
+      await first.ctx.fiber.dispose();
+    }
+    const reopened = await setup({ identities: [echo], storage: open() });
+    try {
+      await vi.advanceTimersByTimeAsync(180_000);
+      expect(reopened.run).not.toHaveBeenCalled();
+    } finally {
+      await reopened.ctx.fiber.dispose();
+    }
+  },
+);
+
+it("never replays a one-shot reminder another copy delivered when this copy starts counting another reminder", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const { disk, open } = sharedFiles();
+  const snapshot = () => JSON.parse(disk.get(record) ?? "{}");
+  const first = await setup({ identities: [echo], storage: open() });
+  await first.service.save(bot, {
+    attentionEnabled: true,
+    attention: {
+      "watch/once": { ...timer, prompt: "once", max_occurrences: 1 },
+      "watch/later": {
+        ...timer,
+        prompt: "later",
+        interval_secs: 3_600,
+        max_occurrences: 1,
+      },
+    },
+  });
+  // Saved before the second reminder kept run state.
+  const saved = snapshot();
+  delete saved.timers["watch/later"];
+  delete saved.attention["watch/later"].value.timer_state;
+  disk.set(record, JSON.stringify(saved));
+  const second = await setup({
+    identities: [echo],
+    storage: open(),
+    extend: ({ native }) => native.claim.mockResolvedValue(false),
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(61_000);
+    await vi.waitFor(() => expect(first.run).toHaveBeenCalledOnce());
+    await vi.waitFor(() =>
+      expect(snapshot().attention["watch/once"]).toBeUndefined(),
+    );
+    first.native.claim.mockResolvedValue(false);
+    second.native.claim.mockResolvedValue(true);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(second.run).not.toHaveBeenCalled();
+    expect(snapshot().attention["watch/once"]).toBeUndefined();
+    expect(snapshot().timers["watch/later"]).toMatchObject({ used: 0 });
+  } finally {
+    await second.ctx.fiber.dispose();
+    await first.ctx.fiber.dispose();
+  }
+});
+
+it.each(["can read the record", "can't read the record once"] as const)(
+  "keeps the paused Interest of a reminder another copy added when a waiting copy that %s pauses another watch",
+  async (when) => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    const { disk, open } = sharedFiles();
+    const snapshot = () => JSON.parse(disk.get(record) ?? "{}");
+    let fail = false;
+    const a = await setup({ identities: [echo], storage: open() });
+    await a.service.save(bot, {
+      attentionEnabled: true,
+      attention: { "watch/other": { ...watch, interest_id: "default" } },
+    });
+    const b = await setup({
+      identities: [echo],
+      storage: waitingStore(disk, () => {
+        if (!fail) return false;
+        fail = false;
+        return true;
+      }),
+      extend: ({ native }) => native.claim.mockResolvedValue(false),
+    });
+    const news = {
+      type: "interest",
+      instructions: "Summarise the news.",
+    } as const;
+    try {
+      await a.service.save(bot, {
+        attention: {
+          "interest/news": news,
+          "watch/once": {
+            ...timer,
+            interest_id: "news",
+            prompt: "once",
+            armed_at: 1_002,
+            max_occurrences: 1,
+          },
+        },
+      });
+      await a.service.save(bot, {
+        attention: { "interest/news": { ...news, paused: true } },
+      });
+      const expected = b.service.find(bot)?.attention["watch/other"];
+      if (!expected) throw Error("missing watch");
+      fail = when === "can't read the record once";
+      await b.service.save(bot, {
+        watchEnabled: { "watch/other": { enabled: false, expected } },
+      });
+      expect(snapshot().attention["interest/news"]?.value).toEqual({
+        ...news,
+        paused: true,
+      });
+      expect(snapshot().attention["watch/once"]).toBeDefined();
+      expect(snapshot().attention["watch/other"].value.enabled).toBe(false);
+    } finally {
+      await b.ctx.fiber.dispose();
+      await a.ctx.fiber.dispose();
+    }
+    const reopened = await setup({ identities: [echo], storage: open() });
+    try {
+      await vi.advanceTimersByTimeAsync(180_000);
+      expect(reopened.run).not.toHaveBeenCalled();
+    } finally {
+      await reopened.ctx.fiber.dispose();
+    }
+  },
+);
+
+it.each(["edits", "removes"] as const)(
+  "keeps another copy's reminder with its Interest when a waiting copy %s that Interest",
+  async (edit) => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    const { disk, open } = sharedFiles();
+    const snapshot = () => JSON.parse(disk.get(record) ?? "{}");
+    const news = {
+      type: "interest",
+      instructions: "Summarise the news.",
+    } as const;
+    const a = await setup({ identities: [echo], storage: open() });
+    await a.service.save(bot, {
+      attentionEnabled: true,
+      attention: { "interest/news": news },
+    });
+    const b = await setup({
+      identities: [echo],
+      storage: open(),
+      extend: ({ native }) => native.claim.mockResolvedValue(false),
+    });
+    try {
+      await a.service.save(bot, {
+        attention: {
+          "watch/once": {
+            ...timer,
+            interest_id: "news",
+            prompt: "once",
+            armed_at: 1_002,
+            max_occurrences: 1,
+          },
+        },
+      });
+      const change = b.service.save(bot, {
+        attention: {
+          "interest/news":
+            edit === "edits"
+              ? { ...news, instructions: "Only the headlines." }
+              : null,
+        },
+      });
+      // An explicit edit is saved; removing the Interest a reminder still
+      // uses is refused, as it would run without it.
+      if (edit === "edits") await change;
+      else await expect(change).rejects.toBeInstanceOf(StaleWrite);
+      expect(snapshot().attention["interest/news"]?.value).toEqual(
+        edit === "edits"
+          ? { ...news, instructions: "Only the headlines." }
+          : news,
+      );
+      expect(snapshot().attention["watch/once"]?.value).toMatchObject({
+        interest_id: "news",
+      });
+    } finally {
+      await b.ctx.fiber.dispose();
+      await a.ctx.fiber.dispose();
+    }
+  },
+);

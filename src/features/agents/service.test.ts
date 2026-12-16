@@ -34200,3 +34200,86 @@ it("moves the progress of every stream of an agent with many watches on a tick w
     vi.useRealTimers();
   }
 });
+
+it("never replays a relay agent's one-shot another copy ran when this copy reads its changed set before a save", async () => {
+  vi.useFakeTimers({ now: 1_000_000_000 });
+  const files = new Map<string, string>();
+  const storage = fileStore(
+    new Map(),
+    async (key, value) => {
+      if (value === null) files.delete(key);
+      else files.set(key, value);
+    },
+    undefined,
+    async (key) => files.get(key) ?? null,
+    undefined,
+    async (key, value, expected) => {
+      const current = files.get(key) ?? null;
+      if (current !== expected) return { status: "changed", current };
+      files.set(key, value);
+      return { status: "saved" };
+    },
+  );
+  const f = await relayAttentionSetup({ enabled: true, storage });
+  f.native.claim.mockResolvedValue(false);
+  await f.seed("watch/once", {
+    type: "timer",
+    interest_id: "default",
+    prompt: "once",
+    enabled: true,
+    interval_secs: 60,
+    armed_at: 1_000_000,
+    max_occurrences: 1,
+    expires_at: null,
+  });
+  await f.seed("watch/other", {
+    type: "event",
+    interest_id: "default",
+    enabled: true,
+    since: 1,
+    channels: [channel],
+    kinds: [9],
+  });
+  await f.seed("watch/third", {
+    type: "event",
+    interest_id: "default",
+    enabled: true,
+    since: 1,
+    channels: [channel],
+    kinds: [9],
+  });
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attention["watch/third"]).toBeDefined(),
+  );
+  await vi.advanceTimersByTimeAsync(5_000);
+  const record = `buzz.agent.v1:${bot}`;
+  // Another copy holding the agent ran the one-shot.
+  const theirs = JSON.parse(files.get(record) ?? "{}");
+  const state = f.service.find(bot)?.timers["watch/once"];
+  expect(state).toMatchObject({ used: 0 });
+  theirs.timers = { ...theirs.timers, "watch/once": { ...state, used: 1 } };
+  files.set(record, JSON.stringify(theirs));
+  // The relay changed without the live sync telling this copy, so its save
+  // reads the set first.
+  await f.behind("watch/third", {
+    type: "event",
+    interest_id: "default",
+    enabled: true,
+    since: 1,
+    channels: [channel],
+    kinds: [9, 7],
+  });
+  const expected = f.service.find(bot)?.attention["watch/other"];
+  if (!expected) throw Error("missing watch");
+  await f.service.save(bot, {
+    watchEnabled: { "watch/other": { enabled: false, expected } },
+  });
+  console.log(
+    "DISK",
+    JSON.stringify(JSON.parse(files.get(record) ?? "{}").timers),
+  );
+  f.native.claim.mockResolvedValue(true);
+  await vi.advanceTimersByTimeAsync(180_000);
+  console.log("RUNS", f.run.mock.calls.length);
+  expect(f.run).not.toHaveBeenCalled();
+});

@@ -732,13 +732,15 @@ export function withTimerOnto(
  * change, as `untouched` says, taken from the record saved as `text`: its
  * run state, and in a file that holds attention its timer too, or neither
  * when that was removed, as the copy holding the agent may have run, spent
- * or removed it since. Undefined when either can't be read. */
+ * or removed it since. A timer taken so keeps its Interest as saved, unless
+ * this program changed that Interest; false when it removed it, as the
+ * timer would then run without it. Undefined when either can't be read. */
 export function withSavedRuns(
   text: string | null,
   key: AgentKey,
   value: string | null,
   untouched: (slug: string) => boolean,
-): string | undefined {
+): string | false | undefined {
   const saved = readRecord(key, parsed(text) as AgentRecord | undefined, true);
   const ours = readRecord(key, parsed(value) as AgentRecord | undefined, true);
   if (!saved || !ours) return undefined;
@@ -753,19 +755,49 @@ export function withSavedRuns(
     ...Object.keys(saved.attention).filter((slug) => isTimer(saved, slug)),
     ...Object.keys(attention).filter((slug) => isTimer(ours, slug)),
   ]);
+  const parents = new Set<string>();
   for (const slug of slugs) {
     if (!untouched(slug)) continue;
     if (local) {
       if (!isTimer(saved, slug) && saved.attention[slug]) continue;
       const object = saved.attention[slug];
-      if (object) attention[slug] = object;
-      else delete attention[slug];
+      if (object?.value.type === "timer") {
+        attention[slug] = object;
+        parents.add(`interest/${object.value.interest_id}`);
+      } else delete attention[slug];
     } else if (!ours.attention[slug]) continue;
     const state = saved.timers?.[slug];
     if (state) timers[slug] = state;
     else delete timers[slug];
   }
+  for (const parent of parents) {
+    const interest = saved.attention[parent];
+    if (!interest) continue;
+    if (untouched(parent)) attention[parent] = interest;
+    else if (!attention[parent]) return false;
+  }
   return recordText({ ...ours, attention, timers });
+}
+/** `value` with each watch's history as saved as `text`, and `slug`'s
+ * made by `entry` from the one saved, so history another copy saved since
+ * stays. Undefined when either can't be read. */
+export function withSavedHistory(
+  text: string | null,
+  key: AgentKey,
+  value: string | null,
+  slug: string,
+  entry: (saved: AttentionHistory | undefined) => AttentionHistory,
+): string | undefined {
+  const saved = readRecord(key, parsed(text) as AgentRecord | undefined, true);
+  const ours = readRecord(key, parsed(value) as AgentRecord | undefined, true);
+  if (!saved || !ours) return undefined;
+  return recordText({
+    ...ours,
+    attentionHistory: {
+      ...saved.attentionHistory,
+      [slug]: entry(saved.attentionHistory?.[slug]),
+    },
+  });
 }
 /** The record saved as `text`, as this program keeps it while running:
  * what saving `ours` left unchanged stays `ours`'s, the same objects, so a

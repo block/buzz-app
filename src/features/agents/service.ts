@@ -285,6 +285,7 @@ import {
   timerIn,
   timerMoved,
   withTimerOnto,
+  withSavedHistory,
   withSavedRuns,
   recordText,
   readTeams,
@@ -300,6 +301,7 @@ import {
   withProgress,
   type AgentRecord,
   type AttentionEntry,
+  type AttentionHistory,
   type TimerProgress,
   type Team,
   type Unfinished,
@@ -3080,22 +3082,43 @@ export class AgentsService extends Service implements Agents {
     void this.queued(key, async () => {
       const record = this.records[key];
       if (!record || record.attention[object.slug] !== object) return;
-      const { output, ...prior } = record.attentionHistory?.[object.slug] ?? {};
-      const kept = recentEntries([...(prior.events ?? []), ...events]);
-      // Entries replace the one string a watch kept before them.
-      const entry = {
-        ...prior,
-        ...(lastWokeAt !== undefined ? { lastWokeAt } : {}),
-        ...(kept.length
-          ? { events: kept }
-          : output !== undefined
-            ? { output }
-            : {}),
+      const added = (history: AttentionHistory | undefined) => {
+        const { output, ...prior } = history ?? {};
+        const kept = recentEntries([...(prior.events ?? []), ...events]);
+        // Entries replace the one string a watch kept before them.
+        return {
+          ...prior,
+          ...(lastWokeAt !== undefined ? { lastWokeAt } : {}),
+          ...(kept.length
+            ? { events: kept }
+            : output !== undefined
+              ? { output }
+              : {}),
+        };
       };
-      await this.commit(key, record, {
-        ...record,
-        attentionHistory: { ...record.attentionHistory, [object.slug]: entry },
-      });
+      // Added to the history and reminders as saved, which another copy
+      // may have changed since.
+      const onto: SaveOnto | undefined = this.storage.durableTimerHandoff
+        ? (text, value) => {
+            const runs = withSavedRuns(text, key, value, () => true) ?? value;
+            if (runs === false) return false;
+            return (
+              withSavedHistory(text, key, runs, object.slug, added) ?? runs
+            );
+          }
+        : undefined;
+      await this.commit(
+        key,
+        record,
+        {
+          ...record,
+          attentionHistory: {
+            ...record.attentionHistory,
+            [object.slug]: added(record.attentionHistory?.[object.slug]),
+          },
+        },
+        onto,
+      );
       this.update();
     }).catch((error) => console.warn("Attention history was not saved", error));
   }
@@ -7865,20 +7888,7 @@ export class AgentsService extends Service implements Agents {
             }, WRITTEN_MS);
           }
         }
-        // A change that leaves a reminder and its run state as they were
-        // saves them as saved, as the copy holding the agent may have run,
-        // spent or removed it since.
-        const from = base;
-        const untouched = (slug: string) =>
-          from?.timers?.[slug] === next?.timers?.[slug] &&
-          from?.attention[slug] === next?.attention[slug];
-        const runs: SaveOnto | undefined =
-          until ??
-          (this.storage.durableTimerHandoff && from && next
-            ? (text, value) =>
-                withSavedRuns(text, key, value, untouched) ?? value
-            : undefined);
-        await this.commit(key, base, next, runs);
+        await this.commit(key, base, next, until);
         saved?.(next);
         this.update();
         return next;
@@ -8123,9 +8133,20 @@ export class AgentsService extends Service implements Agents {
   ) {
     if (given === base) return;
     const next = given && key !== pubkeyOf(key) ? ownRecord(key, given) : given;
+    // A change that leaves a reminder and its run state as they were saves
+    // them as saved, as the copy holding the agent may have run, spent or
+    // removed it since.
+    const untouched = (slug: string) =>
+      base?.timers?.[slug] === given?.timers?.[slug] &&
+      base?.attention[slug] === given?.attention[slug];
+    const onto: SaveOnto | undefined =
+      until ??
+      (this.storage.durableTimerHandoff && base && next
+        ? (text, value) => withSavedRuns(text, key, value, untouched) ?? value
+        : undefined);
     // A conditional write may save onto what another copy saved, which
     // this copy then keeps.
-    if (next) await writeRecord(this.storage, next, until);
+    if (next) await writeRecord(this.storage, next, onto);
     else {
       if (this.storage.get(recordKey(key)) !== null)
         await removeRecord(this.storage, key);
@@ -8134,7 +8155,7 @@ export class AgentsService extends Service implements Agents {
       await removeAttentionWakes(this.storage, key);
     }
     const saved =
-      next && until
+      next && onto
         ? keptRecord(this.storage.get(recordKey(key)), key, next)
         : next;
     // Attention on the relay stays as the relay has it, not as a copy's

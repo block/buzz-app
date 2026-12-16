@@ -87,18 +87,18 @@ export const resolveLink = (
 
 const previewGap = 8;
 
-/** Lift a preview above the hovered message's actions, not over them. */
-function clearMessageActions(link: HTMLElement | null) {
+/** Lift a preview above the hovered message's actions when its default place
+ * would cover them. A link further down a long message keeps its card beside
+ * it: the actions sit above the message, clear of a card that height. */
+function clearMessageActions(link: HTMLElement | null, cardHeight: number) {
   const actions = link
     ?.closest("[data-actions-revealed]")
     ?.querySelector("[data-message-actions]");
   if (!link || !actions) return previewGap;
-  return Math.max(
-    previewGap,
-    link.getBoundingClientRect().top -
-      actions.getBoundingClientRect().top +
-      previewGap,
-  );
+  const linkTop = link.getBoundingClientRect().top;
+  const bar = actions.getBoundingClientRect();
+  if (bar.bottom <= linkTop - previewGap - cardHeight) return previewGap;
+  return Math.max(previewGap, linkTop - bar.top + previewGap);
 }
 
 export function MessageLink({
@@ -519,11 +519,11 @@ export function MessageLink({
           setPreviewOpen(next);
         }}
         side="top"
-        sideOffset={({ side }) => {
+        sideOffset={({ side, positioner }) => {
           if (side !== "top") return previewGap;
           lift.current = Math.max(
             lift.current,
-            clearMessageActions(trigger.current),
+            clearMessageActions(trigger.current, positioner.height),
           );
           return lift.current;
         }}

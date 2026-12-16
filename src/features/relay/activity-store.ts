@@ -549,6 +549,20 @@ export class ActivityStore {
   get isRefreshed() {
     return this.refreshed;
   }
+
+  /** Resolves after the first successful read this session, starting one if
+   * none is running; a read in backoff resolves when its retry succeeds. */
+  whenRefreshed(): Promise<void> {
+    if (this.refreshed) return Promise.resolve();
+    void this.sync();
+    return new Promise((resolve) => {
+      const stop = this.subscribe(() => {
+        if (!this.refreshed) return;
+        stop();
+        resolve();
+      });
+    });
+  }
   get isCarried() {
     return this.carried;
   }

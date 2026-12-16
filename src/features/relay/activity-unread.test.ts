@@ -1029,6 +1029,42 @@ test("a Mark all as read on a list only hydrated from cache waits for a fresh re
   ]);
 });
 
+test("a Mark all as read clicked while the first read backs off is sent once a retry succeeds", async () => {
+  vi.useFakeTimers();
+  // The cached list shows yesterday's DM unread; the first read is throttled.
+  const savedDm = conversationRow(DM, {
+    kind: "dm",
+    unread: true,
+    preview: hex("d"),
+  });
+  const h = await setup(
+    [],
+    [conversationRow(DM, { kind: "dm", unread: true, preview: hex("d") })],
+    [],
+    { v: 1, marker: "0.9", rows: [savedDm], totals: totals({ dm: 1 }) },
+  );
+  const request = h.relay.host.request;
+  let throttled = false;
+  h.relay.host.request = (path, body, signal) => {
+    if (body === undefined && !throttled) {
+      throttled = true;
+      return Promise.resolve(
+        new Response("{}", { status: 429, headers: { "retry-after": "5" } }),
+      );
+    }
+    return request(path, body, signal);
+  };
+  await h.store.sync();
+  expect(h.store.isRefreshed).toBe(false);
+  await h.unread.markAllChannelsRead();
+  expect(h.relay.writes()).toHaveLength(0);
+  await vi.advanceTimersByTimeAsync(5_000);
+  await h.written(1);
+  expect(h.sent[0]).toEqual([
+    { type: "mark_through", target: { channelId: DM }, messageId: hex("d") },
+  ]);
+});
+
 test("a Mark all as read during carryover marks rows NIP-RS shows unread, not every listed row", async () => {
   // 1,200 rows read on the relay and in NIP-RS, plus a DM the relay shows
   // read but NIP-RS still has unread, so carryover will carry it; the click's

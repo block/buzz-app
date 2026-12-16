@@ -824,8 +824,11 @@ function rowMarks(
       else
         void (async () => {
           await store.whenHydrated();
-          await store.sync();
-          if (rows.hasList() && store.isRefreshed)
+          // Waits out a read in backoff: the sweep holds the click's cutoff
+          // and scope versions until the first successful read.
+          if (store.isRefreshed) await store.sync();
+          else await store.whenRefreshed();
+          if (rows.hasList())
             sendUntouched(plan(intents.all(channelIds, clickedAtSec)));
         })().catch(() => {});
       return result;

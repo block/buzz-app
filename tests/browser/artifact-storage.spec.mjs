@@ -1612,7 +1612,18 @@ for (const changed of ["target access", "input revision"]) {
         type: "test.task",
         revision: { id: "A", content: "{}" },
       }));
-      await c.applyBatch({ source: "all", refresh, records });
+      await c.applyBatch({
+        source: "all",
+        refresh,
+        records,
+        availability: [
+          {
+            id: "article",
+            expectedRevision: "A",
+            value: { state: "available" },
+          },
+        ],
+      });
       await c.importBatch({
         preferences: [{ id: "section", value: { rank: 1 } }],
       });

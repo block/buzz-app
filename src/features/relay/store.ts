@@ -5270,6 +5270,11 @@ export function createChannelStore(
       : { refer: referChannel }),
     refreshRoster,
     membership: (channelId: string) => discovery?.membership(channelId),
+    appliedRoster: (channelId: string) => discovery?.rosterVersion(channelId),
+    acceptDiscovery: (events: readonly RelayEvent[]) => {
+      applyDiscovery(events);
+    },
+    superseded: (event: RelayEvent) => discovery?.superseded(event) ?? false,
     settleMembership: (
       channelIds: readonly string[],
       options?: ChannelReadOptions,

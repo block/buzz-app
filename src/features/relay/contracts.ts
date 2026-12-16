@@ -1,6 +1,6 @@
 import type { ForwardSnapshot } from "./forwarded-message";
 import type { VerifiedProfile } from "./verified-profile";
-import type { ReadFilter } from "./events";
+import type { ReadFilter, RelayEvent } from "./events";
 import type { CustomEmoji } from "./emoji";
 import type { ReadOptions } from "./reader";
 import type { Delivery } from "./outbox";
@@ -457,6 +457,15 @@ export interface ChannelQueries {
         status: "settled" | "transition" | "unknown";
       }>
     | undefined;
+  /** Applies signed channel metadata and rosters a read returned, as a scan
+   * does, so a decision then reads what discovery took. */
+  acceptDiscovery?(events: readonly RelayEvent[]): void;
+  /** The roster discovery holds for a channel: the newest it took, whoever
+   * signed it. What a decision reads after a response was applied. */
+  appliedRoster?(channelId: string): RelayEvent | undefined;
+  /** NIP-MA: a list an earlier step of its chain signed, which a newer list
+   * from another key replaced. It says who was listed then, not now. */
+  superseded?(event: RelayEvent): boolean;
   /** NIP-MA: reads until each channel's `membership` is `settled`, or no
    * further read moves it; check `membership` afterwards. Rejects when a read
    * fails or is cancelled, which leaves the channel in transition. */

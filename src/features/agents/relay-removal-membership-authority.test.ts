@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { EventTemplate } from "nostr-tools";
-import type { RelayEvent } from "../relay/events";
+import type { ReadFilter, RelayEvent } from "../relay/events";
 import { matchesEvent } from "../relay/projection";
 import { createRelaySession } from "../relay/session";
 import { keypair, metadata, signed } from "../relay/testing";
@@ -19,14 +19,20 @@ afterEach(() => {
   for (const owner of owners.splice(0)) owner.dispose();
 });
 
-const channel = () =>
-  metadata(relay, id, "decided", 1_700_000_050, [
+const next = keypair();
+const channel = (named = authority, created_at = 1_700_000_050) =>
+  metadata(relay, id, "decided", created_at, [
     ["private"],
     ["t", "stream"],
-    ["membership_authority", authority.pubkey],
+    ["membership_authority", named.pubkey],
   ]);
-const authorityRoster = (members: readonly string[], created_at: number) =>
-  signed(authority, {
+const authorityRoster = (
+  members: readonly string[],
+  created_at: number,
+  signer = authority,
+  extra: readonly string[][] = [],
+) =>
+  signed(signer, {
     kind: 39002,
     content: "",
     created_at,
@@ -36,10 +42,24 @@ const authorityRoster = (members: readonly string[], created_at: number) =>
       ["P", authority.pubkey],
       ["p", authority.pubkey, "", "owner"],
       ...members.map((key) => ["p", key, "", "member"]),
+      ...extra,
     ],
   });
+// The authority's handoff to the next key: the list that names who was a member.
+const handoff = (members: readonly string[], created_at: number) =>
+  authorityRoster(members, created_at, authority, [
+    ["membership_authority", next.pubkey],
+  ]);
 
-async function open(served: () => RelayEvent[], list: boolean) {
+async function open(
+  served: () => RelayEvent[],
+  list: boolean,
+  /** Answers a read itself (returning events) or lets it through. */
+  intercept?: (
+    filters: readonly ReadFilter[],
+    owner: () => ReturnType<typeof createRelaySession>,
+  ) => Promise<RelayEvent[] | undefined>,
+) {
   const sign = vi.fn(async (template: EventTemplate) =>
     signed(viewer, template),
   );
@@ -52,6 +72,7 @@ async function open(served: () => RelayEvent[], list: boolean) {
       media: () => undefined,
       writer: { sign, publish },
       query: async (filters) =>
+        (await intercept?.(filters, () => owner)) ??
         served().filter((event) =>
           filters.some(
             (filter) =>
@@ -85,9 +106,10 @@ it("won't call the agent removed while an authority's list in a channel the owne
   ).rejects.toThrow(/confirm/);
 });
 
-it("reports removal unconfirmed when the channel's authority can't be settled", async () => {
-  // The list names the agent, but no metadata says who signs the channel's lists.
-  const held = [authorityRoster([agent.pubkey], 1_700_000_100)];
+it("finishes without a channel it can't read, where only another key's list names the agent, and reports it unchecked", async () => {
+  // The owner was removed from a private channel: its handoff still names the
+  // agent, but the metadata and the current list can't be read.
+  const held = [handoff([agent.pubkey], 1_700_000_100)];
   const h = await open(() => held, false);
   await expect(
     removeAgentFromChannels(
@@ -95,7 +117,58 @@ it("reports removal unconfirmed when the channel's authority can't be settled", 
       agent.pubkey,
       new AbortController().signal,
     ),
-  ).rejects.toThrow(/unconfirmed/);
+  ).resolves.toEqual({ unchecked: [id] });
+  expect(h.publish).not.toHaveBeenCalled();
+});
+
+it("won't call the agent removed while only the outgoing authority's handoff names it", async () => {
+  // The metadata names the next key, which hasn't published a list.
+  const held = [
+    channel(next, 1_700_000_200),
+    handoff([agent.pubkey], 1_700_000_100),
+  ];
+  const h = await open(() => held, false);
+  await expect(
+    removeAgentFromChannels(
+      h.session,
+      agent.pubkey,
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow(/did not confirm|refresh channel membership/);
+});
+
+it("won't call the agent removed when the next authority's list names it, whatever order the lists come in", async () => {
+  const held = [
+    channel(next, 1_700_000_200),
+    // Newest first: the current list, then the outgoing authority's handoff.
+    authorityRoster([agent.pubkey], 1_700_000_300, next),
+    handoff([agent.pubkey], 1_700_000_100),
+  ];
+  const h = await open(() => held, false);
+  await expect(
+    removeAgentFromChannels(
+      h.session,
+      agent.pubkey,
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow(/did not confirm/);
+});
+
+it("doesn't wait on a handoff the next authority's list has replaced", async () => {
+  // The handoff names the agent, but the current list dropped it.
+  const held = [
+    channel(next, 1_700_000_200),
+    authorityRoster([], 1_700_000_300, next),
+    handoff([agent.pubkey], 1_700_000_100),
+  ];
+  const h = await open(() => held, false);
+  await expect(
+    removeAgentFromChannels(
+      h.session,
+      agent.pubkey,
+      new AbortController().signal,
+    ),
+  ).resolves.toEqual({ unchecked: [] });
   expect(h.publish).not.toHaveBeenCalled();
 });
 
@@ -134,5 +207,75 @@ it("keeps a removal receipt for an authority channel until the authority's own l
       agent.pubkey,
       new AbortController().signal,
     ),
-  ).resolves.toBeUndefined();
+  ).resolves.toEqual({ unchecked: [] });
+});
+
+it("keeps a removal receipt when a newer list from the same signer re-adds the agent while the confirmation read is in flight", async () => {
+  let members = [viewer.pubkey, agent.pubkey];
+  let time = 1_700_000_100;
+  let armed = false;
+  const h = await open(
+    () => [channel(), authorityRoster(members, time)],
+    true,
+    async (filters, owner) => {
+      const confirming =
+        armed &&
+        filters.some(
+          (filter) =>
+            filter.kinds?.includes(39002) &&
+            filter.consistency === "strong" &&
+            !filter["#p"] &&
+            filter["#d"]?.includes(id),
+        );
+      if (!confirming) return undefined;
+      armed = false;
+      // The older answer: the authority had dropped the agent.
+      const older = [authorityRoster([viewer.pubkey], 1_700_000_150)];
+      // Meanwhile a newer list from the same key re-adds it, and discovery takes it.
+      members = [viewer.pubkey, agent.pubkey];
+      time = 1_700_000_200;
+      await owner().session.channels.refreshRoster?.(id, {
+        consistency: "strong",
+      });
+      return older;
+    },
+  );
+  members = [viewer.pubkey];
+  time = 1_700_000_150;
+  // The removal lands; then the agent is added back before the read returns.
+  armed = true;
+  await expect(
+    removeAgentFromChannels(
+      h.session,
+      agent.pubkey,
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow(/did not confirm/);
+  expect(h.session.outbox?.snapshot()).not.toHaveLength(0);
+});
+
+it("won't call the agent removed while the channel's move to its next authority can't be followed", async () => {
+  // The handoff names the agent, and the read for the next key's list fails.
+  const held = [
+    channel(next, 1_700_000_200),
+    handoff([agent.pubkey], 1_700_000_100),
+  ];
+  const h = await open(
+    () => held,
+    false,
+    async (filters) => {
+      if (filters.some((filter) => filter.authors?.includes(next.pubkey)))
+        throw new Error("offline");
+      return undefined;
+    },
+  );
+  await expect(
+    removeAgentFromChannels(
+      h.session,
+      agent.pubkey,
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow(/unconfirmed/);
+  expect(h.publish).not.toHaveBeenCalled();
+  expect(h.session.channels.membership?.(id)?.status).toBe("transition");
 });

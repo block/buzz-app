@@ -4152,6 +4152,8 @@ it.each(["edits", "removes"] as const)(
 /** A one-shot reminder held as its thread can't be looked up, on a disk
  * whose save of its cancellation `cancelSave` may fail, or land and then
  * fail, and the agent's custody and connection under the test's control. */
+type Lost = "its last community disconnects" | "another copy takes the agent";
+
 async function heldOneShot(
   cancelSave: (files: Map<string, string>, value: string) => void = () => {},
   read?: () => Promise<void> | void,
@@ -4191,7 +4193,35 @@ async function heldOneShot(
     callAttentionTool(attention, "wake_cancel", { wake: held.id });
   const used = () =>
     JSON.parse(files.get(record) ?? "{}").timers?.["watch/tick"]?.used;
-  return { f, files, lookup, attention, held, cancel, used };
+  /** Custody of the agent leaves this copy, as `lost` says, and this copy
+   * knows it. */
+  const lose = async (lost: Lost) => {
+    if (lost === "its last community disconnects") {
+      f.connect(false);
+      return;
+    }
+    const claims = f.native.claim.mock.calls.length;
+    f.native.claim.mockResolvedValue(false);
+    await vi.waitFor(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+      expect(f.native.claim.mock.calls.length).toBeGreaterThan(claims);
+    });
+  };
+  const regain = (lost: Lost) => {
+    if (lost === "its last community disconnects") f.connect(true);
+    else f.native.claim.mockResolvedValue(true);
+  };
+  return {
+    f,
+    files,
+    lookup,
+    attention,
+    held,
+    cancel,
+    used,
+    lose,
+    regain,
+  };
 }
 
 it.each(["is saved", "fails once", "lands but reports failure"] as const)(
@@ -4253,7 +4283,7 @@ it.each([
     vi.useFakeTimers({ now: 1_000_000 });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     let failing = true;
-    const { f, lookup, cancel, used } = await heldOneShot(() => {
+    const { f, lookup, cancel, used, lose, regain } = await heldOneShot(() => {
       if (failing) throw new Error("cancel write failure");
     });
     try {
@@ -4263,8 +4293,7 @@ it.each([
       );
       // The first save failed; custody changes during its retry's wait.
       await vi.advanceTimersByTimeAsync(1_000);
-      if (lost === "its last community disconnects") f.connect(false);
-      else f.native.claim.mockResolvedValue(false);
+      await lose(lost);
       await vi.advanceTimersByTimeAsync(20_000);
       expect(await answered).toMatch(
         /invalid-operation: cancelling wake timer\/tick@1060 isn't saved yet; try cancelling it again/,
@@ -4273,10 +4302,9 @@ it.each([
       expect(used()).toBe(0);
       // Nothing was confirmed, so the occurrence still runs, once.
       lookup.fails = false;
-      if (lost === "its last community disconnects") f.connect(true);
-      else f.native.claim.mockResolvedValue(true);
+      regain(lost);
       await vi.advanceTimersByTimeAsync(180_000);
-      expect(f.run).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
     } finally {
       warn.mockRestore();
       await f.ctx.fiber.dispose();
@@ -4372,8 +4400,9 @@ it.each([
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const reading = gate();
     let hold = false;
-    const { f, lookup, cancel, used } = await heldOneShot(undefined, () =>
-      hold ? reading.promise : undefined,
+    const { f, lookup, cancel, used, lose, regain } = await heldOneShot(
+      undefined,
+      () => (hold ? reading.promise : undefined),
     );
     try {
       // The skip's save reads the record, and custody changes before it
@@ -4384,8 +4413,10 @@ it.each([
         (error: unknown) => String(error),
       );
       await vi.advanceTimersByTimeAsync(0);
-      if (lost === "its last community disconnects") f.connect(false);
-      else f.native.claim.mockResolvedValue(false);
+      // Another copy's claim is found when this copy's lease runs out.
+      if (lost === "another copy takes the agent")
+        f.native.claim.mockResolvedValue(false);
+      else await lose(lost);
       await vi.advanceTimersByTimeAsync(12_000);
       hold = false;
       reading.resolve();
@@ -4395,10 +4426,9 @@ it.each([
       );
       expect(used()).toBe(0);
       lookup.fails = false;
-      if (lost === "its last community disconnects") f.connect(true);
-      else f.native.claim.mockResolvedValue(true);
+      regain(lost);
       await vi.advanceTimersByTimeAsync(180_000);
-      expect(f.run).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
     } finally {
       reading.resolve();
       warn.mockRestore();

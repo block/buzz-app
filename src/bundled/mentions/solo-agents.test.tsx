@@ -11,13 +11,14 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { StrictMode } from "react";
+import { Profiler, StrictMode } from "react";
 import { localAgentsFixture } from "../../features/agents/local-testing";
 import { AgentsContext } from "../../features/agents/react";
 import type { Agents } from "../../features/agents/service";
 import type { RelaySession } from "../../features/relay/session";
 import { MentionPicker } from "./MentionPicker";
 import { MentionCompletion } from "./MentionCompletion";
+import { useChannelLabels } from "../channels/useChannelLabels";
 import { ComposerCompletions } from "../../features/conversation/ComposerCompletions";
 import type {
   ComposerCompletion,
@@ -5715,15 +5716,18 @@ it.each([
 function rosterFixture(
   members: readonly string[],
   second: readonly string[] = [],
-  answer: (authors: readonly string[]) => RelayEvent[] = () => [],
+  answer: (
+    authors: readonly string[],
+    signal: AbortSignal | undefined,
+  ) => RelayEvent[] | Promise<RelayEvent[]> = () => [],
 ) {
   const h = setup();
   const reads: { authors: readonly string[] }[] = [];
   const directory = createProfileDirectory({
-    read: async (filters) => {
+    read: async (filters, options) => {
       const authors = filters[0]?.authors ?? [];
       reads.push({ authors });
-      return answer(authors);
+      return answer(authors, options?.signal);
     },
   });
   const list = {
@@ -5759,6 +5763,7 @@ function rosterFixture(
       />,
     );
   return {
+    session,
     reads,
     directory,
     mount,
@@ -5840,6 +5845,102 @@ it("loads a second large channel's whole roster after the first one's", async ()
   }
 });
 
+it.each(["stays open", "remounts"] as const)(
+  "retries a roster read cancelled by a shrink back to the original limit when the chooser %s",
+  async (chooser) => {
+    vi.useFakeTimers();
+    const roster = unsignedProfiles(1, "Jo");
+    const keys = roster.map((event) => event.pubkey);
+    let first = true;
+    let cancelled = false;
+    const h = rosterFixture(keys, [], (_authors, signal) => {
+      if (!first) return roster;
+      first = false;
+      return new Promise<RelayEvent[]>((_resolve, reject) => {
+        signal?.addEventListener("abort", () => {
+          cancelled = true;
+          reject(signal.reason);
+        });
+      });
+    });
+    let view = h.mount();
+    try {
+      expect(h.reads).toEqual([{ authors: keys }]);
+      const limit = h.directory.queries.limit?.();
+      if (chooser === "remounts") view.unmount();
+      await act(async () => {
+        const release = h.directory.queries.reserve?.(10);
+        release?.();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(cancelled).toBe(true);
+      expect(h.directory.queries.limit?.()).toBe(limit);
+      if (chooser === "remounts")
+        await act(async () => {
+          view = h.mount();
+        });
+      expect(h.reads).toEqual([{ authors: keys }, { authors: keys }]);
+      expect(h.directory.queries.snapshot().get(keys[0] ?? "")?.name).toBe(
+        "Jo0",
+      );
+    } finally {
+      view.unmount();
+      h.dispose();
+    }
+  },
+);
+
+it.each(["channel labels", "scoped views"] as const)(
+  "does not churn roster reads when the cache is full of %s",
+  async (source) => {
+    const roster = unsignedProfiles(10, "Jo");
+    const others = unsignedProfiles(PROFILE_CACHE_BASE - 1, "Other ");
+    const byKey = new Map([...roster, ...others].map((e) => [e.pubkey, e]));
+    const keys = roster.map((e) => e.pubkey);
+    let rosterReads = 0;
+    const h = rosterFixture(keys, [], (authors) => {
+      // Make a broken retry loop stop so the assertion can report it.
+      if (authors.some((id) => keys.includes(id)) && ++rosterReads > 2)
+        return [];
+      return authors.flatMap((id) => byKey.get(id) ?? []);
+    });
+    h.directory.accept(
+      source === "scoped views" ? [...others, ...roster.slice(-1)] : others,
+    );
+    const rows = others.map(({ pubkey }) => ({
+      id: pubkey,
+      name: "",
+      channelType: "dm" as const,
+      participants: [pubkey],
+    }));
+    function Labels() {
+      useChannelLabels(rows, h.directory.queries);
+      return null;
+    }
+    const labels = source === "channel labels" ? render(<Labels />) : undefined;
+    const stop =
+      source === "scoped views"
+        ? h.directory.queries.subscribe(
+            () => {},
+            others.map((e) => e.pubkey),
+          )
+        : undefined;
+    try {
+      await act(async () => {
+        h.mount();
+      });
+      const named = keys.filter((id) => h.directory.queries.snapshot().has(id));
+      expect(named).toHaveLength(source === "channel labels" ? keys.length : 1);
+      expect(rosterReads).toBe(1);
+      expect(h.reads).toHaveLength(1);
+    } finally {
+      labels?.unmount();
+      stop?.();
+      h.dispose();
+    }
+  },
+);
+
 it("asks again for a member's name after the cache evicted it, but not for a known-unnamed one", async () => {
   const member = keypair();
   const ghost = keypair();
@@ -5863,6 +5964,82 @@ it("asks again for a member's name after the cache evicted it, but not for a kno
     expect(
       h.reads.filter((read) => read.authors.includes(ghost.pubkey)),
     ).toHaveLength(1);
+  } finally {
+    h.dispose();
+  }
+});
+
+it("keeps a closed mention picker still while profiles load, and names members once it opens", async () => {
+  const member = keypair();
+  const h = rosterFixture([member.pubkey]);
+  try {
+    let commits = 0;
+    render(
+      <Profiler id="picker" onRender={() => void commits++}>
+        <MentionPicker
+          session={h.session}
+          scope="test"
+          channelId="parent"
+          disabled={false}
+          select={() => true}
+        />
+      </Profiler>,
+    );
+    const settled = commits;
+    act(() => h.directory.accept(unsignedProfiles(3, "Other ")));
+    act(() => h.directory.accept([profile(member, { name: "Jo" })]));
+    expect(commits).toBe(settled);
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Mention a member" }));
+    expect(await screen.findByRole("button", { name: /^Jo\b/ })).toBeVisible();
+    // Open, it follows profile changes again.
+    act(() =>
+      h.directory.accept([profile(member, { name: "Joanna" }, 1_700_000_001)]),
+    );
+    expect(
+      await screen.findByRole("button", { name: /^Joanna\b/ }),
+    ).toBeVisible();
+  } finally {
+    h.dispose();
+  }
+});
+
+it("redraws a closed agent menu only for its own recipients' profiles", async () => {
+  const agent = keypair();
+  const h = rosterFixture([]);
+  const media = vi.fn((url: string) => url);
+  try {
+    let commits = 0;
+    render(
+      <Profiler id="picker" onRender={() => void commits++}>
+        <MentionPicker
+          session={{ ...h.session, media } as RelaySession}
+          scope="test"
+          channelId="parent"
+          disabled={false}
+          inviteAgents
+          audience={{
+            recipients: [{ pubkey: agent.pubkey, name: "Sol" }],
+            named: false,
+            only: vi.fn(),
+            toggle: vi.fn(),
+          }}
+          select={() => true}
+        />
+      </Profiler>,
+    );
+    const settled = commits;
+    act(() => h.directory.accept(unsignedProfiles(3, "Other ")));
+    expect(commits).toBe(settled);
+    act(() =>
+      h.directory.accept([
+        profile(agent, { name: "Sol", picture: "https://example.org/sol.png" }),
+      ]),
+    );
+    expect(
+      screen.getByRole("button", { name: /Agent/i }).querySelector("img"),
+    ).toHaveAttribute("src", "https://example.org/sol.png");
   } finally {
     h.dispose();
   }

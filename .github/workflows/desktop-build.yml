@@ -112,6 +112,13 @@ jobs:
           key: macos-prerelease-${{ matrix.arch }}
           cache-all-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Stable/beta tag builds always compile buzz-cli fresh from source.
+      - if: inputs.release_version == ''
+        uses: $/.github/actions/buzz-cli-cache
+        with:
+          target: ${{ matrix.target }}
+          profile: release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Set release version
         id: version
@@ -361,10 +368,17 @@ jobs:
         with:
           key: windows-release
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Stable/beta tag builds always compile buzz-cli fresh from source.
+      - if: inputs.release_version == ''
+        uses: $/.github/actions/buzz-cli-cache
+        with:
+          target: x86_64-pc-windows-msvc
+          profile: release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ steps.pins.outputs.node }}
-      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: ${{ steps.pins.outputs.pnpm }}
       - run: pnpm install --frozen-lockfile
@@ -453,6 +467,13 @@ jobs:
       - uses: $/.github/actions/rust-cache
         with:
           key: linux-release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Stable/beta tag builds always compile buzz-cli fresh from source.
+      - if: inputs.release_version == ''
+        uses: $/.github/actions/buzz-cli-cache
+        with:
+          target: x86_64-unknown-linux-gnu
+          profile: release
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: pnpm install --frozen-lockfile
       - name: Install pinned AppImage repacking tools

@@ -1,3 +1,4 @@
+import { installedPluginsTarget } from "../features/marketplace/installed-plugins";
 import {
   createContext,
   useCallback,
@@ -35,11 +36,12 @@ import {
 import type { AppServices } from "./services";
 import { Button } from "../shared/design-system/ui/Button";
 import { LoadingRegion } from "../shared/design-system/ui/LoadingRegion";
-import { Select } from "../shared/design-system/ui/Select";
-import { SettingsGroup } from "../shared/design-system/ui/SettingsGroup";
 import { ToastNotice } from "../shared/design-system/ui/Toast";
 import {
+  MenuGroupLabel,
   MenuItem,
+  MenuRadioGroup,
+  MenuRadioItem,
   MenuPopup,
   MenuRoot,
   MenuTrigger,
@@ -51,6 +53,7 @@ import {
   MenuTrailing,
 } from "../shared/design-system/ui/Menu";
 import {
+  DotsThreeIcon,
   DownloadIcon,
   SquaresFourIcon,
   XIcon,
@@ -59,6 +62,7 @@ import { IconButton } from "../shared/design-system/ui/IconButton";
 import styles from "./PluginUpdates.module.css";
 import { RecommendationCount } from "./RecommendationCount";
 import { PluginImport } from "./PluginImport";
+import { PluginUpdateBatchReview } from "./PluginUpdateBatchReview";
 import { pluginAccessIncreases } from "./PluginAccessReview";
 import { PluginMenu } from "./PluginMenu";
 
@@ -486,11 +490,20 @@ export function PluginUpdates({
     // Folder reads stay out of the shared status, but a check isn't done for
     // notices until its folder results are in.
     const checking = status === "checking" || store.folderReading();
+    const configured =
+      plugins.snapshot().configuration.status === "ready" &&
+      status !== "unavailable";
     const next = new Map<string, PluginUpdate>();
     for (const [id, shown] of admitted) {
       const current = updates.find((update) => update.id === id);
+      // While configuration recovers in place, the store lists no updates.
+      // A shown notice stays admitted, unseen, until the target can be
+      // checked again.
+      if (!configured) {
+        if (!store.hidden(shown)) next.set(id, shown);
+      }
       // A notice the person acts on follows the candidate its refresh found.
-      if (
+      else if (
         current?.candidate &&
         !store.hidden(current) &&
         (pendingUpdate?.id === id || action?.id === id)
@@ -511,9 +524,6 @@ export function PluginUpdates({
     // until then. The same rules end a saved notice: a changed target, or a
     // check that finds no release.
     const saved = shownUpdateTargets();
-    const configured =
-      plugins.snapshot().configuration.status === "ready" &&
-      status !== "unavailable";
     const shown: Record<string, string> = {};
     for (const [id, key] of Object.entries(saved)) {
       const target = configured ? installedTarget(plugins, id) : undefined;
@@ -601,12 +611,7 @@ export function PluginUpdates({
         preparing: pendingUpdate?.id,
         open,
         dismiss,
-        manage: () =>
-          void navigation.open({
-            version: 1,
-            kind: "settings",
-            section: "plugins",
-          }),
+        manage: () => void navigation.open(installedPluginsTarget),
         checking,
         checkAgain,
         busy: state.busy || !!action || !!pendingUpdate,
@@ -635,13 +640,17 @@ export function PluginUpdates({
           closeLabel="Dismiss automatic plugin changes"
           navigation={{
             label: "Manage plugins",
-            open: () =>
-              void navigation.open({
-                version: 1,
-                kind: "settings",
-                section: "plugins",
-              }),
+            open: () => void navigation.open(installedPluginsTarget),
           }}
+        />
+      )}
+      {plugins.imports && (
+        <PluginUpdateBatchReview
+          batch={installRequests.urlUpdates}
+          state={state}
+          onUpdated={(updated) =>
+            setRecovering((ids) => [...new Set([...ids, ...updated])])
+          }
         />
       )}
       {validAction && catalog && (
@@ -1064,21 +1073,34 @@ const noticeChoices: readonly {
 ];
 
 /** How often automatic plugin update notices may appear on this device. */
-export function PluginUpdateNoticeSetting() {
+export function PluginUpdateNoticeMenu() {
   const interval = useUpdateNoticeInterval();
+  const label = "Top bar update notices";
   return (
-    <SettingsGroup>
-      <Select
-        variant="preference"
-        label="Update notices"
-        description="A new plugin update shows in the top bar at most this often. The Plugins menu lists every available update."
-        value={interval}
-        groups={[{ label: "", options: noticeChoices }]}
-        onValueChange={(value) => {
-          const choice = noticeChoices.find((item) => item.value === value);
-          if (choice) setUpdateNoticeInterval(choice.value);
-        }}
+    <MenuRoot>
+      <MenuTrigger
+        render={
+          <IconButton
+            aria-label={label}
+            title={label}
+            hint="familiar"
+            icon={<DotsThreeIcon size={16} aria-hidden="true" />}
+          />
+        }
       />
-    </SettingsGroup>
+      <MenuPopup align="end" aria-label={label}>
+        <MenuRadioGroup
+          value={interval}
+          onValueChange={setUpdateNoticeInterval}
+        >
+          <MenuGroupLabel>{label}</MenuGroupLabel>
+          {noticeChoices.map(({ value, label }) => (
+            <MenuRadioItem key={value} value={value} closeOnClick>
+              {label}
+            </MenuRadioItem>
+          ))}
+        </MenuRadioGroup>
+      </MenuPopup>
+    </MenuRoot>
   );
 }

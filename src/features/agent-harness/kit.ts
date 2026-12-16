@@ -248,6 +248,7 @@ export function harnessKit(sources: Sources): HarnessKit {
         agent.owner,
         channel,
         signal,
+        agent.pubkey,
       );
       const found = await reader(agent.key)?.channel(channel);
       const dm = found?.dm === true;
@@ -454,6 +455,7 @@ export function harnessKit(sources: Sources): HarnessKit {
         context: unseen,
         total: earlier.length + 1,
         names,
+        owner: agent.owner,
         ...(signingAuthority ? { signingAuthority } : {}),
         ...(project ? { project } : {}),
         ...(wake ? { wake: { ...wake, text: wakeBody } } : {}),

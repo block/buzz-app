@@ -13,13 +13,16 @@ import { ActivityExpansion } from "./ActivityExpansion";
 import { ActivityGroupPreview } from "./ActivityGroupPreview";
 import {
   activityPresentation,
+  workAnchors,
   useActivityHistorySnapshot,
   useStableRowActivity,
 } from "./activity-presentation";
 import { activityRuns, relayedRuns } from "./activity-groups";
+import { useWorkPlaces } from "../conversation/typing-presentation";
 import { RelayedRunPreview } from "./RelayedRunPreview";
 import { DayDivider } from "./MessageTimestamp";
 import { MessageLoading } from "./MessageLoading";
+import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import { workflowLabel } from "../relay/workflow-attribution";
 import { usePanelTabHost } from "../panels/PanelWorkspace";
 import { moveMessageSelection } from "./message-selection";
@@ -48,16 +51,18 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { flushSync } from "react-dom";
 import { XIcon } from "../../shared/design-system/icons/index";
-import type {
-  ConversationExtensions,
-  ConversationKind,
-  ConversationWorkspaceProps,
+import {
+  type ConversationExtensions,
+  type ConversationKind,
+  type ConversationWorkspaceProps,
+  WORKSPACE_BODY_RECENT_ROWS,
 } from "../conversation/contracts";
 import type { ChannelMessage } from "../relay/contracts";
 import { compareMessages } from "../relay/message-order";
 import type { RelaySession } from "../relay/session";
-import { ClaimMainDraft, MainComposer } from "./reply-hold";
+import { ClaimMainDraft, MainComposer, useReplyHold } from "./reply-hold";
 import {
   threadFailure,
   type ThreadRetarget,
@@ -67,12 +72,17 @@ import {
 import { useProfileGeneration, useRowProfiles } from "../relay/react";
 import { diffPreview, rowProfileIds } from "../relay/membership";
 import { plainText } from "../markdown/plain-text";
+import { createMediaSeek, type MediaSeek } from "./collapsed-media";
 import type { DetailsState } from "./DetailsMessage";
 import { MessageRow, type MessageLinkOrigin } from "./MessageRow";
+import { findMessageRenderer } from "../conversation/MessageBody";
+import { TargetOpenerProvider } from "../conversation/opener";
 import { MessageContextMenus } from "./MessageActionBar";
 import {
   continuesMessageGroup,
+  liveAgentsStackWithPrevious,
   publicMessageNeighbor,
+  ownsSurface,
 } from "./message-grouping";
 import { MessageComposer, type MessageComposerProps } from "./MessageComposer";
 import { ChannelJoinNotice } from "./ChannelJoinNotice";
@@ -85,6 +95,7 @@ import { useTrailingSheet } from "./use-trailing-sheet";
 import { useMessageReveal } from "./use-message-reveal";
 import { useArrivalAnnouncement } from "./ArrivalAnnouncement";
 import { useMessageLinkOffer } from "./use-message-link-offer";
+import { checkingThreadRoot, verifiedThreadRoot } from "./thread-link-offer";
 import { glideTarget, useWheelSmoothing } from "./wheel-smoothing";
 import { useOpeningFocus, usePendingRequest } from "./use-pending-request";
 import {
@@ -104,6 +115,7 @@ import { markThreadRoot } from "./missing-thread-roots";
 
 export type ThreadPanelProps = {
   intro?: ReactNode;
+  body?: ConversationWorkspaceProps["body"];
   /** A workspace's card over the end of the replies, as in a channel. */
   trailing?: ConversationWorkspaceProps["trailing"];
   extensions?: ConversationExtensions | undefined;
@@ -151,7 +163,8 @@ export type ThreadPanelProps = {
   headerActions?: ReactNode | undefined;
   /** Saved drafts may compose only against a verified matching root. */
   requireReadyRoot?: boolean | undefined;
-  onDraftSaved?: (() => void) | undefined;
+  /** The composer cleaned up a sent draft; see MessageComposer's. */
+  onDraftSaved?: ((sent: string | undefined) => void) | undefined;
   /** The hosting preview may track delivery of this exact outgoing message. */
   onSend?: ((id: string) => void) | undefined;
   active?: boolean | undefined;
@@ -325,6 +338,7 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
     view: ThreadView;
     messageId: string;
     navigation: PageNavigation | undefined;
+    revealSelected: boolean | undefined;
     revealRequest: number | undefined;
     // Settles with its selection, so a retarget's line is decided for it.
     unreadRequest: ThreadPanelProps["unreadRequest"];
@@ -427,7 +441,7 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
         prior.revealRequest === revealRequest &&
         !retrying.current
       ) {
-        const next = { ...prior, navigation, unreadRequest };
+        const next = { ...prior, navigation, revealSelected, unreadRequest };
         current.current = next;
         setOpening(next);
         return;
@@ -448,6 +462,7 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
             ...prior,
             messageId,
             navigation,
+            revealSelected,
             revealRequest,
             unreadRequest,
           };
@@ -482,6 +497,7 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
             const next = {
               ...prior,
               navigation,
+              revealSelected,
               revealRequest,
               unreadRequest,
             };
@@ -518,6 +534,7 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
           view,
           messageId,
           navigation,
+          revealSelected,
           revealRequest,
           unreadRequest,
           revision: (prior?.revision ?? 0) + 1,
@@ -575,6 +592,7 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
           messageId={opening.messageId}
           navigation={opening.navigation}
           routePending={!!routing}
+          revealSelected={opening.revealSelected}
           revealRequest={opening.revealRequest}
           unreadRequest={opening.unreadRequest}
           selectionFailure={
@@ -591,6 +609,7 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
 }
 function OwnedThreadPanel({
   intro,
+  body,
   trailing,
   session,
   extensions,
@@ -694,6 +713,7 @@ function OwnedThreadPanel({
   ) : view ? (
     <ThreadMessages
       intro={intro}
+      body={body}
       trailing={trailing}
       soloConversation={soloConversation}
       conversationKind={conversationKind}
@@ -720,6 +740,8 @@ function OwnedThreadPanel({
       unreadRequest={unreadRequest}
       requireReadyRoot={requireReadyRoot}
       subthreadId={subthreadId}
+      sourceThreadId={sourceThreadId}
+      threadRootId={threadRootId}
       onDraftSaved={onDraftSaved}
       onSend={onSend}
       onResolvedRoot={onResolvedRoot}
@@ -733,6 +755,7 @@ function OwnedThreadPanel({
 }
 function ThreadMessages({
   intro,
+  body,
   trailing,
   session,
   extensions,
@@ -762,6 +785,8 @@ function ThreadMessages({
   unreadRequest,
   requireReadyRoot,
   subthreadId,
+  sourceThreadId,
+  threadRootId,
   onDraftSaved,
   onSend,
   selectionFailure,
@@ -769,8 +794,11 @@ function ThreadMessages({
   routePending,
 }: {
   intro?: ReactNode;
+  body?: ThreadPanelProps["body"];
   trailing?: ThreadPanelProps["trailing"];
   subthreadId?: string | undefined;
+  sourceThreadId?: ThreadPanelProps["sourceThreadId"];
+  threadRootId?: ThreadPanelProps["threadRootId"];
   onResolvedRoot?: ThreadPanelProps["onResolvedRoot"];
   /** A route to this reader is on its way: until it lands, a reader not yet
    * shown stays hidden and unread rather than showing a place the route
@@ -837,12 +865,24 @@ function ThreadMessages({
     channelId,
     (listed) => (listed ?? session.channels?.get?.(channelId))?.joinRole,
   );
+  const canBroadcast = useListedChannel(
+    session.channels,
+    channelId,
+    (channel) =>
+      !channel?.huddle &&
+      (channel?.channelType === "stream" || channel?.channelType === "forum"),
+  );
   const [joinNoticeHeight, setJoinNoticeHeight] = useState(0);
   const [joining, setJoining] = useState(false);
   const snapshot = useSyncExternalStore(
     view.subscribe,
     view.snapshot,
     view.snapshot,
+  );
+  const messageRenderers = useSyncExternalStore(
+    extensions?.messages?.subscribe ?? noSubscribe,
+    extensions?.messages?.snapshot ?? noContributions,
+    noContributions,
   );
   const activitySnapshot = useActivityHistorySnapshot(
     session.agentActivity,
@@ -956,15 +996,58 @@ function ThreadMessages({
       snapshot.root ? [snapshot.root, ...snapshot.replies] : snapshot.replies,
     [snapshot.root, snapshot.replies],
   );
-  // Remembered agents follow the viewer's latest message here, not the root.
-  // Undefined until the first page lands: the seeded root is not yet the thread.
-  const threadSeed = useMemo(
-    () =>
-      snapshot.status === "ready"
-        ? rows.filter((row) => row.authorId === session.viewer).at(-1)
-        : undefined,
-    [snapshot.status, rows, session.viewer],
+  const agentChoices = useSyncExternalStore(
+    session.agentChoices.subscribe,
+    session.agentChoices.snapshot,
+    session.agentChoices.snapshot,
   );
+  // Only this level seeds the reply box: the root and the replies directly
+  // under it. A branch's nested replies are its own level, as on mobile, even
+  // before their parent's page loads.
+  const levelRows = useMemo(() => {
+    const root = snapshot.root;
+    const level = snapshot.replies.filter(
+      (row) => !row.replyParentId || row.replyParentId === root?.id,
+    );
+    return root ? [root, ...level] : level;
+  }, [snapshot.root, snapshot.replies]);
+  // Remembered agents follow the viewer's latest message here, not the root.
+  // Before the viewer writes, a level that only one of their own agents has
+  // written in is addressed to that agent; any other author ends that. Rows
+  // resumed from a closed view, or missing older pages, may not be the whole
+  // thread, so they never seed it. Keyed by the root, so the agent's next
+  // reply doesn't bring back a tag the viewer removed. Undefined until the
+  // first page lands: the seeded root is not yet the thread.
+  const threadSeed = useMemo(() => {
+    if (snapshot.status !== "ready") return undefined;
+    const own = levelRows
+      .filter((row) => row.authorId === session.viewer)
+      .at(-1);
+    const root = snapshot.root;
+    if (
+      own ||
+      !root ||
+      snapshot.canLoadMore ||
+      snapshot.limited ||
+      snapshot.resumed
+    )
+      return own;
+    return levelRows.every((row) => row.authorId === root.authorId) &&
+      agentChoices.identities.some(
+        (choice) => choice.pubkey === root.authorId && !choice.deleting,
+      )
+      ? { id: root.id, mentions: [root.authorId] }
+      : undefined;
+  }, [
+    snapshot.status,
+    snapshot.root,
+    snapshot.canLoadMore,
+    snapshot.limited,
+    snapshot.resumed,
+    levelRows,
+    session.viewer,
+    agentChoices,
+  ]);
   const authors = [...new Set(rows.flatMap(rowProfileIds))].sort().join(":");
   const profileGeneration = useProfileGeneration(session.profiles);
   useEffect(() => {
@@ -1019,10 +1102,15 @@ function ThreadMessages({
               if (child.dataset.messageId) {
                 if (child.getBoundingClientRect().bottom > top) return child;
               } else {
+                // A held root keeps its full height out of sight: no anchor.
                 for (const row of child.querySelectorAll<HTMLElement>(
                   "[data-message-id]",
                 )) {
-                  if (row.getBoundingClientRect().bottom > top) return row;
+                  if (
+                    !row.closest("[data-held-root]") &&
+                    row.getBoundingClientRect().bottom > top
+                  )
+                    return row;
                 }
               }
             }
@@ -1299,25 +1387,14 @@ function ThreadMessages({
   const rootTarget =
     navigation?.target.kind === "conversation" &&
     navigation.target.threadRootId === messageId;
-  const verifiedRoot = useCallback(() => {
-    const { rootVerified, root, target, targetStatus } = view.snapshot();
-    if (!rootVerified || !root || root.delivery || root.threadRootId)
-      return undefined;
-    if (root.id === messageId) return root.id;
-    if (
-      targetStatus === "ready" &&
-      target?.id === messageId &&
-      target.threadRootId === root.id &&
-      !target.delivery
-    )
-      return root.id;
-  }, [view, messageId]);
+  const verifiedRoot = useCallback(
+    () => verifiedThreadRoot(view.snapshot(), messageId),
+    [view, messageId],
+  );
   const offeringLink = useMessageLinkOffer(
     active ? (linkNavigation ?? navigation) : undefined,
     verifiedRoot,
-    (snapshot.status === "loading" && snapshot.targetStatus === "ready") ||
-      ((snapshot.status === "loading" || snapshot.resumed) &&
-        snapshot.root?.id === messageId),
+    checkingThreadRoot(snapshot, messageId),
   );
   useLayoutEffect(() => {
     if (
@@ -1600,6 +1677,10 @@ function ThreadMessages({
     focus:
       revealFocus !== false &&
       !replyTakesFocus &&
+      // A visit that leaves focus with its opener still reveals and marks.
+      !(
+        navigation?.focus === "preserve" && revealSignal === navigation.signal
+      ) &&
       !(
         navigation?.target.kind === "conversation" &&
         navigation.target.panel === "members"
@@ -1733,10 +1814,8 @@ function ThreadMessages({
     setReplyFocus((value) => value + 1),
   );
   const pendingReplyFocus = usePendingRequest(replyFocus);
-  const [mediaSeek, setMediaSeek] = useState<{
-    seconds: number;
-    request: number;
-  }>();
+  const [mediaSeek, setMediaSeek] = useState<MediaSeek>();
+  useLayoutEffect(() => mediaSeek?.observeHides(), [mediaSeek]);
   const rootId = snapshot.root?.id;
   const rootPresentation = useMemo(
     () =>
@@ -1772,6 +1851,48 @@ function ThreadMessages({
       ),
     [tree, activitySnapshot, agentPubkeys, rootId, loadedRows],
   );
+  // The rows this thread mounts, from top to bottom, as `renderReplies` draws
+  // them: a branch under its parent while it is open, and none of a folded
+  // run of relayed messages.
+  const displayedRows = useMemo(() => {
+    const ids = snapshot.root ? [snapshot.root.id] : [];
+    const level = (parent: string | undefined) => {
+      const siblings = tree.children.get(parent) ?? [];
+      const folded = new Set(
+        relayedRuns(siblings, lineRow ?? undefined)
+          .map((run) => run.ids)
+          .filter(
+            (run) =>
+              run.every((id) => !tree.children.get(id)?.length) &&
+              !run.some((id) => expandedActivity.has(id)),
+          )
+          .flat(),
+      );
+      for (const row of siblings) {
+        if (folded.has(row.id)) continue;
+        ids.push(row.id);
+        if (expanded.has(row.id)) level(row.id);
+      }
+    };
+    level(undefined);
+    return ids;
+  }, [snapshot.root, tree, lineRow, expanded, expandedActivity]);
+  // One answer for the whole thread, as an agent's running work shows under
+  // its latest message displayed below the request, at whichever level: a
+  // request in a branch is followed by a reply at the top level, and a
+  // request there by a reply in its branch.
+  const workPlaces = useMemo(
+    () => workAnchors(loadedRows, agentPubkeys, displayedRows),
+    [loadedRows, agentPubkeys, displayedRows],
+  );
+  useWorkPlaces(session, channelId, rootId, workPlaces.places);
+  // Work moves only to a place named above, and only an agent posting after
+  // its request has one, so every row can share one list of the agents that
+  // may move: an agent's new reply then leaves each earlier row alone.
+  const anchoredAgents = useMemo(
+    () => [...new Set([...workPlaces.after.values()].flat())].sort(),
+    [workPlaces.after],
+  );
   const liveAgents = useLiveConversationAgents(session, channelId, rootId);
   const lastMessage = publicMessageNeighbor(rows, rows.length, -1);
   // With no reply yet, the root is the thread's latest message.
@@ -1782,7 +1903,7 @@ function ThreadMessages({
     !!lastMessage &&
     !lastMessage.membership &&
     lastMessage.audience !== "agents" &&
-    lastMessage.authorId === liveAgents[0];
+    liveAgentsStackWithPrevious(liveAgents, lastMessage.authorId);
   const hasMediaComments =
     (snapshot.root?.replyCount ?? 0) > 0 ||
     snapshot.replies.length > 0 ||
@@ -1792,7 +1913,11 @@ function ThreadMessages({
   // open over this thread's view, as a row's do.
   const viewRoot = composerView?.rootId;
   const inView = !!composerView;
-  const threadRoot = snapshot.root?.id ?? messageId;
+  const knownRoot =
+    snapshot.root?.threadRootId ??
+    snapshot.root?.id ??
+    openedRoot(navigation, threadRootId ?? sourceThreadId);
+  const threadRoot = knownRoot ?? messageId;
   const openViewLink = useCallback(
     (url: string) =>
       onOpenLink(url, {
@@ -1800,6 +1925,23 @@ function ThreadMessages({
         ...(inView && { view: { rootId: viewRoot } }),
       }),
     [onOpenLink, threadRoot, inView, viewRoot],
+  );
+  // A trailing card can be clicked while a reply-targeted thread is still
+  // loading or after its lookup fails: bind panels to the known thread root,
+  // never to an unresolved reply ID.
+  const openTrailingLink = useCallback(
+    (url: string) =>
+      knownRoot
+        ? onOpenLink(url, {
+            rootId: knownRoot,
+            ...(inView && { view: { rootId: viewRoot } }),
+          })
+        : false,
+    [onOpenLink, knownRoot, inView, viewRoot],
+  );
+  const canOpenTrailingLink = useCallback(
+    (target: string) => !!knownRoot && (canOpenLink?.(target) ?? false),
+    [knownRoot, canOpenLink],
   );
   const openRootMedia = useCallback(
     (
@@ -1848,12 +1990,16 @@ function ThreadMessages({
         openRootMedia(videoOwner.id, videoAttachment, Math.max(0, seconds - 3));
         return;
       }
-      setMediaSeek((current) => ({
-        seconds,
-        request: (current?.request ?? 0) + 1,
-      }));
+      setMediaSeek((current) =>
+        createMediaSeek(
+          scope,
+          videoOwner,
+          seconds,
+          (current?.request ?? 0) + 1,
+        ),
+      );
     },
-    [videoOwner, videoAttachment, onOpenMediaReview, openRootMedia],
+    [scope, videoOwner, videoAttachment, onOpenMediaReview, openRootMedia],
   );
   useLayoutEffect(() => {
     const previous = previousReplies.current;
@@ -1881,8 +2027,33 @@ function ThreadMessages({
     if (arrivals > 0 && !follow.current)
       setNewMessageCount((count) => count + arrivals);
   }, [snapshot]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: Rendered rows/profiles change scroll height; sending is explicit navigation intent.
-  useLayoutEffect(() => {
+  // Live replies can commit several times in one frame, each from its own
+  // task, and every positioning reads geometry, which lays out the whole
+  // thread. A settled reader's commits wait for the frame instead: it positions
+  // them together before paint, where the browser lays out anyway. Commits in
+  // the task of a positioning, as its own updates are, still position at once,
+  // and reader input positions what waits before it moves the reader.
+  const framedRead = useRef<{
+    frame?: number | undefined;
+    task?: boolean;
+    pending?: (() => void) | undefined;
+  }>({});
+  const positionPending = useCallback(() => {
+    const read = framedRead.current;
+    const pending = read.pending;
+    read.pending = undefined;
+    if (pending) flushSync(pending);
+  }, []);
+  useLayoutEffect(
+    () => () => {
+      const read = framedRead.current;
+      if (read.frame !== undefined) cancelAnimationFrame(read.frame);
+      read.frame = undefined;
+      read.pending = undefined;
+    },
+    [],
+  );
+  const positionReading = (framed = false) => {
     const element = scroller.current;
     if (!element || navigation?.signal.aborted || offeringLink) return;
     // Restored background tabs and returning visits verify their target without
@@ -1927,6 +2098,27 @@ function ThreadMessages({
       (!positioned.current && unreadBoundary === undefined && !openLatest)
     )
       return;
+    // A covered tab is skipped by layout (content-visibility), and any
+    // geometry read here lays out its whole thread again on every live reply.
+    // Its reading is saved from when it was last shown, and showing it again
+    // restores that reading first, so a settled covered reader waits.
+    if (
+      !active &&
+      positioned.current &&
+      initialPositioned &&
+      element.closest("[data-covered]:not([data-leaving])") &&
+      !(
+        navigation &&
+        returning &&
+        restoredVisit.current !== navigation.signal
+      ) &&
+      !olderAnchor.current &&
+      targetAnchor.current === undefined &&
+      !(unreadBoundary !== undefined && placed.current !== boundary)
+    ) {
+      shown.current = false;
+      return;
+    }
     // Native scroll anchoring is off here, so this panel owns ordinary reading
     // too. With no explicit anchor, keep the saved first visible row in place
     // through this commit's layout shift. A scroll since that save is newer
@@ -1934,6 +2126,38 @@ function ThreadMessages({
     // is the browser clamping it during this commit's layout, not the reader;
     // nor is any change while the reader was hidden, where WebKit drops the
     // offset under display: none and would show the reader at its top.
+    // A settled reader's commit waits for the frame; an own send positions
+    // before its row is scrolled into view, as before.
+    const read = framedRead.current;
+    if (
+      !framed &&
+      !read.task &&
+      !sent &&
+      positioned.current &&
+      initialPositioned &&
+      !openLatest &&
+      !(
+        navigation &&
+        returning &&
+        restoredVisit.current !== navigation.signal
+      ) &&
+      !olderAnchor.current &&
+      targetAnchor.current === undefined &&
+      !(unreadBoundary !== undefined && placed.current !== boundary) &&
+      !(active && !shown.current)
+    ) {
+      read.pending = () => latestPositioning.current(true);
+      read.frame ??= requestAnimationFrame(() => {
+        read.frame = undefined;
+        positionPending();
+      });
+      return;
+    }
+    read.pending = undefined;
+    read.task = true;
+    queueMicrotask(() => {
+      read.task = false;
+    });
     const reading = resizePosition.current;
     const clamped =
       reading !== undefined &&
@@ -1983,7 +2207,8 @@ function ThreadMessages({
           .map((id) =>
             element.querySelector<HTMLElement>(`[data-message-id="${id}"]`),
           )
-          .find((row) => row);
+          // A held root is out of sight: its place is lost, not restored.
+          .find((row) => row && !row.closest("[data-held-root]"));
       if (anchor && !row) {
         revealed.current = undefined;
         setLostPlace(navigation.signal);
@@ -2156,36 +2381,48 @@ function ThreadMessages({
       if (bottom) setNewMessageCount(0);
     }
     captureResizePosition();
-  }, [
-    captureResizePosition,
-    active,
-    latestRequest,
-    revealSelected,
-    inlineReveal,
-    revealSignal,
-    snapshot.status,
-    snapshot.targetStatus,
-    snapshot.target,
-    snapshot.canLoadMore,
-    snapshot.direction,
-    snapshot.root,
-    messageId,
-    rows,
-    profiles,
-    sent,
-    navigation,
-    routePending,
-    rootTarget,
-    offeringLink,
-    returning,
-    revealed,
-    selectedOffset,
-    tree,
-    expanded,
-    expandedActivity,
-    boundary,
-    restSheet,
-  ]);
+  };
+  // The frame positions with the latest commit's state: a tab covered after
+  // a live reply waited must not run that reply's render, which still has it
+  // shown.
+  const latestPositioning = useRef(positionReading);
+  useLayoutEffect(() => {
+    latestPositioning.current = positionReading;
+  });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Rendered rows/profiles change scroll height; sending is explicit navigation intent.
+  useLayoutEffect(
+    () => positionReading(),
+    [
+      captureResizePosition,
+      active,
+      latestRequest,
+      revealSelected,
+      inlineReveal,
+      revealSignal,
+      snapshot.status,
+      snapshot.targetStatus,
+      snapshot.target,
+      snapshot.canLoadMore,
+      snapshot.direction,
+      snapshot.root,
+      messageId,
+      rows,
+      profiles,
+      sent,
+      navigation,
+      routePending,
+      rootTarget,
+      offeringLink,
+      returning,
+      revealed,
+      selectedOffset,
+      tree,
+      expanded,
+      expandedActivity,
+      boundary,
+      restSheet,
+    ],
+  );
   // The rows last measured for a first older window that may not fill the
   // screen. Reading the scroll height lays out every row, so a commit measures
   // only new rows; a geometry change measures from the resize observer below,
@@ -2213,6 +2450,34 @@ function ThreadMessages({
     observer.observe(end);
     return () => observer.disconnect();
   }, [followEnd]);
+  // A reply-hold release remounts the composer below the history, and the
+  // browser can clamp a history at its end while it lays out the new one, with
+  // no size change for the observer above to see. The scroll that clamp reports
+  // reads as the reader leaving the end, so a reader who followed it and has
+  // not since scrolled, pressed or typed is put back there.
+  const replyHeld = useReplyHold().held;
+  const wasHeld = useRef(replyHeld);
+  useLayoutEffect(() => {
+    const released = wasHeld.current && !replyHeld;
+    wasHeld.current = replyHeld;
+    const element = scroller.current;
+    if (!released || !element || !positioned.current || !follow.current) return;
+    const since = intent.current;
+    // Latest details that no longer fit show from their start and stop
+    // following there; a later pass must not take that back.
+    let left = false;
+    const restore = () => {
+      if (left || intent.current !== since || jumpingToLatest.current) return;
+      follow.current = true;
+      followEnd(element);
+      left = !follow.current;
+    };
+    // The composer remounts in the commit after this one, before paint; the
+    // next frame catches a remount that lands later.
+    queueMicrotask(restore);
+    const frame = requestAnimationFrame(restore);
+    return () => cancelAnimationFrame(frame);
+  }, [replyHeld, followEnd]);
   // Main's retained presentation can be usable before the initial history walk
   // finishes. That is not yet automatic reading intent. Exact revealed targets
   // remain individually readable; later background refreshes keep earned readiness.
@@ -2325,6 +2590,9 @@ function ThreadMessages({
     }, 1000);
   };
   const keepReadingPosition = () => {
+    // Input is handled before its scroll applies: position the commits that
+    // wait for the frame first, so the reader moves from the place they see.
+    positionPending();
     intent.current++;
     jumpingToLatest.current = false;
     remounted.current = undefined;
@@ -2388,15 +2656,24 @@ function ThreadMessages({
           ? siblings[index + 1]
           : publicMessageNeighbor(siblings, index, 1);
       const children = tree.children.get(row.id);
+      const previousRow =
+        row.audience === "agents"
+          ? previousReply
+          : publicMessageNeighbor(siblings, index, -1);
       const continuation =
         !!previousReply &&
         previousReply !== snapshot.root &&
         previousParent === parent &&
-        continuesMessageGroup(
-          row.audience === "agents"
-            ? previousReply
-            : publicMessageNeighbor(siblings, index, -1),
-          row,
+        continuesMessageGroup(previousRow, row);
+      // Only the directly rendered row above: an activity group drawn in
+      // between keeps its own gap.
+      const previousOwnsSurface =
+        continuation &&
+        !!previousRow &&
+        previousRow === previousReply &&
+        ownsSurface(
+          previousRow,
+          findMessageRenderer(messageRenderers, previousRow),
         );
       // Day dividers mark only the top level. A branch's replies can be later
       // than the next top-level reply, so dividers inside one would read out of
@@ -2419,11 +2696,16 @@ function ThreadMessages({
       const unreadLabel = unreadCount
         ? `${unreadCount} new in available replies`
         : undefined;
-      const renderMessage = (row: ChannelMessage, inside = false) => {
+      const renderMessage = (
+        row: ChannelMessage,
+        inside = false,
+        branchSummary?: ReactNode,
+      ) => {
         const recordedActivity = presentation.byRow.get(row.id);
         const requestId = presentation.replyRequests.get(row.id);
         return (
           <MessageRow
+            branchSummary={branchSummary}
             representedAgents={stableActivity.agents(
               row.id,
               presentation.representedAgents.get(row.id),
@@ -2432,6 +2714,8 @@ function ThreadMessages({
               `replied:${row.id}`,
               presentation.repliedAgents.get(row.id),
             )}
+            anchoredAgents={stableActivity.agents("anchored", anchoredAgents)}
+            anchorsWork={workPlaces.rows.has(row.id)}
             stoppedRequest={requestId ? requestRows.get(requestId) : undefined}
             recordedActivity={stableActivity.activity(
               row.id,
@@ -2448,6 +2732,7 @@ function ThreadMessages({
             row={row}
             getThreadRoot={getThreadRoot}
             stackPrevious={inside || continuation}
+            previousOwnsSurface={!inside && previousOwnsSurface}
             stackNext={
               inside ||
               presentation.bubbleAnchors.has(row.id) ||
@@ -2497,13 +2782,47 @@ function ThreadMessages({
           return next;
         });
       };
-      const message = (
-        <ActivityExpansion
-          open={!hidden.has(row.id) && !groupedIds.has(row.id)}
-          enabled={row.audience === "agents" || !!row.relayedFrom?.verified}
-        >
-          {renderMessage(row)}
-        </ActivityExpansion>
+      const rowActivity = presentation.byRow.get(row.id);
+      const effectiveContainer = groupedIds.has(row.id)
+        ? "history"
+        : rowActivity?.container;
+      const isExecutionFailure =
+        row.notice === "execution-failure" &&
+        !row.edited &&
+        !row.attachments.length;
+      // Stacked continuations share the previous reply's avatar so nested
+      // branch hooks and spines skip them while non-bubble rows keep theirs.
+      const replyContinuation =
+        !group &&
+        (isExecutionFailure
+          ? effectiveContainer === "history" &&
+            !rowActivity?.showAuthor &&
+            continuation
+          : row.relayedFrom?.verified
+            ? false
+            : row.audience === "agents"
+              ? effectiveContainer === "bubble"
+              : continuation);
+      // A line that can fold into a group has no work under it, and its
+      // expansion clips what it holds, a focus ring at its edge included. Its
+      // branch's summary follows the expansion.
+      const folds = row.audience === "agents" || !!row.relayedFrom?.verified;
+      // Any other row places the summary, above the work it started. A row
+      // with replies is always shown here: `groups` holds no row that has
+      // replies, so such a row is neither hidden nor grouped. Grouping one
+      // would hide it: a row that places its summary would take the summary
+      // with it, and a line that folds would leave its summary on screen under
+      // no message.
+      const message = (summary: ReactNode) => (
+        <>
+          <ActivityExpansion
+            open={!hidden.has(row.id) && !groupedIds.has(row.id)}
+            enabled={folds}
+          >
+            {renderMessage(row, false, folds ? undefined : summary)}
+          </ActivityExpansion>
+          {folds && summary}
+        </>
       );
       return (
         <li
@@ -2515,6 +2834,7 @@ function ThreadMessages({
           }
           className={styles.replyItem}
           data-layout={continuation ? "continuation" : "thread"}
+          data-reply-continuation={replyContinuation || undefined}
         >
           {!parent && row.id === lineRow && (
             <div
@@ -2711,6 +3031,38 @@ function ThreadMessages({
   const targetUnavailable =
     snapshot.targetStatus === "unavailable" && !selectionNotice;
   const historyError = !!snapshot.error && !showOlderPageStatus;
+  // The root waits for the oldest reply, so a reader scrolling up never lands
+  // on it above replies still missing. A link to a reply holds it through the
+  // first read too, so it never shows and then hides. A link or reveal of the
+  // root shows it; a reopen that only focuses the tab does not. A shown root
+  // stays shown when only its route is withdrawn, until a new opening.
+  const rootLinked =
+    (!!revealSelected ||
+      (navigation?.target.kind === "conversation" &&
+        navigation.target.threadRootId !== messageId)) &&
+    snapshot.targetStatus !== undefined &&
+    snapshot.root?.id === messageId;
+  const linkedOpening = useRef<
+    { messageId: string; revealRequest: number | undefined } | undefined
+  >(undefined);
+  if (rootLinked) linkedOpening.current = { messageId, revealRequest };
+  else if (
+    navigation ||
+    linkedOpening.current?.messageId !== messageId ||
+    linkedOpening.current.revealRequest !== revealRequest
+  )
+    linkedOpening.current = undefined;
+  const linkedRoot =
+    rootLinked || (!!linkedOpening.current && snapshot.root?.id === messageId);
+  const firstRead =
+    snapshot.status === "idle" ||
+    (snapshot.status === "loading" && snapshot.readKind === "refresh");
+  const rootHeld =
+    !!snapshot.root &&
+    !linkedRoot &&
+    (snapshot.canLoadMore ||
+      snapshot.limited ||
+      (snapshot.targetStatus !== undefined && firstRead));
   const focusArchivedHistory = useCallback(() => {
     const history = scroller.current;
     if (
@@ -2741,7 +3093,9 @@ function ThreadMessages({
   // A first window that leaves less than a screen above the reader is demand
   // for the next page by itself: its root would otherwise sit right above the
   // newest replies, with the earlier ones missing between them until a
-  // scroll. It reads once per thread, still following the latest reply.
+  // scroll. A held root counts at its full height, so opening reads as much
+  // as it would with the root shown, unless what shows cannot scroll at all.
+  // It reads once per thread, still following the latest reply.
   // Only then can a quick-opening sheet draw the thread: read, positioned,
   // and with its reply box mounted if one is coming.
   const filled = useRef<string | undefined>(undefined);
@@ -2761,8 +3115,10 @@ function ThreadMessages({
       )
         return false;
       measuredFill.current = [snapshot.root, snapshot.replies];
-      if (element.scrollHeight - element.clientHeight >= element.clientHeight)
-        return false;
+      const held = element.querySelector<HTMLElement>("[data-held-root]");
+      const hidden = held ? held.scrollHeight - held.clientHeight : 0;
+      const above = element.scrollHeight - element.clientHeight;
+      if (above >= 1 && above + hidden >= element.clientHeight) return false;
       filled.current = messageId;
       captureOlderAnchor(element, true);
       void view.loadMore();
@@ -2839,34 +3195,68 @@ function ThreadMessages({
       void view.loadMore();
     } else void view.refresh();
   };
+  const unavailableNotice = targetUnavailable &&
+    !snapshot.root &&
+    snapshot.status !== "loading" &&
+    !snapshot.recovering && (
+      <div className={styles.threadNotice}>
+        <p role="status">This message isn’t available.</p>
+        {!historyError && (
+          <Button type="button" onClick={() => void view.refresh()}>
+            Try again
+          </Button>
+        )}
+      </div>
+    );
+  const readStatus = (historyError ||
+    (snapshot.recovering && !showOlderPageStatus)) && (
+    <div className={styles.threadStatus} {...statusFocusHandlers}>
+      <LoadStatusIndicator
+        key={historyError ? "error" : "reconnecting"}
+        buttonRef={retryButton}
+        state={historyError ? "error" : "reconnecting"}
+        label={historyError ? "Retry thread" : "Refresh thread"}
+        reason={historyError ? (snapshot.error as string) : THREAD_RECONNECTING}
+        onRetry={retryThread}
+      />
+    </div>
+  );
   return (
     <MessageEditScope>
-      <Reading
-        session={session}
-        channelId={channelId}
-        scroller={scroller}
-        settled={readingSettled}
-        // Rows under the trailing card aren't shown.
-        trailing={coveredFrom}
-        // The thread opened bounds DM reads even before its root resolves. An
-        // exact reply under an unavailable original shows alone, so it, not
-        // its signed root, is the thread: its hidden siblings stay unread.
-        rootId={snapshot.root?.id ?? messageId}
-        // Projected branches and replies with unavailable roots only mark visible rows.
-        // For a full thread, use display order to break same-second ties.
-        latestMessageId={
-          snapshot.root && !subthreadId
-            ? snapshot.replies.reduce<ChannelMessage | undefined>(
-                (latest, row) =>
-                  !latest || compareMessages(row, latest) > 0 ? row : latest,
-                undefined,
-              )?.id
-            : undefined
-        }
-      />
-      {/* The reader's scrollport, with its edge material for a sheet. */}
+      {!body && (
+        <Reading
+          session={session}
+          channelId={channelId}
+          scroller={scroller}
+          settled={readingSettled}
+          // Rows under the trailing card aren't shown.
+          trailing={coveredFrom}
+          // The thread opened bounds DM reads even before its root resolves. An
+          // exact reply under an unavailable original shows alone, so it, not
+          // its signed root, is the thread: its hidden siblings stay unread.
+          rootId={snapshot.root?.id ?? messageId}
+          // Projected branches and replies with unavailable roots only mark visible rows.
+          // For a full thread, use display order to break same-second ties.
+          latestMessageId={
+            snapshot.root && !subthreadId
+              ? snapshot.replies.reduce<ChannelMessage | undefined>(
+                  (latest, row) =>
+                    !latest || compareMessages(row, latest) > 0 ? row : latest,
+                  undefined,
+                )?.id
+              : undefined
+          }
+        />
+      )}
+      {body?.(snapshot.replies.slice(-WORKSPACE_BODY_RECENT_ROWS))}
+      {body && unavailableNotice}
+      {body && readStatus}
+
+      {/* Keep the scrollport and resize targets attached across body switches,
+          but only mount the messages and keyboard selection in chat. */}
       <div
         className={styles.threadHistoryFrame}
+        style={body ? { display: "none" } : undefined}
         data-thread-history-frame=""
         data-jump-visible={showJumpToLatest || undefined}
       >
@@ -2948,6 +3338,9 @@ function ThreadMessages({
           onPointerDown={keepReadingPosition}
           onKeyDown={(event) => {
             // Every key is reader intent, including one message selection takes.
+            // Selection scrolls the scroller itself, so it moves from the
+            // place the reader sees only after the waiting commits position.
+            positionPending();
             intent.current++;
             moveMessageSelection(event);
             if (event.defaultPrevented) return;
@@ -2985,122 +3378,134 @@ function ThreadMessages({
                 data-activity-history-scope=""
                 inert={positioning}
               >
-                {snapshot.root && intro}
-                {snapshot.root ? (
-                  <MessageRow
-                    viewer={session.viewer}
-                    extensions={extensions}
-                    session={session}
-                    scope={scope}
-                    onReply={soloConversation ? undefined : focusReply}
-                    stackNext={
-                      joinsLive && snapshot.root.id === lastMessage?.id
-                    }
-                    row={snapshot.root}
-                    latest={rootLatest}
-                    conversationKind={conversationKind}
-                    onExpandDetails={expandDetails}
-                    onAutoOpenDetails={openedDetails}
-                    detailsState={detailsState}
-                    representedAgents={stableActivity.agents(
-                      snapshot.root.id,
-                      rootPresentation.representedAgents.get(snapshot.root.id),
-                    )}
-                    repliedAgents={stableActivity.agents(
-                      `replied:${snapshot.root.id}`,
-                      rootReplies.repliedAgents.get(snapshot.root.id),
-                    )}
-                    recordedActivity={stableActivity.activity(
-                      snapshot.root.id,
-                      rootActivity,
-                      "history",
-                    )}
-                    profile={profiles.get(snapshot.root.authorId)}
-                    participantProfiles={profiles}
-                    agentPubkeys={agentPubkeys}
-                    media={session.media}
-                    onOpenLink={onOpenLink}
-                    canOpenLink={canOpenLink}
-                    day={false}
-                    layout="thread"
-                    retry={session.messages.retry}
-                    mediaMode="thread"
-                    {...(mediaSeek
-                      ? {
-                          mediaSeekTo: mediaSeek.seconds,
-                          mediaSeekRequest: mediaSeek.request,
+                {!body && (
+                  <>
+                    {snapshot.root && intro}
+                    {snapshot.root ? (
+                      <HeldRoot
+                        held={rootHeld}
+                        limited={snapshot.limited}
+                        loading={
+                          snapshot.status === "loading" &&
+                          snapshot.readKind === "older" &&
+                          !snapshot.recovering
                         }
-                      : {})}
-                    {...(onOpenMediaReview
-                      ? { onOpenMediaReview: openRootMedia }
-                      : {})}
-                  />
-                ) : snapshot.status !== "loading" && !snapshot.recovering ? (
-                  targetUnavailable ? (
-                    // One notice, with its recovery beside it, when nothing loaded.
-                    <div className={styles.threadNotice}>
-                      <p role="status">This message isn’t available.</p>
-                      {!historyError && (
-                        <Button
-                          type="button"
-                          onClick={() => void view.refresh()}
-                        >
-                          Try again
-                        </Button>
-                      )}
-                    </div>
-                  ) : snapshot.missing ||
-                    snapshot.replies.length > 0 ||
-                    !historyError ? (
-                    <p className={styles.empty}>
-                      Original message unavailable.
-                    </p>
-                  ) : null
-                ) : null}
-                <ol ref={listRef} className={styles.threadList}>
-                  {showOlderPageStatus &&
-                    (snapshot.error || snapshot.recovering) && (
-                      <li
-                        className={styles.threadHistoryPageStatus}
-                        {...statusFocusHandlers}
                       >
-                        <LoadStatusIndicator
-                          key={snapshot.error ? "error" : "reconnecting"}
-                          buttonRef={retryButton}
-                          state={snapshot.error ? "error" : "reconnecting"}
-                          label={
-                            snapshot.error
-                              ? "Retry older replies"
-                              : "Refresh older replies"
+                        <MessageRow
+                          viewer={session.viewer}
+                          extensions={extensions}
+                          session={session}
+                          scope={scope}
+                          onReply={soloConversation ? undefined : focusReply}
+                          stackNext={
+                            joinsLive && snapshot.root.id === lastMessage?.id
                           }
-                          reason={snapshot.error ?? THREAD_RECONNECTING}
-                          onRetry={retryThread}
+                          row={snapshot.root}
+                          latest={rootLatest}
+                          conversationKind={conversationKind}
+                          onExpandDetails={expandDetails}
+                          onAutoOpenDetails={openedDetails}
+                          detailsState={detailsState}
+                          representedAgents={stableActivity.agents(
+                            snapshot.root.id,
+                            rootPresentation.representedAgents.get(
+                              snapshot.root.id,
+                            ),
+                          )}
+                          repliedAgents={stableActivity.agents(
+                            `replied:${snapshot.root.id}`,
+                            rootReplies.repliedAgents.get(snapshot.root.id),
+                          )}
+                          anchoredAgents={stableActivity.agents(
+                            "anchored",
+                            anchoredAgents,
+                          )}
+                          recordedActivity={stableActivity.activity(
+                            snapshot.root.id,
+                            rootActivity,
+                            "history",
+                          )}
+                          profile={profiles.get(snapshot.root.authorId)}
+                          participantProfiles={profiles}
+                          agentPubkeys={agentPubkeys}
+                          media={session.media}
+                          onOpenLink={onOpenLink}
+                          canOpenLink={canOpenLink}
+                          day={false}
+                          layout="thread"
+                          retry={session.messages.retry}
+                          mediaMode="thread"
+                          mediaSeek={mediaSeek}
+                          {...(onOpenMediaReview
+                            ? { onOpenMediaReview: openRootMedia }
+                            : {})}
                         />
-                      </li>
+                      </HeldRoot>
+                    ) : snapshot.status !== "loading" &&
+                      !snapshot.recovering ? (
+                      targetUnavailable ? (
+                        unavailableNotice
+                      ) : snapshot.missing ||
+                        snapshot.replies.length > 0 ||
+                        !historyError ? (
+                        <p className={styles.empty}>
+                          Original message unavailable.
+                        </p>
+                      ) : null
+                    ) : null}
+                    {snapshot.limited && !snapshot.error && (
+                      <p
+                        className={`${styles.threadNote} ${styles.threadHistoryLimit}`}
+                      >
+                        Thread history limit reached.
+                      </p>
                     )}
-                  {renderReplies(undefined)}
-                </ol>
-                {!preview && !positioning && composerRoot && (
-                  <AgentConnectionSetup
-                    key={`${channelId}:${rootId}`}
-                    session={session}
-                    channel={session.channels?.get?.(channelId)}
-                    rows={rows}
-                  />
-                )}
-                {!positioning && rootId && (
-                  <TypingIndicator
-                    audience="agents"
-                    inFlow
-                    session={session}
-                    channelId={channelId}
-                    threadRootId={rootId}
-                    previousAuthor={
-                      joinsLive ? lastMessage?.authorId : undefined
-                    }
-                    openActivity={onOpenLink}
-                    canOpenActivity={canOpenLink}
-                  />
+                    <ol ref={listRef} className={styles.threadList}>
+                      {showOlderPageStatus &&
+                        (snapshot.error || snapshot.recovering) && (
+                          <li
+                            className={styles.threadHistoryPageStatus}
+                            {...statusFocusHandlers}
+                          >
+                            <LoadStatusIndicator
+                              key={snapshot.error ? "error" : "reconnecting"}
+                              buttonRef={retryButton}
+                              state={snapshot.error ? "error" : "reconnecting"}
+                              label={
+                                snapshot.error
+                                  ? "Retry older replies"
+                                  : "Refresh older replies"
+                              }
+                              reason={snapshot.error ?? THREAD_RECONNECTING}
+                              onRetry={retryThread}
+                            />
+                          </li>
+                        )}
+                      {renderReplies(undefined)}
+                    </ol>
+                    {!preview && !positioning && composerRoot && (
+                      <AgentConnectionSetup
+                        key={`${channelId}:${rootId}`}
+                        session={session}
+                        channel={session.channels?.get?.(channelId)}
+                        rows={rows}
+                      />
+                    )}
+                    {!positioning && rootId && (
+                      <TypingIndicator
+                        audience="agents"
+                        inFlow
+                        session={session}
+                        channelId={channelId}
+                        threadRootId={rootId}
+                        previousAuthor={
+                          joinsLive ? lastMessage?.authorId : undefined
+                        }
+                        openActivity={onOpenLink}
+                        canOpenActivity={canOpenLink}
+                      />
+                    )}
+                  </>
                 )}
               </div>
             </MessageContextMenus>
@@ -3139,9 +3544,6 @@ function ThreadMessages({
               />
             </div>
           )}
-          {snapshot.limited && !snapshot.error && (
-            <p className={styles.threadNote}>Thread history limit reached.</p>
-          )}
           {targetUnavailable && snapshot.root && (
             <div className={styles.threadNotice}>
               <p role="status">Selected message unavailable.</p>
@@ -3152,22 +3554,7 @@ function ThreadMessages({
               )}
             </div>
           )}
-          {(historyError || (snapshot.recovering && !showOlderPageStatus)) && (
-            <div className={styles.threadStatus} {...statusFocusHandlers}>
-              <LoadStatusIndicator
-                key={historyError ? "error" : "reconnecting"}
-                buttonRef={retryButton}
-                state={historyError ? "error" : "reconnecting"}
-                label={historyError ? "Retry thread" : "Refresh thread"}
-                reason={
-                  historyError
-                    ? (snapshot.error as string)
-                    : THREAD_RECONNECTING
-                }
-                onRetry={retryThread}
-              />
-            </div>
-          )}
+          {!body && readStatus}
           {/* Its resize keeps a reader at the latest reply there, as the
               card's rest space changes too. */}
           <div data-thread-end="">
@@ -3177,16 +3564,25 @@ function ThreadMessages({
         </section>
         {/* After the history, so keyboard order follows the card's place
             between the history and the composer. */}
-        {sheet}
+        {sheet && (
+          <TargetOpenerProvider
+            canOpen={canOpenTrailingLink}
+            open={openTrailingLink}
+          >
+            {sheet}
+          </TargetOpenerProvider>
+        )}
         <DialogBarMaterial className={styles.threadEdgeBottom} />
       </div>
       {/* After the scroller, so its ref is attached when this registers. */}
-      <MessageSelection
-        list={scroller}
-        rows={rows}
-        session={session}
-        conversationId={rootId}
-      />
+      {!body && (
+        <MessageSelection
+          list={scroller}
+          rows={rows}
+          session={session}
+          conversationId={rootId}
+        />
+      )}
       {preview && (
         <ChannelJoinNotice
           ready={
@@ -3219,6 +3615,12 @@ function ThreadMessages({
             channelName={channelName}
             placeholder={replyPlaceholder(composerRoot)}
             threadRootId={composerRoot.id}
+            allowChannelBroadcast={
+              canBroadcast &&
+              !subthreadId &&
+              !composerRoot.threadRootId &&
+              !composerRoot.audience
+            }
             sourceRootId={sourceRootId}
             shown={composerShown}
             threadSeed={threadSeed}
@@ -3301,6 +3703,40 @@ function ThreadMessages({
     </MessageEditScope>
   );
 }
+/** Keeps a held root's place, hidden, so the replies below it sit where they
+ * will once it shows. A limited thread loads nothing more, so its held root
+ * reserves no loading row. */
+function HeldRoot({
+  held,
+  limited,
+  loading,
+  children,
+}: {
+  held: boolean;
+  limited: boolean;
+  loading: boolean;
+  children: ReactNode;
+}) {
+  // One tree either way, so revealing the root keeps its row and media.
+  return (
+    <div className={held ? styles.threadRootHeld : styles.threadRoot}>
+      <div
+        className={held ? styles.threadRootPlaceholder : styles.threadRoot}
+        data-thread-root=""
+        data-held-root={held ? "" : undefined}
+        inert={held}
+        aria-hidden={held || undefined}
+      >
+        {children}
+      </div>
+      {held && !limited && (
+        <LoadingRegion pending={loading} label="Loading earlier replies…">
+          {null}
+        </LoadingRegion>
+      )}
+    </div>
+  );
+}
 /** Within the reach of bottom follow. A mouse-wheel glide is judged where it
  * will come to rest, as its native notch would have landed in one frame. */
 function nearBottom(element: HTMLElement) {
@@ -3339,3 +3775,7 @@ function contentTop(row: HTMLElement) {
   return (row.querySelector(contentSelector) ?? row).getBoundingClientRect()
     .top;
 }
+
+const noSubscribe = () => () => {};
+const emptyContributions: readonly never[] = [];
+const noContributions = () => emptyContributions;

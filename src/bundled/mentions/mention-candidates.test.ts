@@ -304,6 +304,14 @@ it("offers the owner's agents from other communities in a DM that adds agents", 
     (row) => row.recipient.pubkey === key(7),
   );
   expect(far).toMatchObject({ elsewhere: "other.example", agent: true });
+  // So the chooser loads the owner's agents here for its name rule, and holds
+  // it until they are known, as in a stream; not in the page's fixed DM.
+  const matches = (fixed?: string, query?: string) =>
+    elsewhereMatches(session, "c", false, undefined, elsewhere, fixed, query);
+  expect(matches()).toBe(true);
+  expect(matches(undefined, "far")).toBe(true);
+  expect(matches(undefined, "ada")).toBe(false);
+  expect(matches("c")).toBe(false);
 });
 
 it("offers no other community's agent in Bestie's DM, where a tag adds no one", () => {
@@ -407,19 +415,22 @@ it("holds an agent from another community for every name its row has without the
   expect([...(row?.aliases ?? [])].sort()).toEqual(
     ["Far", "Faraday", "Old", "Renamed", "farh"].sort(),
   );
-  for (const name of row?.aliases ?? [])
-    expect(
-      elsewhereMatches(session, "c", false, undefined, elsewhere, name),
-    ).toBe(true);
+  const matches = (query: string) =>
+    elsewhereMatches(
+      session,
+      "c",
+      false,
+      undefined,
+      elsewhere,
+      undefined,
+      query,
+    );
+  for (const name of row?.aliases ?? []) expect(matches(name)).toBe(true);
   // Its exact key names only it, as it does for Space.
   for (const typed of [far, npubEncode(far), `nostr:${npubEncode(far)}`])
-    expect(
-      elsewhereMatches(session, "c", false, undefined, elsewhere, typed),
-    ).toBe(true);
+    expect(matches(typed)).toBe(true);
   for (const typed of ["Ada", key(3), npubEncode(key(3))])
-    expect(
-      elsewhereMatches(session, "c", false, undefined, elsewhere, typed),
-    ).toBe(false);
+    expect(matches(typed)).toBe(false);
 });
 
 it("offers an agent from another community named like one of the owner's agents here only for its exact key, after a complete read", () => {

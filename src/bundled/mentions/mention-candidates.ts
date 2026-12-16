@@ -132,19 +132,21 @@ export function elsewhereMatches(
   inviteAgents: boolean | undefined,
   roster: readonly MentionRecipient[] | undefined,
   elsewhere: readonly ElsewhereAgent[] | undefined,
+  /** The page's `FixedDirectMessage`, as `mentionCandidates` takes it. */
+  fixed: string | undefined,
   query = "",
 ) {
   if (roster || inviteAgents || !elsewhere?.length) return false;
-  const channel = session.channels
-    .list()
-    .channels.find((c) => c.id === channelId);
+  const channel = mentionChannel(session, channelId);
   const profiles = session.profiles.snapshot();
   const here = session.agentChoices.snapshot().identities;
   const key = typedPublicKey(query);
+  // Where `mentionCandidates` offers them: a DM offers them when it adds agents.
   return availableMentionAgents(
     channel,
     elsewhere,
     session.outbox?.supports(9000),
+    directMessageAddsAgents(session, channel, fixed),
   ).some((agent) => {
     if (key !== undefined) return agent.pubkey === key;
     const profile = profiles.get(agent.pubkey);

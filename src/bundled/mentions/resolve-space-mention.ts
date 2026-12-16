@@ -146,6 +146,7 @@ async function resolve(
     inviteAgents,
     roster,
     elsewhere,
+    fixed,
     name,
   );
   if (invite || elsewhereNamed) {

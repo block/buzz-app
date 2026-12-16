@@ -18947,6 +18947,8 @@ function mountDirectoryMention(
     /** Native agent inventory; absent, the agent list has only the library. */
     control?: LocalAgents;
     inviteAgents?: boolean;
+    /** More DM capabilities beside the held directory search. */
+    directMessages?: object;
   } = {},
 ) {
   const provider: Contribution<ComposerCompletion> = {
@@ -19007,7 +19009,7 @@ function mountDirectoryMention(
         list: () => list,
         ensureList: () => {},
       },
-      directMessages: { people },
+      directMessages: { people, ...options.directMessages },
       memberAdditions: { add },
       ...options.session,
     } as unknown as RelaySession,
@@ -19692,15 +19694,28 @@ const pickerOnly: MessageComposerProps["extensions"] = (() => {
   };
 })();
 
+/** A DM where tagging an agent adds it, as its Access dialog does. */
+const dmAddsAgents = () => ({
+  channel: { channelType: "dm" },
+  session: { viewer: first.pubkey },
+  directMessages: {
+    available: true,
+    agentsInPlace: true,
+    add: vi.fn(async () => "channel"),
+  },
+});
+
 it.each([
-  ["starts", "stream"],
-  ["does not start", "dm"],
+  ["starts", "stream", {}],
+  ["does not start", "dm", {}],
+  ["starts", "dm that adds agents", dmAddsAgents()],
 ])(
   "%s reading the owner's agents here when a %s composer mounts and the owner has agents in other communities",
-  (_, channelType) => {
+  (starts, channelType, options) => {
     const h = mountDirectoryMention({
       agents: elsewhereAgent({ pubkey: "e".repeat(64), name: "Rocket" }),
       channel: { channelType },
+      ...options,
     });
     h.setLibrary([], "idle");
     h.retarget({ extensions: pickerOnly });
@@ -19708,9 +19723,52 @@ it.each([
     expect(
       screen.getByRole("button", { name: "Mention a member" }),
     ).toBeInTheDocument();
-    if (channelType === "stream")
+    if (starts === "starts")
       expect(h.session.agentLibrary.refresh).toHaveBeenCalled();
     else expect(h.session.agentLibrary.refresh).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  ["from the chooser", true],
+  ["once the pending name resolves", false],
+])(
+  "offers and tags the owner's uniquely named agent from another community in a DM that adds agents, %s",
+  async (_, named) => {
+    const h = mountDirectoryMention({
+      agents: elsewhereAgent({ pubkey: "e".repeat(64), name: "Rocket" }),
+      ...dmAddsAgents(),
+    });
+    h.setLibrary([], "idle");
+    // A member's name still unknown keeps the chooser from deciding Space.
+    if (!named)
+      h.setProfiles(new Map([[first.pubkey, { name: "Other Member" }]]));
+    await h.user.type(h.input(), "@rocket");
+    // Its name rule needs the owner's agents here, so the DM reads them.
+    await screen.findByText("Loading recipients…");
+    await waitFor(() =>
+      expect(h.session.agentLibrary.refresh).toHaveBeenCalled(),
+    );
+    if (named) {
+      h.setLibrary([]);
+      expect(
+        await screen.findByRole("option", { name: /Rocket/ }),
+      ).toHaveAccessibleName(/In oss\.example\.com/);
+      await h.user.keyboard(" ");
+    } else {
+      await h.user.keyboard(" ");
+      expect(h.chip("rocket")).toHaveAttribute("aria-busy", "true");
+      h.setLibrary([]);
+      await waitFor(() => expect(h.people).toHaveBeenCalled());
+      await h.release({ people: [], hasMore: false });
+    }
+    await waitFor(() => expect(h.input()).toHaveValue("@Rocket "));
+    expect(h.chip("rocket")).toBeNull();
+    expect(h.recipients()).toHaveLength(1);
+    h.submit();
+    expect(await screen.findByRole("dialog")).toHaveTextContent(
+      "Bring Rocket into",
+    );
   },
 );
 

@@ -301,7 +301,14 @@ export function useMentionChoices(
   // them too: the composer's picker mounts with it, before the first `@`.
   const includeLegacy =
     (open && !!invite) ||
-    elsewhereMatches(session, channelId, invite, roster, community?.joinable());
+    elsewhereMatches(
+      session,
+      channelId,
+      invite,
+      roster,
+      community?.joinable(),
+      fixed,
+    );
   const agents = useAgentChoices(session, includeLegacy);
   // Until a complete read lists those, they are held, and directory people
   // with them, for a query one of them matches (README section 6). Only a read
@@ -316,6 +323,7 @@ export function useMentionChoices(
       invite,
       roster,
       community?.joinable(),
+      fixed,
       query,
     );
   const profiles = useSyncExternalStore(

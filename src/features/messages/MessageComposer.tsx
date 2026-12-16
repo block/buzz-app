@@ -3986,7 +3986,9 @@ function Composer({
       conflict ||
       sendPending ||
       completion.composing.current ||
-      editing.target
+      // The draft's seed belongs to the draft, never to an edit.
+      editing.target ||
+      replacingRef.current
     )
       return;
     // Alone with agents, the agent joins the toolbar, never the text. An empty
@@ -4171,7 +4173,6 @@ function Composer({
       seedDeclined.current.clear();
       return;
     }
-    // A message being edited, sent or scheduled, keeps its own recipients.
     if (
       conflict ||
       editing.target ||
@@ -4179,9 +4180,6 @@ function Composer({
       completion.composing.current
     )
       return;
-    // A set decides whom an untouched box tags. It leaves a typed draft alone,
-    // so a new reply target still withdraws what Buzz tagged there before it.
-    const setActive = !!recipientSet || recipientSetActive.current;
     // Content the user put in, unlike this effect's own prefill, closes the
     // seed until the composer is shown again, even once it is cleared.
     const automatic =
@@ -6688,8 +6686,11 @@ function Composer({
                         ).has(pubkey)
                 }
                 onDraftChange={(next, keptAgents) => {
-                  // Remounting the editor can replay our own prefill as a change.
+                  // Remounting the editor can replay our own prefill as a
+                  // change; an edit always takes its own changes.
                   if (
+                    !editing.target &&
+                    !replacingRef.current &&
                     automaticTag.current !== undefined &&
                     automaticTag.current === JSON.stringify(next)
                   )

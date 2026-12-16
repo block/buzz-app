@@ -3147,10 +3147,18 @@ it("renames a thread through the plugin that keeps its names, keeping the name l
     },
   ];
   const none: never[] = [];
+  let registered: readonly (typeof labelers)[number][] = labelers;
+  let notifyLabelers = () => {};
   const extensions = {
     tools: { snapshot: () => none, subscribe: () => () => {} },
     inline: { snapshot: () => none, subscribe: () => () => {} },
-    threadLabels: { snapshot: () => labelers, subscribe: () => () => {} },
+    threadLabels: {
+      snapshot: () => registered,
+      subscribe: (listener: () => void) => {
+        notifyLabelers = listener;
+        return () => {};
+      },
+    },
   } as unknown as ConversationExtensions;
   const h = renderHook(() => {
     const state = useChannelTabState(session, "alpha");
@@ -3214,4 +3222,22 @@ it("renames a thread through the plugin that keeps its names, keeping the name l
     await Promise.resolve();
   });
   expect(item().label).toBe("Newer");
+  // Nor does one that settles after the plugin left and the tab was renamed
+  // on this device.
+  hold = new Promise((resolve) => {
+    release = resolve;
+  });
+  act(() => item().rename?.("Pending"));
+  hold = undefined;
+  act(() => {
+    registered = none;
+    notifyLabelers();
+  });
+  act(() => item().rename?.("Local"));
+  expect(item().label).toBe("Local");
+  await act(async () => {
+    release();
+    await Promise.resolve();
+  });
+  expect(item().label).toBe("Local");
 });

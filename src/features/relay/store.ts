@@ -5039,20 +5039,19 @@ export function createChannelStore(
     return target ? [target] : [];
   }
   /** Whether a live event belongs in a channel's window: a row or targeting
-   * event tagged for it, or one acting on a row the window holds. */
+   * event tagged for it, or a targeting event acting on a row the window
+   * holds. A row's `e` tags (replies, mentions) never move it across channels. */
   function reaches(
     event: RelayEvent,
     channelId: string,
     held: (id: string) => boolean,
   ) {
-    if (!channelRowKind(event.kind) && !TARGETING_KINDS.has(event.kind))
-      return false;
+    const targeting = TARGETING_KINDS.has(event.kind);
+    if (!targeting && !channelRowKind(event.kind)) return false;
     if (event.tags.some(([name, value]) => name === "h" && value === channelId))
       return true;
-    return targetIds(event).some(held);
+    return targeting && targetIds(event).some(held);
   }
-  /** The channel of each event that names only its target, such as a
-   * deletion with no `h` tag, found from the rows held for that target. */
   /** Each targeting event without an `h` tag, mapped to the channel that holds
    * its target. A target can be another event of the same batch, in any order. */
   function targetedChannels(events: readonly RelayEvent[]) {

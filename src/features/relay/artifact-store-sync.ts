@@ -322,6 +322,8 @@ export function provideArtifactStoreSync(
             ARTIFACT_INCREMENTAL_LIMITS.currentRows,
           );
           if (ids.length && !entry.signal.aborted && !signal.aborted) {
+            // The current read starts a new refresh generation.
+            fullCapture.continuation = undefined;
             for (const id of ids) dirty.delete(id);
             try {
               await reconcileArtifactCurrent(

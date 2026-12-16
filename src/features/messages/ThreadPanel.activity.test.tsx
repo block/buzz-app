@@ -219,13 +219,12 @@ it.each(changes)(
   },
 );
 
-it("renders no activity preview when the thread's host renders it again", async () => {
+it("skips both collapsed activity previews across ten host updates", async () => {
   const h = setup();
   h.update(twoRuns);
   const counted = await rendersDuring(() => {
-    h.hostRenders();
-    h.hostRenders();
+    for (let update = 0; update < 10; update++) h.hostRenders();
   });
-  expect(counted.threads).toBeGreaterThan(0);
+  expect(counted.threads).toBeGreaterThanOrEqual(10);
   expect(counted.previews).toBe(0);
 });

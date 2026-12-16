@@ -701,24 +701,14 @@ test("live gutter arrivals reveal in a clamped seam callout with R1 rim, hover p
   await expect(page.locator("output")).toHaveText(/^Opened thread live-/);
   await expect(activeCallout).toHaveCount(0);
 
-  // 3. Burst coalescing: 3 consecutive arrivals coalesce to newest 2 + "+1 earlier".
+  // 3. Clicking the gutter mark pill dismisses the arrival callout and expands
+  //    its tray. (Burst coalescing to "+1 earlier" is covered deterministically
+  //    in gutter-arrival-preview.test.tsx.)
   await page.emulateMedia({ colorScheme: "light" });
   await page.getByRole("button", { name: "Arrive chat" }).click();
   await virtuaIdle(page, history);
-  await page.getByRole("button", { name: "Arrive burst" }).click();
-  await expect(activeCallout.getByText("+1 earlier")).toBeVisible();
-  await expect(activeCallout).toHaveCount(1);
-  await expect(
-    activeCallout.getByText("Review: First burst update in the seam"),
-  ).toHaveCount(0);
-  await expect(
-    activeCallout.getByText("Second burst update from another member"),
-  ).toBeVisible();
-  await expect(
-    activeCallout.getByText("Review: Third burst update with attachment"),
-  ).toBeVisible();
-
-  // Clicking the gutter mark pill dismisses the arrival callout and expands its tray.
+  await page.getByRole("button", { name: "Arrive short" }).click();
+  await expect(activeCallout).toBeVisible();
   const latestMark = history.locator("[data-gutter-side]").last();
   await latestMark.click();
   await expect(activeCallout).toHaveCount(0);

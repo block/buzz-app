@@ -6054,6 +6054,8 @@ export class AgentsService extends Service implements Agents {
     if (
       !provider ||
       !tool?.hosted ||
+      // An operation acts for the owner, which a hosted agent may not.
+      tool.operation ||
       !provider.names.includes(call.name) ||
       [call.id, call.turn, call.channel, call.root ?? call.channel].some(
         (part) => typeof part !== "string" || !part,

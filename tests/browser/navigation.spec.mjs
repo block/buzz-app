@@ -194,17 +194,24 @@ test("category returns to the same place in All and one more Back leaves Plugins
   app,
 }) => {
   await open(page, app);
-  await openExplorePlugins(page);
-  const more = button(page, "Show more in Engineering");
-  for (const back of ["Go back", "Back"]) {
-    await more.scrollIntoViewIfNeeded();
-    await more.click();
-    await expect(button(page, "Back")).toBeVisible();
-    await button(page, back).click();
-    await expect(more).toBeInViewport();
+  for (const source of ["Explore", "link"]) {
+    if (source === "Explore") await openExplorePlugins(page);
+    else
+      await page.evaluate(() => {
+        const target = { version: 1, kind: "settings", section: "plugins" };
+        location.hash = `#buzz=${encodeURIComponent(JSON.stringify(target))}`;
+      });
+    const more = button(page, "Show more in Engineering");
+    for (const back of ["Go back", "Back"]) {
+      await more.scrollIntoViewIfNeeded();
+      await more.click();
+      await expect(button(page, "Back")).toBeVisible();
+      await button(page, back).click();
+      await expect(more).toBeInViewport();
+    }
+    await button(page, "Go back").click();
+    await expect(page.getByRole("region", { name: "Plugins" })).toBeHidden();
   }
-  await button(page, "Go back").click();
-  await expect(page.getByRole("region", { name: "Plugins" })).toBeHidden();
 });
 
 test.extend({ pluginFixtures: true })(

@@ -394,6 +394,13 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
   const openPluginsRoute = useCallback(
     (tab: PluginPageTab, pluginId?: string, category?: string | null) => {
       const tabRoute = pluginPageRoute(tab, category);
+      // Category Back matches the exact All target. An omitted scope differs
+      // from both a selected community and explicit Personal space (null).
+      const current = services.navigation.snapshot().entry.target;
+      const scope =
+        category !== undefined && current.kind === "settings"
+          ? current.scope
+          : selectedSettingsScope(services);
       void services.navigation.open(
         {
           version: 1,
@@ -401,7 +408,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
           section: "plugins",
           ...(tabRoute && { route: tabRoute }),
           ...(pluginId && { pluginId }),
-          scope: selectedSettingsScope(services),
+          ...(scope !== undefined && { scope }),
         },
         { dismiss: category === null },
       );

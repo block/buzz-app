@@ -85,8 +85,10 @@ key, in the same communities.
   first. Adding a plugin to this repository needs a core maintainer's agreement.
 - If the plugin API is missing a capability, propose the smallest reusable
   host change in its own PR and name another plugin that could use it. Discuss
-  changes to shared contracts with a core maintainer early and link the
-  decision in the PR. See [Designing plugin APIs](docs/plugin-api-design.md).
+  changes to shared contracts with a core maintainer early. In the PR, link to
+  a public decision when one exists. If the discussion was private, describe
+  the proposed API and explain why it is needed in your own words. See
+  [Designing plugin APIs](docs/plugin-api-design.md).
 - This repository is public, and every feature must work for any community.
   Don't commit anything specific to one company, such as internal hosts, links
   or org names. Put that in a private plugin.

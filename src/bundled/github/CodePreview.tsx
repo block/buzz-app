@@ -253,8 +253,12 @@ function RailCard({
           <span className={styles.railTitle}>{title}</span>
           <span className={styles.railWhere}>{where}</span>
         </span>
-        {/* A picture inside the link: no tab stop or region of its own. */}
-        <span className={styles.railCode} inert>
+        {/* Code is a picture inside the link: no tab stop or region of its
+            own. A notice stays in the link's name, to say why there's none. */}
+        <span
+          className={styles.railCode}
+          inert={Boolean(read && shown && lines.start <= count)}
+        >
           {code instanceof Error ? (
             <span className={styles.notice}>{code.message}</span>
           ) : read && shown && lines.start <= count ? (

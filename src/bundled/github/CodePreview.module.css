@@ -142,6 +142,7 @@
   justify-content: center;
 }
 .railCard[data-size="small"] .railBar {
+  flex: none;
   padding-block: 0;
   border-bottom: none;
   line-height: var(--small-line);
@@ -150,11 +151,25 @@
   width: var(--small-line);
   height: var(--small-line);
 }
+/* The code takes what the bar leaves, so a long notice or the plain text
+   shown before highlighting can't push the bar out of the card. */
 .railCard[data-size="small"] .railCode {
-  flex: none;
+  flex: 0 1 auto;
   --diffs-font-size: var(--text-caption);
   --diffs-line-height: var(--small-line);
   --diffs-gap-block: 0px;
+  line-height: var(--small-line);
+}
+.railCard[data-size="small"] .railCode pre {
+  font-size: var(--text-caption);
+  line-height: var(--small-line);
+}
+/* Two lines always fit under the bar; the panel has the whole notice. */
+.railCard[data-size="small"] .notice {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
   line-height: var(--small-line);
 }
 .railRemove {

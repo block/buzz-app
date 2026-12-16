@@ -102,16 +102,23 @@ export function useUnreadState(
   );
   const snapshot: UnreadSnapshot = useMemo(() => {
     if (!root) return primary;
+    const primaryShown = shown(primary);
+    const rootShown = shown(root);
     const observed =
-      primary.coverage === "observed" || root.coverage === "observed";
+      primary.row !== undefined ||
+      root.row !== undefined ||
+      primary.coverage === "observed" ||
+      root.coverage === "observed";
+    const observedCount =
+      (primaryShown.observedCount ?? 0) + (rootShown.observedCount ?? 0);
+    const attentionCount =
+      (primaryShown.attentionCount ?? 0) + (rootShown.attentionCount ?? 0);
+    const markedCount =
+      (primary.row?.markedCount ?? 0) + (root.row?.markedCount ?? 0);
     return {
       target: primary.target,
-      observedCount: observed
-        ? (primary.observedCount ?? 0) + (root.observedCount ?? 0)
-        : null,
-      attentionCount: observed
-        ? (primary.attentionCount ?? 0) + (root.attentionCount ?? 0)
-        : null,
+      observedCount: observed ? observedCount : null,
+      attentionCount: observed ? attentionCount : null,
       coverage: observed ? "observed" : "unknown",
       freshness:
         primary.freshness === "stale" || root.freshness === "stale"
@@ -120,6 +127,16 @@ export function useUnreadState(
             ? "observed"
             : "unknown",
       manual: primary.manual !== "none" ? primary.manual : root.manual,
+      ...(markedCount > 0
+        ? {
+            row: {
+              observedCount,
+              attentionCount,
+              threadCount: 0,
+              markedCount,
+            },
+          }
+        : {}),
     };
   }, [primary, root]);
   const muted = useConfirmedMute(session, channelId);

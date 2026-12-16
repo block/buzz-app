@@ -94,8 +94,14 @@ export function useNeedsYou(
     rootTarget ? getRoot : alwaysUndefined,
     alwaysUndefined,
   );
+  const threadShown = threadSnap?.row ?? threadSnap;
+  const rootShown = rootSnap?.row ?? rootSnap;
   const attention =
-    (threadSnap?.attentionCount ?? 0) + (rootSnap?.attentionCount ?? 0);
+    (threadShown?.attentionCount ?? 0) + (rootShown?.attentionCount ?? 0);
+  const dmObserved =
+    dm &&
+    ((threadShown?.observedCount ?? 0) > 0 ||
+      (rootShown?.observedCount ?? 0) > 0);
   const manual =
     (threadSnap !== undefined && threadSnap.manual !== "none") ||
     (rootSnap !== undefined && rootSnap.manual !== "none");
@@ -130,6 +136,7 @@ export function useNeedsYou(
   if (!threadRootId) return channelNeeds;
   if (!validThread) return nothingNeedsYou;
   if (attention > 0) return waitingNeedsYou(attention);
+  if (dmObserved) return waitingNeedsYou(1);
   if (!manual) return nothingNeedsYou;
   if (dm) return waitingNeedsYou(1);
   return hasManualInboxItem ? waitingNeedsYou(1) : nothingNeedsYou;

@@ -247,7 +247,7 @@ function ThreadReadMenuItem({
     () => ({ kind: "message" as const, channelId, messageId: threadRootId }),
     [channelId, threadRootId],
   );
-  const fallbackThread = useMemo(
+  const fallbackThread = useMemo<ReturnType<UnreadCapability["snapshot"]>>(
     () => ({
       target: threadTarget,
       observedCount: null,
@@ -258,7 +258,7 @@ function ThreadReadMenuItem({
     }),
     [threadTarget],
   );
-  const fallbackRoot = useMemo(
+  const fallbackRoot = useMemo<ReturnType<UnreadCapability["snapshot"]>>(
     () => ({
       target: rootTarget,
       observedCount: null,
@@ -294,16 +294,20 @@ function ThreadReadMenuItem({
   );
   const rootSnap = useSyncExternalStore(subscribeRoot, getRoot, getRoot);
   if (
+    threadSnap.row === undefined &&
     threadSnap.coverage === "unknown" &&
     threadSnap.manual === "none" &&
+    rootSnap.row === undefined &&
     rootSnap.coverage === "unknown" &&
     rootSnap.manual === "none"
   )
     return null;
+  const threadShown = threadSnap.row ?? threadSnap;
+  const rootShown = rootSnap.row ?? rootSnap;
   const threadHasUnread =
-    threadSnap.manual !== "none" || (threadSnap.observedCount ?? 0) > 0;
+    threadSnap.manual !== "none" || (threadShown.observedCount ?? 0) > 0;
   const rootHasUnread =
-    rootSnap.manual !== "none" || (rootSnap.observedCount ?? 0) > 0;
+    rootSnap.manual !== "none" || (rootShown.observedCount ?? 0) > 0;
   const hasUnread = threadHasUnread || rootHasUnread;
   return (
     <MenuItem
@@ -319,7 +323,7 @@ function ThreadReadMenuItem({
           if (threadHasUnread) {
             if (
               threadSnap.coverage === "observed" &&
-              (threadSnap.observedCount ?? 0) > 0
+              (threadShown.observedCount ?? 0) > 0
             )
               await unread.prepareThreadRead(channelId, threadRootId)();
             else if (
@@ -327,13 +331,16 @@ function ThreadReadMenuItem({
               threadSnap.manual === "remote"
             )
               await unread.markThrough(threadTarget, threadRootId);
-            else if (threadSnap.manual === "local-only")
+            else if (
+              threadSnap.manual === "local-only" ||
+              (threadShown.observedCount ?? 0) > 0
+            )
               await unread.clearUnreadLocal(threadTarget);
           }
           if (rootHasUnread) {
             if (
               rootSnap.coverage === "observed" &&
-              ((rootSnap.observedCount ?? 0) > 0 ||
+              ((rootShown.observedCount ?? 0) > 0 ||
                 rootSnap.manual === "remote")
             )
               await unread.markThrough(rootTarget, threadRootId);

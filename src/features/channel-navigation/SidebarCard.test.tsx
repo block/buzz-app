@@ -22,6 +22,13 @@ import type { InboxItem } from "../relay/inbox";
 import type { ReadStateSigning } from "../relay/read-state-host";
 import { newReadJournal, readJournal } from "../relay/read-state-storage";
 import { createRelaySession, type RelaySession } from "../relay/session";
+import {
+  conversationRow,
+  memoryStorage,
+  scriptedRelay,
+  threadRow,
+  totals,
+} from "../relay/activity-relay-fixture";
 import { flush, keypair, message, metadata, roster } from "../relay/testing";
 import {
   decodeReadState,
@@ -3211,6 +3218,212 @@ it("includes root-message unread state and acknowledgement in thread-only row in
         messageId: rootB.id,
       }).observedCount,
     ).toBe(0);
+  } finally {
+    owner.dispose();
+  }
+});
+
+it("honors relay activity row state for thread needs-you cues and Next unread while preserving device-local marks", async () => {
+  const viewer = keypair();
+  const peer = keypair();
+  const relayKey = keypair();
+  const channelId = "chan-relay-threads";
+  const rootA = message(peer, channelId, "mention root A", 20, [
+    ["p", viewer.pubkey],
+  ]);
+  const replyA = message(peer, channelId, "reply in read thread A", 21, [
+    ["e", rootA.id, "", "reply"],
+    ["p", viewer.pubkey],
+  ]);
+  const rootB = message(viewer, channelId, "own root B", 22);
+  const replyB = message(peer, channelId, "reply in unread thread B", 23, [
+    ["e", rootB.id, "", "reply"],
+  ]);
+  const relay = scriptedRelay();
+  let receive: (events: readonly RelayEvent[]) => void = () => {};
+  let journal = newReadJournal();
+  const owner = createRelaySession(
+    {
+      viewer: viewer.pubkey,
+      relayAuthor: relayKey.pubkey,
+      query: async () => [],
+      media: () => undefined,
+      activityApi: relay.host,
+      readState: {
+        decode: async (events: readonly RelayEvent[]) =>
+          decodeReadState(events, viewer.secret),
+        sign: async (intent: ReadStateSigning) =>
+          signReadState(intent, viewer.secret),
+        publish: async () => {},
+      },
+      subscribe(callbacks) {
+        receive = (events) => callbacks.receive(events);
+        return { update() {}, retry() {}, dispose() {} };
+      },
+    },
+    {
+      readStateFloor: () => 0,
+      activityMode: "on",
+      activityStorage: memoryStorage({
+        v: 1,
+        marker: "100.5",
+        rows: [
+          conversationRow(channelId, { unread: true, preview: rootB.id }),
+          threadRow(rootA.id, channelId, { unread: false }),
+          threadRow(rootB.id, channelId, { unread: true, preview: replyB.id }),
+        ],
+        totals: totals({ channel: 1, thread: 1 }),
+      }),
+      readPublisherLock: async (_signal, work) => work(),
+      readStateStorage: {
+        capture: async () => structuredClone(journal),
+        async update(change) {
+          journal = readJournal(change(journal), viewer.pubkey);
+          return journal;
+        },
+        close() {},
+      },
+    },
+  );
+  try {
+    receive([
+      roster(relayKey, channelId, [viewer.pubkey], 10),
+      metadata(relayKey, channelId, "General", 10),
+      rootA,
+      replyA,
+      rootB,
+      replyB,
+    ]);
+    await flush();
+    await waitFor(() => {
+      expect(
+        owner.session.unread.snapshot({
+          kind: "thread",
+          channelId,
+          rootId: rootB.id,
+        }).coverage,
+      ).toBe("observed");
+    });
+
+    const host: SidebarCardConversationHost = {
+      session: owner.session as unknown as RelaySession,
+      channels: [{ id: channelId, name: "General", channelType: "stream" }],
+      dmProfiles: new Map(),
+      dmAgents: new Map(),
+      workingChannels: new Set(),
+    };
+    const entry: RegisteredSidebarCard = {
+      id: "relay-activity-threads",
+      title: "Threads",
+      key: "fixture/relay-activity-threads",
+      pluginId: "fixture",
+      revision: "one",
+      component: ({ Row }: SidebarCardBodyProps) => (
+        <>
+          <Row
+            label="Relay-read Thread A"
+            conversation={{ channelId, threadRootId: rootA.id }}
+          />
+          <Row
+            label="Relay-unread Thread B"
+            conversation={{ channelId, threadRootId: rootB.id }}
+          />
+        </>
+      ),
+    };
+    const scope = relayPartition("wss://relay.example.com", viewer.pubkey);
+    const current: OpenTarget = { version: 1, kind: "home" };
+    render(
+      <nav aria-label="Subscribed channels">
+        <ChannelSidebarDnd
+          writable={false}
+          onMove={() => {}}
+          onReorder={() => {}}
+          overlay={() => null}
+        >
+          <SidebarCard
+            entry={entry}
+            registry={{ snapshot: () => [entry] }}
+            scope={scope}
+            navigator={navigatorAt(current)}
+            target={current}
+            open
+            onToggle={() => {}}
+            groupIndex={0}
+            reorderable={false}
+            move={{}}
+            conversationHost={host}
+          />
+        </ChannelSidebarDnd>
+      </nav>,
+    );
+
+    const threadAButton = screen.getByRole("button", {
+      name: /^Relay-read Thread A/,
+    });
+    const threadBButton = screen.getByRole("button", {
+      name: /^Relay-unread Thread B/,
+    });
+
+    // Thread A is read on the relay despite unread local root/reply evidence,
+    // so it has no needs-you cue, offers Mark as unread, and is skipped by Next unread.
+    expect(threadAButton.querySelector("[data-channel-needs-you]")).toBeNull();
+    expect(
+      threadAButton.querySelector("[data-channel-unread-title]"),
+    ).toBeNull();
+    expect(
+      threadBButton.querySelector("[data-channel-needs-you]"),
+    ).not.toBeNull();
+    expect(adjacentConversation("next", true)).toBe(threadBButton);
+
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: "Actions for Relay-read Thread A" }),
+    );
+    expect(
+      await screen.findByRole("menuitem", { name: "Mark as unread" }),
+    ).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+
+    // Device-marking a reply in Thread A preserves the local mark even while
+    // the relay row remains read.
+    await act(async () => {
+      await owner.session.unread.markUnreadLocal({
+        kind: "message",
+        channelId,
+        messageId: replyA.id,
+      });
+    });
+    await waitFor(() => {
+      expect(
+        threadAButton.querySelector("[data-channel-needs-you]"),
+      ).not.toBeNull();
+    });
+    expect(adjacentConversation("next", true)).toBe(threadAButton);
+
+    await act(async () => {
+      await owner.session.unread.markMessageRead(channelId, replyA.id);
+    });
+    await waitFor(() => {
+      expect(
+        threadAButton.querySelector("[data-channel-needs-you]"),
+      ).toBeNull();
+    });
+    expect(adjacentConversation("next", true)).toBe(threadBButton);
+
+    // Device-marking the thread root also survives a relay-read thread row.
+    await act(async () => {
+      await owner.session.unread.markUnreadLocal({
+        kind: "message",
+        channelId,
+        messageId: rootA.id,
+      });
+    });
+    await waitFor(() => {
+      expect(
+        threadAButton.querySelector("[data-channel-needs-you]"),
+      ).not.toBeNull();
+    });
   } finally {
     owner.dispose();
   }

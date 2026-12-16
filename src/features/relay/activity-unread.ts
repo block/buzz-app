@@ -140,6 +140,66 @@ function channelSnapshot(
   });
 }
 
+/** A thread's row state from its relay row: `row` carries the relay's unread
+ * decision for sidebar rows, badges and menus, while top-level `observedCount`
+ * drops on a relay read without inventing local counts on a relay unread so
+ * `ThreadPanel` never pages endlessly for replies absent from local evidence.
+ * Device-local reply marks (`base.marked`) survive a relay read. */
+function threadSnapshot(
+  base: UnreadSnapshot,
+  row: ActivityRow,
+): UnreadSnapshot {
+  const counted = relayCounts(base, row);
+  const marks = base.marked ?? { count: 0, attention: 0 };
+  const observed = Math.max(counted.observed, marks.count);
+  const attention = Math.max(counted.attention, marks.attention);
+  const markedCount = Math.max(0, marks.count - marks.attention);
+  const projectedRow = Object.freeze({
+    observedCount: observed,
+    attentionCount: attention,
+    threadCount: 0,
+    markedCount,
+  });
+  if (readOnRelay(row)) {
+    return Object.freeze({
+      ...base,
+      observedCount: observed,
+      attentionCount: attention,
+      manual: "none",
+      row: projectedRow,
+    });
+  }
+  return Object.freeze({
+    ...base,
+    row: projectedRow,
+  });
+}
+
+/** A single message whose enclosing relay row is read drops its local counts
+ * unless this device explicitly marked that message unread. Never promotes an
+ * unread message from a channel row, since the relay tracks rows rather than
+ * individual messages. */
+function messageSnapshot(base: UnreadSnapshot): UnreadSnapshot {
+  if (base.manual === "local-only") return base;
+  if (base.coverage === "unknown" && base.manual === "none") return base;
+  const marks = base.marked ?? { count: 0, attention: 0 };
+  const observed = marks.count;
+  const attention = marks.attention;
+  if (
+    base.observedCount === observed &&
+    base.attentionCount === attention &&
+    base.manual === "none"
+  ) {
+    return base;
+  }
+  return Object.freeze({
+    ...base,
+    observedCount: observed,
+    attentionCount: attention,
+    manual: "none",
+  });
+}
+
 /** The counts a relay row leaves a channel: local attention only while the
  * row is unread or muted, and at least one unread message whenever it counts. */
 function relayCounts(base: UnreadSnapshot, row: ActivityRow) {
@@ -408,12 +468,19 @@ function rowViews(
   base: UnreadCapability,
   rows: RelayRows,
   store: ActivityStore,
+  event: EventLookup,
   projection?: MessageProjectionLookup,
 ) {
   const isMarked = (channelId: string, messageId: string) =>
     !!base.attention(channelId, messageId).marked;
   const channelView = memo((snapshot: UnreadSnapshot, row: ActivityRow) =>
     channelSnapshot(snapshot, row),
+  );
+  const threadView = memo((snapshot: UnreadSnapshot, row: ActivityRow) =>
+    threadSnapshot(snapshot, row),
+  );
+  const messageView = memo((snapshot: UnreadSnapshot) =>
+    messageSnapshot(snapshot),
   );
   const inboxView = memo((inbox: InboxSnapshot, index: RowIndex) =>
     Object.freeze({
@@ -447,9 +514,27 @@ function rowViews(
   return {
     snapshot(target: ReadTarget) {
       const snapshot = base.snapshot(target);
-      const row =
-        target.kind === "channel" && rows.loaded() && rows.row(target);
-      return row ? channelView(target.channelId, snapshot, row) : snapshot;
+      if (!rows.loaded()) return snapshot;
+      if (target.kind === "channel") {
+        const row = rows.row(target);
+        return row ? channelView(target.channelId, snapshot, row) : snapshot;
+      }
+      if (target.kind === "thread") {
+        const row = rows.row(target);
+        return row
+          ? threadView(`${target.channelId}/${target.rootId}`, snapshot, row)
+          : snapshot;
+      }
+      const found = event(target.messageId);
+      const replyRoot = found && threadReference(found)?.rootId;
+      const index = rows.index();
+      const read = replyRoot
+        ? readOnRelay(index.thread.get(replyRoot))
+        : readOnRelay(index.conversation.get(target.channelId)) ||
+          readOnRelay(index.thread.get(target.messageId));
+      return read
+        ? messageView(`${target.channelId}/${target.messageId}`, snapshot)
+        : snapshot;
     },
     subscribe: (target: ReadTarget, listener: () => void) =>
       both(base.subscribe(target, listener), listener),
@@ -693,7 +778,9 @@ export function createActivityUnread({
   };
   return Object.freeze<UnreadCapability>({
     ...base,
-    ...(display === "relay" ? rowViews(base, rows, store, projection) : {}),
+    ...(display === "relay"
+      ? rowViews(base, rows, store, event, projection)
+      : {}),
     reading: relayReading(base, intents, send, tagsYou),
     ...readMarks(base, intents, send),
     ...rowMarks(base, rows, intents, send, touchScope, scopeVersion),

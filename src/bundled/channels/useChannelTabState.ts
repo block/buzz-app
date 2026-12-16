@@ -536,15 +536,24 @@ function rebased(
   const stored = refs(saved);
   const placed = new Set<string>();
   for (const pane of panes) {
-    // Moves count only among the threads still saved, so moving a thread
-    // another window closed doesn't bring it back.
+    // Reordering within a pane must not pull a neighbour back from the
+    // other pane. Only an explicit change of pane can do that.
+    const before = (base?.[pane] ?? []).map(refId);
     const after = (mine?.[pane] ?? []).map(refId);
+    const here = new Set(saved[pane].map(refId));
     const kept = inOrder(
-      (base?.[pane] ?? []).map(refId).filter((id) => stored.has(id)),
-      after.filter((id) => stored.has(id)),
+      before.filter((id) => here.has(id)),
+      after.filter((id) => here.has(id)),
     );
-    for (const id of after)
-      if (!was.has(id) || (stored.has(id) && !kept.has(id))) placed.add(id);
+    for (const id of after) {
+      const crossed = !before.includes(id);
+      if (
+        !was.has(id) ||
+        (stored.has(id) && crossed) ||
+        (here.has(id) && !kept.has(id))
+      )
+        placed.add(id);
+    }
   }
   // The saved threads stay where they are, without the ones this change
   // closed or will place.

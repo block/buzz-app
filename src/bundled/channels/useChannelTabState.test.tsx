@@ -1433,6 +1433,22 @@ test("a window's save keeps the tabs another window opened or closed", async () 
   act(() => second.page.result.current.setPaneOpen(true));
   act(() => second.page.result.current.moveTab(`thread:alpha:${b}`, "main", 0));
   expect((await otherWindow()).tabs.list("alpha")).toEqual([]);
+
+  // Moving B left in a stale strip must not move A out of main.
+  const current = await otherWindow();
+  act(() => {
+    current.tabs.open("alpha", a);
+    current.tabs.open("alpha", b);
+    current.page.result.current.setPaneOpen(true);
+  });
+  const stale = await otherWindow();
+  act(() =>
+    current.page.result.current.moveTab(`thread:alpha:${a}`, "main", 0),
+  );
+  act(() => stale.page.result.current.moveTab(`thread:alpha:${b}`, "side", 0));
+  const restored = (await otherWindow()).tabs.list("alpha");
+  expect(restored.find((tab) => tab.root === a)?.pane).toBe("main");
+  expect(restored.find((tab) => tab.root === b)?.pane).toBe("side");
 });
 
 test("restoration ignores malformed coordinates and never uses an unidentified scope", () => {

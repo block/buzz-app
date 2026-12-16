@@ -18,17 +18,18 @@ const baseInput = (
   total: 4500,
   activeInput: false,
   deferCorrection: true,
-  upward: 0,
+  followAdvance: false,
   desiredLandmark: 1000,
   ...overrides,
 });
 
 describe("solveScrollTransition", () => {
-  it("snaps to bottom in following mode and releases any active shift", () => {
+  it("snaps to bottom in following mode on growth or shift release, and stays put on no-op updates", () => {
     expect(
       solveScrollTransition(
         baseInput({
           mode: "following",
+          followAdvance: true,
           physicalReadback: 3800,
           legalMax: 4200,
           scrollShift: 150,
@@ -39,6 +40,24 @@ describe("solveScrollTransition", () => {
       mode: "following",
       shift: 0,
       target: 4350,
+    });
+
+    // Nudged 50px above bottom with no growth: stay in following at desiredLandmark.
+    expect(
+      solveScrollTransition(
+        baseInput({
+          mode: "following",
+          followAdvance: false,
+          physicalReadback: 3750,
+          legalMax: 3800,
+          scrollShift: 0,
+          desiredLandmark: 3750,
+        }),
+      ),
+    ).toEqual({
+      mode: "following",
+      shift: 0,
+      target: 3750,
     });
   });
 
@@ -108,7 +127,6 @@ describe("solveScrollTransition", () => {
           scrollShift: 2500,
           origin: 200,
           total: 10000,
-          upward: 10,
           desiredLandmark: -200,
         }),
       ),
@@ -130,7 +148,6 @@ describe("solveScrollTransition", () => {
           scrollShift: 100,
           origin: 200,
           total: 10000,
-          upward: 10,
           desiredLandmark: -150,
         }),
       ),
@@ -248,26 +265,24 @@ describe("solveScrollTransition", () => {
       ).mode,
     ).toBe("following");
 
-    // Never promote when activeInput or upward motion is active.
-    for (const block of [{ activeInput: true }, { upward: 5 }] as const) {
-      expect(
-        solveScrollTransition(
-          baseInput({
-            mode: "reading",
-            physicalReadback: 300,
-            legalMax: 300,
-            desiredLandmark: 300,
-            unread: {
-              top: 60,
-              cover: 60,
-              measuredToEnd: true,
-              tailGrew: false,
-              viewport: 500,
-            },
-            ...block,
-          }),
-        ).mode,
-      ).toBe("reading");
-    }
+    // Never promote when activeInput is active.
+    expect(
+      solveScrollTransition(
+        baseInput({
+          mode: "reading",
+          physicalReadback: 300,
+          legalMax: 300,
+          desiredLandmark: 300,
+          unread: {
+            top: 60,
+            cover: 60,
+            measuredToEnd: true,
+            tailGrew: false,
+            viewport: 500,
+          },
+          activeInput: true,
+        }),
+      ).mode,
+    ).toBe("reading");
   });
 });

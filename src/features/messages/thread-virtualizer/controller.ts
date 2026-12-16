@@ -126,9 +126,9 @@ export class ThreadScrollController {
   private _olderPageAnchor: OlderPageAnchor | undefined;
   private origin = 0;
   private tailHeight = 0;
+  private lastClientHeight = 0;
   private appliedHeight = 0;
   private dragDeferredGeometry = false;
-  private upward = 0;
   private wasActive = false;
   private hadLayout = false;
   private dirty = false;
@@ -204,11 +204,10 @@ export class ThreadScrollController {
     let contentResizeRaf = 0;
     this.motion = watchThreadMotion(
       pane,
-      (upward) => this.onReaderInput(upward),
+      () => this.onReaderInput(),
       (generation) => {
         if (generation !== this.intentGen) return;
         this.activeInput = false;
-        this.upward = 0;
         const needsReconcile =
           this.scrollShift !== 0 ||
           this.dragDeferredGeometry ||
@@ -268,6 +267,8 @@ export class ThreadScrollController {
       events.abort();
       this.activeInput = false;
       this.appliedHeight = 0;
+      this.lastClientHeight = 0;
+      this.tailHeight = 0;
       this.dragDeferredGeometry = false;
       this.pane = undefined;
       this.rowsContainer = undefined;
@@ -510,7 +511,6 @@ export class ThreadScrollController {
     this.flushShift();
     this.activeInput = false;
     this.dragDeferredGeometry = false;
-    this.upward = 0;
     this.unreadSettling = false;
     this.positioningTargetId = undefined;
     this.remounted = undefined;
@@ -568,28 +568,21 @@ export class ThreadScrollController {
     this.publish();
   };
 
-  onReaderInput = (upward = false): void => {
+  onReaderInput = (): void => {
     if (!this.visible) return;
+    this.beginInput();
     const pane = this.pane;
     const glide = pane ? glideTarget(pane) : undefined;
-    const glideUp = glide !== undefined && glide < this.legal() - 0.5;
-    if (upward || glideUp) {
-      this.upwardGesture();
-      return;
-    }
-    this.beginInput();
-    this.publish();
-  };
-
-  upwardGesture = (): void => {
-    if (!this.visible) return;
-    this.beginInput();
-    if (this.mode === "following") {
+    if (
+      this.mode === "following" &&
+      glide !== undefined &&
+      glide < this.legal() - 0.5 &&
+      this.effectiveRemaining() >= NEAR_BOTTOM_PX
+    ) {
       this.mode = "reading";
       this.unreadSettling = false;
       this.capture();
     }
-    this.upward = Math.max(this.upward, 3);
     this.publish();
   };
 
@@ -602,7 +595,6 @@ export class ThreadScrollController {
     this.remounted = undefined;
     this.activeInput = false;
     this.dragDeferredGeometry = false;
-    this.upward = 0;
     this.capture();
     this.publish();
   };
@@ -654,7 +646,7 @@ export class ThreadScrollController {
     if (
       !saved.following &&
       this.max() - this.legal() < 1 &&
-      this.upward === 0
+      !this.activeInput
     ) {
       this.mode = "following";
     }
@@ -799,47 +791,38 @@ export class ThreadScrollController {
       this.ledger.physical >= maxScroll &&
       Math.abs(physical - maxScroll) <= 0.5;
     const delta = clamped ? 0 : top - expected;
-    const hadInputBefore = this.activeInput;
     this.ledger = { physical, maxScroll };
     if (!delta || reshown || this.mode === "positioning") return 0;
     this.motion?.(this.intentGen);
-    this.readerMovement(delta, this.effectiveRemaining(), hadInputBefore);
+    this.readerMovement(delta, this.effectiveRemaining());
     return delta;
   }
 
-  private readerMovement(
-    delta: number,
-    effectiveRemaining: number,
-    hadInputBefore: boolean,
-  ): void {
+  private readerMovement(delta: number, effectiveRemaining: number): void {
     this.beginInput();
-    const pane = this.pane;
-    const glide = pane ? glideTarget(pane) : undefined;
-    const glideUp = glide !== undefined && glide < this.legal() - 0.5;
-
-    if (delta < 0 || glideUp) {
-      if (effectiveRemaining >= NEAR_BOTTOM_PX || glideUp) {
-        this.upward += delta < 0 ? -delta : 1;
+    if (effectiveRemaining >= NEAR_BOTTOM_PX) {
+      // Leave follow once reader scrolling moves >= 80 px away from bottom;
+      // downward scrolling never drops follow if simultaneous growth briefly
+      // widened effectiveRemaining.
+      if (delta < 0 || this.mode !== "following") {
         this.mode = "reading";
         this.unreadSettling = false;
-      } else if (hadInputBefore) {
-        this.upward += -delta;
-        if (this.upward > 2) {
-          this.mode = "reading";
-          this.unreadSettling = false;
-        }
       }
-    } else if (delta > 0) {
+      return;
+    }
+    // Pure proximity (< 80 px): a following reader stays following regardless
+    // of direction; a reading reader scrolling down into < 80 px enters follow
+    // unless locked waiting on an older page.
+    if (delta > 0) {
       const olderLocked =
         !!this._olderPageAnchor &&
         !this._olderPageAnchor.following &&
         effectiveRemaining >= 1;
-      if (effectiveRemaining < NEAR_BOTTOM_PX && !olderLocked) {
+      if (!olderLocked) {
         if (this._olderPageAnchor && effectiveRemaining < 1) {
           this._olderPageAnchor = { ...this._olderPageAnchor, following: true };
         }
         this.mode = "following";
-        this.upward = 0;
       }
     }
   }
@@ -913,6 +896,7 @@ export class ThreadScrollController {
       );
     }
 
+    const prevMax = this.ledger.maxScroll;
     const wasFollowing = this.following;
     const movement = this.classify(reshown || !wasVisible);
     if (movement && this.anchor) {
@@ -930,11 +914,18 @@ export class ThreadScrollController {
       list,
       model,
       !wasVisible,
+      prevMax,
       entries,
       added,
     );
     const solution = solveScrollTransition(geometry);
-    this.applyScrollAndPublish(solution, geometry.row, movement, !wasVisible);
+    this.applyScrollAndPublish(
+      solution,
+      geometry.row,
+      movement,
+      !wasVisible,
+      geometry.followAdvance || solution.mode !== geometry.mode,
+    );
   }
 
   private ingestMeasurements(
@@ -942,6 +933,7 @@ export class ThreadScrollController {
     list: HTMLElement,
     model: ThreadLayoutModel,
     revealed: boolean,
+    prevMax: number,
     entries?: readonly ResizeObserverEntry[],
     added?: ReadonlyMap<string, HTMLElement>,
   ) {
@@ -951,6 +943,18 @@ export class ThreadScrollController {
       ? 0
       : list.getBoundingClientRect().width || list.clientWidth;
     const changed = model !== this.applied || width !== this.layout.width;
+    const prevTotal =
+      this.appliedHeight > 0 ? this.appliedHeight : this.layout.total;
+    const prevLastId =
+      this.layout.count > 0
+        ? this.layout.key(this.layout.count - 1)
+        : undefined;
+    const nextLastId = model.items.at(-1)?.id;
+    const newLatestReply =
+      this.applied !== undefined &&
+      nextLastId !== undefined &&
+      nextLastId !== prevLastId &&
+      this.layout.indexOf(nextLastId) === undefined;
 
     const oldOrigin = this.origin;
     const first = this.layout.getRangeForOffsets(
@@ -986,7 +990,8 @@ export class ThreadScrollController {
       (this.endElement ?? this.rowsContainer)?.getBoundingClientRect().bottom ??
       listBottom;
     const tailHeight = Math.max(0, endBottom - listBottom);
-    const tailGrew = tailHeight > this.tailHeight;
+    const prevTailHeight = this.tailHeight;
+    const tailGrew = tailHeight > prevTailHeight;
     this.tailHeight = tailHeight;
 
     if (
@@ -1062,6 +1067,33 @@ export class ThreadScrollController {
       }
     }
 
+    const legalMax = this.max();
+    const viewportShrank =
+      this.lastClientHeight > 0 &&
+      el.clientHeight < this.lastClientHeight - 0.01;
+    this.lastClientHeight = el.clientHeight;
+    const addedOnlyAboveViewport =
+      !changed &&
+      !entries &&
+      !!added &&
+      added.size > 0 &&
+      [...added.keys()].every((id) => {
+        const idx = this.layout.indexOf(id);
+        return (
+          idx !== undefined &&
+          this.layout.start(idx + 1) <=
+            top - this.origin + this.scrollShift + 0.5
+        );
+      });
+    const followAdvance =
+      newLatestReply ||
+      (!addedOnlyAboveViewport && legalMax > prevMax + 0.01) ||
+      (!unlaidOut &&
+        ((!addedOnlyAboveViewport && this.layout.total > prevTotal + 0.01) ||
+          this.origin > oldOrigin + 0.01 ||
+          tailHeight > prevTailHeight + 0.01 ||
+          viewportShrank));
+
     const extentChange = unlaidOut
       ? 0
       : this.layout.total - this.scrollShift - this.appliedHeight;
@@ -1070,14 +1102,15 @@ export class ThreadScrollController {
       row,
       mode: this.mode,
       physicalReadback,
-      legalMax: this.max(),
+      legalMax,
       extentChange,
       scrollShift: this.scrollShift,
       origin: this.origin,
       total: this.layout.total,
       activeInput: this.activeInput,
       deferCorrection,
-      upward: this.upward,
+      followAdvance,
+      compensateAbove: addedOnlyAboveViewport,
       desiredLandmark,
       unread,
     };
@@ -1088,6 +1121,7 @@ export class ThreadScrollController {
     row: HTMLElement | undefined,
     movement: number,
     revealed: boolean,
+    followSnapped: boolean,
   ): void {
     const pane = this.pane;
     const unlaidOut = this.isUnlaidOut();
@@ -1107,7 +1141,7 @@ export class ThreadScrollController {
     const isFollowing = this.mode === "following";
     if (isFollowing && pane) {
       if (!this.applyTallLatest(pane)) {
-        this.writeScroll("instant", target);
+        this.writeScroll(followSnapped ? "instant" : "correct", target);
       }
     } else if (this.mode === "reading") {
       this.writeScroll("correct", target);
@@ -1117,7 +1151,7 @@ export class ThreadScrollController {
 
     const anchor = this.anchor;
     const owner = anchor && this.model?.ownerOf.get(anchor.id);
-    if (movement || !anchor || (anchor.owner && row)) {
+    if (movement || followSnapped || !anchor || (anchor.owner && row)) {
       this.capture();
     } else if (anchor.line && this.following && row && pane) {
       if (landmarkOffset(pane, row, true) < scrollCover(pane, row) - 0.5) {
@@ -1216,7 +1250,6 @@ export class ThreadScrollController {
     if (!this.activeInput) {
       this.intentGen++;
       this.motion?.(this.intentGen);
-      this.upward = 0;
     }
     this.activeInput = true;
   }
@@ -1227,7 +1260,6 @@ export class ThreadScrollController {
     this.mode = mode;
     this.activeInput = false;
     this.dragDeferredGeometry = false;
-    this.upward = 0;
     this.unreadSettling = false;
     this._olderPageAnchor = undefined;
     if (mode !== "positioning") this.positioningTargetId = undefined;

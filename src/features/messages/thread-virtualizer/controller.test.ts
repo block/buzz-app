@@ -263,50 +263,142 @@ describe("ThreadScrollController", () => {
     detach();
   });
 
-  it("cancels following immediately on upwardGesture even within 80px and repins bottom without raising navigation intent", () => {
-    const { pane, rowsContainer, list, endElement } = makeThreadDom(["m0"]);
-    let scrollTop = 0;
-    Object.defineProperty(pane, "clientHeight", {
-      configurable: true,
-      get: () => 600,
-    });
-    Object.defineProperty(pane, "scrollHeight", {
-      configurable: true,
-      get: () => 2000,
-    });
-    Object.defineProperty(pane, "scrollTop", {
-      configurable: true,
-      get: () => scrollTop,
-      set: (v: number) => {
-        scrollTop = Math.max(0, Math.min(1400, v));
-      },
-    });
+  it("follows by pure < 80px proximity, stays put on no-ops when nudged up, advances on growth, and repins without raising navigation intent", () => {
+    vi.useFakeTimers();
+    try {
+      const resizeCallbacks = new Set<() => void>();
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          constructor(private cb: () => void) {}
+          observe() {
+            resizeCallbacks.add(this.cb);
+          }
+          disconnect() {
+            resizeCallbacks.clear();
+          }
+        },
+      );
 
-    const onNavigate = vi.fn();
-    const controller = new ThreadScrollController({
-      layout: new ThreadGeometry(),
-      onNavigate,
-    });
-    const detach = controller.attach(pane, rowsContainer, list, endElement);
-    controller.commit(makeModel(10), new Set(), true);
+      const { pane, rowsContainer, list, endElement } = makeThreadDom();
+      let scrollTop = 0;
+      let listHeight = 0;
+      let tailExtra = 0;
+      Object.defineProperty(pane, "clientWidth", {
+        configurable: true,
+        get: () => 560,
+      });
+      Object.defineProperty(pane, "clientHeight", {
+        configurable: true,
+        get: () => 600,
+      });
+      Object.defineProperty(pane, "scrollHeight", {
+        configurable: true,
+        get: () => Math.max(600, listHeight + tailExtra),
+      });
+      Object.defineProperty(pane, "scrollTop", {
+        configurable: true,
+        get: () => scrollTop,
+        set: (v: number) => {
+          scrollTop = Math.max(
+            0,
+            Math.min(Math.max(0, listHeight + tailExtra - 600), v),
+          );
+        },
+      });
+      Object.defineProperty(list, "clientWidth", {
+        configurable: true,
+        get: () => 520,
+      });
+      list.getBoundingClientRect = () =>
+        new DOMRect(0, -scrollTop, 520, listHeight) as DOMRect;
+      endElement.getBoundingClientRect = () =>
+        new DOMRect(0, listHeight - scrollTop, 520, tailExtra) as DOMRect;
+      const styleDescriptor = Object.getOwnPropertyDescriptor(
+        CSSStyleDeclaration.prototype,
+        "height",
+      );
+      Object.defineProperty(list.style, "height", {
+        configurable: true,
+        get: () => `${listHeight}px`,
+        set: (value: string) => {
+          listHeight = Number.parseFloat(value) || 0;
+          styleDescriptor?.set?.call(list.style, value);
+        },
+      });
 
-    controller.followLatest();
-    expect(controller.mode).toBe("following");
-    expect(scrollTop).toBe(1400);
-    expect(onNavigate).toHaveBeenCalledTimes(1);
+      const onNavigate = vi.fn();
+      const layout = new ThreadGeometry();
+      const controller = new ThreadScrollController({ layout, onNavigate });
+      const detach = controller.attach(pane, rowsContainer, list, endElement);
+      controller.commit(makeModel(20, 100), new Set(), true);
+      controller.followLatest();
+      expect(controller.mode).toBe("following");
+      expect(scrollTop).toBe(1400);
+      expect(onNavigate).toHaveBeenCalledTimes(1);
 
-    // Explicit upward gesture cancels following immediately even at remaining = 0 (< 80px).
-    controller.upwardGesture();
-    expect(controller.mode).toBe("reading");
+      // Nudging up 50px (< 80px) stays in following mode and does NOT snap back
+      // on idle or no-op commits (e.g. fresh model reference or pin change).
+      controller.onReaderInput();
+      scrollTop = 1350;
+      controller.onScroll();
+      expect(controller.mode).toBe("following");
+      expect(controller.getSnapshot().showJump).toBe(false);
+      vi.advanceTimersByTime(600);
+      expect(scrollTop).toBe(1350);
+      controller.commit(makeModel(20, 100), new Set(["m0"]), true);
+      expect(controller.mode).toBe("following");
+      expect(scrollTop).toBe(1350);
 
-    // repinBottom returns to bottom in following mode without firing onNavigate.
-    scrollTop = 900;
-    controller.repinBottom();
-    expect(controller.mode).toBe("following");
-    expect(scrollTop).toBe(1400);
-    expect(onNavigate).toHaveBeenCalledTimes(1);
+      // 1. New reply arrival advances nudged-up reader to the new bottom.
+      controller.commit(makeModel(21, 100), new Set(), true);
+      expect(listHeight).toBe(2100);
+      expect(scrollTop).toBe(1500);
 
-    detach();
+      // 2. Existing message growing taller advances nudged-up reader to bottom.
+      scrollTop = 1450;
+      controller.onScroll();
+      expect(controller.mode).toBe("following");
+      layout.measure("m20", 160);
+      controller.commit(makeModel(21, 100), new Set(), true);
+      expect(listHeight).toBe(2160);
+      expect(scrollTop).toBe(1560);
+
+      // 3. Tail growth advances nudged-up reader to bottom.
+      scrollTop = 1510;
+      controller.onScroll();
+      expect(controller.mode).toBe("following");
+      tailExtra = 40;
+      for (const cb of resizeCallbacks) cb();
+      expect(controller.mode).toBe("following");
+      expect(scrollTop).toBe(1600);
+
+      // Scrolling up >= 80px leaves following -> reading and shows jump pill.
+      scrollTop = 1510;
+      controller.onScroll();
+      vi.advanceTimersByTime(600);
+      expect(controller.mode).toBe("reading");
+      expect(controller.getSnapshot().showJump).toBe(true);
+
+      // Non-input shrink that brings remaining < 80px must NOT flip reading -> following.
+      tailExtra = 0;
+      layout.measure("m20", 100);
+      controller.commit(makeModel(21, 100), new Set(), true);
+      expect(listHeight).toBe(2100);
+      expect(controller.mode).toBe("reading");
+
+      // repinBottom returns to bottom in following mode without firing onNavigate.
+      scrollTop = 900;
+      controller.onScroll();
+      controller.repinBottom();
+      expect(controller.mode).toBe("following");
+      expect(scrollTop).toBe(1500);
+      expect(onNavigate).toHaveBeenCalledTimes(1);
+
+      detach();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("holds list height steady during small mid-drag measurement drift and drops pending positive shift on a direct jump to top", () => {
@@ -361,7 +453,7 @@ describe("ThreadScrollController", () => {
 
     // Simulate active mid-list reading drag: small residual measurement changes
     // keep list.style.height frozen so native scrollbar dragging stays 1:1.
-    controller.onReaderInput(false);
+    controller.onReaderInput();
     scrollTop = 2_000;
     controller.onScroll();
     layout.measure("m20", 142.28125);

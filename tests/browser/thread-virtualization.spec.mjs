@@ -158,7 +158,7 @@ test("bounded DOM on a 200-reply thread, gapless scrolling, and direct Jump to l
   page,
   app,
 }) => {
-  const { scroller, topLevelIds } = await openLongThread(page, app, {
+  const { root, scroller, topLevelIds } = await openLongThread(page, app, {
     replies: 200,
   });
   const latestId = app.inboxWindow.replies.at(-1).id;
@@ -243,6 +243,43 @@ test("bounded DOM on a 200-reply thread, gapless scrolling, and direct Jump to l
     scroller.locator(`[data-message-id="${latestId}"]`),
   ).toBeInViewport();
   await settle(page, scroller);
+
+  // Pure proximity (< 80px): nudging up 40px stays in following without snapping
+  // back while idle, and scrolls to the bottom when a live reply arrives.
+  const beforeNudge = await scroller.evaluate((el) => el.scrollTop);
+  await scroller.evaluate((el) => {
+    el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight - 40);
+  });
+  await settle(page, scroller);
+  await expect(scroller).toHaveAttribute("data-scroll-mode", "following");
+  await expect(scroller).not.toHaveAttribute("data-jump-visible");
+  const nudgedRemaining = await scroller.evaluate(
+    (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+  );
+  expect(nudgedRemaining).toBeGreaterThanOrEqual(35);
+  expect(nudgedRemaining).toBeLessThan(80);
+  expect(beforeNudge).toBeGreaterThan(0);
+
+  const arrived = app.reply(root.id);
+  await expect(
+    scroller.locator(`[data-message-id="${arrived.id}"]`),
+  ).toBeInViewport();
+  await expect
+    .poll(() =>
+      scroller.evaluate(
+        (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+      ),
+    )
+    .toBeLessThan(4);
+  await expect(scroller).toHaveAttribute("data-scroll-mode", "following");
+
+  // Scrolling >= 80px above bottom leaves following and shows Jump to latest.
+  await scroller.evaluate((el) => {
+    el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight - 120);
+  });
+  await settle(page, scroller);
+  await expect(scroller).toHaveAttribute("data-scroll-mode", "reading");
+  await expect(scroller).toHaveAttribute("data-jump-visible", "");
 
   expectNoThreadErrors(app);
 });

@@ -2294,11 +2294,10 @@ function ThreadMessages({
     setNewMessageCount(0);
     controller.jumpToLatest();
   }, [controller, restSheet]);
-  const keepReadingPosition = (upward = false) => {
+  const keepReadingPosition = () => {
     intent.current++;
     olderDemand.current = true;
-    if (upward) controller.upwardGesture();
-    else controller.onReaderInput(false);
+    controller.onReaderInput();
     if (!controller.landed && !routePending) controller.markLanded();
   };
   const rowRef = useCallback(
@@ -2820,15 +2819,14 @@ function ThreadMessages({
             loadOlder();
           }}
           onWheel={(event) => {
-            const upward = !event.ctrlKey && event.deltaY < 0;
-            keepReadingPosition(upward);
+            keepReadingPosition();
             if (event.deltaY < 0) loadOlder();
           }}
           onTouchMove={() => {
-            keepReadingPosition(false);
+            keepReadingPosition();
             loadOlder();
           }}
-          onPointerDown={() => keepReadingPosition(false)}
+          onPointerDown={keepReadingPosition}
           onKeyDown={(event) => {
             // Every key is reader intent, including one message selection takes.
             intent.current++;
@@ -2845,11 +2843,12 @@ function ThreadMessages({
                 " ",
               ].includes(event.key)
             ) {
-              const upward =
+              keepReadingPosition();
+              if (
                 ["ArrowUp", "PageUp", "Home"].includes(event.key) ||
-                (event.key === " " && event.shiftKey);
-              keepReadingPosition(upward);
-              if (upward) loadOlder();
+                (event.key === " " && event.shiftKey)
+              )
+                loadOlder();
             }
           }}
           tabIndex={0}

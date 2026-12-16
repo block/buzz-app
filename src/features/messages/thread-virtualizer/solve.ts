@@ -20,7 +20,10 @@ export type ScrollTransitionInput = Readonly<{
   total: number;
   activeInput: boolean;
   deferCorrection: boolean;
-  upward: number;
+  /** True when a new reply arrived, content/tail grew, or viewport shrank while following. */
+  followAdvance: boolean;
+  /** True when offscreen overscan rows above the viewport mounted while following. */
+  compensateAbove?: boolean | undefined;
   /** Absolute scroll offset (in current shifted coordinates) placing the landmark at its desired top. */
   desiredLandmark: number;
   unread?: UnreadLineGeometry | undefined;
@@ -76,7 +79,6 @@ export function solveScrollTransition(
     line &&
     mode === "reading" &&
     !g.activeInput &&
-    !g.upward &&
     line.measuredToEnd &&
     top + line.top - line.cover >= g.legalMax - 0.5
   ) {
@@ -84,7 +86,10 @@ export function solveScrollTransition(
   }
 
   let shift = g.scrollShift;
-  let target = mode === "reading" ? g.desiredLandmark : top;
+  const trackAnchor =
+    mode === "reading" ||
+    (mode === "following" && !g.followAdvance && !!g.compensateAbove);
+  let target = trackAnchor ? g.desiredLandmark : top;
 
   // Compare clamp bounds in natural (unshifted) coordinates so a deferred
   // positive prepend does not reject negative measurement deltas near top.
@@ -113,8 +118,13 @@ export function solveScrollTransition(
     shift = 0;
   }
 
-  // The physical maximum grows by the amount of translation released.
-  if (mode === "following" && !g.upward) {
+  // While following, snap to bottom only when new content/growth arrived,
+  // when promoting into following, or when releasing a deferred shift. A reader
+  // who nudged 1–79 px above the bottom stays put across idle/no-op updates.
+  if (
+    mode === "following" &&
+    (g.followAdvance || mode !== g.mode || g.scrollShift !== 0)
+  ) {
     target = g.legalMax + g.scrollShift;
   }
 

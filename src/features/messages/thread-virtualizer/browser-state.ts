@@ -8,7 +8,7 @@ import { ownerElement } from "./landmark";
  */
 export function watchThreadMotion(
   pane: HTMLElement,
-  input: (upward?: boolean) => void,
+  input: () => void,
   settle: (generation: number) => void,
   signal: AbortSignal,
 ): (intent: number) => void {
@@ -79,9 +79,9 @@ export function watchThreadMotion(
   pane.addEventListener("scrollend", check, options);
   pane.addEventListener(
     "wheel",
-    (e) => {
+    () => {
       wheel = performance.now();
-      input(!e.ctrlKey && e.deltaY < 0);
+      input();
     },
     options,
   );
@@ -89,7 +89,7 @@ export function watchThreadMotion(
     "pointerdown",
     (e) => {
       if (e.button === 0) pointers.add(e.pointerId);
-      input(false);
+      input();
     },
     options,
   );
@@ -115,7 +115,7 @@ export function watchThreadMotion(
   );
   const touch = (e: TouchEvent) => {
     touches = e.touches?.length ?? 0;
-    if (touches || e.type === "touchmove") input(false);
+    if (touches || e.type === "touchmove") input();
     else check();
   };
   for (const event of [

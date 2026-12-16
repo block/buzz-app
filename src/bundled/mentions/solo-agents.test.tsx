@@ -5521,6 +5521,60 @@ it("Space stops choosing a kept row once a rename leaves its name unmatched", as
     h.dispose();
   }
 });
+it("a narrowed prefix page keeps a namesake whose newer profile took the typed handle", async () => {
+  const h = spaceFixture("Member", {}, { query: "jos" });
+  h.profiles.set(outsideJose, {
+    name: "Alex",
+    verified: {
+      displayName: "Alex",
+      username: "avale",
+      issuerLabel: "Example",
+      verifiedAt: 1,
+      status: "checked",
+      multipleIssuers: false,
+    },
+  } as never);
+  let handle: string | undefined;
+  Object.assign(h.session.profiles, {
+    event: (pubkey: string) =>
+      pubkey === outsideJose && handle
+        ? {
+            id: "e".repeat(64),
+            pubkey,
+            kind: 0,
+            created_at: 2,
+            tags: [],
+            content: JSON.stringify({ display_name: "Alex", name: handle }),
+            sig: "",
+          }
+        : undefined,
+  });
+  try {
+    await waitFor(() => expect(h.people).toHaveBeenCalledTimes(1));
+    await h.finish({
+      people: [
+        {
+          pubkey: outsideJose,
+          name: "Alex",
+          username: "josh",
+          profileEvent: { created_at: 1, id: "1".repeat(64) },
+        },
+        joseNamesake,
+      ],
+      hasMore: false,
+    });
+    // A newer shared profile moves Alex from `josh` to `jose`.
+    handle = "jose";
+    h.type("jose");
+    const outcome = await resolver(h);
+    expect(h.result()?.spaceId).toBeUndefined();
+    expect(h.canSpace(joseNamesake.pubkey)).not.toBe(true);
+    expect(outcomeOf(outcome)).toBeNull();
+    expect(h.people).toHaveBeenCalledTimes(1);
+  } finally {
+    h.dispose();
+  }
+});
 it("the resolver leaves a one-character outside name unread and unselected", async () => {
   const h = spaceFixture("Member");
   try {

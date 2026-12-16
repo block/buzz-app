@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { ComposerSession } from "../../features/messages/composer-session";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import { matchPerson } from "../../features/search/person-match";
@@ -108,9 +114,10 @@ export function withCurrentHandles<
 }
 /** The page for `query` read out of a complete page for its prefix: the
  * people still matching it by a name the relay searches, so refining `fake`
- * to `fake n` keeps someone verified as Fake Name. */
+ * to `fake n` keeps someone verified as Fake Name, or by the names of a newer
+ * profile event. */
 const derive = (session: ComposerSession, page: Page, query: string): Page => ({
-  people: page.people.filter((person) =>
+  people: withCurrentHandles(session, page.people).filter((person) =>
     searchedNames(session.profiles, person).some((name) =>
       matchPerson(name, query),
     ),
@@ -137,6 +144,7 @@ function settle(session: ComposerSession, lifetime: string, page: Page) {
 // cannot match anyone. Re-entering the same query searches afresh.
 const exhausted = new WeakMap<ComposerSession, string>();
 const refutedPage: Page = { people: empty, more: false };
+const subscribeNone = () => () => {};
 
 /**
  * The first page for `query`: the shared cache, a complete cached page for a
@@ -229,10 +237,15 @@ export function useMentionDirectory(
   const source =
     active && !exact && attempt === 0 ? prefixPage(session, query) : undefined;
   const names = useNamesRevision(session.profiles);
+  const profiles = useSyncExternalStore(
+    source ? session.profiles.subscribe : subscribeNone,
+    session.profiles.snapshot,
+    session.profiles.snapshot,
+  );
   // biome-ignore lint/correctness/useExhaustiveDependencies: changed names refilter the page.
   const derived = useMemo(
     () => (source ? derive(session, source, query) : undefined),
-    [session, source, query, names],
+    [session, source, query, names, profiles],
   );
   const hit = active
     ? (exact ?? own?.page ?? derived ?? (refuted ? refutedPage : undefined))

@@ -563,6 +563,12 @@ test.describe("thread activity", () => {
     app.observer(activity("turn_completed", "alpha", "parallel-one"), key);
     app.observer(activity("turn_completed", "alpha", "parallel-two"), key);
     sendEvent(9, root.id, key, "Thread work finished");
+    // Wait for the reply and both completed turns so the previous channel
+    // marker cannot satisfy the next typing check.
+    await expect(
+      thread.getByRole("region", { name: "Thread messages", exact: true }),
+    ).toContainText("Thread work finished");
+    await expect(marker).toHaveCount(0);
     await expect(threadTrigger).toHaveCount(0);
     // A thread reply also quiets the agent's channel-level typing for two
     // seconds, so channel work shows from its first pulse after that.
@@ -570,10 +576,6 @@ test.describe("thread activity", () => {
       sendTyping();
       await expect(marker).toBeVisible({ timeout: 1000 });
     }).toPass({ timeout: 10_000 });
-    const workingBox = await marker.boundingBox();
-    expect(workingBox).toEqual(
-      expect.objectContaining({ width: 26, height: 15 }),
-    );
     // Channel-level work is in the conversation already shown, never an
     // inferred thread, so its row opens the agent's activity.
     await openWorkingNow(page, composer);

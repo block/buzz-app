@@ -449,3 +449,43 @@ it("leaves no toast behind when a notice's source goes before the toast mounts",
   await act(() => vi.advanceTimersByTimeAsync(1));
   expect(screen.queryByText("Checking deletion")).toBeNull();
 });
+
+it("tells an action's source when its feedback closes without the action", async () => {
+  const retry = vi.fn();
+  const gaveUp = vi.fn();
+  function Source() {
+    const notify = useToastNotification();
+    return (
+      <Button
+        onClick={() =>
+          notify("Couldn't restore", "error", {
+            label: "Retry",
+            onClick: retry,
+            timeout: Infinity,
+            onDismiss: gaveUp,
+          })
+        }
+      >
+        Fail
+      </Button>
+    );
+  }
+  render(
+    <ToastProvider>
+      <Source />
+    </ToastProvider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Fail" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+  await waitFor(() =>
+    expect(screen.queryByText("Couldn't restore")).toBeNull(),
+  );
+  expect(retry).toHaveBeenCalledOnce();
+  expect(gaveUp).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("button", { name: "Fail" }));
+  const card = await screen.findByRole("dialog", { name: "Couldn't restore" });
+  fireEvent.keyDown(card, { key: "Escape" });
+  await waitFor(() => expect(gaveUp).toHaveBeenCalledOnce());
+  expect(retry).toHaveBeenCalledOnce();
+});

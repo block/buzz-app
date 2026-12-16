@@ -17,6 +17,15 @@ export function unsavedEditsHeld() {
   return failed || composers.size > 0;
 }
 
+/** Holds the restart for edits kept outside a composer, until released. */
+export function holdUnsavedEdits() {
+  const token = {};
+  composers.add(token);
+  return () => {
+    composers.delete(token);
+  };
+}
+
 export function registerPendingSave(flush: () => boolean) {
   pendingSaves.add(flush);
   return () => {

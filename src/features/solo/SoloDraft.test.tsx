@@ -8,7 +8,16 @@ import "@testing-library/jest-dom/vitest";
 import { webcrypto } from "node:crypto";
 import { projectTemplateId } from "./workspace";
 import { composerDOMFixture } from "../messages/composer-testing";
-import { assert, afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  assert,
+  afterEach,
+  beforeEach,
+  expect,
+  it,
+  type Mock,
+  vi,
+} from "vitest";
+import type { ReactElement } from "react";
 import { mentionDraft } from "../messages/mention-draft";
 import {
   projectComposerDocument,
@@ -58,6 +67,7 @@ import type { ComposerCompletion } from "../conversation/contracts";
 import type { Contribution } from "../../plugins/contributions";
 import type { SoloRegionSource } from "../channel-navigation/solo-navigation-contract";
 import { MENTION_END_KEYS } from "../messages/mention-draft";
+import { unsavedEditsHeld } from "../messages/unsaved-edits";
 
 vi.mock(
   "../messages/solo-model-picks-storage",
@@ -601,6 +611,30 @@ function failingViewWrites(
     setItem.call(this, name, value);
   });
 }
+/** Starts a chat from `view`, then has the relay refuse it while its prompt
+ * can't be saved back to New chat. */
+async function refuseUnsavablePrompt(
+  test: ReturnType<typeof setup>,
+  view: () => ReactElement,
+  onStarted: Mock,
+  onFailed: Mock,
+) {
+  const refuse = refusedStart(test);
+  const first = render(view());
+  await userEvent
+    .setup()
+    .click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() => expect(onStarted).toHaveBeenCalledOnce());
+  first.unmount();
+  render(view());
+  const storage = failingViewWrites(["solo:new-draft"]);
+  try {
+    await refuse();
+    await waitFor(() => expect(onFailed).toHaveBeenCalled());
+  } finally {
+    storage.mockRestore();
+  }
+}
 it.each([true, false])(
   "a prompt given back to an open New chat keeps the caret only where it was (in the editor=%s)",
   async (inEditor) => {
@@ -646,9 +680,7 @@ it.each([true, false])(
 it("a prompt that can't be saved back leaves an open New chat as it is", async () => {
   const test = setup(),
     onStarted = vi.fn(),
-    onFailed = vi.fn(),
-    user = userEvent.setup();
-  const refuse = refusedStart(test);
+    onFailed = vi.fn();
   writeView("test", "solo:new-draft", taggedDraft("Audit the flow"));
   writeView("test", "solo:settings", { name: "Audit the flow" });
   const picks = { ["a".repeat(64)]: { model: "deep", type: "test/agent" } };
@@ -664,35 +696,26 @@ it("a prompt that can't be saved back leaves an open New chat as it is", async (
       />
     </AgentsContext.Provider>
   );
-  const first = render(view());
-  await user.click(screen.getByRole("button", { name: "Send message" }));
-  await waitFor(() => expect(onStarted).toHaveBeenCalledOnce());
-  first.unmount();
-  render(view());
-  const storage = failingViewWrites(["solo:new-draft"]);
-  try {
-    await refuse();
-    await waitFor(() =>
-      expect(onFailed).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.stringContaining("Retry to restore your message"),
-        expect.any(Function),
-      ),
-    );
-    expect(onFailed.mock.calls[0]?.[1]).toContain(
-      "Your message could not be saved on this device.",
-    );
-    expect(onFailed.mock.calls[0]?.[1]).not.toContain("Window ownership");
-    // Nothing else is given back either: the settings would be those of a
-    // prompt New chat does not hold.
-    expect(screen.getByRole("textbox")).not.toHaveTextContent("Audit");
-    expect(readView("test", "solo:settings", null)).toBeNull();
-    expect(
-      readView("test", "solo:model-picks:solo:new-draft", null) ?? {},
-    ).toEqual({});
-  } finally {
-    storage.mockRestore();
-  }
+  await refuseUnsavablePrompt(test, view, onStarted, onFailed);
+  expect(onFailed).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.stringContaining("Retry to restore your message"),
+    expect.any(Function),
+    expect.any(Function),
+  );
+  // The offered retry holds the only copy, so an automatic restart waits.
+  expect(unsavedEditsHeld()).toBe(true);
+  expect(onFailed.mock.calls[0]?.[1]).toContain(
+    "Your message could not be saved on this device.",
+  );
+  expect(onFailed.mock.calls[0]?.[1]).not.toContain("Window ownership");
+  // Nothing else is given back either: the settings would be those of a
+  // prompt New chat does not hold.
+  expect(screen.getByRole("textbox")).not.toHaveTextContent("Audit");
+  expect(readView("test", "solo:settings", null)).toBeNull();
+  expect(
+    readView("test", "solo:model-picks:solo:new-draft", null) ?? {},
+  ).toEqual({});
   await act(async () => onFailed.mock.calls[0]?.[2]());
   expect(screen.getByRole("textbox")).toHaveTextContent("Audit the flow");
   expect(readView("test", "solo:settings", null)).toMatchObject({
@@ -705,7 +728,30 @@ it("a prompt that can't be saved back leaves an open New chat as it is", async (
     "Your message is back in New chat",
   );
   expect(onFailed.mock.calls[1]?.[2]).toBeUndefined();
+  expect(unsavedEditsHeld()).toBe(false);
   expect(test.messages.send).toHaveBeenCalledOnce();
+});
+it("a retry given up after a failed restore releases the automatic restart", async () => {
+  const test = setup(),
+    onStarted = vi.fn(),
+    onFailed = vi.fn();
+  writeView("test", "solo:new-draft", taggedDraft("Audit the flow"));
+  await refuseUnsavablePrompt(
+    test,
+    () => (
+      <SoloDraft
+        session={test.session}
+        scope="test"
+        onStarted={onStarted}
+        onFailed={onFailed}
+      />
+    ),
+    onStarted,
+    onFailed,
+  );
+  expect(unsavedEditsHeld()).toBe(true);
+  act(() => onFailed.mock.calls[0]?.[3]());
+  expect(unsavedEditsHeld()).toBe(false);
 });
 it("a newer draft the composer couldn't save still keeps a refused prompt out of New chat", async () => {
   const test = setup(),

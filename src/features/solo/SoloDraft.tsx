@@ -41,6 +41,7 @@ import {
   viewRevision,
 } from "../../shared/view-state";
 import { MessageComposer } from "../messages/MessageComposer";
+import { holdUnsavedEdits } from "../messages/unsaved-edits";
 import {
   parseSoloModelPicks,
   soloModelPicksKey,
@@ -222,7 +223,13 @@ type SoloDraftProps = {
    * begun there since (an earlier refused prompt included) or it can't be
    * saved on this device; its settings may be saved only in part. */
   onFailed?:
-    | ((id: string, message: string, retry?: () => Promise<void>) => void)
+    | ((
+        id: string,
+        message: string,
+        retry?: () => Promise<void>,
+        /** The person gave up the retry: its message is dropped. */
+        abandon?: () => void,
+      ) => void)
     | undefined;
   projectId?: string | undefined;
   /** File the started chat in Favorites. */
@@ -792,6 +799,12 @@ function SoloDraftEditor({
         let restoring = false;
         let restored = false;
         let prepared: { before: string | null; written: string } | undefined;
+        // While a retry is offered, it holds the only copy of the message.
+        let releaseHold: (() => void) | undefined;
+        const release = () => {
+          releaseHold?.();
+          releaseHold = undefined;
+        };
         const restore = async () => {
           if (restoring || restored) return;
           restoring = true;
@@ -926,6 +939,7 @@ function SoloDraftEditor({
                   ? "New chat holds an earlier message that couldn't be sent, so this one was not restored."
                   : "New chat has a newer draft, so your message was not restored.";
               restored = true;
+              release();
               onFailed?.(
                 channelId,
                 `Couldn't start "${name}": ${why} ${outcome}`,
@@ -935,10 +949,12 @@ function SoloDraftEditor({
             const unavailable = failedPromptWrite
               ? "Your message could not be saved on this device."
               : "Window ownership or saved choices are unavailable.";
+            releaseHold ??= holdUnsavedEdits();
             onFailed?.(
               channelId,
               `Couldn't start "${name}": ${reason.message}. ${unavailable} Retry to restore your message.`,
               restore,
+              release,
             );
           } finally {
             restoring = false;

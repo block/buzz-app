@@ -27,8 +27,9 @@ export const WHERE_KEYS = [
 ] as const;
 /** Wake the top agent only when its yes is above this. */
 export const WHO_THRESHOLD = 0.5;
-/** Or when a reply is expected and the top agent leads the runner-up by at
- * least this: two plausible agents split each one's yes. */
+/** Or when a reply is expected and the top agent leads a runner-up by at
+ * least this: two plausible agents split each one's yes. A lone agent has
+ * nothing to split, so only WHO_THRESHOLD can pick it. */
 export const WHO_MARGIN = 0.1;
 /** The least top yes the margin path wakes: a lead over near-zero scores is
  * no sign anyone was addressed. A heuristic, not calibrated. */
@@ -233,7 +234,7 @@ export function expectsReply(owner: string): DecisionQuestion {
 /** The agent to wake from the who answers, ranked. When `expects` was
  * asked, a reply must be expected (over WHO_THRESHOLD) before anyone is
  * picked. Then a unique top yes over WHO_THRESHOLD wins, or, with `expects`,
- * a top yes of at least WHO_MARGIN_FLOOR and WHO_MARGIN ahead of the
+ * a top yes of at least WHO_MARGIN_FLOOR and WHO_MARGIN ahead of a ranked
  * runner-up, unless the ranking may lack the agent addressed. */
 export function pickWho(
   ranked: readonly (readonly [string, number])[],
@@ -245,7 +246,9 @@ export function pickWho(
   if (top === undefined || tie) return { tie };
   if (expects !== undefined && !(expects > WHO_THRESHOLD)) return { tie };
   if (p > WHO_THRESHOLD) return { pick: top, tie };
-  const lead = p - (ranked[1]?.[1] ?? 0);
+  const second = ranked[1]?.[1];
+  if (second === undefined) return { tie };
+  const lead = p - second;
   // EPSILON so float error can't reject a lead of exactly the margin.
   return complete &&
     expects !== undefined &&

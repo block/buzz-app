@@ -491,6 +491,11 @@ export const apply: PluginModule["apply"] = (ctx) => {
       ...(addressedBy ? { replyingAfter: nameOf(addressedBy) } : {}),
       text: messageText(event),
     });
+    if (ask.length && !roster.size)
+      return {
+        skipped: "no agents to rank",
+        ms: Date.now() - started,
+      } as const;
     const asksWhere = !thread;
     const where = asksWhere ? whereQuestions(recent) : {};
     // A partial ranking could crown whoever made the cut.
@@ -521,7 +526,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
       ),
     };
     // For the who flow, and never in place of an agent's question.
-    if (ask.length && Object.keys(questions).length < QUESTION_LIMIT)
+    if (who.size && Object.keys(questions).length < QUESTION_LIMIT)
       questions[EXPECTS_KEY] = expectsReply(owner);
     const billingCommunity = (tagging[0] ?? ask[0])?.relay ?? community;
     // The decisions service waits at least 1s; the placement deadline is

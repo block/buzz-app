@@ -965,6 +965,24 @@ describe("smart routing", () => {
     expect(f.delivered).toHaveLength(0);
   });
 
+  it("wakes no lone agent on a weak yes", async () => {
+    const f = await setup();
+    for (const list of [f.agents, f.running])
+      list.splice(
+        list.findIndex((agent) => agent.pubkey === MBOT),
+        1,
+      );
+    f.state.who = { ART: 0.2, [EXPECTS_KEY]: 0.95 };
+    await f.send(top("8", "mbot, can you check staging?"));
+    await vi.waitFor(() => expect(f.calls).toHaveLength(1));
+    expect(whoKeys(f.calls[0])).toEqual(["ART"]);
+    await vi.waitFor(async () => {
+      const log = JSON.parse(await f.tool().call(f.clientFor(ART), {}, {}));
+      expect(log.entries[0]?.status).toBe("none");
+    });
+    expect(f.delivered).toHaveLength(0);
+  });
+
   it("skips routing when the owner's agents don't all fit in one request", async () => {
     const f = await setup();
     const extra = Array.from({ length: 25 }, (_, n) =>
@@ -1100,6 +1118,12 @@ describe("smart routing", () => {
           reply("6", pubkey, 102, OWNER),
         ]);
         f.running.push(f.agent(hex("7"), "zed", { owner: hex("8") }));
+        const list = f.session.channels.list;
+        f.session.channels.list = () => {
+          const listed = list();
+          for (const channel of listed.channels) channel.members.push(hex("7"));
+          return listed;
+        };
         await f.send(inThread("3", "why?"));
         await vi.waitFor(() => expect(f.calls).toHaveLength(1));
         expect(hint(f)).toBeUndefined();
@@ -1159,6 +1183,37 @@ describe("smart routing", () => {
       await f.send(inThread("3", "why?"));
       expect(await entry(f)).not.toMatchObject({ agent: "mbot" });
       expect(Object.keys(f.calls[0]?.questions ?? {})).not.toContain("mbot");
+      expect(f.delivered).toHaveLength(0);
+    });
+
+    it("skips Jev when the only agent leaves during the history read", async () => {
+      const f = await thread([reply("2", ART, 101, OWNER)]);
+      for (const list of [f.agents, f.running])
+        list.splice(
+          list.findIndex((agent) => agent.pubkey === MBOT),
+          1,
+        );
+      const history = await f.session.read();
+      f.session.read.mockImplementation(async () => {
+        for (const list of [f.agents, f.running])
+          list.splice(
+            list.findIndex((agent) => agent.pubkey === ART),
+            1,
+          );
+        return history;
+      });
+      // Reads the log; not a channel member, so never ranked.
+      const reader = f.agent(hex("9"), "reader");
+      f.agents.push(reader);
+      // send() waits for a Jev call, which a skip never makes.
+      void f.send(inThread("3", "why?")).catch(() => {});
+      await vi.waitFor(async () => {
+        const log = JSON.parse(
+          await f.tool().call(f.clientFor(reader.pubkey), {}, {}),
+        );
+        expect(log.entries[0]?.status).toBe("skipped");
+      });
+      expect(f.calls).toHaveLength(0);
       expect(f.delivered).toHaveLength(0);
     });
 
@@ -1296,7 +1351,8 @@ describe("smart routing", () => {
     ["a lead of exactly 0.10", [0.3, 0.2], 0.9, "A"],
     ["a lead just under 0.10", [0.216, 0.12], 0.9, undefined],
     ["a reply expected at exactly 0.50", [0.4, 0.12], 0.5, undefined],
-    ["a lone agent at 0.20", [0.2], 0.9, "A"],
+    ["a lone agent at 0.20", [0.2], 0.9, undefined],
+    ["a lone agent at 0.10", [0.1], 0.9, undefined],
     ["a lead over near-zero scores", [0.12, 0.02], 0.9, undefined],
     ["a top yes of exactly 0.50, unasked", [0.5, 0.45], undefined, undefined],
     ["unasked, lead over margin", [0.4, 0.2], undefined, undefined],

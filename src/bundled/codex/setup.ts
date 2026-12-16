@@ -3,11 +3,13 @@
 // `codex` the user installed, and shares their `~/.codex` sign-in and
 // settings.
 import { withProviderWords } from "../../features/agents/failure-words";
-import type {
-  HostManaged,
-  HostRequest,
-  HostResponse,
+import {
+  PROCESS_LIMIT,
+  type HostManaged,
+  type HostRequest,
+  type HostResponse,
 } from "../../features/host/service";
+import { withRoom, type RoomWanted } from "../../features/host/process-room";
 import type { CodexLauncher } from "./launcher";
 import { AppServer, listModels, needsSignIn, type Spawn } from "./rpc";
 
@@ -55,15 +57,12 @@ export const managedReleases = (
     managed.use("codex", version, { keep: [...running()], lock: ".lock" }),
 });
 
-/** Runs a short process and returns its exit code and output. These checks
- * run in the background, so at the host's process limit they stop nothing to
- * make room. */
+/** Runs a short process and returns its exit code and output. */
 async function collect(spawn: Spawn, id: string, args: readonly string[]) {
   let stdout = "";
   let stderr = "";
   const process = await spawn(id, {
     args,
-    makeRoom: false,
     onStdout: (data) => {
       stdout += data;
     },
@@ -132,7 +131,9 @@ export async function checkCodex(spawn: Spawn): Promise<CodexStatus> {
       clearTimeout(timer);
       await rpc.close();
     }
-  } catch {
+  } catch (error) {
+    // Too many processes to check is not a sign-in to fix.
+    if (error === PROCESS_LIMIT) return { state: "error", message: error };
     return { state: "signed-out", version };
   }
 }
@@ -253,6 +254,9 @@ export class CodexSetup {
    * while Buzz has found no copy to run. */
   private holding: Promise<void> | undefined;
   private checked: Promise<CodexStatus> | undefined;
+  /** Who waits on the check in progress: its starts make room at the host's
+   * process limit while a mention does. */
+  private readonly wanting = new Set<RoomWanted>();
 
   constructor(
     private readonly spawn: Spawn | undefined,
@@ -276,8 +280,9 @@ export class CodexSetup {
     this.set({ output: (this.state.output + text).slice(-OUTPUT_LIMIT) });
   }
 
-  /** Looks again, or joins the look in progress, and returns what it found. */
-  check(): Promise<CodexStatus> {
+  /** Looks again, or joins the look in progress, and returns what it found.
+   * With `wanted`, its starts make room while someone waits on that. */
+  check(wanted?: RoomWanted): Promise<CodexStatus> {
     const spawn = this.spawn;
     if (!spawn) {
       const status = {
@@ -287,16 +292,25 @@ export class CodexSetup {
       this.set({ status });
       return Promise.resolve(status);
     }
+    if (wanted) this.wanting.add(wanted);
     this.checked ??= (async () => {
       this.set({ checking: true });
       const status: CodexStatus = await (this.pending
         ? { state: "signed-out", version: this.pending.version }
-        : checkCodex(spawn));
+        : checkCodex(withRoom(spawn, () => this.room())));
       this.checked = undefined;
+      this.wanting.clear();
       this.set({ status, checking: false });
       return status;
     })();
     return this.checked;
+  }
+
+  private room() {
+    for (const wanted of this.wanting) {
+      const makeRoom = wanted.makeRoom;
+      if (makeRoom) return makeRoom;
+    }
   }
 
   /** Moves Buzz's copy to the latest release. Unless `needed`, a computer

@@ -1122,6 +1122,9 @@ it("blocks dismissal throughout credential persistence and clears blocking on fa
   expect(goose.snapshot().blocking).toBe(false);
 });
 
+/** A forwarded turn's signal, which never aborts. */
+const turn = () => new AbortController().signal;
+
 it("reads the current default provider for forwarding even when the catalog is cached", async () => {
   const { fake, setup: goose } = setup({
     providers: [
@@ -1135,7 +1138,7 @@ it("reads the current default provider for forwarding even when the catalog is c
     model: "catalog.schema.model",
   });
   expect((await goose.providers()).defaults.provider).toBe("ollama");
-  await expect(goose.defaultProvider()).resolves.toBe("databricks_v2");
+  await expect(goose.defaultProvider(turn())).resolves.toBe("databricks_v2");
 });
 
 it("reads the default provider again after a finished read, so a later external change is not overridden", async () => {
@@ -1149,24 +1152,40 @@ it("reads the default provider again after a finished read, so a later external 
     provider: "databricks_v2",
     model: "catalog.schema.model",
   });
-  await expect(goose.defaultProvider()).resolves.toBe("databricks_v2");
+  await expect(goose.defaultProvider(turn())).resolves.toBe("databricks_v2");
   // Changed outside this setup, as `goose configure` would.
   await new GooseSetup(fake).saveDefaults({
     provider: "ollama",
     model: "qwen3",
   });
-  await expect(goose.defaultProvider()).resolves.toBe("ollama");
+  await expect(goose.defaultProvider(turn())).resolves.toBe("ollama");
 });
 
 it("shares one default provider read between concurrent forwarded turns", async () => {
   const { fake, setup: goose } = setup();
   const before = fake.geese.length;
   await expect(
-    Promise.all([goose.defaultProvider(), goose.defaultProvider()]),
+    Promise.all([goose.defaultProvider(turn()), goose.defaultProvider(turn())]),
   ).resolves.toEqual(["ollama", "ollama"]);
   expect(fake.geese.length - before).toBe(1);
-  await goose.defaultProvider();
+  await goose.defaultProvider(turn());
   expect(fake.geese.length - before).toBe(2);
+});
+
+it("lets a default provider read make room until no turn reading it waits", async () => {
+  const { fake, setup: goose } = setup();
+  const first = new AbortController();
+  const second = new AbortController();
+  const read = goose.defaultProvider(first.signal);
+  void goose.defaultProvider(second.signal);
+  await flush();
+  const room = fake.geese.at(-1)?.options.makeRoom;
+  expect(room).toBeDefined();
+  first.abort();
+  expect(room?.signal.aborted).toBe(false);
+  second.abort();
+  expect(room?.signal.aborted).toBe(true);
+  await read.catch(() => undefined);
 });
 
 it("invalidates inherited sessions when a fresh check finds external defaults changes", async () => {

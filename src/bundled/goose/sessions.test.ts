@@ -182,6 +182,16 @@ describe("AgentSessions", () => {
     expect(sessions.serving("thread")).toBeUndefined();
   });
 
+  it("lets the goose a turn's session opens in make room until it is stopped", async () => {
+    const { fake, sessions, process } = setup();
+    await sessions.deliver("a", "one", 1);
+    const room = fake.geese[0]?.options.makeRoom;
+    expect(room?.signal.aborted).toBe(false);
+    sessions.dispose();
+    await process.shutdown();
+    expect(room?.signal.aborted).toBe(true);
+  });
+
   it("serves each conversation from its own session in one process", async () => {
     const { fake, sessions } = setup();
     await sessions.deliver("a", "one", 1);

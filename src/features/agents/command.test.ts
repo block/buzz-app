@@ -66,8 +66,6 @@ describe("agent command lifetime", () => {
       cwd: "/work",
       env: { MODE: "test" },
       onStdout,
-      // A start waiting for room stops asking once the command ends.
-      signal: expect.any(AbortSignal),
       mcp: { url: f.connection.url, headers: f.connection.headers },
     });
     expect(process.exited).toBe(f.process.exited);

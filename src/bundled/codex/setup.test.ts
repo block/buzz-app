@@ -4,6 +4,7 @@ import type {
   HostProcessOptions,
 } from "../../features/host/service";
 import type { Spawn, Wire } from "./rpc";
+import { RoomWanted } from "../../features/host/process-room";
 import {
   type Releases,
   buzzHome,
@@ -134,6 +135,58 @@ it("reports the version and whether it is signed in", async () => {
   });
   // Stored sign-in is enough; the app server is not asked.
   expect(ready.calls.map((call) => call.id)).toEqual(["codex", "codex"]);
+});
+
+it("reports the process limit, not a missing sign-in, when it can't start Codex", async () => {
+  const { spawn } = scripted({
+    "codex --version": { stdout: "codex-cli 0.163.0\n" },
+    "codex login status": { stderr: "Not logged in\n", code: 1 },
+  });
+  const full: Spawn = async (id, options) => {
+    if (id === "app-server") throw "Too many processes are running";
+    return spawn(id, options);
+  };
+  await expect(checkCodex(full)).resolves.toEqual({
+    state: "error",
+    message: "Too many processes are running",
+  });
+});
+
+it("makes room for a check a mention joined while it waits", async () => {
+  const { spawn } = scripted({
+    "codex --version": { stdout: "codex-cli 0.162.1\n" },
+    "codex login status": { stdout: "Logged in using ChatGPT\n" },
+  });
+  const rooms: HostProcessOptions["makeRoom"][] = [];
+  let started!: () => void;
+  const first = new Promise<void>((done) => {
+    started = done;
+  });
+  let release!: () => void;
+  const released = new Promise<void>((done) => {
+    release = done;
+  });
+  const setup = new CodexSetup(async (id, options) => {
+    rooms.push(options?.makeRoom);
+    if (rooms.length === 1) {
+      started();
+      await released;
+    }
+    return spawn(id, options);
+  });
+  // Started in the background, asking for no room.
+  const background = setup.check();
+  await first;
+  const mention = new AbortController();
+  const wanted = new RoomWanted();
+  wanted.join(mention.signal);
+  const joined = setup.check(wanted);
+  release();
+  await expect(joined).resolves.toEqual(await background);
+  expect(rooms[0]).toBeUndefined();
+  expect(rooms[1]?.signal.aborted).toBe(false);
+  mention.abort();
+  expect(rooms[1]?.signal.aborted).toBe(true);
 });
 
 it("is ready without an OpenAI sign-in when its model provider needs none", async () => {

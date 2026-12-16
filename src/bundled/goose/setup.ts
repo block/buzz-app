@@ -20,6 +20,8 @@ import {
   type GooseHost,
 } from "./goose";
 import { nativeSnapshot } from "./mcp-print";
+import type { HostProcessOptions } from "../../features/host/service";
+import { RoomWanted } from "../../features/host/process-room";
 import { values } from "../../features/agent-harness/acp/options";
 import type { ConfigValue } from "../../features/agent-harness/acp/session";
 
@@ -138,7 +140,9 @@ const TEST_TIMEOUT_MS = 60_000;
 
 export class GooseSetup {
   private listing: Promise<Providers> | undefined;
-  private current: Promise<string | undefined> | undefined;
+  private current:
+    | Readonly<{ read: Promise<string | undefined>; wanted: RoomWanted }>
+    | undefined;
   private readonly live = new Map<string, Promise<readonly ModelChoice[]>>();
   private readonly thinking = new Map<string, Promise<Efforts>>();
 
@@ -315,18 +319,29 @@ export class GooseSetup {
 
   /** A forwarded turn needs the current default, including external edits:
    * turns share only a read still running, never a finished one, which could
-   * pin goose to a provider its owner has since changed. */
-  defaultProvider(): Promise<string | undefined> {
-    if (this.current) return this.current;
-    const current = this.with(
-      async (goose) => (await readDefaults(goose)).providerId ?? undefined,
-    );
-    this.current = current;
-    const settle = () => {
-      if (this.current === current) this.current = undefined;
-    };
-    current.then(settle, settle);
-    return current;
+   * pin goose to a provider its owner has since changed. A turn waits on it,
+   * so its goose may make room at the host's process limit until no turn
+   * reading it waits any more (`signal`). */
+  defaultProvider(signal: AbortSignal): Promise<string | undefined> {
+    if (!this.current) {
+      const wanted = new RoomWanted();
+      wanted.join(signal);
+      const read = this.with(
+        async (goose) => (await readDefaults(goose)).providerId ?? undefined,
+        {},
+        wanted.makeRoom,
+      );
+      const current = { read, wanted };
+      this.current = current;
+      const settle = () => {
+        if (this.current === current) this.current = undefined;
+        wanted.done();
+      };
+      read.then(settle, settle);
+      return read;
+    }
+    this.current.wanted.join(signal);
+    return this.current.read;
   }
 
   /** goose's providers, read once until something is saved. */
@@ -700,21 +715,24 @@ export class GooseSetup {
   private with<T>(
     run: (goose: GooseProcess, cwd: string) => Promise<T>,
     env: Readonly<Record<string, string>> = {},
+    makeRoom?: HostProcessOptions["makeRoom"],
   ): Promise<T> {
-    return briefly(this.host, run, env, undefined, this.deviceEnv);
+    return briefly(this.host, run, env, undefined, this.deviceEnv, makeRoom);
   }
 }
 
 /** Runs `run` against a `goose-acp` started for it in the home folder, and
  * stops it after. It serves no Buzz tools; `signal` stops its startup. Unless
  * `deviceEnv` is false it gets the device's environment variables, naming no
- * agent, so a provider key kept only there counts as set up. */
+ * agent, so a provider key kept only there counts as set up. Only a run a
+ * turn waits on passes `makeRoom`; Settings and background reads don't. */
 export async function briefly<T>(
   host: GooseHost | undefined,
   run: (goose: GooseProcess, cwd: string) => Promise<T>,
   env: Readonly<Record<string, string>> = {},
   signal?: AbortSignal,
   deviceEnv = true,
+  makeRoom?: HostProcessOptions["makeRoom"],
 ): Promise<T> {
   if (!host) throw new Error("goose runs only in the desktop app");
   const cwd = await host.resolveDirectory("~");
@@ -724,6 +742,7 @@ export async function briefly<T>(
     env,
     ...(deviceEnv && { secrets: ["agent-env" as const] }),
     ...(signal && { signal }),
+    ...(makeRoom && { makeRoom }),
   });
   try {
     return await run(goose, cwd);

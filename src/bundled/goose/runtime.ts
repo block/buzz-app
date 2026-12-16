@@ -355,10 +355,11 @@ export class GooseRuntime {
     private readonly recommended?: RecommendedRun,
     /** Opens forwarded turns' generations; absent without a plugin owner. */
     private readonly forwarding?: GatewayForwarding,
-    /** goose's own default provider, which an agent naming none runs on. */
-    private readonly defaultProvider: () => Promise<
-      string | undefined
-    > = async () => undefined,
+    /** goose's own default provider, which an agent naming none runs on;
+     * `signal` says when the turn reading it no longer waits. */
+    private readonly defaultProvider: (
+      signal: AbortSignal,
+    ) => Promise<string | undefined> = async () => undefined,
     private readonly conversationReads?: (
       key: AgentKey,
     ) => AgentReads | undefined,
@@ -896,7 +897,7 @@ export class GooseRuntime {
       // agent's provider the gateway doesn't serve compacts as any other.
       const settings =
         action === "compact" && key !== COMMUNITY_SESSION && this.forwarding
-          ? await this.forwardingSettings(entry, agent)
+          ? await this.forwardingSettings(entry, signal, agent)
           : undefined;
       if (settings) signal.throwIfAborted();
       const result = await entry.sessions.reset(
@@ -1040,7 +1041,7 @@ export class GooseRuntime {
     const turn = turnOf(trigger, delivery, channel, solo);
     if (!turn) return ignored?.();
     const { event, topLevel } = turn;
-    const gateway = offered && (await this.routed(entry, offered));
+    const gateway = offered && (await this.routed(entry, offered, signal));
     if (offered && !admittedDeferred) signal.throwIfAborted();
     // A wake run without the gateway says so beside its prompt in Activity:
     // its prompt ends with a mark naming the turn. A wake is always sent as
@@ -1383,7 +1384,7 @@ export class GooseRuntime {
       entry.team = team ?? "";
     }
     const gateway =
-      delivery.gateway && (await this.routed(entry, delivery.gateway));
+      delivery.gateway && (await this.routed(entry, delivery.gateway, signal));
     if (gateway) {
       signal.throwIfAborted();
       if (settings.scope === "community")
@@ -1504,13 +1505,15 @@ export class GooseRuntime {
    * keep their own containment and policy. */
   private async forwardingSettings(
     entry: Entry,
+    signal: AbortSignal,
     agent?: Pick<Agent, "protection">,
   ): Promise<ForwardingSettings | undefined> {
     if (entry.protected || entry.handle?.protection || agent?.protection)
       return undefined;
     const choice = this.choice(entry);
     const provider =
-      choice.provider || (await this.defaultProvider().catch(() => undefined));
+      choice.provider ||
+      (await this.defaultProvider(signal).catch(() => undefined));
     if (provider === "databricks" || provider === "databricks_v2")
       return { provider, choice };
   }
@@ -1521,8 +1524,9 @@ export class GooseRuntime {
   private async routed(
     entry: Entry,
     gateway: Gateway,
+    signal: AbortSignal,
   ): Promise<ForwardRoute | undefined> {
-    const settings = await this.forwardingSettings(entry);
+    const settings = await this.forwardingSettings(entry, signal);
     return settings ? { ...gateway, settings } : undefined;
   }
 
@@ -1700,10 +1704,12 @@ export class GooseRuntime {
               ? AbortSignal.any([signal, turn.signal])
               : signal,
           ),
-        start: async (env, onProcess) => {
+        start: async (env, onProcess, signal) => {
           const goose = await GooseProcess.start(desktop.spawn, {
             cwd: await workspace(),
             env,
+            // The turn waits on it, so it may make room.
+            makeRoom: { signal },
             // Its Buzz tools' server counts in the pool sessions share.
             serve: entry.sessions.pooled((handler, options) =>
               this.serve(handler, options),

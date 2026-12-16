@@ -34,6 +34,7 @@ import {
 import {
   fetchMentionDirectoryPage,
   type MentionDirectoryPage,
+  withCurrentHandles,
 } from "./useMentionDirectory";
 
 /** What the chooser knew about its destination when Space was typed. */
@@ -181,7 +182,7 @@ async function resolve(
   // the shared profiles or lookups hold now.
   const named = (people: MentionDirectoryPage["people"]) =>
     withVerifiedNames(
-      people,
+      withCurrentHandles(session, people),
       new Map(
         people.flatMap(({ pubkey }) => {
           const verified = verifiedName(session.profiles, pubkey);

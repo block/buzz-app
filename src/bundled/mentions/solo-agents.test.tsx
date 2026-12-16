@@ -5313,33 +5313,61 @@ it.each([
     }
   },
 );
-it("neither Space nor the resolver tags a verified person by a handle their profile removed", async () => {
-  const h = spaceFixture("Member");
-  // Verified as Alex; a newer kind 0 dropped the public handle `jose`.
-  h.profiles.set(outsideJose, {
-    name: "Alex",
-    verified: {
-      displayName: "Alex",
-      username: "avale",
-      issuerLabel: "Example",
-      verifiedAt: 1,
-      status: "checked",
-      multipleIssuers: false,
-    },
-  } as never);
-  try {
-    await waitFor(() => expect(h.people).toHaveBeenCalledTimes(1));
-    await h.finish({
-      people: [{ pubkey: outsideJose, name: "Alex", username: "jose" }],
-      hasMore: false,
+it.each([
+  { case: "removed", handle: undefined },
+  { case: "still holds", handle: "jose" },
+])(
+  "Space and the resolver follow a verified person's public handle their profile $case",
+  async ({ handle }) => {
+    const h = spaceFixture("Member");
+    // Verified as Alex / avale; the current kind 0 may have dropped `jose`.
+    h.profiles.set(outsideJose, {
+      name: "Alex",
+      verified: {
+        displayName: "Alex",
+        username: "avale",
+        issuerLabel: "Example",
+        verifiedAt: 1,
+        status: "checked",
+        multipleIssuers: false,
+      },
+    } as never);
+    Object.assign(h.session.profiles, {
+      event: (pubkey: string) =>
+        pubkey === outsideJose
+          ? {
+              id: "e".repeat(64),
+              pubkey,
+              kind: 0,
+              created_at: 2,
+              tags: [],
+              content: JSON.stringify({ display_name: "Alex", name: handle }),
+              sig: "",
+            }
+          : undefined,
     });
-    expect(h.result()?.spaceId).toBeUndefined();
-    expect(h.canSpace(outsideJose)).not.toBe(true);
-    expect(outcomeOf(await resolver(h))).toBeNull();
-  } finally {
-    h.dispose();
-  }
-});
+    try {
+      await waitFor(() => expect(h.people).toHaveBeenCalledTimes(1));
+      await h.finish({
+        people: [{ pubkey: outsideJose, name: "Alex", username: "jose" }],
+        hasMore: false,
+      });
+      const outcome = await resolver(h);
+      if (handle) {
+        await waitFor(() => expect(h.result()?.spaceId).toBe(outsideJose));
+        expect(outcome && "pubkey" in outcome && outcome.pubkey).toBe(
+          outsideJose,
+        );
+      } else {
+        expect(h.result()?.spaceId).toBeUndefined();
+        expect(h.canSpace(outsideJose)).not.toBe(true);
+        expect(outcomeOf(outcome)).toBeNull();
+      }
+    } finally {
+      h.dispose();
+    }
+  },
+);
 it("Space waits for a pending verified name before choosing an outside namesake", async () => {
   const h = spaceFixture("Member");
   const authority = { pubkey: "a".repeat(64), multipleIssuers: false };

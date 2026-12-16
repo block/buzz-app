@@ -794,24 +794,27 @@ export type RunnerHost = RunnerHandleHost & {
    * copy moved it on from `seen`, as by running, spending, removing, turning
    * off, pausing or rearming it; resolves with whether it did. Rejects when it can't
    * tell, so the occurrence backs off like any failed start instead of
-   * running. */
+   * running. Nothing is taken once `current` is false after the read. */
   adoptSavedTimer?(
     key: AgentKey,
     slug: string,
     seen: TimerState,
+    current?: () => boolean,
   ): Promise<boolean>;
   /** Takes another copy's edit to only the timer's prompt or its Interest's
    * instructions as saved, keeping this copy's run state; resolves with
    * whether there was one. */
   adoptSavedWording?(key: AgentKey, slug: string): Promise<boolean>;
   /** Takes `next`, a handoff from `due` whose save reported failure, as this
-   * copy's once the file shows it saved and this copy still has `due`;
-   * resolves with the record then, or undefined when it doesn't. */
+   * copy's once the file shows it saved, this copy still has `due` and
+   * `current` still holds after the read; resolves with the record then, or
+   * undefined when it doesn't. */
   ownHandoffSaved?(
     key: AgentKey,
     slug: string,
     due: TimerState,
     next: TimerState,
+    current: () => boolean,
   ): Promise<AgentRecord | undefined>;
   /** Its timers' run state, with progress still being saved. */
   timers(key: AgentKey): Readonly<Record<string, TimerState>>;
@@ -3895,7 +3898,7 @@ export class AgentRunners {
     const delay = entry?.delay ?? 5;
     this.offAsSaved.set(putBackKey(key, slug), { custody, after: 0, delay });
     void Promise.resolve(
-      this.host.adoptSavedTimer?.(
+      this.adoptSavedTimer(
         key,
         slug,
         timers[slug] ?? timerState(timer, undefined, now),
@@ -3930,19 +3933,19 @@ export class AgentRunners {
     waiting: () => void,
   ): Promise<AgentRecord | undefined> {
     const { signal } = runner.controller;
+    const current = () =>
+      this.runners.get(runner.key) === runner &&
+      !signal.aborted &&
+      this.mayWrite(key, custody, true);
     for (let delay = 5; ; delay = Math.min(300, delay * 2)) {
-      if (
-        this.runners.get(runner.key) !== runner ||
-        signal.aborted ||
-        !this.mayWrite(key, custody, true)
-      )
-        return undefined;
+      if (!current()) return undefined;
       try {
         return await this.host.ownHandoffSaved?.(
           key,
           slug,
           handoff.due,
           handoff.next,
+          current,
         );
       } catch (error) {
         console.warn("Reminder handoff was not read", error);
@@ -3959,12 +3962,23 @@ export class AgentRunners {
       });
     }
   }
+  /** Takes the timer as saved when another copy moved it on from `seen`,
+   * unless this copy lost or let go of the agent while reading it. */
+  private adoptSavedTimer(key: AgentKey, slug: string, seen: TimerState) {
+    const custody = this.custodyGeneration(key);
+    return this.host.adoptSavedTimer?.(
+      key,
+      slug,
+      seen,
+      () => this.custodyGeneration(key) === custody,
+    );
+  }
   /** Takes the timer as saved once another copy moved it on, retrying with
    * backoff while the record can't be read and this runner lasts. */
   private followSaved(runner: Runner, key: AgentKey, slug: string, delay = 5) {
     const shown = this.host.timers(key)[slug];
     if (!shown || !this.host.adoptSavedTimer) return;
-    this.host.adoptSavedTimer(key, slug, shown).then(
+    this.adoptSavedTimer(key, slug, shown)?.then(
       (adopted) => {
         if (adopted) this.wake(key);
       },
@@ -4748,7 +4762,7 @@ export class AgentRunners {
       if (trigger.type !== "timer" || !timerHandoff || !current()) return false;
       const { slug, timer } = trigger;
       // Another copy may have run it since this copy read the record.
-      if (await this.host.adoptSavedTimer?.(agent.key, slug, timerHandoff.due))
+      if (await this.adoptSavedTimer(agent.key, slug, timerHandoff.due))
         return false;
       if (!current()) return false;
       this.handingOff.add(timerHandoff.next[timerHandoffId]);

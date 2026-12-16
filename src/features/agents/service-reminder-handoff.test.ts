@@ -2137,3 +2137,64 @@ it("lets the agent go while a handoff that reported failure can't be read, and r
     await f.ctx.fiber.dispose();
   }
 });
+
+it("keeps what the new holder restored when a handoff read finishes after another copy takes the agent", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  let committed = false;
+  let writes = 0;
+  let reads = 0;
+  let resume!: () => void;
+  const inFlight = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  const { files, storage } = disk(async (value) => {
+    if (committed) writes++;
+    if (!committed && value?.includes('"delivery":"handing-off"')) {
+      committed = true;
+      files.set(record, value);
+      throw new Error("could not remove the old file");
+    }
+  });
+  const slow: AgentStore = {
+    ...storage,
+    read: async (key) => {
+      if (key !== record || !committed) return storage.read(key);
+      reads++;
+      if (reads === 1) throw new Error("record unreadable");
+      // This read sees the handoff, then finishes only after the takeover.
+      const text = await storage.read(key);
+      if (reads === 2) await inFlight;
+      return text;
+    },
+  };
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const f = await setup({ identities: [echo], storage: slow });
+  try {
+    await f.service.save(bot, {
+      attentionEnabled: true,
+      attention: { "watch/tick": { ...timer, max_occurrences: 1 } },
+    });
+    await vi.advanceTimersByTimeAsync(66_000);
+    expect(reads).toBe(2);
+    const shown = structuredClone(f.service.find(bot)?.timers["watch/tick"]);
+    expect(shown?.used).toBe(0);
+    const asked = f.native.claim.mock.calls.length;
+    f.native.claim.mockResolvedValue(false);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(f.native.claim.mock.calls.length).toBeGreaterThan(asked);
+    // The new holder puts back the occurrence that never started.
+    const restored = JSON.parse(files.get(record) ?? "{}");
+    restored.timers["watch/tick"] = shown;
+    files.set(record, JSON.stringify(restored));
+    resume();
+    await vi.advanceTimersByTimeAsync(400_000);
+    expect(f.service.find(bot)?.timers["watch/tick"]).toEqual(shown);
+    expect(writes).toBe(0);
+    expect(f.run).not.toHaveBeenCalled();
+  } finally {
+    warn.mockRestore();
+    error.mockRestore();
+    await f.ctx.fiber.dispose();
+  }
+});

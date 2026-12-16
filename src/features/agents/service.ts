@@ -1579,11 +1579,11 @@ export class AgentsService extends Service implements Agents {
         );
       },
       changing: (key) => this.changing.has(key),
-      adoptSavedTimer: (key, slug, seen) =>
-        this.adoptSavedTimer(key, slug, seen),
+      adoptSavedTimer: (key, slug, seen, current) =>
+        this.adoptSavedTimer(key, slug, seen, current),
       adoptSavedWording: (key, slug) => this.adoptSavedWording(key, slug),
-      ownHandoffSaved: (key, slug, due, next) =>
-        this.ownHandoffSaved(key, slug, due, next),
+      ownHandoffSaved: (key, slug, due, next, current) =>
+        this.ownHandoffSaved(key, slug, due, next, current),
       revision: (key, slug) => this.attentionRevision(key, slug),
       durableTimerHandoff: this.storage.durableTimerHandoff === true,
       timers: (key) => this.timersOf(key),
@@ -7930,7 +7930,12 @@ export class AgentsService extends Service implements Agents {
    * whether it did. Rejects when the saved record can't be read. Only this
    * program's copy of that timer changes: nothing is written, so that
    * program's edits stay as saved. */
-  private adoptSavedTimer(key: AgentKey, slug: string, seen: TimerState) {
+  private adoptSavedTimer(
+    key: AgentKey,
+    slug: string,
+    seen: TimerState,
+    current?: () => boolean,
+  ) {
     return this.queued(key, async () => {
       const record = this.records[key];
       const shown = record?.timers?.[slug];
@@ -7939,8 +7944,10 @@ export class AgentsService extends Service implements Agents {
         ...timerIn(asSaved(record), slug),
         state: seen,
       });
-      // Its turn came after a change to it here, which now decides.
-      if (!saved || this.records[key] !== record) return false;
+      // Its turn came after a change to it here, which now decides, or this
+      // program stopped holding the agent while it read.
+      if (!saved || this.records[key] !== record || current?.() === false)
+        return false;
       // The relay decides attention on the relay; the file adds only the
       // run state another copy saved.
       if (record.attentionStorage === "relay") {
@@ -7980,13 +7987,14 @@ export class AgentsService extends Service implements Agents {
   /** Takes `next`, a handoff from `due` whose save reported failure, into
    * this program's record once the file shows exactly it saved and this
    * program still has `due`, or has taken `next` as saved meanwhile, so the
-   * occurrence is the one handed off; resolves with the record then, or
-   * undefined when it isn't. */
+   * occurrence is the one handed off, and `current` still holds after the
+   * read; resolves with the record then, or undefined when it isn't. */
   private ownHandoffSaved(
     key: AgentKey,
     slug: string,
     due: TimerState,
     next: TimerState,
+    current: () => boolean,
   ) {
     return this.queued(key, async () => {
       const { state } = timerSavedIn(
@@ -7995,7 +8003,7 @@ export class AgentsService extends Service implements Agents {
         slug,
       );
       const record = this.records[key];
-      if (!record) return undefined;
+      if (!record || !current()) return undefined;
       if (
         !record.attention[slug] ||
         (runMoved(record.timers?.[slug], due) &&

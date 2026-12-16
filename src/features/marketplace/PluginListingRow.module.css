@@ -104,6 +104,8 @@
 }
 
 .leading {
+  position: relative;
+  z-index: 1;
   display: grid;
   width: var(--space-16);
   aspect-ratio: 1;

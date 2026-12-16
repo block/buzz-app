@@ -881,6 +881,7 @@ describe("Add to Buzz", () => {
       version: 1,
       kind: "settings",
       section: "plugins",
+      route: { version: 1, params: { pluginTab: "installed" } },
     });
   });
 
@@ -983,7 +984,7 @@ describe("Add to Buzz", () => {
         snapshot: () => (active ? [{ pluginId: counter.id }] : []),
         subscribe: () => () => {},
       };
-      const { registered } = fakeContext({
+      const { registered, open } = fakeContext({
         ...installer(async () => outcome),
         panels,
       });
@@ -1006,6 +1007,13 @@ describe("Add to Buzz", () => {
           ? "Open the Counter page"
           : "Once it is turned on in Manage plugins",
       );
+      fireEvent.click(screen.getByRole("button", { name: "Manage plugins" }));
+      expect(open).toHaveBeenCalledWith({
+        version: 1,
+        kind: "settings",
+        section: "plugins",
+        route: { version: 1, params: { pluginTab: "installed" } },
+      });
     }
   });
 

@@ -1,3 +1,4 @@
+import { installedPluginsTarget } from "../../features/marketplace/installed-plugins";
 import { isTauri } from "@tauri-apps/api/core";
 import { writeClipboardText } from "../../shared/clipboard";
 import type { Context } from "@deepseek-ai/cordis";
@@ -484,13 +485,7 @@ export function createViews(
               className="bm-button"
               data-variant="quiet"
               data-size="sm"
-              onClick={() =>
-                void ctx.navigation.open({
-                  version: 1,
-                  kind: "settings",
-                  section: "plugins",
-                })
-              }
+              onClick={() => void ctx.navigation.open(installedPluginsTarget)}
             >
               Manage plugins
             </button>
@@ -589,11 +584,7 @@ export function createViews(
               type="button"
               className="bm-button"
               onClick={() => {
-                void ctx.navigation.open({
-                  version: 1,
-                  kind: "settings",
-                  section: "plugins",
-                });
+                void ctx.navigation.open(installedPluginsTarget);
                 onClose();
               }}
             >

@@ -1,3 +1,4 @@
+import { installedPluginsTarget } from "../features/marketplace/installed-plugins";
 import {
   createContext,
   useCallback,
@@ -610,12 +611,7 @@ export function PluginUpdates({
         preparing: pendingUpdate?.id,
         open,
         dismiss,
-        manage: () =>
-          void navigation.open({
-            version: 1,
-            kind: "settings",
-            section: "plugins",
-          }),
+        manage: () => void navigation.open(installedPluginsTarget),
         checking,
         checkAgain,
         busy: state.busy || !!action || !!pendingUpdate,
@@ -644,12 +640,7 @@ export function PluginUpdates({
           closeLabel="Dismiss automatic plugin changes"
           navigation={{
             label: "Manage plugins",
-            open: () =>
-              void navigation.open({
-                version: 1,
-                kind: "settings",
-                section: "plugins",
-              }),
+            open: () => void navigation.open(installedPluginsTarget),
           }}
         />
       )}

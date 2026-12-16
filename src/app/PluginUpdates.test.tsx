@@ -951,6 +951,7 @@ it("offers several plugin updates from one top-bar menu", async () => {
     version: 1,
     kind: "settings",
     section: "plugins",
+    route: { version: 1, params: { pluginTab: "installed" } },
   });
 
   await user.click(action);
@@ -3269,5 +3270,6 @@ it("notes once what the policy installed or updated automatically", async () => 
     version: 1,
     kind: "settings",
     section: "plugins",
+    route: { version: 1, params: { pluginTab: "installed" } },
   });
 });

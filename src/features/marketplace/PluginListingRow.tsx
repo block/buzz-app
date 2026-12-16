@@ -102,6 +102,7 @@ function PluginRowContent({
   metadata,
   icon,
   media,
+  previewMedia,
   trailing,
 }: {
   title: ReactNode;
@@ -110,15 +111,25 @@ function PluginRowContent({
   metadata?: readonly string[] | undefined;
   icon: ReactNode;
   media?: PluginMediaSource | undefined;
+  previewMedia?: PluginMediaSource | undefined;
   trailing?: ReactNode;
 }) {
+  const leading = (
+    <span className={styles.leading}>
+      {media ? <RowPreview media={media} fallback={icon} /> : icon}
+    </span>
+  );
   return (
     <ChoiceRow
       responsive
       leading={
-        <span className={styles.leading}>
-          {media ? <RowPreview media={media} fallback={icon} /> : icon}
-        </span>
+        previewMedia &&
+        (bundledMediaUrl(previewMedia.demo) ||
+          pluginMediaImages(previewMedia).length) ? (
+          <PluginRowPreview media={previewMedia} trigger={leading} />
+        ) : (
+          leading
+        )
       }
       label={
         <span className={`${styles.title} text-label-sm font-bold`}>
@@ -130,18 +141,12 @@ function PluginRowContent({
         (subtitle || !!metadata?.length) && (
           <span>
             {subtitle && (
-              <span
-                className="block w-fit max-w-full truncate"
-                data-plugin-copy="subtitle"
-              >
+              <span className="block w-fit max-w-full truncate">
                 {subtitle}
               </span>
             )}
             {!!metadata?.length && (
-              <span
-                data-plugin-copy=""
-                className="flex w-fit flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-caption text-metadata"
-              >
+              <span className="flex w-fit flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-caption text-metadata">
                 {metadata.map((value) => (
                   <span key={value}>{value}</span>
                 ))}
@@ -196,10 +201,8 @@ export function PluginListingRow({
 }) {
   const [hovered, setHovered] = useState(false);
   const control = typeof action === "function" ? action(hovered) : action;
-  const rowRef = useRef<HTMLElement>(null);
-  const row = (
+  return (
     <article
-      ref={rowRef}
       className={styles.row}
       onPointerEnter={(event) => {
         if (typeof action === "function" && event.pointerType === "mouse")
@@ -227,6 +230,7 @@ export function PluginListingRow({
           }
           subtitle={subtitle}
           metadata={metadata}
+          previewMedia={previewMedia}
           media={logo ? undefined : media}
           icon={<PluginListingIcon logo={logo} fallback={fallbackIcon} />}
           trailing={trailing}
@@ -234,12 +238,5 @@ export function PluginListingRow({
       </button>
       {control && <div className={styles.action}>{control}</div>}
     </article>
-  );
-  return previewMedia &&
-    (bundledMediaUrl(previewMedia.demo) ||
-      pluginMediaImages(previewMedia).length) ? (
-    <PluginRowPreview row={rowRef} media={previewMedia} trigger={row} />
-  ) : (
-    row
   );
 }

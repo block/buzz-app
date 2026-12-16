@@ -2386,6 +2386,15 @@ test("plugin updates share the top bar with a ready Buzz update", async ({
     "Manage plugins",
   ]);
   await animationsSettled(menu);
+  await menu.getByRole("menuitem", { name: "Manage plugins" }).click();
+  await expect(
+    page.getByRole("tab", { name: /^Installed/, selected: true }),
+  ).toBeVisible();
+  await expect(button(page, "View Tasks details")).toBeVisible();
+  await page.goBack();
+  await expect(button(page, "View Tasks details")).toBeHidden();
+  await plugins.click();
+  await animationsSettled(menu);
   await menu.getByRole("menuitem", { name: "Update Tasks" }).click();
   const review = page.getByRole("dialog", {
     name: "Update Tasks",

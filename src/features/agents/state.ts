@@ -27,6 +27,7 @@ import {
   STORAGE_KEY,
   type SaveOnto,
   StaleWrite,
+  UnsavedWrite,
   TEAMS_KEY,
   UNFINISHED_KEY,
 } from "./store";
@@ -256,7 +257,17 @@ export function fileStore(
       // Onto what is saved now, not what this program last saved: another
       // program may have written it since.
       const saved = until
-        ? until(read ? await read(key) : (durable.get(key) ?? null), value)
+        ? until(
+            read
+              ? await read(key).catch((error: unknown) => {
+                  throw new UnsavedWrite(
+                    `Agent state ${key} could not be read before saving`,
+                    { cause: error },
+                  );
+                })
+              : (durable.get(key) ?? null),
+            value,
+          )
         : value;
       if (saved === false) throw new StaleWrite();
       if (absent && saved !== null) return (await add(key, saved)) ?? saved;

@@ -52,9 +52,11 @@ export type SaveOnto = (
   saved: string | null,
   value: string | null,
 ) => string | null | false;
+/** A write that failed before anything was saved. */
+export class UnsavedWrite extends Error {}
 /** A write dropped because what it was for no longer held when it reached
  * storage. */
-export class StaleWrite extends Error {
+export class StaleWrite extends UnsavedWrite {
   constructor() {
     super("The write was dropped as it no longer applies");
   }

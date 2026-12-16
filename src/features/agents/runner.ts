@@ -105,6 +105,7 @@ import {
   type AgentRecord,
   type TimerProgress,
   StaleWrite,
+  UnsavedWrite,
 } from "./store";
 import type { Start } from "./agent-start";
 import { type Pulses, pulseTyping } from "./typing";
@@ -4018,13 +4019,24 @@ export class AgentRunners {
     now: number,
   ) {
     const retry = this.timerHandoffRetry.get(object);
-    const pending = this.puttingBack.get(putBackKey(key, object.slug));
     return (
       !!this.putBack(key, object) ||
-      (pending?.skipped === true &&
-        pending.due.armedAt === state.armedAt &&
-        pending.due.nextDue === state.nextDue) ||
+      this.cancelledHeld(key, object, state) ||
       (retry?.due === state.nextDue && now < retry.after)
+    );
+  }
+  /** Whether `state`'s occurrence was cancelled while its failed handoff is
+   * checked: held, and no longer listed, until that is saved. */
+  private cancelledHeld(
+    key: AgentKey,
+    object: AttentionObject,
+    state: TimerState,
+  ) {
+    const pending = this.puttingBack.get(putBackKey(key, object.slug));
+    return (
+      pending?.skipped === true &&
+      pending.due.armedAt === state.armedAt &&
+      pending.due.nextDue === state.nextDue
     );
   }
   /** The state a timer has once its occurrence that never started is put
@@ -4149,7 +4161,12 @@ export class AgentRunners {
       const state =
         this.putBack(agent.key, object) ??
         timerState(timer, timers[object.slug], now);
-      if (now < state.nextDue || timerSpent(timer, state, now)) continue;
+      if (
+        now < state.nextDue ||
+        timerSpent(timer, state, now) ||
+        this.cancelledHeld(agent.key, object, state)
+      )
+        continue;
       if (running.has(timerWakeId(object.slug, state.nextDue))) continue;
       const member = timer.channel
         ? this.host.member(agent, { tags: [["h", timer.channel]] })
@@ -5216,10 +5233,10 @@ export class AgentRunners {
           // the file is replaced but its old copy isn't removed: then it is
           // put back like any other that never started. Its occurrence is
           // held meanwhile, so a retry can't hand it off again beside it.
-          // A refused one never reached the file, so a matching handoff
-          // there is another copy's.
+          // One refused or failed before saving never reached the file, so a
+          // matching handoff there is another copy's.
           const saved = await timerHandoffWrite?.catch((error) => {
-            if (attempted || error instanceof StaleWrite) return undefined;
+            if (attempted || error instanceof UnsavedWrite) return undefined;
             this.puttingBack.set(putBackKey(agent.key, slug), pending);
             return this.handoffSaved(
               runner,

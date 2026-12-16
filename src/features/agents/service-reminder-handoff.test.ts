@@ -2904,3 +2904,113 @@ it("keeps another copy's uncertain reminder silent when this copy takes the agen
     await b.ctx.fiber.dispose();
   }
 });
+
+it("keeps the next occurrence's deadline when an occurrence cancelled while its failed handoff save is checked is cancelled again", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  let failing = true;
+  let unreadable = 0;
+  const { files, storage } = disk(async (value) => {
+    if (failing && value?.includes('"delivery":"handing-off"')) {
+      failing = false;
+      unreadable = 3;
+      throw new Error("disk full");
+    }
+  });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const f = await setup({
+    identities: [echo],
+    storage: reading(storage, () => {
+      if (unreadable <= 0) return;
+      unreadable--;
+      throw new Error("record unreadable");
+    }),
+  });
+  const starts: number[] = [];
+  f.run.mockImplementation(async () => {
+    starts.push(Date.now() / 1000);
+  });
+  try {
+    await f.service.save(bot, {
+      attentionEnabled: true,
+      attention: { "watch/tick": { ...timer, max_occurrences: 2 } },
+    });
+    await vi.advanceTimersByTimeAsync(61_000);
+    const attention = f.plugin.agents.handle(bot)?.attention;
+    const [held] = attention?.wakes({ watch: "tick" }).wakes ?? [];
+    attention?.cancelWake(held?.id ?? "");
+    // Cancelled, it is no longer listed, so it can't be cancelled again.
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(attention?.wakes({ watch: "tick" }).wakes).toEqual([]);
+    expect(() => attention?.cancelWake(held?.id ?? "")).toThrow(/no wake/);
+    await vi.advanceTimersByTimeAsync(48_000);
+    expect(f.run).not.toHaveBeenCalled();
+    // The checks took 35 s; the next occurrence is still due at 1120.
+    expect(JSON.parse(files.get(record) ?? "{}").timers["watch/tick"]).toEqual({
+      armedAt: 1000,
+      used: 1,
+      nextDue: 1120,
+    });
+    await vi.advanceTimersByTimeAsync(400_000);
+    expect(starts).toHaveLength(1);
+    expect(starts[0]).toBeLessThan(1125);
+  } finally {
+    warn.mockRestore();
+    error.mockRestore();
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it("leaves another copy's matching handoff alone when reading the record before this copy's handoff save fails", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const files = new Map<string, string>();
+  let theirs = "";
+  let writes = 0;
+  let reads = 0;
+  const storage = fileStore(
+    new Map(),
+    async (key, value) => {
+      if (key === record && theirs) writes++;
+      if (value === null) files.delete(key);
+      else files.set(key, value);
+    },
+    undefined,
+    async (key) => {
+      // The second read once due is the handoff save's own; another copy
+      // saves the same occurrence's handoff just then.
+      if (key === record && Date.now() >= 1_060_000 && ++reads === 2) {
+        const saved = JSON.parse(files.get(record) ?? "{}");
+        saved.timers = {
+          "watch/tick": {
+            armedAt: 1_000,
+            nextDue: 1_120,
+            used: 1,
+            delivery: "handing-off",
+          },
+        };
+        theirs = JSON.stringify(saved);
+        files.set(record, theirs);
+        throw new Error("record unreadable");
+      }
+      return files.get(key) ?? null;
+    },
+  );
+  const f = await setup({ identities: [echo], storage });
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    await f.service.save(bot, {
+      attentionEnabled: true,
+      attention: { "watch/tick": { ...timer, max_occurrences: 1 } },
+    });
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(theirs).not.toBe("");
+    expect(f.run).not.toHaveBeenCalled();
+    expect(writes).toBe(0);
+    expect(files.get(record)).toBe(theirs);
+  } finally {
+    error.mockRestore();
+    warn.mockRestore();
+    await f.ctx.fiber.dispose();
+  }
+});

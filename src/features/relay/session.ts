@@ -2479,64 +2479,111 @@ export function createRelaySession(
     const epoch = accessEpoch;
     const generation = liveGeneration;
     const cleared = cacheClearEpoch;
-    // NIP-MA: the channel's membership authority signs its roster, if any.
-    const signer =
-      channels.queries.get?.(channelId)?.membershipAuthority ??
-      transport.relayAuthor;
-    const events = await requests
-      .readMentionRoster(
-        {
-          kinds: [39002],
-          consistency: "strong",
-          authors: [signer],
-          "#d": [channelId],
-          limit: 1,
-        },
-        waits ? "background" : "foreground",
-        signal,
+    // NIP-MA: the roster is the signer's whose chain discovery reached, once it
+    // has caught up. A list applied below can move the chain (a handoff names
+    // the next authority), so the check repeats against the signer it moved
+    // to: the handoff list says who was a member before, not now.
+    for (let attempt = 0; ; attempt++) {
+      const signer = await settledSigner(channelId, signal, waits);
+      const events = await requests
+        .readMentionRoster(
+          {
+            kinds: [39002],
+            consistency: "strong",
+            authors: [signer],
+            "#d": [channelId],
+            limit: 1,
+          },
+          waits ? "background" : "foreground",
+          signal,
+        )
+        .catch((error: unknown) => {
+          if (!waits || closed || signal?.aborted || !isTransientFailure(error))
+            throw error;
+          throw new PublishDeferred(
+            error instanceof Error ? error.message : "Relay read failed",
+          );
+        });
+      signal?.throwIfAborted();
+      if (
+        closed ||
+        epoch !== accessEpoch ||
+        generation !== liveGeneration ||
+        cleared !== cacheClearEpoch
       )
-      .catch((error: unknown) => {
-        if (!waits || closed || signal?.aborted || !isTransientFailure(error))
-          throw error;
-        throw new PublishDeferred(
-          error instanceof Error ? error.message : "Relay read failed",
+        throw new PublishDeferred(MEMBERSHIP_MOVED);
+      // Transport verifies signatures. Require positive evidence at this exact
+      // authority/coordinate; an empty or failed read is unknown, never permission.
+      const roster = events[0];
+      const coordinates = roster?.tags.filter(([name]) => name === "d");
+      if (
+        events.length !== 1 ||
+        !roster ||
+        roster.kind !== 39002 ||
+        roster.pubkey !== signer ||
+        !hasTag(roster, "d", channelId) ||
+        coordinates?.length !== 1 ||
+        coordinates[0]?.length !== 2
+      )
+        throw new Error(
+          "Could not verify current channel membership; refresh and retry",
         );
-      });
-    signal?.throwIfAborted();
-    if (
-      closed ||
-      epoch !== accessEpoch ||
-      generation !== liveGeneration ||
-      cleared !== cacheClearEpoch
-    )
-      throw new PublishDeferred(MEMBERSHIP_MOVED);
-    // Transport verifies signatures. Require positive evidence at this exact
-    // authority/coordinate; an empty or failed read is unknown, never permission.
-    const roster = events[0];
-    const coordinates = roster?.tags.filter(([name]) => name === "d");
-    if (
-      events.length !== 1 ||
-      !roster ||
-      roster.kind !== 39002 ||
-      roster.pubkey !== signer ||
-      !hasTag(roster, "d", channelId) ||
-      coordinates?.length !== 1 ||
-      coordinates[0]?.length !== 2
-    )
-      throw new Error(
-        "Could not verify current channel membership; refresh and retry",
-      );
-    accept([roster]);
-    validateMentionEvent(event); // A newer live removal beats an older read result.
-    if (
-      !hasTag(roster, "p", transport.viewer) ||
-      event.tags.some(
-        ([name, key]) => name === "p" && !hasTag(roster, "p", key ?? ""),
+      accept([roster]);
+      validateMentionEvent(event); // A newer live removal beats an older read result.
+      const now = channels.queries.membership?.(channelId);
+      if (now && (now.signer !== signer || now.status !== "settled")) {
+        // The list moved the chain, or the signer's own list is still owed.
+        if (attempt >= MENTION_HOPS)
+          throw new PublishDeferred(MEMBERSHIP_MOVED);
+        continue;
+      }
+      if (
+        !hasTag(roster, "p", transport.viewer) ||
+        event.tags.some(
+          ([name, key]) => name === "p" && !hasTag(roster, "p", key ?? ""),
+        )
       )
-    )
-      throw new Error(
-        "A selected recipient is no longer a channel member; remove them or refresh membership",
+        throw new Error(
+          "A selected recipient is no longer a channel member; remove them or refresh membership",
+        );
+      return;
+    }
+  }
+  const MENTION_HOPS = 4;
+  /** The key to ask for this channel's roster: the signer discovery's chain
+   * reached, after following the chain to what the relay says. A channel
+   * still in transition has no answer: the check defers. */
+  async function settledSigner(
+    channelId: string,
+    signal: AbortSignal | undefined,
+    waits: boolean,
+  ) {
+    const queries = channels.queries;
+    if (!queries.membership)
+      return (
+        queries.get?.(channelId)?.membershipAuthority ??
+        transport?.relayAuthor ??
+        ""
       );
+    if (queries.membership(channelId)?.status !== "settled")
+      await queries
+        .settleMembership?.([channelId], {
+          ...(signal ? { signal } : {}),
+          consistency: "strong",
+        })
+        .catch((error: unknown) => {
+          if (!waits || closed || signal?.aborted || !isTransientFailure(error))
+            throw error;
+          throw new PublishDeferred(
+            error instanceof Error ? error.message : "Relay read failed",
+          );
+        });
+    const answer = queries.membership(channelId);
+    if (answer?.status !== "settled")
+      throw new PublishDeferred(
+        "Channel membership is changing; refresh and retry",
+      );
+    return answer.signer;
   }
   const channelWrites = createChannelWrites(
     writes?.outbox,

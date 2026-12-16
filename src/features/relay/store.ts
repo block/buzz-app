@@ -2630,6 +2630,7 @@ export function createChannelStore(
       observedAt = now(),
       scanObservations,
       listing,
+      follow,
     }: {
       complete?: ReadonlySet<string> | undefined;
       started?: ReadonlyMap<string, RelayEvent>;
@@ -2643,6 +2644,10 @@ export function createChannelStore(
       deferPreviewAccessRestored?: boolean;
       observedAt?: number;
       scanObservations?: Set<string>;
+      /** NIP-MA: whether to follow chains in transition after applying:
+       * `false` when the caller is the follow itself, `"retry"` when it is a
+       * read someone asked for, which ignores an earlier stalled follow. */
+      follow?: false | "retry";
     } = {},
   ) {
     if (disposed || !transport || !discovery) return;
@@ -2826,7 +2831,8 @@ export function createChannelStore(
     }
     if (!cached && !disposed && readProof)
       void readCreations(events).catch(() => {});
-    if (!cached && !disposed) followAuthorities(events);
+    if (!cached && !disposed && follow !== false)
+      followAuthorities(events, follow === "retry");
     if (!disposed && appliedEpoch === epoch) {
       for (const id of unreadable) {
         if (!authorized(id)) continue;
@@ -2836,63 +2842,209 @@ export function createChannelStore(
     }
     return !disposed && appliedEpoch === epoch;
   }
-  /** NIP-MA: the roster signer each channel had when it was last read to
-   * follow its chain, so a step the relay doesn't serve is asked for once. */
-  const followed = new Map<string, string>();
-  /** NIP-MA: reads the roster again for channels whose chain a signed list
-   * just moved, since the next authority may have published already, and
-   * for channels whose metadata names another authority than their settled
-   * chain, since this session missed a step: the authority it knows keeps
-   * serving its handoff. Each read that moves a chain comes back here for
-   * the next step. */
-  function followAuthorities(events: readonly RelayEvent[]) {
-    if (!discovery?.membershipAuthority) return;
-    const touched = events.flatMap((event) => {
-      const id = tag(event, "d");
-      return (event.kind === 39000 || event.kind === 39002) && id ? [id] : [];
-    });
-    const moved = new Set(discovery.takeMovedChains());
-    const ids = [...new Set([...moved, ...touched])].filter((id) => {
-      if (!moved.has(id) && !discovery?.behind(id)) {
-        followed.delete(id);
+  /** NIP-MA: channels with a follow read in flight, each with that read, so a
+   * caller that needs the answer waits for it instead of asking again. The
+   * entry ends with the read, whether it landed, failed or was cancelled: what
+   * a follow still owes lives in discovery (`membership`), so a later refresh
+   * that finds the channel in transition asks again. */
+  const followReads = new Map<string, Promise<void>>();
+  /** NIP-MA: when a follow last ended with a channel no further along, so a
+   * relay that doesn't serve the step isn't asked again by every event. A
+   * refresh that asks for it on purpose ignores this. */
+  const stalledFollows = new Map<string, number>();
+  const FOLLOW_HOPS = 8;
+  const FOLLOW_STALL_MS = 30_000;
+  /** NIP-MA: starts a read in the background for each of the events' channels
+   * that is in transition: its chain's next signed step may be out, since the
+   * metadata names another authority or a list moved the chain, and the relay
+   * keeps serving each handoff. Each read that moves a chain comes back for
+   * the next step (`settle`). */
+  function followAuthorities(events: readonly RelayEvent[], retry: boolean) {
+    if (!discovery?.membershipAuthority || options.cachedOnly) return;
+    const at = performance.now();
+    const ids = [
+      ...new Set(
+        events.flatMap((event) => {
+          const id = tag(event, "d");
+          return (event.kind === 39000 || event.kind === 39002) && id
+            ? [id]
+            : [];
+        }),
+      ),
+    ].filter((id) => {
+      if (discovery?.membership(id).status !== "transition") {
+        stalledFollows.delete(id);
         return false;
       }
-      const signer = discovery?.rosterSigner(id) ?? "";
-      if (followed.get(id) === signer) return false;
-      followed.set(id, signer);
-      return true;
+      const stalled = stalledFollows.get(id);
+      return retry || stalled === undefined || at - stalled > FOLLOW_STALL_MS;
     });
     for (let offset = 0; offset < ids.length; offset += 128)
-      void readChains(ids.slice(offset, offset + 128)).catch(() => {});
+      void settle(ids.slice(offset, offset + 128), {
+        priority: "background",
+      }).catch(() => {});
   }
-  /** One step along these channels' chains: their roster authors' latest
-   * lists, without `#p`, since a handoff that removed the viewer stays
-   * readable to them and still moves the chain. */
-  async function readChains(ids: readonly string[]) {
-    if (disposed || !transport || !discovery || options.cachedOnly) return;
+  /** NIP-MA: follows these channels' chains until each is settled, or no
+   * further read can move it. Reads the lists of each channel's roster
+   * authors without `#p`, since a handoff that removed the viewer stays
+   * readable to them and still moves the chain, and the metadata of a channel
+   * whose is unknown or may be stale. Rejects when a read fails or is
+   * cancelled; the channel stays in transition, and the next refresh asks
+   * again. A channel still not settled afterwards has no answer yet. */
+  async function settle(
+    ids: readonly string[],
+    settings: {
+      signal?: AbortSignal | undefined;
+      consistency?: "strong" | undefined;
+      priority?: "foreground" | "background";
+      /** The caller acts on the answer itself; nobody else is told. */
+      quiet?: boolean;
+    } = {},
+  ) {
+    if (disposed || !transport || !discovery?.membershipAuthority) return;
+    if (options.cachedOnly) return;
+    const owner = discovery;
+    const progress = (id: string) => {
+      const { signer, status } = owner.membership(id);
+      return `${status}:${signer}:${owner.needsMetadata(id)}`;
+    };
+    const started = ids.filter(
+      (id) => owner.membership(id).status !== "settled",
+    );
+    for (let hop = 0; hop < FOLLOW_HOPS; hop++) {
+      settings.signal?.throwIfAborted();
+      if (disposed) return;
+      const open = ids.filter(
+        (id) => owner.membership(id).status !== "settled",
+      );
+      if (!open.length) break;
+      const running = open.filter((id) => followReads.has(id));
+      const idle = open.filter((id) => !followReads.has(id));
+      const before = new Map(open.map((id) => [id, progress(id)]));
+      const reads: Promise<void>[] = [];
+      for (let offset = 0; offset < idle.length; offset += 128)
+        reads.push(follow(idle.slice(offset, offset + 128), settings));
+      await until(
+        Promise.all([
+          ...reads,
+          // Another caller's read for these channels: its failure is its own.
+          ...running.map((id) => followReads.get(id)?.catch(() => {})),
+        ]),
+        settings.signal,
+      );
+      if (idle.length && open.every((id) => progress(id) === before.get(id))) {
+        for (const id of open) stalledFollows.set(id, performance.now());
+        break;
+      }
+    }
+    for (const id of started)
+      if (owner.membership(id).status === "settled") stalledFollows.delete(id);
+    // Channels a read kept through the transition, and the failed sends
+    // waiting on it, can be decided now.
+    if (started.some((id) => owner.membership(id).status === "settled")) {
+      if (owner.takeKept().length) void discover(true);
+      if (!settings.quiet) transport.rosterComplete?.();
+    }
+  }
+  /** `read`, or its rejection once `signal` aborts, whichever comes first. */
+  function until<T>(read: Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (!signal) return read;
+    return new Promise<T>((resolve, reject) => {
+      const abort = () => reject(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
+      read
+        .then(resolve, reject)
+        .finally(() => signal.removeEventListener("abort", abort));
+    });
+  }
+  function follow(
+    ids: readonly string[],
+    settings: {
+      signal?: AbortSignal | undefined;
+      consistency?: "strong" | undefined;
+      priority?: "foreground" | "background";
+    },
+  ) {
+    const run: Promise<void> = readChains(ids, settings).finally(() => {
+      for (const id of ids)
+        if (followReads.get(id) === run) followReads.delete(id);
+    });
+    for (const id of ids) followReads.set(id, run);
+    return run;
+  }
+  /** One step along these channels' chains. */
+  async function readChains(
+    ids: readonly string[],
+    settings: {
+      signal?: AbortSignal | undefined;
+      consistency?: "strong" | undefined;
+      priority?: "foreground" | "background";
+    },
+  ) {
+    if (disposed || !transport || !discovery) return;
     const generation = epoch;
+    const metadataIds = ids.filter((id) => discovery?.needsMetadata(id));
+    const authors = discovery.rosterSigners(ids);
     const capacity = discovery.rosterCapacity(ids);
     const observedAt = now();
+    const strong = settings.consistency
+      ? { consistency: settings.consistency }
+      : {};
     const events = await transport.read(
       [
+        ...(metadataIds.length
+          ? [
+              {
+                kinds: [39000],
+                authors: [transport.relayAuthor],
+                "#d": metadataIds,
+                limit: metadataIds.length + 1,
+                ...strong,
+              },
+            ]
+          : []),
         {
           kinds: [39002],
-          authors: discovery.rosterSigners(ids),
+          authors,
           "#d": [...ids],
           limit: capacity + 1,
+          ...strong,
         },
       ],
-      { priority: "background", fresh: true },
+      {
+        priority: settings.priority ?? "foreground",
+        fresh: true,
+        ...(settings.signal ? { signal: settings.signal } : {}),
+      },
     );
-    if (disposed || generation !== epoch || events.length > capacity) return;
+    if (disposed || generation !== epoch) return;
+    const rosters = events.filter((event) => event.kind === 39002);
+    const named = events.filter((event) => event.kind === 39000);
+    if (rosters.length > capacity || named.length > metadataIds.length)
+      throw new ReadError(
+        "invalid-response",
+        "Channel chain follow exceeded its read budget",
+      );
+    for (const id of ids)
+      discovery.followed(
+        id,
+        discovery.rosterAuthors(id),
+        metadataIds.includes(id),
+      );
     applyDiscovery(
-      events.filter(
-        (event) =>
-          event.kind === 39002 &&
-          ids.includes(tag(event, "d") ?? "") &&
-          discovery?.rosterSignedBy(event),
-      ),
-      { observedAt },
+      [
+        ...named.filter(
+          (event) =>
+            event.pubkey === transport?.relayAuthor &&
+            metadataIds.includes(tag(event, "d") ?? ""),
+        ),
+        ...rosters.filter(
+          (event) =>
+            ids.includes(tag(event, "d") ?? "") &&
+            discovery?.rosterSignedBy(event),
+        ),
+      ],
+      { observedAt, follow: false },
     );
   }
   /** The viewer's signed rosters among `batch`, at most DISCOVERY_CONFIRM_LIMIT
@@ -2940,12 +3092,23 @@ export function createChannelStore(
   }
   /** Of `ids`, those the writer's signed rosters do not list the viewer in.
    * Reads only: it confirms an omission before irreversible cleanup. A channel
-   * whose roster is held for metadata that may name another signer is never
-   * unlisted: the read would ask the wrong key. */
+   * whose signer isn't known, or is in transition, is first followed to its
+   * current signer (`settle`); one that stays so has no answer, and is never
+   * unlisted: a read would ask a key that may no longer sign its roster. */
   async function unlisted(ids: readonly string[], signal: AbortSignal) {
     if (disposed || options.cachedOnly || !discovery)
       throw new Error("Relay is unavailable");
-    const settled = ids.filter((id) => !discovery.holds(id));
+    await settle(
+      ids.filter((id) => discovery?.membership(id).status !== "settled"),
+      { signal, consistency: "strong", quiet: true },
+    );
+    const settled = ids.filter(
+      (id) =>
+        discovery?.membership(id).status === "settled" && !discovery.holds(id),
+    );
+    const signers = new Map(
+      settled.map((id) => [id, discovery?.membership(id).signer]),
+    );
     const listed = new Set<string>();
     for (
       let offset = 0;
@@ -2958,7 +3121,15 @@ export function createChannelStore(
         signal,
       ))
         listed.add(tag(event, "d") ?? "");
-    return settled.filter((id) => !listed.has(id));
+    // What a read omitted says nothing once its signer moved meanwhile.
+    return settled.filter((id) => {
+      const now = discovery?.membership(id);
+      return (
+        !listed.has(id) &&
+        now?.status === "settled" &&
+        now.signer === signers.get(id)
+      );
+    });
   }
   /** Apply roster authority as soon as it succeeds; names are a separate,
    * optional read and cannot delay revocation or overwrite newer live grants. */
@@ -3163,6 +3334,7 @@ export function createChannelStore(
             observedAt,
             scanObservations,
             listing: { events: members, ids },
+            follow: "retry",
           })
         )
           return;
@@ -3211,7 +3383,11 @@ export function createChannelStore(
             const id = tag(event, "d");
             if (id) complete.add(id);
           }
-          applyDiscovery(confirmations, { observedAt, scanObservations });
+          applyDiscovery(confirmations, {
+            observedAt,
+            scanObservations,
+            follow: "retry",
+          });
           if (disposed || generation !== epoch) return;
         }
         if (discovery.overflowRevision !== overflowRevision)
@@ -3589,6 +3765,7 @@ export function createChannelStore(
         // Exact-read omissions can deny access below.
         deferPreviewAccessRestored: true,
         observedAt,
+        follow: "retry",
       },
     );
     if (resumed.length) setList(list, true);
@@ -3597,6 +3774,8 @@ export function createChannelStore(
     for (const id of ids) {
       if (
         discovery.get(id)?.cached &&
+        // A saved roster the chain hasn't caught up with isn't omitted.
+        discovery.membership(id).status !== "transition" &&
         discovery.rosterVersions().get(id) === cachedRosters.get(id) &&
         !events.some(
           (event) =>
@@ -4448,7 +4627,7 @@ export function createChannelStore(
         "invalid-response",
         "Channel roster refresh exceeded its read budget",
       );
-    if (events.length) applyDiscovery(events, { observedAt });
+    if (events.length) applyDiscovery(events, { observedAt, follow: "retry" });
     const roster = events[0];
     return (
       !!roster &&
@@ -4845,6 +5024,15 @@ export function createChannelStore(
       ? { cachedOnly: true as const }
       : { refer: referChannel }),
     refreshRoster,
+    membership: (channelId: string) => discovery?.membership(channelId),
+    settleMembership: (
+      channelIds: readonly string[],
+      options?: ChannelReadOptions,
+    ) =>
+      settle(channelIds, {
+        ...(options?.signal ? { signal: options.signal } : {}),
+        ...(options?.consistency ? { consistency: options.consistency } : {}),
+      }),
     subscribeList: (listener: Listener, options?: { traffic?: boolean }) =>
       subscribe(listListeners, listener, options?.traffic === false),
     window: (channelId: string) =>

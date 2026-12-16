@@ -445,6 +445,25 @@ export interface ChannelQueries {
     channelId: string,
     options?: ChannelReadOptions,
   ): Promise<boolean>;
+  /** NIP-MA: who signs this channel's roster, and whether that answer is
+   * final. `settled`: the signer the chain of signed lists reached, from
+   * which membership may be read. `transition`: the relay's metadata names
+   * another authority, or a read to catch up on a signed handoff or upgrade
+   * is owed or failed, so membership is unknown. `unknown`: no metadata yet.
+   * Off NIP-MA it is always the relay, settled. Local evidence; never reads. */
+  membership?(channelId: string):
+    | Readonly<{
+        signer: string;
+        status: "settled" | "transition" | "unknown";
+      }>
+    | undefined;
+  /** NIP-MA: reads until each channel's `membership` is `settled`, or no
+   * further read moves it; check `membership` afterwards. Rejects when a read
+   * fails or is cancelled, which leaves the channel in transition. */
+  settleMembership?(
+    channelIds: readonly string[],
+    options?: ChannelReadOptions,
+  ): Promise<void>;
   /** Lists a Solo chat this device is creating, as `pending`, until the
    * relay's signed metadata and roster for it arrive. It has no history to
    * read meanwhile. Local display and intent only; never saved. */

@@ -178,15 +178,22 @@ describe("a channel's authority chain", () => {
       // chain; it only says this session is behind.
       state.accept(metadata(next, T + 30));
       expect(state.get(channel)?.membershipAuthority).toBe(first.pubkey);
-      expect(state.behind(channel)).toBe(true);
+      expect(state.membership(channel).status).toBe("transition");
       state.accept(list(next, T + 40));
       expect(state.get(channel)?.membershipAuthority).toBe(first.pubkey);
       // The outgoing authority's latest list is its handoff.
       expect(state.rosterSigners([channel])).toEqual([first.pubkey]);
-      state.takeMovedChains();
       state.accept(list(first, T + 20, next));
-      expect(state.takeMovedChains()).toEqual([channel]);
-      expect(state.behind(channel)).toBe(false);
+      // The handoff moved the chain, but the next authority's own list is
+      // still unread: the channel is in transition until a read asks for it.
+      expect(state.membership(channel)).toEqual({
+        signer: next.pubkey,
+        status: "transition",
+      });
+      // A read of `next`'s list and the metadata settles the channel, even
+      // with `next`'s own list set aside above.
+      state.followed(channel, [next.pubkey], true);
+      expect(state.membership(channel).status).toBe("settled");
       const latest = list(next, T + 40);
       state.accept(latest);
       expect(current(state)).toBe(latest.id);
@@ -194,20 +201,54 @@ describe("a channel's authority chain", () => {
     }
   });
 
+  it("restores the signer a saved list reached, whatever the saved metadata names and in either order", () => {
+    const saved = [list(first, T + 10), metadata(next, T + 30)];
+    for (const events of [saved, [...saved].reverse()]) {
+      const state = discovery();
+      for (const event of events) state.accept(event, true);
+      expect(state.get(channel)?.membershipAuthority).toBe(first.pubkey);
+      expect(state.membership(channel)).toEqual({
+        signer: first.pubkey,
+        status: "transition",
+      });
+      // Only a signed step moves it: B's list alone does not.
+      state.accept(list(next, T + 40));
+      expect(state.membership(channel).signer).toBe(first.pubkey);
+      state.accept(list(first, T + 20, next));
+      expect(state.membership(channel).signer).toBe(next.pubkey);
+    }
+  });
+
+  it("restores a saved relay list as the chain, though saved metadata names an authority since", () => {
+    const state = discovery();
+    state.accept(list(relay, T + 10, undefined, [creator, owner]), true);
+    state.accept(metadata(next, T + 30), true);
+    expect(state.membership(channel)).toEqual({
+      signer: relay.pubkey,
+      status: "transition",
+    });
+    expect(state.authorized(channel)).toBe(true);
+    // The upgrade's key, once it lists, is the authority (the spec's
+    // bootstrap rule: nothing was pinned).
+    state.accept(list(next, T + 40));
+    expect(state.membership(channel).signer).toBe(next.pubkey);
+  });
+
   it("follows an upgrade the metadata reports before its list arrives", () => {
     const state = discovery();
     state.accept(metadata());
     state.accept(list(relay, T + 10, undefined, [creator, owner]));
     state.accept(metadata(next, T + 30));
-    expect(state.behind(channel)).toBe(true);
-    // Reads ask who could have signed the upgrade.
+    expect(state.membership(channel).status).toBe("transition");
+    // Reads ask the authority the metadata names, and who could have signed
+    // the upgrade.
     expect(state.rosterSigners([channel]).sort()).toEqual(
-      [relay.pubkey, owner.pubkey, creator.pubkey].sort(),
+      [relay.pubkey, next.pubkey, owner.pubkey, creator.pubkey].sort(),
     );
     const upgrade = list(owner, T + 20, next);
     state.accept(upgrade);
     expect(current(state)).toBe(upgrade.id);
-    expect(state.behind(channel)).toBe(false);
+    expect(state.membership(channel).signer).toBe(next.pubkey);
     expect(state.rosterSigners([channel]).sort()).toEqual(
       [next.pubkey, owner.pubkey].sort(),
     );
@@ -219,7 +260,7 @@ describe("a channel's authority chain", () => {
     const held = list(relay, T + 10, undefined, [creator, owner]);
     state.accept(held);
     state.accept(metadata(next, T + 30));
-    expect(state.behind(channel)).toBe(true);
+    expect(state.membership(channel).status).toBe("transition");
     // The owner could have signed the upgrade, so reads ask for its lists,
     // but a list of its own that names no authority isn't one.
     const stray = list(owner, T + 20);

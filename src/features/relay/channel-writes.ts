@@ -528,20 +528,45 @@ export function createChannelWrites(
     const known = () =>
       channels.list().channels.find((item) => item.id === id) ??
       channels.get?.(id);
-    // Ask the authority discovery reached before the read. Right after a
-    // handoff, the next authority has no list yet, so the write asks for a
-    // retry until it publishes.
-    const signer = known()?.membershipAuthority ?? relayAuthor;
+    // NIP-MA: ask the signer discovery's chain reached, once the chain has
+    // caught up with what the relay says. While it hasn't, or nothing says who
+    // signs yet, membership is unknown: a pass or a refusal from the relay's
+    // list, or a stale authority's, would be a guess. Right after a handoff the
+    // next authority may have no list yet; the write asks for a retry until it
+    // publishes. A channel joins a batched read only with its settled signer.
+    const asked = writeSignal ? AbortSignal.any([signal, writeSignal]) : signal;
+    const settle = async () => {
+      await channels
+        .settleMembership?.([id], { signal: asked, consistency: "strong" })
+        .catch(() => {});
+      const answer = channels.membership?.(id);
+      if (answer?.status !== "settled")
+        throw new Error(
+          "Could not refresh channel membership. Retry to continue.",
+        );
+      return answer.signer;
+    };
+    // Already settled: no await, so the read joins its batch in the same turn.
+    const answer = channels.membership?.(id);
+    const signer = !channels.membership
+      ? (known()?.membershipAuthority ?? relayAuthor)
+      : answer?.status === "settled"
+        ? answer.signer
+        : await settle();
     // A write already spends its delivery deadline here. Start its fresh read
     // immediately so it cannot spend that deadline waiting for a prior read.
     const events = await (writeSignal
-      ? readRoster(
-          [id],
-          relayAuthor,
-          signer,
-          AbortSignal.any([signal, writeSignal]),
-        )
+      ? readRoster([id], relayAuthor, signer, asked)
       : strongRoster(id, relayAuthor, signer));
+    // The read applies what it returned: a handoff in it moves the signer.
+    if (
+      channels.membership &&
+      (channels.membership(id)?.status !== "settled" ||
+        channels.membership(id)?.signer !== signer)
+    )
+      throw new Error(
+        "Could not refresh channel membership. Retry to continue.",
+      );
     const channel = known();
     if (
       ![39000, 39002].every((kind) =>

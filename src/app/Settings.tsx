@@ -737,6 +737,7 @@ export function Settings({
   navigationPane = false,
   onDeparturePending,
   onUnsavedChange,
+  profileDiscards = 0,
   credentials = isTauri() ? savedCredentials : undefined,
 }: {
   agents?: Agents | undefined;
@@ -767,6 +768,8 @@ export function Settings({
   navigationPane?: boolean;
   onDeparturePending?: (pending: boolean) => void;
   onUnsavedChange?: (unsaved: boolean) => void;
+  /** Counts accepted discards; each one resets the Profile editor. */
+  profileDiscards?: number;
   /** Saved plugin credentials; only the desktop app has them. */
   credentials?: SavedCredentials | undefined;
 }) {
@@ -1715,7 +1718,7 @@ export function Settings({
         <div hidden={selected !== "profile"}>
           {visited.has("profile") && (
             <ProfileSettings
-              key={`${client.viewer}:${selectedCommunity?.id ?? "local"}`}
+              key={`${client.viewer}:${selectedCommunity?.id ?? "local"}:${profileDiscards}`}
               communities={communities}
               community={selectedCommunity}
               onUnsavedChange={onUnsavedChange}

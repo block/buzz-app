@@ -105,6 +105,8 @@ export function executionStorage(fallback: AgentStore): AgentStore {
 
 type Native = Readonly<{
   load(key?: string): Promise<Record<string, string>>;
+  /** The saved keys that start with `prefix`, read without the others. */
+  scan?(prefix: string): Promise<Record<string, string>>;
   set(key: string, value: string | null): Promise<void>;
   /** Saves `value` only if no file holds `key`, in one step; resolves with
    * what the file held when one did, else null. */
@@ -113,6 +115,7 @@ type Native = Readonly<{
 
 const native: Native = {
   load: (key) => invoke("app_agent_state_load", { key }),
+  scan: (prefix) => invoke("app_agent_state_load", { prefix }),
   set: async (key, value) => {
     await invoke("app_agent_state_set", { key, value });
   },
@@ -159,12 +162,13 @@ export async function loadAgentStorage(
       files.set,
       files.add,
       async (key) => (await files.load(key))[key] ?? null,
-      async (prefix) =>
-        Object.fromEntries(
-          Object.entries(await files.load()).filter(([key]) =>
-            key.startsWith(prefix),
-          ),
-        ),
+      files.scan ??
+        (async (prefix) =>
+          Object.fromEntries(
+            Object.entries(await files.load()).filter(([key]) =>
+              key.startsWith(prefix),
+            ),
+          )),
     );
     const moved: string[] = [];
     for (let index = 0; index < local.length; index++) {

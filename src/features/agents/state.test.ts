@@ -15,6 +15,9 @@ const files = (items: Record<string, string> = {}) => {
   return {
     saved,
     load: vi.fn(async () => Object.fromEntries(saved)),
+    scan: vi.fn(async (prefix: string) =>
+      Object.fromEntries([...saved].filter(([key]) => key.startsWith(prefix))),
+    ),
     set: vi.fn(async (key: string, value: string | null) => {
       if (value === null) saved.delete(key);
       else saved.set(key, value);
@@ -340,7 +343,9 @@ it("scans saved entries beyond the startup copy after its pending writes", async
   });
   expect(storage.get(`${prefix}other-window`)).toBeNull();
   expect(storage.keys()).not.toContain(`${prefix}other-window`);
-  native.load.mockRejectedValueOnce(new Error("Storage denied"));
+  // Only the start reads every key.
+  expect(native.load).toHaveBeenCalledTimes(1);
+  native.scan.mockRejectedValueOnce(new Error("Storage denied"));
   await expect(storage.scan(prefix)).rejects.toThrow("Storage denied");
 });
 

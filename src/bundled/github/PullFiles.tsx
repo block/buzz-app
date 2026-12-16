@@ -407,10 +407,12 @@ export function PullFiles({
   // Files wait for their Viewed status, so a viewed one never opens first.
   const waitingForViews = !!gh && !!id && hasFiles && viewed === undefined;
   const shown = waitingForViews ? undefined : parts;
-  const [targetIndex, setTargetIndex] = useState<number>();
+  const [targetMatch, setTargetMatch] = useState<number | "missing">();
+  const focusRef = useRef({ focusTarget, onTargetFocused });
+  focusRef.current = { focusTarget, onTargetFocused };
   useEffect(() => {
     if (!shown || !targetFileHash) {
-      setTargetIndex(undefined);
+      setTargetMatch(undefined);
       return;
     }
     let live = true;
@@ -422,16 +424,23 @@ export function PullFiles({
       (hashes) => {
         if (!live) return;
         const index = hashes.indexOf(targetFileHash);
-        setTargetIndex(index >= 0 ? index : undefined);
+        if (index >= 0) {
+          setTargetMatch(index);
+        } else {
+          setTargetMatch("missing");
+          if (focusRef.current.focusTarget)
+            focusRef.current.onTargetFocused?.();
+        }
       },
       () => {
-        if (live) setTargetIndex(undefined);
+        if (live) setTargetMatch(undefined);
       },
     );
     return () => {
       live = false;
     };
   }, [shown, targetFileHash]);
+  const targetIndex = typeof targetMatch === "number" ? targetMatch : undefined;
   const selectedLines = useMemo(
     () => toSelectedLines(targetLines),
     [targetLines],
@@ -495,6 +504,21 @@ export function PullFiles({
                 >
                   Retry
                 </Button>
+              </div>
+            )}
+            {targetMatch === "missing" && (
+              <div className={styles.fileViewNotice}>
+                <span role="status">Linked file not in this diff.</span>
+                {filesUrl && (
+                  <a
+                    className={styles.external}
+                    href={filesUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Open on GitHub <ArrowSquareOutIcon size={14} />
+                  </a>
+                )}
               </div>
             )}
             <div ref={list} className={styles.files}>

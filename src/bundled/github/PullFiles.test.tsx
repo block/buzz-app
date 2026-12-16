@@ -248,3 +248,28 @@ diff --git a/b.ts b/b.ts
     Element.prototype.scrollIntoView = originalScrollIntoView;
   }
 });
+
+it("shows a notice with the external link when targetFileHash is not in the diff", async () => {
+  const patch = `diff --git a/a.ts b/a.ts
+--- a/a.ts
++++ b/a.ts
+@@ -1 +1 @@
+-const a = 1;
++const a = 2;
+`;
+  const missingHash = await diffFileHash("removed.ts");
+  const filesUrl = `https://github.com/example-org/sample/pull/1/files#diff-${missingHash}R10`;
+  render(
+    <PullFiles
+      url="https://github.com/example-org/sample/pull/1"
+      pull={{ repository: "example-org/sample", base: "a", head: "b" }}
+      diff={async () => patch}
+      filesUrl={filesUrl}
+      targetFileHash={missingHash}
+    />,
+  );
+  expect(await screen.findByText("Linked file not in this diff.")).toBeTruthy();
+  expect(
+    screen.getByRole("link", { name: "Open on GitHub" }).getAttribute("href"),
+  ).toBe(filesUrl);
+});

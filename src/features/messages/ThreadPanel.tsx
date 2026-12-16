@@ -1155,7 +1155,6 @@ function ThreadMessages({
       setExpandedActivity((current) => new Set([...current, ...group]));
   }, [tree, navigation?.signal]);
   const olderDemand = useRef(false);
-  const olderAnchorAncestors = useRef<readonly string[]>([]);
   // The latest message, when it is details that drew themselves expanded.
   const autoOpened = useRef<string | undefined>(undefined);
   const latestId = useRef<string | undefined>(undefined);
@@ -2047,7 +2046,6 @@ function ThreadMessages({
     if (openLatest) {
       positionedLatestRequest.current = latestRequest;
       restSheet();
-      controller.clearOlderPageAnchor();
       setNewMessageCount(0);
       controller.followLatest();
       if (!routePending) controller.markLanded();
@@ -2111,20 +2109,6 @@ function ThreadMessages({
       }
       if (!routePending) controller.markLanded();
       return;
-    }
-    const pendingOlder = controller.olderPageAnchor;
-    if (pendingOlder) {
-      const added = pendingOlder.id
-        ? tree
-            .ancestors(pendingOlder.id)
-            .filter((id) => !olderAnchorAncestors.current.includes(id))
-        : [];
-      if (
-        added.every((id) => expanded.has(id)) &&
-        snapshot.status !== "loading"
-      ) {
-        controller.restoreOlderPageAnchor();
-      }
     }
     // Initial positioning waits for the first page; subsequent live changes
     // follow only while the reader is at the bottom.
@@ -2597,24 +2581,6 @@ function ThreadMessages({
         : plainText(selectedParent?.content ?? ""),
     [selectedParent?.diff, selectedParent?.content],
   );
-  const captureOlderAnchor = (following = false) => {
-    controller.captureOlderPageAnchor(following);
-    const id = controller.olderPageAnchor?.id;
-    olderAnchorAncestors.current = id ? tree.ancestors(id) : [];
-  };
-  // A page read for a missing parent lands with no gesture: hold the reader's
-  // place through it as through a page scrolled for, still following. Every
-  // commit may have used the anchor or moved its row. An exact reveal still
-  // underway holds its own target, and positioning waits for it to finish.
-  useLayoutEffect(() => {
-    if (
-      snapshot.seeking &&
-      !controller.olderPageAnchor &&
-      controller.positioned &&
-      !(revealSignal && revealed.current !== revealSignal)
-    )
-      captureOlderAnchor(true);
-  });
   const loadOlder = () => {
     const element = scroller.current;
     if (
@@ -2627,7 +2593,6 @@ function ThreadMessages({
     )
       return;
     olderDemand.current = false;
-    captureOlderAnchor(false);
     void view.loadMore();
   };
   const selectionNotice =
@@ -2687,17 +2652,11 @@ function ThreadMessages({
     const element = scroller.current;
     if (!element) return;
     const fill = () => {
-      if (
-        filled.current === messageId ||
-        controller.olderPageAnchor ||
-        !element.clientHeight
-      )
-        return false;
+      if (filled.current === messageId || !element.clientHeight) return false;
       measuredFill.current = [snapshot.root, snapshot.replies];
       if (element.scrollHeight - element.clientHeight >= element.clientHeight)
         return false;
       filled.current = messageId;
-      captureOlderAnchor(true);
       void view.loadMore();
       return true;
     };
@@ -2721,7 +2680,6 @@ function ThreadMessages({
         snapshot.status === "error" ||
         snapshot.recovering) &&
       !positioning &&
-      !controller.olderPageAnchor &&
       (!composerExpected || composerRoot)
     )
       reveal.ready();
@@ -2768,7 +2726,6 @@ function ThreadMessages({
     if (document.activeElement === retryButton.current)
       retryFocused.current = true;
     if (showOlderPageStatus) {
-      captureOlderAnchor(false);
       void view.loadMore();
     } else void view.refresh();
   };

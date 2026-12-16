@@ -20,10 +20,8 @@ export type ScrollTransitionInput = Readonly<{
   total: number;
   activeInput: boolean;
   deferCorrection: boolean;
-  /** True when a new reply arrived, content/tail grew, or viewport shrank while following. */
-  followAdvance: boolean;
-  /** True when offscreen overscan rows above the viewport mounted while following. */
-  compensateAbove?: boolean | undefined;
+  /** Distance from the bottom the reader last chose while following (0 when pinned). */
+  followGap: number;
   /** Absolute scroll offset (in current shifted coordinates) placing the landmark at its desired top. */
   desiredLandmark: number;
   unread?: UnreadLineGeometry | undefined;
@@ -33,6 +31,8 @@ export type ScrollTransitionResult = Readonly<{
   target: number;
   shift: number;
   mode: ThreadScrollMode;
+  /** True when following snapped to the bottom on this transition. */
+  snapped: boolean;
 }>;
 
 /**
@@ -85,10 +85,13 @@ export function solveScrollTransition(
     mode = "following";
   }
 
+  const followAdvance =
+    mode === "following" &&
+    (mode !== g.mode || g.legalMax - g.desiredLandmark > g.followGap + 1);
+
   let shift = g.scrollShift;
   const trackAnchor =
-    mode === "reading" ||
-    (mode === "following" && !g.followAdvance && !!g.compensateAbove);
+    mode === "reading" || (mode === "following" && !followAdvance);
   let target = trackAnchor ? g.desiredLandmark : top;
 
   // Compare clamp bounds in natural (unshifted) coordinates so a deferred
@@ -97,7 +100,7 @@ export function solveScrollTransition(
   const naturalMax = g.legalMax + g.extentChange + shift;
 
   if (
-    mode === "reading" &&
+    trackAnchor &&
     g.activeInput &&
     g.deferCorrection &&
     naturalTarget >= 0 &&
@@ -109,7 +112,7 @@ export function solveScrollTransition(
 
   if (
     !g.activeInput ||
-    mode !== "reading" ||
+    !trackAnchor ||
     naturalTarget < 0 ||
     naturalTarget > naturalMax + 0.5 ||
     nearShiftEdge(shift, Math.max(0, target), g.origin, g.total)
@@ -118,15 +121,13 @@ export function solveScrollTransition(
     shift = 0;
   }
 
-  // While following, snap to bottom only when new content/growth arrived,
-  // when promoting into following, or when releasing a deferred shift. A reader
-  // who nudged 1–79 px above the bottom stays put across idle/no-op updates.
-  if (
-    mode === "following" &&
-    (g.followAdvance || mode !== g.mode || g.scrollShift !== 0)
-  ) {
+  // While following, snap to bottom when a layout change pushes the bottom
+  // further away than the reader's chosen followGap (+1px rounding margin) or
+  // when promoting into following. Above-reader growth holds desiredLandmark,
+  // and idle commits keep 1–79 px upward nudges put.
+  if (followAdvance) {
     target = g.legalMax + g.scrollShift;
   }
 
-  return { target, shift, mode };
+  return { target, shift, mode, snapped: followAdvance };
 }

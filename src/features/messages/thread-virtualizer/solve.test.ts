@@ -18,18 +18,18 @@ const baseInput = (
   total: 4500,
   activeInput: false,
   deferCorrection: true,
-  followAdvance: false,
+  followGap: 0,
   desiredLandmark: 1000,
   ...overrides,
 });
 
 describe("solveScrollTransition", () => {
-  it("snaps to bottom in following mode on growth or shift release, and stays put on no-op updates", () => {
+  it("snaps to bottom in following mode when bottom moves past followGap + 1, and stays put when parked 1–79px up", () => {
     expect(
       solveScrollTransition(
         baseInput({
           mode: "following",
-          followAdvance: true,
+          followGap: 0,
           physicalReadback: 3800,
           legalMax: 4200,
           scrollShift: 150,
@@ -40,14 +40,15 @@ describe("solveScrollTransition", () => {
       mode: "following",
       shift: 0,
       target: 4350,
+      snapped: true,
     });
 
-    // Nudged 50px above bottom with no growth: stay in following at desiredLandmark.
+    // Parked 50px above bottom with no growth: stay in following at desiredLandmark.
     expect(
       solveScrollTransition(
         baseInput({
           mode: "following",
-          followAdvance: false,
+          followGap: 50,
           physicalReadback: 3750,
           legalMax: 3800,
           scrollShift: 0,
@@ -58,6 +59,107 @@ describe("solveScrollTransition", () => {
       mode: "following",
       shift: 0,
       target: 3750,
+      snapped: false,
+    });
+
+    // Cumulative slow growth stays still below +1px and snaps once it passes +1px.
+    expect(
+      solveScrollTransition(
+        baseInput({
+          mode: "following",
+          followGap: 0,
+          physicalReadback: 3800,
+          legalMax: 3800.8,
+          desiredLandmark: 3800,
+        }),
+      ),
+    ).toEqual({
+      mode: "following",
+      shift: 0,
+      target: 3800,
+      snapped: false,
+    });
+    expect(
+      solveScrollTransition(
+        baseInput({
+          mode: "following",
+          followGap: 0,
+          physicalReadback: 3800,
+          legalMax: 3801.2,
+          desiredLandmark: 3800,
+        }),
+      ),
+    ).toEqual({
+      mode: "following",
+      shift: 0,
+      target: 3801.2,
+      snapped: true,
+    });
+  });
+
+  it("holds a following reader's place on growth above them (including rounding noise and mid-load scrollShift)", () => {
+    // Older page prepends +4000px above a following reader parked 40px up, with 0.6px rounding noise:
+    // legalMax - desiredLandmark = 40.6 <= followGap + 1 (41), so hold desiredLandmark and stay following.
+    expect(
+      solveScrollTransition(
+        baseInput({
+          mode: "following",
+          followGap: 40,
+          physicalReadback: 0,
+          legalMax: 4040,
+          origin: 0,
+          total: 4640,
+          desiredLandmark: 3999.4,
+        }),
+      ),
+    ).toEqual({
+      mode: "following",
+      shift: 0,
+      target: 3999.4,
+      snapped: false,
+    });
+
+    // Mid-gesture prepend above a following reader defers into scrollShift without jumping to bottom.
+    expect(
+      solveScrollTransition(
+        baseInput({
+          mode: "following",
+          activeInput: true,
+          followGap: 40,
+          physicalReadback: 200,
+          legalMax: 4240,
+          origin: 0,
+          total: 4840,
+          desiredLandmark: 4200,
+        }),
+      ),
+    ).toEqual({
+      mode: "following",
+      shift: 4000,
+      target: 200,
+      snapped: false,
+    });
+
+    // Once input settles, flush pending scrollShift to the held offset rather than snapping to legalMax.
+    expect(
+      solveScrollTransition(
+        baseInput({
+          mode: "following",
+          activeInput: false,
+          followGap: 40,
+          physicalReadback: 200,
+          legalMax: 240,
+          scrollShift: 4000,
+          origin: 0,
+          total: 4840,
+          desiredLandmark: 200,
+        }),
+      ),
+    ).toEqual({
+      mode: "following",
+      shift: 0,
+      target: 4200,
+      snapped: false,
     });
   });
 
@@ -76,6 +178,7 @@ describe("solveScrollTransition", () => {
       mode: "reading",
       shift: 0,
       target: 3500,
+      snapped: false,
     });
 
     // Even during active input when shrinking clamps naturalTarget past naturalMax.
@@ -94,6 +197,7 @@ describe("solveScrollTransition", () => {
       mode: "reading",
       shift: 0,
       target: 3450,
+      snapped: false,
     });
   });
 
@@ -113,6 +217,7 @@ describe("solveScrollTransition", () => {
       mode: "reading",
       shift: 500,
       target: 1200,
+      snapped: false,
     });
 
     // Negative measurement delta under a positive deferred shift stays valid in natural coordinates.
@@ -134,6 +239,7 @@ describe("solveScrollTransition", () => {
       mode: "reading",
       shift: 1900,
       target: 400,
+      snapped: false,
     });
 
     // When naturalTarget < 0, flush shift immediately.
@@ -155,6 +261,7 @@ describe("solveScrollTransition", () => {
       mode: "reading",
       shift: 0,
       target: -50,
+      snapped: false,
     });
   });
 
@@ -174,6 +281,7 @@ describe("solveScrollTransition", () => {
       mode: "reading",
       shift: 0,
       target: 1300,
+      snapped: false,
     });
 
     // deferCorrection === false (e.g. active wheel glide) does not defer and flushes existing shift.
@@ -192,6 +300,7 @@ describe("solveScrollTransition", () => {
       mode: "reading",
       shift: 0,
       target: 1250,
+      snapped: false,
     });
 
     // Within 96px of top edge (origin=100, top=196 => top - origin === 96): flushes shift.
@@ -214,6 +323,7 @@ describe("solveScrollTransition", () => {
       mode: "reading",
       shift: 0,
       target: 396,
+      snapped: false,
     });
 
     // Total shrinking below active positive shift also triggers edge flush.
@@ -244,6 +354,7 @@ describe("solveScrollTransition", () => {
       mode: "reading",
       shift: 0,
       target: 80,
+      snapped: false,
     });
 
     // When all unread replies are measured and fit to the bottom, promote reading -> following.

@@ -89,11 +89,8 @@ export function firstReadingRow(pane: HTMLElement): HTMLElement | undefined {
       continue;
     }
     firstVisible ??= row;
-    // A partially scrolled root can share the viewport with an orphan. The
-    // reply is what moves when an older page supplies its missing parent.
-    if (!pane.scrollTop || row.closest("[data-owner]")) return row;
+    if (row.closest("[data-owner]")) return row;
   }
-  if (firstVisible) return firstVisible;
   for (const node of pane.querySelectorAll<HTMLElement>("[data-owner]")) {
     const rect = node.getBoundingClientRect();
     if (
@@ -105,6 +102,7 @@ export function firstReadingRow(pane: HTMLElement): HTMLElement | undefined {
       return node;
     }
   }
+  if (firstVisible) return firstVisible;
   return firstBelow;
 }
 

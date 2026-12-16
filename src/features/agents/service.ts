@@ -3289,12 +3289,14 @@ export class AgentsService extends Service implements Agents {
         if (typeof options?.current !== "function")
           throw new Error("A guarded wake needs a current predicate");
         if (options.signal !== undefined) AbortSignal.any([options.signal]);
-        const custodyGeneration = runnersOf(this).custodyGeneration(recipient);
+        const runners = runnersOf(this);
+        const custodyGeneration = runners.custodyGeneration(recipient);
         const address = Object.freeze({ ...wake });
         const trigger = this.pluginWake(address, { plugin: owner.id });
         return this.messageOutbox.wake(operation, id, {
           recipient,
           wake: address,
+          holdClaim: () => runners.holdWakeClaim(),
           check,
           run: (route) =>
             this.guardedWake(recipient, trigger, {

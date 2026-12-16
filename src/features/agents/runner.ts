@@ -472,6 +472,8 @@ const summary = (
 type Runner = {
   /** Whether recovery began before this agent's harness was available. */
   recoveringHarness: boolean;
+  /** When a harness delayed during restart could first hear live events. */
+  recoveredHarnessAt?: number;
   /** Its membership's key. */
   readonly key: AgentKey;
   /** The agent there, as custody signs and reads in that community. */
@@ -927,6 +929,7 @@ export class AgentRunners {
   private batchingCheckpoints = false;
   private heardCheckpointDirty = false;
   private checkpointFlushQueued = false;
+  private readonly checkpointWrites = new Set<Promise<void>>();
   /** Recent positions of live-covered watches, kept in memory until a restart
    * needs to replay a late event from before their normal checkpoints. */
   private readonly restartCoverage = new Map<string, Checkpoint>();
@@ -1001,6 +1004,7 @@ export class AgentRunners {
   private workingNow = false;
   private startHolds = 0;
   private restartHeld = false;
+  private pendingWakeClaims = 0;
   private readonly workingListeners = new Set<() => void>();
   constructor(private readonly host: RunnerHost) {
     this.startupRecovery = host.startupRecovery;
@@ -1014,15 +1018,26 @@ export class AgentRunners {
   }
   /** Work already admitted, including live jobs waiting behind catch-up. */
   hasPendingWork() {
-    return [...this.runners.values()].some(
-      (runner) =>
-        hasWork(runner) ||
-        runner.classifying > 0 ||
-        runner.later.length > 0 ||
-        runner.waiting.size > 0 ||
-        runner.queues.mention.length > 0 ||
-        runner.queues.watch.length > 0,
+    return (
+      this.pendingWakeClaims > 0 ||
+      [...this.runners.values()].some(
+        (runner) =>
+          hasWork(runner) ||
+          runner.classifying > 0 ||
+          runner.later.length > 0 ||
+          runner.waiting.size > 0 ||
+          runner.queues.mention.length > 0 ||
+          runner.queues.watch.length > 0,
+      )
     );
+  }
+  /** An admitted wake can leave a durable claim even before its turn queues. */
+  holdWakeClaim() {
+    if (this.restartHeld) return null;
+    this.pendingWakeClaims++;
+    return () => {
+      this.pendingWakeClaims--;
+    };
   }
   /** Pauses starts during an install while new work can still queue. */
   holdStarts() {
@@ -1051,9 +1066,14 @@ export class AgentRunners {
       this.liveSince = new WeakMap();
       for (const runner of this.runners.values()) this.admit(runner);
       this.catchUp(false);
+      if (this.heardCheckpointDirty) this.saveCheckpoints();
       releaseStarts();
     };
     try {
+      // The storage baseline can include optimistic changes from these writes.
+      for (const result of await Promise.allSettled(this.checkpointWrites)) {
+        if (result.status === "rejected") throw result.reason;
+      }
       for (const [key, { read: _, ...recent }] of this.restartCoverage) {
         const checkpoint = this.checkpoints[key];
         if (
@@ -1238,7 +1258,11 @@ export class AgentRunners {
         if (!this.host.ready(identity.key)) runner.changed = true;
         this.endRuns(runner);
         runner.type = type;
-        if (type?.run) runner.recoveringHarness = false;
+        if (type?.run && runner.recoveringHarness) {
+          if (this.startupRecovery === "restart")
+            runner.recoveredHarnessAt = seconds();
+          runner.recoveringHarness = false;
+        }
         void this.drain(runner);
       }
     }
@@ -2392,6 +2416,10 @@ export class AgentRunners {
           catching([]);
           continue;
         }
+        const listeningSince = Math.max(
+          since,
+          runner.recoveredHarnessAt ?? since,
+        );
         const attention = mentions ? undefined : agent.attention;
         if (
           pass &&
@@ -2404,7 +2432,7 @@ export class AgentRunners {
           const channels = live ?? new Map<string, number>();
           // Read up to the connect, and to when live began to cover it.
           const due = (stream: Stream) =>
-            Math.max(since, coveredSince(stream, channels) ?? since);
+            Math.max(listeningSince, coveredSince(stream, channels) ?? since);
           // How far it was read: one read with an overlap keeps its
           // checkpoint behind that.
           const through = (stream: Stream) => {
@@ -2449,7 +2477,7 @@ export class AgentRunners {
             (stream) =>
               Math.max(
                 now - CATCH_UP_POLL_LAG,
-                behind.includes(stream) ? due(stream) : since,
+                behind.includes(stream) ? due(stream) : listeningSince,
               ),
             overlapOf(channels),
           );
@@ -2474,8 +2502,8 @@ export class AgentRunners {
           // otherwise keep it from being read.
           (stream) =>
             coveredSince(stream, channels) === undefined
-              ? Math.max(since, now - CATCH_UP_POLL_LAG)
-              : since,
+              ? Math.max(listeningSince, now - CATCH_UP_POLL_LAG)
+              : listeningSince,
           overlapOf(channels),
         );
       }
@@ -3234,9 +3262,14 @@ export class AgentRunners {
    * starts from the last saved one again, which `seen` dedupes until a
    * restart, and each stream's saved `heard` after one. */
   private saveCheckpoints() {
-    void this.writeCheckpoints().catch((error) =>
-      console.warn("Agent catch-up progress was not saved", error),
-    );
+    if (this.restartHeld) return;
+    const write = this.writeCheckpoints();
+    this.checkpointWrites.add(write);
+    void write
+      .catch((error) =>
+        console.warn("Agent catch-up progress was not saved", error),
+      )
+      .finally(() => this.checkpointWrites.delete(write));
   }
   private async writeCheckpoints() {
     this.heardCheckpointDirty = false;

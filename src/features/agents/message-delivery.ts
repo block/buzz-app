@@ -124,6 +124,7 @@ const operationKey = (
 type WakeDelivery = Readonly<{
   recipient: AgentKey;
   wake: AgentWake;
+  holdClaim(): (() => void) | null;
   run(route: MessageRoute): Promise<GuardedWakeOutcome>;
   check(): void;
 }>;
@@ -136,6 +137,15 @@ function sameWake(route: MessageRoute, { recipient, wake }: WakeDelivery) {
     wake.root === thread &&
     wake.topLevel === (thread ? undefined : true)
   );
+}
+
+function checkWake(
+  row: MessageDeliveryRow | undefined,
+  delivery: WakeDelivery,
+) {
+  delivery.check();
+  if (row && !sameWake(row.route, delivery))
+    throw new Error("Wake does not match the queued message");
 }
 
 const canClaimWake = ({ status, wakeStatus }: AgentMessageReceipt) =>
@@ -321,11 +331,8 @@ export class AgentMessageOutbox {
   ) {
     const claim = crypto.randomUUID();
     const row = await messageJournal().change(key, (existing) => {
-      delivery.check();
-      if (!existing) return;
-      if (!sameWake(existing.route, delivery))
-        throw new Error("Wake does not match the queued message");
-      if (!canClaimWake(existing.receipt)) return existing;
+      checkWake(existing, delivery);
+      if (!existing || !canClaimWake(existing.receipt)) return existing;
       // A crash after this write may hide the only wake's outcome.
       return {
         ...existing,
@@ -342,22 +349,32 @@ export class AgentMessageOutbox {
     delivery: WakeDelivery,
   ): Promise<Readonly<{ status: WakeStatus }>> {
     const key = operationKey(operation, id);
-    const { row, claim } = await this.claimWake(key, delivery);
-    if (row?.wakeClaim !== claim)
+    const release = delivery.holdClaim();
+    if (!release) {
+      const row = await messageJournal().get(key);
+      checkWake(row, delivery);
       return { status: row?.receipt.wakeStatus ?? "unknown" };
-    const outcome = await delivery
-      .run(row.route)
-      .catch(() => ({ status: "unknown" as const }));
-    if (outcome.status === "unknown") return outcome;
-    await messageJournal().change(key, (current) => {
-      if (current?.wakeClaim !== claim) return current;
-      const { wakeClaim, ...completed } = current;
-      return {
-        ...completed,
-        receipt: { ...current.receipt, wakeStatus: outcome.status },
-      };
-    });
-    return outcome;
+    }
+    try {
+      const { row, claim } = await this.claimWake(key, delivery);
+      if (row?.wakeClaim !== claim)
+        return { status: row?.receipt.wakeStatus ?? "unknown" };
+      const outcome = await delivery
+        .run(row.route)
+        .catch(() => ({ status: "unknown" as const }));
+      if (outcome.status === "unknown") return outcome;
+      await messageJournal().change(key, (current) => {
+        if (current?.wakeClaim !== claim) return current;
+        const { wakeClaim, ...completed } = current;
+        return {
+          ...completed,
+          receipt: { ...current.receipt, wakeStatus: outcome.status },
+        };
+      });
+      return outcome;
+    } finally {
+      release();
+    }
   }
 
   async drain(partition: string, signal: AbortSignal) {

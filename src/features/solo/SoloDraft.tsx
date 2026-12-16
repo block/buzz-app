@@ -899,11 +899,14 @@ function SoloDraftEditor({
                   !writeView(scope, `${draftKey}:new-draft:agents`, pill)
                 )
                   missing.push("agents");
+                // The New chat composer reuses this store, so it takes the
+                // composer's saved place and keeps the files across a restart.
                 attachmentDraft(
                   session,
                   `${scope}:${draftKey}:new-draft`,
                   channelId,
                   true,
+                  [scope, `${draftKey}:new-draft:files`],
                 ).adopt(attached);
                 for (const chat of open()) chat.restored();
               }

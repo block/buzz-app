@@ -534,6 +534,40 @@ it("a refused start gives its prompt, files and settings back to a blank New cha
   );
   expect(uploadForNewChat).toHaveBeenCalledOnce();
 });
+it("a start refused before New chat reopens saves its files with the draft", async () => {
+  const test = setup(),
+    onStarted = vi.fn(),
+    onFailed = vi.fn(),
+    user = userEvent.setup();
+  const uploadForNewChat = vi.fn(async () => notes);
+  Object.assign(test.session, { attachments: { uploadForNewChat } });
+  const refuse = refusedStart(test);
+  writeView("test", "solo:new-draft", taggedDraft("Audit the onboarding flow"));
+  const view = () => (
+    <SoloDraft
+      session={test.session}
+      scope="test"
+      onStarted={onStarted}
+      onFailed={onFailed}
+    />
+  );
+  const first = render(view());
+  await user.upload(
+    screen.getByLabelText("Choose attachments"),
+    new File(["notes"], "notes.txt", { type: "text/plain" }),
+  );
+  await waitFor(() => expect(uploadForNewChat).toHaveBeenCalledOnce());
+  await user.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() => expect(onStarted).toHaveBeenCalledOnce());
+  first.unmount();
+  // The relay refuses while no New chat composer is open.
+  await refuse();
+  await waitFor(() => expect(onFailed).toHaveBeenCalledOnce());
+  // The upload's reference is saved, so an app restart keeps it.
+  expect(readView("test", "solo:new-draft:files", null)).toEqual([notes]);
+  render(view());
+  expect(screen.getByRole("button", { name: "Remove notes.txt" })).toBeTruthy();
+});
 /** The next start the relay refuses once `refuse` is called. */
 function refusedStart(test: ReturnType<typeof setup>) {
   let refuse = () => {};

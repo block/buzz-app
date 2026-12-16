@@ -429,21 +429,6 @@
   row-gap: calc(var(--space-section-gap) + var(--space-5));
 }
 
-.pluginPageContent
-  .pluginCategories
-  [class~="buzz-content-header"][data-inline]:has(
-    > [class~="buzz-content-header-actions"]
-  ) {
-  align-items: center;
-}
-
-.pluginPageContent
-  .pluginCategories
-  [class~="buzz-content-header"][data-inline] {
-  margin-block-end: var(--space-2);
-  padding-inline: 0;
-}
-
 .pluginCategories [data-layout="rows"],
 .pluginCategories [data-layout="plain"] {
   position: relative;

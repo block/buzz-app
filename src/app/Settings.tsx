@@ -1926,10 +1926,16 @@ export function Settings({
     );
     const header =
       parent && group.label ? (
-        <InlineHeader level={4} id={heading} title={group.label} />
+        <InlineHeader
+          flush={pluginsPage}
+          level={4}
+          id={heading}
+          title={group.label}
+        />
       ) : (
         group.label && (
           <InlineHeader
+            flush={pluginsPage}
             size="large"
             id={heading}
             actions={updates && updateControls}

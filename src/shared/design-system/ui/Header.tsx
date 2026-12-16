@@ -21,11 +21,13 @@ export function Header({ level = 2, ...props }: HeaderProps) {
   return <ContentHeader {...props} level={level} />;
 }
 
-export function InlineHeader({
-  level = 3,
-  size,
-  ...props
-}: HeaderProps & { size?: "large" | undefined }) {
+type InlineHeaderProps = HeaderProps & {
+  size?: "large" | undefined;
+  /** Align with unindented rows and center actions beside the title. */
+  flush?: boolean;
+};
+
+export function InlineHeader({ level = 3, size, ...props }: InlineHeaderProps) {
   return <ContentHeader {...props} level={level} inline size={size} />;
 }
 
@@ -39,16 +41,18 @@ function ContentHeader({
   id,
   level = 2,
   inline = false,
+  flush,
   size,
   ref,
   tabIndex,
-}: HeaderProps & { inline?: boolean; size?: "large" | undefined }) {
+}: InlineHeaderProps & { inline?: boolean }) {
   const Heading = `h${level}` as "h1" | "h2" | "h3" | "h4";
   return (
     <div
       data-buzz-ui=""
       className="buzz-content-header"
       data-inline={inline || undefined}
+      data-flush={flush || undefined}
       data-size={size}
       data-align={align === "start" ? undefined : align}
     >

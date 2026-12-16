@@ -191,6 +191,11 @@ function subscribeDocumentActive(listener: () => void) {
   };
 }
 const TIMELINE_PLACE = "timeline";
+// Rows Virtua keeps mounted beyond the viewport, in pixels. A visit first
+// mounts only Virtua's default margin, so opening a conversation renders the
+// rows in view; the scroll buffer follows once the main thread is idle.
+const OPEN_BUFFER_PX = 200;
+const SCROLL_BUFFER_PX = 1600;
 /** Run `callback` once the main thread is idle: within 500ms, or after 50ms
  * without idle callbacks. Returns a cancel. */
 function afterIdle(callback: () => void) {
@@ -1147,6 +1152,10 @@ function Timeline({
     setReserveHistorySpace(true);
   const handle = useRef<VirtualizerHandle>(null);
   const [size, setSize] = useState({ width: 0, height: 0, edgeHeight: 0 });
+  // Each visit remounts this view, so rapid switching never mounts the buffer
+  // of a conversation it has already left.
+  const [buffered, setBuffered] = useState(false);
+  useEffect(() => afterIdle(() => setBuffered(true)), []);
   const width = size.width;
   const latest = useRef({ signature, width, edgeHeight: size.edgeHeight });
   latest.current = { signature, width, edgeHeight: size.edgeHeight };
@@ -2974,7 +2983,7 @@ function Timeline({
           // Before Virtua measures its viewport there is no reading position
           // to preserve; shifting then can freeze its initial empty range.
           shift={prepend && !!handle.current?.viewportSize}
-          bufferSize={1600}
+          bufferSize={buffered ? SCROLL_BUFFER_PX : OPEN_BUFFER_PX}
           // Reflow must not evict the focused control or a pinned row.
           keepMounted={keptIndices}
           onResize={() => {

@@ -253,3 +253,59 @@ it("selects the newest visible message while gutter titles are collapsed and inc
   expect(selectNewestMessage(history)).toBe(true);
   expect(selectedMessage()?.row.id).toBe(h.last.id);
 });
+
+it("opens with the rows in view and mounts the scroll buffer once idle", async () => {
+  const idle: (() => void)[] = [];
+  vi.stubGlobal("requestIdleCallback", (callback: () => void) =>
+    idle.push(callback),
+  );
+  vi.stubGlobal("cancelIdleCallback", (id: number) => {
+    idle[id - 1] = () => {};
+  });
+  let live: LiveCallbacks | undefined;
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const owner = createRelaySession(
+    {
+      ...wire.transport,
+      subscribe(callbacks) {
+        live = callbacks;
+        return { update() {}, retry() {}, dispose() {} };
+      },
+    },
+    { outboxStorage: { load: () => [], save() {} } },
+  );
+  owners.push(owner);
+  owner.session.channels.ensure("c");
+  const events = Array.from({ length: 60 }, (_, i) =>
+    message(other, "c", `Message ${i}`, i + 1),
+  );
+  live?.receive([roster(relay, "c", [viewer.pubkey], 1), ...events]);
+  completeHeads(wire, relay, events);
+  await flush();
+  render(
+    <ToastProvider>
+      <ChannelTimeline
+        channelId="c"
+        scope="viewer"
+        queries={owner.session}
+        window={owner.session.channels.window("c")}
+        onOpenLink={() => false}
+      />
+    </ToastProvider>,
+  );
+  const mounted = () =>
+    document.querySelectorAll("li [data-message-id]").length;
+  // Measure the viewport, then the rows it mounted, before the thread idles.
+  for (let i = 0; i < 3; i++) {
+    await act(() => new Promise((resolve) => setTimeout(resolve, 5)));
+    resizeVirtualizer(600);
+  }
+  const opened = mounted();
+  expect(opened).toBeGreaterThan(0);
+
+  act(() => {
+    for (const callback of idle.splice(0)) callback();
+  });
+  resizeVirtualizer(600);
+  expect(mounted()).toBeGreaterThan(opened * 2);
+});

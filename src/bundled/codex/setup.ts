@@ -9,7 +9,6 @@ import {
   type HostRequest,
   type HostResponse,
 } from "../../features/host/service";
-import { withRoom, type RoomWanted } from "../../features/host/process-room";
 import type { CodexLauncher } from "./launcher";
 import { AppServer, listModels, needsSignIn, type Spawn } from "./rpc";
 
@@ -254,9 +253,6 @@ export class CodexSetup {
    * while Buzz has found no copy to run. */
   private holding: Promise<void> | undefined;
   private checked: Promise<CodexStatus> | undefined;
-  /** Who waits on the check in progress: its starts make room at the host's
-   * process limit while a mention does. */
-  private readonly wanting = new Set<RoomWanted>();
 
   constructor(
     private readonly spawn: Spawn | undefined,
@@ -280,9 +276,8 @@ export class CodexSetup {
     this.set({ output: (this.state.output + text).slice(-OUTPUT_LIMIT) });
   }
 
-  /** Looks again, or joins the look in progress, and returns what it found.
-   * With `wanted`, its starts make room while someone waits on that. */
-  check(wanted?: RoomWanted): Promise<CodexStatus> {
+  /** Looks again, or joins the look in progress, and returns what it found. */
+  check(): Promise<CodexStatus> {
     const spawn = this.spawn;
     if (!spawn) {
       const status = {
@@ -292,25 +287,16 @@ export class CodexSetup {
       this.set({ status });
       return Promise.resolve(status);
     }
-    if (wanted) this.wanting.add(wanted);
     this.checked ??= (async () => {
       this.set({ checking: true });
       const status: CodexStatus = await (this.pending
         ? { state: "signed-out", version: this.pending.version }
-        : checkCodex(withRoom(spawn, () => this.room())));
+        : checkCodex(spawn));
       this.checked = undefined;
-      this.wanting.clear();
       this.set({ status, checking: false });
       return status;
     })();
     return this.checked;
-  }
-
-  private room() {
-    for (const wanted of this.wanting) {
-      const makeRoom = wanted.makeRoom;
-      if (makeRoom) return makeRoom;
-    }
   }
 
   /** Moves Buzz's copy to the latest release. Unless `needed`, a computer

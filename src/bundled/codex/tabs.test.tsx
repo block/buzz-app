@@ -2559,30 +2559,6 @@ it("moves the card from Install integration to Sign in once the install succeeds
   await waitFor(() => expect(model).toHaveFocus());
 });
 
-it("makes room for the readiness check a mention waits on, even one started in the background", async () => {
-  const f = fixture();
-  const provider = new CodexProvider(f.spawn, localStore(), f.setup);
-  const before = f.spawn.mock.calls.length;
-  const background = provider.check();
-  const mention = new AbortController();
-  expect(provider.check(mention.signal)).toBe(background);
-  await background;
-  expect(provider.snapshot().readiness).toBe("ready");
-  const rooms = f.spawn.mock.calls
-    .slice(before)
-    .map(([, options]) => options?.makeRoom);
-  // Only the start made before the mention joined asked for no room.
-  expect(rooms[0]).toBeUndefined();
-  expect(rooms.length).toBeGreaterThan(1);
-  for (const room of rooms.slice(1)) expect(room?.signal.aborted).toBe(false);
-  // A check nobody waits on asks for none.
-  const plain = f.spawn.mock.calls.length;
-  await provider.check();
-  expect(
-    f.spawn.mock.calls.slice(plain).map(([, options]) => options?.makeRoom),
-  ).toEqual(f.spawn.mock.calls.slice(plain).map(() => undefined));
-});
-
 it("installs and signs in Buzz's copy of Codex from its provider settings", async () => {
   const f = fixture({ installed: false, signedIn: false });
   const provider = new CodexProvider(f.spawn, localStore(), f.setup);

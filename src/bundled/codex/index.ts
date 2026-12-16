@@ -476,7 +476,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
       if (await ctx.agents.inspectExecution(agent)) return;
       await setup.installed(signal);
       if (providerController.snapshot().readiness === "checking")
-        await providerController.check(signal);
+        await providerController.check();
     }),
   });
 };

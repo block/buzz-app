@@ -69,7 +69,6 @@ import type {
   AgentViewProps,
 } from "../../features/agents/service";
 import { localStore, type AgentStore } from "../../features/agents/store";
-import { RoomWanted, withRoom } from "../../features/host/process-room";
 import { PanelSubview } from "../../features/panels/PanelSubview";
 import { Accordion } from "../../shared/design-system/ui/Accordion";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -270,8 +269,6 @@ export class CodexProvider {
   private readonly listeners = new Set<() => void>();
   private abort: AbortController | undefined;
   private pending: Promise<void> | undefined;
-  /** Who waits on the pending check. */
-  private wanted: RoomWanted | undefined;
   private readonly offSetup: (() => void) | undefined;
 
   constructor(
@@ -307,29 +304,16 @@ export class CodexProvider {
     this.state = Object.freeze({ ...this.state, ...change });
     for (const listener of this.listeners) listener();
   }
-  /** Checks, or joins the check in progress. `signal`: a mention waits on it
-   * until then, so its starts make room at the host's process limit, even a
-   * check already started in the background. */
-  check(signal?: AbortSignal) {
-    if (this.pending) {
-      if (signal) this.wanted?.join(signal);
-      return this.pending;
-    }
-    const wanted = new RoomWanted();
-    if (signal) wanted.join(signal);
-    const pending = this.runCheck(wanted);
+  check() {
+    if (this.pending) return this.pending;
+    const pending = this.runCheck();
     this.pending = pending;
-    this.wanted = wanted;
     void pending.finally(() => {
-      if (this.pending === pending) {
-        this.pending = undefined;
-        this.wanted = undefined;
-      }
-      wanted.done();
+      if (this.pending === pending) this.pending = undefined;
     });
     return pending;
   }
-  private async runCheck(wanted: RoomWanted) {
+  private async runCheck() {
     this.abort?.abort();
     const abort = new AbortController();
     this.abort = abort;
@@ -341,7 +325,7 @@ export class CodexProvider {
       error: "",
     });
     try {
-      const status = await this.setup?.check(wanted);
+      const status = await this.setup?.check();
       if (status && status.state !== "ready")
         throw new Error(
           status.state === "missing"
@@ -351,7 +335,7 @@ export class CodexProvider {
               : status.message,
         );
       const { previews, voices, ...data } = await catalog(
-        withRoom(this.spawn, () => wanted.makeRoom),
+        this.spawn,
         abort.signal,
         this.previewHost,
       );

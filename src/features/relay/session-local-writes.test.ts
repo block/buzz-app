@@ -128,7 +128,7 @@ it("updates a restored write across access changes and a session switch", async 
     },
     { ensure: false },
   );
-  const filters = [{ kinds: [9], "#h": [channel] }];
+  const filters = [{ kinds: [9], "#h": [channel], limit: 20 }];
   const view = session.observe(filters);
   const rows = view.snapshot().events;
   expect(rows.map(({ id }) => id)).toEqual([own.event.id]);
@@ -160,7 +160,7 @@ it("hides a restored write when a complete channel list closes unknown access", 
     },
     { ensure: false },
   );
-  const filters = [{ kinds: [9], "#h": ["elsewhere"] }];
+  const filters = [{ kinds: [9], "#h": ["elsewhere"], limit: 20 }];
   expect(session.observe(filters).snapshot().events).toHaveLength(1);
 
   session.channels.ensureList();

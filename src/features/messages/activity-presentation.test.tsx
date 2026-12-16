@@ -220,7 +220,7 @@ it("keeps message history stable while an agent starts and stops typing", () => 
   expect(renders).toBeGreaterThan(afterTrim);
 });
 
-it("updates live steps in the right channel without rebuilding message history", () => {
+it("renders an activity row again only when its channel's live state changes, without rebuilding message history", () => {
   const live = fixture();
   let generation: number | null = null;
   const activity = createAgentActivity(
@@ -304,7 +304,8 @@ it("updates live steps in the right channel without rebuilding message history",
         },
       }),
     );
-    expect(here.renders()).toBeGreaterThan(hereBefore);
+    // A tool step leaves both rows live, so neither renders again.
+    expect(here.renders()).toBe(hereBefore);
     expect(there.renders()).toBe(thereBefore);
     history.rerender();
     expect(history.result.current).toBe(working);
@@ -313,6 +314,11 @@ it("updates live steps in the right channel without rebuilding message history",
     expect(history.result.current.groups[0]?.outcomes).toMatchObject([
       { agent, state: "error" },
     ]);
+    act(() => live.update([{ pubkey: agent, channelId: "other" }]));
+    expect(here.result.current).toBe(false);
+    expect(here.renders()).toBeGreaterThan(hereBefore);
+    expect(there.result.current).toBe(true);
+    expect(there.renders()).toBe(thereBefore);
   } finally {
     act(() => activity.dispose());
   }

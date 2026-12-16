@@ -85,7 +85,8 @@ to list them after the restart, or a terminal session is open. Unlike the daily
 install schedule, it never stops a working agent, because the restart loses work
 an agent started for a watch, timer or plugin; only turns started by a mention
 can resume. No terminal can start from the moment Buzz commits to the install
-until it restarts, and a refusal or failure lets terminals start again. The
+until the install ends, or during the final check before the restart. A refusal
+or failure lets terminals start again. The
 other conditions are checked again right before the install, and from then until
 the restart agents start no queued work. If work queued during the install, the
 restart waits until agents are idle again; the installed update shows as waiting

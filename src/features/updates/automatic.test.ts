@@ -257,7 +257,10 @@ it("defers the restart for queued work and a terminal opened while it waits, wit
   expect(agentHolds).toBe(0);
   expect(platform.relaunch).not.toHaveBeenCalled();
 
+  // A busy device does not take the terminal hold for a restart that cannot run.
+  const tries = platform.reserveRestart.mock.calls.length;
   await tick();
+  expect(platform.reserveRestart.mock.calls.length).toBe(tries);
   const shown = updates?.snapshot();
   if (shown) await updates?.installAndRelaunch(shown);
   expect(platform.relaunch).not.toHaveBeenCalled();

@@ -50,15 +50,18 @@ function unguarded(updates: Updates, guards: InstallGuards) {
   );
 }
 
-/** The install, or the restart into an installed update, that may run now. */
+/** The install, or the restart into an installed update, that may run now.
+ * Both check the guards before they take the terminal hold, so a busy device
+ * never refuses a terminal for a step that cannot run. */
 function nextStep(
   updates: Updates,
   idle: () => boolean,
   admit: AgentAdmission,
 ) {
+  if (!idle()) return null;
   if (awaitingRestart(updates)) return updates.restartInstalled(admit);
   const status = installable(updates);
-  return status && idle() ? updates.installUnattended(status, admit) : null;
+  return status ? updates.installUnattended(status, admit) : null;
 }
 
 /** Holds agents for the restart. The hold awaits a save, so the other

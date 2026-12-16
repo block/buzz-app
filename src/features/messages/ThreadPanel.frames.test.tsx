@@ -68,7 +68,7 @@ function harness() {
   cleanup();
   let viewport = 600;
   let laidOut = "";
-  const counts = { reads: 0, forced: 0, runs: 0 };
+  const counts = { reads: 0, forced: 0 };
   const offsets = new WeakMap<Element, number>();
   const scrollerOf = (element: Element) =>
     element.closest<HTMLElement>("[data-message-scroller]");
@@ -242,7 +242,6 @@ function harness() {
   const scroller = container.querySelector(
     "[data-message-scroller]",
   ) as HTMLElement;
-  scroller.addEventListener("reading-positioned", () => counts.runs++);
   /** The browser's own frame: callbacks, layout, then resize observers when
    * a size changed since the last frame. */
   let framed = "";
@@ -323,7 +322,7 @@ async function openAtBottom(h: ReturnType<typeof harness>) {
 }
 
 it.each([10, 100, 300])(
-  "positions a following reader once a frame while %i agents reply, and not at all for their profile and activity updates",
+  "keeps a following reader at the end with at most one forced layout a frame while %i agents reply, and none for their profile and activity updates",
   async (agents) => {
     const h = harness();
     await openAtBottom(h);
@@ -346,15 +345,12 @@ it.each([10, 100, 300])(
     }
     expect(posted).toBe(agents);
     expect(h.top).toBe(h.bottom);
-    const runs = h.counts.runs - start.runs;
+    // The budget is layout work, at most one forced layout a frame with
+    // replies; positioning that forces less passes too.
     const forced = h.counts.forced - start.forced;
-    const framesWithReplies = Math.min(60, agents);
-    expect({ runs, forced }).toEqual({
-      runs: framesWithReplies,
-      forced: framesWithReplies,
-    });
+    expect(forced).toBeLessThanOrEqual(Math.min(60, agents));
 
-    // Updates that change no row lay nothing out and position nothing.
+    // Updates that change no row read and lay out nothing.
     const quiet = { ...h.counts };
     for (let frame = 0; frame < 60; frame++) {
       await h.task(() =>

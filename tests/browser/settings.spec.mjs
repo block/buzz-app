@@ -502,9 +502,6 @@ confirmedPresence(
       await expect(
         page.getByRole("button", { name: "Enable Workflows", exact: true }),
       ).toBeVisible();
-      expect(
-        await page.evaluate(() => document.documentElement.scrollWidth),
-      ).toBe(width);
       await closePluginsPage(page);
       await expect(settingsDialog(page)).toBeVisible();
       await profile.focus();

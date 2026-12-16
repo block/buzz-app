@@ -86,6 +86,15 @@ export function transferAttachmentDraft(
 
 const drafts = new WeakMap<ComposerSession, Map<string, AttachmentDraft>>();
 
+/** Drafts holding a file that would not survive an app restart: one not yet
+ * uploaded, or any file in a draft that is not saved. */
+const unsaved = new Set<AttachmentDraft>();
+
+/** Whether any composer, in any session, holds a file only in memory. */
+export function hasUnsavedAttachment() {
+  return unsaved.size > 0;
+}
+
 /** Files held for a composer `key`, without creating its draft. */
 export function attachmentDraftCount(session: ComposerSession, key: string) {
   return drafts.get(session)?.get(key)?.snapshot().length ?? 0;
@@ -188,6 +197,8 @@ export function attachmentDraft(
   const emit = () => {
     for (const listener of listeners) listener();
     save();
+    if (items.some((item) => !saved || !item.uploaded)) unsaved.add(store);
+    else unsaved.delete(store);
     if (items.length === count) return;
     count = items.length;
     for (const listener of countListeners.get(session) ?? []) listener();

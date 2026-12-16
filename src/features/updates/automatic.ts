@@ -17,6 +17,9 @@ export type InstallGuards = {
   inCall?: () => boolean;
   /** Whether unsent drafts would have nothing to list them after the restart. */
   draftsAtRisk?: () => boolean;
+  /** Whether a voice note is being captured, or a composer holds a file that
+   * would not survive the restart. */
+  attachmentsAtRisk?: () => boolean;
 };
 
 /** The local agents' holds: `holdStarts` keeps queued work from starting

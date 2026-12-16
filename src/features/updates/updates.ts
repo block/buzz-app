@@ -83,7 +83,15 @@ export type UpdatePlatform = {
    * `releaseRestart`. */
   reserveRestart?(): Promise<boolean>;
   releaseRestart?(): Promise<void>;
+  /** Whether `install` ends Buzz itself, as the Windows installer does, so
+   * an unattended install must hold what a restart holds before it starts. */
+  installExits?: boolean;
 };
+
+/** The agent hold an unattended install takes: the full restart hold where
+ * the installer ends Buzz itself, otherwise a hold on queued starts. */
+const admitInstall = (platform: UpdatePlatform, admit: AgentAdmission) =>
+  platform.installExits ? admit.restart() : Promise.resolve(admit.install());
 
 export const BACKGROUND_UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 // Native request deadlines, so a stalled server cannot pin a check or download.
@@ -100,6 +108,7 @@ const CHECK_BLOCKED_STATES = new Set<UpdateStatus["state"]>([
 
 const tauriPlatform: UpdatePlatform = {
   desktop: isTauri(),
+  installExits: /Win/.test(navigator.platform),
   channels: () => invoke("update_channels"),
   check: async (channel, allowOlder) => {
     if (channel) {
@@ -313,6 +322,8 @@ export function createUpdates(
     });
   };
 
+  const superseded = (current: UpdateHandle) => disposed || update !== current;
+
   /** The version an unattended install put in place, until Buzz restarts. */
   let installed: string | null = null;
   const awaitingRestart = () => installed !== null && !disposed;
@@ -351,7 +362,9 @@ export function createUpdates(
    * agents' starts or refuses. A refusal leaves the update ready and releases both.
    * After the install both holds go back until `restartInstalled` takes
    * them again, so work queued during the install, or a terminal opened
-   * after it, defers the restart without a second install. */
+   * after it, defers the restart without a second install. Where the
+   * installer ends Buzz itself, `admit.restart` takes the full restart hold
+   * instead, since no restart step follows. */
   const installUnattended = async (
     shown: UpdateStatus,
     admit: AgentAdmission,
@@ -360,12 +373,12 @@ export function createUpdates(
     if (!current || current.isOlder) return;
     installInFlight = true;
     let reserved = false;
-    let release: (() => void) | null = null;
+    let release: (() => unknown) | null = null;
     try {
       reserved = (await platform.reserveRestart?.()) === true;
-      if (!reserved || disposed || update !== current) return;
-      release = admit.install();
-      if (!release) return;
+      if (!reserved || superseded(current)) return;
+      release = await admitInstall(platform, admit);
+      if (!release || superseded(current)) return;
       revision++;
       manualResultRequested = false;
       setStatus({
@@ -386,7 +399,7 @@ export function createUpdates(
     } catch (err) {
       failInstall(err);
     } finally {
-      release?.();
+      await Promise.resolve(release?.()).catch(() => {});
       if (!installed) installInFlight = false;
       if (reserved) await platform.releaseRestart?.().catch(() => {});
       if (disposed) await closeUpdate();

@@ -173,6 +173,60 @@ it("leaves the update for a click when the selected channel isn't listed", async
   }
 });
 
+it("takes the full restart hold before an installer that ends Buzz itself and never returns", async () => {
+  platform.installExits = true;
+  let atInstall: typeof atRelaunch;
+  install.mockImplementationOnce(() => {
+    atInstall = { terminalHeld, agentHolds, restartHeld };
+    return new Promise<void>(() => {});
+  });
+  await launch("beta", ["beta"]);
+  await vi.waitFor(() => expect(install).toHaveBeenCalledOnce());
+  expect(atInstall).toEqual({
+    terminalHeld: true,
+    agentHolds: 0,
+    restartHeld: true,
+  });
+  // Nothing gives either hold back while the installer runs.
+  await tick();
+  await tick();
+  expect({ terminalHeld, restartHeld }).toEqual({
+    terminalHeld: true,
+    restartHeld: true,
+  });
+  expect(platform.relaunch).not.toHaveBeenCalled();
+});
+
+it("releases the full restart hold when an installer that ends Buzz fails", async () => {
+  platform.installExits = true;
+  install.mockRejectedValueOnce(new Error("installer refused"));
+  await launch("beta", ["beta"]);
+  await vi.waitFor(() =>
+    expect(updates?.snapshot()).toEqual({
+      state: "error",
+      message: "installer refused",
+    }),
+  );
+  await vi.waitFor(() => expect(terminalHeld).toBe(false));
+  expect({ agentHolds, restartHeld }).toEqual({
+    agentHolds: 0,
+    restartHeld: false,
+  });
+});
+
+it("leaves an installer that ends Buzz unstarted while agents work", async () => {
+  platform.installExits = true;
+  busy = true;
+  await launch("beta", ["beta"]);
+  await tick();
+  await tick();
+  expect(install).not.toHaveBeenCalled();
+  expect({ terminalHeld, restartHeld }).toEqual({
+    terminalHeld: false,
+    restartHeld: false,
+  });
+});
+
 it("waits for working agents instead of stopping them", async () => {
   busy = true;
   await launch("beta", ["beta"]);

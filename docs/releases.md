@@ -81,7 +81,8 @@ as usual, and Buzz installs it with the same signature check and restart as
 **Install and restart**. It installs the release already downloaded; a newer
 one replaces it at the next hourly check. The install waits while a local agent
 has a turn or queued work, a call is connected, unsent drafts would have nothing
-to list them after the restart, or a terminal session is open. Unlike the daily
+to list them after the restart, a voice note is being recorded, a composer holds
+a file that is not uploaded to a saved draft, or a terminal session is open. Unlike the daily
 install schedule, it never stops a working agent, because the restart loses work
 an agent started for a watch, timer or plugin; only turns started by a mention
 can resume. No terminal can start from the moment Buzz commits to the install
@@ -95,7 +96,9 @@ takes the terminal hold again and rechecks every condition before it restarts.
 Reloading the window gives the hold back too. Right before the restart, agents
 refuse new wakes and keep live relay events for catch-up, and Buzz saves the
 mention catch-up point so the relaunched app reads again from there. If the
-restart does not happen, agents take work again. An older release is never installed this
+restart does not happen, agents take work again. On Windows the installer
+closes Buzz itself, so agents refuse new wakes and Buzz saves the catch-up
+point before the installer starts. An older release is never installed this
 way. A failed install waits for the next check to find the release again; a
 failed restart leaves the installed update for the next launch.
 

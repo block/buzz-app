@@ -5,10 +5,11 @@
 //!
 //! One file per key, each replaced whole through a rename, so a crash leaves
 //! the last complete copy, and two programs that write different keys never
-//! overwrite each other. Writes to one key take its lock in `state-locks/`, so
-//! a conditional save (`set_if`) replaces only the value it expects even when
-//! another program saves the key at the same moment. The `hosts/` locks decide
-//! which program runs an agent.
+//! overwrite each other. Every write to an agent's record takes the record's
+//! lock in `state-locks/`, so a conditional save (`set_if`), which only
+//! records take, replaces only the value it expects even when another program
+//! saves the record at the same moment. The `hosts/` locks decide which
+//! program runs an agent.
 //!
 //! A file's name is its key, encoded. A key whose encoded name is too long for
 //! the file system gets a fixed-length name instead, `~` and the SHA-256 of the
@@ -27,8 +28,12 @@ const VALUE_LIMIT: usize = 4 * 1024 * 1024;
 /// The longest file name macOS, Linux and Windows all allow, in bytes.
 const NAME_LIMIT: usize = 255;
 const TEMPORARY: &str = ".tmp";
-/// Beside `state/`, the folder of each key's lock, named by its hash.
+/// Beside `state/`, the folder of each agent record's lock, named by its
+/// key's hash. A record's lock is kept after the record is removed, as
+/// another program may hold or wait for it.
 const LOCKS: &str = "state-locks";
+/// Starts the key of an agent's record, the only keys that are locked.
+const RECORD_PREFIX: &str = "buzz.agent.v1:";
 /// How long a write waits for another program to finish with its key.
 const LOCK_WAIT: Duration = Duration::from_secs(2);
 /// Starts the name of a file that holds its key. `encode` never writes `~`.
@@ -171,7 +176,7 @@ impl AgentState {
 
     /// Saves `value` under `key`, or removes the key when `value` is `None`.
     pub(crate) fn set(&self, key: &str, value: Option<&str>) -> Result<(), String> {
-        let _lock = self.lock(key)?;
+        let _lock = self.record_lock(key)?;
         Ok(self.write(key, value, false).map(|_| ())?)
     }
 
@@ -179,14 +184,15 @@ impl AgentState {
     /// two programs that add the same key at once never replace each other's.
     /// Returns what the file already held when it was there.
     pub(crate) fn add(&self, key: &str, value: &str) -> Result<Option<String>, String> {
-        let _lock = self.lock(key)?;
+        let _lock = self.record_lock(key)?;
         Ok(self.write(key, Some(value), true)?)
     }
 
-    /// Saves `value` under `key` only while it holds `expected`, or nothing
-    /// when `expected` is `None`, so a value another program saved since it
-    /// was read is never replaced. Errs only when the save failed after the
-    /// new value replaced the file.
+    /// Saves `value` under an agent record's `key` only while it holds
+    /// `expected`, or nothing when `expected` is `None`, so a value another
+    /// program saved since it was read is never replaced. Other keys are never
+    /// saved this way. Errs only when the save failed after the new value
+    /// replaced the file.
     pub(crate) fn set_if(
         &self,
         key: &str,
@@ -194,6 +200,9 @@ impl AgentState {
         expected: Option<&str>,
     ) -> Result<SetIf, String> {
         let unsaved = |error: String| Ok(SetIf::Unsaved { error });
+        if !key.starts_with(RECORD_PREFIX) {
+            return unsaved("Only agent records save conditionally".into());
+        }
         let _lock = match self.lock(key) {
             Ok(lock) => lock,
             Err(error) => return unsaved(error),
@@ -209,6 +218,15 @@ impl AgentState {
             Ok(_) => Ok(SetIf::Saved),
             Err(Failure::Unwritten(error)) => unsaved(error),
             Err(Failure::Landed(error)) => Err(error),
+        }
+    }
+
+    /// The lock of `key` when it is an agent's record; other keys have none.
+    fn record_lock(&self, key: &str) -> Result<Option<KeyLock>, String> {
+        if key.starts_with(RECORD_PREFIX) {
+            self.lock(key).map(Some)
+        } else {
+            Ok(None)
         }
     }
 
@@ -500,36 +518,120 @@ async fn blocking<T: Send + 'static>(
 mod tests {
     use super::*;
 
+    const RECORD: &str = "buzz.agent.v1:aa";
+
     fn state_in(root: &Path) -> AgentState {
         AgentState::new(Ok(root.join("state")))
+    }
+
+    fn locks_in(root: &Path) -> Vec<String> {
+        let Ok(entries) = fs::read_dir(root.join(LOCKS)) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = entries
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Only agent records are locked: saving and removing a day's one-off
+    /// sessions again and again leaves no lock files, while a removed
+    /// record's lock stays for whoever may hold it.
+    #[test]
+    fn locks_only_agent_records() {
+        let root = tempfile::tempdir().unwrap();
+        let state = state_in(root.path());
+        for day in 0..12 {
+            let key = format!("buzz.standalone-sessions.v1:codex:aa:{day}");
+            state
+                .set(&key, Some(r#"{"version":1,"sessions":[]}"#))
+                .unwrap();
+            assert_eq!(
+                state.add(&key, "other").unwrap().as_deref(),
+                Some(r#"{"version":1,"sessions":[]}"#)
+            );
+            state.set(&key, None).unwrap();
+            assert_eq!(state.read(&key).unwrap(), None);
+            // A conditional save is only for records, so it never runs unlocked.
+            assert_eq!(
+                state.set_if(&key, "x", None),
+                Ok(SetIf::Unsaved {
+                    error: "Only agent records save conditionally".into()
+                })
+            );
+            assert_eq!(state.read(&key).unwrap(), None);
+        }
+        assert!(state.load().unwrap().is_empty());
+        assert_eq!(locks_in(root.path()), Vec::<String>::new());
+        for _ in 0..3 {
+            assert_eq!(state.add(RECORD, "a").unwrap(), None);
+            state.set(RECORD, Some("b")).unwrap();
+            assert_eq!(state.set_if(RECORD, "c", Some("b")), Ok(SetIf::Saved));
+            state.set(RECORD, None).unwrap();
+        }
+        assert_eq!(state.read(RECORD).unwrap(), None);
+        assert_eq!(locks_in(root.path()), vec![hashed_name(RECORD)]);
+    }
+
+    /// Every write to a record waits for its lock: removing it and adding it
+    /// as well as saving it.
+    #[test]
+    fn writes_nothing_to_a_record_while_another_program_holds_it() {
+        let root = tempfile::tempdir().unwrap();
+        let state = state_in(root.path());
+        state.set(RECORD, Some("a")).unwrap();
+        let held = state.lock(RECORD).unwrap();
+        let other = state.clone();
+        let session = "buzz.standalone-sessions.v1:codex:aa:1";
+        let results = std::thread::spawn(move || {
+            (
+                other.set(RECORD, Some("b")),
+                other.set(RECORD, None),
+                other.add("buzz.agent.v1:bb", "b").map(|_| ()),
+                // Other keys don't wait.
+                other.set(session, Some("s")),
+            )
+        })
+        .join()
+        .unwrap();
+        let busy = Err("Agent state is busy".to_owned());
+        assert_eq!(results.0, busy);
+        assert_eq!(results.1, busy);
+        assert_eq!(results.2, Ok(()));
+        assert_eq!(results.3, Ok(()));
+        drop(held);
+        assert_eq!(state.read(RECORD).unwrap().as_deref(), Some("a"));
+        assert_eq!(state.read(session).unwrap().as_deref(), Some("s"));
     }
 
     #[test]
     fn saves_only_over_the_value_expected() {
         let root = tempfile::tempdir().unwrap();
         let state = state_in(root.path());
-        assert_eq!(state.set_if("key", "a", None), Ok(SetIf::Saved));
+        assert_eq!(state.set_if(RECORD, "a", None), Ok(SetIf::Saved));
         assert_eq!(
-            state.set_if("key", "b", None),
+            state.set_if(RECORD, "b", None),
             Ok(SetIf::Changed {
                 current: Some("a".into())
             })
         );
-        assert_eq!(state.set_if("key", "b", Some("a")), Ok(SetIf::Saved));
+        assert_eq!(state.set_if(RECORD, "b", Some("a")), Ok(SetIf::Saved));
         assert_eq!(
-            state.set_if("key", "c", Some("a")),
+            state.set_if(RECORD, "c", Some("a")),
             Ok(SetIf::Changed {
                 current: Some("b".into())
             })
         );
-        assert_eq!(state.read("key").unwrap().as_deref(), Some("b"));
+        assert_eq!(state.read(RECORD).unwrap().as_deref(), Some("b"));
         // A long key, saved under its hash, compares the same way.
-        let long = "k".repeat(300);
+        let long = format!("{RECORD_PREFIX}{}", "k".repeat(300));
         assert_eq!(state.set_if(&long, "a", None), Ok(SetIf::Saved));
         assert_eq!(state.set_if(&long, "b", Some("a")), Ok(SetIf::Saved));
         assert_eq!(state.read(&long).unwrap().as_deref(), Some("b"));
         // The locks are beside the state, never in it.
-        assert!(root.path().join(LOCKS).join(hashed_name("key")).exists());
+        assert!(root.path().join(LOCKS).join(hashed_name(RECORD)).exists());
         assert_eq!(state.load().unwrap().len(), 2);
     }
 
@@ -537,12 +639,12 @@ mod tests {
     fn saves_nothing_while_another_program_holds_the_key() {
         let root = tempfile::tempdir().unwrap();
         let state = state_in(root.path());
-        state.set("key", Some("a")).unwrap();
-        let held = state.lock("key").unwrap();
+        state.set(RECORD, Some("a")).unwrap();
+        let held = state.lock(RECORD).unwrap();
         let other = state.clone();
         let waited = std::thread::spawn(move || {
             let started = Instant::now();
-            (other.set_if("key", "b", Some("a")), started.elapsed())
+            (other.set_if(RECORD, "b", Some("a")), started.elapsed())
         })
         .join()
         .unwrap();
@@ -554,21 +656,21 @@ mod tests {
         );
         assert!(waited.1 >= LOCK_WAIT);
         drop(held);
-        assert_eq!(state.read("key").unwrap().as_deref(), Some("a"));
-        assert_eq!(state.set_if("key", "b", Some("a")), Ok(SetIf::Saved));
+        assert_eq!(state.read(RECORD).unwrap().as_deref(), Some("a"));
+        assert_eq!(state.set_if(RECORD, "b", Some("a")), Ok(SetIf::Saved));
     }
 
     #[test]
     fn reports_a_save_that_replaced_the_file_but_failed_after() {
         let root = tempfile::tempdir().unwrap();
         let state = state_in(root.path());
-        state.set("key", Some("a")).unwrap();
+        state.set(RECORD, Some("a")).unwrap();
         // The other name can't be removed, after the file is replaced.
-        let hashed = root.path().join("state").join(hashed_name("key"));
+        let hashed = root.path().join("state").join(hashed_name(RECORD));
         fs::create_dir(&hashed).unwrap();
         fs::write(hashed.join("file"), "x").unwrap();
-        assert!(state.set_if("key", "b", Some("a")).is_err());
-        assert_eq!(state.read("key").unwrap().as_deref(), Some("b"));
+        assert!(state.set_if(RECORD, "b", Some("a")).is_err());
+        assert_eq!(state.read(RECORD).unwrap().as_deref(), Some("b"));
     }
 
     /// Two programs each read the key, then save onto what they read, with
@@ -645,13 +747,13 @@ mod tests {
         let save = |name: &str, mut seen: Option<String>| {
             if !conditional {
                 state
-                    .set("key", Some(&append(seen.as_deref(), name)))
+                    .set(RECORD, Some(&append(seen.as_deref(), name)))
                     .unwrap();
                 return;
             }
             loop {
                 let value = append(seen.as_deref(), name);
-                match state.set_if("key", &value, seen.as_deref()).unwrap() {
+                match state.set_if(RECORD, &value, seen.as_deref()).unwrap() {
                     SetIf::Saved => return,
                     SetIf::Changed { current } => seen = current,
                     SetIf::Unsaved { error } => panic!("{error}"),
@@ -661,7 +763,7 @@ mod tests {
         match role.to_str().unwrap() {
             // Reads, waits for the second to read too, saves.
             "first" => {
-                let seen = state.read("key").unwrap();
+                let seen = state.read(RECORD).unwrap();
                 fs::write(root.join("first-read"), "").unwrap();
                 wait_for(&root.join("second-read"));
                 save("first", seen);
@@ -670,13 +772,13 @@ mod tests {
             // Reads before the first saves, saves after it.
             "second" => {
                 wait_for(&root.join("first-read"));
-                let seen = state.read("key").unwrap();
+                let seen = state.read(RECORD).unwrap();
                 fs::write(root.join("second-read"), "").unwrap();
                 wait_for(&root.join("first-saved"));
                 save("second", seen);
             }
             "reader" => {
-                let saved = state.load().unwrap().remove("key").unwrap_or_default();
+                let saved = state.load().unwrap().remove(RECORD).unwrap_or_default();
                 fs::write(root.join("saved"), saved).unwrap();
             }
             _ => unreachable!(),

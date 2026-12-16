@@ -77,9 +77,12 @@ it("saves onto a desktop record only over the value it read, and again over a ne
     ],
     ["app_agent_state_set_if", { key, value: "newer+mine", expected: "newer" }],
   ]);
-  // A write without a condition is saved as before.
+  // A write without a condition is saved as before, and so is a conditional
+  // write to a key that isn't an agent's record.
   await storage.set(key, "plain");
   expect(files.get(key)).toBe("plain");
+  await storage.set("buzz.other.v1:aa", "theirs", onto);
+  expect(files.get("buzz.other.v1:aa")).toBe("null+theirs");
   expect(conditional()).toHaveLength(2);
 });
 

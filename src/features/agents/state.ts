@@ -118,9 +118,9 @@ type Native = Readonly<{
   /** Saves `value` only if no file holds `key`, in one step; resolves with
    * what the file held when one did, else null. */
   add?(key: string, value: string): Promise<string | null>;
-  /** Saves `value` only while `key` holds `expected` (null: nothing), in one
-   * step another program can't come between. Rejects only when the save
-   * failed after the file was replaced. */
+  /** Saves `value` under an agent record's `key` only while it holds
+   * `expected` (null: nothing), in one step another program can't come
+   * between. Rejects only when the save failed after the file was replaced. */
   setIf?(key: string, value: string, expected: string | null): Promise<SetIf>;
 }>;
 
@@ -314,7 +314,13 @@ export function fileStore(
       ? (same ?? Promise.resolve())
       : Promise.all([queue, same]);
     const next = before.then(async () => {
-      if (until && setIf && value !== null && !absent)
+      if (
+        until &&
+        setIf &&
+        value !== null &&
+        !absent &&
+        key.startsWith(RECORD_PREFIX)
+      )
         return saveOnto(key, value, until, setIf);
       // Onto what is saved now, not what this program last saved: another
       // program may have written it since.

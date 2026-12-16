@@ -70,6 +70,14 @@ const held = (page) =>
           animation.timeline && !animation.effect?.target?.isConnected,
       ).length,
   );
+/** How many script animations moved a sheet, open or closed. */
+const sheetMotions = (page) =>
+  page.evaluate(
+    () =>
+      window.scriptAnimations.filter((animation) =>
+        animation.effect?.target?.matches("[data-details-sheet-surface]"),
+      ).length,
+  );
 held.track = (page) =>
   page.addInitScript(() => {
     window.scriptAnimations = [];
@@ -162,7 +170,6 @@ test.describe("Inline", () => {
     page,
     app,
   }) => {
-    await held.track(page);
     await open(page, app);
     const beta = page
       .getByRole("navigation", { name: "Subscribed channels" })
@@ -218,7 +225,37 @@ test.describe("Inline", () => {
     await expect(sheet(page).getByText("Unread reply 1")).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(sheet(page)).toHaveCount(0);
-    // A closed sheet's motion must not keep the sheet in memory.
+  });
+
+  test("a closed sheet lets go of its motion, also when closed mid-entrance", async ({
+    page,
+    app,
+  }) => {
+    await held.track(page);
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await open(page, app);
+    const [first, second] = roots(app);
+    // The entrance finishes before the sheet closes.
+    await clickRow(page, viewThread(page, first));
+    await expect(sheet(page).getByText("Unread reply 0")).toBeVisible();
+    await close(sheet(page)).click();
+    await expect(sheet(page)).toHaveCount(0);
+    // The sheet closes while its entrance still runs: hold it at its start.
+    await page.evaluate(() => {
+      const animate = Element.prototype.animate;
+      Element.prototype.animate = function (...options) {
+        const animation = animate.apply(this, options);
+        if (this.matches("[data-details-sheet-surface]")) {
+          animation.pause();
+          Element.prototype.animate = animate;
+        }
+        return animation;
+      };
+    });
+    await clickRow(page, viewThread(page, second));
+    await close(sheet(page)).click();
+    await expect(sheet(page)).toHaveCount(0);
+    expect(await sheetMotions(page)).toBe(2);
     expect(await held(page)).toBe(0);
   });
 

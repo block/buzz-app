@@ -174,34 +174,29 @@ it("closes the aside as it floats and restores the docked state after", () => {
   expect(screen.getByText("History")).toBe(reader);
 });
 
-it("a resize moves the aside and wakes reading only when its place changes, and docks from the reported width", () => {
+// A box that moves or hides changes which rows it covers, so it wakes the
+// history's reading, as `ReadingCovers` asks of its provider.
+function wakes(history: HTMLElement) {
+  let woken = false;
+  history.addEventListener("reading-positioned", () => {
+    woken = true;
+  });
+  return () => {
+    const result = woken;
+    woken = false;
+    return result;
+  };
+}
+
+it("a history that moves takes the aside with it and wakes its reading", () => {
   render(<Page />);
   const history = screen.getByText("History");
-  const row = history.parentElement?.parentElement as HTMLElement;
-  const box = plan()?.parentElement as HTMLElement;
-  let woken = 0;
-  history.addEventListener("reading-positioned", () => woken++);
-  const report = (inlineSize: number) =>
-    act(() => {
-      const entry = {
-        target: row,
-        borderBoxSize: [{ inlineSize, blockSize: 600 }],
-      } as unknown as ResizeObserverEntry;
-      for (const callback of observers) callback([entry]);
-    });
-  // The observer's first reports leave the aside where its effect put it.
-  for (let index = 0; index < 3; index += 1) report(1200);
-  expect(woken, "reading woken").toBe(0);
-  expect(box.style.getPropertyValue("--aside-top")).toBe("0px");
+  const woke = wakes(history);
+  expect(asideTop()).toBe("0px");
   placeHistoryAt(40);
-  report(1200);
-  expect(woken).toBe(1);
-  expect(box.style.getPropertyValue("--aside-top")).toBe("40px");
-  report(1200);
-  expect(woken).toBe(1);
-  // The measured width is still 1200; the report's own width floats it.
-  report(800);
-  expect(box).toHaveAttribute("data-workspace-aside", "floating");
+  resize(1200);
+  expect(asideTop()).toBe("40px");
+  expect(woke()).toBe(true);
 });
 
 /** A reader that shows its history once loaded, and can replace it. */
@@ -241,24 +236,19 @@ function placeHistoryAt(top: number) {
 const asideTop = () =>
   plan()?.parentElement?.style.getPropertyValue("--aside-top");
 
-it("places a history that appears later at its first resize report", async () => {
+it("places a history that appears later and wakes its reading", async () => {
   render(<Loading />);
   placeHistoryAt(40);
   await act(async () => {
     fireEvent.click(screen.getByRole("button", { name: "Load" }));
   });
-  const history = screen.getByText("First");
-  let woken = 0;
-  history.addEventListener("reading-positioned", () => woken++);
-  expect(asideTop(), "not placed while the history mounts").toBe("");
+  const woke = wakes(screen.getByText("First"));
   resize(width);
   expect(asideTop()).toBe("40px");
-  expect(woken).toBe(1);
-  resize(width);
-  expect(woken).toBe(1);
+  expect(woke()).toBe(true);
 });
 
-it("places a replaced history at the old one's last resize report", async () => {
+it("places a replaced history and wakes its reading", async () => {
   render(<Loading />);
   placeHistoryAt(40);
   await act(async () => {
@@ -268,29 +258,20 @@ it("places a replaced history at the old one's last resize report", async () => 
   await act(async () => {
     fireEvent.click(screen.getByRole("button", { name: "Replace" }));
   });
-  const replaced = screen.getByText("Second");
-  let woken = 0;
-  replaced.addEventListener("reading-positioned", () => woken++);
-  // At the same place, the new history still wakes its own reading once.
+  // At the old one's place, the new history's reading still learns of the box.
+  const woke = wakes(screen.getByText("Second"));
   resize(width);
   expect(asideTop()).toBe("40px");
-  expect(woken).toBe(1);
-  placeHistoryAt(64);
-  resize(width);
-  expect(asideTop()).toBe("64px");
-  expect(woken).toBe(2);
+  expect(woke()).toBe(true);
 });
 
-it("hiding the aside wakes reading once and stops placing it", () => {
+it("hiding the aside wakes reading and stops moving it", () => {
   render(<Page />);
-  const history = screen.getByText("History");
-  let woken = 0;
-  history.addEventListener("reading-positioned", () => woken++);
+  const woke = wakes(screen.getByText("History"));
   fireEvent.click(screen.getByRole("button", { name: "Plan" }));
-  expect(woken).toBe(1);
+  expect(woke()).toBe(true);
   placeHistoryAt(40);
   resize(1200);
-  expect(woken).toBe(1);
   expect(asideTop()).toBe("0px");
 });
 

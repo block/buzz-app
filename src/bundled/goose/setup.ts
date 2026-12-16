@@ -321,29 +321,36 @@ export class GooseSetup {
    * turns share only a read still running, never a finished one, which could
    * pin goose to a provider its owner has since changed. A turn waits on it,
    * so its goose may make room at the host's process limit until no turn
-   * reading it waits any more (`signal`). A read every turn has left is not
-   * joined: its starts already took that cancellation. */
+   * reading it waits any more (`signal`). A turn arriving after every reader
+   * left still takes that read's answer, since its goose may already be
+   * running; only if that read fails does it read again, with room of its
+   * own. */
   defaultProvider(signal: AbortSignal): Promise<string | undefined> {
     if (signal.aborted) return Promise.reject(signal.reason);
-    if (!this.current?.wanted.makeRoom) {
-      const wanted = new RoomWanted();
-      wanted.join(signal);
-      const read = this.with(
-        async (goose) => (await readDefaults(goose)).providerId ?? undefined,
-        {},
-        wanted.makeRoom,
-      );
-      const current = { read, wanted };
-      this.current = current;
-      const settle = () => {
-        if (this.current === current) this.current = undefined;
-        wanted.done();
-      };
-      read.then(settle, settle);
-      return read;
+    const current = this.current;
+    if (current) {
+      current.wanted.join(signal);
+      if (current.wanted.makeRoom) return current.read;
+      return current.read.catch(() => {
+        signal.throwIfAborted();
+        return this.defaultProvider(signal);
+      });
     }
-    this.current.wanted.join(signal);
-    return this.current.read;
+    const wanted = new RoomWanted();
+    wanted.join(signal);
+    const read = this.with(
+      async (goose) => (await readDefaults(goose)).providerId ?? undefined,
+      {},
+      wanted.makeRoom,
+    );
+    const next = { read, wanted };
+    this.current = next;
+    const settle = () => {
+      if (this.current === next) this.current = undefined;
+      wanted.done();
+    };
+    read.then(settle, settle);
+    return read;
   }
 
   /** goose's providers, read once until something is saved. */

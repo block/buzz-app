@@ -899,7 +899,8 @@ export class GooseRuntime {
         action === "compact" && key !== COMMUNITY_SESSION && this.forwarding
           ? await this.forwardingSettings(entry, signal, agent)
           : undefined;
-      if (settings) signal.throwIfAborted();
+      // A lookup the interrupt cut short finds no provider: still stop.
+      signal.throwIfAborted();
       const result = await entry.sessions.reset(
         key,
         action,
@@ -1385,8 +1386,9 @@ export class GooseRuntime {
     }
     const gateway =
       delivery.gateway && (await this.routed(entry, delivery.gateway, signal));
+    // A lookup a cancel cut short finds no route: the turn still stops.
+    signal.throwIfAborted();
     if (gateway) {
-      signal.throwIfAborted();
       if (settings.scope === "community")
         return { ok: false, error: COMMUNITY_FORWARDING_UNSUPPORTED };
       const done = this.forward(entry, agent.key, key, gateway, {

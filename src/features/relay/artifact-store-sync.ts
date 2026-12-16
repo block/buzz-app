@@ -6,6 +6,7 @@ import type {
 import { hasEventProof } from "./events";
 import type { RelaySession } from "./session";
 import {
+  type ArtifactFullCaptureProgress,
   reconcileArtifactDelta,
   reconcileArtifactCurrent,
 } from "./artifact-reconcile";
@@ -164,6 +165,8 @@ export function provideArtifactStoreSync(
     let timer: ReturnType<typeof setTimeout> | undefined;
     let batch: AbortController | undefined;
     let capturing = false;
+    let captureEntry: OpenArtifactCollection | undefined;
+    let fullCapture: ArtifactFullCaptureProgress = {};
     let deferredUntil = 0;
     const admitFullCapture = (rejected: boolean) => {
       if (!group.entries.size) return;
@@ -268,6 +271,10 @@ export function provideArtifactStoreSync(
         try {
           if (requested && canTryDelta()) {
             requested = false;
+            if (captureEntry !== entry) {
+              captureEntry = entry;
+              fullCapture = {};
+            }
             let deferred = false;
             try {
               const result = await reconcileArtifactDelta(
@@ -283,6 +290,7 @@ export function provideArtifactStoreSync(
                     if (retry >= SHORT_RETRY_COUNT) return;
                     return RECOVERY_DELAYS_MS[retry++];
                   },
+                  fullCapture,
                   recovery: {
                     state: group.recovery,
                     admit(rejected) {
@@ -407,9 +415,11 @@ export function provideArtifactStoreSync(
       const ready = active();
       if (!ready) {
         batch?.abort();
+        fullCapture = {};
         requested = true;
         leaveQueue(group);
       } else if (!connected || changed) {
+        fullCapture = {};
         retry = 0;
         notBefore = 0;
         request();

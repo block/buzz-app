@@ -3467,6 +3467,22 @@
     gap: var(--space-half);
     overflow-wrap: anywhere;
   }
+  .buzz-choice-row[data-responsive] > .buzz-choice-row-content {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  @container (max-width: 25rem) {
+    .buzz-choice-row[data-responsive] {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      row-gap: var(--space-1);
+    }
+    .buzz-choice-row[data-responsive]:has(> .buzz-choice-row-leading) {
+      grid-template-columns: auto minmax(0, 1fr);
+    }
+    .buzz-choice-row[data-responsive] > .buzz-choice-row-trailing {
+      grid-column: -2 / -1;
+    }
+  }
   .buzz-choice-row-description,
   .buzz-choice-row-trailing {
     color: var(--text-subtle);

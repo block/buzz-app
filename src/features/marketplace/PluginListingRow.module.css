@@ -172,10 +172,6 @@
   color: var(--text-secondary);
 }
 
-.open [class~="buzz-choice-row-content"] {
-  grid-template-columns: minmax(0, 1fr);
-}
-
 .action {
   position: relative;
   z-index: 1;
@@ -191,18 +187,6 @@
 
 .action > * {
   pointer-events: auto;
-}
-
-@container (max-width: 25rem) {
-  .open [class~="buzz-choice-row"] {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    row-gap: var(--space-1);
-  }
-
-  .open [class~="buzz-choice-row-trailing"] {
-    grid-column: 2 / -1;
-  }
 }
 
 @container (max-width: 32rem) {

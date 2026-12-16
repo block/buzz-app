@@ -111,6 +111,7 @@ function PluginRowContent({
 }) {
   return (
     <ChoiceRow
+      responsive
       leading={
         <span className={styles.leading}>
           {media ? <RowPreview media={media} fallback={icon} /> : icon}

@@ -1066,7 +1066,14 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
       "A label, optional description, leading artwork and trailing detail inside a choice.",
     behavior:
       "Presentational content; the containing control owns selection, interaction and semantics.",
-    variants: ["label", "description", "icon", "avatar", "trailing detail"],
+    variants: [
+      "label",
+      "description",
+      "icon",
+      "avatar",
+      "trailing detail",
+      "responsive",
+    ],
     status: "proposed",
     collection: "components",
     source: "shared/design-system/ui/ChoiceRow.tsx",

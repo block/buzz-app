@@ -993,7 +993,7 @@ export function useConversationTabs({
         document.activeElement instanceof HTMLElement
           ? document.activeElement
           : null;
-      open(next, true, undefined, pane);
+      open(next, true, undefined, pane, true);
       return true;
     }
     return openLink(url, pane);

@@ -139,6 +139,7 @@ import { startingFolder } from "./conversation-folders";
 import { memoryStorage, sharedFiles } from "./test-fakes";
 import type { MessageDeliveryRow } from "./message-delivery";
 import * as messageStorage from "./message-delivery-storage";
+import * as relayEvents from "../relay/events";
 import { relayPartition } from "../relay/partition";
 import { SyncedTeams } from "./team-config";
 import { TEAM_MOVES_KEY, TeamMoves } from "./team-migration";
@@ -20456,8 +20457,8 @@ it("reads a hosted agent's attention through its provider, for one session and c
 
 /** A hosted agent in `hostedChannel` whose provider lets it call `notes_add`. */
 const hostedChannel = "22222222-2222-2222-2222-222222222222";
-async function toolCaller() {
-  const fixture = await setup();
+async function toolCaller(options?: Parameters<typeof setup>[0]) {
+  const fixture = await setup(options);
   const { type, remote } = cloud();
   const roster = { members: [viewer, hostedKey] };
   const list = fixture.session.channels.list();
@@ -20551,6 +20552,88 @@ it("runs a hosted agent's tool call as that agent in its provider's conversation
     event: { kind: 9, content: "done", tags: [] },
     signal: expect.any(AbortSignal),
   });
+});
+
+it("posts a hosted agent's queued message through its provider and confirms it by a read", async () => {
+  const rows = new Map<string, MessageDeliveryRow>();
+  const journal = vi.spyOn(messageStorage, "messageJournal").mockReturnValue({
+    get: async (key) => rows.get(key.join()),
+    change: async (key, update) => {
+      const next = update(rows.get(key.join()));
+      if (next) rows.set(key.join(), next);
+      return next;
+    },
+    due: async (partition) =>
+      [...rows.values()].filter((row) => row.pending === partition),
+  });
+  // The fixture's provider does not hold a real key.
+  const proof = vi
+    .spyOn(relayEvents, "eventDto")
+    .mockImplementation((event) => event as RelayEvent);
+  vi.stubGlobal("indexedDB", {});
+  const locks = Object.getOwnPropertyDescriptor(navigator, "locks");
+  Object.defineProperty(navigator, "locks", {
+    configurable: true,
+    value: {
+      request: (_: string, __: object, run: (lock: object) => unknown) =>
+        run({}),
+    },
+  });
+  onTestFinished(() => {
+    journal.mockRestore();
+    proof.mockRestore();
+    vi.unstubAllGlobals();
+    if (locks) Object.defineProperty(navigator, "locks", locks);
+    else Reflect.deleteProperty(navigator, "locks");
+  });
+  const signMessage = vi.fn();
+  const { plugin, service, session, call, publish, request } = await toolCaller(
+    {
+      extend: ({ native, session }) => {
+        Object.assign(native, { signMessage, postMessage: vi.fn() });
+        Object.assign(session, { agentMessageAccess: () => "allowed" });
+      },
+    },
+  );
+  vi.mocked(session.readRemote).mockImplementation(async ([filter]) =>
+    filter?.ids?.includes("1".repeat(64))
+      ? [{ id: "1".repeat(64) } as RelayEvent]
+      : [],
+  );
+  call.mockImplementationOnce(async (client) => {
+    const receipt = await client.queueMessage?.({
+      operationId: "report-1",
+      channel: hostedChannel,
+      root: request.root,
+      text: "Review done",
+    });
+    return receipt?.status ?? "none";
+  });
+  await expect(plugin.agents.callHostedTool(request)).resolves.toBe("queued");
+
+  const agent = service
+    .snapshot()
+    .agents.find(({ pubkey }) => pubkey === hostedKey);
+  assert.exists(agent);
+  (service as unknown as { drainMessages(): void }).drainMessages();
+  await vi.waitFor(async () =>
+    expect(
+      await plugin.agents.messageDelivery?.status(agent.key, "report-1"),
+    ).toEqual({
+      operationId: "report-1",
+      status: "confirmed",
+      eventId: "1".repeat(64),
+    }),
+  );
+  expect(publish).toHaveBeenCalledTimes(1);
+  expect(publish).toHaveBeenCalledWith(
+    expect.objectContaining({
+      pubkey: hostedKey,
+      operation: "message:example:report-1",
+      event: expect.objectContaining({ kind: 9, content: "Review done" }),
+    }),
+  );
+  expect(signMessage).not.toHaveBeenCalled();
 });
 
 it("runs a repeated hosted tool call once, and refuses one that differs", async () => {

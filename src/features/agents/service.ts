@@ -144,6 +144,7 @@ import { AgentInbox } from "./inbox";
 import {
   callAddedTool,
   createToolOperation,
+  nativeToolClient,
   type AgentToolProvider,
 } from "./tool-operation";
 import type { BuzzClient } from "../../buzz-mcp/client";
@@ -3158,8 +3159,10 @@ export class AgentsService extends Service implements Agents {
     for (const tool of tools) {
       if (messageQueues.has(tool)) continue;
       messageQueues.set(tool, (client, channel, input, check) => {
+        const hosted = this.hostedClients.get(client);
         const checkCaller = () => {
           check();
+          if (hosted) return hosted();
           const agent = this.ready(client.key);
           if (
             !channel ||
@@ -3191,8 +3194,20 @@ export class AgentsService extends Service implements Agents {
     );
   }
 
+  /** A set-up hosted agent whose provider posts for it. */
+  private hostedSender(caller: AgentKey) {
+    const agent = this.state.agents.find(
+      (entry) =>
+        entry.key === caller && entry.place === "hosted" && !entry.unfinished,
+    );
+    const provider =
+      agent &&
+      this.types().find((entry) => entry.key === agent.type)?.remote?.tools;
+    return agent && provider ? { agent, provider } : undefined;
+  }
+
   private messageOperation(plugin: string, caller: AgentKey) {
-    const member = this.liveMember(caller);
+    const member = this.liveMember(caller) ?? this.hostedSender(caller)?.agent;
     const origin = member && originOf(member.relay);
     if (
       !member ||
@@ -3204,7 +3219,8 @@ export class AgentsService extends Service implements Agents {
   }
 
   private messageSender(operation: { partition: string; caller: AgentKey }) {
-    const member = this.liveMember(operation.caller);
+    const hosted = this.hostedSender(operation.caller);
+    const member = this.liveMember(operation.caller) ?? hosted?.agent;
     const binding = member && this.bindingOf(member);
     if (
       !member ||
@@ -3212,10 +3228,10 @@ export class AgentsService extends Service implements Agents {
       binding.scope !== operation.partition ||
       binding.controller.signal.aborted ||
       this.communities.snapshot().viewer !== binding.viewer ||
-      !runnersOf(this).runs(member.key)
+      !(hosted || runnersOf(this).runs(member.key))
     )
       return;
-    return { member, binding };
+    return { member, binding, provider: hosted?.provider };
   }
 
   private messageAccess(
@@ -3235,7 +3251,10 @@ export class AgentsService extends Service implements Agents {
       this.listed === this.listSettled &&
       !this.reclaiming.has(caller) &&
       !this.reclaiming.has(pubkeyOf(caller)) &&
-      !this.liveMember(caller)
+      !this.liveMember(caller) &&
+      !this.state.agents.some(
+        (entry) => entry.key === caller && entry.place === "hosted",
+      )
     )
       return "denied";
     const sender = this.messageSender(operation);
@@ -3259,8 +3278,33 @@ export class AgentsService extends Service implements Agents {
       const access = this.messageAccess(operation, route, admission);
       return access === "unavailable" ? "unknown" : access;
     },
-    sign: (operation, template) => {
+    postsWhenSigning: (operation) => !!this.hostedSender(operation.caller),
+    sign: async (operation, template, id) => {
       const sender = this.messageSender(operation);
+      if (sender?.provider) {
+        const { member, binding, provider } = sender;
+        const posted = eventDto(
+          await provider.publish({
+            pubkey: member.pubkey,
+            community: member.relay,
+            operation: `message:${operation.plugin}:${id}`,
+            event: { ...template, tags: template.tags ?? [] },
+            signal: binding.controller.signal,
+          }),
+        );
+        if (
+          posted.pubkey !== member.pubkey ||
+          posted.kind !== template.kind ||
+          posted.content !== template.content ||
+          !template.tags?.every((tag) =>
+            posted.tags.some(
+              (found) => JSON.stringify(found) === JSON.stringify(tag),
+            ),
+          )
+        )
+          throw new Error("The provider posted a different message");
+        return posted;
+      }
       const native = this.native;
       if (!sender || !native?.signMessage)
         throw new Error("The caller's signer is unavailable");
@@ -3276,8 +3320,17 @@ export class AgentsService extends Service implements Agents {
         sender.binding.controller.signal,
       );
     },
-    post: (operation, event, canDispatch) => {
+    post: async (operation, event, canDispatch) => {
       const sender = this.messageSender(operation);
+      // Its provider posted it while signing; only a read settles it.
+      if (sender?.provider)
+        return (await readAgentMessageReceipt(
+          sender.binding.session,
+          event,
+          sender.binding.controller.signal,
+        ))
+          ? "confirmed"
+          : "unknown";
       const native = this.native;
       if (!sender || !native?.postMessage)
         throw new Error("The caller's signer is unavailable");
@@ -5985,6 +6038,7 @@ export class AgentsService extends Service implements Agents {
     };
   }
   /** Hosted tool calls by agent and call id, while this copy of Buzz runs. */
+  private readonly hostedClients = new WeakMap<BuzzClient, () => void>();
   private readonly hostedCalls = new Map<
     string,
     { call: string; result: Promise<Reply> }
@@ -5994,9 +6048,7 @@ export class AgentsService extends Service implements Agents {
     const { agent, remote, binding } = this.hosted(call.pubkey);
     const type = this.types().find((entry) => entry.key === agent.type);
     const provider = remote.tools;
-    const tool = this.addedTools
-      .snapshot()
-      .find((entry) => entry.name === call.name);
+    const tool = this.tools().find((entry) => entry.name === call.name);
     if (!owner || type?.pluginId !== owner.id)
       throw new Error("Only the agent's provider reports its tool calls");
     if (
@@ -6089,6 +6141,8 @@ export class AgentsService extends Service implements Agents {
       memories: unavailable,
       remember: unavailable,
     };
+    this.hostedClients.set(client, check);
+    nativeToolClient(client, { signal: lifetime, check });
     const context = Object.freeze({
       channel: call.channel,
       ...(call.root ? { root: call.root } : { wholeChannel: true }),

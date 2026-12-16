@@ -73,7 +73,14 @@ type DeliveryHost = Readonly<{
     route: MessageRoute,
     admission?: true,
   ): LocalAccess;
-  sign(operation: Operation, template: AgentEventTemplate): Promise<RelayEvent>;
+  /** Whether `sign` also posts, as for a caller whose provider holds its
+   * key. Its `sign` must answer the same event again for the same `id`. */
+  postsWhenSigning?(operation: Operation): boolean;
+  sign(
+    operation: Operation,
+    template: AgentEventTemplate,
+    id: string,
+  ): Promise<RelayEvent>;
   confirmed(operation: Operation, event: RelayEvent): Promise<boolean>;
   post(
     operation: Operation,
@@ -185,7 +192,11 @@ export class AgentMessageOutbox {
 
   private async prepare(operation: Operation, row: MessageDeliveryRow) {
     if (row.signed) return row.signed;
-    const signed = await this.host.sign(operation, messageTemplate(row));
+    const signed = await this.host.sign(
+      operation,
+      messageTemplate(row),
+      row.receipt.operationId,
+    );
     const saved = await messageJournal().change(row.key, (current) => {
       if (!pending(row, current)) return current;
       const { text: _, ...rest } = current;
@@ -228,13 +239,23 @@ export class AgentMessageOutbox {
     return this.finish(row, row.attempted ? "unknown" : "refused", eventId);
   }
 
-  private async deliver(row: MessageDeliveryRow, signal: AbortSignal) {
-    const [partition, plugin, caller] = row.key;
+  private async deliver(queued: MessageDeliveryRow, signal: AbortSignal) {
+    const [partition, plugin, caller] = queued.key;
     const operation = { partition, plugin, caller };
     const access = (): LocalAccess =>
-      signal.aborted ? "unknown" : this.host.access(operation, row.route);
-    const paused = this.pauseDelivery(access(), row);
+      signal.aborted ? "unknown" : this.host.access(operation, queued.route);
+    const paused = this.pauseDelivery(access(), queued);
     if (paused) return paused;
+    // A post made while signing has no receipt until a read confirms it.
+    const row =
+      queued.signed || !this.host.postsWhenSigning?.(operation)
+        ? queued
+        : await messageJournal().change(queued.key, (current) =>
+            pending(queued, current)
+              ? { ...current, attempted: true }
+              : current,
+          );
+    if (!pending(queued, row)) return;
     const signed = await this.prepare(operation, row);
     if (!signed) return;
     signal.throwIfAborted();

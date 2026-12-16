@@ -86,14 +86,16 @@ export function transferAttachmentDraft(
 
 const drafts = new WeakMap<ComposerSession, Map<string, AttachmentDraft>>();
 
-/** Each session's saved drafts holding a file that an app restart would
- * lose: one not yet uploaded, or uploaded files whose save failed. A replaced
- * session's drafts no composer can reopen, so they drop with it. Drafts with
- * no saved place (a scheduled edit's files, or no host) are left out: they
- * are not kept across a reload either way. */
+/** Each session's drafts holding a file that an app restart would lose. A
+ * saved draft counts while it holds a file not yet uploaded, or uploaded files
+ * whose save failed, since a composer can reopen it after navigation. A draft
+ * with no saved place (a scheduled edit, or no host) counts only while a
+ * composer shows it and it holds a file not yet uploaded: closing it discards
+ * the draft. A replaced session's drafts no composer can reopen, so they drop
+ * with it. */
 const unsaved = new WeakMap<ComposerSession, Set<AttachmentDraft>>();
 
-/** Whether a saved draft in `session` holds a file only in memory. */
+/** Whether a draft in `session` holds a file only in memory. */
 export function hasUnsavedAttachment(session?: ComposerSession) {
   return !!session && !!unsaved.get(session)?.size;
 }
@@ -215,8 +217,10 @@ export function attachmentDraft(
     }
   };
   /** Whether a restart now would lose a file this draft holds. */
-  const atRisk = () =>
-    !!saved && (!persisted || items.some((item) => !item.uploaded));
+  const atRisk = () => {
+    const local = items.some((item) => !item.uploaded);
+    return saved ? local || !persisted : local && listeners.size > 0;
+  };
   let count = items.length;
   const emit = () => {
     for (const listener of listeners) listener();
@@ -392,10 +396,11 @@ export function attachmentDraft(
       owners.set(key, store);
       listeners.add(listener);
       if (listeners.size === 1) store.resume();
+      trackUnsaved(session, store, atRisk());
       return () => {
         listeners.delete(listener);
         if (!listeners.size) {
-          cancelActive(false);
+          cancelActive(false); // its emit drops a closed unsaved-place draft
           if (!items.length && owners.get(key) === store) owners.delete(key);
         }
       };

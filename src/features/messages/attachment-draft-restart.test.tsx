@@ -94,9 +94,53 @@ it("keeps counting an uploaded file whose save to storage failed", async () => {
   unsubscribe();
 });
 
-it("leaves out drafts with no saved place and drafts of a replaced session", async () => {
+it("counts an open scheduled edit's failed upload until the edit closes", async () => {
   const { session, uploads } = relay();
-  // A scheduled edit's files have no saved place; they hold relay copies.
+  // A scheduled edit has no saved place. Its uploaded files never count.
+  const scheduled = attachmentDraft(session, "scheduled", "one");
+  const close = scheduled.subscribe(() => {});
+  act(() =>
+    scheduled.adopt([
+      { id: "kept", file: note(), status: "ready", uploaded: descriptor },
+    ]),
+  );
+  expect(hasUnsavedAttachment(session)).toBe(false);
+
+  // A new file fails to upload while the edit is open.
+  act(() => void scheduled.add([note()]));
+  await waitFor(() => expect(uploads).toHaveLength(1));
+  await act(async () => uploads[0]?.reject(new Error("relay down")));
+  expect(scheduled.snapshot().map((item) => item.status)).toEqual([
+    "ready",
+    "error",
+  ]);
+  expect(hasUnsavedAttachment(session)).toBe(true);
+
+  // Closing the edit discards its files, so they stop holding the restart.
+  act(() => close());
+  expect(hasUnsavedAttachment(session)).toBe(false);
+});
+
+it("counts a draft with no saved place again when its composer reopens it", async () => {
+  const { session, uploads } = relay();
+  // Without a host, a channel's draft stays in this tab across navigation.
+  const draft = attachmentDraft(session, "no-host", "one");
+  const leave = draft.subscribe(() => {});
+  act(() => void draft.add([note()]));
+  await waitFor(() => expect(uploads).toHaveLength(1));
+  await act(async () => uploads[0]?.reject(new Error("relay down")));
+  act(() => leave());
+  expect(hasUnsavedAttachment(session)).toBe(false);
+
+  const back = draft.subscribe(() => {});
+  expect(hasUnsavedAttachment(session)).toBe(true);
+  act(() => draft.clear());
+  expect(hasUnsavedAttachment(session)).toBe(false);
+  back();
+});
+
+it("leaves out a closed draft with no saved place and drafts of a replaced session", async () => {
+  const { session, uploads } = relay();
   const scheduled = attachmentDraft(session, "scheduled", "one");
   scheduled.adopt([
     { id: "kept", file: note(), status: "ready", uploaded: descriptor },

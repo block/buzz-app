@@ -74,15 +74,17 @@ commas with no spaces, and only a configured channel with the ID `beta`
 qualifies; other listed channels keep the click. An unset or empty value, or one
 with an item that names no configured channel, turns this off. Release builds
 with `BUZZ_UPDATER_CHANNELS` read it at launch, and the restart after an update
-keeps it. Fixed-feed builds ignore it.
+keeps it. Fixed-feed builds ignore it. Linux deb and rpm installs ignore it too,
+because their updates ask for an administrator password; they keep the click.
 
 When Beta is the selected channel, the hourly check downloads a newer release
 as usual, and Buzz installs it with the same signature check and restart as
 **Install and restart**. It installs the release already downloaded; a newer
 one replaces it at the next hourly check. The install waits while a local agent
 has a turn or queued work, a call is connected, unsent drafts would have nothing
-to list them after the restart, a voice note is being recorded, a composer holds
-a file that is not uploaded to a saved draft, or a terminal session is open. Unlike the daily
+to list them after the restart, a voice note is being recorded, an open composer
+or a saved draft holds a file that is not uploaded or not saved, or a terminal
+session is open. Unlike the daily
 install schedule, it never stops a working agent, because the restart loses work
 an agent started for a watch, timer or plugin; only turns started by a mention
 can resume. No terminal can start from the moment Buzz commits to the install

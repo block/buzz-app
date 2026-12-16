@@ -3940,10 +3940,11 @@ export class AgentRunners {
     handoff: { due: TimerState; next: TimerState },
     waiting: () => void,
   ): Promise<AgentRecord | undefined> {
-    const { signal } = runner.controller;
+    // Ending its runs replaces the runner's controller; only retiring the
+    // runner, or this copy losing the agent, ends this.
     const current = () =>
       this.runners.get(runner.key) === runner &&
-      !signal.aborted &&
+      !runner.controller.signal.aborted &&
       this.mayWrite(key, custody, true);
     for (let delay = 5; ; delay = Math.min(300, delay * 2)) {
       if (!current()) return undefined;
@@ -3985,6 +3986,69 @@ export class AgentRunners {
       seen,
       () => this.custodyGeneration(key) === custody,
     );
+  }
+  /** Spends `pending.due`, a cancelled occurrence that never ran, onto the
+   * saved record, with the next one due at `next.nextDue` unless the timer's
+   * schedule changed from `next.timer`, and only while it is still the
+   * timer's current occurrence there. It stays held meanwhile: a failed write
+   * is tried again, and another copy's edit to only its wording keeps it
+   * cancelled; letting the agent go doesn't wait, so `waiting` runs before
+   * each wait. */
+  private async spendCancelled(
+    runner: Runner,
+    key: AgentKey,
+    custody: number,
+    slug: string,
+    pending: { due: TimerState; skipped: boolean },
+    next: { timer: TimerWatch; nextDue: number },
+    waiting: () => void,
+  ) {
+    const { due } = pending;
+    const spending = () =>
+      pending.skipped &&
+      this.puttingBack.get(putBackKey(key, slug)) === pending &&
+      this.runners.get(runner.key) === runner &&
+      this.mayWrite(key, custody);
+    for (let delay = 5; spending(); delay = Math.min(300, delay * 2)) {
+      try {
+        await this.reminderSave(key, custody, slug, (record) => {
+          const object = record.attention[slug]?.value;
+          const state = record.timers?.[slug];
+          if (
+            object?.type !== "timer" ||
+            object.armed_at !== due.armedAt ||
+            (state && !sameTimerState(state, due))
+          )
+            return record;
+          const spent = {
+            ...due,
+            used: due.used + 1,
+            nextDue:
+              object.interval_secs === next.timer.interval_secs &&
+              sameSchedule(object.schedule, next.timer.schedule)
+                ? next.nextDue
+                : nextOccurrence(object, seconds()),
+          };
+          return { ...record, timers: { ...record.timers, [slug]: spent } };
+        });
+        return;
+      } catch (error) {
+        console.warn("Cancelled reminder was not saved", error);
+        if (error instanceof StaleWrite) {
+          const reworded = this.host.adoptSavedWording
+            ? await this.host
+                .adoptSavedWording(key, slug)
+                .catch(() => undefined)
+            : false;
+          if (reworded === false) {
+            this.followSaved(runner, key, slug);
+            return;
+          }
+        }
+        waiting();
+        await this.backoff(runner, delay);
+      }
+    }
   }
   /** Takes the timer as saved once another copy moved it on, retrying with
    * backoff while the record can't be read and this runner lasts. */
@@ -4310,14 +4374,32 @@ export class AgentRunners {
       }
       const now = seconds();
       const state = timerState(timer, saved, now);
+      const nextDue = nextOccurrence(timer, now);
+      // Saved onto the record, as the occurrence stays held until it is, so
+      // reading the record meanwhile can't bring it back.
+      if (object && this.host.durableTimerHandoff) {
+        const skipped = { due: state, skipped: true };
+        const hold = putBackKey(key, slug);
+        this.puttingBack.set(hold, skipped);
+        void this.spendCancelled(
+          runner,
+          key,
+          this.custodyGeneration(key),
+          slug,
+          skipped,
+          { timer, nextDue },
+          () => {},
+        ).finally(() => {
+          if (this.puttingBack.get(hold) !== skipped) return;
+          this.puttingBack.delete(hold);
+          this.wake(key);
+        });
+        return listed;
+      }
       this.host.progress(key, {
         [slug]: {
           seen: saved,
-          next: {
-            ...state,
-            used: state.used + 1,
-            nextDue: nextOccurrence(timer, now),
-          },
+          next: { ...state, used: state.used + 1, nextDue },
         },
       });
       void this.drain(runner);
@@ -5248,63 +5330,17 @@ export class AgentRunners {
             );
           });
           // Cancelled while it was checked, an occurrence that never reached
-          // the file is spent like any other cancelled one, onto the saved
-          // record and only while it is still the timer's current one there.
-          // It stays held meanwhile: a failed write is tried again, and
-          // another copy's edit to only its wording keeps it cancelled.
-          const { due, next } = timerHandoff;
-          const skipping = () =>
-            !saved &&
-            pending.skipped &&
-            this.puttingBack.get(putBackKey(agent.key, slug)) === pending &&
-            this.runners.get(runner.key) === runner &&
-            this.mayWrite(agent.key, custody);
-          for (let delay = 5; skipping(); delay = Math.min(300, delay * 2)) {
-            try {
-              await this.reminderSave(agent.key, custody, slug, (record) => {
-                const object = record.attention[slug]?.value;
-                const state = record.timers?.[slug];
-                if (
-                  object?.type !== "timer" ||
-                  object.armed_at !== due.armedAt ||
-                  (state && !sameTimerState(state, due))
-                )
-                  return record;
-                // The next occurrence stays where the cancelled one's handoff
-                // put it, however long this took, unless its schedule changed.
-                const { timer } = trigger;
-                const spent = {
-                  ...due,
-                  used: due.used + 1,
-                  nextDue:
-                    object.interval_secs === timer.interval_secs &&
-                    sameSchedule(object.schedule, timer.schedule)
-                      ? next.nextDue
-                      : nextOccurrence(object, seconds()),
-                };
-                return {
-                  ...record,
-                  timers: { ...record.timers, [slug]: spent },
-                };
-              });
-              break;
-            } catch (error) {
-              console.warn("Cancelled reminder was not saved", error);
-              if (error instanceof StaleWrite) {
-                const reworded = this.host.adoptSavedWording
-                  ? await this.host
-                      .adoptSavedWording(agent.key, slug)
-                      .catch(() => undefined)
-                  : false;
-                if (reworded === false) {
-                  this.followSaved(runner, agent.key, slug);
-                  break;
-                }
-              }
-              letGo?.();
-              await this.backoff(runner, delay);
-            }
-          }
+          // the file is spent like any other cancelled one.
+          if (!saved && pending.skipped)
+            await this.spendCancelled(
+              runner,
+              agent.key,
+              custody,
+              slug,
+              pending,
+              { timer: trigger.timer, nextDue: timerHandoff.next.nextDue },
+              () => letGo?.(),
+            );
           // Once another copy has held the agent, this copy's record may be
           // stale, so it no longer writes it, even after custody returns.
           const settle = () =>

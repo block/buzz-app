@@ -285,6 +285,8 @@ import {
   timerIn,
   timerMoved,
   withTimerOnto,
+  withSavedRuns,
+  UnsavedWrite,
   recordText,
   readTeams,
   readUnfinished,
@@ -7864,7 +7866,31 @@ export class AgentsService extends Service implements Agents {
             }, WRITTEN_MS);
           }
         }
-        await this.commit(key, base, next, until);
+        // A change that leaves a reminder and its run state as they were
+        // saves them as saved, as the copy holding the agent may have run,
+        // spent or removed it since.
+        const from = base;
+        const untouched = (slug: string) =>
+          from?.timers?.[slug] === next?.timers?.[slug] &&
+          from?.attention[slug] === next?.attention[slug];
+        const runs: SaveOnto | undefined =
+          until ??
+          (this.storage.durableTimerHandoff && from && next
+            ? (text, value) =>
+                withSavedRuns(text, key, value, untouched) ?? value
+            : undefined);
+        // Unreadable, a change that leaves no reminder as it was is saved as
+        // this copy has it; one that does fails, as saving it blindly could
+        // undo another copy's run of it.
+        await this.commit(key, base, next, runs).catch((error: unknown) => {
+          const kept = Object.entries(next?.attention ?? {}).some(
+            ([slug, object]) =>
+              object.value.type === "timer" && untouched(slug),
+          );
+          if (until || !runs || kept || !(error instanceof UnsavedWrite))
+            throw error;
+          return this.commit(key, base, next);
+        });
         saved?.(next);
         this.update();
         return next;

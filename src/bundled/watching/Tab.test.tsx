@@ -1743,6 +1743,11 @@ it("shows a fired timer's wake as activity", () => {
     React.createElement(createTab(ctx), { agent: { key: "membership-a" } }),
   );
   expect(screen.getByText("Delivery uncertain")).toBeTruthy();
+  // The timer is still active, and the warning is announced with it.
+  const status = screen.getByRole("button", {
+    name: /^Watch status for release, .*, delivery uncertain$/,
+  });
+  expect(status.textContent).toContain("Active");
   // A timer's button names its schedule, so timers under one Interest differ.
   fireEvent.click(
     screen.getByRole("button", {

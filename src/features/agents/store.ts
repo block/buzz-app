@@ -728,6 +728,45 @@ export function withTimerOnto(
     timers: state ? { ...timers, [slug]: state } : timers,
   });
 }
+/** `value`, the record this program saves, with each reminder it didn't
+ * change, as `untouched` says, taken from the record saved as `text`: its
+ * run state, and in a file that holds attention its timer too, or neither
+ * when that was removed, as the copy holding the agent may have run, spent
+ * or removed it since. Undefined when either can't be read. */
+export function withSavedRuns(
+  text: string | null,
+  key: AgentKey,
+  value: string | null,
+  untouched: (slug: string) => boolean,
+): string | undefined {
+  const saved = readRecord(key, parsed(text) as AgentRecord | undefined, true);
+  const ours = readRecord(key, parsed(value) as AgentRecord | undefined, true);
+  if (!saved || !ours) return undefined;
+  const local = ours.attentionStorage !== "relay";
+  const isTimer = (record: AgentRecord, slug: string) =>
+    record.attention[slug]?.value.type === "timer";
+  const attention = { ...ours.attention };
+  const timers = { ...ours.timers };
+  const slugs = new Set([
+    ...Object.keys(saved.timers ?? {}),
+    ...Object.keys(timers),
+    ...Object.keys(saved.attention).filter((slug) => isTimer(saved, slug)),
+    ...Object.keys(attention).filter((slug) => isTimer(ours, slug)),
+  ]);
+  for (const slug of slugs) {
+    if (!untouched(slug)) continue;
+    if (local) {
+      if (!isTimer(saved, slug) && saved.attention[slug]) continue;
+      const object = saved.attention[slug];
+      if (object) attention[slug] = object;
+      else delete attention[slug];
+    } else if (!ours.attention[slug]) continue;
+    const state = saved.timers?.[slug];
+    if (state) timers[slug] = state;
+    else delete timers[slug];
+  }
+  return recordText({ ...ours, attention, timers });
+}
 /** The record saved as `text`, as this program keeps it while running:
  * what saving `ours` left unchanged stays `ours`'s, the same objects, so a
  * reminder's handoff in progress is still found by identity. */

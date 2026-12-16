@@ -1,5 +1,5 @@
 import * as React from "react";
-import type { TimerState } from "../../features/agents/attention";
+import { timerState, type TimerState } from "../../features/agents/attention";
 import { MIN_INTERVAL_SECS } from "../../features/agents/attention-objects";
 import { validTime, validTimeZone } from "../../features/agents/calendar";
 import { setAttention, type AgentRecord } from "../../features/agents/store";
@@ -210,7 +210,9 @@ export function TimerScheduleDialog({
   };
   const now = Math.floor(Date.now() / 1000);
   const saved = agent.timers[slug];
-  const used = saved?.used ?? 0;
+  // Without saved state, what was already due counts, as the store counts it.
+  const current = timerState(timer, saved, now);
+  const used = current.used;
   const { value, problems } = build(timer, draft, used, now);
   const shown: Problems = tried ? problems : {};
   const result = value && after(agent, slug, value, now);
@@ -236,8 +238,7 @@ export function TimerScheduleDialog({
     !paused &&
     !next?.spent &&
     result?.state &&
-    saved &&
-    result.state.nextDue !== saved.nextDue
+    result.state.nextDue !== current.nextDue
       ? `Saving moves the next run to ${when(result.state.nextDue)}.`
       : undefined;
   const submit = () => {

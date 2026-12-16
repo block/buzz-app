@@ -391,6 +391,15 @@ it("reads the local list again from Retry and clears its error once a read succe
     // Template refreshes read whichever source they use, and only that one.
     await choices.refresh("templates");
     expect(native.reads()).toBe(2);
+    // A fresh read also finds a hosted agent another device just made.
+    const hosted = { ...agent, pubkey: "cd".repeat(32) };
+    native.onRefresh((options) => {
+      if (options?.fresh) native.set({ hosted: [hosted] });
+    });
+    await choices.refresh(true, { fresh: true });
+    expect(choices.snapshot().selectable).toContainEqual(
+      expect.objectContaining({ pubkey: hosted.pubkey }),
+    );
     const unavailable = localAgentsFixture([], "unavailable");
     const legacyOnly = createAgentChoices({
       scope,

@@ -290,7 +290,7 @@ export function createAgentChoices({
       if (signal.aborted) return;
       await Promise.all([
         usesLegacy(source) ? library.refresh({ fresh }) : undefined,
-        usesLocal(source) ? native?.refresh() : undefined,
+        usesLocal(source) ? native?.refresh({ fresh }) : undefined,
         // Archive reads stay lazy; templates always need fresh evidence.
         source === "templates" || archives?.snapshot().status !== "idle"
           ? archives?.refresh()

@@ -10,8 +10,8 @@ selection store.
 Bestie starts On for fresh local installs. Upgrades preserve existing saved
 choices and retain Off for existing profiles without a saved Bestie choice.
 The browser and native plugin storage owners persist that decision; a deliberate
-plugin-settings reset uses the current On default. This enables the destination,
-not automatic agent creation or messaging. See [plugin defaults](../../../docs/plugin-defaults.md).
+plugin-settings reset uses the current On default. On its own this enables the destination; the first-join setup below is the only
+automatic agent creation. See [plugin defaults](../../../docs/plugin-defaults.md).
 
 ### Pinned conversation
 
@@ -25,6 +25,17 @@ rechecking that the agent remains selectable. If agent discovery fails, an
 already-verified exact DM stays usable; opening a missing one still requires a
 selectable agent. Known-archived agents and agents confirmed absent from a complete
 inventory do not keep a pinned conversation.
+
+A first hosted agent whose provider greets it in the owner's Solo opens that
+private Solo instead, which Bestie makes before the owner types (see the
+Builderlab README); it is the canonical conversation only while this device
+remembers it as the greeted chat, and the DM rules above apply otherwise.
+
+The Solo is only the Bestie conversation while this run has checked it: a
+strong relay read must show exactly the owner and the agent in a private Solo,
+on open and when Buzz regains focus. A Solo that fails is forgotten and Bestie
+returns to the DM. What the agent then offers, how it follows progress and
+when it reminds the owner are its own, in the chat, through its ordinary tools.
 
 The page uses the ordinary conversation owners for history, drafts, sending,
 threads and unread state. `BestieConversation` owns the local welcome. Its
@@ -246,6 +257,37 @@ the first verified DM; a replacement DM does not inherit it. It remains at the
 known beginning of history on the pinned page after sending or reopening. It is
 hidden while older history remains. Ordinary DM entry points do not add it.
 Unavailable local storage omits this optional decoration without blocking creation.
+
+**First join.** When an owner with no saved or removed Bestie choice joins a
+community, and a hosted type whose provider offers `remote.welcome` and
+`startingConfig` is ready for their account (Builderlab: signed in and allowed
+to use remote agents), Buzz opens this page once for that community and account
+(`first-agent.ts`) if the provider confirms the join as a new customer's first.
+Its chooser then sets the first agent up with no form, choice or confirmation.
+An owner with agents already gets the one the provider holds as their first
+there, when it names one, and chooses otherwise. Without agents, it creates one
+on that type with the settings its creation form would suggest (the type's
+`startingConfig`; for Builderlab, the model catalog's recommended model), a
+pack avatar and the name “Your agent”, as a first agent, and saves it as Bestie,
+so its private conversation opens. An agent another device wins the first-agent
+registration with is adopted the same way, shown as Bestie once available, else
+with the inline error and **Try again**. Until the provider is known to be ready
+the page says the agent is being set up; a failure shows its error and **Try
+again**, which resumes the same request rather than making another. Owners whose
+provider isn't ready, with only local harnesses, or with a Bestie choice get the
+chooser as before. Onboarding text calls the agent “your agent” until it is
+named.
+
+**First greeting.** The greeting is the provider's: Buzz sends no hello and
+shows no local welcome for a first agent this setup made or adopted. When the
+type offers `remote.welcome.greet`, Bestie asks the provider for the Solo it
+already greets the owner in, from any device, and opens it; only when there is
+none does it make one, under an id it keeps on this device for retries, and
+ask the provider to greet there. The provider names the agent and Solo it
+greets in, so every device converges on one. A provider without it, or one
+naming another agent or declining, leaves the DM. Only a first agent this setup
+made, or adopted from another device, is greeted so: one an older build made
+keeps its local welcome and is never sent to the provider.
 Otherwise **Choose your bestie agent** lets the owner search eligible existing
 agents with avatars, names and short public-key labels, or open the same form.
 Known hosted agents and agents on another device remain eligible, but require

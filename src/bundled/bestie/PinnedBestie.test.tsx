@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   act,
   cleanup,
@@ -37,11 +37,16 @@ import {
   signed,
 } from "../../features/relay/testing";
 import type { RelayEvent } from "../../features/relay/events";
-import { setDefaultAgent } from "../../features/solo/default-agent";
+import {
+  chooseDefaultAgent,
+  setDefaultAgent,
+} from "../../features/solo/default-agent";
 import { setThreadPlacementPreference } from "../../features/messages/thread-preferences";
 import { readView, writeView } from "../../shared/view-state";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
+import { SOLO_LABEL } from "../../features/solo/labels";
 import { rememberFirstAgent } from "./FirstAgentWelcome";
+import type { OwnerWelcome } from "./owner-solo";
 import { PinnedBestie } from "./PinnedBestie";
 import { bestieInlineTarget, bestieRoute, bestieThreadTarget } from "./routes";
 import { BestieNavigationProvider } from "../../app/shell/BestieNavigation";
@@ -117,9 +122,11 @@ const pollenArtwork = agentAvatars[0];
 if (!pollenArtwork) throw new Error("Fixture needs bundled agent artwork");
 const { url: pollenPicture, preview: pollenPreview } = pollenArtwork;
 const pollenDM = "11111111-1111-4111-8111-111111111111";
+const pollenSolo = "55555555-5555-4555-8555-555555555555";
 const fizzDM = "22222222-2222-4222-8222-222222222222";
 const libraryDM = "33333333-3333-4333-8333-333333333333";
 const empty: readonly never[] = [];
+const slow = { timeout: 5_000 };
 const contribution = { snapshot: () => empty, subscribe: () => () => {} };
 const extensions = { tools: contribution, inline: contribution };
 function deferred() {
@@ -138,6 +145,29 @@ async function fixture({
   archived = false,
   withReply = false,
   hasOlder = false,
+  hosted = false,
+  provenance,
+  unfinished = false,
+  solo = false,
+  account,
+}: {
+  failed?: boolean;
+  localFailed?: boolean;
+  hold?: boolean;
+  existing?: boolean;
+  badRoster?: boolean;
+  archived?: boolean;
+  withReply?: boolean;
+  hasOlder?: boolean;
+  hosted?: boolean;
+  /** The hosted type's provenance answer, when it has one. */
+  provenance?: (input: { pubkey: string; community: string }) => boolean;
+  unfinished?: boolean;
+  solo?: boolean;
+  account?: {
+    read(): Promise<string | null>;
+    write(agent: string | null): Promise<void>;
+  };
 } = {}) {
   // jsdom has no native scrolling; thread reveals still use this DOM boundary.
   HTMLElement.prototype.scrollIntoView = vi.fn();
@@ -159,6 +189,7 @@ async function fixture({
   function dm(
     agent: string,
     id = agent === pollen ? pollenDM : agent === fizz ? fizzDM : libraryDM,
+    tags: readonly string[][] = [],
   ) {
     discovery.set(id, [
       metadata(
@@ -166,7 +197,7 @@ async function fixture({
         id,
         agent === pollen ? "Pollen" : agent === fizz ? "Fizz" : "Library only",
         undefined,
-        [["t", "dm"]],
+        [["t", "dm"], ...tags],
       ),
       roster(relayKey, id, [viewer.pubkey, badRoster ? libraryOnly : agent]),
     ]);
@@ -212,8 +243,21 @@ async function fixture({
           filters.some((f) =>
             f.kinds?.some((kind) => kind === 39000 || kind === 39002),
           )
-        )
-          return [...discovery.values()].flat();
+        ) {
+          const wanted = filters.flatMap((filter) => filter["#d"] ?? []);
+          const kinds = filters.flatMap((filter) => filter.kinds ?? []);
+          const everything = [...discovery.values()].flat();
+          return wanted.length
+            ? everything.filter(
+                (event) =>
+                  kinds.includes(event.kind) &&
+                  event.tags.some(
+                    ([name, value]) =>
+                      name === "d" && wanted.includes(value ?? ""),
+                  ),
+              )
+            : everything;
+        }
         const history = filters.find((filter) => filter.top_level);
         if (history?.before_id) {
           olderStarted();
@@ -261,6 +305,10 @@ async function fixture({
         return [];
       },
       openDirectMessage: open,
+      ...(account && {
+        readMainAgent: account.read,
+        writeMainAgent: account.write,
+      }),
       writer: {
         kinds: [9, 9000],
         sign: async (event) => signed(viewer, event),
@@ -308,9 +356,27 @@ async function fixture({
   });
   await choices.refresh();
   let ineligibleSnapshot: ReturnType<typeof choices.snapshot> | undefined;
+  const hidden = new Set<string>();
+  let filtered: { base: unknown; key: string; value: unknown } | undefined;
   const agentChoices = {
     ...choices,
-    snapshot: () => ineligibleSnapshot ?? choices.snapshot(),
+    snapshot: () => {
+      const current = ineligibleSnapshot ?? choices.snapshot();
+      if (!hidden.size) return current;
+      const key = [...hidden].join();
+      if (filtered?.base !== current || filtered.key !== key)
+        filtered = {
+          base: current,
+          key,
+          value: {
+            ...current,
+            selectable: current.selectable.filter(
+              (choice) => !hidden.has(choice.pubkey),
+            ),
+          },
+        };
+      return filtered.value as typeof current;
+    },
   };
   native.onRefresh(() => native.set({ status: "ready" }));
   disposals.push(() => {
@@ -319,22 +385,55 @@ async function fixture({
     owner.dispose();
   });
   const send = vi.fn<typeof owner.session.messages.send>(() => "d".repeat(64));
+  const resumeStart = vi.fn<typeof owner.session.channelWrites.resumeStart>(
+    () => undefined,
+  );
+  const start = vi.fn(
+    (id: string, name: string, members: readonly string[]) => {
+      discovery.set(id, [
+        metadata(relayKey, id, name, undefined, [
+          ["t", "stream"],
+          ["t", SOLO_LABEL],
+          ["private"],
+        ]),
+        roster(relayKey, id, [viewer.pubkey, ...members]),
+      ]);
+      return {
+        create: "",
+        ready: owner.session.channels.resolve?.([id]) ?? Promise.resolve(),
+      };
+    },
+  ) as unknown as typeof owner.session.channelWrites.start;
   let channelListOverride:
     | ReturnType<typeof owner.session.channels.list>
     | undefined;
+  const listListeners = new Set<() => void>();
   const session = {
     ...owner.session,
     channels: {
       ...owner.session.channels,
       list: () => channelListOverride ?? owner.session.channels.list(),
+      subscribeList(listener: () => void) {
+        listListeners.add(listener);
+        const off = owner.session.channels.subscribeList(listener);
+        return () => {
+          listListeners.delete(listener);
+          off();
+        };
+      },
     },
     agentChoices,
-    messages: { ...owner.session.messages, send },
+    messages: {
+      ...owner.session.messages,
+      send,
+    },
+    channelWrites: { ...owner.session.channelWrites, start, resumeStart },
   };
   let snapshot = {
     status: "ready" as const,
     generation: 1,
     scope,
+    origin: "https://test.example",
     viewer: viewer.pubkey,
     session,
   } as RelaySnapshot;
@@ -376,15 +475,68 @@ async function fixture({
     },
     navigation: { open: vi.fn() },
   } as unknown as ConversationHostServices;
+  // Beekeeper records the first Solo greeted in, once, for every device.
+  let greetedIn: string | undefined;
+  const greet = vi.fn<NonNullable<OwnerWelcome["greet"]>>(
+    async ({ pubkey, solo: id }) => {
+      if (pubkey !== pollen) return { status: "existing", agent: pollen };
+      if (greetedIn)
+        return { status: "started", agent: pollen, solo: greetedIn };
+      if (!id) return { status: "not-ready", agent: pollen };
+      greetedIn = id;
+      return { status: "started", agent: pollen, solo: id };
+    },
+  );
+  if (solo) vi.spyOn(crypto, "randomUUID").mockReturnValue(pollenSolo);
+  const hostedTypes = [
+    {
+      key: "test/hosted",
+      remote: {
+        ...(solo ? { welcome: { greet } } : {}),
+        ...(provenance ? { provenance } : {}),
+      },
+    },
+  ];
+  const hostedAgents = new Map(
+    [pollen, fizz].map((pubkey) => [
+      pubkey,
+      {
+        pubkey,
+        type: "test/hosted",
+        relay: "wss://test.example",
+        ...(unfinished ? { unfinished: true } : {}),
+      },
+    ]),
+  );
   const agents = {
     subscribe: () => () => {},
     snapshot: () => undefined,
-    types: () => empty,
-    find: () => undefined,
+    types: () => (hosted ? hostedTypes : empty),
+    find: (pubkey: string) => (hosted ? hostedAgents.get(pubkey) : undefined),
   } as unknown as Agents;
   return {
+    greet,
+    start,
+    resumeStart,
+    addDM: dm,
     setChannelList(next: ReturnType<typeof owner.session.channels.list>) {
       channelListOverride = next;
+    },
+    relayRoster(id: string, members: readonly string[]) {
+      discovery.set(id, [
+        ...(discovery.get(id) ?? []).filter((event) => event.kind !== 39002),
+        roster(relayKey, id, [viewer.pubkey, ...members], 1_700_000_100),
+      ]);
+    },
+    changeRoster(id: string, members: readonly string[]) {
+      const list = owner.session.channels.list();
+      channelListOverride = {
+        ...list,
+        channels: list.channels.map((channel) =>
+          channel.id === id ? { ...channel, members } : channel,
+        ),
+      };
+      for (const listener of listListeners) listener();
     },
     setPanels(next: readonly RegisteredPanel[]) {
       panels = next;
@@ -402,6 +554,8 @@ async function fixture({
     olderStarted,
     native,
     navigator,
+    hide: (pubkey: string) => hidden.add(pubkey),
+    reveal: (pubkey: string) => hidden.delete(pubkey),
     makePollenIneligible() {
       const current = choices.snapshot();
       ineligibleSnapshot = {
@@ -551,6 +705,170 @@ it("shows the local welcome only at known history start and keeps real history i
   }
 });
 
+describe("a first hosted agent", () => {
+  const welcomed = `bestie-owner-welcome.v2:${pollen}`;
+  describe("whose provider greets the owner in their Solo", () => {
+    it("makes it before the owner types and has the provider greet there, not in a DM", async () => {
+      const f = await fixture({ hosted: true, solo: true });
+      rememberFirstAgent(f.scope, pollen);
+      f.choose(pollen);
+      f.mount();
+      await screen.findByRole("textbox", { name: "Message Pollen" }, slow);
+      expect(f.start).toHaveBeenCalledExactlyOnceWith(
+        pollenSolo,
+        "Getting started",
+        [pollen],
+        undefined,
+        true,
+      );
+      expect(f.open).not.toHaveBeenCalled();
+      expect(f.greet).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          pubkey: pollen,
+          community: "wss://test.example",
+          solo: pollenSolo,
+        }),
+      );
+      expect(f.send).not.toHaveBeenCalled();
+      expect(readView(f.scope, welcomed, null)).toBe(pollenSolo);
+    });
+
+    it("reopens the same Solo after a restart, without making a second", async () => {
+      const f = await fixture({ hosted: true, solo: true });
+      rememberFirstAgent(f.scope, pollen);
+      f.choose(pollen);
+      f.mount();
+      await screen.findByRole("textbox", { name: "Message Pollen" }, slow);
+      cleanup();
+      f.mount();
+      await screen.findByRole("textbox", { name: "Message Pollen" }, slow);
+      expect(f.start).toHaveBeenCalledOnce();
+      expect(f.open).not.toHaveBeenCalled();
+    });
+
+    it("stops treating the Solo as Bestie when its roster gains a member", async () => {
+      const f = await fixture({ hosted: true, solo: true });
+      rememberFirstAgent(f.scope, pollen);
+      f.choose(pollen);
+      f.mount();
+      await screen.findByRole("textbox", { name: "Message Pollen" }, slow);
+      f.relayRoster(pollenSolo, [pollen, fizz]);
+      act(() => window.dispatchEvent(new Event("focus")));
+      await waitFor(() =>
+        expect(readView(f.scope, welcomed, null)).not.toBe(pollenSolo),
+      );
+    });
+
+    it("keeps its own welcome retryable when the receipt can't be saved, then greets once on a later visit", async () => {
+      const f = await fixture({ hosted: true, solo: true });
+      rememberFirstAgent(f.scope, pollen);
+      f.choose(pollen);
+      const set = Storage.prototype.setItem;
+      const full = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation(function (this: Storage, key, value) {
+          if (key.includes("bestie-owner-welcome")) throw new Error("full");
+          return set.call(this, key, value);
+        });
+      f.mount();
+      expect(
+        await screen.findByRole("button", { name: "Try again" }, slow),
+      ).toBeVisible();
+      expect(f.open).not.toHaveBeenCalled();
+      expect(readView(f.scope, welcomed, null)).toBeNull();
+      full.mockRestore();
+      await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await screen.findByRole("textbox", { name: "Message Pollen" }, slow);
+      expect(readView(f.scope, welcomed, null)).toBe(pollenSolo);
+      expect(f.start).toHaveBeenCalledOnce();
+      expect(f.open).not.toHaveBeenCalled();
+      cleanup();
+      f.mount();
+      await screen.findByRole("textbox", { name: "Message Pollen" }, slow);
+      expect(f.start).toHaveBeenCalledOnce();
+      expect(f.open).not.toHaveBeenCalled();
+    });
+
+    it("keeps the DM welcome out of the Solo, even when the owner reselects Bestie meanwhile", async () => {
+      const f = await fixture({ hosted: true, solo: true });
+      rememberFirstAgent(f.scope, pollen);
+      await chooseDefaultAgent(f.session, f.scope, pollen);
+      f.mount();
+      await screen.findByRole("textbox", { name: "Message Pollen" }, slow);
+      await act(async () => {
+        await chooseDefaultAgent(f.session, f.scope, libraryOnly);
+        await chooseDefaultAgent(f.session, f.scope, pollen);
+      });
+      await screen.findByRole("textbox", { name: "Message Pollen" }, slow);
+      cleanup();
+      f.mount();
+      await screen.findByRole("textbox", { name: "Message Pollen" }, slow);
+      expect(readView(f.scope, welcomed, null)).toBe(pollenSolo);
+      expect(readView(f.scope, "solo:default-agent", null)).toBe(pollen);
+    });
+
+    it("never replaces the saved Bestie when the provider names another agent for the Solo, which falls back to the DM", async () => {
+      const f = await fixture({ hosted: true, solo: true });
+      rememberFirstAgent(f.scope, pollen);
+      await chooseDefaultAgent(f.session, f.scope, pollen);
+      f.greet.mockResolvedValue({ status: "existing", agent: fizz });
+      f.mount();
+      await screen.findByRole("textbox", { name: "Message Pollen" }, slow);
+      await waitFor(() => expect(f.open).toHaveBeenCalled());
+      expect(f.start).not.toHaveBeenCalled();
+      expect(readView(f.scope, "solo:default-agent", null)).toBe(pollen);
+    });
+
+    it("keeps the owner out of a DM and offers Try again when the provider can't be reached", async () => {
+      const f = await fixture({ hosted: true, solo: true });
+      const answer = f.greet.getMockImplementation();
+      f.greet.mockRejectedValue(new Error("Provider unreachable"));
+      rememberFirstAgent(f.scope, pollen);
+      f.choose(pollen);
+      f.mount();
+      expect(
+        await screen.findByText("Provider unreachable", {}, slow),
+      ).toBeVisible();
+      expect(f.open).not.toHaveBeenCalled();
+      expect(f.start).not.toHaveBeenCalled();
+      if (answer) f.greet.mockImplementation(answer);
+      await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await screen.findByRole("textbox", { name: "Message Pollen" }, slow);
+      expect(f.start).toHaveBeenCalledOnce();
+    });
+  });
+});
+
+it("does not ask a provider to greet a local first agent, a hosted one not just created, or one an older build welcomed", async () => {
+  const local = await fixture();
+  rememberFirstAgent(local.scope, pollen);
+  local.choose(pollen);
+  local.mount();
+  expect(
+    await screen.findByRole("article", { name: "Welcome to Buzz" }),
+  ).toBeVisible();
+  expect(local.greet).not.toHaveBeenCalled();
+  cleanup();
+  const hosted = await fixture({ hosted: true, existing: true, solo: true });
+  hosted.choose(pollen);
+  hosted.mount();
+  await screen.findByRole("textbox", { name: "Message Pollen" });
+  expect(hosted.greet).not.toHaveBeenCalled();
+  cleanup();
+  // A build before provider welcomes kept only this receipt for a first
+  // agent of any harness, and showed it the local welcome.
+  const upgraded = await fixture({ hosted: true, solo: true });
+  writeView(upgraded.scope, `bestie-first-agent.v1:${pollen}`, {
+    channel: null,
+  });
+  upgraded.choose(pollen);
+  upgraded.mount();
+  expect(
+    await screen.findByRole("article", { name: "Welcome to Buzz" }),
+  ).toBeVisible();
+  expect(upgraded.greet).not.toHaveBeenCalled();
+});
+
 it("reuses an existing DM and its ordinary draft after leaving and reopening Bestie", async () => {
   const f = await fixture({ existing: true });
   writeView(f.scope, `draft:${pollenDM}`, "Existing DM draft");
@@ -612,9 +930,9 @@ it("keeps the promoted verified DM usable through discovery failure until absenc
   expect(
     f.session.agentChoices.snapshot().selectable.map((agent) => agent.pubkey),
   ).not.toContain(pollen);
-  expect(await screen.findByRole("textbox", { name: "Message Bestie" })).toBe(
-    input,
-  );
+  expect(
+    await screen.findByRole("textbox", { name: "Message your agent" }),
+  ).toBe(input);
   expect(input).toHaveTextContent("Keep the existing draft");
   expect(screen.getByLabelText("promoted DM")).toHaveTextContent(pollenDM);
   act(() => f.native.set({ status: "ready", agents }));
@@ -622,7 +940,7 @@ it("keeps the promoted verified DM usable through discovery failure until absenc
     input,
   );
   act(() => f.native.set({ status: "ready", agents: [] }));
-  expect(await screen.findByText("Bestie is no longer here")).toBeVisible();
+  expect(await screen.findByText("Your agent is no longer here")).toBeVisible();
   expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
   expect(screen.getByLabelText("promoted DM")).toHaveTextContent("none");
   expect(f.open).not.toHaveBeenCalled();

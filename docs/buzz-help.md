@@ -651,6 +651,15 @@ if that desktop app is up and running.
   Set it with **Make my bestie** in an agent's menu. Without a Bestie, new
   chats and `ask:` searches use the agent you last started a new chat with;
   make one your Bestie to keep it fixed.
+- **Your first hosted agent** is set up for you when you first join a
+  community, if you have no agents yet and your account can use hosted agents
+  (for Builderlab, once you're signed in): Buzz opens its private chat without
+  a form or a choice. If setup fails, **Try again** finishes the same agent.
+  It starts with the name “Your agent”, which you can change in its settings.
+  When its provider supports it, Buzz makes a private Solo chat with just you
+  and the agent, and the agent's first message there greets you and offers to
+  help you get set up, one step at a time; tell it in the chat what you've
+  done, what to skip or to stop. Without provider support the DM just opens.
 - **Who agents answer.** An agent acts for its owner, the owner's other agents
   and the owner's workflows. Other people can talk to it, but it won't do work
   for them. Its owner's watches hear their messages the same whether or not

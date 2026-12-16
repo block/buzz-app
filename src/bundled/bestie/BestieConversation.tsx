@@ -1,4 +1,5 @@
 import { viewerMember } from "../../features/relay/membership";
+import { called } from "./onboarding";
 import {
   useCallback,
   useEffect,
@@ -71,6 +72,8 @@ import { flushSync } from "react-dom";
 import { PanelWorkspace } from "../../features/panels/PanelWorkspace";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
+import type { Agents } from "../../features/agents/service";
+import { useAgent } from "../../features/agents/react";
 import { GearIcon, SidebarRightIcon } from "../../shared/design-system/icons";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
@@ -83,7 +86,12 @@ import {
   bestieInlineRoute,
   bestieInlineTarget,
 } from "./routes";
-import { FirstAgentWelcome, useFirstAgentWelcome } from "./FirstAgentWelcome";
+import {
+  FirstAgentWelcome,
+  rememberFirstAgent,
+  useFirstAgentWelcome,
+  useProviderGreets,
+} from "./FirstAgentWelcome";
 import styles from "./PinnedBestie.module.css";
 
 /** Bestie owns its pinned destination; Messages owns conversation tabs and readers. */
@@ -96,6 +104,7 @@ export function BestieConversation({
   navigation,
   channel,
   agent,
+  agents,
   community,
   icon,
 }: {
@@ -107,11 +116,29 @@ export function BestieConversation({
   navigation?: PageNavigation | undefined;
   channel: ChannelSummary;
   agent: { pubkey: string; name: string; picture?: string | undefined };
+  agents: Agents;
   community?: string | undefined;
   icon: ReactNode;
 }) {
   const bestie = agent.name;
   const welcome = useFirstAgentWelcome(scope, agent.pubkey, channel.id);
+  const greets = useProviderGreets(scope, agent.pubkey);
+  const hosted = useAgent(agents, agent.pubkey);
+  // A first agent whose setup an older build finished is greeted once its
+  // provider's records prove it, never by its name alone.
+  const proves = hosted?.type?.remote?.provenance;
+  const finished =
+    hosted && !hosted.agent.unfinished ? hosted.agent.relay : undefined;
+  useEffect(() => {
+    if (
+      !greets &&
+      finished &&
+      proves?.({ pubkey: agent.pubkey, community: finished })
+    )
+      rememberFirstAgent(scope, agent.pubkey);
+  }, [greets, finished, proves, scope, agent.pubkey]);
+  // Its provider writes the first message instead of the local welcome.
+  const providerGreets = greets && !!hosted?.type?.remote?.welcome?.greet;
   const settingsTrigger = useRef<HTMLButtonElement>(null);
   const membersTrigger = useRef<HTMLElement | null>(null);
   const [membersOpen, setMembersOpen] = useState(false);
@@ -669,7 +696,7 @@ export function BestieConversation({
                 <Panel flat>
                   <PanelWorkspace
                     main
-                    label="Bestie conversation tabs"
+                    label="Agent conversation tabs"
                     focusOnMount={false}
                     value={secondary.selectedMain}
                     select={(id) =>
@@ -755,7 +782,7 @@ export function BestieConversation({
                                 <MessageManagementStatus />
                                 <ChannelBody
                                   intro={
-                                    welcome ? (
+                                    welcome && !providerGreets ? (
                                       <FirstAgentWelcome
                                         name={bestie}
                                         picture={agent.picture}
@@ -770,7 +797,7 @@ export function BestieConversation({
                                   onOpenThread={openThread}
                                 />
                                 <ConversationComposer
-                                  label={`Message ${bestie}`}
+                                  label={`Message ${called(bestie)}`}
                                   shown={
                                     secondary.selectedMain === "conversation"
                                   }
@@ -816,7 +843,7 @@ export function BestieConversation({
                 {sideItems.length > 0 && (
                   <Panel flat joined>
                     <PanelWorkspace
-                      label="Bestie panel tabs"
+                      label="Agent panel tabs"
                       items={sideItems}
                       value={secondary.selectedTab}
                       select={secondary.selectPanelTab}

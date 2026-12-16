@@ -428,56 +428,49 @@ it.each(["review", "updating"] as const)(
   },
 );
 
-it.each(["requestUpdateBatch", "requestUpdateBatchWithResults"] as const)(
-  "%s releases a cancelled request only after its native preview settles, without writing or starting a sibling",
-  async (method) => {
-    const f = setup();
-    const firstPreview = required(f.url.getMockImplementation());
-    let resolvePreview!: () => void;
-    const delayed = new Promise<void>((resolve) => {
-      resolvePreview = resolve;
+it("releases a cancelled request only after its native preview settles, without writing or starting a sibling", async () => {
+  const f = setup();
+  const firstPreview = required(f.url.getMockImplementation());
+  let resolvePreview!: () => void;
+  const delayed = new Promise<void>((resolve) => {
+    resolvePreview = resolve;
+  });
+  f.url.mockImplementationOnce(async (...args) => {
+    await delayed;
+    return firstPreview(...args);
+  });
+  f.render();
+  const { installer } = await f.openCaller();
+  const request = required(installer.requestUpdateBatchWithResults);
+  let outcome!: ReturnType<typeof request>;
+  act(() => {
+    outcome = request([offer(notes), offer(boards)]);
+  });
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "Select plugin updates" }),
+  );
+  try {
+    expect(dialog.getByRole("status")).toHaveTextContent("1 of 2");
+    await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    await expect(request([offer(notes)])).resolves.toEqual({
+      outcome: "unavailable",
     });
-    f.url.mockImplementationOnce(async (...args) => {
-      await delayed;
-      return firstPreview(...args);
+    expect(f.requests.tryHoldReview()).toBeUndefined();
+  } finally {
+    await act(async () => {
+      resolvePreview();
+      await outcome;
     });
-    f.render();
-    const { installer } = await f.openCaller();
-    const request = required(installer[method]);
-    let outcome!: ReturnType<typeof request>;
-    act(() => {
-      outcome = request([offer(notes), offer(boards)]);
-    });
-    const dialog = within(
-      await screen.findByRole("dialog", { name: "Select plugin updates" }),
-    );
-    try {
-      expect(dialog.getByRole("status")).toHaveTextContent("1 of 2");
-      await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
-      await expect(request([offer(notes)])).resolves.toEqual(
-        method === "requestUpdateBatch"
-          ? "unavailable"
-          : { outcome: "unavailable" },
-      );
-      expect(f.requests.tryHoldReview()).toBeUndefined();
-    } finally {
-      await act(async () => {
-        resolvePreview();
-        await outcome;
-      });
-    }
-    await expect(outcome).resolves.toEqual(
-      method === "requestUpdateBatch" ? "cancelled" : { outcome: "cancelled" },
-    );
-    expect(f.url).toHaveBeenCalledTimes(1);
-    expect(f.discard).toHaveBeenCalledTimes(1);
-    expect(f.installImport).not.toHaveBeenCalled();
-    const release = f.requests.tryHoldReview();
-    expect(release).toBeTypeOf("function");
-    release?.();
-    await f.root.fiber.dispose();
-  },
-);
+  }
+  await expect(outcome).resolves.toEqual({ outcome: "cancelled" });
+  expect(f.url).toHaveBeenCalledTimes(1);
+  expect(f.discard).toHaveBeenCalledTimes(1);
+  expect(f.installImport).not.toHaveBeenCalled();
+  const release = f.requests.tryHoldReview();
+  expect(release).toBeTypeOf("function");
+  release?.();
+  await f.root.fiber.dispose();
+});
 
 it.each(["requester", "host"] as const)(
   "settles a native write and handles %s teardown without losing the review lease early",

@@ -3553,7 +3553,7 @@ async function send(claude: FakeClaude | undefined, id: string, args: object) {
   )?.response?.mcp_response?.result;
 }
 
-it("continues an owner's Solo chat as one channel session posted at the top level", async () => {
+it("continues an owner's Solo chat at the top level, and answers a threaded message in its thread", async () => {
   const earlier = message("1", "Earlier in the chat");
   const first = message("2", "@Claude first", {
     created_at: 110,
@@ -3562,7 +3562,7 @@ it("continues an owner's Solo chat as one channel session posted at the top leve
       ["p", self],
     ],
   });
-  // A reply in an old thread of the chat is still the one conversation.
+  // A reply in an old thread of the chat is answered in that thread.
   const later = message("3", "@Claude more", {
     created_at: 120,
     tags: [
@@ -3592,29 +3592,35 @@ it("continues an owner's Solo chat as one channel session posted at the top leve
   expect(prompt).toMatch(/^<conversation-context>\n\{/);
   expect(prompt).toContain("Earlier in the chat");
   await send(claude, "call-1", { text: "Looking now" });
-  expect(await send(claude, "call-2", { text: "x", reply: first.id })).toEqual({
-    content: [
-      {
-        type: "text",
-        text: "This chat stays at the top level: send again without reply.",
-      },
-    ],
-    isError: true,
-  });
+  // Asked for a thread, it can post in one.
+  expect(
+    await send(claude, "call-2", { text: "x", reply: first.id }),
+  ).not.toHaveProperty("isError", true);
   await deliver({ type: "mention", event: later });
   await flush(10);
+  // A thread-scoped agent keeps the chat's one session for it.
   expect(claude?.prompts).toHaveLength(2);
-  expect(claude?.prompts[1]).toContain(`IMPORTANT: ${TOP_LEVEL_PROMPT}`);
+  const threaded = claude?.prompts[1] ?? "";
+  expect(threaded).toContain("@Claude more");
+  expect(threaded).toContain("Session scope: channel");
+  expect(threaded).toContain(`pass \`reply: "${earlier.id}"\``);
+  expect(threaded).not.toContain(TOP_LEVEL_PROMPT);
   claude?.exit(1, "Error: Invalid API key\n");
   await flush(10);
+  // Each request hears of the failure where it was asked.
   expect(published.map((event) => event.tags)).toEqual([
     [["h", channel]],
+    [
+      ["h", channel],
+      ["e", first.id, "", "reply"],
+    ],
     [
       ["h", channel],
       ["p", alice],
     ],
     [
       ["h", channel],
+      ["e", earlier.id, "", "reply"],
       ["p", alice],
     ],
   ]);

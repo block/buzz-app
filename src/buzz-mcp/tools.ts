@@ -302,7 +302,7 @@ export const TOOLS: readonly Tool[] = [
   ),
   tool(
     "self_handoff",
-    "Queue work for yourself in another conversation. Use this instead of sending yourself a mention. The receipt confirms queue admission, not execution or completion. thread: any of its messages, outside a Solo chat.",
+    "Queue work for yourself in another conversation. Use this instead of sending yourself a mention. The receipt confirms queue admission, not execution or completion. thread: any of its messages; required outside a Solo chat. A Solo chat is one conversation, its threads included: without thread the work goes to its top level, with one to that thread.",
     { channel: str, thread: str, text: str },
     ["channel", "text"],
   ),
@@ -756,8 +756,12 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     // says this channel's threads have sessions of their own.
     const rootless = same && !context.root && !context.wholeChannel;
     const apart = rootless ? client.threadsApart?.(channel) : undefined;
+    // A Solo chat is one conversation, its threads included.
     const whole =
-      !routed && (context.wholeChannel || (!context.root && apart !== true));
+      !routed &&
+      (context.wholeChannel ||
+        (same && soloChannelMetadata(metadata as RelayEvent)) ||
+        (!context.root && apart !== true));
     if (same && (whole || root === context.root))
       throw new Error(
         rootless && client.threadsApart && apart === undefined
@@ -881,10 +885,6 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
         : undefined) ??
       context.channel;
     if (!channel) throw new Error("channel is required here.");
-    if (reply && context.topLevel && channel === context.channel)
-      throw new Error(
-        "This chat stays at the top level: send again without reply.",
-      );
     const audienceTags = [...audienceOf(args), ...requestOf(args)];
     const thread = reply ? await tools.threadTags(reply, channel) : [];
     // The thread a reply joins: its reply link, which names the routed
@@ -901,8 +901,6 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
       parent === context.root ? undefined : await tools.event(parent);
     const channel = (target && tag(target, "h")) ?? context.channel;
     if (!channel) throw new Error("No channel for that message.");
-    if (context.topLevel && channel === context.channel)
-      throw new Error("This chat stays at the top level: use send instead.");
     const audienceTags = [...audienceOf(args), ...requestOf(args)];
     // As relay ingest reads it: the last valid marker, in either case.
     const root = target

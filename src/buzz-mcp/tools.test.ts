@@ -2024,47 +2024,20 @@ it("reads no emoji sets for a message without a shortcode", async () => {
   ]);
 });
 
-it("keeps a top-level chat out of threads, wherever a reply would resolve", async () => {
-  const elsewhere = "3".repeat(64);
-  const { client, published } = fake([
-    ...community,
-    event({ id: elsewhere, tags: [["h", "other"]] }),
-  ]);
+it("defaults a top-level chat to its top level and threads only on an explicit reply", async () => {
+  const { client, published } = fake(community);
   const context = { channel: "chan", topLevel: true };
-  const refused = "This chat stays at the top level: send again without reply.";
-  // A reply alone takes its target's channel; a stale one is refused too.
-  for (const args of [
-    { reply: root },
-    { reply: nested },
-    { reply: root, channel: "chan" },
-  ])
-    await expect(
-      callTool(client, context, "send", {
-        audience: "everyone",
-        text: "hi",
-        ...args,
-      }),
-    ).rejects.toThrow(refused);
-  for (const parent of [root, nested])
-    await expect(
-      callTool(client, context, "reply_in_subthread", {
-        audience: "everyone",
-        text: "hi",
-        parent,
-      }),
-    ).rejects.toThrow("This chat stays at the top level: use send instead.");
-  expect(published).toEqual([]);
   await callTool(client, context, "send", { audience: "everyone", text: "hi" });
   await callTool(client, context, "send", {
     audience: "everyone",
     text: "there",
-    reply: elsewhere,
+    reply: root,
   });
   expect(published.map((sent) => sent.tags)).toEqual([
     [["h", "chan"]],
     [
-      ["h", "other"],
-      ["e", elsewhere, "", "reply"],
+      ["h", "chan"],
+      ["e", root, "", "reply"],
     ],
   ]);
 });
@@ -7110,6 +7083,15 @@ it("hands off to the agent in another of its conversations it can see", async ()
     ).rejects.toThrow(
       context.channel === "solo" ? "That is this conversation." : "is not in",
     );
+  // A Solo chat's thread turn is in the chat's one conversation too: its top
+  // level and its other threads are this conversation.
+  for (const args of [{}, { thread: inSolo.id }])
+    await expect(
+      wake(
+        { channel: "solo", root: "6".repeat(64) },
+        { channel: "solo", ...args },
+      ),
+    ).rejects.toThrow("That is this conversation.");
   await expect(
     wake({ channel: "chan" }, { channel: "chan", thread: nested }),
   ).rejects.toThrow("That is this conversation.");
@@ -7480,16 +7462,8 @@ it.each([undefined, "humans"])(
   },
 );
 
-it("keeps nested replies out of a top-level chat and to channel members", async () => {
+it("keeps nested replies to channel members", async () => {
   const { client, published } = fake(community);
-  await expect(
-    callTool(
-      client,
-      { channel: "chan", topLevel: true },
-      "reply_in_subthread",
-      { parent: nested, audience: "everyone", text: "hi" },
-    ),
-  ).rejects.toThrow("This chat stays at the top level");
   await expect(
     callTool(client, { channel: "chan", root }, "reply_in_subthread", {
       audience: "everyone",

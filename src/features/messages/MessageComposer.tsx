@@ -430,6 +430,11 @@ export type MessageComposerProps = {
   shown?: boolean | undefined;
   /** Sending needs at least one tagged recipient. */
   requireMention?: boolean | undefined;
+  /** A reply in a Solo chat's thread. It keeps the chat's membership rule
+   * (alone with agents a send tags one; with people it can go untagged,
+   * checked again against fresh members when it sends) and a thread's
+   * composer: no agent toolbar, and it adds no one to the chat. */
+  soloThread?: boolean | undefined;
   chatPresentation?: boolean | undefined;
   trailingTool?: ReactNode;
   /** Only while the chat is new: `#` then offers its workspaces first. */
@@ -762,6 +767,7 @@ function Composer({
   defaultMention: pageDefaultMention,
   shown = true,
   requireMention = false,
+  soloThread,
   chatPresentation = false,
   inviteAgents = false,
   trailingTool,
@@ -829,11 +835,13 @@ function Composer({
   const currentRoster = useRef(mentionRoster);
   currentRoster.current = mentionRoster;
   const solo = !!soloConversation || ownSoloConversation;
-  // Only a saved Solo chat subscribes; other composers never read this.
+  const soloMembers = solo || !!soloThread;
+  // Only a saved Solo chat subscribes, for its own composer and for a reply
+  // in one of its threads; other composers never read this.
   const { withPeople, agentsOnly } = useSoloMembers(
     session,
     channelId,
-    solo && !submission,
+    soloMembers && !submission,
   );
   const channelType = useListedChannel(
     listed,
@@ -3636,10 +3644,10 @@ function Composer({
     input.current?.setSelectionRange(seed.text.length, seed.text.length);
   });
   // Alone in a Solo chat, a send addresses agents; with people it is a conversation.
-  const needsRecipient = (requireMention || solo) && !withPeople;
+  const needsRecipient = (requireMention || soloMembers) && !withPeople;
   const recipientHint = routing
     ? "Choose an agent to send"
-    : submission
+    : submission || (soloMembers && agentsOnly)
       ? "Tag an agent to send"
       : "Tag a person or agent to send";
   // A pending mention may yet become the recipient; sending waits for it.
@@ -3669,6 +3677,14 @@ function Composer({
       )
     )
       throw new Error("Someone joined this chat. Tag an agent to send.");
+    // A thread reply tags only the chat's members and never changes who is
+    // in it: only the chat's own composer adds an agent or sends a tag as a
+    // reference. If anyone it tags has since left, person or agent, the
+    // draft waits for the sender.
+    if (!solo && explicit.some((key) => !channel.members?.includes(key)))
+      throw new Error(
+        "A selected recipient is no longer in this chat. Remove it before sending.",
+      );
     let references: readonly string[] = [];
     if (explicit.some((key) => !channel.members?.includes(key))) {
       // Only your agents join. Anyone else outside the chat is a reference,
@@ -4119,7 +4135,9 @@ function Composer({
       let announceAdded = (_id: string, _root: string) => {};
       let recipients = capturedRecipients.map((item) => item.pubkey);
       let declinedImports: readonly string[] = [];
-      if (soloConversation || ownSoloConversation) {
+      // A Solo thread reply checks the chat's members as its own composer
+      // does: an untagged send needs a person still there.
+      if (soloMembers) {
         admission.current = true;
         setAdmitting(true);
         ({ recipients, references } = await prepareRecipients(

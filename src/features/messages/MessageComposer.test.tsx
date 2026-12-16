@@ -18477,6 +18477,116 @@ it("withholds recording tools while a message edit cannot take attachments", asy
   expect(screen.getByRole("button", { name: "Start recording" })).toBeVisible();
 });
 
+it("a Solo thread reply keeps the chat's recipient rule, checked again when it sends", async () => {
+  const h = mount();
+  const root = "9".repeat(64);
+  const human = { pubkey: "e".repeat(64), name: "Teammate" };
+  const outsider = { pubkey: "f".repeat(64), name: "Cal" };
+  const channel = {
+    id: "channel",
+    name: "Work",
+    channelType: "solo" as const,
+    members: [first.pubkey, human.pubkey],
+  };
+  let list = { status: "ready" as const, channels: [channel] };
+  const listeners = new Set<() => void>();
+  const refreshMembership = vi.fn(async () => channel);
+  const addAgents = vi.fn();
+  const session = {
+    ...h.session,
+    channels: {
+      list: () => list,
+      subscribeList: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    },
+    channelWrites: { refreshMembership, addAgents },
+  } as unknown as RelaySession;
+  h.setLibrary([first, outsider]);
+  h.setProfiles(
+    new Map([
+      [first.pubkey, { name: "Honey", isAgent: true }],
+      [human.pubkey, { name: "Teammate" }],
+    ]),
+  );
+  h.retarget({ session, soloThread: true, threadRootId: root });
+  // A thread's composer, not the chat's: no agent toolbar.
+  expect(screen.queryByRole("status", { name: /Change agents/ })).toBeNull();
+  // With a person in the chat, an untagged reply goes out in the thread.
+  h.fill("hello");
+  h.submit();
+  await waitFor(() => expect(h.messages.reply).toHaveBeenCalledOnce());
+  expect(h.messages.reply.mock.calls[0]?.[1]).toBe(root);
+  expect(h.messages.reply.mock.calls[0]?.[3]).toEqual([]);
+  // The last other person leaves before this device shows it: the send reads
+  // the members again, keeps the draft and publishes nothing.
+  h.fill("anyone there?");
+  channel.members = [first.pubkey];
+  h.submit();
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Tag an agent to send.",
+  );
+  expect(h.input()).toHaveValue("anyone there?");
+  expect(h.messages.reply).toHaveBeenCalledOnce();
+  // Once the chat shows only agents, the hint names what can be tagged, and
+  // the send stops before any read.
+  act(() => {
+    list = { status: "ready", channels: [{ ...channel }] };
+    for (const listener of listeners) listener();
+  });
+  const reads = refreshMembership.mock.calls.length;
+  h.submit();
+  expect(screen.getByRole("alert")).toHaveTextContent(/^Tag an agent to send$/);
+  expect(refreshMembership).toHaveBeenCalledTimes(reads);
+  expect(h.messages.reply).toHaveBeenCalledOnce();
+  // An agent of yours outside the chat can't be tagged from its thread, so
+  // nothing joins and nothing is left to warn about.
+  act(() => h.commands().insertMention(outsider));
+  expect(h.commands().recipients).toEqual([]);
+  // Tagging the chat's agent sends the reply to it, in the thread.
+  act(() => h.commands().insertMention(first));
+  h.submit();
+  await waitFor(() => expect(h.messages.reply).toHaveBeenCalledTimes(2));
+  expect(h.messages.reply.mock.calls[1]?.[1]).toBe(root);
+  expect(h.messages.reply.mock.calls[1]?.[3]).toEqual([first.pubkey]);
+  expect(addAgents).not.toHaveBeenCalled();
+  // The tagged agent is removed elsewhere before this device shows it: a
+  // thread reply never adds it back. The draft stays and nothing is published.
+  h.fill("one more");
+  act(() => h.commands().insertMention(first));
+  const draft = h.input().value;
+  channel.members = [];
+  h.submit();
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "A selected recipient is no longer in this chat. Remove it before sending.",
+  );
+  expect(h.input()).toHaveValue(draft);
+  expect(addAgents).not.toHaveBeenCalled();
+  expect(h.messages.reply).toHaveBeenCalledTimes(2);
+  // A person tagged beside a member agent leaves the same way: the reply
+  // does not go to the agent alone with the person's tag as a reference.
+  channel.members = [first.pubkey, human.pubkey];
+  act(() => {
+    list = { status: "ready", channels: [{ ...channel }] };
+    for (const listener of listeners) listener();
+  });
+  act(() => h.commands().insertMention(human));
+  expect(h.commands().recipients).toEqual([first, human]);
+  const mixed = h.input().value;
+  channel.members = [first.pubkey];
+  h.submit();
+  await waitFor(() =>
+    expect(refreshMembership).toHaveBeenCalledTimes(reads + 3),
+  );
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "A selected recipient is no longer in this chat. Remove it before sending.",
+  );
+  expect(h.input()).toHaveValue(mixed);
+  expect(addAgents).not.toHaveBeenCalled();
+  expect(h.messages.reply).toHaveBeenCalledTimes(2);
+});
+
 it.each([true, false])(
   "Solo human addressing is explicit for owner=%s and only references outsiders",
   async (owner) => {

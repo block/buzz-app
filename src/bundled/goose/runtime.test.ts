@@ -1178,12 +1178,12 @@ describe("GooseRuntime", () => {
     },
   );
 
-  it("continues an owner's Solo chat as one channel session posted at the top level", async () => {
+  it("continues an owner's Solo chat at the top level, and answers a threaded message in its thread", async () => {
     const earlier = message("1", "Earlier in the chat", {
       tags: [["h", channel]],
     });
     const first = message("2", "@Gander first");
-    // A reply in an old thread of the chat is still the one conversation.
+    // A reply in an old thread of the chat is answered in that thread.
     const later = message("3", "@Gander more", {
       tags: [
         ["h", channel],
@@ -1214,26 +1214,31 @@ describe("GooseRuntime", () => {
       name: "send",
       arguments: { audience: "everyone", text: "x", reply: first.id },
     });
-    expect(reply?.result).toEqual({
-      content: [
-        {
-          type: "text",
-          text: "This chat stays at the top level: send again without reply.",
-        },
-      ],
-      isError: true,
-    });
+    // Asked for a thread, it can post in one.
+    expect(reply?.result).not.toHaveProperty("isError", true);
     await deliver(later);
     await flush(100);
+    // A thread-scoped agent keeps the chat's one session: the threaded
+    // message steers the running turn, told to answer in its thread.
     expect(process?.turns).toHaveLength(1);
     expect(turn?.steered).toHaveLength(1);
+    const threaded = String(turn?.steered[0]);
+    expect(threaded).toContain("@Gander more");
+    expect(threaded).toContain("Session scope: channel");
+    expect(threaded).toContain(`reply: "${earlier.id}"`);
+    expect(threaded).not.toContain(TOP_LEVEL_PROMPT);
     process?.exit(1, "Error: Invalid API key\n");
     await flush(100);
-    // The turn both mentions joined reports its failure once, at the chat's
-    // top level.
+    // The turn both mentions joined reports its failure once, where the
+    // latest was asked.
     expect(published.map((event) => event.tags)).toEqual([
       [
         ["h", channel],
+        ["e", first.id, "", "reply"],
+      ],
+      [
+        ["h", channel],
+        ["e", earlier.id, "", "reply"],
         ["p", alice],
       ],
     ]);

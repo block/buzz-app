@@ -95,6 +95,7 @@ vi.mock("./MessageComposer", () => ({
     scope,
     onSend,
     ownSoloConversation,
+    soloThread,
     disabled,
     placeholder,
     focusRequest,
@@ -109,6 +110,7 @@ vi.mock("./MessageComposer", () => ({
       data-channel={channelId}
       data-scope={scope}
       data-own-solo={ownSoloConversation}
+      data-solo-thread={!!soloThread}
       data-disabled={disabled}
       data-placeholder={placeholder}
       data-focus-request={focusRequest}
@@ -2594,19 +2596,20 @@ it("names the conversation a thread lives in as a link, only when its host can o
   expect(within(thread).queryByText("#Alpha")).toBeNull();
 });
 
-it("passes readiness through to thread composition, and gives a Solo thread none", () => {
+it("passes readiness through to thread composition, in a Solo thread too", () => {
   const h = messagesHarness();
   const view = render(<ThreadPanel {...h.props} disabled />);
   const composer = screen.getByRole("region", { name: "Composer" });
   expect(composer).toHaveAttribute("data-disabled", "true");
   view.rerender(<ThreadPanel {...h.props} disabled={false} />);
   expect(composer).toHaveAttribute("data-disabled", "false");
-  view.rerender(<ThreadPanel {...h.props} />);
-  // Solo agents answer at top level: its threads are read-only.
+  expect(composer).toHaveAttribute("data-solo-thread", "false");
+  // A Solo thread takes replies as a channel thread does, and its composer
+  // keeps the chat's recipient rule.
   view.rerender(<ThreadPanel {...h.props} soloConversation />);
-  expect(
-    screen.queryByRole("region", { name: "Composer" }),
-  ).not.toBeInTheDocument();
+  const solo = screen.getByRole("region", { name: "Composer" });
+  expect(solo).toHaveAttribute("data-disabled", "false");
+  expect(solo).toHaveAttribute("data-solo-thread", "true");
   expect(
     screen.getByRole("region", { name: "Thread messages" }),
   ).toBeInTheDocument();

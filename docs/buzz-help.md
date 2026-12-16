@@ -92,8 +92,9 @@ if that desktop app is up and running.
   **Workspaces**:
   - **Channels**: community channels where you exchange messages, with threads via
     **Reply**. Channels have permissions.
-  - **Chats**: discussions with agents. Continuous at the top level, with no
-    threads needed. Chats are channels under the hood and can be shared or later
+  - **Chats**: discussions with agents. Continuous at the top level: agents
+    answer there, and in a thread only when you **Reply** in one or ask for
+    one. Chats are channels under the hood and can be shared or later
     converted to a regular channel.
   - **Direct messages**: one-to-one or group DMs. Also a channel under the hood.
     A DM is named for its people. When agents are in it too, its sidebar row
@@ -663,9 +664,11 @@ if that desktop app is up and running.
   config.
 - **Stop from another device.** Stop also works for your agent running on
   another of your devices, while that device's desktop app is open. When only
-  its typing dots reach this device, Stop shows in threads, not in Solo chats
-  or DMs. If it doesn't answer within a few seconds, Buzz says so; the device
-  may be offline, or it or the community may need an update.
+  its typing dots reach this device, Stop shows in threads, a Solo chat's
+  threads included, but not at a Solo chat's top level or in DMs. In a Solo
+  chat, Stop stops the agent's work anywhere in that chat. If it doesn't
+  answer within a few seconds, Buzz says so; the device may be offline, or it
+  or the community may need an update.
 - **If the model provider refuses a Codex agent's request**, for example with
   `invalid_request_error`, the next mention starts a fresh Codex session. The
   agent still gets the Buzz conversation but loses Codex's memory of earlier

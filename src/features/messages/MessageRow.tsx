@@ -67,6 +67,7 @@ import {
 import { useChannelIdentityNames } from "../identity-names/react";
 import { Button } from "../../shared/design-system/ui/Button";
 import { ReplySummary } from "./ReplySummary";
+import type { Presence } from "../presence/presence";
 import { usePresenceStatus } from "../presence/react";
 import { UserStatusDisplay } from "../user-status/StatusDisplay";
 import {
@@ -75,7 +76,10 @@ import {
   useMessageDensity,
 } from "../../shared/theme/message-density";
 import { useLocalDay } from "../../shared/use-local-day";
-import { IconButton } from "../../shared/design-system/ui/IconButton";
+import {
+  IconButton,
+  type IconButtonProps,
+} from "../../shared/design-system/ui/IconButton";
 import {
   memo,
   useMemo,
@@ -87,6 +91,7 @@ import {
   useCallback,
   useSyncExternalStore,
   useContext,
+  type ComponentProps,
   type ReactNode,
   type ReactElement,
   type RefObject,
@@ -142,6 +147,7 @@ import { projectForward } from "../relay/fold";
 import styles from "./Messages.module.css";
 import { isAttachmentOnly, ownsSurface } from "./message-grouping";
 import { LinkPreviews } from "./LinkPreviews";
+import { useAttachmentRenderers } from "../conversation/AttachmentView";
 import { LinkDismissalScope } from "./LinkDismissalScope";
 import { previewCards } from "./preview-links";
 import { splitPartition } from "../relay/partition";
@@ -366,6 +372,89 @@ const FullMessageRow = memo(function MessageRow(props: MessageContentProps) {
     <MessageRowContent {...props} />
   );
 });
+type AvatarLook = {
+  picture: string | undefined;
+  name: string;
+  shape: "circle" | "squircle";
+};
+
+/** Owns the presence subscription, so a status change re-renders the avatar
+ * rather than the whole row. */
+function PresenceAvatar({
+  presence,
+  pubkey,
+  picture,
+  name,
+  size,
+  shape,
+}: AvatarLook & {
+  presence: Presence | undefined;
+  pubkey: string;
+  size: NonNullable<ComponentProps<typeof Avatar>["size"]>;
+}) {
+  const status = usePresenceStatus(presence, pubkey);
+  return (
+    <Avatar
+      src={picture}
+      alt={
+        status === "unknown"
+          ? ""
+          : shape === "squircle"
+            ? "Agent"
+            : `${name} avatar`
+      }
+      fallback={name}
+      size={size}
+      shape={shape}
+      statusBadge={status === "unknown" ? undefined : status}
+    />
+  );
+}
+
+/** The profile avatar button, subscribed to presence like {@link PresenceAvatar}. */
+function PresenceAvatarButton({
+  presence,
+  pubkey,
+  picture,
+  name,
+  avatarSize,
+  avatarShape,
+  ...button
+}: Omit<IconButtonProps, "icon" | "emoji" | "aria-describedby"> & {
+  presence: Presence | undefined;
+  pubkey: string;
+  picture: string | undefined;
+  name: string;
+  avatarSize: NonNullable<ComponentProps<typeof Avatar>["size"]>;
+  avatarShape: AvatarLook["shape"];
+}) {
+  const status = usePresenceStatus(presence, pubkey);
+  const presenceId = useId();
+  return (
+    <IconButton
+      {...button}
+      aria-describedby={status !== "unknown" ? presenceId : undefined}
+      icon={
+        <>
+          <Avatar
+            src={picture}
+            alt=""
+            fallback={name}
+            size={avatarSize}
+            shape={avatarShape}
+            statusBadge={status === "unknown" ? undefined : status}
+          />
+          {status !== "unknown" && (
+            <span className="sr-only select-none" id={presenceId}>
+              Presence: {status}
+            </span>
+          )}
+        </>
+      }
+    />
+  );
+}
+
 function MessageRowContent({
   row,
   broadcastRoot,
@@ -432,8 +521,7 @@ function MessageRowContent({
     ? { rootId: broadcastRoot, excerpt: broadcastExcerpt }
     : row.sentFromThread;
   // Work its author still runs, drawn under this row, is the next row of this
-  // row's group for as long as it shows, as a second message would be. The
-  // group's avatar is this row's, drawn where the group ends.
+  // row's group for as long as it shows, as a second message would be.
   const [continued, setContinued] = useState(0);
   const stackNext = stacksNext || continued > 0;
   const ownAvatar = useRef<HTMLDivElement>(null);
@@ -457,56 +545,20 @@ function MessageRowContent({
     window.addEventListener("focus", recheck);
     return () => window.removeEventListener("focus", recheck);
   }, [avatarFocused]);
-  // The control that had keyboard focus in the avatar on work that has left.
-  // The focus stays on the group's avatar, wherever that is drawn next.
-  const avatarFocusReturns = useRef<Element | undefined>(undefined);
-  // For the one commit that settles where. With no work left the avatar is
-  // this row's again, but a row stacked onto the next one draws none: it
-  // draws its own for that commit, and the focus holds it there from then on,
-  // as it holds an avatar that was focused when the next row arrived.
-  const [avatarReturns, setAvatarReturns] = useState(false);
   const joinGroup = useCallback(() => {
     setContinued((count) => count + 1);
-    return (avatarFocus: Element | undefined) => {
-      setContinued((count) => count - 1);
-      if (!avatarFocus) return;
-      avatarFocusReturns.current = avatarFocus;
-      setAvatarReturns(true);
-      // Where the avatar is drawn next settles in commits that end with this
-      // task. Past it, an avatar drawn under this row is not this one moving.
-      queueMicrotask(() => {
-        if (avatarFocusReturns.current === avatarFocus)
-          avatarFocusReturns.current = undefined;
-      });
-    };
+    return () => setContinued((count) => count - 1);
   }, []);
-  // An intervening move of the focus wins.
-  const takeAvatarFocus = useCallback(() => {
-    const from = avatarFocusReturns.current;
-    avatarFocusReturns.current = undefined;
-    const active = document.activeElement;
-    return !!from && (!active || active === document.body || active === from);
-  }, []);
-  useLayoutEffect(() => {
-    if (!avatarReturns) return;
-    // Work still joined draws the avatar, and takes the focus when it does.
-    if (!continued && takeAvatarFocus()) {
-      const own = ownAvatar.current?.querySelector("button");
-      own?.focus({ preventScroll: true });
-      // A window in the background reports no focus, so the hold does not
-      // wait for the event.
-      if (own && document.activeElement === own) {
-        ownAvatarFocus.current = own;
-        setAvatarFocused(true);
-      }
-    }
-    setAvatarReturns(false);
-  }, [avatarReturns, continued, takeAvatarFocus]);
+  const messageGroup = useMemo(
+    () => (anchorsWork ? { join: joinGroup } : undefined),
+    [anchorsWork, joinGroup],
+  );
   // Compact is a flat list: everyone's rows start at the left, with no own surface.
   const flat = useMessageDensity() === "compact";
   const pictureSize = useMessageAvatarSize();
   const resolveName = useChannelIdentityNames(references, row.channelId);
   const directory = useReferenceDirectory(references, participantProfiles);
+  const attachmentRenderers = useAttachmentRenderers(extensions?.attachments);
   const reactions = row.reactions;
   const interactiveReactionContext =
     session && scope && extensions ? { session, scope, extensions } : undefined;
@@ -733,13 +785,8 @@ function MessageRowContent({
     row.agentEnvelope || agentPubkeys?.has(row.authorId) || profile?.isAgent
       ? "squircle"
       : "circle";
-  const presence = usePresenceStatus(
-    !row.workflowOwnerId && avatarShape === "squircle"
-      ? session?.presence
-      : undefined,
-    row.authorId,
-  );
   const agentAuthor = !row.workflowOwnerId && avatarShape === "squircle";
+  const presenceSource = agentAuthor ? session?.presence : undefined;
   const latestDetails = latest && row.audience === "details";
   const owner = useProfileOwner(
     session,
@@ -756,7 +803,6 @@ function MessageRowContent({
     !owner.profile.nameIsFallback
       ? `${resolveName(owner.id, owner.profile.name)}’s agent`
       : undefined;
-  const presenceId = useId();
   const shown = shownRow ?? row;
   const timeReply =
     shown.diff || bodyContent != null
@@ -1120,6 +1166,7 @@ function MessageRowContent({
   const railCards = (copied = false) =>
     attachmentCards({
       ...attachmentList,
+      renderers: attachmentRenderers,
       attachments: copiedGroups(copied).filter(inRail).flat(),
       onLent: trackLent,
     });
@@ -1314,14 +1361,15 @@ function MessageRowContent({
       channelId={row.channelId}
       target={target}
       onOpen={openLink}
-      // Only this row's own copy holds its place for focus, which it takes
-      // where it is drawn; the copy that ends the group stays where it is
-      // drawn. Focus that leaves either releases the hold.
+      // Retain a focused avatar until focus leaves, even if regrouping flips
+      // stackPrevious on this row while the reader is interacting with it.
       onFocusChange={(focused) => {
         if (!focused) setAvatarFocused(false);
       }}
       trigger={
-        <IconButton
+        <PresenceAvatarButton
+          presence={presenceSource}
+          pubkey={row.authorId}
           size={
             avatarSize === "xlarge"
               ? "lg"
@@ -1331,42 +1379,22 @@ function MessageRowContent({
           }
           shape="round"
           aria-label={`View ${name} profile`}
-          aria-describedby={presence !== "unknown" ? presenceId : undefined}
-          icon={
-            <>
-              <Avatar
-                src={picture}
-                alt=""
-                fallback={name}
-                size={avatarSize}
-                shape={avatarShape}
-                statusBadge={presence === "unknown" ? undefined : presence}
-              />
-              {presence !== "unknown" && (
-                <span className="sr-only select-none" id={presenceId}>
-                  Presence: {presence}
-                </span>
-              )}
-            </>
-          }
+          picture={picture}
+          name={name}
+          avatarSize={avatarSize}
+          avatarShape={avatarShape}
         />
       }
     />
   ) : (
     <span className={styles.nestedAvatar}>
-      <Avatar
-        src={picture}
-        alt={
-          presence === "unknown"
-            ? ""
-            : avatarShape === "squircle"
-              ? "Agent"
-              : `${name} avatar`
-        }
-        fallback={name}
+      <PresenceAvatar
+        presence={presenceSource}
+        pubkey={row.authorId}
+        picture={picture}
+        name={name}
         size={avatarSize}
         shape={avatarShape}
-        statusBadge={presence === "unknown" ? undefined : presence}
       />
     </span>
   );
@@ -1700,18 +1728,7 @@ function MessageRowContent({
   // Work the message started, such as an agent's activity and its controls.
   const responseContent = () =>
     active && session && scope && extensions?.accessories ? (
-      <MessageGroupContext
-        value={
-          anchorsWork
-            ? {
-                avatar,
-                join: joinGroup,
-                takeAvatarFocus,
-                holdsAvatar: avatarFocused,
-              }
-            : undefined
-        }
-      >
+      <MessageGroupContext value={messageGroup}>
         <ComposerAccessories
           registry={extensions.accessories}
           placement="response"
@@ -1837,24 +1854,21 @@ function MessageRowContent({
             }
           >
             {/* A live append must not remove the reader's current focus target. */}
-            {/* Bubbles end a group with its avatar; a flat list starts with it. */}
-            {!renderMessage &&
-              (!(flat ? stackPrevious : stackNext) ||
-                avatarFocused ||
-                (avatarReturns && !continued)) && (
-                // biome-ignore lint/a11y/noStaticElementInteractions: observes focus in the avatar and its preview; the avatar's button is the control.
-                <div
-                  ref={ownAvatar}
-                  className={styles.messageAvatar}
-                  data-message-avatar=""
-                  onFocus={(event) => {
-                    ownAvatarFocus.current = event.target;
-                    setAvatarFocused(true);
-                  }}
-                >
-                  {avatar}
-                </div>
-              )}
+            {/* Every group starts with its avatar beside the byline. */}
+            {!renderMessage && (!stackPrevious || avatarFocused) && (
+              // biome-ignore lint/a11y/noStaticElementInteractions: observes focus in the avatar and its preview; the avatar's button is the control.
+              <div
+                ref={ownAvatar}
+                className={styles.messageAvatar}
+                data-message-avatar=""
+                onFocus={(event) => {
+                  ownAvatarFocus.current = event.target;
+                  setAvatarFocused(true);
+                }}
+              >
+                {avatar}
+              </div>
+            )}
             {!renderMessage && flat && stackPrevious && (
               <span className={styles.continuationTime}>
                 <MessageTimestamp

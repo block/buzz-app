@@ -306,9 +306,16 @@ describe("a channel's authority chain", () => {
       status: "transition",
     });
     // A response that carries the next signer's own list, newer than the
-    // handoff, answers it.
+    // handoff, answers it only if discovery took the list: one it never
+    // applied (over its budget, say) answers nothing.
+    const restored = list(next, T + 40);
     state.followed(channel, [first.pubkey, next.pubkey], true, true, since, [
-      list(next, T + 40),
+      restored,
+    ]);
+    expect(state.membership(channel).status).toBe("transition");
+    state.accept(restored);
+    state.followed(channel, [first.pubkey, next.pubkey], true, true, since, [
+      restored,
     ]);
     expect(state.membership(channel).status).toBe("settled");
   });

@@ -2366,7 +2366,10 @@ it("refreshes one channel whose candidate signers outnumber a filter's limit", a
   const promoted = keypair();
   // An owner whose key is the last of hundreds asked, so its list comes back
   // in a later part than the relay's older list.
-  const last = keypair();
+  // Discovery sorts owner keys: a key that sorts after the generated ones is
+  // asked in the last part.
+  let last = keypair();
+  while (last.pubkey < "c") last = keypair();
   const owners = [...hexKeys(599, "b"), last.pubkey];
   const list = (created_at: number, extra: readonly string[][] = []) =>
     signed(relay, {
@@ -2392,12 +2395,20 @@ it("refreshes one channel whose candidate signers outnumber a filter's limit", a
     ["membership_authority", promoted.pubkey],
   ]);
   let events: RelayEvent[] = [before, list(1_700_000_100)];
+  const requests: string[][] = [];
   const owner = createRelaySession({
     viewer: viewer.pubkey,
     relayAuthor: relay.pubkey,
     membershipAuthority: true,
     media: () => undefined,
-    query: strictBroker(() => events),
+    query: async (filters) => {
+      const answer = await strictBroker(() => events)(filters);
+      if (
+        filters.some((filter) => filter["#p"] && filter.kinds?.includes(39002))
+      )
+        requests.push(answer.map((event) => event.id));
+      return answer;
+    },
   });
   const channels = owner.session.channels;
   try {
@@ -2422,9 +2433,19 @@ it("refreshes one channel whose candidate signers outnumber a filter's limit", a
     ];
     // The relay's older list is in an earlier part, the upgrade in a later
     // one; the refresh ended on the upgrade, and says so.
+    const upgrade = events[2] as RelayEvent;
+    const before2 = requests.length;
     await expect(
       channels.refreshRoster?.(channel, { consistency: "strong" }),
     ).resolves.toBe(true);
+    // The two lists really came in different requests, the upgrade last.
+    const parts = requests.slice(before2);
+    const older = parts.findIndex((ids) =>
+      ids.includes((events[1] as RelayEvent).id),
+    );
+    const later = parts.findIndex((ids) => ids.includes(upgrade.id));
+    expect(older).toBeGreaterThanOrEqual(0);
+    expect(later).toBeGreaterThan(older);
     await vi.waitFor(() =>
       expect(channels.get?.(channel)?.membershipAuthority).toBe(
         promoted.pubkey,
@@ -2566,6 +2587,68 @@ it("keeps a failed send when the chain moves while the writer's confirming read 
     expect(outbox.records()).toHaveLength(1);
   } finally {
     release();
+    owner.dispose();
+  }
+});
+
+it("keeps a failed send when the list that would restore the viewer is returned but discovery can't take it", async () => {
+  const next = keypair();
+  const outbox = outboxOf(strandedSend());
+  const handoff = stepped(authority, 1_700_000_200, {
+    extra: [["membership_authority", next.pubkey]],
+    members: [],
+  });
+  // B's list restores the viewer, and is larger than discovery has room for.
+  const restored = stepped(next, 1_700_000_400, {
+    members: [viewer.pubkey, ...hexKeys(300, "d")],
+  });
+  let lagging = false;
+  const owner = createRelaySession(
+    {
+      viewer: viewer.pubkey,
+      relayAuthor: relay.pubkey,
+      membershipAuthority: true,
+      media: () => undefined,
+      query: async (filters) => {
+        const strong = filters.some(
+          (filter) => filter.consistency === "strong",
+        );
+        if (
+          lagging &&
+          !strong &&
+          filters.length === 1 &&
+          filters.some((filter) => filter["#p"]?.includes(viewer.pubkey))
+        )
+          return [];
+        return readerOf(() =>
+          lagging
+            ? [naming(next, 1_700_000_300), handoff, restored]
+            : [list, decided],
+        )(filters);
+      },
+      writer: {
+        kinds: [9, 9007],
+        sign: async (template) => signed(viewer, template),
+        publish: async () => {},
+      },
+    },
+    { outboxStorage: outbox.storage, maxDiscoveryBytes: 8000 },
+  );
+  const channels = owner.session.channels;
+  try {
+    channels.ensureList();
+    await vi.waitFor(() => expect(channels.list().channels).toHaveLength(1));
+    lagging = true;
+    channels.refreshList?.();
+    for (let tick = 0; tick < 40; tick++) await flush();
+    // The writer's answer carried the list that restores the viewer, but
+    // discovery kept A's handoff, which omits them: nothing was decided.
+    expect(channels.membership?.(channel)?.status).toBe("transition");
+    expect(owner.session.outbox?.snapshot()).toMatchObject([
+      { delivery: "failed" },
+    ]);
+    expect(outbox.records()).toHaveLength(1);
+  } finally {
     owner.dispose();
   }
 });

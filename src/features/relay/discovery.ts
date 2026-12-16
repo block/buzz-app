@@ -369,8 +369,10 @@ export class DiscoveryState {
   }
   /** What a read just applied for these channels satisfies: it asked for the
    * lists of `authors`, and, when `metadata`, for the channel's kind:39000.
-   * Call before applying what it returned, which can owe the next step. A step
-   * whose signer the read didn't ask for stays owed. */
+   * Call after applying what it returned: obligations clear only on evidence
+   * discovery accepted, and what the apply itself owes is stamped after the
+   * read began, so it stays. A step whose signer the read didn't ask for
+   * stays owed. */
   followed(
     id: string,
     authors: readonly string[],
@@ -379,25 +381,42 @@ export class DiscoveryState {
     strong = false,
     /** `snapshot()` when the read started (every part's, for a split read). */
     since = Number.POSITIVE_INFINITY,
-    /** The lists for this channel the response itself carries. */
-    supplied: readonly RelayEvent[] = [],
+    /** The lists for this channel the response itself carries. Call this
+     * after applying the response: only a list discovery took counts. */
+    returned: readonly RelayEvent[] = [],
   ) {
     const owed = this.owed.get(id);
+    // A list the response carried that discovery now holds. One it rejected (a
+    // byte budget, the chain) is no evidence of anything.
+    const held = this.rosters.get(id);
+    const supplied = returned.filter((event) => event.id === held?.id);
+    // A newer list of a signer that the response carried and discovery did not
+    // take: whatever the read asked of that signer, it got an answer nobody
+    // applied.
+    const refused = (signer: string | null | undefined) =>
+      returned.some(
+        (event) =>
+          event.pubkey === (signer ?? this.relayAuthor) &&
+          event.id !== held?.id &&
+          (!held || newer(held, event) === event),
+      );
     // Obligations created while the read was in flight stay, unless the
     // response carries a list newer than the one they follow, from the signer
-    // they are about.
+    // they are about. So does one whose signer's list the read returned and
+    // discovery rejected.
     const started = (
       at: number | undefined,
       signer: string | null | undefined,
       after: RelayEvent | undefined,
     ) =>
-      at === undefined ||
-      at <= since ||
-      supplied.some(
-        (event) =>
-          event.pubkey === (signer ?? this.relayAuthor) &&
-          (!after || (event.id !== after.id && newer(after, event) === event)),
-      );
+      at === undefined || at <= since
+        ? !refused(signer)
+        : supplied.some(
+            (event) =>
+              event.pubkey === (signer ?? this.relayAuthor) &&
+              (!after ||
+                (event.id !== after.id && newer(after, event) === event)),
+          );
     // A read that asked the signer verified the handoff held, if it is one:
     // unless the held list was taken after the read began.
     const roster = this.rosters.get(id);
@@ -430,7 +449,10 @@ export class DiscoveryState {
       metadata &&
       !replica &&
       owed.doubt !== undefined &&
-      (owed.doubtAt ?? 0) <= since
+      ((owed.doubtAt ?? 0) <= since ||
+        // The same list came back with the fresh metadata, and is still
+        // rejected: what it said is explained.
+        returned.some((event) => event.id === owed.doubt))
     ) {
       this.examined.set(id, owed.doubt);
       delete owed.doubt;

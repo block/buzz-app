@@ -3136,17 +3136,9 @@ export function createChannelStore(
     for (const batch of batches)
       for (const id of batch.ids)
         sent.set(id, [...(sent.get(id) ?? []), ...batch.authors]);
-    // What the read asked, as sent: a step a live list took while it was in
-    // flight owes a signer it never asked, and stays owed.
-    for (const id of ids)
-      discovery.followed(
-        id,
-        sent.get(id) ?? [],
-        metadataIds.includes(id),
-        settings.consistency === "strong",
-        since,
-        rosters.filter((event) => tag(event, "d") === id),
-      );
+    // Apply what came back first: what a read clears is judged against what
+    // discovery took, and a list it rejected (the byte budget, the chain)
+    // answers nothing. What the apply itself owes is stamped after `since`.
     applyDiscovery(
       [
         ...named.filter(
@@ -3162,6 +3154,17 @@ export function createChannelStore(
       ],
       { observedAt, follow: false },
     );
+    // What the read asked, as sent: a step a live list took while it was in
+    // flight owes a signer it never asked, and stays owed.
+    for (const id of ids)
+      discovery.followed(
+        id,
+        sent.get(id) ?? [],
+        metadataIds.includes(id),
+        settings.consistency === "strong",
+        since,
+        rosters.filter((event) => tag(event, "d") === id),
+      );
   }
   /** The viewer's signed rosters among `batch`, at most DISCOVERY_CONFIRM_LIMIT
    * ids, by one exact viewer-scoped read. */

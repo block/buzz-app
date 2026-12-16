@@ -342,11 +342,14 @@ function buildCandidates(
   const listed = new Map<string, string>();
   const directoryAgents = new Set<string>();
   const verified = new Map<string, DirectoryPerson>();
+  // A directory row's own handle, for people the shared profiles don't hold.
+  const handles = new Map<string, string>();
   for (const person of directory) {
     if (!listed.has(person.pubkey)) listed.set(person.pubkey, person.name);
     if (person.isAgent) directoryAgents.add(person.pubkey);
     if (person.fullName || person.profileNames)
       verified.set(person.pubkey, person);
+    else if (person.username) handles.set(person.pubkey, person.username);
   }
   const rostered = new Map<string, string>();
   for (const person of roster ?? [])
@@ -377,7 +380,8 @@ function buildCandidates(
       const username =
         shared || searched
           ? (shared?.username ?? searched?.username)
-          : profiles.get(recipient.pubkey)?.username;
+          : (profiles.get(recipient.pubkey)?.username ??
+            handles.get(recipient.pubkey));
       // A searched person's name already is their verified label.
       const otherName = shared
         ? otherVerifiedName(verifiedLabel(shared), shared)

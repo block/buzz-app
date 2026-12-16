@@ -5181,13 +5181,33 @@ it.each([
   },
 );
 it.each([
-  { case: "alone", namesake: false, superseded: false },
-  { case: "beside a profile namesake", namesake: true, superseded: false },
+  { case: "alone" },
+  { case: "beside a profile namesake", namesake: { name: "Jose" } },
+  // The handle comes only from the directory row, never the shared snapshot.
+  {
+    case: "beside a directory handle namesake",
+    namesake: { name: "Bea", username: "jose" },
+  },
   // A newer shared head (here inactive) arrives while the lookup reads.
-  { case: "replaced during the read", namesake: false, superseded: true },
+  { case: "replaced during the read", superseded: true },
+  // The authority rotates during the read, so its answer no longer counts
+  // and the profile namesake must not become the sole match.
+  {
+    case: "after the authority rotates beside a profile namesake",
+    namesake: { name: "Jose" },
+    rotated: true,
+  },
 ])(
   "the resolver names a person found only by their verified name $case",
-  async ({ namesake, superseded }) => {
+  async ({
+    namesake,
+    superseded,
+    rotated,
+  }: {
+    namesake?: { name: string; username?: string };
+    superseded?: boolean;
+    rotated?: boolean;
+  }) => {
     const h = spaceFixture("Member");
     const authority = { pubkey: "a".repeat(64), multipleIssuers: false };
     const scout = "d".repeat(64);
@@ -5199,7 +5219,9 @@ it.each([
             verifiedHeld: (pubkey: string) => pubkey === scout,
           });
         return {
-          authority,
+          authority: rotated
+            ? { ...authority, pubkey: "b".repeat(64) }
+            : authority,
           profiles: new Map(
             pubkeys.includes(scout)
               ? [
@@ -5228,19 +5250,78 @@ it.each([
       await h.finish({
         people: [
           { pubkey: scout, name: scout.slice(0, 10) },
-          ...(namesake ? [{ pubkey: outsideJose, name: "Jose" }] : []),
+          ...(namesake ? [{ pubkey: outsideJose, ...namesake }] : []),
         ],
         hasMore: false,
       });
       const outcome = await pending;
       expect(outcome && "pubkey" in outcome ? outcome.pubkey : outcome).toBe(
-        namesake || superseded ? null : scout,
+        namesake || superseded || rotated ? null : scout,
       );
     } finally {
       h.dispose();
     }
   },
 );
+it("Space waits for a pending verified name before choosing an outside namesake", async () => {
+  const h = spaceFixture("Member");
+  const authority = { pubkey: "a".repeat(64), multipleIssuers: false };
+  const scout = "d".repeat(64);
+  let answer: (() => void) | undefined;
+  Object.assign(h.session.profiles, { verifiedAuthority: () => authority });
+  Object.assign(h.session.directMessages, {
+    verified: (pubkeys: readonly string[]) =>
+      new Promise((resolve) => {
+        answer = () =>
+          resolve({
+            authority,
+            profiles: new Map(
+              pubkeys.includes(scout)
+                ? [
+                    [
+                      scout,
+                      {
+                        displayName: "Jose",
+                        username: "jvale",
+                        issuerLabel: "Example",
+                        verifiedAt: 1,
+                        status: "checked",
+                        multipleIssuers: false,
+                      },
+                    ],
+                  ]
+                : [],
+            ),
+          });
+      }),
+  });
+  try {
+    await waitFor(() =>
+      expect(h.people).toHaveBeenCalledWith("jose", 1, expect.anything()),
+    );
+    // Found by the verified head alone, the second Jose has no profile name.
+    await h.finish({
+      people: [
+        { pubkey: scout, name: scout.slice(0, 10) },
+        { pubkey: outsideJose, name: "Jose" },
+      ],
+      hasMore: false,
+    });
+    await waitFor(() =>
+      expect(h.result()?.items.some((item) => item.id === outsideJose)).toBe(
+        true,
+      ),
+    );
+    expect(h.result()?.spaceId).toBeUndefined();
+    expect(h.canSpace(outsideJose)).toBe(false);
+    await waitFor(() => expect(answer).toBeDefined());
+    await act(async () => answer?.());
+    expect(h.result()?.spaceId).toBeUndefined();
+    expect(h.canSpace(outsideJose)).toBe(false);
+  } finally {
+    h.dispose();
+  }
+});
 it("the resolver leaves a one-character outside name unread and unselected", async () => {
   const h = spaceFixture("Member");
   try {

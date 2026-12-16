@@ -3,7 +3,7 @@ import type { RelaySession } from "../relay/session";
 import type { Profile } from "../relay/contracts";
 import { peopleOrder } from "../profiles/people-order";
 import { matchTier, normalizeName, peopleSearch } from "../search/person-match";
-import { searchedNames } from "../profiles/useVerifiedNames";
+import { searchedNames, subscribeLookups } from "../profiles/useVerifiedNames";
 import { typedPublicKey } from "../../shared/identity/public-key";
 import {
   searchDebounce,
@@ -193,15 +193,14 @@ export function usePeople(session: RelaySession, query: string) {
       owned.controller.abort();
     };
   }, [load, query, initial]);
-  // A newer shared head drops shown rows only its replaced names matched.
+  // A newer shared head or lookup drops shown rows only its replaced names
+  // matched.
   useEffect(() => {
     if (!query.trim()) return;
     let seen = session.profiles.verifiedRevision?.() ?? 0;
-    return session.profiles.subscribe(() => {
-      const revision = session.profiles.verifiedRevision?.() ?? 0;
+    const recheck = () => {
       const owned = request.current;
-      if (revision === seen || !owned) return;
-      seen = revision;
+      if (!owned) return;
       owned.people = matching(session, owned.people, query);
       setState((current) => {
         if (current.session !== session || current.query !== query)
@@ -211,7 +210,18 @@ export function usePeople(session: RelaySession, query: string) {
           ? current
           : { ...current, people };
       });
+    };
+    const stopProfiles = session.profiles.subscribe(() => {
+      const revision = session.profiles.verifiedRevision?.() ?? 0;
+      if (revision === seen) return;
+      seen = revision;
+      recheck();
     });
+    const stopLookups = subscribeLookups(recheck);
+    return () => {
+      stopProfiles();
+      stopLookups();
+    };
   }, [session, query]);
   useEffect(() => {
     if (

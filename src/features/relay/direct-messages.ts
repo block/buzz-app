@@ -144,6 +144,7 @@ export function createDirectMessages(
       const exactKey = typedPublicKey(value);
       // A shared head from after this read replaces its verified names.
       const revision = profiles?.verifiedRevision?.() ?? 0;
+      const at = Date.now();
       const limit = browsing && page === 1 ? 15 : 30;
       const relayPage = browsing && page > 1 ? page - 1 : page;
       const priority = page === 1 ? "foreground" : "background";
@@ -199,6 +200,7 @@ export function createDirectMessages(
                       searchedAs: {
                         authority,
                         revision,
+                        at,
                         names: [
                           head.displayName,
                           head.username,

@@ -38,6 +38,7 @@ import { typedPublicKey } from "../../shared/identity/public-key";
 import { useNamesRevision } from "../../features/identity-names/react";
 import { splitChecked } from "../../features/search/checked-first";
 import {
+  namesPending,
   useVerifiedNames,
   withVerifiedNames,
   type VerifiedPerson,
@@ -692,12 +693,15 @@ export function useMentionChoices(
       });
     }
   }
+  // Directory people still waiting for their verified names may be
+  // namesakes, so their page is not yet complete.
   const complete =
     !held &&
     !directory.loading &&
     !directory.error &&
     !directory.more &&
-    !directory.tooShort;
+    !directory.tooShort &&
+    !namesPending(session, directory.people);
   return useMemo(() => {
     const evidence = { pending, missingNames, complete };
     const live = byKey(candidates);

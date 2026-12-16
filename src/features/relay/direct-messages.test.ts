@@ -806,6 +806,7 @@ describe("verified names for a search page", () => {
           searchedAs: {
             authority: owner.session.profiles.verifiedAuthority?.(),
             revision: owner.session.profiles.verifiedRevision?.(),
+            at: expect.any(Number),
             names: ["fname", "fname", "Fake Name"],
           },
         },

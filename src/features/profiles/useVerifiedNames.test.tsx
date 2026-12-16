@@ -7,6 +7,7 @@ import { keypair, signed } from "../relay/testing";
 import type { VerifiedProfile } from "../relay/verified-profile";
 import { setNamePreference } from "./name-preference";
 import {
+  rememberVerified,
   searchedNames,
   useVerifiedNames,
   withVerifiedNames,
@@ -516,7 +517,7 @@ it("names verified people by full name on a device that prefers it, and refolds 
   }
 });
 
-it("matches a search's verified names only while the authority that signed them stands and no newer shared head replaces them", () => {
+it("matches a search's verified names only while the authority that signed them stands and no newer shared head or lookup replaces them", () => {
   const signer = { pubkey: key(99), multipleIssuers: false };
   let authority: typeof signer | undefined = signer;
   let accepted = 0;
@@ -524,6 +525,7 @@ it("matches a search's verified names only while the authority that signed them 
     snapshot: () => new Map(),
     verifiedAuthority: () => authority,
     verifiedSince: (_pubkey: string, since: number) => accepted > since,
+    subscribe: () => () => {},
   } as never;
   const person = {
     pubkey: key(1),
@@ -531,6 +533,7 @@ it("matches a search's verified names only while the authority that signed them 
     searchedAs: {
       authority: signer,
       revision: 3,
+      at: 1,
       names: ["rvale", "Rowan Vale"],
     },
   };
@@ -543,6 +546,15 @@ it("matches a search's verified names only while the authority that signed them 
   accepted = 4;
   expect(searchedNames(profiles, person)).toEqual([person.name]);
   accepted = 0;
+  // A later lookup found them renamed.
+  rememberVerified(
+    profiles,
+    { authority: signer, profiles: new Map([[key(1), name("rsmith")]]) },
+    [key(1)],
+    3,
+  );
+  expect(searchedNames(profiles, person)).not.toContain("rvale");
+  expect(searchedNames(profiles, person)).toContain("rsmith");
   for (const next of [undefined, { pubkey: key(98), multipleIssuers: false }]) {
     authority = next;
     expect(searchedNames(profiles, person)).toEqual([person.name]);

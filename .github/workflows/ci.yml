@@ -38,7 +38,7 @@ jobs:
   javascript_checks:
     if: github.event_name != 'workflow_dispatch'
     name: JavaScript checks
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -54,7 +54,7 @@ jobs:
   javascript:
     if: github.event_name != 'workflow_dispatch'
     name: JavaScript (${{ matrix.shard }}/8)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     # Vitest shards by path hash and equal file count, not duration, so slow
     # files can share one. At six, 5/6 held the live-continuity model and
     # ChannelMembersDialog suites and reached this deadline; seven still
@@ -86,7 +86,7 @@ jobs:
     name: Report Vitest results to Datadog
     needs: javascript
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DD_ORG_UUID != '' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     continue-on-error: true
     permissions:
@@ -286,7 +286,7 @@ jobs:
   node_integration:
     if: github.event_name != 'workflow_dispatch'
     name: Node integration tests
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -316,7 +316,7 @@ jobs:
   windows-changes:
     if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     name: Windows native changes
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     outputs:
       native: ${{ steps.diff.outputs.native }}
@@ -389,7 +389,7 @@ jobs:
   measurements:
     if: github.event_name != 'workflow_dispatch'
     name: Browser measurements
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     # Match package.json's Playwright version and pin immutable browser/OS layers.
     container:
       image: mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe
@@ -619,7 +619,7 @@ jobs:
   flake_select:
     if: github.event_name == 'pull_request'
     name: Flake check selection
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     outputs:
       vitest: ${{ steps.select.outputs.vitest }}
@@ -642,7 +642,7 @@ jobs:
     name: Flake check (Vitest)
     needs: [flake_select]
     if: needs.flake_select.outputs.vitest != ''
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -667,7 +667,7 @@ jobs:
     name: Flake check (${{ matrix.engine }}, ${{ matrix.shard }}/${{ needs.flake_select.outputs.browser_shard_total }})
     needs: [flake_select, browser_fixture]
     if: needs.flake_select.outputs.browser != ''
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     # Match package.json's Playwright version and pin immutable browser/OS layers.
     container:
       image: mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe
@@ -736,7 +736,7 @@ jobs:
     name: ${{ github.event_name == 'workflow_dispatch' && 'Automatic CI (not requested)' || 'CI required' }}
     if: always() && github.event_name != 'workflow_dispatch'
     needs: [javascript_checks, javascript, native, node_integration, measurements, browser_fixture, browser, media_recorder, agent_protection]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 2
     steps:
       - name: Require every lane and every shard

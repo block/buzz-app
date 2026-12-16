@@ -276,7 +276,8 @@ export function SidebarCardConversationRow({
           (current.inlineChannel ?? current.channelId) === channel.id) ||
         (current.channelId === channel.id &&
           (current.threadRootId === conversation.threadRootId ||
-            current.messageId === conversation.threadRootId))
+            (current.context !== "channel" &&
+              current.messageId === conversation.threadRootId)))
       : current.channelId === channel.id);
 
   const rowIdentity = useMemo(

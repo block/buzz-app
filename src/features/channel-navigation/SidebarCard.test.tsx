@@ -1882,6 +1882,78 @@ it("selects a thread-only card row when opened inline over another channel", () 
   ).not.toHaveAttribute("aria-current");
 });
 
+it("does not select a thread-only card row for a channel-context link to its root", () => {
+  const viewer = "a".repeat(64);
+  const communityOrigin = "https://relay.example";
+  const scope = relayPartition(communityOrigin, viewer);
+  const rootId = "c".repeat(64);
+  const host = conversationHostFixture([
+    { id: "alpha", name: "alpha", channelType: "stream" },
+  ]);
+  const entry: RegisteredSidebarCard = {
+    id: "threads",
+    title: "Threads",
+    component: ({ Row }) => (
+      <Row
+        conversation={{ channelId: "alpha", threadRootId: rootId }}
+        label="Alpha thread"
+      />
+    ),
+    key: "fixture/threads",
+    pluginId: "fixture",
+    revision: "one",
+  };
+  const channelLinkTarget: OpenTarget = {
+    version: 1,
+    kind: "conversation",
+    channelId: "alpha",
+    messageId: rootId,
+    context: "channel",
+    scope: { communityOrigin, viewer },
+  };
+  const threadTarget: OpenTarget = {
+    version: 1,
+    kind: "conversation",
+    channelId: "alpha",
+    messageId: rootId,
+    threadRootId: rootId,
+    scope: { communityOrigin, viewer },
+  };
+  const view = (currentTarget: OpenTarget) => (
+    <ChannelSidebarDnd
+      writable={false}
+      onMove={() => {}}
+      onReorder={() => {}}
+      overlay={() => null}
+    >
+      <SidebarCard
+        entry={entry}
+        registry={{ snapshot: () => [entry] }}
+        scope={scope}
+        navigator={navigatorAt(currentTarget)}
+        target={currentTarget}
+        open
+        onToggle={() => {}}
+        groupIndex={0}
+        reorderable={false}
+        move={{}}
+        conversationHost={host}
+      />
+    </ChannelSidebarDnd>
+  );
+
+  const { rerender } = render(view(channelLinkTarget));
+  expect(
+    screen.getByRole("button", { name: "Alpha thread" }),
+  ).not.toHaveAttribute("aria-current");
+
+  rerender(view(threadTarget));
+  expect(screen.getByRole("button", { name: "Alpha thread" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+});
+
 it("surfaces read-action pending and failure states inside the card row menu", async () => {
   const viewer = "a".repeat(64);
   const communityOrigin = "https://relay.example";

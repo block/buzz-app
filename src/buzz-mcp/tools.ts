@@ -433,7 +433,7 @@ export const TOOLS: readonly Tool[] = [
   ),
   tool(
     "channel_create",
-    "Create a channel. template: one of your owner's, by name. solo: start a new private Solo chat (stream; no about or template); its members join in the create.",
+    "Create a channel. template: one of your owner's, by name. solo: start a new private Solo chat (stream; no about or template); put your owner in members to include them.",
     {
       name: str,
       visibility: { type: "string", enum: ["open", "private"] },
@@ -454,7 +454,7 @@ export const TOOLS: readonly Tool[] = [
       },
       members: {
         ...strs,
-        description: "Pubkeys or npubs who join in the create.",
+        description: "Pubkeys or npubs to add as members.",
       },
       workspace: {
         ...str,

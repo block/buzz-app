@@ -16,7 +16,7 @@ pub(crate) fn compiled_config() -> Option<Config> {
     .expect("Invalid compiled update channel configuration")?;
     let automatic = std::env::var(AUTOMATIC_ENV)
         .ok()
-        .filter(|_| installs_unattended(bundle_type()));
+        .filter(|_| installs_unattended(bundle_type()) && replaces_without_elevation());
     Some(config.with_automatic(automatic.as_deref()))
 }
 
@@ -25,6 +25,36 @@ pub(crate) fn compiled_config() -> Option<Config> {
 /// install would hold terminals and agents until someone answers it.
 pub(crate) fn installs_unattended(bundle: Option<BundleType>) -> bool {
     !matches!(bundle, Some(BundleType::Deb | BundleType::Rpm))
+}
+
+/// Whether the updater can replace this macOS app bundle as the current user. When it
+/// cannot, it asks for an administrator password on the main thread, and an unattended
+/// install would hold the app, its terminals and agents until someone answers.
+#[cfg(target_os = "macos")]
+fn replaces_without_elevation() -> bool {
+    tauri::utils::platform::current_exe()
+        .ok()
+        .and_then(|exe| tauri_plugin_updater::extract_path_from_executable(&exe).ok())
+        .is_some_and(|bundle| bundle_writable(&bundle))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn replaces_without_elevation() -> bool {
+    true
+}
+
+/// The updater renames the bundle out of its folder, which needs write access to the
+/// folder and to the bundle itself (its `..` entry changes).
+#[cfg(any(target_os = "macos", all(unix, test)))]
+pub(crate) fn bundle_writable(bundle: &std::path::Path) -> bool {
+    bundle.parent().is_some_and(writable) && writable(bundle)
+}
+
+#[cfg(any(target_os = "macos", all(unix, test)))]
+fn writable(path: &std::path::Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(path.as_os_str().as_bytes())
+        .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::W_OK) } == 0)
 }
 
 #[tauri::command]

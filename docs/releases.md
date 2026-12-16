@@ -75,7 +75,9 @@ qualifies; other listed channels keep the click. An unset or empty value, or one
 with an item that names no configured channel, turns this off. Release builds
 with `BUZZ_UPDATER_CHANNELS` read it at launch, and the restart after an update
 keeps it. Fixed-feed builds ignore it. Linux deb and rpm installs ignore it too,
-because their updates ask for an administrator password; they keep the click.
+because their updates ask for an administrator password; they keep the click. So
+does a macOS app whose bundle or folder this user cannot write, such as one an
+administrator put in `/Applications`, checked when Buzz starts.
 
 When Beta is the selected channel, the hourly check downloads a newer release
 as usual, and Buzz installs it with the same signature check and restart as

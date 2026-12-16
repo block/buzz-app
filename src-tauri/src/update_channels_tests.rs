@@ -218,3 +218,29 @@ fn package_installs_that_ask_for_a_password_stay_manual() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_bundle_this_user_cannot_move_stays_manual() {
+    use super::bundle_writable;
+    use std::os::unix::fs::PermissionsExt;
+
+    let folder = tempfile::tempdir().unwrap();
+    let bundle = folder.path().join("Buzz.app");
+    std::fs::create_dir(&bundle).unwrap();
+    assert!(bundle_writable(&bundle));
+
+    let set = |path: &std::path::Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+    };
+    // Root can write anything, so the refusals only show for other users.
+    if unsafe { libc::geteuid() } != 0 {
+        set(&bundle, 0o555);
+        assert!(!bundle_writable(&bundle), "read-only bundle");
+        set(&bundle, 0o755);
+        set(folder.path(), 0o555);
+        assert!(!bundle_writable(&bundle), "read-only folder");
+        set(folder.path(), 0o755);
+    }
+    assert!(!bundle_writable(&folder.path().join("Missing.app")));
+}

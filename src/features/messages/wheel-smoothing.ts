@@ -180,13 +180,20 @@ export function smoothWheel(scroller: HTMLElement, intent: () => number) {
    * Virtua has seen, which trails a glide write by a frame, so a layout clamp
    * can make it undo the write's step; the content still moved by `delta`. */
   let unmoved = 0;
+  /** scrollTop as of the glide's last write or Virtua's last correction. */
+  let seen = 0;
   const corrected = (event: Event) => {
     const { before, after, delta } = (event as CustomEvent).detail ?? {};
-    if ([before, after, delta].every(Number.isFinite))
-      unmoved += delta - (after - before);
+    if (![before, after, delta].every(Number.isFinite)) return;
+    // A layout clamp to the shrunk range moved scrollTop before Virtua read
+    // `before`, but not the content: `delta` already covers that shrink.
+    const max = scroller.scrollHeight - scroller.clientHeight;
+    const clamped = seen > max && before >= max - 1;
+    unmoved += delta - (after - (clamped ? seen : before));
+    seen = after;
   };
   const written = (current: Glide) => {
-    current.written = scroller.scrollTop;
+    current.written = seen = scroller.scrollTop;
     unmoved = 0;
   };
   /** The scroller's own corrections since the glide last wrote: Virtua's and
@@ -272,6 +279,7 @@ export function smoothWheel(scroller: HTMLElement, intent: () => number) {
     if (glide) retarget(glide, to);
     else {
       unmoved = 0;
+      seen = top;
       glide = {
         from: top,
         to,

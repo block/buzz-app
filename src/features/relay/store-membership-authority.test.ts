@@ -2652,3 +2652,323 @@ it("keeps a failed send when the list that would restore the viewer is returned 
     owner.dispose();
   }
 });
+
+// Round 8: nothing decides from a returned event. A decision reads discovery's
+// state after the response was applied; newer evidence discovery rejected
+// makes it inconclusive, and an inconclusive decision keeps or defers.
+
+const COMMUNITY = "55555555-5555-4555-8555-555555555555";
+const OTHER_COMMUNITY = "66666666-6666-4666-8666-666666666666";
+const inCommunity = (
+  signer: ReturnType<typeof keypair>,
+  created_at: number,
+  community: string,
+  members: readonly string[] = [viewer.pubkey],
+): RelayEvent =>
+  signed(signer, {
+    kind: 39002,
+    content: "",
+    created_at,
+    tags: [
+      ["d", channel],
+      ["t", "stream"],
+      ["P", authority.pubkey],
+      ["community", community],
+      ["p", authority.pubkey, "", "owner"],
+      ...members.map((key) => ["p", key, "", "member"]),
+    ],
+  });
+const communityMetadata = (created_at: number) =>
+  metadata(relay, channel, "decided", created_at, [
+    ["private"],
+    ["t", "stream"],
+    ["membership_authority", authority.pubkey],
+    ["community", COMMUNITY],
+  ]);
+
+it("keeps a failed send when the metadata the writer returned, naming another authority, is rejected", async () => {
+  const promoted = keypair();
+  const outbox = outboxOf(strandedSend());
+  const plain = metadata(relay, channel, "decided", 1_700_000_050, [
+    ["private"],
+    ["t", "stream"],
+  ]);
+  const relayList = (created_at: number, withViewer: boolean) =>
+    signed(relay, {
+      kind: 39002,
+      content: "",
+      created_at,
+      tags: [
+        ["d", channel],
+        ["t", "stream"],
+        ["P", authority.pubkey],
+        ["p", authority.pubkey, "", "owner"],
+        ...(withViewer ? [["p", viewer.pubkey, "", "member"]] : []),
+      ],
+    });
+  // The upgrade's metadata names a key, and is too big for discovery's room.
+  const upgraded = metadata(relay, channel, "decided", 1_700_000_300, [
+    ["private"],
+    ["t", "stream"],
+    ["membership_authority", promoted.pubkey],
+    ...Array.from({ length: 120 }, (_, index) => [
+      "x",
+      `${index}`.padEnd(100, "y"),
+    ]),
+  ]);
+  let removed = false;
+  let live: LiveCallbacks | undefined;
+  const owner = createRelaySession(
+    {
+      viewer: viewer.pubkey,
+      relayAuthor: relay.pubkey,
+      membershipAuthority: true,
+      media: () => undefined,
+      subscribe(callbacks) {
+        live = callbacks;
+        return { update() {}, prioritize() {}, retry() {}, dispose() {} };
+      },
+      query: async (filters) => {
+        const strong = filters.some(
+          (filter) => filter.consistency === "strong",
+        );
+        return readerOf(() =>
+          !removed
+            ? [plain, relayList(1_700_000_100, true)]
+            : strong
+              ? [upgraded]
+              : [plain],
+        )(filters);
+      },
+      writer: {
+        kinds: [9, 9007],
+        sign: async (template) => signed(viewer, template),
+        publish: async () => {},
+      },
+    },
+    { outboxStorage: outbox.storage, maxDiscoveryBytes: 8000 },
+  );
+  const channels = owner.session.channels;
+  try {
+    assert(live);
+    live.state({ status: "connected", routes: [] });
+    channels.ensureList();
+    await vi.waitFor(() => expect(channels.list().channels).toHaveLength(1));
+    // The relay removes the viewer from the relay-held channel.
+    removed = true;
+    live.receive([relayList(1_700_000_150, false)]);
+    await vi.waitFor(() => expect(channels.list().channels).toEqual([]));
+    channels.refreshList?.();
+    for (let tick = 0; tick < 40; tick++) await flush();
+    // The writer's answer named an authority discovery couldn't take in:
+    // whether the viewer is listed is unknown, not no.
+    expect(channels.membership?.(channel)?.status).toBe("transition");
+    expect(owner.session.outbox?.snapshot()).toMatchObject([
+      { delivery: "failed" },
+    ]);
+    expect(outbox.records()).toHaveLength(1);
+  } finally {
+    owner.dispose();
+  }
+});
+
+it("reads the authority's whole list before judging a restored send, though only the metadata was asked first", async () => {
+  const next = keypair();
+  const outbox = outboxOf(strandedSend());
+  const handoff = stepped(authority, 1_700_000_200, {
+    extra: [["membership_authority", next.pubkey]],
+    members: [],
+  });
+  let stage: "pre" | "post" = "pre";
+  const owner = createRelaySession(
+    {
+      viewer: viewer.pubkey,
+      relayAuthor: relay.pubkey,
+      membershipAuthority: true,
+      media: () => undefined,
+      query: async (filters) => {
+        const events =
+          stage === "pre"
+            ? [decided]
+            : [
+                naming(next, 1_700_000_300),
+                handoff,
+                stepped(next, 1_700_000_400),
+              ];
+        const answer = await readerOf(() => events)(filters);
+        // The first thing the writer is asked is the metadata, which names
+        // the authority; the authority hands off right after.
+        if (
+          stage === "pre" &&
+          filters.some(
+            (filter) =>
+              filter.kinds?.includes(39000) && filter.consistency === "strong",
+          )
+        )
+          stage = "post";
+        return answer;
+      },
+      writer: {
+        kinds: [9, 9007],
+        sign: async (template) => signed(viewer, template),
+        publish: async () => {},
+      },
+    },
+    { outboxStorage: outbox.storage },
+  );
+  try {
+    owner.session.channels.ensureList();
+    await vi.waitFor(() => expect(stage).toBe("post"));
+    for (let tick = 0; tick < 40; tick++) await flush();
+    expect(owner.session.outbox?.snapshot()).toMatchObject([
+      { delivery: "failed" },
+    ]);
+    expect(outbox.records()).toHaveLength(1);
+  } finally {
+    owner.dispose();
+  }
+});
+
+it("keeps a saved row when a roster discovery rejects would have removed the viewer", async () => {
+  const meta = communityMetadata(1_700_000_050);
+  const saved = writableRoster(relay.pubkey, [
+    inCommunity(authority, 1_700_000_100, COMMUNITY),
+    meta,
+  ]);
+  let live: LiveCallbacks | undefined;
+  const owner = createRelaySession(
+    {
+      viewer: viewer.pubkey,
+      relayAuthor: relay.pubkey,
+      membershipAuthority: true,
+      media: () => undefined,
+      subscribe(callbacks) {
+        live = callbacks;
+        return { update() {}, prioritize() {}, retry() {}, dispose() {} };
+      },
+      query: readerOf(() => [
+        meta,
+        inCommunity(authority, 1_700_000_100, COMMUNITY),
+      ]),
+    },
+    {
+      persistence: {
+        read: async () => [],
+        roster: saved,
+        writeStartup: async () => {},
+        write: async () => {},
+        remove: async () => {},
+        retain: async () => {},
+        clear: async () => {},
+        close: () => {},
+      },
+      prepared: true,
+    },
+  );
+  try {
+    assert(live);
+    live.state({ status: "connected", routes: [] });
+    await owner.restore();
+    owner.session.channels.ensureList();
+    await vi.waitFor(() =>
+      expect(owner.session.channels.list().channels).toHaveLength(1),
+    );
+    // A newer list from the right signer, without the viewer, for another
+    // community: discovery rejects it.
+    live.receive([inCommunity(authority, 1_700_000_200, OTHER_COMMUNITY, [])]);
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(owner.session.channels.list().channels).toHaveLength(1);
+    // And nothing signed was saved from it.
+    const row = (await saved.read(relay.pubkey, 0)) as RelayEvent[] | undefined;
+    expect(row?.some((event) => event.kind === 39002)).toBe(true);
+  } finally {
+    owner.dispose();
+  }
+});
+
+it("refuses a write on a roster discovery rejected, though an older held one lists the viewer", async () => {
+  const meta = communityMetadata(1_700_000_050);
+  let rejected = false;
+  const owner = createRelaySession(
+    {
+      viewer: viewer.pubkey,
+      relayAuthor: relay.pubkey,
+      membershipAuthority: true,
+      media: () => undefined,
+      query: async (filters) =>
+        readerOf(() => [
+          meta,
+          rejected
+            ? inCommunity(authority, 1_700_000_200, OTHER_COMMUNITY)
+            : inCommunity(authority, 1_700_000_100, COMMUNITY),
+        ])(filters),
+      writer: {
+        kinds: [9, 9007],
+        sign: async (template) => signed(viewer, template),
+        publish: async () => {},
+      },
+    },
+    { outboxStorage: { load: () => [], save: () => {} } },
+  );
+  const channels = owner.session.channels;
+  try {
+    channels.ensureList();
+    await vi.waitFor(() => expect(channels.list().channels).toHaveLength(1));
+    rejected = true;
+    await expect(
+      owner.session.channelWrites.refreshMembership(channel),
+    ).rejects.toThrow(/Could not refresh channel membership/);
+  } finally {
+    owner.dispose();
+  }
+});
+
+it("won't send a mention on a roster discovery rejected, though an older held one lists the recipient", async () => {
+  const meta = communityMetadata(1_700_000_050);
+  const person = keypair();
+  let rejected = false;
+  const publish = vi.fn(async () => {});
+  const members = [viewer.pubkey, person.pubkey];
+  const owner = createRelaySession(
+    {
+      viewer: viewer.pubkey,
+      relayAuthor: relay.pubkey,
+      membershipAuthority: true,
+      media: () => undefined,
+      query: async (filters) =>
+        readerOf(() => [
+          meta,
+          rejected
+            ? inCommunity(authority, 1_700_000_200, OTHER_COMMUNITY, members)
+            : inCommunity(authority, 1_700_000_100, COMMUNITY, members),
+        ])(filters),
+      writer: {
+        kinds: [9, 9007],
+        sign: async (template) => signed(viewer, template),
+        publish,
+      },
+    },
+    { outboxStorage: { load: () => [], save: () => {} } },
+  );
+  const channels = owner.session.channels;
+  try {
+    channels.ensureList();
+    await vi.waitFor(() => expect(channels.list().channels).toHaveLength(1));
+    rejected = true;
+    owner.session.outbox?.send({
+      kind: 9,
+      content: "hello",
+      tags: [
+        ["h", channel],
+        ["p", person.pubkey],
+      ],
+    });
+    for (let tick = 0; tick < 30; tick++) await flush();
+    expect(publish).not.toHaveBeenCalled();
+    expect(owner.session.outbox?.snapshot()).toMatchObject([
+      { delivery: "failed" },
+    ]);
+  } finally {
+    owner.dispose();
+  }
+});

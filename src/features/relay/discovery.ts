@@ -384,8 +384,19 @@ export class DiscoveryState {
     /** The lists for this channel the response itself carries. Call this
      * after applying the response: only a list discovery took counts. */
     returned: readonly RelayEvent[] = [],
+    /** The channel's kind:39000 the response itself carries. */
+    returnedMetadata: readonly RelayEvent[] = [],
   ) {
     const owed = this.owed.get(id);
+    // Newer metadata the response carried and discovery rejected (its byte
+    // budget): what it says, such as an authority named after an upgrade, is
+    // unknown to the session, so nothing this read found is conclusive.
+    const heldMetadata = this.metadata.get(id);
+    const metadataRefused = returnedMetadata.some(
+      (event) =>
+        event.id !== heldMetadata?.id &&
+        (!heldMetadata || newer(heldMetadata, event) === event),
+    );
     // A list the response carried that discovery now holds. One it rejected (a
     // byte budget, the chain) is no evidence of anything.
     const held = this.rosters.get(id);
@@ -409,14 +420,16 @@ export class DiscoveryState {
       signer: string | null | undefined,
       after: RelayEvent | undefined,
     ) =>
-      at === undefined || at <= since
-        ? !refused(signer)
-        : supplied.some(
-            (event) =>
-              event.pubkey === (signer ?? this.relayAuthor) &&
-              (!after ||
-                (event.id !== after.id && newer(after, event) === event)),
-          );
+      metadataRefused
+        ? false
+        : at === undefined || at <= since
+          ? !refused(signer)
+          : supplied.some(
+              (event) =>
+                event.pubkey === (signer ?? this.relayAuthor) &&
+                (!after ||
+                  (event.id !== after.id && newer(after, event) === event)),
+            );
     // A read that asked the signer verified the handoff held, if it is one:
     // unless the held list was taken after the read began.
     const roster = this.rosters.get(id);
@@ -448,6 +461,7 @@ export class DiscoveryState {
     if (
       metadata &&
       !replica &&
+      !metadataRefused &&
       owed.doubt !== undefined &&
       ((owed.doubtAt ?? 0) <= since ||
         // The same list came back with the fresh metadata, and is still
@@ -485,8 +499,12 @@ export class DiscoveryState {
    * though the chain is settled, since a lagging replica or a missed update
    * can leave a settled chain on a list the relay has since replaced. */
   recheck(id: string, writer = false) {
-    if (!this.membershipAuthority || !this.chains.has(id)) return;
+    if (!this.membershipAuthority) return;
+    // A channel nothing is known of yet owes the confirmation as soon as its
+    // metadata names an authority (see `accept`): the writer's first answer
+    // can be the one that tells whose list to ask for.
     if (writer) this.writerWait.add(id);
+    if (!this.chains.has(id)) return;
     const owed = this.owed.get(id);
     this.owed.set(id, {
       ...owed,
@@ -847,6 +865,10 @@ export class DiscoveryState {
       const named = metadataMembershipAuthority(this.metadata.get(id)) ?? null;
       if (chain?.authority !== named) {
         this.chains.set(id, { authority: named, settled: false });
+        // The writer's cleanup is judging a channel it knew nothing of: its
+        // signer is now known to be a key, whose latest list it must read,
+        // unfiltered, before anything is concluded.
+        if (named !== null && this.writerWait.has(id)) this.recheck(id, true);
         this.invalidateSummary(id);
       }
     }

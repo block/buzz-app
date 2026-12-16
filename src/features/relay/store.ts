@@ -2740,6 +2740,10 @@ export function createChannelStore(
     const receivedAt = now();
     const removals = new Map<string, RosterRemoval>();
     for (const event of events) {
+      // A signed removal reaches the disk only once discovery has taken the
+      // list (or, failing closed, couldn't hold it and so denied access): one
+      // it rejected, such as for the wrong community, removes nothing.
+      let removal: { id: string; overflowed: number } | undefined;
       if (
         persistence?.roster &&
         !cached &&
@@ -2748,17 +2752,8 @@ export function createChannelStore(
       ) {
         const id = tag(event, "d");
         const previous = id ? discovery.rosterVersion(id) : undefined;
-        if (
-          id &&
-          previous?.id !== event.id &&
-          newer(previous, event) === event
-        ) {
-          const { id: eventId, created_at } = event;
-          removals.set(id, {
-            observedAt,
-            version: { id: eventId, created_at },
-          });
-        }
+        if (id && previous?.id !== event.id && newer(previous, event) === event)
+          removal = { id, overflowed: discovery.overflowRevision };
       }
       discoveryChanged =
         discovery.accept(
@@ -2768,6 +2763,17 @@ export function createChannelStore(
           receivedAt,
           scanObservations,
         ) || discoveryChanged;
+      if (removal) {
+        const taken = discovery.rosterVersion(removal.id)?.id === event.id;
+        const unheld =
+          discovery.overflowRevision !== removal.overflowed &&
+          !discovery.authorized(removal.id);
+        if (taken || unheld)
+          removals.set(removal.id, {
+            observedAt,
+            version: { id: event.id, created_at: event.created_at },
+          });
+      }
       if (event.kind === 39000) {
         const id = tag(event, "d");
         if (id && discovery.metadataVersion(id)?.id === event.id) {
@@ -3164,6 +3170,7 @@ export function createChannelStore(
         settings.consistency === "strong",
         since,
         rosters.filter((event) => tag(event, "d") === id),
+        named.filter((event) => tag(event, "d") === id),
       );
   }
   /** The viewer's signed rosters among `batch`, at most DISCOVERY_CONFIRM_LIMIT
@@ -3271,16 +3278,26 @@ export function createChannelStore(
     // The strong, unfiltered read that settled a channel took its signer's
     // latest list: that response both resolves the chain and judges the
     // viewer, so no second read asks a signer that may have handed off since.
-    // Only a channel with no list held is asked, with `#p`, as before.
-    // (Off NIP-MA there is no chain to follow, so no such read happened: the
-    // writer's `#p` read below is the answer.)
+    // Only a channel the relay signs for, with no list held, is asked with
+    // `#p`, as before. (Off NIP-MA there is no chain to follow, so no such
+    // read happened: the writer's `#p` read below is the answer.) One whose
+    // signer is a key, and that no list is held for even after that read, has
+    // no answer: asking that key with `#p` could miss a handoff, so it is kept.
     const judged = settled.filter(
       (id) =>
         discovery?.membershipAuthority &&
         discovery.membership(id).status === "settled" &&
         discovery.rosterVersion(id),
     );
-    const unread = settled.filter((id) => !judged.includes(id));
+    const unread = settled.filter(
+      (id) =>
+        !judged.includes(id) &&
+        (!discovery?.membershipAuthority ||
+          discovery.membership(id).signer === transport?.relayAuthor),
+    );
+    const undecided = settled.filter(
+      (id) => !judged.includes(id) && !unread.includes(id),
+    );
     const listed = new Set<string>();
     for (const id of judged) {
       const roster = discovery?.rosterVersion(id);
@@ -3301,6 +3318,7 @@ export function createChannelStore(
     // What a read omitted says nothing once its signer moved meanwhile.
     return settled.filter(
       (id) =>
+        !undecided.includes(id) &&
         !listed.has(id) &&
         answerable(id) &&
         discovery?.membership(id).signer === signers.get(id),
@@ -5270,6 +5288,8 @@ export function createChannelStore(
       : { refer: referChannel }),
     refreshRoster,
     membership: (channelId: string) => discovery?.membership(channelId),
+    heldRoster: (channelId: string) => discovery?.rosterVersion(channelId),
+    heldMetadata: (channelId: string) => discovery?.metadataVersion(channelId),
     settleMembership: (
       channelIds: readonly string[],
       options?: ChannelReadOptions,

@@ -1,6 +1,6 @@
 import type { ForwardSnapshot } from "./forwarded-message";
 import type { VerifiedProfile } from "./verified-profile";
-import type { ReadFilter } from "./events";
+import type { ReadFilter, RelayEvent } from "./events";
 import type { CustomEmoji } from "./emoji";
 import type { ReadOptions } from "./reader";
 import type { Delivery } from "./outbox";
@@ -457,6 +457,11 @@ export interface ChannelQueries {
         status: "settled" | "transition" | "unknown";
       }>
     | undefined;
+  /** The signed roster and metadata discovery holds for a channel: what it
+   * took, as opposed to what a read returned. A decision that needs fresh
+   * proof reads these after the response was applied. Local; never reads. */
+  heldRoster?(channelId: string): RelayEvent | undefined;
+  heldMetadata?(channelId: string): RelayEvent | undefined;
   /** NIP-MA: reads until each channel's `membership` is `settled`, or no
    * further read moves it; check `membership` afterwards. Rejects when a read
    * fails or is cancelled, which leaves the channel in transition. */

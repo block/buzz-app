@@ -373,15 +373,19 @@ function buildCandidates(
     .filter((p) => admits(p.pubkey))
     .map((recipient) => {
       const execution = executions.get(recipient.pubkey);
-      const shared = profiles.get(recipient.pubkey)?.verified;
+      const profile = profiles.get(recipient.pubkey);
+      const shared = profile?.verified;
       const searched = verified.get(recipient.pubkey);
       const fullName = shared?.fullName ?? searched?.fullName;
-      // Without a verified profile, kind:0's own handle still finds them.
+      // Without a verified profile, kind:0's own handle still finds them:
+      // the shared profile's when it holds one, so a removed handle stays
+      // removed, else the directory row's.
       const username =
         shared || searched
           ? (shared?.username ?? searched?.username)
-          : (profiles.get(recipient.pubkey)?.username ??
-            handles.get(recipient.pubkey));
+          : profile
+            ? profile.username
+            : handles.get(recipient.pubkey);
       // A searched person's name already is their verified label.
       const otherName = shared
         ? otherVerifiedName(verifiedLabel(shared), shared)
@@ -413,7 +417,7 @@ function buildCandidates(
         aliases: [
           ...new Set(
             [
-              profiles.get(recipient.pubkey)?.name ||
+              profile?.name ||
                 listed.get(recipient.pubkey) ||
                 rostered.get(recipient.pubkey),
               ...(agentNames.get(recipient.pubkey) ?? []),

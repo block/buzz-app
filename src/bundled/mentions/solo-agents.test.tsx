@@ -5195,6 +5195,12 @@ it.each([
     case: "beside a directory handle namesake",
     namesake: { name: "Bea", username: "jose" },
   },
+  // A newer shared profile removed that handle, so it no longer matches.
+  {
+    case: "beside a namesake whose shared profile removed the handle",
+    namesake: { name: "Alex", username: "jose" },
+    removed: true,
+  },
   // A newer shared head (here inactive) arrives while the lookup reads.
   { case: "replaced during the read", superseded: true },
   // The authority rotates during the read, so its answer no longer counts
@@ -5220,11 +5226,13 @@ it.each([
   "the resolver names a person found only by their verified name $case",
   async ({
     namesake,
+    removed,
     superseded,
     rotated,
     warm,
   }: {
     namesake?: { name: string; username?: string };
+    removed?: boolean;
     superseded?: boolean;
     rotated?: boolean;
     warm?: "searched" | "expired";
@@ -5232,6 +5240,7 @@ it.each([
     const h = spaceFixture("Member");
     const authority = { pubkey: "a".repeat(64), multipleIssuers: false };
     const scout = "d".repeat(64);
+    if (removed) h.profiles.set(outsideJose, { name: "Alex" });
     let read = false;
     Object.assign(h.session.profiles, { verifiedAuthority: () => authority });
     if (warm)
@@ -5297,7 +5306,7 @@ it.each([
       });
       const outcome = await pending;
       expect(outcome && "pubkey" in outcome ? outcome.pubkey : outcome).toBe(
-        namesake || superseded || rotated || warm ? null : scout,
+        (namesake && !removed) || superseded || rotated || warm ? null : scout,
       );
     } finally {
       h.dispose();

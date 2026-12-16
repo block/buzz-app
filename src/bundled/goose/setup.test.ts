@@ -1188,6 +1188,43 @@ it("lets a default provider read make room until no turn reading it waits", asyn
   await read.catch(() => undefined);
 });
 
+it("starts a fresh default provider read for a turn joining after every reader left", async () => {
+  const { fake, setup: goose } = setup();
+  const home = fake.resolveDirectory;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  fake.resolveDirectory = async (path) => {
+    await held;
+    return home(path);
+  };
+  const before = fake.geese.length;
+  const first = new AbortController();
+  const read = goose.defaultProvider(first.signal);
+  first.abort(new Error("Turn 1 stopped"));
+  const second = goose.defaultProvider(turn());
+  release();
+  await expect(second).resolves.toBe("ollama");
+  await read.catch(() => undefined);
+  const geese = fake.geese.slice(before);
+  expect(geese.map((g) => g.options.makeRoom?.signal.aborted)).toEqual([
+    true,
+    false,
+  ]);
+});
+
+it("starts no default provider read for a turn already stopped", async () => {
+  const { fake, setup: goose } = setup();
+  const before = fake.geese.length;
+  const stopped = new AbortController();
+  stopped.abort(new Error("stopped"));
+  await expect(goose.defaultProvider(stopped.signal)).rejects.toThrow(
+    "stopped",
+  );
+  expect(fake.geese.length).toBe(before);
+});
+
 it("invalidates inherited sessions when a fresh check finds external defaults changes", async () => {
   const fake = fakeSpawn({
     providers: PROVIDERS,

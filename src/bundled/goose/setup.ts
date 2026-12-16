@@ -321,9 +321,11 @@ export class GooseSetup {
    * turns share only a read still running, never a finished one, which could
    * pin goose to a provider its owner has since changed. A turn waits on it,
    * so its goose may make room at the host's process limit until no turn
-   * reading it waits any more (`signal`). */
+   * reading it waits any more (`signal`). A read every turn has left is not
+   * joined: its starts already took that cancellation. */
   defaultProvider(signal: AbortSignal): Promise<string | undefined> {
-    if (!this.current) {
+    if (signal.aborted) return Promise.reject(signal.reason);
+    if (!this.current?.wanted.makeRoom) {
       const wanted = new RoomWanted();
       wanted.join(signal);
       const read = this.with(

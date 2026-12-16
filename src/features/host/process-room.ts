@@ -20,11 +20,11 @@ export class RoomWanted {
   get makeRoom(): MakeRoom {
     return this.waiting > 0 ? { signal: this.unwanted.signal } : undefined;
   }
-  /** One more caller waits, until `signal` aborts. */
+  /** One more caller waits, until `signal` aborts. Once everyone who joined
+   * has stopped waiting the work is unwanted for good: a later caller adds no
+   * room, so nobody holds a signal that has already aborted. */
   join(signal: AbortSignal) {
-    if (signal.aborted) return;
-    if (this.waiting === 0 && this.unwanted.signal.aborted)
-      this.unwanted = new AbortController();
+    if (signal.aborted || this.unwanted.signal.aborted) return;
     this.waiting++;
     const leave = () => {
       this.leaving.delete(leave);

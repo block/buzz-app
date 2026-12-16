@@ -1,18 +1,39 @@
 // @vitest-environment jsdom
-import { expect, it, vi } from "vitest";
-import { pngChunks, snapshotChunk } from "../messages/image-metadata";
+import { readFileSync } from "node:fs";
+import { URL as FileURL } from "node:url";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { animatedAvatar } from "../../shared/avatar-source";
 import {
+  pngChunks,
+  snapshotChunk,
+  webpChunks,
+} from "../messages/image-metadata";
+import type {
+  AttachmentUpload,
+  UploadedAttachment,
+} from "../relay/attachments";
+import {
+  AVATAR_STILL_MAX_BYTES,
   avatarCropBox,
   avatarPictureError,
   avatarPreview,
+  prepareAvatarStill,
   profilePictureError,
+  readAnimatedAvatarImage,
+  uploadAnimatedAvatar,
   uploadAvatar,
 } from "./avatar-upload";
 
-const uploadAttachment = vi.fn(async (file: File) => ({
-  type: file.type,
-  url: "https://relay.example.test/media/avatar.png",
-}));
+const uploaded = (type: string, url: string): UploadedAttachment => ({
+  name: "avatar",
+  type,
+  url,
+  size: 1,
+  sha256: "0".repeat(64),
+});
+const uploadAttachment = vi.fn<AttachmentUpload>(async (file) =>
+  uploaded(file.type, "https://relay.example.test/media/avatar.png"),
+);
 vi.mock("../communities/connection", () => ({
   connectCommunityTransport: async () => ({ uploadAttachment }),
 }));
@@ -96,6 +117,221 @@ it.each(["iCCP", "eXIf"])(
     }
   },
 );
+
+describe("an animated avatar", () => {
+  const relay = "https://relay.example.test";
+  const poster = `${relay}/media/${"a".repeat(64)}.png`;
+  beforeEach(() => {
+    uploadAttachment.mockClear();
+  });
+
+  it.each([
+    ["gif", "image/gif"],
+    ["webp", "image/webp"],
+    ["gif", "image/png"],
+    ["gif", "image/heic"],
+  ])(
+    "saves the original %s animation, given as %s, alongside a still",
+    async (format, given) => {
+      const bytes = readFileSync(
+        new FileURL(
+          `../../../tests/fixtures/attachment-media/animated.${format}`,
+          import.meta.url,
+        ),
+      );
+      const type = `image/${format}`;
+      const file = new File([bytes], `avatar.${given.slice(6)}`, {
+        type: given,
+      });
+      const movingUrl = `${relay}/media/${"b".repeat(64)}.${format}`;
+      const png = snapshotPng("Inert");
+      vi.stubGlobal("createImageBitmap", async () => ({
+        width: 1,
+        height: 1,
+        close() {},
+      }));
+      const context = vi
+        .spyOn(HTMLCanvasElement.prototype, "getContext")
+        .mockReturnValue({ drawImage() {} } as never);
+      const encode = vi
+        .spyOn(HTMLCanvasElement.prototype, "toBlob")
+        .mockImplementation((done) =>
+          done(new Blob([png], { type: "image/png" })),
+        );
+      onTestFinished(() => {
+        vi.unstubAllGlobals();
+        context.mockRestore();
+        encode.mockRestore();
+      });
+      uploadAttachment
+        .mockResolvedValueOnce(uploaded(type, movingUrl))
+        .mockResolvedValueOnce(uploaded("image/png", poster));
+      const signal = new AbortController().signal;
+      const files = await readAnimatedAvatarImage(file, signal);
+      if (!files || files === "still-only")
+        throw new Error("The avatar animation was not recognized");
+      // Named by its bytes, whatever the file was called.
+      expect(files.animation.name).toBe(`avatar.${format}`);
+      const picture = await uploadAnimatedAvatar(files, relay, signal);
+      expect(animatedAvatar(picture)).toEqual({ poster, animation: movingUrl });
+      const [moving, still] = uploadAttachment.mock.calls;
+      if (!moving || !still) throw new Error("Both parts were not uploaded");
+      expect(moving[0].type).toBe(type);
+      const sent = new Uint8Array(await moving[0].arrayBuffer());
+      if (format === "webp") {
+        const frames = webpChunks(sent).filter(({ kind }) => kind === "ANMF");
+        expect(frames).toHaveLength(2);
+      } else {
+        expect(sent).toEqual(new Uint8Array(bytes));
+      }
+      expect(still[0].type).toBe("image/png");
+    },
+  );
+
+  it("offers a still for an animation that exceeds the playback dimensions", async () => {
+    const bytes = readFileSync(
+      new FileURL(
+        "../../../tests/fixtures/attachment-media/animated.webp",
+        import.meta.url,
+      ),
+    );
+    const canvas = webpChunks(bytes).find(
+      ({ kind }) => kind === "VP8X",
+    )?.payload;
+    if (!canvas) throw new Error("The WebP fixture has no canvas");
+    canvas.set([0, 2, 0], 4); // 513 pixels wide.
+    const file = new File([bytes], "wide.webp", { type: "image/webp" });
+    expect(
+      await readAnimatedAvatarImage(file, new AbortController().signal),
+    ).toBe("still-only");
+  });
+
+  const huge = [0x6f, 0x17, 0x00]; // 6000 pixels, one less, in 24 bits.
+  it.each([
+    [
+      "WebP canvas",
+      (() => {
+        const bytes = new Uint8Array(
+          readFileSync(
+            new FileURL(
+              "../../../tests/fixtures/attachment-media/animated.webp",
+              import.meta.url,
+            ),
+          ),
+        );
+        const canvas = webpChunks(bytes).find(
+          ({ kind }) => kind === "VP8X",
+        )?.payload;
+        canvas?.set([...huge, ...huge], 4);
+        return bytes;
+      })(),
+    ],
+    [
+      // A 1 × 1 screen whose one frame is 6000 × 6000.
+      "GIF frame",
+      Uint8Array.from([
+        ...new TextEncoder().encode("GIF89a"),
+        ...[1, 0, 1, 0, 0, 0, 0],
+        ...[0x2c, 0, 0, 0, 0, 0x70, 0x17, 0x70, 0x17, 0, 2, 0],
+        0x3b,
+      ]),
+    ],
+  ])(
+    "refuses a still of a %s over 25 megapixels before decoding it",
+    async (_, bytes) => {
+      const decode = vi.fn();
+      vi.stubGlobal("createImageBitmap", decode);
+      onTestFinished(() => {
+        vi.unstubAllGlobals();
+      });
+      await expect(
+        prepareAvatarStill(new Blob([bytes]), new AbortController().signal),
+      ).rejects.toMatchObject({ code: "dimensions" });
+      expect(decode).not.toHaveBeenCalled();
+    },
+  );
+
+  it("sizes an animated PNG's still from its header", async () => {
+    const bytes = readFileSync(
+      new FileURL(
+        "../../../tests/fixtures/attachment-media/animated.png",
+        import.meta.url,
+      ),
+    );
+    vi.stubGlobal("createImageBitmap", async () => ({
+      width: 1,
+      height: 1,
+      close() {},
+    }));
+    const context = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue({ drawImage() {} } as never);
+    const encode = vi
+      .spyOn(HTMLCanvasElement.prototype, "toBlob")
+      .mockImplementation((done) =>
+        done(new Blob([snapshotPng("Inert")], { type: "image/png" })),
+      );
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      context.mockRestore();
+      encode.mockRestore();
+    });
+    const still = await prepareAvatarStill(
+      new Blob([bytes]),
+      new AbortController().signal,
+    );
+    expect(still.type).toBe("image/png");
+  });
+
+  it("steps a noisy still down until it fits the picker's cap", async () => {
+    const bytes = readFileSync(
+      new FileURL(
+        "../../../tests/fixtures/attachment-media/animated.webp",
+        import.meta.url,
+      ),
+    );
+    vi.stubGlobal("createImageBitmap", async () => ({
+      width: 2048,
+      height: 1024,
+      close() {},
+    }));
+    const context = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue({ drawImage() {} } as never);
+    const sizes: number[] = [];
+    // Incompressible: a PNG as large as its raw pixels.
+    const encode = vi
+      .spyOn(HTMLCanvasElement.prototype, "toBlob")
+      .mockImplementation(function (this: HTMLCanvasElement, done) {
+        sizes.push(this.width);
+        done(new Blob([new Uint8Array(this.width * this.height * 4)]));
+      });
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      context.mockRestore();
+      encode.mockRestore();
+    });
+    const still = await prepareAvatarStill(
+      new Blob([bytes]),
+      new AbortController().signal,
+    );
+    expect(sizes).toEqual([512, 384]);
+    expect(still.size).toBeLessThanOrEqual(AVATAR_STILL_MAX_BYTES);
+  });
+
+  it("keeps a still WebP on the ordinary image path", async () => {
+    const bytes = readFileSync(
+      new FileURL(
+        "../../../tests/fixtures/attachment-media/profile.webp",
+        import.meta.url,
+      ),
+    );
+    const image = new File([bytes], "still.webp", { type: "image/webp" });
+    expect(
+      await readAnimatedAvatarImage(image, new AbortController().signal),
+    ).toBeUndefined();
+  });
+});
 
 function pngChunk(type: string, payload: Uint8Array): Uint8Array {
   const out = new Uint8Array(12 + payload.length);

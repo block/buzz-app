@@ -375,31 +375,44 @@ async fn menu_downloads_refuse_an_oversized_declared_total() {
 
 /// The media menu downloads an image from the listener with one GET for all
 /// of it. Whether the relay answers the listener's block read by `Range` or
-/// sends the image whole, the reply declares the image's length, which the
-/// menu's limit accepts.
+/// sends the image whole, even one past an avatar check's budget, the reply
+/// declares the image's length, which the menu's limit accepts.
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn a_whole_image_get_declares_a_length_menu_downloads_accept() {
-    let blob = media_blob(4096);
-    let total = blob.len();
-    let image = |status: &str, headers: &str| {
+    let image = |status: &str, headers: &str, blob: &[u8]| {
         let head = String::from_utf8(media_response(status, headers, &[])).unwrap();
         [
             head.replace("video/mp4", "image/png").into_bytes(),
-            blob.clone(),
+            blob.to_vec(),
         ]
         .concat()
     };
+    let small = media_blob(4096);
+    let large = media_blob(crate::relay::RANGED_IMAGE_MAX as u64 + 1);
+    let total = small.len();
     let ranged = image(
         "206 Partial Content",
         &format!(
             "Content-Range: bytes 0-{}/{total}\r\nContent-Length: {total}\r\n",
             total - 1
         ),
+        &small,
     );
-    let whole = image("200 OK", &format!("Content-Length: {total}\r\n"));
+    let whole = |blob: &[u8]| {
+        image(
+            "200 OK",
+            &format!("Content-Length: {}\r\n", blob.len()),
+            blob,
+        )
+    };
     let stream = stream();
-    for (response, name) in [(ranged, "c"), (whole, "d")] {
+    for (response, name, blob) in [
+        (ranged, "c", &small),
+        (whole(&small), "d", &small),
+        (whole(&large), "e", &large),
+    ] {
+        let total = blob.len();
         let (origin, served) = scripted_media_server(vec![response]);
         let url = origin
             .join(&format!("/media/{}.png", name.repeat(64)))
@@ -409,7 +422,7 @@ async fn a_whole_image_get_declares_a_length_menu_downloads_accept() {
         assert_eq!(reply.header("content-type"), Some("image/png"));
         assert_eq!(reply.header("content-range"), None);
         assert_eq!(length(&reply), total);
-        assert_eq!(reply.body, blob);
+        assert_eq!(&reply.body, blob);
         assert!(crate::media_context_menu::fits(length(&reply) as i64));
         assert_eq!(served.load(std::sync::atomic::Ordering::SeqCst), 1);
     }

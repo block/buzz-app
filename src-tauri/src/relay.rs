@@ -1596,6 +1596,11 @@ async fn upload_file_authorized(
 /// limit, which also covers images. Video is read by `Range`; an origin that
 /// ignores it is spooled to disk up to `WHOLE_VIDEO_MAX` instead.
 const MAX_MEDIA: usize = 100 * 1024 * 1024;
+/// Largest blob an origin that ignores `Range` may send whole, of any type,
+/// to an animated avatar's playback check (`?probe=avatar`). The check reads at most its
+/// 3.5 MiB budget (`ANIMATION_MAX` in
+/// `src/features/relay/video-preparation.ts`).
+const RANGED_IMAGE_MAX: usize = 3 * 1024 * 1024 + 512 * 1024;
 /// Largest file the app may save for itself: an agent snapshot PNG.
 const FILE_DOWNLOAD_MAX: usize = 10 * 1024 * 1024;
 /// Largest video an origin that ignores `Range` may send whole: 500 MiB, the
@@ -1653,6 +1658,10 @@ pub(crate) fn media_protocol<R: tauri::Runtime>(
             response
                 .headers_mut()
                 .insert("Access-Control-Allow-Origin", origin);
+            response.headers_mut().insert(
+                "Access-Control-Expose-Headers",
+                tauri::http::HeaderValue::from_static("Content-Range"),
+            );
         }
         responder.respond(response);
     });
@@ -1669,11 +1678,18 @@ async fn serve_media_request(
     }
     let MediaRequest {
         url,
+        channel,
         range,
         cacheable,
+        probe,
         ..
     } = request;
-    let (_, mut response) = serve_media(host, fi, url, range).await?;
+    // Only an avatar check is held to its budget, whatever its cache policy.
+    let probe = probe.then_some(RANGED_IMAGE_MAX);
+    if let (true, Some(range)) = (cacheable, range) {
+        return cached_media_range(cache, host, fi, url, channel, range, probe).await;
+    }
+    let (_, mut response) = serve_media_within(host, fi, url, range, probe).await?;
     if !cacheable {
         response.headers_mut().insert(
             tauri::http::header::CACHE_CONTROL,
@@ -1766,11 +1782,95 @@ async fn cached_media(
     Ok(response)
 }
 
+/// A byte range of a saved image, so checking an animated avatar's bytes reads
+/// the same disk entry the picture itself loads from. A range that turns out
+/// to hold a whole image is saved, so the picture that follows needs no second
+/// download.
+async fn cached_media_range(
+    cache: &MediaCache,
+    host: &IdentityHost,
+    fi: Option<&FederatedIdentity>,
+    url: Url,
+    channel: Option<String>,
+    range: (u64, u64),
+    probe: Option<usize>,
+) -> std::result::Result<tauri::http::Response<Vec<u8>>, u16> {
+    let ticket = cache.ticket();
+    // The same keys as a whole read: a variant's fallback is saved under the
+    // URL that served it.
+    let keys: Vec<Url> = std::iter::once(url.clone()).chain(fallback(&url)).collect();
+    if let Some((kind, body)) = cache.read(&keys, channel.as_deref()).await {
+        return saved_range(kind, &body, range);
+    }
+    let (url, response) = serve_media_within(host, fi, url, Some(range), probe).await?;
+    if let Some(kind) = whole_range_kind(&response) {
+        let cache = cache.clone();
+        let body = response.body().clone();
+        // Saved before answering, so the picture loaded right after this check
+        // finds it on disk. A full or unwritable disk only costs a refetch.
+        let saved = tauri::async_runtime::spawn_blocking({
+            let cache = cache.clone();
+            move || cache.put(&url, channel.as_deref(), ticket, &kind, &body)
+        })
+        .await;
+        if matches!(saved, Ok(Ok(true))) {
+            tauri::async_runtime::spawn_blocking(move || cache.scan());
+        }
+    }
+    Ok(response)
+}
+
+/// The `start..=end` slice of a saved image, as the relay would send it.
+fn saved_range(
+    kind: String,
+    body: &[u8],
+    (start, end): (u64, u64),
+) -> std::result::Result<tauri::http::Response<Vec<u8>>, u16> {
+    let total = body.len() as u64;
+    if start >= total {
+        return tauri::http::Response::builder()
+            .status(416)
+            .header("Content-Range", format!("bytes */{total}"))
+            .body(Vec::new())
+            .map_err(|_| 502);
+    }
+    let last = end.min(total - 1);
+    media_headers(kind, false)
+        .status(206)
+        .header("Content-Range", format!("bytes {start}-{last}/{total}"))
+        .body(body[start as usize..=last as usize].to_vec())
+        .map_err(|_| 502)
+}
+
+/// The type to save a ranged relay response under: only a range that starts at
+/// the first byte and holds the whole image, under the same rules as a whole
+/// read.
+fn whole_range_kind(response: &tauri::http::Response<Vec<u8>>) -> Option<String> {
+    if response.status() != 206 {
+        return saved_kind(response);
+    }
+    let total = response
+        .headers()
+        .get("content-range")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("bytes 0-"))
+        .and_then(|value| value.split_once('/'))
+        .and_then(|(_, total)| total.parse::<usize>().ok())?;
+    (total == response.body().len())
+        .then(|| image_kind(response))
+        .flatten()
+}
+
 /// The type to save a relay response under: only a complete image that renders
 /// inline and fits an entry. Attachments, including SVG, are never saved.
 fn saved_kind(response: &tauri::http::Response<Vec<u8>>) -> Option<String> {
-    if response.status() != 200
-        || response.headers().contains_key("content-disposition")
+    (response.status() == 200)
+        .then(|| image_kind(response))
+        .flatten()
+}
+
+fn image_kind(response: &tauri::http::Response<Vec<u8>>) -> Option<String> {
+    if response.headers().contains_key("content-disposition")
         || response.body().len() > media_cache::ENTRY_MAX
     {
         return None;
@@ -2364,6 +2464,9 @@ struct MediaRequest {
     cacheable: bool,
     /// The URL the message names, when `url` is a variant of it (`?original=`).
     original: Option<Url>,
+    /// An animated avatar's playback check (`?probe=avatar`), which only
+    /// tightens what an origin ignoring `Range` may send whole.
+    probe: bool,
 }
 
 fn media_request(
@@ -2392,8 +2495,12 @@ fn media_request(
         .find(|(key, _)| key == "original")
         .and_then(|(_, value)| media_url(&value))
         .filter(|original| same_blob(original, &url));
+    let probe = query
+        .clone()
+        .any(|(key, value)| key == "probe" && value == "avatar");
     Ok(MediaRequest {
         cacheable: !query.any(|(key, value)| key == "cache" && value == "no-store"),
+        probe,
         url,
         channel,
         range,
@@ -2417,11 +2524,21 @@ async fn serve_media(
     url: Url,
     range: Option<(u64, u64)>,
 ) -> std::result::Result<(Url, tauri::http::Response<Vec<u8>>), u16> {
-    match (
-        serve_blob(host, fi, url.clone(), range).await,
-        fallback(&url),
-    ) {
-        (Err(404), Some(other)) => Ok((other.clone(), serve_blob(host, fi, other, range).await?)),
+    serve_media_within(host, fi, url, range, None).await
+}
+
+/// `serve_media`, refusing anything, video included, that an origin ignoring
+/// `range` sends whole past a `probe` limit.
+async fn serve_media_within(
+    host: &IdentityHost,
+    fi: Option<&FederatedIdentity>,
+    url: Url,
+    range: Option<(u64, u64)>,
+    probe: Option<usize>,
+) -> std::result::Result<(Url, tauri::http::Response<Vec<u8>>), u16> {
+    let blob = |url| serve_blob(host, fi, url, range, probe);
+    match (blob(url.clone()).await, fallback(&url)) {
+        (Err(404), Some(other)) => Ok((other.clone(), blob(other).await?)),
         (response, _) => Ok((url, response?)),
     }
 }
@@ -2431,9 +2548,12 @@ async fn serve_blob(
     fi: Option<&FederatedIdentity>,
     url: Url,
     range: Option<(u64, u64)>,
+    probe: Option<usize>,
 ) -> std::result::Result<tauri::http::Response<Vec<u8>>, u16> {
     match range {
-        Some((start, end)) => media_blocks::read(host, fi, &url, start, end, WHOLE_VIDEO_MAX).await,
+        Some((start, end)) => {
+            media_blocks::read_within(host, fi, &url, start, end, WHOLE_VIDEO_MAX, probe).await
+        }
         None => fetch_media(host, fi, url, None).await,
     }
 }

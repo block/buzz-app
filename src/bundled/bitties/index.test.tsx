@@ -45,6 +45,7 @@ function mount(initial: { name: string; disabled?: boolean }) {
         disabled={disabled}
         choose={(next) => {
           if (disabled) return;
+          if (next === null) return;
           calls.push(next);
           setSeed(next);
         }}

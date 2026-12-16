@@ -74,6 +74,7 @@ import {
   canonicalPublicKey,
   formatPublicKey,
 } from "../../shared/identity/public-key";
+import { useAvatarAnimation } from "../../features/profiles/use-avatar-preview";
 import { AgentPortrait, useAgentPortraitSource } from "./AgentCard";
 import { AgentIdentityDialog } from "./AgentIdentityDialog";
 import { useNamePrompt, useShake } from "./useNamePrompt";
@@ -92,7 +93,7 @@ const OWN_ENV_TYPES = new Set([
   "buzz.pi",
 ]);
 import styles from "./AgentsPage.module.css";
-import { PackedAgentAvatar } from "./PackedAgentAvatar";
+import { PackedAgentAvatar, useSeenOnScreen } from "./PackedAgentAvatar";
 import { ProfileBackdrop } from "../../features/profiles/ProfileBackdrop";
 import hero from "../../features/profiles/ProfileHero.module.css";
 import { writeClipboardText } from "../../shared/clipboard";
@@ -150,6 +151,13 @@ export function AgentDetails({
 }) {
   const ProfileActions = type?.ProfileActions ?? Fragment;
   const { pack, src: backdrop } = useAgentPortraitSource(agent, agent.relay);
+  // An uploaded animation moves behind the portrait as a pack avatar does.
+  // Both wait until the header shows, not under a covering pane.
+  const [header, seen] = useSeenOnScreen<HTMLDivElement>();
+  const animatedBackdrop = useAvatarAnimation(
+    pack || !seen ? undefined : agent.picture,
+    agent.relay,
+  );
   const reducedMotion = useReducedMotion();
   const identityTransition = {
     duration:
@@ -350,10 +358,13 @@ export function AgentDetails({
                     }
             }
           >
-            <ProfileBackdrop src={backdrop} panelArtwork>
-              {pack && <PackedAgentAvatar avatar={pack} fit="cover" />}
+            <ProfileBackdrop src={animatedBackdrop ?? backdrop} panelArtwork>
+              {pack ? (
+                <PackedAgentAvatar avatar={pack} fit="cover" />
+              ) : undefined}
             </ProfileBackdrop>
             <motion.div
+              ref={header}
               className={styles.identityPortrait}
               initial={false}
               animate={{
@@ -362,7 +373,11 @@ export function AgentDetails({
               }}
               transition={identityTransition}
             >
-              <AgentPortrait agent={agent} community={agent.relay} />
+              <AgentPortrait
+                agent={agent}
+                community={agent.relay}
+                animated={seen}
+              />
             </motion.div>
             <motion.div
               className={styles.identityName}

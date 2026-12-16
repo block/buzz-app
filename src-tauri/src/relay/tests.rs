@@ -2666,6 +2666,23 @@ fn assert_strict(event: &serde_json::Value, verb: &str, server: &str) {
 }
 
 /// A whole, cacheable image read with no channel.
+/// `url`'s request as the webview sends it: a 30-byte `Range` and `query`,
+/// parsed by `media_request`, then pointed at `url`'s local server.
+fn ranged_request(url: &Url, query: &str) -> MediaRequest {
+    let file = url.path_segments().unwrap().next_back().unwrap();
+    let target = format!("https://relay.test/media/{file}");
+    let encoded =
+        percent_encoding::utf8_percent_encode(&target, percent_encoding::NON_ALPHANUMERIC);
+    let request = tauri::http::Request::get(format!("buzz-media://localhost/{encoded}{query}"))
+        .header("range", "bytes=0-29")
+        .body(Vec::new())
+        .unwrap();
+    let mut request = media_request(&request).unwrap();
+    // Use the local server after validating the request against an HTTPS relay URL.
+    request.url = url.clone();
+    request
+}
+
 fn image(url: Url, original: Option<Url>) -> MediaRequest {
     MediaRequest {
         url,
@@ -2673,6 +2690,7 @@ fn image(url: Url, original: Option<Url>) -> MediaRequest {
         range: None,
         cacheable: true,
         original,
+        probe: false,
     }
 }
 
@@ -2699,6 +2717,32 @@ async fn saved_images_are_served_without_a_relay_read_until_cleared() {
     cache.clear(&base).unwrap();
     assert_eq!(read().await.unwrap().body(), b"jpeg");
     assert_eq!(paths.lock().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn a_variant_checked_by_range_is_saved_under_the_fallback_that_served_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = MediaCache::new(Some(dir.path().into()));
+    let host = IdentityHost::fixture();
+    let (base, paths) = variant_server(&["404 Not Found"]);
+    let hash = "e".repeat(64);
+    let webp = base.join(&format!("/media/{hash}.thumb.webp")).unwrap();
+    let jpg = base.join(&format!("/media/{hash}.thumb.jpg")).unwrap();
+    let check = || {
+        let request = MediaRequest {
+            range: Some((0, 99)),
+            ..image(webp.clone(), None)
+        };
+        serve_media_request(&cache, &host, None, request)
+    };
+    assert_eq!(check().await.unwrap().body(), b"jpeg");
+    assert!(cache.get(&jpg, None).is_some());
+    assert!(cache.get(&webp, None).is_none());
+    // Later checks and the picture read the saved fallback.
+    assert_eq!(check().await.unwrap().body(), b"jpeg");
+    let picture = cached_media(&cache, &host, None, image(webp.clone(), None));
+    assert_eq!(picture.await.unwrap().body(), b"jpeg");
+    assert_eq!(paths.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -2837,6 +2881,54 @@ async fn a_saved_image_is_served_while_another_read_holds_its_turn() {
     assert_eq!(response.body(), b"saved");
 }
 
+#[tokio::test]
+async fn an_image_checked_by_range_is_saved_and_loaded_without_a_second_download() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = MediaCache::new(Some(dir.path().into()));
+    let host = IdentityHost::fixture();
+    let blob = media_blob(3000);
+    let (base, ranges) = ranged_media_server(blob.clone(), 0);
+    let webp = base
+        .join(&format!("/media/{}.webp", "d".repeat(64)))
+        .unwrap();
+    let request = |range| MediaRequest {
+        url: webp.clone(),
+        channel: Some("c".into()),
+        range,
+        cacheable: true,
+        original: None,
+        probe: false,
+    };
+    // A head probe holds part of the image, so nothing is saved yet.
+    let head = serve_media_request(&cache, &host, None, request(Some((0, 29))))
+        .await
+        .unwrap();
+    assert_eq!(head.body(), &blob[..30]);
+    assert!(cache.get(&webp, Some("c")).is_none());
+    // The check's whole-file read is saved before it answers.
+    let check = serve_media_request(&cache, &host, None, request(Some((0, 99_999))))
+        .await
+        .unwrap();
+    assert_eq!(check.body(), &blob);
+    let fetched = ranges.lock().unwrap().len();
+    // The picture, and later checks, come from disk.
+    let picture = serve_media_request(&cache, &host, None, request(None))
+        .await
+        .unwrap();
+    assert_eq!(picture.body(), &blob);
+    let again = serve_media_request(&cache, &host, None, request(Some((10, 19))))
+        .await
+        .unwrap();
+    assert_eq!(again.status(), 206);
+    assert_eq!(again.body(), &blob[10..20]);
+    assert_eq!(again.headers()["content-range"], "bytes 10-19/3000");
+    let past = serve_media_request(&cache, &host, None, request(Some((3000, 3010))))
+        .await
+        .unwrap();
+    assert_eq!(past.status(), 416);
+    assert_eq!(ranges.lock().unwrap().len(), fetched);
+}
+
 #[test]
 fn media_requests_name_the_channel_that_shows_them() {
     let url = format!("https://relay.test/media/{}.thumb.webp", "a".repeat(64));
@@ -2960,6 +3052,11 @@ pub(super) fn ranged_media_server(
                 bytes.extend_from_slice(&buffer[..count]);
             }
             let headers = String::from_utf8_lossy(&bytes).into_owned();
+            let kind = if headers.split(' ').nth(1).unwrap().ends_with(".webp") {
+                "image/webp"
+            } else {
+                "video/mp4"
+            };
             let range = headers
                 .lines()
                 .find_map(|line| line.strip_prefix("range: bytes="))
@@ -2986,7 +3083,7 @@ pub(super) fn ranged_media_server(
             let last = last.parse::<usize>().unwrap().min(blob.len() - 1);
             let body = &blob[first..=last];
             let head = format!(
-                "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nContent-Range: bytes {first}-{last}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 206 Partial Content\r\nContent-Type: {kind}\r\nContent-Range: bytes {first}-{last}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 blob.len(),
                 body.len()
             );
@@ -3157,6 +3254,81 @@ async fn range_ignoring_upstreams_keep_the_whole_response_fallback() {
         // A whole response is never cached as a block.
         assert_eq!(served.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
+}
+
+/// Only an animated avatar's playback check is held to its budget, whatever
+/// type a relay that ignores `Range` declares, or none, and whatever its cache
+/// policy. Other ranged reads, cached or not, take the whole image.
+#[tokio::test]
+async fn range_ignoring_upstreams_send_an_avatar_check_only_its_animation_budget() {
+    let cap = super::RANGED_IMAGE_MAX as u64;
+    let dir = tempfile::tempdir().unwrap();
+    let cache = MediaCache::new(Some(dir.path().into()));
+    let host = IdentityHost::fixture();
+    let status = |read: std::result::Result<tauri::http::Response<Vec<u8>>, u16>| {
+        read.map_or_else(|status| status, |response| response.status().as_u16())
+    };
+    // A check within budget saves the whole image, so the next cacheable read
+    // is served from the cache as a 206; a refused one saves nothing.
+    for (name, length, kind, check, after) in [
+        ("1", cap, "Content-Type: image/webp\r\n", 200, 206),
+        ("2", cap + 1, "Content-Type: image/webp\r\n", 413, 200),
+        ("3", cap + 1, "", 413, 200),
+    ] {
+        let response = String::from_utf8_lossy(&media_response(
+            "200 OK",
+            &format!("Content-Length: {length}\r\n"),
+            &[],
+        ))
+        .replace("Content-Type: video/mp4\r\n", kind)
+        .into_bytes();
+        let response = [response, media_blob(length)].concat();
+        let (base, _) = scripted_media_server(vec![response; 4]);
+        let url = base
+            .join(&format!("/media/{}.webp", name.repeat(64)))
+            .unwrap();
+        for (query, expected) in [
+            ("?probe=avatar", check),
+            ("?probe=avatar&cache=no-store", check),
+            ("", after),
+            ("?cache=no-store", 200),
+        ] {
+            let request = ranged_request(&url, query);
+            assert_eq!(request.probe, query.contains("probe=avatar"));
+            let read = serve_media_request(&cache, &host, None, request).await;
+            assert_eq!(status(read), expected, "{name} {query}");
+        }
+    }
+}
+
+/// A relay that ignores `Range` and calls the blob a video can't push an
+/// avatar check past its budget into the video spool.
+#[tokio::test]
+async fn an_avatar_check_refuses_a_whole_video_past_its_budget_without_spooling() {
+    let _spools = SPOOL_TESTS.lock().await;
+    let cap = super::RANGED_IMAGE_MAX as u64;
+    let length = cap + 1;
+    let response = [
+        media_response("200 OK", &format!("Content-Length: {length}\r\n"), &[]),
+        media_blob(length),
+    ]
+    .concat();
+    let (base, _) = scripted_media_server(vec![response]);
+    let url = base
+        .join(&format!("/media/{}.mp4", "7".repeat(64)))
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let request = ranged_request(&url, "?probe=avatar&cache=no-store");
+    assert!(request.probe && !request.cacheable);
+    let read = serve_media_request(
+        &MediaCache::new(Some(dir.path().into())),
+        &IdentityHost::fixture(),
+        None,
+        request,
+    )
+    .await;
+    assert_eq!(read.map(|response| response.status().as_u16()), Err(413));
+    assert!(media_spool::cached(&url).is_none());
 }
 
 /// Spool tests share the process-wide spool list and open-file count.

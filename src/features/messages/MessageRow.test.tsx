@@ -68,6 +68,7 @@ import { AgentResponsePreview } from "./AgentResponsePreview";
 import { OpenPinnedMessagesContext } from "./use-pins";
 import { ReportMessageProvider } from "./ReportMessageDialog";
 import { MessageContextMenus } from "./MessageActionBar";
+import { MenuItem } from "../../shared/design-system/ui/Menu";
 import {
   openSelectedMessageThread,
   registerMessageList,
@@ -5388,6 +5389,121 @@ it("lets a menu action in a list's shared menu open targets as its row", async (
     cleanup();
   }
 });
+
+it.each(["more button", "context menu"] as const)(
+  "opens a menu action's popover beside its menu item from the %s after the menu closes",
+  async (path) => {
+    type MenuProps = {
+      openPopover?: ((from: Element) => void) | undefined;
+    };
+    const entry = (id: string) => ({
+      id,
+      title: id,
+      key: `test.plugin/${id}`,
+      pluginId: "test.plugin",
+      revision: "one",
+      placement: "menu" as const,
+      matches: () => true,
+    });
+    const actions = [
+      {
+        ...entry("Translate"),
+        component: ({ openPopover }: MenuProps) => (
+          <MenuItem onClick={(event) => openPopover?.(event.currentTarget)}>
+            Other language…
+          </MenuItem>
+        ),
+        popover: {
+          title: "Other language",
+          component: ({ close }: { close(): void }) => (
+            <>
+              <input aria-label="Language" />
+              <button type="button" onClick={close}>
+                Done
+              </button>
+            </>
+          ),
+        },
+      },
+      {
+        ...entry("Flag"),
+        component: ({ openPopover }: MenuProps) => (
+          <MenuItem>{openPopover ? "Flag with popover" : "Flag"}</MenuItem>
+        ),
+      },
+    ];
+    const none: never[] = [];
+    const empty = { snapshot: () => none, subscribe: () => () => {} };
+    const channelList = { channels: [], status: "ready" };
+    const session = {
+      viewer: "viewer",
+      presence: {
+        subscribe: () => () => {},
+        status: () => "unknown",
+        limited: () => false,
+      },
+      unread: {
+        subscribe: () => () => {},
+        subscribeSync: () => () => {},
+        snapshot: () => undefined,
+        following: () => false,
+      },
+      messages: { report: undefined },
+      channels: { subscribeList: () => () => {}, list: () => channelList },
+    } as unknown as RelaySession;
+    const message = (
+      <MessageRow
+        row={{ ...row, replyCount: 0 }}
+        session={session}
+        profile={undefined}
+        media={() => undefined}
+        onOpenLink={() => false}
+        day={false}
+        retry={undefined}
+        extensions={{
+          tools: empty,
+          inline: empty,
+          actions: { snapshot: () => actions, subscribe: () => () => {} },
+        }}
+      />
+    );
+    try {
+      if (path === "context menu") {
+        renderDom(
+          <MessageContextMenus>
+            <div>{message}</div>
+          </MessageContextMenus>,
+        );
+        fireEvent.contextMenu(screen.getByText("Root"));
+      } else {
+        renderDom(message);
+        fireEvent.click(
+          screen.getByRole("button", { name: "More message actions" }),
+        );
+      }
+      expect(
+        await screen.findByRole("menuitem", { name: "Flag" }),
+      ).toBeInTheDocument();
+      fireEvent.click(
+        screen.getByRole("menuitem", { name: "Other language…" }),
+      );
+      const popover = await screen.findByRole("dialog", {
+        name: "Other language",
+      });
+      expect(screen.queryByRole("menu")).toBeNull();
+      await waitFor(() =>
+        expect(within(popover).getByLabelText("Language")).toHaveFocus(),
+      );
+      fireEvent.click(within(popover).getByRole("button", { name: "Done" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(
+        screen.getByRole("button", { name: "More message actions" }),
+      ).toHaveFocus();
+    } finally {
+      cleanup();
+    }
+  },
+);
 
 it.each(["timeline", "thread", "continuation"] as const)(
   "right-aligns own %s rows and keeps only the first grouped avatar",

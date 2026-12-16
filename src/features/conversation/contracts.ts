@@ -517,14 +517,44 @@ export type MessageAction = Readonly<{
   /** Sorts the action among the other plugin actions of its group, and among
    * toolbar actions; lower first, then by contribution key. Defaults to 0. */
   order?: number;
-  /** Mounted on activation, or inside the menu for `menu`; call close() to dismiss. */
+  /** Mounted on activation, or inside the menu for `menu`; call close() to
+   * dismiss. A `menu` component of an action with `popover` also gets
+   * `openPopover`. */
   component: ComponentType<
     TargetOpener & {
       message: ChannelMessage;
       session: RelaySession;
       close(): void;
+      /** Shows this action's `popover` beside `from`, the menu item that
+       * asked, once the menu has closed. Absent on older hosts and on actions
+       * without `popover`. */
+      openPopover?: ((from: Element) => void) | undefined;
     }
   >;
+  /**
+   * A short form for the message, such as a custom value after a menu
+   * component's presets. Only the action's `menu` component opens it, by
+   * calling `openPopover(from)` with the menu item that was chosen. The host
+   * draws the popover beside the spot that item had on screen, since the menu
+   * closes, with `title` as its heading and accessible name. It stays at that
+   * spot, and the host owns its dismissal (Escape or a press outside), focus
+   * and teardown: it closes when the component calls `close()`, the action
+   * stops matching, the row goes away or another of the row's actions opens.
+   * The plugin owns the title and the content. Pure presentation: it grants no authority beyond
+   * what the component already holds. Hosts that support it set
+   * `conversation.messageActionPopovers`; older hosts ignore it and never pass
+   * `openPopover`.
+   */
+  popover?: Readonly<{
+    title: string;
+    component: ComponentType<
+      TargetOpener & {
+        message: ChannelMessage;
+        session: RelaySession;
+        close(): void;
+      }
+    >;
+  }>;
   /**
    * Optional presentation beside the message timestamp, such as a state mark.
    * Rendered only while `matches` passes: hiding the menu entry hides the mark.

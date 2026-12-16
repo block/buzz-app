@@ -65,6 +65,7 @@ import {
   MessageTimestampHint,
 } from "./MessageTimestamp";
 import { useChannelIdentityNames } from "../identity-names/react";
+import { Badge } from "../../shared/design-system/ui/Badge";
 import { Button } from "../../shared/design-system/ui/Button";
 import { ReplySummary } from "./ReplySummary";
 import type { Presence } from "../presence/presence";
@@ -834,13 +835,8 @@ function MessageRowContent({
     // agent's opens whole.
     agentAuthor && (!stackPrevious || latestDetails) ? row.authorId : undefined,
   );
-  // The viewer's own agents do not need an owner attribution.
   const ownerLabel =
-    owner &&
-    !stackPrevious &&
-    owner.id !== viewer &&
-    owner.profile &&
-    !owner.profile.nameIsFallback
+    owner && !stackPrevious && owner.profile && !owner.profile.nameIsFallback
       ? `${resolveName(owner.id, owner.profile.name)}’s agent`
       : undefined;
   const shown = shownRow ?? row;
@@ -2004,10 +2000,9 @@ function MessageRowContent({
                   />
                 )}
                 {ownerLabel && (
-                  <span className={styles.authorOwner}>
-                    <span aria-hidden="true">· </span>
+                  <Badge tone="strong" truncate title={ownerLabel}>
                     {ownerLabel}
-                  </span>
+                  </Badge>
                 )}
                 {!stackPrevious && (
                   <span className={styles.timestampWithPin}>
@@ -2687,7 +2682,6 @@ function AgentsMessageRow(
             />
             <AgentOwnerHint
               session={session}
-              viewer={props.viewer ?? session?.viewer}
               pubkey={author.pubkey}
               resolveName={resolveName}
             />

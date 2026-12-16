@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { remoteExecutionDetail } from "../agents/execution-location";
+import { Badge } from "../../shared/design-system/ui/Badge";
 import { Tooltip } from "../../shared/design-system/ui/Tooltip";
 import type { ComposerSession } from "./composer-session";
 import type { RelaySession } from "../relay/session";
@@ -62,27 +63,22 @@ export function RemoteAgentHint(props: RemoteAgentProps) {
   ) : null;
 }
 
-/** `· <Owner>’s agent` beside another person's agent; the viewer's own agents
- * omit it. */
+/** An `<Owner>’s agent` badge beside any agent with a verified owner. */
 export function AgentOwnerHint({
   session,
-  viewer,
   pubkey,
   resolveName,
 }: {
   session: Pick<RelaySession, "profiles"> | undefined;
-  viewer: string | undefined;
   pubkey: string;
   resolveName: (pubkey: string, fallback: string) => string;
 }) {
   const owner = useProfileOwner(session, pubkey);
-  return owner &&
-    owner.id !== viewer &&
-    owner.profile &&
-    !owner.profile.nameIsFallback ? (
-    <span className={styles.authorOwner}>
-      <span aria-hidden="true">· </span>
-      {resolveName(owner.id, owner.profile.name)}’s agent
-    </span>
-  ) : null;
+  if (!owner?.profile || owner.profile.nameIsFallback) return null;
+  const label = `${resolveName(owner.id, owner.profile.name)}’s agent`;
+  return (
+    <Badge tone="strong" truncate title={label}>
+      {label}
+    </Badge>
+  );
 }

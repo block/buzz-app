@@ -827,7 +827,6 @@ export const TypingIndicator = memo(function TypingIndicator({
                   />
                   <AgentOwnerHint
                     session={session}
-                    viewer={session.viewer}
                     pubkey={firstAgent}
                     resolveName={resolveName}
                   />

@@ -1305,6 +1305,8 @@
   --affordance-prominent-mark: var(--affordance-prominent);
   --affordance-subtle: var(--neutral-2);
   --affordance-subtle-hover: var(--neutral-quiet-hover);
+  --surface-badge-strong: var(--neutral-9);
+  --text-on-badge-strong: var(--neutral-1);
   --affordance-backdrop-hover: var(--backdrop-hover-fill);
   --affordance-backdrop-pressed: var(--backdrop-pressed-fill);
   --affordance-subtle-pressed: var(--neutral-4);
@@ -1501,6 +1503,8 @@
   --affordance-prominent-mark: var(--affordance-prominent);
   --affordance-subtle: var(--neutral-4);
   --affordance-subtle-hover: var(--neutral-quiet-hover);
+  --surface-badge-strong: var(--neutral-6);
+  --text-on-badge-strong: var(--neutral-11);
   --affordance-backdrop-hover: var(--backdrop-hover-fill);
   --affordance-backdrop-pressed: var(--backdrop-pressed-fill);
   --affordance-subtle-pressed: var(--neutral-5);
@@ -2288,6 +2292,7 @@
   --color-surface-inset: var(--surface-inset);
   --color-surface-inset-subtle: var(--surface-inset-subtle);
   --color-surface-inverse: var(--surface-inverse);
+  --color-surface-badge-strong: var(--surface-badge-strong);
   --text-color-on-media: var(--text-on-media);
   --border-color-media-glass: var(--border-media-glass);
   --border-color-image: var(--border-image);
@@ -2295,6 +2300,7 @@
   --text-color-subtle: var(--text-subtle);
   --text-color-metadata: var(--text-metadata);
   --text-color-inverse: var(--text-inverse);
+  --text-color-on-badge-strong: var(--text-on-badge-strong);
   --text-color-on-status: var(--text-on-status);
   --text-color-on-status-success: var(--text-on-status-success);
   --color-surface-status-success: var(--surface-status-success);

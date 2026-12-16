@@ -875,7 +875,7 @@ it("shows an expanded row's time only when its minute changes, unless seconds sh
 
 it.each([
   { case: "another person's agent", own: false, label: "Logan’s agent" },
-  { case: "the viewer's agent", own: true, label: undefined },
+  { case: "the viewer's agent", own: true, label: "Logan’s agent" },
 ])("names the agent's owner in the group header ($case)", ({ own, label }) => {
   const agent = keypair().pubkey;
   const ownerId = keypair().pubkey;

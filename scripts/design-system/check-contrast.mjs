@@ -219,6 +219,7 @@ const PAIRS = [
   ["--text-standard", "--affordance-floating-hover"],
   ["--text-danger", "--affordance-floating-hover"],
   ["--text-inverse", "--surface-inverse"],
+  ["--text-on-badge-strong", "--surface-badge-strong"],
   ["--text-on-status-success", "--surface-status-success"],
   ["--text-on-status", "--surface-status-danger"],
   ["--text-link", "--affordance-link-hover"],

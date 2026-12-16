@@ -124,11 +124,12 @@ export function communitySwitcherLabels(
       real(membership.name);
     return { id: membership.id, address, label: named ?? short };
   });
-  // Labels that differ only in case read as the same name. A clashing row
+  // Labels that differ only in case or spacing read as the same name: a row
+  // renders runs of whitespace as one space. A clashing row
   // falls back to its address, which can itself clash with another row's
   // name, so this repeats until no label changes; addresses never change, so
   // it ends within one pass per row.
-  const key = (label: string) => label.toLowerCase();
+  const key = (label: string) => label.replace(/\s+/g, " ").toLowerCase();
   for (let changed = true; changed; ) {
     changed = false;
     const counts = new Map<string, number>();

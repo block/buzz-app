@@ -293,3 +293,19 @@ it("keeps resolving switcher clashes until every label is distinct", () => {
     "other.example",
   ]);
 });
+
+it("treats switcher names that differ only in spacing as a clash", () => {
+  const labels = communitySwitcherLabels([
+    {
+      id: "https://blue.example",
+      name: "blue.example",
+      publishedName: "Team Blue",
+    },
+    {
+      id: "https://navy.example",
+      name: "navy.example",
+      publishedName: "Team  Blue",
+    },
+  ]);
+  expect([...labels.values()]).toEqual(["blue.example", "navy.example"]);
+});

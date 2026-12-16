@@ -35,14 +35,18 @@ import styles from "./index.module.css";
 import {
   buildState,
   ELSEWHERE_NOTE,
+  EXPECTS_KEY,
+  expectsReply,
   oneLine,
   placementOf,
   placeText,
   speakingTo,
   WHERE_KEYS,
   WHERE_THRESHOLDS,
+  WHO_MARGIN,
   WHO_THRESHOLD,
   decideWhere,
+  pickWho,
   whereQuestions,
   type ContextMessage,
   type Where,
@@ -79,6 +83,8 @@ export type Entry = Readonly<{
   agent?: string;
   agentPubkey?: string;
   probability?: number;
+  /** Jev's yes that one of the owner's agents should answer. */
+  expects?: number;
   yes?: Readonly<Record<string, number>>;
   where?: Where;
   /** Where the reply goes: the picked agent's or the tagged agents'. */
@@ -206,6 +212,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
    * thread replies. The loaded timeline first; the relay for what it lacks. */
   async function readContext(
     session: RelaySession,
+    viewer: string,
     event: RelayEvent,
     channelId: string,
     timeoutMs: number,
@@ -219,6 +226,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
       ms: number;
       text: string;
       root: string | undefined;
+      mentionsOwner: boolean;
     }>;
     const seen = new Map<string, Item>();
     const add = (items: readonly Item[]) => {
@@ -238,6 +246,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
           ms: row.createdAtMs ?? row.createdAt * 1000,
           text: row.content,
           root: row.threadRootId,
+          mentionsOwner: row.mentions.includes(viewer),
         })),
       );
     const inThread = (item: Item) =>
@@ -296,6 +305,9 @@ export const apply: PluginModule["apply"] = (ctx) => {
               ms: eventMs(item),
               text: messageText(item),
               root: threadReference(item)?.rootId,
+              mentionsOwner: item.tags.some(
+                ([name, value]) => name === "p" && value === viewer,
+              ),
             })),
           );
       } catch {
@@ -307,6 +319,9 @@ export const apply: PluginModule["apply"] = (ctx) => {
     }
     const sorted = [...seen.values()].sort((a, b) => a.ms - b.ms);
     const shown = sorted.filter(inThread);
+    const addressedOwner = thread
+      ? shown.filter((item) => item.mentionsOwner).map((item) => item.pubkey)
+      : [];
     const messages = thread
       ? (() => {
           const root = shown.find((item) => item.id === thread.rootId);
@@ -316,10 +331,14 @@ export const apply: PluginModule["apply"] = (ctx) => {
             : replies.slice(-CONTEXT_LIMIT);
         })()
       : shown.slice(-CONTEXT_LIMIT);
-    return messages.map((item) => ({
-      ...item,
-      replies: thread ? [] : sorted.filter((reply) => reply.root === item.id),
-    }));
+    return {
+      messages: messages.map((item) => ({
+        ...item,
+        replies: thread ? [] : sorted.filter((reply) => reply.root === item.id),
+      })),
+      /** Authors of thread messages that tag the owner, oldest first. */
+      addressedOwner,
+    };
   }
 
   /** Agents known in `origin` (or all if `origin` is unknown). */
@@ -403,9 +422,15 @@ export const apply: PluginModule["apply"] = (ctx) => {
       CONTEXT_TIMEOUT_MS,
       Math.floor(remaining() / 2),
     );
-    const earlier: ContextMessage[] = (
-      await readContext(session, event, channel.id, contextBudgetMs, signal)
-    ).map((item) => ({
+    const context = await readContext(
+      session,
+      viewer,
+      event,
+      channel.id,
+      contextBudgetMs,
+      signal,
+    );
+    const earlier: ContextMessage[] = context.messages.map((item) => ({
       id: item.id,
       from: nameOf(item.pubkey),
       ms: item.ms,
@@ -421,6 +446,9 @@ export const apply: PluginModule["apply"] = (ctx) => {
     const decideBudgetMs = remaining();
     if (decideBudgetMs <= 0)
       return { failed: "timeout", ms: Date.now() - started } as const;
+    const addressedBy = context.addressedOwner
+      .filter((pubkey) => ask.some((agent) => agent.pubkey === pubkey))
+      .at(-1);
     const humans = channel.members.filter((pubkey) => !isAgent(pubkey)).length;
     const { state, labels, recent } = buildState({
       owner,
@@ -433,6 +461,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
       from: nameOf(viewer),
       tagging: tagging.map((agent) => agent.name),
       ...(thread ? { inThread: true } : {}),
+      ...(addressedBy ? { replyingAfter: nameOf(addressedBy) } : {}),
       text: messageText(event),
     });
     const asksWhere = !thread;
@@ -442,7 +471,8 @@ export const apply: PluginModule["apply"] = (ctx) => {
       if (
         !key ||
         who.has(key) ||
-        (WHERE_KEYS as readonly string[]).includes(key)
+        (WHERE_KEYS as readonly string[]).includes(key) ||
+        key === EXPECTS_KEY
       )
         key = `${key || "agent"} (${agent.pubkey.slice(0, 6)})`;
       who.set(key, agent);
@@ -456,6 +486,9 @@ export const apply: PluginModule["apply"] = (ctx) => {
         ]),
       ),
     };
+    // For the who flow, and never in place of an agent's question.
+    if (ask.length && Object.keys(questions).length < QUESTION_LIMIT)
+      questions[EXPECTS_KEY] = expectsReply(owner);
     const billingCommunity = (tagging[0] ?? ask[0])?.relay ?? community;
     // The decisions service waits at least 1s; the placement deadline is
     // shorter, so abort the request through its signal when either the budget
@@ -501,8 +534,10 @@ export const apply: PluginModule["apply"] = (ctx) => {
     if (result.outcome !== "answered")
       return { failed: result.reason, ms } as const;
     const answers: Readonly<Record<string, DecisionAnswer>> = result.answers;
+    const expects = answers[EXPECTS_KEY];
     return {
       ms,
+      expects: expects?.type === "yes_no" ? expects.probability : undefined,
       where: asksWhere ? decideWhere(answers, labels) : undefined,
       yes: Object.fromEntries(
         [...who.keys()].flatMap((key) => {
@@ -858,12 +893,13 @@ export const apply: PluginModule["apply"] = (ctx) => {
     const decision = {
       ...entry,
       yes: decided.yes,
+      ...(decided.expects === undefined ? {} : { expects: decided.expects }),
       ...(decided.where ? { where: decided.where } : {}),
       ms: decided.ms,
     };
-    const tie = ranked.filter(([, p]) => p === probability).length > 1;
-    const agent = top === undefined ? undefined : decided.who.get(top);
-    if (!agent || !(probability > WHO_THRESHOLD) || tie) {
+    const { pick, tie } = pickWho(ranked, decided.expects);
+    const agent = pick === undefined ? undefined : decided.who.get(pick);
+    if (!agent) {
       record(scope, {
         ...decision,
         status: "none",
@@ -1106,7 +1142,11 @@ export const apply: PluginModule["apply"] = (ctx) => {
         .reverse();
       return JSON.stringify(
         {
-          thresholds: { who: WHO_THRESHOLD, ...WHERE_THRESHOLDS },
+          thresholds: {
+            who: WHO_THRESHOLD,
+            whoMargin: WHO_MARGIN,
+            ...WHERE_THRESHOLDS,
+          },
           timeouts: timeouts(allowed),
           entries,
         },
@@ -1175,6 +1215,8 @@ export function details(entry: Entry) {
         .map(([name, p]) => `${name} ${pct(p)}`)
         .join(" · ")}`,
     );
+  if (entry.expects !== undefined)
+    lines.push(`Expects an agent's reply: ${pct(entry.expects)}`);
   if (entry.where) {
     const a = entry.where.answers;
     lines.push(

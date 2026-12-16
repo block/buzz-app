@@ -10,7 +10,7 @@ import { threadReference } from "../../features/relay/thread-reference";
 import { bundledPlugins } from "..";
 import * as plugin from ".";
 import manifest from "./manifest.json";
-import { ELSEWHERE_NOTE, WHERE_KEYS } from "./where";
+import { ELSEWHERE_NOTE, EXPECTS_KEY, WHERE_KEYS } from "./where";
 
 const hex = (c: string) => c.repeat(64);
 const OWNER = hex("a");
@@ -408,7 +408,8 @@ const top = (id: string, content: string, tags: string[][] = []) => ({
 });
 const whoKeys = (request: DecisionRequest | undefined) =>
   Object.keys(request?.questions ?? {}).filter(
-    (key) => !(WHERE_KEYS as readonly string[]).includes(key),
+    (key) =>
+      key !== EXPECTS_KEY && !(WHERE_KEYS as readonly string[]).includes(key),
   );
 
 beforeEach(() => localStorage.clear());
@@ -558,6 +559,7 @@ describe("smart routing", () => {
             authorId: PAT,
             createdAt: 100,
             content: "cached timeline note",
+            mentions: [],
           },
         ],
       }) as never;
@@ -945,5 +947,95 @@ describe("smart routing", () => {
     await vi.waitFor(() => expect(f.delivered).toHaveLength(1));
     expect(whoKeys(f.calls[0])).toEqual(["mbot"]);
     expect(f.delivered[0]?.key).toBe(MBOT);
+  });
+  describe("an untagged reply in a thread", () => {
+    const inThread = (id: string, content: string, tags: string[][] = []) =>
+      top(id, content, [
+        ["e", EARLIER, "", "root"],
+        ["e", EARLIER, "", "reply"],
+        ...tags,
+      ]);
+    /** The thread so far: Pat's root, ART's report to the owner, and
+     * optionally mbot answering ART. */
+    const thread = async (agentToAgent: boolean) => {
+      const f = await setup();
+      const at = (
+        id: string,
+        pubkey: string,
+        s: number,
+        text: string,
+        p: string,
+      ) => ({
+        ...inThread(id, text, [["p", p]]),
+        kind: 9,
+        pubkey,
+        created_at: s,
+      });
+      f.session.read.mockResolvedValue([
+        {
+          id: EARLIER,
+          kind: 9,
+          pubkey: PAT,
+          created_at: 100,
+          tags: [["h", CH]],
+          content: "please review the plan",
+        },
+        at("2", ART, 101, "@baxen review done: two findings", OWNER),
+        ...(agentToAgent
+          ? [at("6", MBOT, 102, "@ART agreed on the first", ART)]
+          : []),
+      ] as never);
+      return f;
+    };
+    const entry = async (f: Awaited<ReturnType<typeof setup>>) => {
+      await vi.waitFor(async () => {
+        const log = JSON.parse(await f.tool().call(f.clientFor(ART), {}, {}));
+        expect(log.entries[0]?.wake ?? log.entries[0]?.status).toMatch(
+          /delivered|none/,
+        );
+      });
+      return JSON.parse(await f.tool().call(f.clientFor(ART), {}, {}))
+        .entries[0];
+    };
+
+    it.each([
+      ["right after an agent's report to the owner", false],
+      ["past a later agent-to-agent reply", true],
+    ])(
+      "%s goes to the agent who addressed him",
+      async (_name, agentToAgent) => {
+        const f = await thread(agentToAgent);
+        f.state.who = { ART: 0.4, mbot: 0.12, [EXPECTS_KEY]: 0.9 };
+        await f.send(inThread("3", "why not fix the second one too?"));
+        await vi.waitFor(() => expect(f.delivered).toHaveLength(1));
+        expect(f.delivered[0]?.key).toBe(ART);
+        expect(
+          JSON.parse(f.calls[0]?.state ?? "{}").new_message.replying_after,
+        ).toBe("ART (agent), who addressed baxen");
+        expect(await entry(f)).toMatchObject({ agent: "ART", expects: 0.9 });
+      },
+    );
+
+    it("goes to another agent the owner names", async () => {
+      const f = await thread(true);
+      f.state.who = { ART: 0.3, mbot: 0.8, [EXPECTS_KEY]: 0.9 };
+      await f.send(inThread("3", "mbot, what did you agree with?"));
+      await vi.waitFor(() => expect(f.delivered).toHaveLength(1));
+      expect(f.delivered[0]?.key).toBe(MBOT);
+    });
+
+    it.each([
+      ["needs no answer", { ART: 0.4, mbot: 0.12, [EXPECTS_KEY]: 0.1 }],
+      ["is a near-tie", { ART: 0.24, mbot: 0.23, [EXPECTS_KEY]: 0.9 }],
+    ])("wakes no one when it %s", async (_name, who) => {
+      const f = await thread(false);
+      f.state.who = who;
+      await f.send(inThread("3", "thanks"));
+      expect(await entry(f)).toMatchObject({
+        status: "none",
+        expects: who[EXPECTS_KEY],
+      });
+      expect(f.delivered).toHaveLength(0);
+    });
   });
 });

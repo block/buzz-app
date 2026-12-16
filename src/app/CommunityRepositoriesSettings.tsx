@@ -27,7 +27,7 @@ export function CommunityRepositoriesSettings({
   communities: Communities;
   community: string;
   viewer: string | undefined;
-  onUnsavedChange?: (dirty: boolean) => void;
+  onUnsavedChange?: ((dirty: boolean) => void) | undefined;
 }) {
   const read = useCallback(() => {
     try {

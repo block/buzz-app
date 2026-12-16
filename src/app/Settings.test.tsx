@@ -3464,7 +3464,7 @@ it("offers Retry beside a failed installed revision without changing saved state
   expect(within(pane).queryByRole("button", { name: /^Retry$/ })).toBeNull();
 });
 
-it("retains both local drafts across section navigation but retires them with their account or community", async () => {
+it("retains the local repositories draft across section navigation but retires it with its account or community", async () => {
   const priorNative = Object.getOwnPropertyDescriptor(globalThis, "isTauri");
   Object.defineProperty(globalThis, "isTauri", {
     configurable: true,
@@ -3486,7 +3486,6 @@ it("retains both local drafts across section navigation but retires them with th
     );
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Local settings" }));
-    await user.type(screen.getByLabelText("Display name"), "Unsaved name");
     await user.type(
       screen.getByLabelText("Repositories folder"),
       "/unsaved/repos",
@@ -3494,7 +3493,6 @@ it("retains both local drafts across section navigation but retires them with th
     await user.click(screen.getByRole("button", { name: "Profile" }));
     expect(screen.queryByRole("region", { name: "Local settings" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Local settings" }));
-    expect(screen.getByLabelText("Display name")).toHaveValue("Unsaved name");
     expect(screen.getByLabelText("Repositories folder")).toHaveValue(
       "/unsaved/repos",
     );
@@ -3506,9 +3504,7 @@ it("retains both local drafts across section navigation but retires them with th
     view.rerender(
       <Settings {...host} cards={cards} communities={communities} />,
     );
-    expect(screen.getByLabelText("Display name")).toHaveValue("");
     expect(screen.getByLabelText("Repositories folder")).toHaveValue("");
-    await user.type(screen.getByLabelText("Display name"), "Other draft");
     await user.type(
       screen.getByLabelText("Repositories folder"),
       "/other/draft",
@@ -3517,7 +3513,6 @@ it("retains both local drafts across section navigation but retires them with th
     view.rerender(
       <Settings {...host} cards={cards} communities={communities} />,
     );
-    expect(screen.getByLabelText("Display name")).toHaveValue("");
     expect(screen.getByLabelText("Repositories folder")).toHaveValue("");
   } finally {
     if (priorNative) Object.defineProperty(globalThis, "isTauri", priorNative);

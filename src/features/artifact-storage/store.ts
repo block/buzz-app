@@ -821,6 +821,31 @@ export function createArtifactStore(viewer: string, relay: string) {
           );
         return readPage(query, membership);
       },
+      hasEntries(index, values) {
+        if (!Array.isArray(values) || values.length > MAX_LOOKUP_IDS)
+          return Promise.reject(
+            new Error(
+              `Artifact index probe takes at most ${MAX_LOOKUP_IDS} values`,
+            ),
+          );
+        // The read starts after the collection is ready; keep the caller's values.
+        const probe = [...values];
+        return run<boolean[]>(
+          "readonly",
+          ["metadata", "entries"],
+          (tx, then, done) => {
+            const entries = tx.objectStore("entries");
+            const found: boolean[] = [];
+            let remaining = probe.length;
+            if (!remaining) done(found);
+            for (const [position, value] of probe.entries())
+              then(entries.getKey(range([...prefix, index, value])), (key) => {
+                found[position] = key !== undefined;
+                if (--remaining === 0) done(found);
+              });
+          },
+        );
+      },
       subscribe(listener) {
         if (disposed) throw new Error("Artifact collection closed");
         listeners.add(listener);

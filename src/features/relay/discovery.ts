@@ -221,7 +221,13 @@ export class DiscoveryState {
    * (`followed`), so a follow that failed or was cancelled stays owed. */
   private owed = new Map<
     string,
-    { signer?: string | null; doubt?: string; verify?: true }
+    {
+      signer?: string | null;
+      doubt?: string;
+      /** `writer`: the judge of a deletion asked, so only a read at writer
+       * (strong) consistency settles it; `scan`: any read of the signer. */
+      verify?: "scan" | "writer";
+    }
   >();
   /** The handoff each channel's confirmation read last verified, and when,
    * so a scan that returns the same retained handoff doesn't owe another read
@@ -341,7 +347,13 @@ export class DiscoveryState {
    * lists of `authors`, and, when `metadata`, for the channel's kind:39000.
    * Call before applying what it returned, which can owe the next step. A step
    * whose signer the read didn't ask for stays owed. */
-  followed(id: string, authors: readonly string[], metadata: boolean) {
+  followed(
+    id: string,
+    authors: readonly string[],
+    metadata: boolean,
+    /** The read was at writer (strong) consistency. */
+    strong = false,
+  ) {
     // A read that asked the signer verified the handoff held, if it is one.
     const roster = this.rosters.get(id);
     if (
@@ -365,7 +377,13 @@ export class DiscoveryState {
     }
     // The read asked the signer whose list the viewer would be judged by,
     // without `#p`: its latest list, handoff or not, is what the session has.
-    if (owed.verify && authors.includes(this.rosterSigner(id)))
+    // A deletion's judge needs the writer's answer: a replica read, or a
+    // background follow another caller shared, can't clear it.
+    if (
+      owed.verify &&
+      (strong || owed.verify === "scan") &&
+      authors.includes(this.rosterSigner(id))
+    )
       delete owed.verify;
     if (
       owed.signer === undefined &&
@@ -379,9 +397,13 @@ export class DiscoveryState {
    * handoff alone: the signer's latest list is owed a read without `#p`, even
    * though the chain is settled, since a lagging replica or a missed update
    * can leave a settled chain on a list the relay has since replaced. */
-  recheck(id: string) {
+  recheck(id: string, writer = false) {
     if (!this.membershipAuthority || !this.chains.has(id)) return;
-    this.owed.set(id, { ...this.owed.get(id), verify: true });
+    const owed = this.owed.get(id);
+    this.owed.set(id, {
+      ...owed,
+      verify: writer || owed?.verify === "writer" ? "writer" : "scan",
+    });
   }
   /** Whether a follow owes this channel its metadata: nothing is known of it
    * yet, a list the chain didn't take says what it has may be stale, or it
@@ -512,8 +534,21 @@ export class DiscoveryState {
     if (!chain || !this.metadata.has(id)) return;
     chain.settled = true;
     // A list restored from disk was taken under metadata this session never
-    // saw, which may be older than what sits beside it.
-    if (live) chain.metadata = this.metadata.get(id);
+    // saw, which may be older than what sits beside it. A live list moves the
+    // baseline only when the metadata agrees with the step it took: a lagging
+    // relay list taken after metadata already names an authority must not
+    // make that metadata the baseline, or the authority's own list could
+    // never supersede it. A signed handoff to `none` always does, which is
+    // what fences the stale metadata naming its outgoing authority.
+    if (live) {
+      const metadata = this.metadata.get(id);
+      const agrees =
+        (metadataMembershipAuthority(metadata) ?? null) === this.signerOf(list);
+      const toNone =
+        list.pubkey !== this.relayAuthor &&
+        listMembershipAuthority(list) === null;
+      if (agrees || toNone) chain.metadata = metadata;
+    }
     const named =
       list.pubkey === this.relayAuthor
         ? undefined

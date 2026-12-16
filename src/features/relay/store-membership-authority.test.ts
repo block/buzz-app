@@ -1814,3 +1814,309 @@ it("doesn't confirm a retained handoff again on every scan, only when a differen
     owner.dispose();
   }
 });
+
+// Round 4.
+
+const strandedSend = (): OutgoingEvent => ({
+  event: message(viewer, channel, "Never sent", 1_700_000_000),
+  delivery: "failed",
+  error: "restricted: slow down",
+});
+const outboxOf = (initial: OutgoingEvent) => {
+  let records: readonly OutgoingEvent[] = [initial];
+  return {
+    records: () => records,
+    storage: {
+      load: () => records,
+      save: (saved: readonly OutgoingEvent[]) => {
+        records = structuredClone(saved);
+      },
+    },
+  };
+};
+
+it("keeps a failed send the confirming read listed, though the signer hands off before any second read", async () => {
+  const next = keypair();
+  const outbox = outboxOf(strandedSend());
+  const handoff = stepped(authority, 1_700_000_200, {
+    extra: [["membership_authority", next.pubkey]],
+    members: [],
+  });
+  let lagging = false;
+  let handedOff = false;
+  const owner = createRelaySession(
+    {
+      viewer: viewer.pubkey,
+      relayAuthor: relay.pubkey,
+      membershipAuthority: true,
+      media: () => undefined,
+      query: async (filters) => {
+        const strong = filters.some(
+          (filter) => filter.consistency === "strong",
+        );
+        const unfiltered = filters.some(
+          (filter) => filter.kinds?.includes(39002) && !filter["#p"],
+        );
+        const events = !lagging
+          ? [list, decided]
+          : !strong
+            ? [decided]
+            : handedOff
+              ? [
+                  naming(next, 1_700_000_300),
+                  handoff,
+                  stepped(next, 1_700_000_400),
+                ]
+              : [list, decided];
+        const answer = await readerOf(() => events)(filters);
+        // The writer's unfiltered read confirmed the authority; it hands off
+        // right after, and the next authority restores the viewer.
+        if (lagging && strong && unfiltered) handedOff = true;
+        return answer;
+      },
+      writer: {
+        kinds: [9, 9007],
+        sign: async (template) => signed(viewer, template),
+        publish: async () => {},
+      },
+    },
+    { outboxStorage: outbox.storage },
+  );
+  const channels = owner.session.channels;
+  try {
+    channels.ensureList();
+    await vi.waitFor(() => expect(channels.list().channels).toHaveLength(1));
+    lagging = true;
+    channels.refreshList?.();
+    await vi.waitFor(() => expect(handedOff).toBe(true));
+    for (let tick = 0; tick < 20; tick++) await flush();
+    expect(owner.session.outbox?.snapshot()).toMatchObject([
+      { delivery: "failed" },
+    ]);
+    expect(outbox.records()).toHaveLength(1);
+  } finally {
+    owner.dispose();
+  }
+});
+
+it("reads many channels that each have their own authority within the broker's filter limit", async () => {
+  const count = 30;
+  const ids = Array.from(
+    { length: count },
+    (_, index) =>
+      `${String(index).padStart(8, "0")}-4444-4444-8444-444444444444`,
+  );
+  const olds = ids.map(() => keypair());
+  const news = ids.map(() => keypair());
+  const named = (id: string, key: ReturnType<typeof keypair>, at: number) =>
+    metadata(relay, id, id, at, [
+      ["private"],
+      ["t", "stream"],
+      ["membership_authority", key.pubkey],
+    ]);
+  const roster = (
+    id: string,
+    signer: ReturnType<typeof keypair>,
+    at: number,
+    next?: ReturnType<typeof keypair>,
+  ) =>
+    signed(signer, {
+      kind: 39002,
+      content: "",
+      created_at: at,
+      tags: [
+        ["d", id],
+        ["t", "stream"],
+        ["P", signer.pubkey],
+        ["p", signer.pubkey, "", "owner"],
+        ["p", viewer.pubkey, "", "member"],
+        ...(next ? [["membership_authority", next.pubkey]] : []),
+      ],
+    });
+  let moved = false;
+  const events = () =>
+    ids.flatMap((id, index) =>
+      !moved
+        ? [
+            named(id, olds[index] as never, 1_700_000_100),
+            roster(id, olds[index] as never, 1_700_000_100),
+          ]
+        : [
+            named(id, news[index] as never, 1_700_000_300),
+            roster(id, olds[index] as never, 1_700_000_200, news[index]),
+            roster(id, news[index] as never, 1_700_000_400),
+          ],
+    );
+  const limits: number[] = [];
+  const owner = createRelaySession({
+    viewer: viewer.pubkey,
+    relayAuthor: relay.pubkey,
+    membershipAuthority: true,
+    media: () => undefined,
+    query: async (filters) => {
+      limits.push(...filters.map((filter) => filter.limit ?? 0));
+      // The browser broker refuses a filter whose limit is over 500.
+      if (filters.some((filter) => (filter.limit ?? 0) > 500))
+        throw new Error("HTTP 400: limit over 500");
+      return readerOf(events)(filters);
+    },
+  });
+  const channels = owner.session.channels;
+  try {
+    channels.ensureList();
+    await vi.waitFor(() =>
+      expect(channels.list().channels).toHaveLength(count),
+    );
+    moved = true;
+    // Every channel's metadata now names another authority: the lookup, and
+    // the follows it starts, each cross channels times signers.
+    await channels.resolve?.(ids, { consistency: "strong" });
+    await vi.waitFor(() =>
+      expect(
+        ids.every(
+          (id, index) =>
+            channels.get?.(id)?.membershipAuthority === news[index]?.pubkey,
+        ),
+      ).toBe(true),
+    );
+    expect(Math.max(...limits)).toBeLessThanOrEqual(500);
+  } finally {
+    owner.dispose();
+  }
+});
+
+it("takes a self-upgrade's list after a lagging relay list was taken once the metadata named the owner", async () => {
+  const creator = keypair(),
+    promoted = keypair(),
+    added = keypair();
+  const relayList = (created_at: number) =>
+    signed(relay, {
+      kind: 39002,
+      content: "",
+      created_at,
+      tags: [
+        ["d", channel],
+        ["t", "stream"],
+        ["P", creator.pubkey],
+        ["p", creator.pubkey, "", "owner"],
+        ["p", promoted.pubkey, "", "owner"],
+        ["p", viewer.pubkey, "", "member"],
+      ],
+    });
+  const before = metadata(relay, channel, "decided", 1_700_000_050, [
+    ["private"],
+    ["t", "stream"],
+  ]);
+  const naming2 = metadata(relay, channel, "decided", 1_700_000_150, [
+    ["private"],
+    ["t", "stream"],
+    ["membership_authority", promoted.pubkey],
+  ]);
+  let events: RelayEvent[] = [before, relayList(1_700_000_100)];
+  const owner = createRelaySession({
+    viewer: viewer.pubkey,
+    relayAuthor: relay.pubkey,
+    membershipAuthority: true,
+    media: () => undefined,
+    query: readerOf(() => events),
+  });
+  const channels = owner.session.channels;
+  try {
+    channels.ensureList();
+    await vi.waitFor(() => expect(channels.list().channels).toHaveLength(1));
+    // The metadata naming the owner is seen first.
+    events = [naming2, relayList(1_700_000_100)];
+    await channels.resolve?.([channel], { consistency: "strong" });
+    // Then a lagging read returns the relay's list from before the upgrade,
+    // newer than the one held.
+    events = [naming2, relayList(1_700_000_120)];
+    await channels.resolve?.([channel], { consistency: "strong" });
+    events = [
+      naming2,
+      relayList(1_700_000_120),
+      signed(promoted, {
+        kind: 39002,
+        content: "",
+        created_at: 1_700_000_500,
+        tags: [...relayList(1).tags, ["p", added.pubkey, "", "member"]],
+      }),
+    ];
+    await channels.resolve?.([channel], { consistency: "strong" });
+    await vi.waitFor(() =>
+      expect(channels.get?.(channel)).toMatchObject({
+        membershipAuthority: promoted.pubkey,
+        members: expect.arrayContaining([added.pubkey]),
+      }),
+    );
+  } finally {
+    owner.dispose();
+  }
+});
+
+it("doesn't roll a saved roster back to an older signer's when a lagging window saves", async () => {
+  const next = keypair();
+  const saved = writableRoster(relay.pubkey, [list, decided]);
+  const open = (events: () => RelayEvent[]) =>
+    createRelaySession(
+      {
+        viewer: viewer.pubkey,
+        relayAuthor: relay.pubkey,
+        membershipAuthority: true,
+        media: () => undefined,
+        query: readerOf(events),
+      },
+      {
+        persistence: {
+          read: async () => [],
+          roster: saved,
+          writeStartup: async () => {},
+          write: async () => {},
+          remove: async () => {},
+          retain: async () => {},
+          clear: async () => {},
+          close: () => {},
+        },
+        prepared: true,
+      },
+    );
+  // Window 2 still trusts A's list.
+  let current: RelayEvent[] = [list, decided];
+  const second = open(() => current);
+  try {
+    await second.restore();
+    second.session.channels.ensureList();
+    await vi.waitFor(() =>
+      expect(second.session.live.snapshot().roster.state).toBe("verified"),
+    );
+    // Window 1 handed off and saved B's newer list with the metadata naming it.
+    await saved.write(
+      { relayAuthor: relay.pubkey, savedAt: Math.floor(Date.now() / 1000) },
+      new Map([
+        [
+          channel,
+          {
+            events: [stepped(next, 1_700_000_400), naming(next, 1_700_000_300)],
+            observedAt: Date.now(),
+          },
+        ],
+      ]),
+    );
+    // Window 2 saves its own, older roster for the channel: A publishes
+    // another list, which it takes.
+    current = [stepped(authority, 1_700_000_150), decided];
+    second.session.channels.refreshList?.();
+    await new Promise((resolve) => setTimeout(resolve, 700));
+  } finally {
+    second.dispose();
+  }
+  const third = open(() => []);
+  try {
+    await third.restore();
+    expect(third.session.channels.get?.(channel)).toMatchObject({
+      cached: true,
+      membershipAuthority: next.pubkey,
+    });
+  } finally {
+    third.dispose();
+  }
+});

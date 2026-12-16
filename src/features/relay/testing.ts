@@ -17,6 +17,7 @@ import {
 import { PublishRejected } from "./outbox";
 import { authTagOwner } from "../agents/owner-attestation";
 import type { HeadPersistence } from "./persistence";
+import { mergeEvents } from "./channel-roster-persistence";
 import { threadBinding, type ThreadCursor } from "./thread-window";
 import { selectThreadWindow } from "./thread-window-fixture";
 import type { ReadTransport, Signer } from "./transport";
@@ -55,7 +56,19 @@ export function writableRoster(
         ? structuredClone([...rows.values()].flat())
         : undefined,
     write: async (_source, snapshot, removals, complete) => {
-      for (const [id, entry] of snapshot) rows.set(id, entry.events);
+      for (const [id, entry] of snapshot) {
+        // As the device store does: what is saved is the incoming roster
+        // merged with the newer evidence already in the row.
+        const saved = rows.get(id);
+        rows.set(
+          id,
+          mergeEvents(
+            entry.events,
+            saved ? ({ events: saved, channelId: id } as never) : undefined,
+            relayAuthor,
+          ),
+        );
+      }
       for (const id of removals?.keys() ?? []) rows.delete(id);
       if (complete)
         for (const id of [...rows.keys()])

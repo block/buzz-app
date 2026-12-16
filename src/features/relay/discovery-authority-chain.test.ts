@@ -234,6 +234,31 @@ describe("a channel's authority chain", () => {
     expect(state.membership(channel).signer).toBe(next.pubkey);
   });
 
+  it("owes a deletion's confirmation to a read at writer consistency, and any read settles a scan's", () => {
+    const state = discovery();
+    state.accept(metadata(first));
+    state.accept(list(first, T + 10));
+    expect(state.membership(channel).status).toBe("settled");
+    // The writer's cleanup is about to judge the channel.
+    state.recheck(channel, true);
+    expect(state.membership(channel).status).toBe("transition");
+    // A replica read, or a background follow another caller shared, asked
+    // the signer but isn't the writer's answer.
+    state.followed(channel, [first.pubkey], false, false);
+    expect(state.membership(channel).status).toBe("transition");
+    state.followed(channel, [first.pubkey], false, true);
+    expect(state.membership(channel).status).toBe("settled");
+    // A scan's confirmation of a retained handoff needs only a read.
+    state.recheck(channel);
+    state.followed(channel, [first.pubkey], false, false);
+    expect(state.membership(channel).status).toBe("settled");
+    // The writer's obligation isn't downgraded by a scan's.
+    state.recheck(channel, true);
+    state.recheck(channel);
+    state.followed(channel, [first.pubkey], false, false);
+    expect(state.membership(channel).status).toBe("transition");
+  });
+
   it("follows an upgrade the metadata reports before its list arrives", () => {
     const state = discovery();
     state.accept(metadata());

@@ -240,6 +240,29 @@ const sameKeys = (a?: readonly string[], b?: readonly string[]) =>
     (a ?? []).every((key, index) => key === b?.[index]));
 /** Relay page size, separate from discovery's retained-entry budget. */
 const DISCOVERY_LIMIT = 500;
+/** The most a filter's `limit` may ask: the browser broker refuses more
+ * (browser-host/relay-broker.mjs `MAX_LIMIT`) with an HTTP 400. */
+const FILTER_LIMIT = 500;
+/** Splits `ids` into groups whose read, `capacity(group)` events plus the one
+ * that proves overflow, stays within `FILTER_LIMIT`. A read of every author's
+ * list for every channel grows with channels times signers, so a batch of
+ * channels that each have their own authority crosses it quickly. */
+function withinBudget(
+  ids: readonly string[],
+  capacity: (group: readonly string[]) => number,
+): string[][] {
+  const groups: string[][] = [];
+  let current: string[] = [];
+  for (const id of ids) {
+    if (current.length && capacity([...current, id]) + 1 > FILTER_LIMIT) {
+      groups.push(current);
+      current = [];
+    }
+    current.push(id);
+  }
+  if (current.length) groups.push(current);
+  return groups;
+}
 /** Channels one creator-proof filter names. Each has one creation, so a limit
  * of twice this, the relay's maximum, leaves room for strays; a filter that
  * reaches it proves only the channels whose creation arrived. */
@@ -2938,8 +2961,10 @@ export function createChannelStore(
       const idle = open.filter((id) => !followReads.has(id));
       const before = new Map(open.map((id) => [id, progress(id)]));
       const reads: Promise<void>[] = [];
-      for (let offset = 0; offset < idle.length; offset += 128)
-        reads.push(follow(idle.slice(offset, offset + 128), settings));
+      for (const group of withinBudget(idle, (ids) =>
+        owner.rosterCapacity(ids),
+      ))
+        reads.push(follow(group, settings));
       await until(
         Promise.all([
           ...reads,
@@ -3044,7 +3069,12 @@ export function createChannelStore(
     // What the read asked, as sent: a step a live list took while it was in
     // flight owes a signer it never asked, and stays owed.
     for (const id of ids)
-      discovery.followed(id, authors, metadataIds.includes(id));
+      discovery.followed(
+        id,
+        authors,
+        metadataIds.includes(id),
+        settings.consistency === "strong",
+      );
     applyDiscovery(
       [
         ...named.filter(
@@ -3064,6 +3094,18 @@ export function createChannelStore(
   /** The viewer's signed rosters among `batch`, at most DISCOVERY_CONFIRM_LIMIT
    * ids, by one exact viewer-scoped read. */
   async function readListed(
+    batch: readonly string[],
+    strong: boolean,
+    signal: AbortSignal,
+  ) {
+    if (!transport || !discovery) throw new Error("Relay is unavailable");
+    const owner = discovery;
+    const lists: RelayEvent[] = [];
+    for (const group of withinBudget(batch, (ids) => owner.rosterCapacity(ids)))
+      lists.push(...(await readListedGroup(group, strong, signal)));
+    return lists;
+  }
+  async function readListedGroup(
     batch: readonly string[],
     strong: boolean,
     signal: AbortSignal,
@@ -3117,7 +3159,7 @@ export function createChannelStore(
     // asks the writer, so each channel's signer is confirmed there first,
     // from the held signer without `#p`: a lagging replica can leave a settled
     // chain on a handoff, and the writer holds the list that restored the viewer.
-    for (const id of ids) discovery.recheck(id);
+    for (const id of ids) discovery.recheck(id, true);
     await settle(
       ids.filter((id) => discovery?.membership(id).status !== "settled"),
       { signal, consistency: "strong", quiet: true },
@@ -3138,14 +3180,32 @@ export function createChannelStore(
     const signers = new Map(
       settled.map((id) => [id, discovery?.membership(id).signer]),
     );
+    // The strong, unfiltered read that settled a channel took its signer's
+    // latest list: that response both resolves the chain and judges the
+    // viewer, so no second read asks a signer that may have handed off since.
+    // Only a channel with no list held is asked, with `#p`, as before.
+    // (Off NIP-MA there is no chain to follow, so no such read happened: the
+    // writer's `#p` read below is the answer.)
+    const judged = settled.filter(
+      (id) =>
+        discovery?.membershipAuthority &&
+        discovery.membership(id).status === "settled" &&
+        discovery.rosterVersion(id),
+    );
+    const unread = settled.filter((id) => !judged.includes(id));
     const listed = new Set<string>();
+    for (const id of judged) {
+      const roster = discovery?.rosterVersion(id);
+      if (roster && hasTag(roster, "p", transport?.viewer ?? ""))
+        listed.add(id);
+    }
     for (
       let offset = 0;
-      offset < settled.length;
+      offset < unread.length;
       offset += DISCOVERY_CONFIRM_LIMIT
     )
       for (const event of await readListed(
-        settled.slice(offset, offset + DISCOVERY_CONFIRM_LIMIT),
+        unread.slice(offset, offset + DISCOVERY_CONFIRM_LIMIT),
         true,
         signal,
       ))
@@ -3616,6 +3676,23 @@ export function createChannelStore(
     );
     if (!ids.length) return;
     if (ids.length > 128) throw new Error("Too many search result channels");
+    // The broker refuses a filter whose `limit` is over its budget. With
+    // channels of their own authorities (or unknown ones, which allow several
+    // lists each and a second read by authority) that comes quickly: read in
+    // groups.
+    const owner = discovery;
+    const groups = withinBudget(ids, (group) =>
+      owner.membershipAuthority && group.some((id) => !owner.named(id))
+        ? Math.max(
+            group.length * UNNAMED_ROSTERS_PER_CHANNEL,
+            group.length * group.length,
+          )
+        : owner.rosterCapacity(group),
+    );
+    if (groups.length > 1) {
+      for (const group of groups) await resolve(group, settings, unnamed);
+      return;
+    }
     const generation = epoch;
     const started = new Map(
       ids.map((id) => [id, discovery.metadataVersion(id)]),

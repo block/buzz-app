@@ -1874,6 +1874,35 @@ it("explains and disables unavailable move retries, then enables them after pref
   }
 });
 
+it("dismisses a failed preference refresh until preferences recover", async () => {
+  const title = "Saved sidebar preferences couldn’t refresh";
+  const read = vi.fn(async (): Promise<SidebarPreferences> => {
+    throw new Error("refused");
+  });
+  const owner = createSidebarPreferencesStore({ read, available: true });
+  owners.push(owner);
+  const prefs = owner.queries;
+  await prefs.ensure().catch(() => {});
+  render(fixture(prefs).view("alpha"));
+  const notice = (await screen.findByText(title)).closest("[role]");
+  assert(notice instanceof HTMLElement);
+  fireEvent.click(
+    within(notice).getByRole("button", { name: "Dismiss notification" }),
+  );
+  await waitFor(() => expect(screen.queryByText(title)).toBeNull());
+  await act(() => prefs.refresh().catch(() => {}));
+  expect(screen.queryByText(title)).toBeNull();
+  read.mockResolvedValueOnce({
+    sections: [],
+    assignments: {},
+    starred: [],
+    muted: [],
+  });
+  await act(() => prefs.refresh());
+  await act(() => prefs.refresh().catch(() => {}));
+  expect(await screen.findByText(title)).toBeVisible();
+});
+
 it.each(["ready", "error"] as const)(
   "keeps the supplied page navigation while the relay is %s",
   (status) => {

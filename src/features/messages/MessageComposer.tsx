@@ -1803,7 +1803,7 @@ function Composer({
     (threadRootId
       ? []
       : (session.channels.window?.(channelId).rows ?? [])
-    ).filter((row) => !row.threadRootId);
+    ).filter((row) => !row.threadRootId || row.channelBroadcast);
   // A member not yet known to be an agent (say, an unloaded profile) is a
   // person: routing stays off and mentions in the text decide.
   const routing =

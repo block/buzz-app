@@ -667,26 +667,26 @@ it("waits for entry and unread evidence before selecting a verified entry bounda
     "c",
     document.hasFocus(),
   );
-  expect(screen.queryByText("New messages", { exact: true })).toBeNull();
+  expect(screen.queryByRole("separator", { name: "New messages" })).toBeNull();
   await h.completeEntry();
-  expect(screen.queryByText("New messages", { exact: true })).toBeNull();
+  expect(screen.queryByRole("separator", { name: "New messages" })).toBeNull();
 
   h.unknownIds.add(firstUnread.id);
   mounted.rerender(h.tree("c", rows));
   h.publish();
-  expect(screen.queryByText("New messages", { exact: true })).toBeNull();
+  expect(screen.queryByRole("separator", { name: "New messages" })).toBeNull();
 
   h.unknownIds.delete(firstUnread.id);
   h.pendingIds.add(firstUnread.id);
   h.notifyAttention();
-  expect(screen.queryByText("New messages", { exact: true })).toBeNull();
+  expect(screen.queryByRole("separator", { name: "New messages" })).toBeNull();
   h.pendingIds.delete(firstUnread.id);
   h.ineligibleIds.add(firstUnread.id);
   h.notifyAttention();
-  expect(screen.queryByText("New messages", { exact: true })).toBeNull();
+  expect(screen.queryByRole("separator", { name: "New messages" })).toBeNull();
   h.completeReadStateSnapshot();
   h.publish();
-  const separator = screen.getByText("New messages", { exact: true });
+  const separator = screen.getByRole("separator", { name: "New messages" });
   const first = screen.getByText("First unread message", { exact: true });
   const row = (id: string) =>
     document.querySelector(`[data-message-id="${id}"]`);
@@ -1265,7 +1265,7 @@ it("does not select a stale unread row after reading advances while unread evide
   mounted.rerender(h.tree("c", [read, unread]));
   h.publish();
 
-  expect(screen.queryByText("New messages", { exact: true })).toBeNull();
+  expect(screen.queryByRole("separator", { name: "New messages" })).toBeNull();
   mounted.unmount();
 });
 
@@ -1603,7 +1603,7 @@ it("omits the boundary and releases listeners when channel-entry reconciliation 
   expect(screen.getByRole("alert").textContent).toContain(
     "Could not restore unread state.",
   );
-  expect(screen.queryByText("New messages", { exact: true })).toBeNull();
+  expect(screen.queryByRole("separator", { name: "New messages" })).toBeNull();
   expect(h.subscribers()).toEqual({ unread: 0, sync: 0 });
 });
 
@@ -1613,9 +1613,9 @@ it("keeps the first boundary stable through automatic reading and live messages"
   const firstUnread = h.row(message(h.peer, "c", "Previously unread", 2));
   h.unreadIds.add(firstUnread.id);
   const mounted = render(h.tree("c", [read, firstUnread]));
-  expect(screen.queryByText("New messages", { exact: true })).toBeNull();
+  expect(screen.queryByRole("separator", { name: "New messages" })).toBeNull();
   await h.completeEntry();
-  expect(screen.queryByText("New messages", { exact: true })).toBeNull();
+  expect(screen.queryByRole("separator", { name: "New messages" })).toBeNull();
   h.completeReadStateSnapshot();
   const before = (content: string) => {
     const separator = screen.getByRole("separator", { name: "New messages" });
@@ -1889,7 +1889,7 @@ it.each([false, true])(
     expect(h.subscribers()).toEqual({ unread: 0, sync: 0 });
     expect(
       screen
-        .getByText("New messages", { exact: true })
+        .getByRole("separator", { name: "New messages" })
         .compareDocumentPosition(
           screen.getByText("Earlier unread message", { exact: true }),
         ) & Node.DOCUMENT_POSITION_FOLLOWING,
@@ -1899,14 +1899,16 @@ it.each([false, true])(
     h.unreadIds.add(next.id);
     mounted.rerender(h.tree("c", [first, next], false, false));
     expect(h.subscribers()).toEqual({ unread: 0, sync: 0 });
-    expect(screen.queryByText("New messages", { exact: true })).toBeNull();
+    expect(
+      screen.queryByRole("separator", { name: "New messages" }),
+    ).toBeNull();
 
     mounted.rerender(h.tree("c", [first, next]));
     expect(h.subscribers()).toEqual({ unread: 1, sync: 1 });
     await h.completeEntry();
     h.publish();
     expect(h.subscribers()).toEqual({ unread: 0, sync: 0 });
-    const separator = screen.getByText("New messages", { exact: true });
+    const separator = screen.getByRole("separator", { name: "New messages" });
     expect(
       separator.compareDocumentPosition(
         screen.getByText("Next visit unread message", { exact: true }),
@@ -1932,13 +1934,13 @@ it("does not move a completed no-boundary visit when unrelated unread arrives", 
   await h.completeEntry();
   h.completeReadStateSnapshot();
   h.publish();
-  expect(screen.queryByText("New messages", { exact: true })).toBeNull();
+  expect(screen.queryByRole("separator", { name: "New messages" })).toBeNull();
 
   const live = h.row(message(h.peer, "c", "Arrived during visit", 3));
   h.unreadIds.add(live.id);
   mounted.rerender(h.tree("c", [read, joined, live]));
   h.publish();
-  expect(screen.queryByText("New messages", { exact: true })).toBeNull();
+  expect(screen.queryByRole("separator", { name: "New messages" })).toBeNull();
   mounted.unmount();
 });
 
@@ -1952,13 +1954,13 @@ it("finalizes an excluded unread row before a live eligible message arrives", as
   await h.completeEntry();
   h.completeReadStateSnapshot();
   h.publish();
-  expect(screen.queryByText("New messages", { exact: true })).toBeNull();
+  expect(screen.queryByRole("separator", { name: "New messages" })).toBeNull();
 
   const live = h.row(message(h.peer, "c", "Arrived during visit", 2));
   h.unreadIds.add(live.id);
   mounted.rerender(h.tree("c", [agent, live]));
   h.publish();
-  expect(screen.queryByText("New messages", { exact: true })).toBeNull();
+  expect(screen.queryByRole("separator", { name: "New messages" })).toBeNull();
   mounted.unmount();
 });
 
@@ -1969,16 +1971,16 @@ it("does not let an earlier entry completion ready a replacement visit", async (
   const mounted = render(h.tree("c", [unread]));
   await h.completeReadStateSnapshot();
   h.publish();
-  expect(screen.queryByText("New messages", { exact: true })).toBeNull();
+  expect(screen.queryByRole("separator", { name: "New messages" })).toBeNull();
 
   mounted.rerender(h.tree("c", [unread], false, false));
   mounted.rerender(h.tree("c", [unread]));
   expect(h.enterChannel).toHaveBeenCalledTimes(2);
   await h.completeEntry();
-  expect(screen.queryByText("New messages", { exact: true })).toBeNull();
+  expect(screen.queryByRole("separator", { name: "New messages" })).toBeNull();
 
   await h.completeEntry();
-  expect(screen.getByText("New messages", { exact: true })).toBeTruthy();
+  expect(screen.getByRole("separator", { name: "New messages" })).toBeTruthy();
   mounted.unmount();
 });
 it.each([false, true])(
@@ -2027,7 +2029,9 @@ it.each([false, true])(
     await h.completeEntry();
     h.completeReadStateSnapshot();
     h.publish();
-    expect(screen.getByText("New messages", { exact: true })).toBeTruthy();
+    expect(
+      screen.getByRole("separator", { name: "New messages" }),
+    ).toBeTruthy();
     await frame();
     expect(scroll.toIndex).toHaveBeenLastCalledWith(1, {
       align: "start",
@@ -2036,7 +2040,9 @@ it.each([false, true])(
     expect(scroller.scrollTop).toBe(32);
 
     mounted.rerender(h.tree("c", [read, unread], false, false));
-    expect(screen.queryByText("New messages", { exact: true })).toBeNull();
+    expect(
+      screen.queryByRole("separator", { name: "New messages" }),
+    ).toBeNull();
     await frame();
     expect(scroll.toIndex).toHaveBeenLastCalledWith(1, {
       align: "start",

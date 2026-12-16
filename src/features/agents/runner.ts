@@ -470,8 +470,8 @@ const summary = (
  * when the job starts, and the watches are recompiled only when its attention
  * changes. */
 type Runner = {
-  /** Before this replacement page has loaded the agent's harness. */
-  recoveringMentions: boolean;
+  /** Whether recovery began before this agent's harness was available. */
+  recoveringHarness: boolean;
   /** Its membership's key. */
   readonly key: AgentKey;
   /** The agent there, as custody signs and reads in that community. */
@@ -661,7 +661,7 @@ export type RunnerMember = Readonly<{
 /** What the runner needs of its host. Each agent it names is a membership,
  * by its key. */
 export type RunnerHost = RunnerHandleHost & {
-  recoveringPage?: boolean;
+  startupRecovery?: "page" | "restart" | undefined;
   /** Session controls refresh when this copy gains or loses native custody. */
   ownershipChanged?(): void;
   /** A failed watch read set or cleared its retry status. */
@@ -951,8 +951,8 @@ export class AgentRunners {
   /** Whether startup is over for Attention: plugins have finished starting,
    * or Attention has been shown, since this copy started. */
   private settled = false;
-  /** Whether the replacement page is still loading its initial plugins. */
-  private recoveryStarting: boolean;
+  /** Recovery in progress while the initial plugins load. */
+  private startupRecovery: RunnerHost["startupRecovery"];
   /** Whether Attention is still waiting for startup, so neither its checkpoints
    * nor the live events it would hear can be decided yet. */
   private starting() {
@@ -1003,7 +1003,7 @@ export class AgentRunners {
   private restartHeld = false;
   private readonly workingListeners = new Set<() => void>();
   constructor(private readonly host: RunnerHost) {
-    this.recoveryStarting = host.recoveringPage === true;
+    this.startupRecovery = host.startupRecovery;
     this.checkpoints = host.checkpoints.read();
     this.turns = this.left = this.stopped = host.interrupted.read();
   }
@@ -1238,7 +1238,7 @@ export class AgentRunners {
         if (!this.host.ready(identity.key)) runner.changed = true;
         this.endRuns(runner);
         runner.type = type;
-        if (type?.run) runner.recoveringMentions = false;
+        if (type?.run) runner.recoveringHarness = false;
         void this.drain(runner);
       }
     }
@@ -1795,7 +1795,7 @@ export class AgentRunners {
       scope,
       worked: new Set(),
       type,
-      recoveringMentions: this.recoveryStarting && !type?.run,
+      recoveringHarness: !!this.startupRecovery && !type?.run,
       protectionRevision: protectionRevision ?? 0,
       controller: new AbortController(),
       turns: new AbortController(),
@@ -2260,7 +2260,8 @@ export class AgentRunners {
     // is not read yet waits the same way, alone.
     const shown = this.host.attentionShown();
     const held = this.starting();
-    this.recoveryStarting &&= !this.host.pluginsSettled();
+    if (this.startupRecovery && this.host.pluginsSettled())
+      this.startupRecovery = undefined;
     for (const runner of this.runners.values()) {
       this.resumeTurns(runner);
       const agent = this.host.agent(runner.key);
@@ -2295,13 +2296,13 @@ export class AgentRunners {
         held || (!!agent?.attentionPending && !stream.mentions);
       for (const stream of streams.filter((stream) => !waits(stream))) {
         const checkpoint = this.checkpoints[stream.key];
-        // A harness still loading in the replacement page has not stopped
-        // listening. Keep the prior mention progress until it can read again.
+        // During recovery a harness can load after Attention. Keep progress
+        // for interrupted delivery until the harness can read again.
         if (
-          stream.mentions &&
           checkpoint &&
-          this.recoveryStarting &&
-          runner.recoveringMentions
+          runner.recoveringHarness &&
+          (this.startupRecovery === "restart" ||
+            (this.startupRecovery === "page" && stream.mentions))
         )
           continue;
         // Mentions are answered with Attention off or not shown.

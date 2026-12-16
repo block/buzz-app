@@ -1146,7 +1146,8 @@ export class AgentsService extends Service implements Agents {
     deviceSettings?: DeviceSettings,
   ) {
     super(ctx, "agents");
-    this.mentionListeners = new MentionListeners(storage, agentPageRecovered());
+    const recovered = agentPageRecovered();
+    this.mentionListeners = new MentionListeners(storage, recovered);
     this.sessionAdmissions = createSessionAdmissions(
       ctx,
       executionStorage(storage),
@@ -1260,7 +1261,11 @@ export class AgentsService extends Service implements Agents {
     /** The catch-up progress this program last read or saved. */
     let savedProgress: Checkpoints = {};
     const runners = new AgentRunners({
-      recoveringPage: agentPageRecovered() === true,
+      startupRecovery: this.mentionListeners.restarting
+        ? "restart"
+        : recovered
+          ? "page"
+          : undefined,
       placeMention: (agent, channel, event, signal) =>
         this.mentionPlacements.place(agent.key, channel, event, signal),
       mentionContext: (agent, channel, event) =>

@@ -7,6 +7,7 @@ type Position = { viewer: string; scope: string; start: number };
 /** A WebKit replacement keeps the previous document's mention catch-up
  * boundary for the same relay and identity. So does an admitted restart. */
 export class MentionListeners {
+  readonly restarting: boolean;
   private readonly previous: Record<string, Position>;
   private readonly listening: Record<string, Position>;
 
@@ -15,8 +16,10 @@ export class MentionListeners {
     private readonly recovering: boolean | undefined,
   ) {
     const restart = storage.get(RESTART_KEY);
+    const restarted = positions(restart);
+    this.restarting = Object.keys(restarted).length > 0;
     this.previous = {
-      ...positions(restart),
+      ...restarted,
       ...(recovering ? positions(storage.get(KEY)) : {}),
     };
     this.listening = { ...this.previous };

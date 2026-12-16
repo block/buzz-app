@@ -8,6 +8,7 @@ import { type AgentStore, StaleWrite } from "./store";
 import { sharedFiles } from "./test-fakes";
 import type { AgentIdentity } from "./native";
 import type { ReadFilter, RelayEvent } from "../relay/events";
+import { callAttentionTool } from "../../buzz-mcp/attention";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -3692,9 +3693,12 @@ function expectingDisk(
         files.set(key, value);
         return { status: "saved" };
       }
+      const before = files.get(key);
       try {
         await write?.(value);
       } catch (error) {
+        // One that replaced the file reports failure after it.
+        if (files.get(key) !== before) throw error;
         return { status: "unsaved", error: String(error) };
       }
       const current = files.get(key) ?? null;
@@ -4141,6 +4145,218 @@ it.each(["edits", "removes"] as const)(
     } finally {
       await b.ctx.fiber.dispose();
       await a.ctx.fiber.dispose();
+    }
+  },
+);
+
+/** A one-shot reminder held as its thread can't be looked up, on a disk
+ * whose save of its cancellation `cancelSave` may fail, or land and then
+ * fail, and the agent's custody and connection under the test's control. */
+async function heldOneShot(
+  cancelSave: (files: Map<string, string>, value: string) => void = () => {},
+) {
+  const root = "e".repeat(64);
+  const lookup = { fails: true };
+  const { files, storage } = expectingDisk((value) => {
+    if (value.includes('"used":1') && !value.includes('"delivery"'))
+      cancelSave(files, value);
+  });
+  const f = await setup({
+    identities: [echo],
+    storage,
+    extend: ({ native }) => {
+      const query = native.query.getMockImplementation();
+      native.query.mockImplementation(async (member, filters) =>
+        (filters as Array<{ ids?: string[] }>).some((filter) =>
+          filter.ids?.includes(root),
+        )
+          ? lookup.fails
+            ? []
+            : [{ id: root, kind: 9, tags: [["h", channel]] } as never]
+          : ((await query?.(member, filters)) ?? []),
+      );
+    },
+  });
+  await f.service.save(bot, {
+    attentionEnabled: true,
+    attention: { "watch/tick": { ...oneShot, channel, root } },
+  });
+  await vi.advanceTimersByTimeAsync(61_000);
+  const attention = f.plugin.agents.handle(bot)?.attention;
+  const [held] = attention?.wakes({ watch: "tick" }).wakes ?? [];
+  expect(held).toMatchObject({ state: "held" });
+  if (!attention || !held) throw new Error("Expected a held wake");
+  const cancel = () =>
+    callAttentionTool(attention, "wake_cancel", { wake: held.id });
+  const used = () =>
+    JSON.parse(files.get(record) ?? "{}").timers?.["watch/tick"]?.used;
+  return { f, files, lookup, attention, held, cancel, used };
+}
+
+it.each(["is saved", "fails once", "lands but reports failure"] as const)(
+  "confirms cancelling a held one-shot reminder only once its skip %s and is saved",
+  async (save) => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let failures = save === "is saved" ? 0 : 1;
+    const { f, files, lookup, cancel, used } = await heldOneShot(
+      (disk, value) => {
+        if (failures <= 0) return;
+        failures--;
+        if (save === "lands but reports failure") disk.set(record, value);
+        throw new Error("cancel write failure");
+      },
+    );
+    try {
+      let answer: string | undefined;
+      const answered = cancel().then((text) => (answer = text));
+      await vi.advanceTimersByTimeAsync(save === "is saved" ? 0 : 1_000);
+      // Not yet saved, it isn't confirmed.
+      if (save !== "is saved") expect(answer).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(10_000);
+      await answered;
+      expect(JSON.parse(answer ?? "{}").cancelled).toMatchObject({
+        state: "held",
+        watch: "tick",
+      });
+      expect(used()).toBe(1);
+      lookup.fails = false;
+      await vi.advanceTimersByTimeAsync(180_000);
+      expect(f.run).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+      await f.ctx.fiber.dispose();
+    }
+    const reopened = await setup({
+      identities: [echo],
+      storage: fileStore(new Map(files), async (key, value) => {
+        if (value === null) files.delete(key);
+        else files.set(key, value);
+      }),
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(180_000);
+      expect(reopened.run).not.toHaveBeenCalled();
+    } finally {
+      await reopened.ctx.fiber.dispose();
+    }
+  },
+);
+
+it.each([
+  "its last community disconnects",
+  "another copy takes the agent",
+] as const)(
+  "refuses to confirm cancelling a held one-shot reminder whose skip failed to save when %s, so it still runs once",
+  async (lost) => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let failing = true;
+    const { f, lookup, cancel, used } = await heldOneShot(() => {
+      if (failing) throw new Error("cancel write failure");
+    });
+    try {
+      const answered = cancel().then(
+        () => "confirmed",
+        (error: unknown) => String(error),
+      );
+      // The first save failed; custody changes during its retry's wait.
+      await vi.advanceTimersByTimeAsync(1_000);
+      if (lost === "its last community disconnects") f.connect(false);
+      else f.native.claim.mockResolvedValue(false);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await answered).toMatch(
+        /invalid-operation: cancelling wake timer\/tick@1060 isn't saved yet; try cancelling it again/,
+      );
+      failing = false;
+      expect(used()).toBe(0);
+      // Nothing was confirmed, so the occurrence still runs, once.
+      lookup.fails = false;
+      if (lost === "its last community disconnects") f.connect(true);
+      else f.native.claim.mockResolvedValue(true);
+      await vi.advanceTimersByTimeAsync(180_000);
+      expect(f.run).toHaveBeenCalledOnce();
+    } finally {
+      warn.mockRestore();
+      await f.ctx.fiber.dispose();
+    }
+  },
+);
+
+it.each(["is spent", "was replaced by another copy"] as const)(
+  "confirms cancelling a reminder while its handoff that landed but reported failure is put back, once it %s",
+  async (outcome) => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    let failing = true;
+    let unreadable = 0;
+    const unread = () => {
+      if (unreadable <= 0) return;
+      unreadable--;
+      throw new Error("record unreadable");
+    };
+    const { files, storage } = expectingDisk((value) => {
+      if (failing && value.includes('"delivery":"handing-off"')) {
+        failing = false;
+        unreadable = 2;
+        files.set(record, value);
+        throw new Error("old copy not removed");
+      }
+    }, unread);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const f = await setup({
+      identities: [echo],
+      storage: reading(storage, unread),
+    });
+    const replacement = {
+      ...calendar,
+      prompt: "later",
+      armed_at: 1_022,
+      schedule: { time: "00:30", time_zone: "UTC" },
+    };
+    try {
+      await f.service.save(bot, {
+        attentionEnabled: true,
+        attention: { "watch/tick": calendar },
+      });
+      await vi.advanceTimersByTimeAsync(21_000);
+      const attention = f.plugin.agents.handle(bot)?.attention;
+      const [held] = attention?.wakes({ watch: "tick" }).wakes ?? [];
+      expect(held).toMatchObject({ state: "held" });
+      if (!attention || !held) throw new Error("Expected a held wake");
+      expect(files.get(record)).toContain("handing-off");
+      if (outcome === "was replaced by another copy") {
+        const theirs = JSON.parse(files.get(record) ?? "{}");
+        theirs.attention["watch/tick"].value = replacement;
+        delete theirs.timers?.["watch/tick"];
+        files.set(record, JSON.stringify(theirs));
+      }
+      let answer: string | undefined;
+      const answered = callAttentionTool(attention, "wake_cancel", {
+        wake: held.id,
+      }).then((text) => (answer = text));
+      await vi.advanceTimersByTimeAsync(14_000);
+      await answered;
+      expect(JSON.parse(answer ?? "{}").cancelled).toMatchObject({
+        watch: "tick",
+      });
+      const saved = JSON.parse(files.get(record) ?? "{}");
+      expect(saved.timers?.["watch/tick"]?.delivery).toBeUndefined();
+      if (outcome === "is spent") {
+        expect(saved.timers["watch/tick"]).toMatchObject({ used: 1 });
+        await vi.advanceTimersByTimeAsync(1_000_000);
+        expect(f.run).not.toHaveBeenCalled();
+      } else {
+        // The replacement is left alone, unspent, and runs once.
+        expect(saved.attention["watch/tick"].value).toMatchObject(replacement);
+        expect(saved.timers?.["watch/tick"]?.used ?? 0).toBe(0);
+        await vi.advanceTimersByTimeAsync(1_000_000);
+        expect(f.run).toHaveBeenCalledOnce();
+      }
+    } finally {
+      warn.mockRestore();
+      error.mockRestore();
+      await f.ctx.fiber.dispose();
     }
   },
 );

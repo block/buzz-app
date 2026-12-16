@@ -165,6 +165,33 @@ const SEEN_LIMIT = 2_048;
 const HELD_LIMIT = 256;
 /** Delivered mentions remembered per agent. */
 const DELIVERED_LIMIT = 2000;
+/** How long a cancellation that must be saved before it is confirmed waits
+ * for its save. */
+const CANCEL_SAVE_MS = 15_000;
+
+/** A timer occurrence that never started, held while it is put back, or
+ * spent instead once `skipped`. A cancel that waits for that to be saved
+ * gets `cancelled`'s answer: true once it is spent, or another copy moved
+ * the timer on, false once this copy stops trying. */
+type PutBack = {
+  due: TimerState;
+  skipped: boolean;
+  cancelled?: Readonly<{
+    wake: WakeSummary;
+    answer: Promise<boolean>;
+    settle: (spent: boolean) => void;
+  }>;
+};
+
+/** A cancel of `wake` waiting for its save: settled once. */
+function cancelling(wake: WakeSummary): NonNullable<PutBack["cancelled"]> {
+  let settle!: (spent: boolean) => void;
+  const answer = new Promise<boolean>((resolve) => {
+    settle = resolve;
+  });
+  return { wake, answer, settle };
+}
+
 /** The id wake_list gives a timer occurrence, which its turn keeps. */
 const timerWakeId = (slug: string, due: number) =>
   `${slug.replace(/^watch\//, "timer/")}@${due}`;
@@ -927,10 +954,7 @@ export class AgentRunners {
   /** A timer's occurrence that never started, still being put back, by
    * agent and slug, so an edit that keeps its schedule keeps it: its later
    * ones wait, and a cancel skips it instead. */
-  private readonly puttingBack = new Map<
-    string,
-    { due: TimerState; skipped: boolean }
-  >();
+  private readonly puttingBack = new Map<string, PutBack>();
   /** Timers off here, turned off or under a paused Interest, by agent and
    * slug, with the custody this copy last read them as saved under. This
    * copy may have taken one off as saved, and another copy may turn it back
@@ -3999,7 +4023,7 @@ export class AgentRunners {
     key: AgentKey,
     custody: number,
     slug: string,
-    pending: { due: TimerState; skipped: boolean },
+    pending: PutBack,
     next: { timer: TimerWatch; nextDue: number },
     waiting: () => void,
   ) {
@@ -4009,6 +4033,8 @@ export class AgentRunners {
       this.puttingBack.get(putBackKey(key, slug)) === pending &&
       this.runners.get(runner.key) === runner &&
       this.mayWrite(key, custody);
+    // A save that reported failure but landed is found on the next try,
+    // which then leaves the timer as it is.
     for (let delay = 5; spending(); delay = Math.min(300, delay * 2)) {
       try {
         await this.reminderSave(key, custody, slug, (record) => {
@@ -4031,6 +4057,7 @@ export class AgentRunners {
           };
           return { ...record, timers: { ...record.timers, [slug]: spent } };
         });
+        pending.cancelled?.settle(true);
         return;
       } catch (error) {
         console.warn("Cancelled reminder was not saved", error);
@@ -4041,6 +4068,7 @@ export class AgentRunners {
                 .catch(() => undefined)
             : false;
           if (reworded === false) {
+            pending.cancelled?.settle(true);
             this.followSaved(runner, key, slug);
             return;
           }
@@ -4049,6 +4077,7 @@ export class AgentRunners {
         await this.backoff(runner, delay);
       }
     }
+    pending.cancelled?.settle(false);
   }
   /** Takes the timer as saved once another copy moved it on, retrying with
    * backoff while the record can't be read and this runner lasts. */
@@ -4328,6 +4357,54 @@ export class AgentRunners {
   /** Drops one queued or held event wake, or skips a due timer occurrence,
    * which then counts as used, as if it ran. A running wake is not stopped. */
   cancelWake(key: AgentKey, id: string, interest?: string): WakeSummary {
+    return this.cancel(key, id, interest).wake;
+  }
+  /** As `cancelWake`, but a skipped occurrence that is saved onto the
+   * record is confirmed only once it is: spent there, or moved on by another
+   * copy. When that isn't so within `CANCEL_SAVE_MS`, or this copy stops
+   * trying, as when another copy takes the agent, it is refused, to be tried
+   * again. Trying again a cancel still waiting for its save waits for it. */
+  async cancelWakeSaved(
+    key: AgentKey,
+    id: string,
+    interest?: string,
+  ): Promise<WakeSummary> {
+    const held = this.cancelledWake(key, id);
+    if (held) this.wakeScope(held.wake, interest);
+    const { wake, pending } = held
+      ? { wake: held.wake, pending: { cancelled: held } }
+      : this.cancel(key, id, interest);
+    const cancelled = pending?.cancelled;
+    if (!cancelled) return wake;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const spent = await Promise.race([
+      cancelled.answer,
+      new Promise<false>((resolve) => {
+        timeout = setTimeout(() => resolve(false), CANCEL_SAVE_MS);
+      }),
+    ]).finally(() => clearTimeout(timeout));
+    if (spent) return wake;
+    throw new AttentionError(
+      "invalid-operation",
+      `cancelling wake ${id} isn't saved yet; try cancelling it again`,
+    );
+  }
+  /** The cancel of wake `id` still waiting for its save, if any. */
+  private cancelledWake(key: AgentKey, id: string) {
+    const [watch, due] = id.split("@");
+    if (!watch?.startsWith("timer/") || !due) return undefined;
+    const pending = this.puttingBack.get(
+      putBackKey(key, watch.replace(/^timer\//, "watch/")),
+    );
+    return pending?.skipped && pending.due.nextDue === Number(due)
+      ? pending.cancelled
+      : undefined;
+  }
+  private cancel(
+    key: AgentKey,
+    id: string,
+    interest?: string,
+  ): { wake: WakeSummary; pending?: PutBack } {
     const runner = this.runners.get(key);
     const agent = this.host.agent(key);
     if (!runner || !agent)
@@ -4369,8 +4446,9 @@ export class AgentRunners {
       const pending = this.puttingBack.get(putBackKey(key, slug));
       if (object && pending && this.putBack(key, object)) {
         pending.skipped = true;
+        pending.cancelled ??= cancelling(listed);
         void this.drain(runner);
-        return listed;
+        return { wake: listed, pending };
       }
       const now = seconds();
       const state = timerState(timer, saved, now);
@@ -4378,7 +4456,11 @@ export class AgentRunners {
       // Saved onto the record, as the occurrence stays held until it is, so
       // reading the record meanwhile can't bring it back.
       if (object && this.host.durableTimerHandoff) {
-        const skipped = { due: state, skipped: true };
+        const skipped: PutBack = {
+          due: state,
+          skipped: true,
+          cancelled: cancelling(listed),
+        };
         const hold = putBackKey(key, slug);
         this.puttingBack.set(hold, skipped);
         void this.spendCancelled(
@@ -4394,7 +4476,7 @@ export class AgentRunners {
           this.puttingBack.delete(hold);
           this.wake(key);
         });
-        return listed;
+        return { wake: listed, pending: skipped };
       }
       this.host.progress(key, {
         [slug]: {
@@ -4403,7 +4485,7 @@ export class AgentRunners {
         },
       });
       void this.drain(runner);
-      return listed;
+      return { wake: listed };
     }
     const ready = this.host.ready(key);
     const found = ready && this.findWake(runner, ready, id);
@@ -4428,7 +4510,7 @@ export class AgentRunners {
     // Room it took may let held work, or a due timer behind it, in.
     this.admit(runner);
     void this.drain(runner);
-    return listed;
+    return { wake: listed };
   }
   /** Queues `job`, or drops it when the lane is full; returns whether queued. */
   private enqueue(
@@ -5310,7 +5392,7 @@ export class AgentRunners {
               delay,
             });
           }
-          const pending = { due: timerHandoff.due, skipped: false };
+          const pending: PutBack = { due: timerHandoff.due, skipped: false };
           // A handoff that reported failure may still have saved, as when
           // the file is replaced but its old copy isn't removed: then it is
           // put back like any other that never started. Its occurrence is
@@ -5397,6 +5479,8 @@ export class AgentRunners {
           ) {
             try {
               await settle();
+              // Settled skipped, the occurrence is spent.
+              if (pending.skipped) pending.cancelled?.settle(true);
               break;
             } catch (error) {
               console.warn("Reminder handoff was not settled", error);
@@ -5415,6 +5499,7 @@ export class AgentRunners {
                     : false;
                 if (reworded === false) {
                   stale = true;
+                  pending.cancelled?.settle(true);
                   this.followSaved(runner, agent.key, slug);
                 }
               }
@@ -5427,6 +5512,7 @@ export class AgentRunners {
             }
           }
           letGo?.();
+          pending.cancelled?.settle(false);
           if (this.puttingBack.get(putBackKey(agent.key, slug)) === pending) {
             this.puttingBack.delete(putBackKey(agent.key, slug));
             this.wake(agent.key);
@@ -5583,6 +5669,8 @@ export class AgentRunners {
       {
         wakes: (key, filter) => this.wakes(key, filter),
         cancelWake: (key, id, interest) => this.cancelWake(key, id, interest),
+        cancelWakeSaved: (key, id, interest) =>
+          this.cancelWakeSaved(key, id, interest),
       },
       run,
       work,

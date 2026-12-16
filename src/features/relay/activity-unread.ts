@@ -676,6 +676,9 @@ function captureRowPreviews(
 function rowMarks(
   base: UnreadCapability,
   rows: RelayRows,
+  store: ActivityStore,
+  event: EventLookup,
+  display: "local" | "relay",
   intents: ActivityIntents,
   send: Send,
   touchScope: (target: ActivityTarget) => void,
@@ -693,6 +696,14 @@ function rowMarks(
       return result;
     };
   };
+  const relayOnlyThread = (channelId: string, rootId: string) => {
+    if (display !== "relay" || !rows.loaded() || event(rootId)) return;
+    const target: ReadTarget = { kind: "thread", channelId, rootId };
+    if (base.snapshot(target).coverage !== "unknown") return;
+    const row = rows.row(target);
+    if (!row || row.channelId !== channelId) return;
+    return row;
+  };
   return {
     markChannelRead: (channelId: string) =>
       after(
@@ -706,11 +717,29 @@ function rowMarks(
           ? intents.throughRow({ kind: "thread", channelId, rootId })
           : intents.channel(channelId),
       ),
-    prepareThreadRead: (channelId: string, rootId: string) =>
-      after(
-        base.prepareThreadRead(channelId, rootId),
-        intents.throughRow({ kind: "thread", channelId, rootId }),
-      ),
+    prepareThreadRead: (channelId: string, rootId: string) => {
+      const target: ReadTarget = { kind: "thread", channelId, rootId };
+      const sent = intents.throughRow(target);
+      try {
+        return after(base.prepareThreadRead(channelId, rootId), sent);
+      } catch (error) {
+        if (!relayOnlyThread(channelId, rootId) || sent.length === 0)
+          throw error;
+        // Verify channel access before sending a relay-only thread read when
+        // the thread root has not been loaded into local evidence yet.
+        base.prepareChannelRead?.(channelId);
+        const captured = captureRowPreviews(rows, sent);
+        return async () => {
+          for (const intent of sent) touchScope(intent.target);
+          await store.send(sent, captured);
+          return {
+            operationId: `relay-thread:${channelId}:${rootId}:${Date.now()}`,
+            durability: "saved" as const,
+            sync: "pending" as const,
+          };
+        };
+      }
+    },
     async markAllChannelsRead(channelIds?: ReadonlySet<string>) {
       const all = intents.all(channelIds);
       const captured = captureRowPreviews(rows, all);
@@ -733,11 +762,28 @@ function rowMarks(
     },
     async markUnreadLocal(target: ReadTarget) {
       if (target.kind !== "message") touchScope(activityTarget(target));
-      const result = await base.markUnreadLocal(target);
-      // A message-level mark has no relay equivalent, so it stays here.
-      if (target.kind !== "message")
-        send([{ type: "mark_unread", target: activityTarget(target) }]);
-      return result;
+      try {
+        const result = await base.markUnreadLocal(target);
+        // A message-level mark has no relay equivalent, so it stays here.
+        if (target.kind !== "message")
+          send([{ type: "mark_unread", target: activityTarget(target) }]);
+        return result;
+      } catch (error) {
+        if (
+          target.kind !== "thread" ||
+          !relayOnlyThread(target.channelId, target.rootId)
+        )
+          throw error;
+        base.prepareChannelRead?.(target.channelId);
+        await store.send([
+          { type: "mark_unread", target: activityTarget(target) },
+        ]);
+        return {
+          operationId: `relay-thread-unread:${target.channelId}:${target.rootId}:${Date.now()}`,
+          durability: "saved" as const,
+          sync: "pending" as const,
+        };
+      }
     },
     async clearUnreadLocal(target: ReadTarget) {
       if (target.kind !== "message") touchScope(activityTarget(target));
@@ -783,6 +829,16 @@ export function createActivityUnread({
       : {}),
     reading: relayReading(base, intents, send, tagsYou),
     ...readMarks(base, intents, send),
-    ...rowMarks(base, rows, intents, send, touchScope, scopeVersion),
+    ...rowMarks(
+      base,
+      rows,
+      store,
+      event,
+      display,
+      intents,
+      send,
+      touchScope,
+      scopeVersion,
+    ),
   });
 }

@@ -6287,3 +6287,88 @@ it("renders the Shared indicator on a shared Solo card row alongside card row ac
     cardRow?.querySelector<HTMLButtonElement>("button[data-sidebar-row-id]"),
   ).toHaveAccessibleDescription("Shared");
 });
+
+it("resolves card row menu sectionKey via channelSectionKey when a DM is hidden from its native section", async () => {
+  const seenSections: string[] = [];
+  const card: RegisteredSidebarCard = {
+    id: "queue",
+    title: "Review queue",
+    component: ({ Row }) => (
+      <Row conversation={{ channelId: "dm-hidden" }} label="Hidden DM" />
+    ),
+    key: "fixture/queue",
+    pluginId: "fixture",
+    revision: "one",
+  };
+  const cards = [card];
+  const sidebarSections: SidebarSections = {
+    version: 1,
+    conversationRows: true,
+    cardLifecycle: true,
+    snapshot: () => cards,
+    subscribe: () => () => {},
+    register: () => {},
+    registerCard: () => {},
+  };
+  const rowEntries = [
+    {
+      version: 1 as const,
+      id: "dm-probe",
+      key: "fixture/dm-probe",
+      pluginId: "fixture",
+      revision: "one",
+      menuItems: (row: SidebarRow) => {
+        if (row.id === "dm-hidden") seenSections.push(row.sectionKey);
+        return [
+          {
+            id: "probe",
+            label: `Section: ${row.sectionKey}`,
+            icon: <span aria-hidden="true">•</span>,
+            onSelect: () => {},
+          },
+        ];
+      },
+    },
+  ];
+  const sidebarRows: SidebarRows = {
+    version: 1,
+    snapshot: () => rowEntries,
+    subscribe: () => () => {},
+    register: () => {},
+  };
+  const h = fixture(
+    undefined,
+    "ready",
+    [
+      {
+        id: "dm-hidden",
+        name: "Peer DM",
+        channelType: "dm",
+        members: ["a".repeat(64), "b".repeat(64)],
+      },
+    ],
+    sidebarSections,
+    sidebarRows,
+  );
+  // Hide the DM from the native DMs section so `sections` no longer contains it.
+  const baseLifecycle = h.session.channelLifecycle.snapshot();
+  const hiddenLifecycle = {
+    ...baseLifecycle,
+    hidden: ["dm-hidden"],
+  };
+  h.session.channelLifecycle = {
+    ...h.session.channelLifecycle,
+    snapshot: () => hiddenLifecycle,
+  };
+  render(h.view("general"));
+
+  const user = userEvent.setup();
+  await user.click(
+    screen.getByRole("button", { name: "Actions for Hidden DM" }),
+  );
+  expect(
+    await screen.findByRole("menuitem", { name: "Section: dms" }),
+  ).toBeVisible();
+  expect(seenSections).toContain("dms");
+  expect(seenSections).not.toContain("channels");
+});

@@ -551,7 +551,7 @@ export function SidebarSection({
           <div
             ref={dragHandle?.ref}
             {...dragHandle?.listeners}
-            className={styles.sectionStaticHeading}
+            data-static-heading=""
             data-sidebar-static-heading=""
             tabIndex={-1}
           >

@@ -68,6 +68,7 @@ export function ChannelSidebarRow({
   menuAction,
   rowActionKind,
   trailingActionCount,
+  swapBadgesOnAction = false,
   actionMenuOpen = false,
   onSelect,
   navigation,
@@ -115,6 +116,8 @@ export function ChannelSidebarRow({
   rowActionKind?: "channel" | "solo" | "card" | undefined;
   /** Number of compact trailing action buttons revealed on hover for `card` rows. */
   trailingActionCount?: number | undefined;
+  /** Hide badges in place when plugin row actions need the trailing space. */
+  swapBadgesOnAction?: boolean | undefined;
   actionMenuOpen?: boolean;
   onSelect: (id: string) => void;
   navigation?: Navigation | undefined;
@@ -484,6 +487,9 @@ export function ChannelSidebarRow({
       data-multiline={hasSubtitle || undefined}
       data-working={working || undefined}
       data-row-action={rowActionKind}
+      data-card-plugin-actions={
+        rowActionKind === "card" && swapBadgesOnAction ? "" : undefined
+      }
       data-action-menu-open={actionMenuOpen || undefined}
       onPointerEnter={rowButtonsLent ? refresh : undefined}
       {...trackRowFocus}

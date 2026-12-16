@@ -38,6 +38,7 @@ import {
 import type {
   RegisteredSidebarCard,
   SidebarCardBodyProps,
+  SidebarCardRowAction,
   SidebarCardState,
   SidebarSectionContribution,
   SidebarSectionRow,
@@ -1648,7 +1649,6 @@ it("renders host-drawn conversation rows with subtitle, trailing slot, deep-link
                 id: "defer",
                 label: "Defer item",
                 icon: <span aria-hidden="true">⏱</span>,
-                onSelect: () => {},
                 menu: () => [
                   {
                     id: "later",
@@ -1708,6 +1708,11 @@ it("renders host-drawn conversation rows with subtitle, trailing slot, deep-link
   );
   expect(alphaRow).not.toBeNull();
   expect(alphaRow).toHaveAttribute("data-sidebar-channel-id", "alpha");
+  // Rows with plugin actions swap badges in place on hover; rows with only the
+  // native overflow menu keep badges visible with the native transform shift.
+  expect(alphaRow?.closest("[data-channel-sidebar-row]")).toHaveAttribute(
+    "data-card-plugin-actions",
+  );
   // Whole-channel row with open deep-link stays selected whenever the channel is open.
   expect(alphaRow).toHaveAttribute("aria-current", "page");
   expect(alphaRow).toHaveTextContent("alpha");
@@ -1722,6 +1727,9 @@ it("renders host-drawn conversation rows with subtitle, trailing slot, deep-link
     ),
   ].find((row) => row.dataset.sidebarRowId !== "alpha");
   expect(threadRow).toBeDefined();
+  expect(threadRow?.closest("[data-channel-sidebar-row]")).not.toHaveAttribute(
+    "data-card-plugin-actions",
+  );
   expect(threadRow).not.toHaveAttribute("data-sidebar-channel-id");
   expect(threadRow).not.toHaveAttribute("aria-current");
   expect(threadRow).toHaveTextContent("Release checklist");
@@ -3427,4 +3435,328 @@ it("honors relay activity row state for thread needs-you cues and Next unread wh
   } finally {
     owner.dispose();
   }
+});
+
+it("shows empty and error MenuNotes for menu-only row actions and drops invalid action branches", async () => {
+  const viewer = "a".repeat(64);
+  const communityOrigin = "https://relay.example";
+  const scope = relayPartition(communityOrigin, viewer);
+  const host = conversationHostFixture([
+    { id: "alpha", name: "alpha", channelType: "stream" },
+  ]);
+  const current: OpenTarget = {
+    version: 1,
+    kind: "conversation",
+    channelId: "other",
+    scope: { viewer, communityOrigin },
+  };
+  const entry: RegisteredSidebarCard = {
+    id: "action-states",
+    title: "Action states",
+    component: ({ Row }) => (
+      <Row
+        conversation={{
+          channelId: "alpha",
+          actions: [
+            {
+              id: "empty-menu",
+              label: "Empty menu",
+              icon: <span aria-hidden="true">○</span>,
+              menu: () => [],
+            },
+            {
+              id: "broken-menu",
+              label: "Broken menu",
+              icon: <span aria-hidden="true">!</span>,
+              menu: () => {
+                throw new Error("boom");
+              },
+            },
+            // Invalid runtime shapes: both branches provided, or neither provided.
+            {
+              id: "ambiguous",
+              label: "Ambiguous",
+              icon: <span aria-hidden="true">?</span>,
+              onSelect: () => {},
+              menu: () => [],
+            } as unknown as SidebarCardRowAction,
+            {
+              id: "neither",
+              label: "Neither",
+              icon: <span aria-hidden="true">×</span>,
+            } as unknown as SidebarCardRowAction,
+          ],
+        }}
+      />
+    ),
+    key: "fixture/action-states",
+    pluginId: "fixture",
+    revision: "one",
+  };
+
+  render(
+    <nav aria-label="Subscribed channels">
+      <ChannelSidebarDnd
+        writable={false}
+        onMove={() => {}}
+        onReorder={() => {}}
+        overlay={() => null}
+      >
+        <SidebarCard
+          entry={entry}
+          registry={{ snapshot: () => [entry] }}
+          scope={scope}
+          navigator={navigatorAt(
+            current,
+            vi.fn(async () => ({ status: "opened" as const })),
+          )}
+          target={current}
+          open
+          onToggle={() => {}}
+          groupIndex={0}
+          reorderable={false}
+          move={{}}
+          conversationHost={host}
+        />
+      </ChannelSidebarDnd>
+    </nav>,
+  );
+
+  expect(
+    document.querySelector('[data-card-row-action="ambiguous"]'),
+  ).toBeNull();
+  expect(document.querySelector('[data-card-row-action="neither"]')).toBeNull();
+
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Empty menu" }));
+  expect(await screen.findByText("No actions available.")).toBeVisible();
+  await user.keyboard("{Escape}");
+
+  await user.click(screen.getByRole("button", { name: "Broken menu" }));
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("Couldn’t load actions.");
+});
+
+it("recovers retry focus to the static heading on a non-collapsible card", async () => {
+  const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+  let fail = true;
+  const viewer = "a".repeat(64);
+  const communityOrigin = "https://relay.example";
+  const scope = relayPartition(communityOrigin, viewer);
+  const current: OpenTarget = {
+    version: 1,
+    kind: "conversation",
+    channelId: "other",
+    scope: { viewer, communityOrigin },
+  };
+  const entry: RegisteredSidebarCard = {
+    id: "pinned",
+    title: "Pinned",
+    collapsible: false,
+    component: () => {
+      if (fail) throw new Error("card failed");
+      return <div>Pinned ready</div>;
+    },
+    key: "fixture/pinned",
+    pluginId: "fixture",
+    revision: "one",
+  };
+
+  try {
+    render(
+      <nav aria-label="Subscribed channels">
+        <ChannelSidebarDnd
+          writable={false}
+          onMove={() => {}}
+          onReorder={() => {}}
+          overlay={() => null}
+        >
+          <SidebarCard
+            entry={entry}
+            registry={{ snapshot: () => [entry] }}
+            scope={scope}
+            navigator={navigatorAt(
+              current,
+              vi.fn(async () => ({ status: "opened" as const })),
+            )}
+            target={current}
+            open
+            onToggle={() => {}}
+            groupIndex={0}
+            reorderable={false}
+            move={{}}
+          />
+        </ChannelSidebarDnd>
+      </nav>,
+    );
+
+    fail = false;
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Retry" }));
+    expect(screen.getByText("Pinned ready")).toBeVisible();
+    const staticHeading = document.querySelector<HTMLElement>(
+      '[data-sidebar-section="plugin:fixture/pinned"] [data-sidebar-static-heading]',
+    );
+    expect(staticHeading).not.toBeNull();
+    expect(staticHeading).toHaveAttribute("data-static-heading");
+    expect(document.activeElement).toBe(staticHeading);
+  } finally {
+    consoleError.mockRestore();
+  }
+});
+
+it("marks a relay-only unread thread row as read without requiring local root evidence", async () => {
+  const viewer = "a".repeat(64);
+  const communityOrigin = "https://relay.example";
+  const scope = relayPartition(communityOrigin, viewer);
+  const channel: ChannelSummary = {
+    id: "alpha",
+    name: "alpha",
+    channelType: "stream",
+  };
+  const threadRootId = "e".repeat(64);
+  const threadTarget = {
+    kind: "thread" as const,
+    channelId: "alpha",
+    rootId: threadRootId,
+  };
+  let relayUnread = true;
+  const unreadThreadSnap = Object.freeze({
+    target: threadTarget,
+    observedCount: null,
+    attentionCount: null,
+    coverage: "unknown" as const,
+    freshness: "unknown" as const,
+    manual: "none" as const,
+    row: Object.freeze({
+      observedCount: 1,
+      attentionCount: 0,
+      threadCount: 0,
+      markedCount: 0,
+    }),
+  });
+  const readThreadSnap = Object.freeze({
+    ...unreadThreadSnap,
+    row: Object.freeze({
+      observedCount: 0,
+      attentionCount: 0,
+      threadCount: 0,
+      markedCount: 0,
+    }),
+  });
+  const listeners = new Set<() => void>();
+  const prepareThreadRead = vi.fn(() => async () => {
+    relayUnread = false;
+    for (const listener of listeners) listener();
+    return {
+      operationId: "relay-thread",
+      durability: "saved" as const,
+      sync: "pending" as const,
+    };
+  });
+  const clearUnreadLocal = vi.fn(async () => {
+    throw new Error("Verified readable message evidence unavailable");
+  });
+  const baseHost = conversationHostFixture([channel]);
+  const baseUnread = baseHost.session.unread;
+  const session: RelaySession = {
+    ...baseHost.session,
+    unread: {
+      ...baseUnread,
+      sync: () => ({
+        capability: "frontier-sync" as const,
+        status: "reconciled" as const,
+        completeness: "snapshot" as const,
+      }),
+      snapshot: (t) =>
+        t.kind === "thread" &&
+        t.channelId === "alpha" &&
+        t.rootId === threadRootId
+          ? relayUnread
+            ? unreadThreadSnap
+            : readThreadSnap
+          : baseUnread.snapshot(t),
+      subscribe: (t, listener) => {
+        if (
+          t.kind === "thread" &&
+          t.channelId === "alpha" &&
+          t.rootId === threadRootId
+        ) {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        }
+        return baseUnread.subscribe(t, listener);
+      },
+      prepareThreadRead,
+      clearUnreadLocal,
+    },
+  };
+  const host: SidebarCardConversationHost = {
+    ...baseHost,
+    session,
+  };
+  const current: OpenTarget = {
+    version: 1,
+    kind: "conversation",
+    channelId: "other",
+    scope: { viewer, communityOrigin },
+  };
+  const entry: RegisteredSidebarCard = {
+    id: "relay-threads",
+    title: "Relay threads",
+    component: ({ Row }) => (
+      <Row
+        conversation={{ channelId: "alpha", threadRootId }}
+        label="Unloaded thread"
+      />
+    ),
+    key: "fixture/relay-threads",
+    pluginId: "fixture",
+    revision: "one",
+  };
+
+  render(
+    <nav aria-label="Subscribed channels">
+      <ChannelSidebarDnd
+        writable={false}
+        onMove={() => {}}
+        onReorder={() => {}}
+        overlay={() => null}
+      >
+        <SidebarCard
+          entry={entry}
+          registry={{ snapshot: () => [entry] }}
+          scope={scope}
+          navigator={navigatorAt(
+            current,
+            vi.fn(async () => ({ status: "opened" as const })),
+          )}
+          target={current}
+          open
+          onToggle={() => {}}
+          groupIndex={0}
+          reorderable={false}
+          move={{}}
+          conversationHost={host}
+        />
+      </ChannelSidebarDnd>
+    </nav>,
+  );
+
+  const user = userEvent.setup();
+  await user.click(
+    screen.getByRole("button", { name: "Actions for Unloaded thread" }),
+  );
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Mark as read" }),
+  );
+  await waitFor(() => {
+    expect(prepareThreadRead).toHaveBeenCalledExactlyOnceWith(
+      "alpha",
+      threadRootId,
+    );
+  });
+  expect(clearUnreadLocal).not.toHaveBeenCalled();
+  expect(session.unread.snapshot(threadTarget).row?.observedCount).toBe(0);
 });

@@ -241,7 +241,7 @@ export function SidebarCard({
     (
       retry.current ??
       document.querySelector<HTMLElement>(
-        `[data-sidebar-section="${CSS.escape(sectionKey)}"] details > summary`,
+        `[data-sidebar-section="${CSS.escape(sectionKey)}"] :is(details > summary, [data-sidebar-static-heading])`,
       )
     )?.focus({ preventScroll: true });
   }, [attempt, sectionKey]);

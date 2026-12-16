@@ -321,20 +321,14 @@ function ThreadReadMenuItem({
             return;
           }
           if (threadHasUnread) {
-            if (
-              threadSnap.coverage === "observed" &&
-              (threadShown.observedCount ?? 0) > 0
-            )
+            if ((threadShown.observedCount ?? 0) > 0)
               await unread.prepareThreadRead(channelId, threadRootId)();
             else if (
               threadSnap.coverage === "observed" &&
               threadSnap.manual === "remote"
             )
               await unread.markThrough(threadTarget, threadRootId);
-            else if (
-              threadSnap.manual === "local-only" ||
-              (threadShown.observedCount ?? 0) > 0
-            )
+            else if (threadSnap.manual === "local-only")
               await unread.clearUnreadLocal(threadTarget);
           }
           if (rootHasUnread) {
@@ -412,16 +406,22 @@ function validRowActions(
 ): readonly SidebarCardRowAction[] {
   if (!Array.isArray(actions)) return [];
   return actions
-    .filter(
-      (action): action is SidebarCardRowAction =>
-        !!action &&
-        typeof action.id === "string" &&
-        action.id.length > 0 &&
-        typeof action.label === "string" &&
-        !!action.label.trim() &&
-        action.icon != null &&
-        typeof action.onSelect === "function",
-    )
+    .filter((action): action is SidebarCardRowAction => {
+      if (
+        !action ||
+        typeof action.id !== "string" ||
+        action.id.length === 0 ||
+        typeof action.label !== "string" ||
+        !action.label.trim() ||
+        action.icon == null
+      )
+        return false;
+      const hasMenu = typeof action.menu === "function";
+      const hasSelect = typeof action.onSelect === "function";
+      return hasMenu
+        ? action.onSelect === undefined
+        : hasSelect && action.menu === undefined;
+    })
     .slice(0, MAX_ROW_ACTIONS);
 }
 
@@ -909,6 +909,7 @@ export function SidebarCardConversationRow({
         menuAction={trailingActions}
         rowActionKind={trailingActionCount > 0 ? "card" : undefined}
         trailingActionCount={trailingActionCount}
+        swapBadgesOnAction={actions.length > 0}
         actionMenuOpen={overflowOpen || openActionMenus > 0}
         sharedDescription={solo ? soloSharedMarkId(channel.id) : undefined}
         sharedAction={
@@ -1167,9 +1168,11 @@ function CardRowActionButton({
   }
 
   let items: readonly SidebarCardRowActionMenuItem[] = [];
+  let menuFailed = false;
   if (open) {
     try {
-      items = (action.menu() ?? [])
+      const returned = action.menu();
+      items = (Array.isArray(returned) ? returned : [])
         .slice(0, MAX_ACTION_MENU_ITEMS)
         .filter(
           (item): item is SidebarCardRowActionMenuItem =>
@@ -1179,6 +1182,7 @@ function CardRowActionButton({
             typeof item.onSelect === "function",
         );
     } catch {
+      menuFailed = true;
       items = [];
     }
   }
@@ -1219,44 +1223,50 @@ function CardRowActionButton({
         }
       />
       <MenuPopup align="end" size="compact" aria-label={action.label}>
-        {groups.map((name) => {
-          const group = items.filter((item) => (item.group ?? "") === name);
-          const radios = group.filter(
-            (item) => typeof item.checked === "boolean",
-          );
-          const plain = group.filter(
-            (item) => typeof item.checked !== "boolean",
-          );
-          return (
-            <MenuGroup key={name}>
-              {name && <MenuGroupLabel>{name}</MenuGroupLabel>}
-              {radios.length > 0 && (
-                <MenuRadioGroup
-                  value={radios.find((item) => item.checked)?.id ?? ""}
-                >
-                  {radios.map((item) => (
-                    <MenuRadioItem
-                      key={item.id}
-                      value={item.id}
-                      onClick={() => choose(item)}
-                    >
-                      {item.label}
-                    </MenuRadioItem>
-                  ))}
-                </MenuRadioGroup>
-              )}
-              {plain.map((item) => (
-                <MenuItem
-                  key={item.id}
-                  {...(item.tone ? { tone: item.tone } : {})}
-                  onClick={() => choose(item)}
-                >
-                  {item.label}
-                </MenuItem>
-              ))}
-            </MenuGroup>
-          );
-        })}
+        {menuFailed ? (
+          <MenuNote role="alert">Couldn’t load actions.</MenuNote>
+        ) : items.length === 0 ? (
+          <MenuNote>No actions available.</MenuNote>
+        ) : (
+          groups.map((name) => {
+            const group = items.filter((item) => (item.group ?? "") === name);
+            const radios = group.filter(
+              (item) => typeof item.checked === "boolean",
+            );
+            const plain = group.filter(
+              (item) => typeof item.checked !== "boolean",
+            );
+            return (
+              <MenuGroup key={name}>
+                {name && <MenuGroupLabel>{name}</MenuGroupLabel>}
+                {radios.length > 0 && (
+                  <MenuRadioGroup
+                    value={radios.find((item) => item.checked)?.id ?? ""}
+                  >
+                    {radios.map((item) => (
+                      <MenuRadioItem
+                        key={item.id}
+                        value={item.id}
+                        onClick={() => choose(item)}
+                      >
+                        {item.label}
+                      </MenuRadioItem>
+                    ))}
+                  </MenuRadioGroup>
+                )}
+                {plain.map((item) => (
+                  <MenuItem
+                    key={item.id}
+                    {...(item.tone ? { tone: item.tone } : {})}
+                    onClick={() => choose(item)}
+                  >
+                    {item.label}
+                  </MenuItem>
+                ))}
+              </MenuGroup>
+            );
+          })
+        )}
       </MenuPopup>
     </MenuRoot>
   );

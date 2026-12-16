@@ -2467,10 +2467,15 @@ export function ChannelInventory({
     const placement = sections.find((section) =>
       section.rows.some((row) => row.id === channel.id),
     );
-    return rowActions(channel, placement?.key ?? "channels", options.surface, {
-      includeRowOnly: true,
-      onRename: options.onRename,
-    });
+    return rowActions(
+      channel,
+      placement?.key ?? channelSectionKey(channel.id),
+      options.surface,
+      {
+        includeRowOnly: true,
+        onRename: options.onRename,
+      },
+    );
   };
   const cardConversationHost = useMemo<SidebarCardConversationHost>(
     () => ({

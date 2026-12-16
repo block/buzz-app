@@ -480,23 +480,6 @@
   overflow: hidden;
   white-space: nowrap;
 }
-.sectionStaticHeading {
-  display: flex;
-  flex: 1 1 auto;
-  align-items: center;
-  gap: var(--space-1);
-  width: 100%;
-  min-width: 0;
-  min-height: var(--size-control-sm);
-  padding: var(--space-half) var(--space-2);
-  color: var(--text-standard);
-  font-size: var(--text-label-sm);
-  font-weight: var(--type-weight-medium);
-  line-height: var(--text-label-sm--line-height);
-  letter-spacing: var(--text-label-sm--letter-spacing);
-  -webkit-user-select: none;
-  user-select: none;
-}
 .sectionMetadata {
   color: var(--text-metadata);
   font-size: var(--text-caption);

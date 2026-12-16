@@ -152,8 +152,8 @@
   .row[data-row-action] .badges {
     transition: transform var(--sidebar-action-hover-duration, 0s) step-end;
   }
-  /* Card rows swap rest trailing content for revealed actions in place, like Solo rows. */
-  .row[data-row-action="card"] .badges {
+  /* Card rows with plugin actions swap rest trailing content for revealed actions in place. */
+  .row[data-row-action="card"][data-card-plugin-actions] .badges {
     transition: opacity 0s var(--sidebar-action-hover-duration, 0s);
   }
   /* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector. */
@@ -180,10 +180,12 @@
     }
   }
   :is(
-    .row[data-row-action="card"]:hover,
+    .row[data-row-action="card"][data-card-plugin-actions]:hover,
     html[data-keyboard-navigation]
-      .row[data-row-action="card"]:has(:focus-visible),
-    .row[data-row-action="card"][data-action-menu-open]
+      .row[data-row-action="card"][data-card-plugin-actions]:has(
+        :focus-visible
+      ),
+    .row[data-row-action="card"][data-card-plugin-actions][data-action-menu-open]
   ) {
     & .badges {
       opacity: 0;
@@ -195,12 +197,20 @@
   :is(
     .row[data-row-action="channel"]:hover,
     .row[data-row-action="solo"]:hover,
+    .row[data-row-action="card"]:not([data-card-plugin-actions]):hover,
     html[data-keyboard-navigation]
       .row[data-row-action="channel"]:has(:focus-visible),
     html[data-keyboard-navigation]
       .row[data-row-action="solo"]:has(:focus-visible),
+    html[data-keyboard-navigation]
+      .row[data-row-action="card"]:not([data-card-plugin-actions]):has(
+        :focus-visible
+      ),
     .row[data-row-action="channel"][data-action-menu-open],
-    .row[data-row-action="solo"][data-action-menu-open]
+    .row[data-row-action="solo"][data-action-menu-open],
+    .row[data-row-action="card"]:not(
+      [data-card-plugin-actions]
+    )[data-action-menu-open]
   ) {
     & .badges {
       transform: translateX(calc(-1 * var(--row-action-reserve)));

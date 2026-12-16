@@ -93,10 +93,18 @@ export type SidebarCardRowAction = Readonly<{
   id: string;
   label: string;
   icon: ReactElement;
-  onSelect: () => void | Promise<void>;
-  /** Opens a menu from this button instead of running `onSelect` directly. */
-  menu?: () => readonly SidebarCardRowActionMenuItem[];
-}>;
+}> &
+  (
+    | Readonly<{
+        onSelect: () => void | Promise<void>;
+        menu?: undefined;
+      }>
+    | Readonly<{
+        /** Opens a dropdown menu from this button instead of running `onSelect`. */
+        menu: () => readonly SidebarCardRowActionMenuItem[];
+        onSelect?: undefined;
+      }>
+  );
 
 /**
  * Conversation metadata for a host-drawn sidebar card row.

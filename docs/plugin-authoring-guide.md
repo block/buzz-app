@@ -53,10 +53,23 @@ export function apply(ctx) {
 - **Plugin id:** lowercase letters, digits, `.` and `-`, starting with a letter, at most 80 bytes, no empty segments, no underscores. Bundled plugins’ IDs are reserved. Use `buzz.*` for new Buzz-owned bundled plugins and a publisher-specific namespace for external plugins. Before bundling an existing plugin under its published ID, verify an upgrade from an installed copy. Updates match on `id`.
 - **Contribution ids** (pages, panels, shortcuts and so on) match `/^[a-z0-9][a-z0-9._-]*$/` and are unique within the plugin.
 - **No work at module top level.** Do everything in `apply`. Enabled plugins activate even when their page is never opened.
-- **Declare every service in `inject`.** `apply` runs only once all are available, so a missing one means it never runs; check `plugin_status` after installing. Optional services (`sidebarSections`, `sidebarRows`, `subjectLift`, `notices`, `pluginInstaller`, `seen`, `tours`, `ui`, `communityJoin`, `unread`) aren't listed in `inject`: read them with `ctx.reflect.get("name")`, which returns `undefined` on hosts without them.
+- **Declare every service in `inject`.** `apply` runs only once all are available, so a missing one means it never runs; check `plugin_status` after installing. Optional services (`sidebarSections`, `sidebarRows`, `navigationToolbar`, `subjectLift`, `notices`, `pluginInstaller`, `seen`, `tours`, `ui`, `communityJoin`, `unread`) aren't listed in `inject`: read them with `ctx.reflect.get("name")`, which returns `undefined` on hosts without them.
 - **Own everything you start** with `ctx.effect(() => { start(); return () => stop(); })`. Everything you register through `ctx` is removed when the plugin is disabled or replaced.
 - **State:** React state resets on reload. The module is evaluated once per revision per app session. Use the `seen` service to remember a one-time experience. A tour or other introduction that opens on its own is declared to the `tours` service in `apply`, then asks it for a turn before opening.
 - **Errors:** an invalid `register` call fails activation, and the error shows in Settings and `plugin_status`. Pages and panels render in error boundaries, but loops and global side effects aren't contained.
+
+## Artifact index presence
+
+Check for `collection.hasEntries` before calling it on an `ArtifactCollection`.
+Pass one index and up to 1,000 exact string values. The method returns one
+boolean per input value in the same order, including duplicates. The host reads
+index keys in one local transaction. Each result applies to the plugin's open
+collection in the current viewer and relay scope. A later `page()` reads the
+current index again, so its result can differ.
+
+On older hosts, keep the existing page reads. If you only need presence, use
+`collection.page({ index, value, limit: 1 })` for each value and check whether
+the page has any entries.
 
 ## Local agent action evidence
 
@@ -93,13 +106,14 @@ Each line is the main call. Read the types for every field.
 | `shortcuts` | Observe ordinary Reload Buzz from any screen | `ctx.shortcuts.onReload?.(listener)` in `apply`, below. Older hosts lack it. |
 | `commands` | Public host commands | `ctx.commands.run(id)`, `ctx.commands.canRun(id)`, `ctx.commands.ids()` |
 | `uiContext` | Read-only UI state (`modalOpen`, `menuOpen`, `suggestionOpen`, `activePane`) | `ctx.uiContext.snapshot()`, `ctx.uiContext.subscribe(fn)` |
+| `navigationToolbar` (optional) | An icon button beside Back and Forward | `ctx.reflect.get("navigationToolbar")?.register({ id, title, icon, content })`. Buzz uses the title as the accessible name and tooltip, orders controls by plugin and contribution ID (the order may change), fits visible controls before moving the rest into one overflow menu, and mounts `content({ close })` only while its popover is open. Supply a decorative React icon element. Import the `NavigationToolbar` and `NavigationToolbarControl` types from `@buzz/author`. The registration ends with the plugin, or call the returned function to remove it sooner. |
 | `navigation` | Open a destination | `await ctx.navigation.open({ version: 1, kind: "plugin", pluginId, pageId? })` |
 | `notifications` | OS notifications or a macOS Dock count | `ctx.notifications.register({ id, label }).submit({ sourceKey, target, title?, body? })`; `ctx.notifications.dockBadge({ id, count, subscribe, order? })` lets one plugin owner contribute a positive count; competing external owners leave the host dot in place. |
 | `unread` (optional) | Conversations where agents' messages are quiet, below | `ctx.reflect.get("unread")?.quietAgentConversations({ id, conversations(scope), mentionsOfMe?, mentionRefusalHint?, subscribe })` returns a remover. |
 | `decisions` | Typed judgments about text | `await ctx.decisions.decide({ state, questions, community })`. It never rejects. Always name the `community` (its relay URL): it picks the provider, and the bundled ones refuse a request without one. `status(community)` says whether that community's provider can answer; `status()` without one says whether any joined community's can. |
 | `speech` | Speech to text | `ctx.speech.listen({ community, delay?, onText, onPause?, onEnd, onError? })` returns `{ stop, cancel }`; failures arrive on `onError`. `delay` (`minimal`, `low`, `medium`, `high` or `xhigh`) lets the model wait longer for more speech before it writes a word, for more accurate dictation. To be a provider, `ctx.speech.registerProvider(...)`, below. |
 | `browser` | An embedded website (macOS) | `ctx.browser.View` inside a panel |
-| `pluginInstaller` (optional) | Inspect an installed package digest or [request review of several updates](#request-one-review-for-several-package-updates) | `ctx.reflect.get("pluginInstaller")?.getInstallationArtifactHash?.(id)`, `ctx.reflect.get("pluginInstaller")?.requestUpdateBatch?.(offers)` |
+| `pluginInstaller` (optional) | Inspect an installed package digest or [request review of several updates](#request-one-review-for-several-package-updates) | `ctx.reflect.get("pluginInstaller")?.getInstallationArtifactHash?.(id)`, `ctx.reflect.get("pluginInstaller")?.requestUpdateBatchWithResults?.(offers)` |
 | `conversationFocus` (optional, preview) | The conversation the owner has in view, including a chat or thread in a Channels side tab, and opening a chat beside it | `ctx.reflect.get("conversationFocus")?.snapshot()` gives `{ scope, channelId, threadId?, pane: "main" \| "side" }`, or `undefined` while no conversation is on screen; `subscribe(listener)` tells you when it changes. The side tab counts while the owner works in the side pane. An inline thread counts when it is visible in the main conversation. A page's tab from `ctx.conversation.ui.Tabs`, such as a chat or thread opened in Activity, counts as a side tab while it is selected and visible, if the page passes its `navigation` to `Tabs`; `threadId` is the thread's root. `openInSide({ scope, channelId })` opens or selects that chat's side tab and returns `false` when Channels isn't showing a conversation in that community. Fall back to `navigation`'s entry when the service is missing. |
 | `notices` (optional) | A notice on any page, with up to three buttons | `await ctx.reflect.get("notices")?.show({ title, description?, actions? }, { signal? })` resolves with the picked action's `id`, or `undefined` if dismissed or aborted. Proceed only on an allow `id`. Pass a tool call's `client.signal` to ask the owner before it runs. |
 | `deviceSettings` (optional) | Buzz's own preferences on this device: appearance, clock, names, conversations | `const settings: DeviceSettings \| undefined = ctx.reflect.get("deviceSettings")`, with `DeviceSettings` from `@buzz/author`; `settings?.list()` gives each `{ key, description, schema, value, saved }`; `settings.get(key)`; `settings.set(key, value)` needs `host.deviceSettingWrites: true` in the manifest, takes exactly a schema value, and throws otherwise; reading and subscribing need no grant; `ctx.effect(() => settings.subscribe(listener))` calls `listener()` on any change, including from Settings and other windows, and the effect stops it with the plugin. These are the settings agents change with `settings_set`; change them only when the person asks. Omit `deviceSettingWrites` rather than set it to `false`: a host that doesn't know the key refuses the manifest. The grant tells the owner at install and gates `set`; it is a disclosure and review gate, not a sandbox, since plugins run in the app's JavaScript. It guards against other plugins only as far as they can't reach a granted plugin's scope. A plugin that provides an agent type can also change these settings through its agents' `settings_set`, without the grant. |
@@ -470,10 +484,11 @@ Equal recorded digests mean the catalogued revisions have the same package diges
 ### Request one review for several package updates
 
 An active plugin on a supported desktop host can ask Buzz to review up to 32
-updates for distinct, already-installed, pinned HTTPS packages. Use
-`ctx.reflect.get("pluginInstaller")?.requestUpdateBatch` to detect the optional
-method. If it is absent, keep the individual update action; don't emulate the
-batch by opening several reviews.
+updates for distinct, already-installed, pinned HTTPS packages. Look up
+`ctx.reflect.get("pluginInstaller")`. Use `requestUpdateBatchWithResults` if
+present, or `requestUpdateBatch` on an older host. Call only one method. If
+neither is present, keep the individual update action; don't emulate the batch
+by opening several reviews.
 
 `UrlPluginUpdateOffer` and `PluginUpdateBatchOutcome` are exported from
 `@buzz/author`. Each offer has `id`, `url`, `sha256` (the target package's
@@ -490,10 +505,20 @@ Call the method from an explicit user action. Buzz checks the package and shows
 the requester and any access changes in one host-owned review. The plugin cannot
 preselect, confirm, or install through this method. Buzz applies only the
 updates the person confirms and rechecks the exact installed source and digest
-at the write. A completed review can include unsuccessful updates. Read the
-installed digests again rather than treating `"completed"` as success for every
-offer. `"cancelled"` means the review closed before confirmation;
-`"unavailable"` means Buzz couldn't run the review. Don't automatically retry.
+at the write.
+
+`requestUpdateBatchWithResults` returns a `PluginUpdateBatchResult` (exported
+from `@buzz/author`) when the review settles. For `outcome: "completed"`,
+`updatedIds` contains only the IDs whose package updates Buzz confirmed in
+this request. It can be empty, and an updated package may still fail to start.
+A plugin directory can clear just the confirmed updates from its list; a
+workstation setup plugin can mark those package updates done in its checklist.
+`outcome: "cancelled"` means the review closed before confirmation;
+`outcome: "unavailable"` means Buzz couldn't run the review. Neither reports IDs.
+
+The legacy `requestUpdateBatch` returns only the outcome string. You can refresh
+installation state on either host, but neither inventory nor `"completed"` alone
+tells you which packages this review updated. Don't automatically retry a review.
 
 ### Summary accessories
 
@@ -1165,6 +1190,37 @@ Buzz's own sidebar row (`label`, `icon?`, `trailing?`, `destination`). Use
 dragged files like every other row. Draw anything else your own way with host
 tokens. A card is as tall as its body up to a limit, and a taller body
 scrolls inside the card.
+
+When `sidebarSections.cardMenuActions === true`, the body also gets
+`setMenuActions(actions)`. Each action describes an item (`id`, `label`,
+`onSelect`), and Buzz draws it as one of its own items in the card header's
+More actions menu, in list order, after Move up and Move down; the menu shows
+even on a card that can't move. Ids start with a lowercase letter or digit,
+then use lowercase letters, digits, `.`, `_` and `-`, and must be unique. An
+open menu shows each new list at once. Call it from an effect, and clear the
+items with `[]` in that effect's cleanup so they leave with the component
+that set them:
+
+```tsx
+useEffect(() => {
+  setMenuActions?.([
+    { id: "edit-filter", label: "Edit filter…", onSelect: () => setEditing(true) },
+  ]);
+  return () => setMenuActions?.([]);
+}, [setMenuActions]);
+```
+
+`setMenuActions` keeps its identity for the body's lifetime, and setting
+items doesn't render the body again, so an effect that passes fresh callbacks
+on every render doesn't loop. While the body is suspended to Buzz's own
+boundary its items are hidden. A body that wraps its loading parts in its own
+`Suspense` should clear the items there, so a command never acts on content
+that is no longer shown. Invalid items throw and fail the card into its
+Retry frame, wherever the call comes from. Buzz closes the menu before
+`onSelect` runs and reports a failure in the card's header. Use it for
+card-level commands such as editing a filter or refreshing, and keep header
+`actions` for the one or two you want a click away. A card without a header
+gets no `setMenuActions`.
 
 `header: false` draws no title row, so the body is the whole card. Such a
 card can't be collapsed and takes no `actions`; its `title` still names it to

@@ -831,6 +831,31 @@ it.each([false, true])(
   },
 );
 
+// A row of its own, as work under a reply's branch summary is, never rejoins
+// a message as its work ends: the row hands the focus on.
+it.each(["View Blossom profile", "Blossom"])(
+  "hands off focus on the work row's %s control as the work ends",
+  async (control) => {
+    const f = fixture();
+    const onFocusedRemoval = vi.fn();
+    const view = render(
+      <ActivityAccessory {...f.props} onFocusedRemoval={onFocusedRemoval} />,
+    );
+    try {
+      f.send(A, "here", 1, "turn_started", { triggeringEventIds: [root] });
+      const named = screen.getByRole("button", { name: control });
+      act(() => named.focus());
+      f.send(A, "here", 2, "turn_completed");
+      expect(onFocusedRemoval).not.toHaveBeenCalled();
+      await act(async () => vi.runAllTicks());
+      expect(onFocusedRemoval).toHaveBeenCalledOnce();
+    } finally {
+      view.unmount();
+      f.dispose();
+    }
+  },
+);
+
 const settle = () => act(async () => {});
 const openBubble = () =>
   fireEvent.click(
@@ -2772,6 +2797,15 @@ it("shows an agent's running work under the message its thread places it at, onc
       "View agent activity: Blossom, Reading file.ts",
     );
     expect(cue()).toBeNull();
+    // A thread may give every row its whole list of later posters. Bubbles
+    // has no place named for the request, so its work still stays there.
+    view.rerender(ui([A, B], "first"));
+    expect(under("request")).toHaveAccessibleName(
+      "View agent activity: Bubbles, working",
+    );
+    expect(under("first")).toHaveAccessibleName(
+      "View agent activity: Blossom, Reading file.ts",
+    );
     // Under Blossom's own message the work is the next row of that message's
     // group: it joins the group, has no name of its own, and leaves the
     // group's avatar on the message itself. Bubbles' work, under the request,

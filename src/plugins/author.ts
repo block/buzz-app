@@ -122,6 +122,7 @@ export type {
 export type {
   SidebarCardBodyProps,
   SidebarCardContribution,
+  SidebarCardMenuAction,
   SidebarCardRowProps,
   SidebarSectionAction,
   SidebarSectionContribution,
@@ -139,6 +140,7 @@ export type {
 export type {
   UrlPluginUpdateOffer,
   PluginUpdateBatchOutcome,
+  PluginUpdateBatchResult,
 } from "./url-update-batch";
 export type {
   SidebarRestriction,
@@ -294,6 +296,11 @@ export type {
   OpenResult,
   OpenFailure,
 } from "../features/navigation/controller";
+export type {
+  NavigationToolbarControl,
+  NavigationToolbarContentProps,
+  NavigationToolbar,
+} from "../features/navigation/toolbar";
 export type {
   OpenTarget,
   NavigationScope,

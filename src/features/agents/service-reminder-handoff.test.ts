@@ -1852,3 +1852,118 @@ it("reads an unchanged spent reminder left uncertain once, and again only once t
     await second.ctx.fiber.dispose();
   }
 });
+
+it("never runs a reminder again in a session whose saves keep failing", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const files = new Map<string, string>();
+  let failing = false;
+  // Browser storage: no read of the file as saved, so no durable handoff.
+  const storage = fileStore(new Map(), async (key, value) => {
+    if (failing && key === record) throw new Error("quota exceeded");
+    if (value === null) files.delete(key);
+    else files.set(key, value);
+  });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const f = await setup({ identities: [echo], storage });
+  try {
+    await f.service.save(bot, {
+      attentionEnabled: true,
+      attention: { "watch/tick": { ...timer, max_occurrences: 1 } },
+    });
+    failing = true;
+    for (let second = 0; second < 180 && f.run.mock.calls.length < 3; second++)
+      await vi.advanceTimersByTimeAsync(1_000);
+    expect(f.run).toHaveBeenCalledOnce();
+  } finally {
+    warn.mockRestore();
+    error.mockRestore();
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it("puts back a one-time reminder whose handoff saved but reported failure, and runs it once", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  let broken = true;
+  const { files, storage } = disk(async (value) => {
+    // The file is replaced, then removing its old copy fails.
+    if (broken && value?.includes('"delivery":"handing-off"')) {
+      files.set(record, value);
+      throw new Error("could not remove the old file");
+    }
+  });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const f = await setup({ identities: [echo], storage });
+  try {
+    await f.service.save(bot, {
+      attentionEnabled: true,
+      attention: { "watch/tick": { ...timer, max_occurrences: 1 } },
+    });
+    const restored: string[] = [];
+    await vi.advanceTimersByTimeAsync(61_000);
+    for (let second = 0; second < 30; second++) {
+      await vi.advanceTimersByTimeAsync(1_000);
+      restored.push(files.get(record) ?? "");
+    }
+    // Each failed handoff is put back; the turn never starts.
+    expect(f.run).not.toHaveBeenCalled();
+    expect(
+      restored.some(
+        (text) =>
+          !text.includes("handing-off") &&
+          JSON.parse(text).timers["watch/tick"]?.used === 0,
+      ),
+    ).toBe(true);
+    broken = false;
+    await vi.advanceTimersByTimeAsync(400_000);
+    expect(f.run).toHaveBeenCalledOnce();
+    expect(files.get(record)).not.toContain("handing-off");
+  } finally {
+    warn.mockRestore();
+    error.mockRestore();
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it("shows a repeating reminder as delivered once the copy that held it settles it and lets the agent go", async () => {
+  vi.useFakeTimers({ now: 100_000_000 });
+  const { disk: shared, open } = sharedFiles();
+  const turn = gate();
+  const a = await setup({ identities: [echo], storage: open() });
+  let b: Fixture | undefined;
+  try {
+    a.run.mockImplementation(async ({ trigger }) => {
+      if (trigger.type === "timer") await turn.promise;
+    });
+    await a.service.save(bot, {
+      attentionEnabled: true,
+      attention: {
+        "watch/tick": { ...timer, interval_secs: 86_400, armed_at: 13_660 },
+      },
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() => expect(a.run).toHaveBeenCalledOnce());
+    b = await setup({
+      identities: [echo],
+      storage: open(),
+      extend: ({ native }) => native.claim.mockResolvedValue(false),
+    });
+    expect(b.service.find(bot)?.timers["watch/tick"]?.delivery).toBe(
+      "uncertain",
+    );
+    turn.resolve();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(shared.get(record)).not.toContain("delivery");
+    a.native.claim.mockResolvedValue(false);
+    b.native.claim.mockResolvedValue(true);
+    a.connect(false);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(b.service.find(bot)?.timers["watch/tick"]?.delivery).toBeUndefined();
+    expect(b.run).not.toHaveBeenCalled();
+  } finally {
+    turn.resolve();
+    await a.ctx.fiber.dispose();
+    await b?.ctx.fiber.dispose();
+  }
+});

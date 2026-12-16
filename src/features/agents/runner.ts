@@ -804,6 +804,14 @@ export type RunnerHost = RunnerHandleHost & {
    * instructions as saved, keeping this copy's run state; resolves with
    * whether there was one. */
   adoptSavedWording?(key: AgentKey, slug: string): Promise<boolean>;
+  /** Takes `next`, a handoff whose save reported failure, as this copy's
+   * once the file shows it saved; resolves with the record then, or
+   * undefined when it isn't saved. */
+  ownHandoffSaved?(
+    key: AgentKey,
+    slug: string,
+    next: TimerState,
+  ): Promise<AgentRecord | undefined>;
   /** Its timers' run state, with progress still being saved. */
   timers(key: AgentKey): Readonly<Record<string, TimerState>>;
   durableTimerHandoff?: boolean;
@@ -3877,6 +3885,9 @@ export class AgentRunners {
     timers: Readonly<Record<string, TimerState>>,
     now: number,
   ) {
+    // Without a durable handoff, changes this copy couldn't save stay ahead
+    // of the file, so the file never decides them.
+    if (!this.host.durableTimerHandoff) return;
     const entry = this.offAsSaved.get(putBackKey(key, slug));
     const custody = this.custodyGeneration(key);
     if (entry && (entry.custody === custody || now < entry.after)) return;
@@ -5124,7 +5135,16 @@ export class AgentRunners {
               delay,
             });
           }
-          const saved = await timerHandoffWrite?.catch(() => undefined);
+          // A handoff that reported failure may still have saved, as when
+          // the file is replaced but its old copy isn't removed: then it is
+          // put back like any other that never started.
+          const saved = await timerHandoffWrite?.catch(() =>
+            attempted
+              ? undefined
+              : this.host
+                  .ownHandoffSaved?.(agent.key, slug, timerHandoff.next)
+                  .catch(() => undefined),
+          );
           const pending = { due: timerHandoff.due, skipped: false };
           // Once another copy has held the agent, this copy's record may be
           // stale, so it no longer writes it, even after custody returns.

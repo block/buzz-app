@@ -281,6 +281,7 @@ import {
   asSaved,
   timerSavedIn,
   keptRecord,
+  runMoved,
   timerIn,
   timerMoved,
   withTimerOnto,
@@ -1551,18 +1552,26 @@ export class AgentsService extends Service implements Agents {
         // The timer as this copy has it when the change applies, which its
         // own earlier writes saved.
         let seen: SavedTimer | undefined;
+        let relay = false;
         return this.agentChange(
           key,
           (record) => {
             seen = timerIn(asSaved(record), slug);
+            relay = record.attentionStorage === "relay";
             return apply(record);
           },
           undefined,
           revision,
           // Only this timer is saved onto what another copy may have saved
-          // since; this copy still holding it is checked last.
+          // since; this copy still holding it is checked last. On the relay,
+          // attention is the relay's, so only the run state is compared.
           (saved, value) => {
-            if (seen?.object && timerMoved(saved, key, slug, seen))
+            if (
+              seen?.object &&
+              (relay
+                ? runMoved(timerSavedIn(saved, key, slug).state, seen.state)
+                : timerMoved(saved, key, slug, seen))
+            )
               return false;
             if (!current()) return false;
             return withTimerOnto(saved, key, slug, value) ?? value;
@@ -1573,6 +1582,8 @@ export class AgentsService extends Service implements Agents {
       adoptSavedTimer: (key, slug, seen) =>
         this.adoptSavedTimer(key, slug, seen),
       adoptSavedWording: (key, slug) => this.adoptSavedWording(key, slug),
+      ownHandoffSaved: (key, slug, next) =>
+        this.ownHandoffSaved(key, slug, next),
       revision: (key, slug) => this.attentionRevision(key, slug),
       durableTimerHandoff: this.storage.durableTimerHandoff === true,
       timers: (key) => this.timersOf(key),
@@ -7930,6 +7941,20 @@ export class AgentsService extends Service implements Agents {
       });
       // Its turn came after a change to it here, which now decides.
       if (!saved || this.records[key] !== record) return false;
+      // The relay decides attention on the relay; the file adds only the
+      // run state another copy saved.
+      if (record.attentionStorage === "relay") {
+        if (!saved.state || !runMoved(saved.state, seen)) return false;
+        this.records = {
+          ...this.records,
+          [key]: {
+            ...record,
+            timers: { ...record.timers, [slug]: saved.state },
+          },
+        };
+        this.update();
+        return true;
+      }
       const { [slug]: _object, ...kept } = record.attention;
       const attention: Record<string, AttentionObject> = kept;
       const { [slug]: _state, ...timers } = record.timers ?? {};
@@ -7952,6 +7977,34 @@ export class AgentsService extends Service implements Agents {
       return true;
     });
   }
+  /** Takes `next`, a handoff whose save reported failure, into this
+   * program's record once the file shows exactly it saved; resolves with the
+   * record then, or undefined when it isn't. */
+  private ownHandoffSaved(key: AgentKey, slug: string, next: TimerState) {
+    return this.queued(key, async () => {
+      const { state } = timerSavedIn(
+        await this.storage.read(recordKey(key)),
+        key,
+        slug,
+      );
+      const record = this.records[key];
+      if (
+        !record ||
+        state?.delivery !== "handing-off" ||
+        state.armedAt !== next.armedAt ||
+        state.used !== next.used ||
+        state.nextDue !== next.nextDue
+      )
+        return undefined;
+      const saved = {
+        ...record,
+        timers: { ...record.timers, [slug]: next },
+      };
+      this.records = { ...this.records, [key]: saved };
+      this.update();
+      return saved;
+    });
+  }
   /** Takes another program's edit to only the timer's prompt or its
    * Interest's instructions as saved, keeping this program's run state and
    * everything else; resolves with whether there was one. Nothing is
@@ -7959,7 +8012,8 @@ export class AgentsService extends Service implements Agents {
   private adoptSavedWording(key: AgentKey, slug: string) {
     return this.queued(key, async () => {
       const record = this.records[key];
-      if (!record) return false;
+      // The relay decides the wording of attention on the relay.
+      if (!record || record.attentionStorage === "relay") return false;
       const ours = timerIn(asSaved(record), slug);
       const saved = timerSavedIn(
         await this.storage.read(recordKey(key)),
@@ -8036,10 +8090,16 @@ export class AgentsService extends Service implements Agents {
       await removeStandaloneSessions(this.storage, key);
       await removeAttentionWakes(this.storage, key);
     }
-    const kept =
+    const saved =
       next && until
         ? keptRecord(this.storage.get(recordKey(key)), key, next)
         : next;
+    // Attention on the relay stays as the relay has it, not as a copy's
+    // mirror in the file does.
+    const kept =
+      saved && next?.attentionStorage === "relay"
+        ? { ...saved, attention: next.attention }
+        : saved;
     const { [key]: _, ...others } = this.records;
     this.records = kept ? { ...others, [key]: kept } : others;
   }

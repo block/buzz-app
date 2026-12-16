@@ -573,7 +573,9 @@ function skippedValue(
   return watch;
 }
 
-/** Saves one record, when it changed. */
+/** Saves one record, when it changed. A conditional write is saved onto the
+ * file as it is, so it goes ahead even when this program's copy already
+ * matches, as after a write that saved but reported failure. */
 export async function writeRecord(
   storage: AgentStore,
   record: AgentRecord,
@@ -581,7 +583,7 @@ export async function writeRecord(
 ) {
   const text = recordText(record);
   const key = recordKey(record.pubkey);
-  if (storage.get(key) !== text) await storage.set(key, text, until);
+  if (until || storage.get(key) !== text) await storage.set(key, text, until);
 }
 
 /** Replaces or deletes (`value: null`) one attention object, after validating it
@@ -769,17 +771,25 @@ export function timerMoved(
   const saved = timerIn(record, slug);
   const same = (a?: AttentionObject, b?: AttentionObject) =>
     JSON.stringify(a?.value) === JSON.stringify(b?.value);
-  const { state } = saved;
-  const ran = seen.state;
   const moved =
     !same(saved.object, seen.object) ||
     !same(saved.interest, seen.interest) ||
-    (!!state &&
-      !!ran &&
-      (state.armedAt !== ran.armedAt ||
-        state.used !== ran.used ||
-        state.nextDue !== ran.nextDue));
+    runMoved(saved.state, seen.state);
   return moved ? saved : undefined;
+}
+/** Whether a timer's run state as saved moved on from `seen`: its counters
+ * or deadline, or a delivery marker since cleared, as a settled handoff
+ * clears it. A handoff and an uncertain delivery are alike, as a restart
+ * reads one as the other. */
+export function runMoved(state?: TimerState, seen?: TimerState) {
+  return (
+    !!state &&
+    !!seen &&
+    (state.armedAt !== seen.armedAt ||
+      state.used !== seen.used ||
+      state.nextDue !== seen.nextDue ||
+      (!!seen.delivery && !state.delivery))
+  );
 }
 
 /** `record` with a timer pass's progress, or undefined when that changes

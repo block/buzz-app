@@ -22734,6 +22734,66 @@ async function relayAttentionSetup(
   };
 }
 
+it("keeps a relay agent's paused Interest when another copy saved a stale mirror of it", async () => {
+  vi.useFakeTimers({ now: 1_000_000_000 });
+  const files = new Map<string, string>();
+  const storage = fileStore(
+    new Map(),
+    async (key, value) => {
+      if (value === null) files.delete(key);
+      else files.set(key, value);
+    },
+    undefined,
+    async (key) => files.get(key) ?? null,
+  );
+  const f = await relayAttentionSetup({ enabled: true, storage });
+  await f.seed("interest/default", {
+    type: "interest",
+    instructions: "Hi.",
+    paused: true,
+  });
+  await f.seed("watch/tick", {
+    type: "timer",
+    interest_id: "default",
+    prompt: "tick",
+    enabled: true,
+    interval_secs: 60,
+    armed_at: 1_000_000,
+    max_occurrences: 10,
+    expires_at: null,
+  });
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attention["watch/tick"]).toBeDefined(),
+  );
+  await vi.advanceTimersByTimeAsync(5_000);
+  // A disconnected copy saves its old mirror of the Interest, active.
+  const record = `buzz.agent.v1:${bot}`;
+  const theirs = JSON.parse(files.get(record) ?? "{}");
+  const tick = f.service.find(bot)?.attention["watch/tick"];
+  theirs.attention["watch/tick"] = tick;
+  theirs.attention["interest/default"] = {
+    slug: "interest/default",
+    value: { type: "interest", instructions: "Old." },
+    modifiedAt: 1_000_000,
+  };
+  files.set(record, JSON.stringify(theirs));
+  // This copy holds the agent again after another did, so it reads its
+  // paused reminder as saved.
+  f.native.claim.mockResolvedValue(false);
+  await vi.advanceTimersByTimeAsync(15_000);
+  f.native.claim.mockResolvedValue(true);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(f.run).not.toHaveBeenCalled();
+  expect(f.service.find(bot)?.attention["watch/tick"]?.value).toEqual(
+    tick?.value,
+  );
+  expect(f.service.find(bot)?.attention["interest/default"]?.value).toEqual({
+    type: "interest",
+    instructions: "Hi.",
+    paused: true,
+  });
+});
+
 it("keeps a relay agent's source completion when the relay refuses its removal", async () => {
   const root = "e".repeat(64);
   const f = await relayAttentionSetup({ enabled: true });

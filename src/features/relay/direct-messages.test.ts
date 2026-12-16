@@ -850,7 +850,7 @@ describe("verified names for a search page", () => {
         undefined,
         new AbortController().signal,
         directoryReader,
-        { verifiedHeads: () => new Map() } as never,
+        { verifiedHeads: () => new Map(), answered: () => false } as never,
         () => authority,
       );
       const pending = directMessages.verified(

@@ -29,6 +29,7 @@ import type { ComposerInputElement } from "../../features/messages/composer-dom"
 import type { Contribution } from "../../plugins/contributions";
 import { bundledContribution } from "../../plugins/provenance";
 import { mentionQuery } from "./mention-query";
+import { rememberVerified } from "../../features/profiles/useVerifiedNames";
 import { createAgentChoices } from "../../features/agents/choices";
 import { createAgentLibrary } from "../../features/agents/library";
 import type { CompletionResult } from "../../features/conversation/contracts";
@@ -5197,23 +5198,41 @@ it.each([
     namesake: { name: "Jose" },
     rotated: true,
   },
+  // A search answered since the cached lookups, so they are out of date.
+  {
+    case: "beside a profile namesake after a search outdates cached lookups",
+    namesake: { name: "Jose" },
+    warm: true,
+  },
 ])(
   "the resolver names a person found only by their verified name $case",
   async ({
     namesake,
     superseded,
     rotated,
+    warm,
   }: {
     namesake?: { name: string; username?: string };
     superseded?: boolean;
     rotated?: boolean;
+    warm?: boolean;
   }) => {
     const h = spaceFixture("Member");
     const authority = { pubkey: "a".repeat(64), multipleIssuers: false };
     const scout = "d".repeat(64);
+    let read = false;
     Object.assign(h.session.profiles, { verifiedAuthority: () => authority });
+    if (warm)
+      rememberVerified(
+        h.session.profiles,
+        { authority, profiles: new Map() },
+        [scout, outsideJose],
+        0,
+      );
     Object.assign(h.session.directMessages, {
+      searched: (pubkey: string) => !!warm && !read && pubkey === scout,
       verified: async (pubkeys: readonly string[]) => {
+        read = true;
         if (superseded)
           Object.assign(h.session.profiles, {
             verifiedHeld: (pubkey: string) => pubkey === scout,
@@ -5256,7 +5275,7 @@ it.each([
       });
       const outcome = await pending;
       expect(outcome && "pubkey" in outcome ? outcome.pubkey : outcome).toBe(
-        namesake || superseded || rotated ? null : scout,
+        namesake || superseded || rotated || warm ? null : scout,
       );
     } finally {
       h.dispose();

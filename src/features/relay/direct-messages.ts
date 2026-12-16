@@ -232,9 +232,12 @@ export function createDirectMessages(
       const authority = verifiedAuthority();
       if (!authority) return undefined;
       if (!pubkeys.length) return { authority, profiles: new Map() };
-      // People a search just answered for need no read.
-      const answered = searchProfiles.verifiedHeads(pubkeys, authority);
-      const unasked = pubkeys.filter((pubkey) => !answered.has(pubkey));
+      // People a search just answered for need no read. Their answers are
+      // taken only once the read succeeds, so a failed one leaves them newer
+      // than any earlier lookup.
+      const unasked = pubkeys.filter(
+        (pubkey) => !searchProfiles.answered(pubkey, authority),
+      );
       const active = AbortSignal.any([lifetime, signal]);
       const events = unasked.length
         ? await directoryReader.read(
@@ -244,6 +247,7 @@ export function createDirectMessages(
         : [];
       active.throwIfAborted();
       if (verifiedAuthority() !== authority) return undefined;
+      const answered = searchProfiles.verifiedHeads(pubkeys, authority);
       // The newest head per subject decides, so a newer malformed one hides
       // an older name, as in the shared directory.
       const heads = new Map<string, RelayEvent>();

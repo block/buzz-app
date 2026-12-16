@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { PROFILE_CACHE_BASE } from "../relay/budget";
 import type { ProfileQueries } from "../relay/profile-directory";
 import {
@@ -97,7 +97,9 @@ export function useVerifiedNames(
     profiles.subscribe,
     () => profiles.verifiedRevision?.() ?? 0,
   );
-  const [revision, setRevision] = useState(0);
+  // A lookup that lands here or in another reader (a pending mention) names
+  // the rows, so names and `namesPending` read the same answers.
+  const landed = useSyncExternalStore(subscribeLookups, () => lookupVersion);
   const subjects = people
     .flatMap(({ pubkey, isAgent }) => (isAgent ? [] : [pubkey]))
     .join(",");
@@ -135,7 +137,6 @@ export function useVerifiedNames(
         if (controller.signal.aborted || result?.authority !== authority)
           return;
         rememberVerified(profiles, result, wanted, asked);
-        setRevision((value) => value + 1);
       }
     })();
     return () => controller.abort();
@@ -151,9 +152,10 @@ export function useVerifiedNames(
         named.set(pubkey, profile);
     }
     return named.size ? named : none;
-  }, [profiles, authority, subjects, revision, heads]);
+  }, [profiles, authority, subjects, landed, heads]);
 }
 
+let lookupVersion = 0;
 const lookupListeners = new Set<() => void>();
 /** Notifies when a lookup lands, for lists filtered by `searchedNames`. */
 export function subscribeLookups(listener: () => void) {
@@ -188,13 +190,15 @@ export function rememberVerified(
     if (found.size <= PROFILE_CACHE_BASE) break;
     found.delete(pubkey);
   }
+  lookupVersion += 1;
   for (const listener of lookupListeners) listener();
 }
 
 /**
  * Whether some of `people` still wait for their verified names under the
  * current authority: neither the shared profiles nor these lookups have
- * answered for them. Until then a namesake check over them is incomplete.
+ * answered for them, or a search answered since their lookup. Until then a
+ * namesake check over them is incomplete.
  */
 export function namesPending(
   session: VerifiedNamesSession,
@@ -205,12 +209,14 @@ export function namesPending(
   if (!authority || !session.directMessages?.verified) return false;
   const current = lookups.get(profiles);
   const known = profiles.snapshot();
+  const searched = session.directMessages.searched;
   return people.some(
     ({ pubkey, isAgent }) =>
       !isAgent &&
       !known.get(pubkey)?.verified &&
       !profiles.verifiedHeld?.(pubkey) &&
-      !(current?.authority === authority && current.found.has(pubkey)),
+      (!(current?.authority === authority && current.found.has(pubkey)) ||
+        !!searched?.(pubkey, authority)),
   );
 }
 

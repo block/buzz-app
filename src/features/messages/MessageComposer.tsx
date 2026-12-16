@@ -5036,6 +5036,10 @@ function Composer({
       // The removed avatar took focus with it; typing resumes in the draft.
       input.current?.focus();
     },
+    removeQuiet: (start: number) => {
+      input.current?.removeQuiet(start);
+      input.current?.focus();
+    },
     attach: (files: File[]) => {
       const ids = attachFiles(files);
       if (ids?.length)
@@ -5610,6 +5614,7 @@ function Composer({
                 mutedPlace={outsidePlace}
                 notified={notified}
                 onRemoveMention={leadingCommands.removeMention}
+                onRemoveQuiet={leadingCommands.removeQuiet}
                 onSemanticPaste={(data) => {
                   const reference = pastedForward(data);
                   if (reference) {

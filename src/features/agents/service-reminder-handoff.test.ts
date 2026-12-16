@@ -4645,7 +4645,7 @@ it("refuses to confirm cancelling a held one-shot reminder whose Interest anothe
   }
 });
 
-it("confirms cancelling a reminder being put back whose Interest another copy pauses meanwhile, as its handoff on the record counts it, and it never runs", async () => {
+it("refuses to confirm cancelling a reminder being put back whose Interest another copy pauses meanwhile, as its handoff's outcome isn't known, and it never runs", async () => {
   vi.useFakeTimers({ now: 1_000_000 });
   let failing = true;
   let unreadable = 0;
@@ -4698,10 +4698,12 @@ it("confirms cancelling a reminder being put back whose Interest another copy pa
     hold = false;
     reading.resolve();
     await vi.advanceTimersByTimeAsync(20_000);
-    expect(await answered).toBe("confirmed");
+    expect(await answered).toMatch(/isn't saved yet/);
+    // The handoff that reported failure is still saved, unsettled, so the
+    // occurrence counts as one that may have started.
     expect(
       JSON.parse(files.get(record) ?? "{}").timers["watch/tick"],
-    ).toMatchObject({ used: 1 });
+    ).toMatchObject({ used: 1, delivery: "handing-off" });
     interest(false);
     await f.service.save(bot, {
       attention: {
@@ -4730,5 +4732,43 @@ it("confirms cancelling a reminder being put back whose Interest another copy pa
     expect(reopened.run).not.toHaveBeenCalled();
   } finally {
     await reopened.ctx.fiber.dispose();
+  }
+});
+
+it("refuses to confirm cancelling a held one-shot reminder whose deadline another copy moves while its skip is being saved, so it runs once then", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const reading = gate();
+  let hold = false;
+  const { f, files, lookup, cancel, used } = await heldOneShot(undefined, () =>
+    hold ? reading.promise : undefined,
+  );
+  try {
+    hold = true;
+    const answered = cancel().then(
+      () => "confirmed",
+      (error: unknown) => String(error),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    // Another copy moves the occurrence later before the skip's save reads
+    // the record.
+    const theirs = JSON.parse(files.get(record) ?? "{}");
+    theirs.timers["watch/tick"] = {
+      ...theirs.timers["watch/tick"],
+      nextDue: 1_300,
+    };
+    files.set(record, JSON.stringify(theirs));
+    hold = false;
+    reading.resolve();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(await answered).toMatch(/isn't saved yet/);
+    expect(used()).toBe(0);
+    lookup.fails = false;
+    await vi.advanceTimersByTimeAsync(400_000);
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
+  } finally {
+    reading.resolve();
+    warn.mockRestore();
+    await f.ctx.fiber.dispose();
   }
 });

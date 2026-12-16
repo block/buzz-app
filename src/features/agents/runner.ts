@@ -4082,9 +4082,11 @@ export class AgentRunners {
     pending.cancelled?.settle(false);
   }
   /** Whether cancelling the occurrence `due` is settled once a save of it
-   * was refused: read again, the saved timer has spent it, moved on from it
-   * or was replaced. Refused as this copy no longer holds the agent, or for
-   * an edit around it, as to its Interest, it isn't. */
+   * was refused: read again, the saved timer was removed or replaced, or has
+   * spent it, its count past it with no handoff unfinished. Anything else,
+   * as a moved deadline, an edit around it like to its Interest, a handoff
+   * whose outcome isn't known, or a refusal as this copy no longer holds the
+   * agent, isn't. */
   private async cancelSettled(
     key: AgentKey,
     custody: number,
@@ -4102,7 +4104,10 @@ export class AgentRunners {
     return (
       object?.type !== "timer" ||
       object.armed_at !== due.armedAt ||
-      !sameTimerState(state, due)
+      (!!state &&
+        state.armedAt === due.armedAt &&
+        state.used > due.used &&
+        !state.delivery)
     );
   }
   /** Takes the timer as saved once another copy moved it on, retrying with

@@ -1663,6 +1663,8 @@ for (const changed of ["target access", "input revision"]) {
         }
       };
       const c = window.artifactTest.open();
+      let notices = 0;
+      c.subscribe(() => notices++);
       window.deliveredHints = [];
       c.subscribeChanges((change) => window.deliveredHints.push(change));
       const inputIds = ["foreign", "section"];
@@ -1721,6 +1723,7 @@ for (const changed of ["target access", "input revision"]) {
           transactions: transactions.size,
           observed,
           preference: await c.preferences.get("article"),
+          notices,
           hints: window.deliveredHints.slice(),
         };
       };
@@ -1743,6 +1746,7 @@ for (const changed of ["target access", "input revision"]) {
         foreign: undefined,
       },
       preference: { pinned: true },
+      notices: 1,
       hints: [{ ids: ["article"] }],
     });
 
@@ -1759,6 +1763,7 @@ for (const changed of ["target access", "input revision"]) {
         foreign: undefined,
       },
       preference: { pinned: true },
+      notices: prepared.notices,
       hints: prepared.hints,
     });
   });

@@ -1073,7 +1073,8 @@ export function createArtifactStore(viewer: string, relay: string) {
               ),
             ),
           );
-          publish(changes.take());
+          const hint = changes.take();
+          if (hint) publish(hint);
         },
       },
       async importBatch(batch: ArtifactImport) {

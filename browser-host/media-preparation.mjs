@@ -1,11 +1,12 @@
 import { execFile } from "node:child_process";
-import { open, stat } from "node:fs/promises";
+import { open, readFile, stat, writeFile } from "node:fs/promises";
 import { receiveAttachment } from "./attachment-file.mjs";
 import {
   fitPixels,
   jpegDimensions,
   mediaByteLimit,
 } from "../src/features/relay/attachment-limits.ts";
+import { cleanEncodedJpeg } from "../src/features/messages/jpeg-metadata.ts";
 import { join } from "node:path";
 import {
   videoDemuxer,
@@ -243,6 +244,12 @@ export async function prepareMedia(req, callerSignal, deliver) {
           bounded,
           60_000,
         );
+      }
+      // ffmpeg copies a HEIC's ICC profile into the JPEG, which the relay
+      // refuses, and can't apply it first; wide-gamut colours render as sRGB.
+      if (heic) {
+        const clean = cleanEncodedJpeg(new Uint8Array(await readFile(output)));
+        await writeFile(output, new Uint8Array(await clean.arrayBuffer()));
       }
     } catch (error) {
       signal.throwIfAborted();

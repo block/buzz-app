@@ -260,7 +260,8 @@ test("release n-prefix versions permit HEIC conversion", async () => {
         // A JPEG frame header (16x16) is enough for the pixel-limit check.
         await file.write(
           Buffer.from([
-            0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 16, 0, 16, 1, 1, 0x11, 0,
+            0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 16, 0, 16, 1, 1, 0x11, 0, 0xff,
+            0xd9,
           ]),
         );
         await file.close();

@@ -63,6 +63,10 @@ export function createChannelWrites(
   discovery: RelayReader = reader,
   channelIdentity = false,
   adminWriter?: RelayWriter,
+  /** The relay supports NIP-MA: a channel's roster may be signed by its
+   * membership authority, so the relay's own lists don't cover every
+   * membership. */
+  membershipAuthority = false,
 ) {
   const available = !!outbox?.supports(9007);
   function writer(addition = false) {
@@ -602,7 +606,9 @@ export function createChannelWrites(
       [
         {
           kinds: [39002],
-          authors: [relayAuthor],
+          // Under NIP-MA a channel's authority signs its list, so the relay's
+          // lists alone leave out the channels it moved elsewhere.
+          ...(membershipAuthority ? {} : { authors: [relayAuthor] }),
           "#p": [pubkey],
           limit,
           consistency: "strong",
@@ -618,12 +624,44 @@ export function createChannelWrites(
       throw new Error("Too many channels to confirm. Retry later.");
     const ids = new Set(candidates);
     const outsiders = new Set<string>();
+    // NIP-MA: lists naming the agent that another key signed. They count only
+    // for a channel whose settled authority is that key; one that discovery
+    // can't settle, we can't judge, so removal is unconfirmed.
+    const keyed = new Map<string, RelayEvent>();
+    for (const event of events) {
+      const id = event.tags.find(([name]) => name === "d")?.[1];
+      if (
+        membershipAuthority &&
+        id &&
+        event.kind === 39002 &&
+        event.pubkey !== relayAuthor &&
+        event.tags.some(([name, value]) => name === "p" && value === pubkey)
+      )
+        keyed.set(id, event);
+    }
+    if (keyed.size) {
+      await channels
+        .settleMembership?.([...keyed.keys()], {
+          signal: AbortSignal.any([signal, caller]),
+          consistency: "strong",
+        })
+        .catch(() => {});
+      const unconfirmed = [...keyed].filter(
+        ([id]) => channels.membership?.(id)?.status !== "settled",
+      );
+      if (unconfirmed.length)
+        throw new Error(
+          `Channel membership is unconfirmed for ${unconfirmed.length} channel${unconfirmed.length === 1 ? "" : "s"} managed by a membership authority. Retry later.`,
+        );
+    }
     for (const event of events) {
       const id = event.tags.find(([name]) => name === "d")?.[1];
       if (
         id &&
         event.kind === 39002 &&
-        event.pubkey === relayAuthor &&
+        (event.pubkey === relayAuthor ||
+          (keyed.get(id) === event &&
+            channels.membership?.(id)?.signer === event.pubkey)) &&
         event.tags.some(([name, value]) => name === "p" && value === pubkey)
       ) {
         ids.add(id);
@@ -671,26 +709,46 @@ export function createChannelWrites(
    * when no roster is readable, so missing evidence never counts as absence. */
   async function listsMember(id: string, pubkey: string, caller: AbortSignal) {
     if (!relayAuthor) throw new Error("Channel membership is unavailable.");
+    const asked = AbortSignal.any([signal, caller]);
+    // NIP-MA: the roster is the one its settled signer publishes, and the
+    // answer stands only while discovery still holds the channel on that
+    // signer after taking what the read returned. Anything else is unconfirmed.
+    const settledSigner = async () => {
+      if (!membershipAuthority) return relayAuthor;
+      await channels
+        .settleMembership?.([id], { signal: asked, consistency: "strong" })
+        .catch(() => {});
+      const answer = channels.membership?.(id);
+      if (answer?.status !== "settled")
+        throw new Error(
+          "Could not refresh channel membership. Retry to continue.",
+        );
+      return answer.signer;
+    };
+    const signer = await settledSigner();
     const events = await discovery.read(
       [
         {
           kinds: [39002],
-          authors: [relayAuthor],
+          authors: [signer],
           "#d": [id],
           limit: 1,
           consistency: "strong",
         },
       ],
-      {
-        signal: AbortSignal.any([signal, caller]),
-        fresh: true,
-        priority: "foreground",
-      },
+      { signal: asked, fresh: true, priority: "foreground" },
     );
+    if (membershipAuthority) {
+      const answer = channels.membership?.(id);
+      if (answer?.status !== "settled" || answer.signer !== signer)
+        throw new Error(
+          "Could not refresh channel membership. Retry to continue.",
+        );
+    }
     const roster = events.find(
       (event) =>
         event.kind === 39002 &&
-        event.pubkey === relayAuthor &&
+        event.pubkey === signer &&
         event.tags.some(([name, value]) => name === "d" && value === id),
     );
     if (!roster)

@@ -244,14 +244,15 @@ export function createServices() {
   // An automatic install also waits for queued agent work, and holds new
   // turns from starting between its last check and the restart.
   const agentRestart = agentRestartControls(agents);
-  // It also waits for a voice note being captured or a file held only in
-  // memory, which the restart would lose even with Drafts & sent on.
+  // It also waits for a voice note being captured, or a draft's file held
+  // only in memory, which the restart would lose even with Drafts & sent on.
   const automaticInstalls = createAutomaticInstalls(
     updates,
     {
       ...installGuards,
       agentsWorking: agentRestart.hasPendingWork,
-      attachmentsAtRisk: () => voiceCaptureActive() || hasUnsavedAttachment(),
+      attachmentsAtRisk: () =>
+        voiceCaptureActive() || hasUnsavedAttachment(relay.snapshot().session),
     },
     agentRestart,
   );

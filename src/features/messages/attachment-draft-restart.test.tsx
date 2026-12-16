@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { File } from "node:buffer";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, render, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ComponentType } from "react";
 import type { RelaySession } from "../relay/session";
@@ -55,19 +55,19 @@ it("counts a file the restart would lose until it is uploaded to a saved draft",
   ]);
   const unsubscribe = draft.subscribe(() => {});
   act(() => void draft.add([note()]));
-  expect(hasUnsavedAttachment()).toBe(true);
+  expect(hasUnsavedAttachment(session)).toBe(true);
 
   // A failed upload leaves the only copy in memory, waiting for Retry.
   await waitFor(() => expect(uploads).toHaveLength(1));
   await act(async () => uploads[0]?.reject(new Error("relay down")));
   expect(draft.snapshot()[0]?.status).toBe("error");
-  expect(hasUnsavedAttachment()).toBe(true);
+  expect(hasUnsavedAttachment(session)).toBe(true);
 
   act(() => draft.retry(draft.snapshot()[0]?.id ?? ""));
   await waitFor(() => expect(uploads).toHaveLength(2));
   await act(async () => uploads[1]?.resolve(descriptor));
   expect(draft.snapshot()[0]?.status).toBe("ready");
-  expect(hasUnsavedAttachment()).toBe(false);
+  expect(hasUnsavedAttachment(session)).toBe(false);
   unsubscribe();
   act(() => draft.clear());
 });
@@ -87,26 +87,37 @@ it("keeps counting an uploaded file whose save to storage failed", async () => {
   await act(async () => uploads[0]?.resolve(descriptor));
   full.mockRestore();
   expect(draft.snapshot()[0]?.status).toBe("ready");
-  expect(hasUnsavedAttachment()).toBe(true);
+  expect(hasUnsavedAttachment(session)).toBe(true);
 
   act(() => draft.clear());
-  expect(hasUnsavedAttachment()).toBe(false);
+  expect(hasUnsavedAttachment(session)).toBe(false);
   unsubscribe();
 });
 
-it("counts even an uploaded file in a draft that is not saved, until it is cleared", async () => {
+it("leaves out drafts with no saved place and drafts of a replaced session", async () => {
   const { session, uploads } = relay();
-  const draft = attachmentDraft(session, "unsaved", "one");
+  // A scheduled edit's files have no saved place; they hold relay copies.
+  const scheduled = attachmentDraft(session, "scheduled", "one");
+  scheduled.adopt([
+    { id: "kept", file: note(), status: "ready", uploaded: descriptor },
+  ]);
+  expect(hasUnsavedAttachment(session)).toBe(false);
+
+  // A file fails to upload, then the relay session is replaced.
+  const draft = attachmentDraft(session, "saved", "one", false, [
+    "restart",
+    "draft:replaced:files",
+  ]);
   const unsubscribe = draft.subscribe(() => {});
   act(() => void draft.add([note()]));
   await waitFor(() => expect(uploads).toHaveLength(1));
-  await act(async () => uploads[0]?.resolve(descriptor));
-  expect(draft.snapshot()[0]?.status).toBe("ready");
-  expect(hasUnsavedAttachment()).toBe(true);
-
-  act(() => draft.clear());
-  expect(hasUnsavedAttachment()).toBe(false);
+  await act(async () => uploads[0]?.reject(new Error("relay down")));
+  expect(hasUnsavedAttachment(session)).toBe(true);
+  const next = relay().session;
+  expect(hasUnsavedAttachment(next)).toBe(false);
+  expect(hasUnsavedAttachment(undefined)).toBe(false);
   unsubscribe();
+  act(() => draft.clear());
 });
 
 it("counts a voice capture from its start until it is canceled or its composer closes", () => {
@@ -129,4 +140,38 @@ it("counts a voice capture from its start until it is canceled or its composer c
   expect(voiceCaptureActive()).toBe(true);
   first.unmount();
   expect(voiceCaptureActive()).toBe(false);
+});
+
+it("counts a voice capture until it is attached, and keeps counting when attaching fails", () => {
+  let refuse = true;
+  const store = {
+    snapshot: () => [],
+    add: () => {
+      if (refuse) throw new Error("Too many files");
+      return [];
+    },
+  } as unknown as AttachmentDraft;
+  let accept: ComposerCaptureProps["accept"] | undefined;
+  const Capture = ((props: ComposerCaptureProps) => {
+    accept = props.accept;
+    return null;
+  }) as ComponentType<ComposerCaptureProps>;
+  const report = vi.fn();
+  const view = renderHook(() => useVoiceCapture(store, false, report));
+  act(() => void view.result.current.begin(Capture));
+  // The capture's accept reads the capture the hook rendered with.
+  render(view.result.current.element);
+  expect(voiceCaptureActive()).toBe(true);
+  const recording = { file: note() } as Parameters<
+    ComposerCaptureProps["accept"]
+  >[0];
+
+  act(() => void accept?.(recording));
+  expect(report).toHaveBeenCalledWith("Too many files");
+  expect(voiceCaptureActive()).toBe(true);
+
+  refuse = false;
+  act(() => void accept?.(recording));
+  expect(voiceCaptureActive()).toBe(false);
+  view.unmount();
 });

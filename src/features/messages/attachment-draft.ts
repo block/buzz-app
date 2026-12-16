@@ -86,14 +86,16 @@ export function transferAttachmentDraft(
 
 const drafts = new WeakMap<ComposerSession, Map<string, AttachmentDraft>>();
 
-/** Drafts holding a file that would not survive an app restart: one not yet
- * uploaded, any file in a draft that is not saved, or files whose save
- * failed. */
-const unsaved = new Set<AttachmentDraft>();
+/** Each session's saved drafts holding a file that an app restart would
+ * lose: one not yet uploaded, or uploaded files whose save failed. A replaced
+ * session's drafts no composer can reopen, so they drop with it. Drafts with
+ * no saved place (a scheduled edit's files, or no host) are left out: they
+ * are not kept across a reload either way. */
+const unsaved = new WeakMap<ComposerSession, Set<AttachmentDraft>>();
 
-/** Whether any composer, in any session, holds a file only in memory. */
-export function hasUnsavedAttachment() {
-  return unsaved.size > 0;
+/** Whether a saved draft in `session` holds a file only in memory. */
+export function hasUnsavedAttachment(session?: ComposerSession) {
+  return !!session && !!unsaved.get(session)?.size;
 }
 
 /** Files held for a composer `key`, without creating its draft. */
@@ -156,6 +158,21 @@ function restoreFiles([scope, key]: SavedFiles) {
 /** Tab-local files survive navigation. With `saved`, uploaded files also
  * survive reload; local bytes still upload in this tab only. Delivery remains
  * outbox-owned. A new chat's draft uploads before its channel exists. */
+function trackUnsaved(
+  session: ComposerSession,
+  store: AttachmentDraft,
+  atRisk: boolean,
+) {
+  let stores = unsaved.get(session);
+  if (!stores) {
+    if (!atRisk) return;
+    stores = new Set();
+    unsaved.set(session, stores);
+  }
+  if (atRisk) stores.add(store);
+  else stores.delete(store);
+}
+
 export function attachmentDraft(
   session: ComposerSession,
   key: string,
@@ -199,13 +216,12 @@ export function attachmentDraft(
   };
   /** Whether a restart now would lose a file this draft holds. */
   const atRisk = () =>
-    !persisted || items.some((item) => !saved || !item.uploaded);
+    !!saved && (!persisted || items.some((item) => !item.uploaded));
   let count = items.length;
   const emit = () => {
     for (const listener of listeners) listener();
     save();
-    if (atRisk()) unsaved.add(store);
-    else unsaved.delete(store);
+    trackUnsaved(session, store, atRisk());
     if (items.length === count) return;
     count = items.length;
     for (const listener of countListeners.get(session) ?? []) listener();

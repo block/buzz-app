@@ -130,14 +130,12 @@ export function useTrailingSheet(
   const toggle = useCallback(() => {
     const element = sheet.current;
     if (!element) return;
-    const expand = (sheetTarget.current ?? element.scrollTop) < 1;
+    const currentTop = element.scrollTop;
+    const expand = (sheetTarget.current ?? currentTop) < 1;
     const top = expand ? sheetFull(element) : 0;
     // Already there and still, as a card too short to grow is: no scroll will
     // settle it. A toggle in flight scrolls back, which stops it.
-    if (
-      sheetTarget.current === undefined &&
-      Math.abs(top - element.scrollTop) < 1
-    ) {
+    if (sheetTarget.current === undefined && Math.abs(top - currentTop) < 1) {
       setExpanded(top >= 1);
       return;
     }
@@ -146,8 +144,9 @@ export function useTrailingSheet(
       "(prefers-reduced-motion: reduce)",
     ).matches;
     sheetTarget.current = reduced ? undefined : top;
-    // An instant scroll can move the sheet before its scroll event runs.
-    if (top > 0) scrolledSheet.current = element;
+    // A scroll event may not run if a smooth scroll reverses before it moves.
+    scrolledSheet.current =
+      top > 0 || (!reduced && currentTop > 0) ? element : null;
     element.scrollTo({ top, behavior: reduced ? "instant" : "smooth" });
   }, []);
   // Jump to latest and a send return the card to its rest height.

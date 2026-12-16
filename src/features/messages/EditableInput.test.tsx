@@ -4099,13 +4099,23 @@ it("keeps the replacement editor editable when it reuses the same node", async (
   const replacement = h.replaceInputRef();
   expect(replacement).toBe(h.input);
   await expect(held).resolves.toBe(false);
-  act(() => expect(h.input.settlePendingMention(id, example)).toBe(true));
+  expect(h.input.settlePendingMention(id, example)).toBe(false);
+  expect(h.input).toHaveValue("@example ");
   act(() => {
     h.input.focus();
     h.input.setSelectionRange(h.input.value.length, h.input.value.length);
   });
-  await h.user.type(h.input, "still here", { skipClick: true });
-  expect(h.input).toHaveValue("@Example Agent still here");
+  await h.user.type(h.input, "@example", { skipClick: true });
+  act(() => {
+    const fresh = h.input.insertPendingMention("example", {
+      start: 9,
+      end: 17,
+    });
+    if (!fresh)
+      throw new Error("The replacement editor did not accept a mention");
+    expect(h.input.settlePendingMention(fresh, example)).toBe(true);
+  });
+  expect(h.input).toHaveValue("@example @Example Agent ");
 });
 
 it("applies a held settle after the composition's final text has been read", async () => {

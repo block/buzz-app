@@ -112,6 +112,9 @@ export const UNCOPIED_PREFIXES = [
   'buzz.agents.session-admission.v1:["route",',
 ] as const;
 
+const isUncopied = (key: string) =>
+  UNCOPIED_PREFIXES.some((prefix) => key.startsWith(prefix));
+
 type Native = Readonly<{
   /** `key` alone, or else every key but those that start with one of
    * `skip`. */
@@ -140,7 +143,8 @@ export const MOVED_KEY = "buzz.agents.state-moved.v1";
 
 /** Reads agent storage before the app starts. It moves agent state the app
  * kept in localStorage into it. Before the first move finishes, agent keys in
- * localStorage are the newer copy and replace what agent storage has. After
+ * localStorage are the newer copy and replace what agent storage has, but for
+ * the request records `UNCOPIED_PREFIXES` names, whose saved value wins. After
  * it, agent storage is the full copy: agent keys in localStorage come from a
  * start that could not use agent storage and began with none, so they fill
  * in only keys agent storage does not have. Agent keys leave localStorage
@@ -191,7 +195,9 @@ export async function loadAgentStorage(
     for (const key of moved) {
       const value = local.getItem(key);
       if (value === null || storage.get(key) === value) continue;
-      if (!finished) {
+      // A saved request record always wins: session admission only adds
+      // them, and the copy does not hold them.
+      if (!finished && !isUncopied(key)) {
         copies.push(storage.set(key, value));
         continue;
       }

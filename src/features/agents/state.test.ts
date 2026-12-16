@@ -155,6 +155,38 @@ it("leaves request records out of the start copy, and still reads and keeps the 
   expect(local.length).toBe(0);
 });
 
+it("keeps a saved request record in the first move, which still moves other keys first", async () => {
+  const route = 'buzz.agents.session-admission.v1:["route","aa","codex","e1"]';
+  const local = memoryStorage();
+  local.setItem(route, "null");
+  local.setItem("buzz.agents.v1", "newer records");
+  const native = files({
+    [route]: '{"root":"r","parent":"p"}',
+    "buzz.agents.v1": "older records",
+  });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  await loadAgentStorage(local, native);
+  warn.mockRestore();
+  expect(Object.fromEntries(native.saved)).toEqual({
+    [route]: '{"root":"r","parent":"p"}',
+    "buzz.agents.v1": "newer records",
+    [MOVED_KEY]: "1",
+  });
+  expect(local.length).toBe(0);
+});
+
+it("gives two programs on the same files the first add of a request record", async () => {
+  const record =
+    'buzz.agents.session-admission.v1:["invocation","aa","codex","e1"]';
+  const native = files({ [MOVED_KEY]: "1" });
+  const one = await loadAgentStorage(memoryStorage(), native);
+  const two = await loadAgentStorage(memoryStorage(), native);
+  expect(await one.add(record, '"first"')).toBe('"first"');
+  expect(await two.add(record, '"second"')).toBe('"first"');
+  expect(two.get(record)).toBe('"first"');
+  expect(native.saved.get(record)).toBe('"first"');
+});
+
 it("keeps synced team rosters a start without agent storage saved", async () => {
   const local = memoryStorage();
   const native = files();

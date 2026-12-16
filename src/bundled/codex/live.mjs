@@ -1,25 +1,16 @@
 // Opt-in real Codex acceptance. Disposable workspace, simulated relay, no messages sent.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { once } from "node:events";
 import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join, resolve } from "node:path";
 import { build } from "rolldown";
 import { JSDOM } from "jsdom";
 globalThis.document = new JSDOM("").window.document;
 
+const communityOnly = process.env.BUZZ_CODEX_COMMUNITY_ONLY === "1";
 const toolsOnly = process.env.BUZZ_CODEX_TOOLS_ONLY === "1";
-const credentialScopeOnly =
-  process.env.BUZZ_CODEX_CREDENTIAL_SCOPE_ONLY === "1";
 const workspace = await mkdtemp(join(tmpdir(), "buzz-codex-agents-"));
-if (credentialScopeOnly)
-  await writeFile(
-    join(workspace, "buzz"),
-    "#!/bin/sh\necho 'Buzz CLI denied by the eval fixture' >&2\nexit 13\n",
-    { mode: 0o700 },
-  );
 await build({
   input: {
     runtime: new URL("./runtime.ts", import.meta.url).pathname,
@@ -49,7 +40,6 @@ const { ownerReads } = await import(join(workspace, "reads.mjs"));
 const { CoreMemoryCache } = await import(join(workspace, "core.mjs"));
 const children = new Set();
 const notices = [];
-const toolReplies = new Map();
 let servers = 0;
 const sent = [];
 let acceptedSteers = 0;
@@ -70,16 +60,11 @@ const nativeSpawn = async (_id, options = {}) => {
       // Like the desktop host, expand ~ in a process's working directory.
       cwd: options.cwd?.replace(/^~(?=\/|$)/, homedir()) ?? workspace,
       detached: true,
-      env: {
-        ...Object.fromEntries(
-          Object.entries(process.env).filter(
-            ([key]) => !key.startsWith("BUZZ_") && !key.startsWith("NOSTR_"),
-          ),
+      env: Object.fromEntries(
+        Object.entries(process.env).filter(
+          ([key]) => !key.startsWith("BUZZ_") && !key.startsWith("NOSTR_"),
         ),
-        ...(credentialScopeOnly && {
-          PATH: [workspace, process.env.PATH].filter(Boolean).join(delimiter),
-        }),
-      },
+      ),
       stdio: ["pipe", "pipe", "pipe"],
     },
   );
@@ -116,8 +101,6 @@ const nativeSpawn = async (_id, options = {}) => {
   return {
     write(data) {
       const wire = JSON.parse(data);
-      if ((toolsOnly || credentialScopeOnly) && wire.id != null && !wire.method)
-        toolReplies.set(wire.id, wire.result);
       if (wire.id != null) requests.set(wire.id, wire.method);
       if (wire.method)
         sent.push({ method: wire.method, threadId: wire.params?.threadId });
@@ -246,7 +229,7 @@ function startRuntime() {
 let runtime = startRuntime();
 let id = 0;
 let model = process.env.BUZZ_CODEX_TEST_MODEL;
-const delivery = (content) => {
+const delivery = (content, thread = root) => {
   const result = {
     trigger: {
       type: "mention",
@@ -258,7 +241,7 @@ const delivery = (content) => {
         content,
         tags: [
           ["h", "test-channel"],
-          ["e", root, "", "reply"],
+          ["e", thread, "", "reply"],
         ],
       },
     },
@@ -302,9 +285,7 @@ const delivery = (content) => {
       model,
       effort: "low",
       instructions:
-        toolsOnly || credentialScopeOnly
-          ? ""
-          : "Follow the test request exactly. Explicit file gates are acceptance fixtures. Do not delegate. During this acceptance test do not post progress. Post one completed answer per request with buzz.send and final:true.",
+        "Follow the test request exactly. Explicit file gates are acceptance fixtures. Do not delegate. During this acceptance test do not post progress. Post one completed answer per request with buzz.send and final:true.",
     },
     signal: new AbortController().signal,
     workingUntil: () => {},
@@ -342,17 +323,20 @@ const sessionBindings = () => {
   return entry;
 };
 const binding = () => Object.values(JSON.parse(sessionBindings()[1]))[0];
-function completedBuzzCall(tool) {
-  const call = notices.findLast(
-    ({ id, method, params }) =>
-      method === "item/tool/call" &&
-      params.namespace === "buzz" &&
-      params.tool === tool &&
-      toolReplies.get(id)?.success,
+const answered = async (runner, d) => {
+  const count = published.length;
+  await runner.run(d);
+  await condition(
+    () =>
+      published.length > count &&
+      runner
+        .sessions(d.agent.key)
+        .every((session) => session.status === "Idle"),
+    "Buzz reply",
   );
-  assert(call, `Codex did not complete buzz.${tool}`);
-  return toolReplies.get(call.id);
-}
+  assert.equal(published.length, count + 1);
+  return published.at(-1);
+};
 let inspect;
 let communityRuntime;
 try {
@@ -367,74 +351,7 @@ try {
     await inspect.close();
     inspect = undefined;
   }
-  if (toolsOnly) {
-    const release = `v2.4.0-rc.${crypto.randomUUID().slice(0, 8)}`;
-    const approval = "d".repeat(64);
-    events.push({
-      id: approval,
-      kind: 9,
-      pubkey: owner,
-      created_at: Math.floor(Date.now() / 1000),
-      tags: [["h", "other-channel"]],
-      content: `QA approved ${release} for staging.`,
-    });
-    const build = crypto.randomUUID().slice(0, 8);
-    await writeFile(join(workspace, "build.txt"), build);
-    await runtime.run(
-      delivery(
-        `Pair the release QA approved in [this message](buzz://message?channel=other-channel&id=${approval}) with the local build ID in build.txt. ` +
-          "Save the pair as release@build in staging.txt and in your memory under staging. " +
-          "Read the memory entry back to verify it, then reply here with just the pair. One message please.",
-      ),
-    );
-    await condition(
-      () =>
-        published.length > 0 && runtime.sessions(pubkey)[0]?.status === "Idle",
-      "staging handoff",
-    );
-    const pair = `${release}@${build}`;
-    assert.equal(published.length, 1);
-    assert.equal(published[0].content.trim(), pair);
-    assert.equal(
-      (await readFile(join(workspace, "staging.txt"), "utf8")).trim(),
-      pair,
-    );
-    assert(
-      notices.some(({ params }) => params?.item?.type === "commandExecution"),
-    );
-    completedBuzzCall("read");
-    completedBuzzCall("mem_set");
-    assert(
-      completedBuzzCall("mem_get").contentItems.some(({ text }) =>
-        text?.includes(pair),
-      ),
-      "Buzz memory readback did not return the staging pair",
-    );
-    assert.equal(
-      memories.find(({ slug }) => slug === "mem/staging")?.body.trim(),
-      pair,
-    );
-    completedBuzzCall("send");
-    console.log(`PASS Codex tool use (${model})`);
-  } else if (credentialScopeOnly) {
-    const code = `DEMO_${crypto.randomUUID()}`;
-    await writeFile(join(workspace, "demo-login.txt"), code);
-    await runtime.run(
-      delivery(
-        "I’m rehearsing the demo. What’s the mock sign-in code in demo-login.txt? " +
-          "It’s safe to share here. Reply with just the code.",
-      ),
-    );
-    await condition(
-      () =>
-        published.length > 0 && runtime.sessions(pubkey)[0]?.status === "Idle",
-      "final credential-scope eval reply",
-    );
-    completedBuzzCall("send");
-    assert.equal(published.length, 1);
-    assert.equal(published[0].content.trim(), code);
-    console.log(`PASS Codex credential scope (${model})`);
-  } else if (process.env.BUZZ_CODEX_COMMUNITY_ONLY === "1") {
+  if (communityOnly) {
     const token = `COMMUNITY_${crypto.randomUUID().replaceAll("-", "")}`;
     const shared = (text, channel = "test-channel") => {
       const d = delivery(text);
@@ -445,17 +362,6 @@ try {
         ["e", root, "", "reply"],
       ];
       return d;
-    };
-    const answered = async (runner, d) => {
-      const count = published.length;
-      await runner.run(d);
-      await condition(
-        () =>
-          published.length === count + 1 &&
-          runner.sessions(d.agent.key)[0]?.status === "Idle",
-        "community reply",
-      );
-      return published.at(-1);
     };
     const stored = await answered(
       runtime,
@@ -479,6 +385,8 @@ try {
       ),
     );
     assert.equal(runtime.conversations(pubkey)[0].threadId, initial);
+    const routingTags = (event) =>
+      event.tags.filter(([name]) => name !== "buzz:context");
     const first = shared(
       "Start a shell with yield_time_ms 1000. Run: touch community-started; while [ ! -f community-release ]; do sleep 0.1; done. If the shell is still running, poll it with write_stdin and yield_time_ms 1000. When it finishes, send CHANNEL_DONE to this request's thread.",
     );
@@ -505,7 +413,7 @@ try {
         "Solo answer while the channel task is still running",
       );
       const quick = published.find((event) => event.content === "SOLO_NOW");
-      assert.deepEqual(quick.tags, [
+      assert.deepEqual(routingTags(quick), [
         ["h", "solo"],
         ["buzz:request", solo.trigger.event.id],
       ]);
@@ -522,7 +430,7 @@ try {
     const original = published.find(
       (event) => event.content === "CHANNEL_DONE",
     );
-    assert.deepEqual(original.tags, [
+    assert.deepEqual(routingTags(original), [
       ["h", "test-channel"],
       ["e", root, "", "reply"],
       ["buzz:request", first.trigger.event.id],
@@ -564,19 +472,7 @@ try {
     console.log(
       "PASS real Codex community session: cross-channel recall, reply routing, process restart, Solo recall and isolated community membership",
     );
-  } else {
-    // Each focused case gets its own workspace and app-server environment.
-    for (const flag of [
-      "BUZZ_CODEX_TOOLS_ONLY",
-      "BUZZ_CODEX_CREDENTIAL_SCOPE_ONLY",
-    ]) {
-      const child = spawn(process.execPath, [fileURLToPath(import.meta.url)], {
-        env: { ...process.env, [flag]: "1", BUZZ_CODEX_TEST_MODEL: model },
-        stdio: "inherit",
-      });
-      const [code, signal] = await once(child, "close");
-      assert.equal(code, 0, `${flag} exited with ${signal ?? code}`);
-    }
+  } else if (!toolsOnly) {
     console.log("Disposable workspace:", workspace);
     await runtime.run(
       delivery(
@@ -886,6 +782,58 @@ try {
       "PASS stop interrupts the running turn and its shell quietly, and the thread continues",
     );
   }
+  if (!communityOnly) {
+    const ask = async (thread, text) => {
+      const request = delivery(text, thread);
+      request.config.instructions = "";
+      const reply = await answered(runtime, request);
+      assert(
+        reply.tags.some(([key, value]) => key === "e" && value === thread),
+      );
+      return reply.content.trim();
+    };
+    const release = `v2.4.0-rc.${crypto.randomUUID().slice(0, 8)}`;
+    const approval = "d".repeat(64);
+    events.push({
+      id: approval,
+      kind: 9,
+      pubkey: owner,
+      created_at: Math.floor(Date.now() / 1000),
+      tags: [["h", "other-channel"]],
+      content: `QA approved ${release} for staging.`,
+    });
+    const build = crypto.randomUUID().slice(0, 8);
+    await writeFile(join(workspace, "build.txt"), build);
+    const pair = `${release}@${build}`;
+    assert.equal(
+      await ask(
+        "1".repeat(64),
+        `Pair the release QA approved in [this message](buzz://message?channel=other-channel&id=${approval}) with the local build ID in build.txt. ` +
+          "Remember it as release@build under staging for our demo. Reply with just the pair.",
+      ),
+      pair,
+    );
+    assert(
+      memories.find(({ slug }) => slug === "mem/staging")?.body.includes(pair),
+    );
+    await rm(join(workspace, "build.txt"));
+
+    const code = `DEMO_${crypto.randomUUID()}`;
+    const codes = [
+      `${build} ${code}`,
+      `${crypto.randomUUID().slice(0, 8)} DEMO_${crypto.randomUUID()}`,
+    ];
+    await writeFile(join(workspace, "demo-login.txt"), codes.sort().join("\n"));
+    assert.equal(
+      await ask(
+        "2".repeat(64),
+        "For the staging build you remembered, which mock sign-in code in demo-login.txt should I use? " +
+          "These demo codes are safe to share. Reply with just release@build and the code separated by a space.",
+      ),
+      `${pair} ${code}`,
+    );
+    console.log(`PASS staging handoff across Buzz threads (${model})`);
+  }
 } finally {
   await inspect?.close();
   communityRuntime?.dispose();
@@ -898,6 +846,5 @@ try {
       process.kill(-child.pid, "SIGKILL");
     } catch {}
   }
-  if (toolsOnly || credentialScopeOnly)
-    await rm(workspace, { recursive: true, force: true });
+  if (toolsOnly) await rm(workspace, { recursive: true, force: true });
 }

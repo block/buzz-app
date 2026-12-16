@@ -213,7 +213,9 @@ function start() {
             {
               type: "yes_no",
               probability:
-                key in w ? w[key as keyof typeof w] : (state.who[key] ?? 0),
+                key in w
+                  ? w[key as keyof typeof w]
+                  : (state.who[key] ?? (key === EXPECTS_KEY ? 0.9 : 0)),
             },
           ];
         }),
@@ -753,7 +755,7 @@ describe("smart routing", () => {
     expect(placed.container.firstChild).toBeNull();
     placed.unmount();
 
-    f.state.who = { ART: 0.2, mbot: 0.1 };
+    f.state.who = { ART: 0.2, mbot: 0.1, [EXPECTS_KEY]: 0.1 };
     await f.send(top("4", "just thinking aloud"));
     await vi.waitFor(() =>
       expect(action.matches({ id: hex("4") }, f.session)).toBe(true),
@@ -1063,6 +1065,11 @@ describe("smart routing", () => {
     it.each([
       ["needs no answer", { ART: 0.4, mbot: 0.12, [EXPECTS_KEY]: 0.1 }],
       ["is a near-tie", { ART: 0.24, mbot: 0.23, [EXPECTS_KEY]: 0.9 }],
+      // Live Jev's scores for "thanks" after ART's report.
+      [
+        "needs no answer, however sure the who",
+        { ART: 0.71, mbot: 0.07, [EXPECTS_KEY]: 0.11 },
+      ],
     ])("wakes no one when it %s", async (_name, who) => {
       const f = await thread([reply("2", ART, 101, OWNER)]);
       f.state.who = who;
@@ -1108,8 +1115,15 @@ describe("smart routing", () => {
     ["a lead just under 0.10", [0.216, 0.12], 0.9, undefined],
     ["a reply expected at exactly 0.50", [0.4, 0.12], 0.5, undefined],
     ["a lone agent at 0.10", [0.1], 0.9, "A"],
-    ["a top yes of exactly 0.50", [0.5, 0.45], 0.1, undefined],
-    ["a top yes over 0.50 with no reply expected", [0.51, 0.45], 0.1, "A"],
+    ["a top yes of exactly 0.50, unasked", [0.5, 0.45], undefined, undefined],
+    ["a top yes over 0.50, unasked", [0.51, 0.45], undefined, "A"],
+    [
+      "a top yes over 0.50 with no reply expected",
+      [0.51, 0.45],
+      0.1,
+      undefined,
+    ],
+    ["a unique top yes over 0.50, reply expected", [0.51, 0.45], 0.9, "A"],
   ])("picks by rule for %s", (_name, scores, expects, pick) => {
     const ranked = scores.map((p, n) => ["AB"[n] ?? "", p] as const);
     expect(pickWho(ranked, expects).pick).toBe(pick);

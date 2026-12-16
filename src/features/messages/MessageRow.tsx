@@ -181,6 +181,7 @@ import { avatarMedia, identityPicture } from "../../shared/avatar-source";
 import { useSavedThreadDraft, useThreadDraft } from "./draft-places";
 import { useMissingThreadRoot } from "./missing-thread-roots";
 import type { MediaSize } from "../relay/transport";
+import { rowProfileIds } from "../relay/membership";
 import {
   channelTyping,
   useChannelTypingSubscription,
@@ -2295,7 +2296,46 @@ export const MessageRow = memo(function AudienceMessageRow(
       )}
     </TargetOpenerProvider>
   );
-});
+}, sameRowProps);
+
+/** Hosts pass every row the profiles and agent keys of the whole list, which
+ * change whenever anyone's profile loads. A row redraws only when the people
+ * it names change, so one new author does not redraw every row. Anyone else
+ * a row looks up there (a thread's working agent) is read on its next draw. */
+function sameRowProps(
+  previous: InternalMessageRowProps,
+  next: InternalMessageRowProps,
+) {
+  const keys = Object.keys(next) as (keyof InternalMessageRowProps)[];
+  if (keys.length !== Object.keys(previous).length) return false;
+  let people: readonly string[] | undefined;
+  const named = () => (people ??= rowProfileIds(next.row));
+  return keys.every((key) => {
+    if (!Object.hasOwn(previous, key)) return false;
+    const before = previous[key];
+    const after = next[key];
+    if (Object.is(before, after)) return true;
+    if (key === "participantProfiles")
+      return (
+        !!before &&
+        !!after &&
+        named().every(
+          (id) =>
+            next.participantProfiles?.get(id) ===
+            previous.participantProfiles?.get(id),
+        )
+      );
+    if (key === "agentPubkeys")
+      return (
+        !!before &&
+        !!after &&
+        named().every(
+          (id) => next.agentPubkeys?.has(id) === previous.agentPubkeys?.has(id),
+        )
+      );
+    return false;
+  });
+}
 
 // What can hold focus in an activity entry. Its line is the first.
 const focusStops =

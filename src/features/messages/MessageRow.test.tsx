@@ -1577,6 +1577,73 @@ it("selects the opening root for a broadcast reply instead of its own row ID", (
   });
 });
 
+it("redraws a row only for the people it names when the list's profiles change", () => {
+  const recipient = "b".repeat(64);
+  const stranger = "c".repeat(64);
+  const mentioned = { ...row, content: "Hello @Mic", mentions: [recipient] };
+  const author = { name: "Author", picture: "https://example.org/author.png" };
+  // The author's picture resolves on every draw of the row.
+  const media = vi.fn(() => undefined);
+  const openLink = () => false;
+  const mic: Profile = { name: "Mic" };
+  const avery: Profile = { name: "Avery" };
+  const draw = (
+    profiles: ReadonlyMap<string, Profile>,
+    agents: ReadonlySet<string>,
+  ) => (
+    <MessageRow
+      row={mentioned}
+      profile={author}
+      participantProfiles={profiles}
+      agentPubkeys={agents}
+      media={media}
+      onOpenLink={openLink}
+      day={false}
+      retry={undefined}
+    />
+  );
+  const view = renderDom(draw(new Map([[recipient, mic]]), new Set()));
+  const draws = () => media.mock.calls.length;
+  const first = draws();
+  // Another author's profile and agent key load for the list.
+  view.rerender(
+    draw(
+      new Map([
+        [recipient, mic],
+        [stranger, avery],
+      ]),
+      new Set([stranger]),
+    ),
+  );
+  expect(draws()).toBe(first);
+  // The person this row mentions turns out to be an agent: the row redraws.
+  view.rerender(
+    draw(
+      new Map([
+        [recipient, { name: "Mic", isAgent: true }],
+        [stranger, avery],
+      ]),
+      new Set([stranger]),
+    ),
+  );
+  expect(draws()).toBeGreaterThan(first);
+  expect(
+    view.container.querySelector('[data-mention-kind="agent"]'),
+  ).not.toBeNull();
+  // Its author becomes a known agent: the row redraws too.
+  const renamed = draws();
+  view.rerender(
+    draw(
+      new Map([
+        [recipient, { name: "Mic", isAgent: true }],
+        [stranger, avery],
+      ]),
+      new Set([stranger, row.authorId]),
+    ),
+  );
+  expect(draws()).toBeGreaterThan(renamed);
+});
+
 it("renders exact identity controls only while a target can be opened", () => {
   const author = "a".repeat(64),
     recipient = "b".repeat(64);

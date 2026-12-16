@@ -9,6 +9,7 @@ import { SoloRegionCard, visibleSoloRegions } from "./SoloRegions";
 import type { ChatIcon, ChatMenu } from "../../features/conversation/service";
 import type { ContributionReader } from "../../features/conversation/contracts";
 import { SoloChatMenuItems } from "./SoloChatMenu";
+import { MoveToSubmenu } from "./MoveToSubmenu";
 import { SoloChatName } from "./SoloChatName";
 import { ChannelMembersDialog } from "./ChannelMembersDialog";
 import { ConvertToChannel } from "../../features/solo/ConvertToChannel";
@@ -88,9 +89,12 @@ import {
   pluginRowSectionKey,
   sidebarRow,
   sidebarRowMenuItems,
+  sidebarRowMenuLayout,
   sidebarRowSortModifiers,
   sidebarRowSortModes,
   sortSidebarRows,
+  type SidebarRowMenuGroup,
+  type SidebarRowMenuLayoutNode,
   type SidebarRows,
   type RegisteredSidebarRows,
 } from "../../features/channel-navigation/sidebar-rows-service";
@@ -107,18 +111,13 @@ import {
   ContextMenuRoot,
   ContextMenuTrigger,
   createMenuHandle,
-  MenuGroup,
-  MenuGroupLabel,
   MenuIcon,
   MenuItem,
   MenuPopup,
-  MenuRadioGroup,
-  MenuRadioItem,
   MenuRoot,
   MenuSubmenu,
   MenuSubmenuPopup,
   MenuSubmenuTrigger,
-  MenuSeparator,
 } from "../../shared/design-system/ui/Menu";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import { useChannelRowMenu } from "./useChannelRowMenu";
@@ -134,9 +133,6 @@ import { clientMetrics } from "../../features/developer/client-metrics";
 import {
   BellIcon,
   BellSlashIcon,
-  ChatCircleIcon,
-  FolderSimpleIcon,
-  MinusIcon,
   PlusIcon,
   XIcon,
 } from "../../shared/design-system/icons";
@@ -1601,13 +1597,27 @@ export function ChannelInventory({
     setActingOn(undefined);
   }, [current?.id]);
   const focusChannelPlacement = (channelId: string) => {
+    const key = channelSectionKey(channelId);
+    // Solo chats show here only as favorites; elsewhere Solo owns their rows.
     if (
+      key === "starred" ||
       queries.channels.list().channels.find(({ id }) => id === channelId)
         ?.channelType !== "solo"
     )
-      sidebar.toggle(channelSectionKey(channelId), true);
+      sidebar.toggle(key, true);
     setRowFocus(channelId);
   };
+  /** Keeps a moved row in its new section, past that section's filter, and
+   * focuses it until focus leaves the row or the save fails. */
+  const holdPlacement = (channelId: string, saving: Promise<unknown>) => {
+    setMoved({ channelId, key: channelSectionKey(channelId) });
+    focusChannelPlacement(channelId);
+    void saving.catch(() =>
+      setMoved((last) => (last?.channelId === channelId ? undefined : last)),
+    );
+  };
+  const placementHandoff = useRef(holdPlacement);
+  placementHandoff.current = holdPlacement;
   const moveChannel = (
     channelId: string,
     operation: () => Promise<unknown>,
@@ -1619,11 +1629,9 @@ export function ChannelInventory({
       surface.focus();
     } else {
       closeRowMenu();
-      setMoved({ channelId, key: channelSectionKey(channelId) });
-      focusChannelPlacement(channelId);
+      holdPlacement(channelId, saving);
     }
     void saving.catch(() => {
-      setMoved((last) => (last?.channelId === channelId ? undefined : last));
       // The session exposes retry even after page/menu unmount. Restore a row
       // focus lost to rollback, but never steal focus from another control.
       if (
@@ -1916,149 +1924,76 @@ export function ChannelInventory({
         </SoloChatMenuItems>,
       );
     }
-    if (preferences.starWritable && !regions.managed.has(channel.id)) {
-      const currentSectionId = sectionKey.startsWith("group:")
-        ? sectionKey.slice("group:".length)
-        : undefined;
-      const starred = sectionKey === "starred";
-      const home = sidebarHome(channel);
+    if (preferences.starWritable && !regions.managed.has(channel.id))
       actions.push(
-        <MenuSubmenu key="move-channel">
-          <MenuSubmenuTrigger>
-            <MenuIcon>
-              <FolderSimpleIcon size={14} />
-            </MenuIcon>
-            Move to…
-          </MenuSubmenuTrigger>
-          <MenuSubmenuPopup
-            aria-label={`Move ${channel.name} to workspace`}
-            // The root restores by channel identity after relocation;
-            // a nested popup must not refocus its retired trigger.
-            finalFocus={false}
-          >
-            <MenuGroup>
-              <MenuGroupLabel>Move to…</MenuGroupLabel>
-            </MenuGroup>
-            <MenuRadioGroup
-              value={
-                starred
-                  ? "starred"
-                  : currentSectionId
-                    ? `group:${currentSectionId}`
-                    : home
-              }
-              onValueChange={(destination) => {
-                if (destination === "starred")
-                  void setChannelStar(channel.id, !starred, surface);
-                else {
-                  const groupId = destination.startsWith("group:")
-                    ? destination.slice("group:".length)
-                    : undefined;
-                  void assignGroup(
-                    channel.id,
-                    groupId === currentSectionId ? undefined : groupId,
-                    surface,
-                  );
-                }
-              }}
-            >
-              <MenuRadioItem value="starred" closeOnClick={false}>
-                <MenuIcon>★</MenuIcon>
-                Favorites
-              </MenuRadioItem>
-              {preferences.data?.sections.map((group) => (
-                <MenuRadioItem
-                  key={group.id}
-                  disabled={!placementWritable}
-                  value={`group:${group.id}`}
-                  closeOnClick={false}
-                >
-                  <MenuIcon>
-                    {group.icon ? (
-                      <SidebarGroupIcon icon={group.icon} session={queries} />
-                    ) : (
-                      <FolderSimpleIcon size={14} />
-                    )}
-                  </MenuIcon>
-                  {group.name}
-                </MenuRadioItem>
-              ))}
-              <MenuRadioItem
-                value={home}
-                closeOnClick={false}
-                disabled={!placementWritable}
-              >
-                <MenuIcon>
-                  <ChatCircleIcon size={14} />
-                </MenuIcon>
-                {sections.find((section) => section.key === home)?.title ??
-                  "Unfiled"}
-              </MenuRadioItem>
-            </MenuRadioGroup>
-            <MenuSeparator />
-            <MenuItem
-              disabled={!preferences.sectionCreationWritable}
-              onClick={() => {
-                if (surface) {
-                  surface.close(() => false);
-                  requestAnimationFrame(() => {
-                    if (
-                      mounted.current &&
-                      !surface.signal?.aborted &&
-                      queries.sidebarPreferences.sectionCreationWritable &&
-                      relay.snapshot().session === queries
-                    )
-                      setCreatingFor({ channel, surface });
-                  });
-                } else pendingCreate.current = channel;
-              }}
-            >
-              <MenuIcon>
-                <PlusIcon size={14} />
-              </MenuIcon>
-              Create new…
-            </MenuItem>
-            {(starred || currentSectionId) && (
-              <MenuItem
-                closeOnClick={false}
-                disabled={!starred && !placementWritable}
-                onClick={() => {
-                  if (starred) void setChannelStar(channel.id, false, surface);
-                  else void assignGroup(channel.id, undefined, surface);
-                }}
-              >
-                <MenuIcon>
-                  <MinusIcon size={14} />
-                </MenuIcon>
-                Remove from{" "}
-                {sections.find((section) => section.key === sectionKey)?.title}
-              </MenuItem>
-            )}
-          </MenuSubmenuPopup>
-        </MenuSubmenu>,
+        <MoveToSubmenu
+          key="move-channel"
+          session={queries}
+          channelId={channel.id}
+          channelName={channel.name}
+          // The root restores by channel identity after relocation;
+          // a nested popup must not refocus its retired trigger.
+          finalFocus={false}
+          closeOnClick={false}
+          onStar={(starred) =>
+            void setChannelStar(channel.id, starred, surface)
+          }
+          onAssign={(sectionId) =>
+            void assignGroup(channel.id, sectionId, surface)
+          }
+          onCreate={() => {
+            if (surface) {
+              surface.close(() => false);
+              requestAnimationFrame(() => {
+                if (
+                  mounted.current &&
+                  !surface.signal?.aborted &&
+                  queries.sidebarPreferences.sectionCreationWritable &&
+                  relay.snapshot().session === queries
+                )
+                  setCreatingFor({ channel, surface });
+              });
+            } else pendingCreate.current = channel;
+          }}
+        />,
       );
-    }
     const muteable =
       queries.sidebarPreferences.muteWritable && !!preferences.data;
     const readable = queries.unread.sync().capability === "frontier-sync";
+    const entries: (
+      | {
+          group?: readonly SidebarRowMenuGroup[] | undefined;
+          icon: ReactNode;
+          item: ReactNode;
+        }
+      | {
+          group?: readonly SidebarRowMenuGroup[] | undefined;
+          pluginKey: string;
+          icon: ReactNode;
+          item: ReactNode;
+        }
+    )[] = [];
     if (muteable && mute) {
       const intent = mute.intents.get(channel.id);
       const muted = intent?.pending
         ? intent.muted
         : (preferences.data?.muted.includes(channel.id) ?? false);
-      actions.push(
-        <MenuItem
-          key="mute"
-          closeOnClick={false}
-          disabled={surface?.pending ?? readWrite?.pending ?? false}
-          onClick={() => changeMute(channel.id, channel.name, !muted, surface)}
-        >
-          <MenuIcon>
-            {muted ? <BellIcon size={14} /> : <BellSlashIcon size={14} />}
-          </MenuIcon>
-          {muted ? "Unmute" : "Mute"}
-        </MenuItem>,
-      );
+      entries.push({
+        group: [{ id: "notifications", label: "Notifications" }],
+        icon: <BellIcon size={14} />,
+        item: (
+          <MenuItem
+            key="mute"
+            disabled={surface?.pending ?? readWrite?.pending ?? false}
+            onClick={() => mute.change(channel.id, channel.name, !muted)}
+          >
+            <MenuIcon>
+              {muted ? <BellIcon size={14} /> : <BellSlashIcon size={14} />}
+            </MenuIcon>
+            {muted ? "Unmute" : "Mute"}
+          </MenuItem>
+        ),
+      });
     }
     for (const item of sidebarRowMenuItems(
       rowContributions,
@@ -2069,30 +2004,72 @@ export function ChannelInventory({
           queries.unread.snapshot({ kind: "channel", channelId: channel.id }),
         channel.id === shownSelected,
       ),
-    ))
-      actions.push(
-        <ContributionBoundary
-          key={item.key}
-          fallback={null}
-          resetIdentity={rowContributions}
-        >
-          <MenuItem
-            disabled={surface?.pending ?? readWrite?.pending ?? false}
-            onClick={() => {
-              try {
-                void Promise.resolve(item.onSelect()).catch((error) =>
-                  console.error(`Row menu item failed: ${item.key}`, error),
-                );
-              } catch (error) {
-                console.error(`Row menu item failed: ${item.key}`, error);
-              }
-            }}
+    )) {
+      entries.push({
+        group: item.group,
+        pluginKey: item.key,
+        icon: item.icon,
+        item: (
+          <ContributionBoundary
+            key={item.key}
+            fallback={null}
+            resetIdentity={rowContributions}
           >
-            <MenuIcon>{item.icon}</MenuIcon>
-            {item.label}
-          </MenuItem>
-        </ContributionBoundary>,
-      );
+            <MenuItem
+              disabled={surface?.pending ?? readWrite?.pending ?? false}
+              onClick={() => {
+                try {
+                  void Promise.resolve(item.onSelect()).catch((error) =>
+                    console.error(`Row menu item failed: ${item.key}`, error),
+                  );
+                } catch (error) {
+                  console.error(`Row menu item failed: ${item.key}`, error);
+                }
+              }}
+            >
+              <MenuIcon>{item.icon}</MenuIcon>
+              {item.label}
+            </MenuItem>
+          </ContributionBoundary>
+        ),
+      });
+    }
+    const renderLayoutNodes = (
+      nodes: readonly SidebarRowMenuLayoutNode<(typeof entries)[number]>[],
+    ): ReactNode[] =>
+      nodes.map((node) => {
+        if (node.kind === "item") return node.item.item;
+        const trigger = node.members.reduceRight<ReactNode>(
+          (fallback, entry) => {
+            const button = (
+              <MenuSubmenuTrigger>
+                <MenuIcon>{entry.icon}</MenuIcon>
+                {node.label}
+              </MenuSubmenuTrigger>
+            );
+            if (!("pluginKey" in entry)) return button;
+            return (
+              <ContributionBoundary
+                key={entry.pluginKey}
+                resetIdentity={rowContributions}
+                fallback={fallback}
+              >
+                {button}
+              </ContributionBoundary>
+            );
+          },
+          null,
+        );
+        return (
+          <MenuSubmenu key={`group:${node.pathKey}`}>
+            {trigger}
+            <MenuSubmenuPopup aria-label={`${node.label} for ${channel.name}`}>
+              {renderLayoutNodes(node.children)}
+            </MenuSubmenuPopup>
+          </MenuSubmenu>
+        );
+      });
+    actions.push(...renderLayoutNodes(sidebarRowMenuLayout(entries)));
     if (readable)
       actions.push(
         <ChannelReadMenuItem
@@ -2323,6 +2300,8 @@ export function ChannelInventory({
         if (currentRowMenu.current) recoveryFocus.current = channelId;
         setRowFocus(channelId);
       },
+      focusPlacement: (channelId: string, saving: Promise<unknown>) =>
+        placementHandoff.current(channelId, saving),
       closeMenu: closeRowMenu,
     };
     muteRecovery.current = callbacks;
@@ -2455,22 +2434,6 @@ export function ChannelInventory({
       setRowFocus(channelId);
       closeRowMenu();
     });
-  const changeMute = (
-    channelId: string,
-    name: string,
-    muted: boolean,
-    surface?: ChannelMenuSurface,
-  ) => {
-    if (!mute) return;
-    mute.change(channelId, name, muted);
-    if (surface) {
-      surface.close();
-      surface.focus();
-    } else {
-      setRowFocus(channelId);
-      closeRowMenu();
-    }
-  };
   // Publish presentation callbacks, not a second mutation owner. Header renders
   // these elements under its own MenuRoot; a portal here would lose that context.
   const menuActions = handoff?.menuActions;

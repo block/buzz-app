@@ -20,14 +20,6 @@ function sheetFull(sheet: HTMLElement) {
     sheet.scrollHeight - sheet.clientHeight,
   );
 }
-/** How far a trailing sheet has grown its card past the rest height. */
-function sheetGrowth(sheet: HTMLElement | null) {
-  const spacer = sheet?.firstElementChild;
-  return sheet && spacer
-    ? Math.min(sheet.scrollTop, spacer.getBoundingClientRect().height)
-    : 0;
-}
-
 /**
  * A workspace's trailing card over the end of a history scroller. The card
  * scrolls in its own sheet: at scrollTop 0 it shows its rest height, and
@@ -48,17 +40,34 @@ export function useTrailingSheet(
   // takes over.
   const sheetTarget = useRef<number>(undefined);
   const sheetPointer = useRef("");
+  // A new sheet starts at rest. Remember the sheet that moved off its top.
+  const scrolledSheet = useRef<HTMLElement | null>(null);
   const [expanded, setExpanded] = useState(false);
   const hasTrailing = !!trailing;
   const restHeight = trailing?.restHeight;
   // Jump to latest stays above the card's visible top.
-  const placeJumpToLatest = useCallback(() => {
-    if (restHeight !== undefined)
-      scroller.current?.style.setProperty(
+  const placeJumpToLatest = useCallback(
+    (scrollTop?: number) => {
+      const history = scroller.current;
+      if (restHeight === undefined || !history) return;
+      const panel = sheet.current;
+      const top =
+        scrollTop ??
+        (panel && scrolledSheet.current === panel ? panel.scrollTop : 0);
+      const growth =
+        top > 0
+          ? Math.min(
+              top,
+              panel?.firstElementChild?.getBoundingClientRect().height ?? 0,
+            )
+          : 0;
+      history.style.setProperty(
         "--timeline-trailing-rest",
-        `${restHeight + sheetGrowth(sheet.current)}px`,
+        `${restHeight + growth}px`,
       );
-  }, [restHeight, scroller]);
+    },
+    [restHeight, scroller],
+  );
   // A new rest height moves the card's top over other rows; reading measures
   // again, as neither layer scrolls.
   const reveal = useRef(onReveal);
@@ -72,7 +81,11 @@ export function useTrailingSheet(
       shownRest.current = restHeight;
       reveal.current();
     }
-    if (restHeight === undefined || !element) return;
+    if (restHeight === undefined) {
+      scrolledSheet.current = null;
+      return;
+    }
+    if (!element) return;
     placeJumpToLatest();
     return () => {
       element.style.removeProperty("--timeline-trailing-rest");
@@ -133,11 +146,14 @@ export function useTrailingSheet(
       "(prefers-reduced-motion: reduce)",
     ).matches;
     sheetTarget.current = reduced ? undefined : top;
+    // An instant scroll can move the sheet before its scroll event runs.
+    if (top > 0) scrolledSheet.current = element;
     element.scrollTo({ top, behavior: reduced ? "instant" : "smooth" });
   }, []);
   // Jump to latest and a send return the card to its rest height.
   const rest = useCallback(() => {
     sheetTarget.current = undefined;
+    scrolledSheet.current = null;
     if (sheet.current) sheet.current.scrollTop = 0;
     setExpanded(false);
   }, []);
@@ -215,9 +231,10 @@ export function useTrailingSheet(
       }
       onTouchStart={() => (sheetTarget.current = undefined)}
       onScroll={(event) => {
-        placeJumpToLatest();
-        onReveal();
         const top = event.currentTarget.scrollTop;
+        scrolledSheet.current = top > 0 ? event.currentTarget : null;
+        placeJumpToLatest(top);
+        onReveal();
         const target = sheetTarget.current;
         if (target !== undefined) {
           if (Math.abs(top - target) >= 1) return;

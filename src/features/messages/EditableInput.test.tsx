@@ -8,7 +8,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { createRef, useState } from "react";
+import { createRef, type RefObject, useState } from "react";
 import {
   afterEach,
   beforeEach,
@@ -105,11 +105,15 @@ function mount(
   let draft: MentionDraft = mentionDraft(initial);
   let formats: readonly ComposerFormat[] = [];
   const text = draft.text;
-  function Editor() {
+  function Editor({
+    inputRef,
+  }: {
+    inputRef: RefObject<ComposerInputElement | null>;
+  }) {
     const [value, setValue] = useState(draft);
     return (
       <EditableInput
-        ref={ref}
+        ref={inputRef}
         draft={value}
         value={value.text}
         disabled={false}
@@ -144,7 +148,7 @@ function mount(
       />
     );
   }
-  render(<Editor />, { reactStrictMode: true });
+  const rendered = render(<Editor inputRef={ref} />, { reactStrictMode: true });
   const input = ref.current;
   if (!input) throw new Error("Editor did not mount");
   act(() => {
@@ -159,6 +163,12 @@ function mount(
   });
   return {
     input,
+    unmount: rendered.unmount,
+    replaceInputRef() {
+      const next = createRef<ComposerInputElement>();
+      rendered.rerender(<Editor inputRef={next} />);
+      return next.current;
+    },
     user: userEvent.setup(),
     markdown: () => composerMarkdown(draft),
     draft: () => draft,
@@ -4057,6 +4067,47 @@ it("holds a settle that lands during a composition until the composition ends", 
   expect(h.draft().recipients).toEqual([{ ...example, start: 3, end: 17 }]);
   expect(pendingChip(h)).toBeNull();
 });
+it("rejects pending edits when it releases a focused editor", async () => {
+  const h = mount("@example");
+  let id = "";
+  act(() => {
+    id = h.input.insertPendingMention("example", { start: 0, end: 8 }) || "";
+  });
+  expect(id).toBeTruthy();
+  fireEvent.compositionStart(h.input);
+  const held = h.input.settlePendingMention(id, example);
+  expect(held).toBeInstanceOf(Promise);
+  h.unmount();
+  expect(h.input).not.toBeInTheDocument();
+  expect(h.input).toHaveAttribute("contenteditable", "true");
+  expect(h.input.settlePendingMention(id, example)).toBe(false);
+  await expect(held).resolves.toBe(false);
+  expect(h.input).not.toHaveAttribute("contenteditable");
+  expect(h.draft().recipients).toEqual([]);
+});
+
+it("keeps the replacement editor editable when it reuses the same node", async () => {
+  const h = mount("@example");
+  let id = "";
+  act(() => {
+    id = h.input.insertPendingMention("example", { start: 0, end: 8 }) || "";
+  });
+  expect(id).toBeTruthy();
+  fireEvent.compositionStart(h.input);
+  const held = h.input.settlePendingMention(id, example);
+  expect(held).toBeInstanceOf(Promise);
+  const replacement = h.replaceInputRef();
+  expect(replacement).toBe(h.input);
+  await expect(held).resolves.toBe(false);
+  act(() => expect(h.input.settlePendingMention(id, example)).toBe(true));
+  act(() => {
+    h.input.focus();
+    h.input.setSelectionRange(h.input.value.length, h.input.value.length);
+  });
+  await h.user.type(h.input, "still here", { skipClick: true });
+  expect(h.input).toHaveValue("@Example Agent still here");
+});
+
 it("applies a held settle after the composition's final text has been read", async () => {
   const h = mount("hi @example");
   let id = "";

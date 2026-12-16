@@ -192,10 +192,21 @@ test.describe("Inline", () => {
     ).toBeVisible();
     await expect(sheet(page)).toHaveCount(0);
     // Opening another thread replaces the inline one; Escape closes it.
-    await clickRow(page, viewThread(page, roots(app)[1]));
+    const second = roots(app)[1];
+    await clickRow(page, viewThread(page, second));
     await expect(sheet(page).getByText("Unread reply 1")).toBeVisible();
+    await expect(reply(sheet(page))).toBeFocused();
+    await page.keyboard.type("Draft before closing");
     await page.keyboard.press("Escape");
     await expect(sheet(page)).toHaveCount(0);
+    await clickRow(page, viewThread(page, second));
+    await expect(reply(sheet(page))).toBeFocused();
+    await expect(reply(sheet(page))).toHaveText("Draft before closing");
+    await page.keyboard.press("End");
+    await page.keyboard.type(" and after reopening");
+    await expect(reply(sheet(page))).toHaveText(
+      "Draft before closing and after reopening",
+    );
   });
 
   test("the conversation's jump control hides under the sheet, not the sheet's own", async ({

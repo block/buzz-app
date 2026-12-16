@@ -202,17 +202,14 @@ for (const [working, query, row] of [
       await expect
         .poll(
           async () => {
-            const [avatar, byline, bubble, agentAvatar, agentByline, pill] =
-              await Promise.all(
-                [
-                  comment.locator("[data-avatar-shape]").first(),
-                  comment.locator('[class*="byline"]').first(),
-                  comment.locator('[class*="messageBubble"]').first(),
-                  indicator.locator("[data-avatar-shape]").first(),
-                  indicator.locator('[class*="byline"]').first(),
-                  indicator.locator('[class*="messageBubble"]').first(),
-                ].map((part) => part.boundingBox()),
-              );
+            const [avatar, bubble, agentAvatar, pill] = await Promise.all(
+              [
+                comment.locator("[data-avatar-shape]").first(),
+                comment.locator('[class*="messageBubble"]').first(),
+                indicator.locator("[data-avatar-shape]").first(),
+                indicator.locator('[class*="messageBubble"]').first(),
+              ].map((part) => part.boundingBox()),
+            );
             return {
               size: [agentAvatar.width, agentAvatar.height],
               column: agentAvatar.x - avatar.x,
@@ -224,16 +221,14 @@ for (const [working, query, row] of [
                 agentAvatar.x + agentAvatar.width <= pill.x ||
                 agentAvatar.y + agentAvatar.height <= pill.y ||
                 agentAvatar.y >= pill.y + pill.height,
-              // Bubbles top-align the avatar beside the byline; a flat list
-              // centres the avatar on the first line's top edge.
               block:
                 density === "compact"
                   ? agentAvatar.y + agentAvatar.height / 2 - pill.y
-                  : agentAvatar.y - agentByline.y,
+                  : agentAvatar.y - pill.y,
               commentBlock:
                 density === "compact"
                   ? avatar.y + avatar.height / 2 - bubble.y
-                  : avatar.y - byline.y,
+                  : avatar.y - bubble.y,
             };
           },
           { message: density },

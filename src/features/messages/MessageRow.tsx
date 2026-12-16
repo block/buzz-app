@@ -1860,7 +1860,6 @@ function MessageRowContent({
       </div>
     )
   );
-  const hasBubble = bodyShown && !row.huddle && !shownRow;
   const message = (
     <div
       data-message-id={renderMessage ? undefined : row.id}
@@ -1889,15 +1888,8 @@ function MessageRowContent({
           {!renderMessage && overlays}
           <div
             className={styles.messageContent}
-            data-bubble={hasBubble || undefined}
-            data-agent-bubble={
-              (agentAuthor &&
-                hasBubble &&
-                !unboxed &&
-                !flat &&
-                !stackPrevious &&
-                !renderMessage) ||
-              undefined
+            data-bubble={
+              (!attachmentOnly && !row.huddle && !shownRow) || undefined
             }
           >
             {/* A live append must not remove the reader's current focus target. */}

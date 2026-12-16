@@ -2090,3 +2090,50 @@ it("stops reading a handoff that reported failure once another copy holds the ag
     await f.ctx.fiber.dispose();
   }
 });
+
+it("lets the agent go while a handoff that reported failure can't be read, and reads it no more", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  let unreadable = true;
+  let reads = 0;
+  let writes = 0;
+  let committed = false;
+  const { files, storage } = disk(async (value) => {
+    if (committed) writes++;
+    if (!committed && value?.includes('"delivery":"handing-off"')) {
+      committed = true;
+      files.set(record, value);
+      throw new Error("could not remove the old file");
+    }
+  });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const f = await setup({
+    identities: [echo],
+    storage: reading(storage, () => {
+      if (!committed) return;
+      reads++;
+      if (unreadable) throw new Error("record unreadable");
+    }),
+  });
+  try {
+    await f.service.save(bot, {
+      attentionEnabled: true,
+      attention: { "watch/tick": { ...timer, max_occurrences: 1 } },
+    });
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(reads).toBeGreaterThan(0);
+    const before = reads;
+    f.connect(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(f.native.release).toHaveBeenCalledWith(bot);
+    unreadable = false;
+    await vi.advanceTimersByTimeAsync(400_000);
+    expect(reads).toBe(before);
+    expect(writes).toBe(0);
+    expect(f.run).not.toHaveBeenCalled();
+  } finally {
+    warn.mockRestore();
+    error.mockRestore();
+    await f.ctx.fiber.dispose();
+  }
+});

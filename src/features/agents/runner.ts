@@ -3929,7 +3929,14 @@ export class AgentRunners {
     handoff: { due: TimerState; next: TimerState },
     waiting: () => void,
   ): Promise<AgentRecord | undefined> {
+    const { signal } = runner.controller;
     for (let delay = 5; ; delay = Math.min(300, delay * 2)) {
+      if (
+        this.runners.get(runner.key) !== runner ||
+        signal.aborted ||
+        !this.mayWrite(key, custody, true)
+      )
+        return undefined;
       try {
         return await this.host.ownHandoffSaved?.(
           key,
@@ -3940,13 +3947,6 @@ export class AgentRunners {
       } catch (error) {
         console.warn("Reminder handoff was not read", error);
       }
-      const { signal } = runner.controller;
-      if (
-        this.runners.get(runner.key) !== runner ||
-        signal.aborted ||
-        !this.mayWrite(key, custody, true)
-      )
-        return undefined;
       waiting();
       await new Promise<void>((resolve) => {
         const done = () => {

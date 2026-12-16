@@ -219,8 +219,21 @@ export function TimerScheduleDialog({
   const before = describe(timer, now, saved, paused).title;
   const next =
     value && result?.state && describe(value, now, result.state, paused);
+  // `watch_rearm` accepts times past what Date can hold, which cannot be
+  // formatted, as `describe()` allows.
   const when = (at: number) =>
-    formatItemTimestamp(at, { withTime: true, nowSeconds: now });
+    Number.isNaN(new Date(at * 1000).getTime())
+      ? undefined
+      : formatItemTimestamp(at, { withTime: true, nowSeconds: now });
+  // A run due at or after the stop time never starts, as the runner rules.
+  const stopsFirst = (state: TimerState) =>
+    value?.expires_at != null && state.nextDue >= value.expires_at;
+  const runAt = (state: TimerState | false | undefined) =>
+    !state
+      ? undefined
+      : stopsFirst(state)
+        ? "Stops before then"
+        : (when(state.nextDue) ?? "Date out of range");
   // Only an interval kept as an interval can keep its next run: a new
   // schedule always moves it to the schedule's next time.
   const canRearm =
@@ -233,14 +246,18 @@ export function TimerScheduleDialog({
     canRearm &&
     value &&
     after(agent, slug, { ...value, armed_at: now }, now).state;
+  // The run state saving gives, while the timer would still run.
+  const runs =
+    timer.enabled && !paused && !next?.spent ? result?.state : undefined;
+  const movedTo =
+    runs && runs.nextDue !== current.nextDue ? when(runs.nextDue) : undefined;
+  // Never promise a run the stop time prevents.
   const moved =
-    timer.enabled &&
-    !paused &&
-    !next?.spent &&
-    result?.state &&
-    result.state.nextDue !== current.nextDue
-      ? `Saving moves the next run to ${when(result.state.nextDue)}.`
-      : undefined;
+    runs && stopsFirst(runs)
+      ? "It stops before its next run would start, so it won't run again."
+      : movedTo
+        ? `Saving moves the next run to ${movedTo}.`
+        : undefined;
   const submit = () => {
     setTried(true);
     if (!value || result?.error) return;
@@ -359,12 +376,12 @@ export function TimerScheduleDialog({
               <Radio
                 value="keep"
                 label="Keep the next run"
-                description={keep ? when(keep.nextDue) : undefined}
+                description={runAt(keep)}
               />
               <Radio
                 value="now"
                 label="Count from now"
-                description={fresh ? when(fresh.nextDue) : undefined}
+                description={runAt(fresh)}
               />
             </RadioGroup>
           </Field>

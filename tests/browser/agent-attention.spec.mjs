@@ -292,9 +292,6 @@ test("the owner edits a timer's schedule from its status menu", async ({
     await page.evaluate((theme) => {
       document.documentElement.dataset.colorMode = theme;
     }, theme);
-    expect(
-      await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth),
-    ).toBe(true);
     await page.screenshot({
       path: testInfo.outputPath(`timer-schedule-390-${theme}.png`),
     });

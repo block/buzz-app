@@ -92,8 +92,9 @@ import { PanelSubview } from "../panels/PanelSubview";
 import { AgentSaveButton } from "./AgentSaveButton";
 import { useOpenTranscript } from "./OpenedConversation";
 import { TranscriptPanel } from "./TranscriptPanel";
-import { isBundledOwner } from "../../plugins/provenance";
+import { isBundledOwner, isIssuedOwner } from "../../plugins/provenance";
 import { pluginInstalled } from "../../plugins/installation-status";
+import { pluginCallerLive } from "../../plugins/status";
 import {
   awaitRecommendation,
   candidatesFor,
@@ -169,7 +170,10 @@ import {
 import { pluginSection } from "../agent-harness/sections";
 import type { SectionChoices } from "../agent-harness/sections/choices";
 import { placeOf, replacedBy } from "../agent-harness/sections/compose";
-import type { InstructionSources } from "../agent-harness/instruction-blocks";
+import {
+  type InstructionSources,
+  readInstructionBlocks,
+} from "../agent-harness/instruction-blocks";
 import { worksElsewhere } from "../agent-harness/project";
 import { ownerChoices } from "./prompt-sections";
 // Agents: agents that are plugins from the start. A plugin registers an agent
@@ -238,6 +242,7 @@ import {
 } from "../relay/events";
 import { relayPartition } from "../relay/partition";
 import { threadReference } from "../relay/thread-reference";
+import { reactionTarget } from "../relay/reaction-target";
 import { agentSender as classedAsAgent } from "../relay/quiet-agents";
 import {
   type ModelRouter,
@@ -349,6 +354,8 @@ import type {
   AgentCommunities,
   AgentCreationRequest,
   AgentInstructions,
+  AgentInstructionBlock,
+  AgentInstructionBlocks,
   AgentReadout,
   Agents,
   AgentsSnapshot,
@@ -4347,46 +4354,69 @@ export class AgentsService extends Service implements Agents {
         channels?.get?.(channelId))
       : undefined;
     const parent = threadReference(event)?.parentId ?? null;
-    let found: RelayEvent | undefined;
-    const native = this.native;
-    if (parent && native)
-      try {
-        // Bounded: classified events release in order, so a stuck lookup
-        // would hold back every later one.
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        [found] = await Promise.race([
-          native.query(agent, [{ ids: [parent], limit: 1 }]),
-          new Promise<never>((_, reject) => {
-            timer = setTimeout(
-              () => reject(new Error("The parent lookup timed out")),
-              PARENT_LOOKUP_MS,
-            );
-          }),
-        ]).finally(() => clearTimeout(timer));
-      } catch {
-        // The parent stays unknown; the classifier still runs.
-      }
+    const reaction = event.kind === 7 ? reactionTarget(event) : undefined;
+    const [found, reacted] = await Promise.all([
+      parent ? this.lookup(agent, parent) : undefined,
+      reaction ? this.lookup(agent, reaction) : undefined,
+    ]);
+    const quote = (post: RelayEvent | undefined) =>
+      post
+        ? {
+            author: {
+              role:
+                post.pubkey === agent.pubkey
+                  ? ("self" as const)
+                  : post.pubkey === agent.owner
+                    ? ("owner" as const)
+                    : ("other" as const),
+              name: this.displayName(agent, post.pubkey),
+            },
+            content: excerpt(post.content),
+          }
+        : null;
     return {
       channel: { name: summary?.name ?? null },
-      thread: {
-        is_reply: !!parent,
-        parent: found
-          ? {
-              author: {
-                role:
-                  found.pubkey === agent.pubkey
-                    ? "self"
-                    : found.pubkey === agent.owner
-                      ? "owner"
-                      : "other",
-                name: this.displayName(agent, found.pubkey),
-              },
-              content: excerpt(found.content),
-            }
-          : null,
-      },
+      thread: { is_reply: !!parent, parent: quote(found) },
+      // Only a post in the event's own channel, so no other channel leaks in.
+      ...(reaction
+        ? {
+            reacted_to: quote(
+              reacted?.tags.find((tag) => tag[0] === "h")?.[1] === channelId
+                ? reacted
+                : undefined,
+            ),
+          }
+        : {}),
       mentions: mentionFacts(event.tags, agent.pubkey, agent.owner),
     };
+  }
+  /** One event by id from the agent's relay, or undefined. Bounded:
+   * classified events release in order, so a stuck lookup would hold back
+   * every later one. */
+  private async lookup(
+    agent: Agent,
+    id: string,
+  ): Promise<RelayEvent | undefined> {
+    const native = this.native;
+    if (!native) return undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const [found] = await Promise.race([
+        native.query(agent, [{ ids: [id], limit: 1 }]),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error("The event lookup timed out")),
+            PARENT_LOOKUP_MS,
+          );
+        }),
+      ]);
+      return found;
+    } catch {
+      // It stays unknown; the classifier still runs.
+      return undefined;
+    } finally {
+      clearTimeout(timer);
+    }
   }
   private displayName(agent: Agent, pubkey: string) {
     return (
@@ -5598,15 +5628,101 @@ export class AgentsService extends Service implements Agents {
       ? teamPrompt(this.allTeams(), this.teammates(origin), member.pubkey)
       : "";
   }
-  /** Internal, for the composer's instructions control, and not part of the
-   * plugin API: what the owner's agent `pubkey` reads to build its next turn
-   * in `place`, read from the sources its harness reads. "remote" when it
-   * runs elsewhere, where its prompt is put together; undefined when it is
-   * not the owner's agent or is not ready here. */
+  /** Whether the caller may read agents' instruction blocks: a plugin whose
+   * manifest declares `host.agentInstructionReads`, on the owner the runtime
+   * issued it. A scope without an owner is refused too, since any plugin can
+   * extend its context to drop its own; no host code reads these. A handle
+   * kept after its plugin stopped or reloaded reads nothing. */
+  private readsInstructions() {
+    const owner = this.ctx.pluginOwner;
+    return (
+      isIssuedOwner(owner) &&
+      owner?.agentInstructionReads === true &&
+      pluginCallerLive(this.ctx)
+    );
+  }
+  private refuseInstructionReads() {
+    if (!this.readsInstructions())
+      throw new Error(
+        "Declare host.agentInstructionReads in the plugin manifest to read agent instructions",
+      );
+  }
+  readonly instructionReads = true as const;
+  async instructionBlocks(
+    pubkey: string,
+    place: Readonly<{ channelId: string; root?: string }>,
+  ): Promise<AgentInstructionBlocks | undefined> {
+    this.refuseInstructionReads();
+    const sources = this.instructionSources(pubkey, {
+      channelId: place.channelId,
+      ...(place.root && { root: place.root }),
+    });
+    if (!sources) return undefined;
+    if (sources === "remote") return { place: "elsewhere" };
+    const ctx = this.ctx;
+    const read = await readInstructionBlocks(sources);
+    // A plugin that stopped while the Canvas and memory were read gets none.
+    if (!pluginCallerLive(ctx)) return undefined;
+    const status = this.ctx.pluginStatus as Context["pluginStatus"] | undefined;
+    const plugin = (id: string) => ({ id, name: status?.name?.(id) ?? id });
+    const managing = read.base.plugin;
+    return {
+      place: "here",
+      blocks: read.blocks.map(
+        (block): AgentInstructionBlock =>
+          block.kind === "plugin" || block.kind === "conversation"
+            ? { ...block, plugin: plugin(block.plugin) }
+            : block,
+      ),
+      solo: read.solo,
+      canvasKnown: read.canvasKnown,
+      memory: read.memory,
+      base: {
+        owner: read.base.owner,
+        ...(managing && {
+          plugin: { ...plugin(managing.id), sections: managing.sections },
+        }),
+        text: read.composeBase(),
+      },
+    };
+  }
+  subscribeInstructions(listener: () => void) {
+    this.refuseInstructionReads();
+    const ctx = this.ctx;
+    const status = ctx.pluginStatus as Context["pluginStatus"] | undefined;
+    // A plugin's failure must not fail the change that notified it, such as
+    // a team save or another plugin starting.
+    const notify = () => {
+      if (!pluginCallerLive(ctx)) return;
+      try {
+        listener();
+      } catch (error) {
+        console.error("Agent instructions listener failed", error);
+      }
+    };
+    // Plugin instructions change with plugin activation, not agent state.
+    // The plugin's scope ends both when the plugin stops.
+    const stop = ctx.effect(() => {
+      const stopAgents = this.subscribe(notify);
+      const stopPlugins = status?.subscribe(notify);
+      return () => {
+        stopAgents();
+        stopPlugins?.();
+      };
+    });
+    return () => void stop();
+  }
+  /** Internal, the reader behind `instructionBlocks`: what the owner's agent
+   * `pubkey` reads to build its next turn in `place`, read from the sources
+   * its harness reads. "remote" when it runs elsewhere, where its prompt is
+   * put together; undefined when it is not the owner's agent, is not ready
+   * here, or the caller lacks `host.agentInstructionReads`. Plugins read
+   * `instructionBlocks` instead. */
   instructionSources(
     pubkey: string,
     place: SessionPlace,
   ): InstructionSources | "remote" | undefined {
+    if (!this.readsInstructions()) return undefined;
     const listed = this.find(pubkey);
     if (!listed) return undefined;
     // Hosted and elsewhere agents build their turns where they run.

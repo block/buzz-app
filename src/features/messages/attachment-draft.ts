@@ -87,7 +87,8 @@ export function transferAttachmentDraft(
 const drafts = new WeakMap<ComposerSession, Map<string, AttachmentDraft>>();
 
 /** Drafts holding a file that would not survive an app restart: one not yet
- * uploaded, or any file in a draft that is not saved. */
+ * uploaded, any file in a draft that is not saved, or files whose save
+ * failed. */
 const unsaved = new Set<AttachmentDraft>();
 
 /** Whether any composer, in any session, holds a file only in memory. */
@@ -180,24 +181,30 @@ export function attachmentDraft(
     items.flatMap((item) => (item.uploaded ? [item.uploaded] : []));
   // Save only this store's changes, so a stale window cannot rewrite a clear.
   let savedFiles = JSON.stringify(uploadedFiles());
+  /** Whether storage holds `savedFiles`; a failed write leaves them only here. */
+  let persisted = true;
   const save = () => {
     if (!saved) return;
     const files = uploadedFiles();
     const revision = JSON.stringify(files);
     if (revision === savedFiles) return;
     savedFiles = revision;
+    persisted = !files.length;
     try {
-      if (files.length) writeView(...saved, files);
+      if (files.length) persisted = writeView(...saved, files);
       else clearView(...saved);
     } catch {
       /* Storage unavailable; the files remain in this tab. */
     }
   };
+  /** Whether a restart now would lose a file this draft holds. */
+  const atRisk = () =>
+    !persisted || items.some((item) => !saved || !item.uploaded);
   let count = items.length;
   const emit = () => {
     for (const listener of listeners) listener();
     save();
-    if (items.some((item) => !saved || !item.uploaded)) unsaved.add(store);
+    if (atRisk()) unsaved.add(store);
     else unsaved.delete(store);
     if (items.length === count) return;
     count = items.length;

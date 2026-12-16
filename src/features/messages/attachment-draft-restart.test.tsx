@@ -72,6 +72,28 @@ it("counts a file the restart would lose until it is uploaded to a saved draft",
   act(() => draft.clear());
 });
 
+it("keeps counting an uploaded file whose save to storage failed", async () => {
+  const { session, uploads } = relay();
+  const draft = attachmentDraft(session, "full", "one", false, [
+    "restart",
+    "draft:full:files",
+  ]);
+  const unsubscribe = draft.subscribe(() => {});
+  act(() => void draft.add([note()]));
+  await waitFor(() => expect(uploads).toHaveLength(1));
+  const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new DOMException("quota", "QuotaExceededError");
+  });
+  await act(async () => uploads[0]?.resolve(descriptor));
+  full.mockRestore();
+  expect(draft.snapshot()[0]?.status).toBe("ready");
+  expect(hasUnsavedAttachment()).toBe(true);
+
+  act(() => draft.clear());
+  expect(hasUnsavedAttachment()).toBe(false);
+  unsubscribe();
+});
+
 it("counts even an uploaded file in a draft that is not saved, until it is cleared", async () => {
   const { session, uploads } = relay();
   const draft = attachmentDraft(session, "unsaved", "one");

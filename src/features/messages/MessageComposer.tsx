@@ -120,7 +120,7 @@ import {
 import { channelIcon } from "../channels/channel-icon";
 import { channelIconClass } from "../../shared/inline-reference";
 import { useVoiceCapture } from "./useVoiceCapture";
-import { useUnsavedEdits } from "./unsaved-edits";
+import { registerPendingSave, useUnsavedEdits } from "./unsaved-edits";
 import { ComposerAttachments } from "./ComposerAttachments";
 import { ComposerLinkPreviews, useSettledLinks } from "./ComposerLinkPreviews";
 import {
@@ -1613,6 +1613,10 @@ function Composer({
   }, [presented, flushDraft]);
   useLayoutEffect(() => {
     const unregister = registerDraftSave(recoveryKey, flushDraft);
+    const unregisterPending = registerPendingSave(() => {
+      const result = flushDraft();
+      return result === "failed" || result === "changed";
+    });
     const hide = () => {
       if (document.visibilityState === "hidden") flushDraft();
     };
@@ -1623,6 +1627,7 @@ function Composer({
       document.removeEventListener("visibilitychange", hide);
       window.removeEventListener("pagehide", unload);
       unregister();
+      unregisterPending();
       flushDraft();
     };
   }, [flushDraft, recoveryKey]);

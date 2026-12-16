@@ -7,8 +7,21 @@ import { useEffect, useState } from "react";
  * Closing the composer discards them, so it drops out. */
 const composers = new Set<object>();
 
+/** Typed text that waits for its debounced save. Each flush saves it now and
+ * reports whether it is still only in the editor. */
+const pendingSaves = new Set<() => boolean>();
+
 export function unsavedEditsHeld() {
-  return composers.size > 0;
+  // Flush every pending save, so a failure shows before a restart can run.
+  const failed = [...pendingSaves].filter((flush) => flush()).length > 0;
+  return failed || composers.size > 0;
+}
+
+export function registerPendingSave(flush: () => boolean) {
+  pendingSaves.add(flush);
+  return () => {
+    pendingSaves.delete(flush);
+  };
 }
 
 export function useUnsavedEdits(held: boolean) {

@@ -936,6 +936,34 @@ it("holds an automatic restart while its edits could not be saved on this device
   expect(unsavedEditsHeld()).toBe(false);
 });
 
+it("saves typed text before an automatic restart and holds it when that save fails", () => {
+  const c = mount();
+  const setItem = Storage.prototype.setItem;
+  const full = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key, value) {
+      if (key.startsWith('buzz-view.v1:["scope"'))
+        throw new DOMException("Storage is full", "QuotaExceededError");
+      setItem.call(this, key, value);
+    });
+  fillComposer(c.input(), "Typed just now");
+  let held = false;
+  act(() => {
+    held = unsavedEditsHeld();
+  });
+  expect(held).toBe(true);
+  full.mockRestore();
+  fillComposer(c.input(), "Typed just now, saved");
+  // The flush saves the text; the cleared failure releases the hold.
+  act(() => {
+    unsavedEditsHeld();
+  });
+  expect(unsavedEditsHeld()).toBe(false);
+  expect(readView("scope", "draft:channel", null)).toMatchObject({
+    text: "Typed just now, saved",
+  });
+});
+
 it("publishes typing for text edits but not caret-driven token expansion", () => {
   const text = `[Honey](${profileTarget(first.pubkey)})`;
   writeView("scope", "draft:channel", text);

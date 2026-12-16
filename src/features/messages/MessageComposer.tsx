@@ -5710,14 +5710,15 @@ function Composer({
           followUp.text.length,
         );
       setError(undefined);
-      // A plugin's default addresses each new message: a follow-up that
-      // addresses no one is tagged for it again.
-      autoTagged.current =
-        pluginDefault && !followUp.recipients.length ? undefined : draftKey;
-      // What the viewer removed was for the message sent: the next starts
-      // over. Saving a scheduled edit sent nothing of the draft's.
-      if (!replaced) seedDeclined.current.clear();
-      adoptPrefill(followUp);
+      // A saved scheduled edit brings back the draft set aside for it, seed
+      // and all, so only a send of the draft settles the draft's seed.
+      if (!replaced) {
+        // A plugin's default addresses each new message: a follow-up that
+        // addresses no one is tagged for it again.
+        autoTagged.current =
+          pluginDefault && !followUp.recipients.length ? undefined : draftKey;
+        adoptPrefill(followUp);
+      }
       if (id) onSend?.(id);
       if (replaced) {
         // The edit never wrote the saved draft. The draft set aside for it

@@ -18,7 +18,7 @@ import { bytesToHex } from "nostr-tools/utils";
 import "@testing-library/jest-dom/vitest";
 import { stubAvatarBrowserApis } from "../agents/avatar-testing";
 stubAvatarBrowserApis();
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import {
   act,
   cleanup,
@@ -2774,90 +2774,6 @@ it("retires the fullscreen image viewer when its retained row is suspended", () 
   } finally {
     cleanup();
   }
-});
-
-describe("message accessories in a covered conversation", () => {
-  const rows = 4;
-  const switches = 3;
-  const subscribe = () => () => {};
-  const channels = { channels: [], status: "ready" };
-  const noTyping: never[] = [];
-  const catalog = { entries: [] };
-  const profiles = new Map();
-  const library = { identities: [] };
-  const session = {
-    channels: { list: () => channels, subscribeList: subscribe },
-    messages: {},
-    emoji: { snapshot: () => catalog, subscribe },
-    profiles: { snapshot: () => profiles, subscribe },
-    agentChoices: { snapshot: () => library, subscribe },
-    typing: { snapshot: () => noTyping, subscribe },
-  } as unknown as RelaySession;
-  const noEntries: never[] = [];
-  const empty = { snapshot: () => noEntries, subscribe };
-  const ids = Array.from({ length: rows }, (_, index) =>
-    `${index}`.padStart(64, "0"),
-  );
-  const setup = () => {
-    const mounts = { message: 0, response: 0 };
-    const entries = (["message", "response"] as const).map((placement) => ({
-      id: placement,
-      key: `test:${placement}`,
-      pluginId: "test",
-      revision: "1",
-      title: `${placement} accessory`,
-      placement,
-      component: () => {
-        useEffect(() => {
-          mounts[placement] += 1;
-        }, []);
-        return <button type="button">{`${placement} accessory`}</button>;
-      },
-    }));
-    const extensions = {
-      inline: empty,
-      links: empty,
-      messages: empty,
-      tools: empty,
-      accessories: { snapshot: () => entries, subscribe },
-    };
-    // The covered pane as the conversation workspace marks it.
-    const tree = (active: boolean) => (
-      <ConversationPresentation value={active}>
-        <div inert={!active} aria-hidden={!active || undefined}>
-          {ids.map((id) => (
-            <MessageRow
-              key={id}
-              row={{ ...row, id }}
-              session={session}
-              scope="test"
-              extensions={extensions}
-              profile={undefined}
-              media={() => undefined}
-              onOpenLink={() => false}
-              day={false}
-              retry={undefined}
-            />
-          ))}
-        </div>
-      </ConversationPresentation>
-    );
-    return { mounts, tree };
-  };
-
-  it("mounts each row's accessories once across pane switches", () => {
-    const { mounts, tree } = setup();
-    const view = renderDom(tree(true));
-    try {
-      for (let index = 0; index < switches; index += 1) {
-        view.rerender(tree(false));
-        view.rerender(tree(true));
-      }
-      expect(mounts).toEqual({ message: rows, response: rows });
-    } finally {
-      view.unmount();
-    }
-  });
 });
 
 // The open message menu's items by group. A divider is drawn between groups

@@ -3448,3 +3448,428 @@ it.each(["can read the record", "can't read the record once"] as const)(
     }
   },
 );
+
+it.each(["before", "delayed-read", "overlap", "during"] as const)(
+  "runs a one-shot reminder once and keeps a pause a waiting copy saves at the same moment as its handoff (%s)",
+  async (when) => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    const { disk, open } = sharedFiles();
+    const snapshot = () => JSON.parse(disk.get(record) ?? "{}");
+    const a = await setup({ identities: [echo], storage: open() });
+    const saving = gate();
+    let delay = false;
+    let readAt: number | undefined;
+    // Both copies save only over what they expect, in one step, as the
+    // native files do; this one's read and save can wait.
+    const waiting = () =>
+      setup({
+        identities: [echo],
+        storage: fileStore(
+          new Map(disk),
+          async (key, value) => {
+            if (value === null) disk.delete(key);
+            else disk.set(key, value);
+          },
+          undefined,
+          async (key) => {
+            const result = disk.get(key) ?? null;
+            if (delay && key === record && readAt === undefined) {
+              readAt = Date.now();
+              if (when === "delayed-read") await saving.promise;
+            }
+            return result;
+          },
+          undefined,
+          async (key, value, expected) => {
+            if (delay && key === record) await saving.promise;
+            const current = disk.get(key) ?? null;
+            if (current !== expected) return { status: "changed", current };
+            disk.set(key, value);
+            return { status: "saved" };
+          },
+        ),
+        extend: ({ native }) => {
+          native.claim.mockResolvedValue(false);
+        },
+      });
+    let b: Awaited<ReturnType<typeof waiting>> | undefined;
+    const turn = gate();
+    const times: number[] = [];
+    a.run.mockImplementation(async ({ trigger }) => {
+      if (trigger.type === "timer") {
+        times.push(Date.now());
+        await turn.promise;
+      }
+    });
+    try {
+      await a.service.save(bot, {
+        attentionEnabled: true,
+        attention: {
+          "watch/once": { ...timer, prompt: "once", max_occurrences: 1 },
+          "watch/other": { ...watch, interest_id: "default", since: 1 },
+        },
+      });
+      await vi.advanceTimersByTimeAsync(2_000);
+      b = await waiting();
+      await vi.advanceTimersByTimeAsync(
+        (when === "during" ? 1_060_020 : 1_059_990) - Date.now(),
+      );
+      const expected = b.service.find(bot)?.attention["watch/other"];
+      if (!expected) throw Error("missing watch");
+      delay = true;
+      const pending = b.service.save(bot, {
+        watchEnabled: { "watch/other": { enabled: false, expected } },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      if (when === "overlap" || when === "delayed-read") {
+        expect(snapshot().timers?.["watch/once"]?.used).toBe(0);
+        // The handoff is saved while the waiting copy's save waits.
+        await vi.advanceTimersByTimeAsync(30);
+        expect(snapshot().timers?.["watch/once"]?.used).toBe(1);
+      }
+      saving.resolve();
+      await pending;
+      if (when === "delayed-read") expect(readAt).toBe(1_059_990);
+      if (when !== "before")
+        expect(snapshot().timers?.["watch/once"]?.used).toBe(1);
+      expect(snapshot().attention["watch/other"]?.value.enabled).toBe(false);
+      await vi.advanceTimersByTimeAsync(100);
+      turn.resolve();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(b.run).not.toHaveBeenCalled();
+    } finally {
+      saving.resolve();
+      turn.resolve();
+      await b?.ctx.fiber.dispose();
+      await a.ctx.fiber.dispose();
+    }
+    const c = await setup({ identities: [echo], storage: open() });
+    try {
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(snapshot().attention["watch/other"]?.value.enabled).toBe(false);
+      expect(times).toHaveLength(1);
+      expect(c.run).not.toHaveBeenCalled();
+    } finally {
+      await c.ctx.fiber.dispose();
+    }
+  },
+);
+
+it.each([
+  ["saves over what it expects", "can read the record"],
+  ["saves over what it expects", "can't read the record once"],
+  ["saves without a condition", "can read the record"],
+  ["saves without a condition", "can't read the record once"],
+] as const)(
+  "keeps a one-shot reminder another copy added when a waiting copy that %s and %s pauses another watch",
+  async (writer, when) => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    const { disk, open } = sharedFiles();
+    const snapshot = () => JSON.parse(disk.get(record) ?? "{}");
+    const a = await setup({ identities: [echo], storage: open() });
+    let fail = false;
+    let failed = 0;
+    try {
+      await a.service.save(bot, {
+        attentionEnabled: true,
+        attention: {
+          "watch/other": { ...watch, interest_id: "default", since: 1 },
+        },
+      });
+      await vi.advanceTimersByTimeAsync(2_000);
+      const b = await setup({
+        identities: [echo],
+        storage: fileStore(
+          new Map(disk),
+          async (key, value) => {
+            if (value === null) disk.delete(key);
+            else disk.set(key, value);
+          },
+          undefined,
+          async (key) => {
+            if (fail && key === record) {
+              fail = false;
+              failed++;
+              throw new Error("transient read failure");
+            }
+            return disk.get(key) ?? null;
+          },
+          undefined,
+          writer === "saves over what it expects"
+            ? async (key, value, expected) => {
+                const current = disk.get(key) ?? null;
+                if (current !== expected) return { status: "changed", current };
+                disk.set(key, value);
+                return { status: "saved" };
+              }
+            : undefined,
+        ),
+        extend: ({ native }) => {
+          native.claim.mockResolvedValue(false);
+        },
+      });
+      try {
+        const expected = b.service.find(bot)?.attention["watch/other"];
+        if (!expected) throw Error("missing watch");
+        await a.service.save(bot, {
+          attention: {
+            "watch/once": {
+              ...timer,
+              prompt: "once",
+              armed_at: 1_002,
+              max_occurrences: 1,
+            },
+          },
+        });
+        expect(b.service.find(bot)?.attention["watch/once"]).toBeUndefined();
+        const added = snapshot().attention["watch/once"];
+        expect(added).toBeDefined();
+        fail = when === "can't read the record once";
+        const pause = () =>
+          b.service.save(bot, {
+            watchEnabled: { "watch/other": { enabled: false, expected } },
+          });
+        // Unreadable, a copy that can't save over what it expects fails
+        // rather than save over what it can't see, and saves when tried
+        // again.
+        const retry =
+          writer === "saves without a condition" &&
+          when === "can't read the record once";
+        if (retry) {
+          await expect(pause()).rejects.toThrow();
+          expect(snapshot().attention["watch/once"]).toEqual(added);
+        }
+        await pause();
+        expect(failed).toBe(when === "can read the record" ? 0 : 1);
+        expect(snapshot().attention["watch/once"]).toEqual(added);
+        expect(snapshot().attention["watch/other"].value.enabled).toBe(false);
+      } finally {
+        await b.ctx.fiber.dispose();
+      }
+    } finally {
+      await a.ctx.fiber.dispose();
+    }
+    const c = await setup({ identities: [echo], storage: open() });
+    try {
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(c.run).toHaveBeenCalledOnce();
+      expect(snapshot().attention["watch/other"].value.enabled).toBe(false);
+    } finally {
+      await c.ctx.fiber.dispose();
+    }
+  },
+);
+
+/** A disk that, as the desktop's does, saves a reminder's record only over
+ * what it expects, with `write` able to fail a save before anything is
+ * written or hold it, and `read` able to fail this program's reads before
+ * saving. Each saved record's run state for `watch/tick` is in `saves`. */
+function expectingDisk(
+  write?: (value: string) => Promise<void> | void,
+  read?: () => void,
+) {
+  const files = new Map<string, string>();
+  const saves: unknown[] = [];
+  const kept = (value: string) => {
+    files.set(record, value);
+    saves.push(JSON.parse(value).timers?.["watch/tick"] ?? null);
+  };
+  const storage = fileStore(
+    new Map(),
+    async (key, value) => {
+      if (value === null) files.delete(key);
+      else if (key === record) kept(value);
+      else files.set(key, value);
+    },
+    undefined,
+    async (key) => {
+      if (key === record) read?.();
+      return files.get(key) ?? null;
+    },
+    undefined,
+    async (key, value, expected) => {
+      if (key !== record) {
+        files.set(key, value);
+        return { status: "saved" };
+      }
+      try {
+        await write?.(value);
+      } catch (error) {
+        return { status: "unsaved", error: String(error) };
+      }
+      const current = files.get(key) ?? null;
+      if (current !== expected) return { status: "changed", current };
+      kept(value);
+      return { status: "saved" };
+    },
+  );
+  return { files, saves, storage };
+}
+
+it.each([
+  ["readable", "rearmed", 0],
+  ["readable", "restarted", 1],
+  ["temporarily unreadable", "rearmed", 0],
+  ["temporarily unreadable", "restarted", 1],
+] as const)(
+  "keeps a cancelled one-shot reminder's saved cancellation on a %s record when it is then %s",
+  async (when, then, runs) => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    let failing = true;
+    let unreadable = 0;
+    const unread = () => {
+      if (unreadable <= 0) return;
+      unreadable--;
+      throw new Error("record unreadable");
+    };
+    const { files, saves, storage } = expectingDisk((value) => {
+      if (failing && value.includes('"delivery":"handing-off"')) {
+        failing = false;
+        if (when === "temporarily unreadable") unreadable = 3;
+        throw new Error("disk full");
+      }
+    }, unread);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const f = await setup({
+      identities: [echo],
+      storage: reading(storage, unread),
+    });
+    try {
+      await f.service.save(bot, {
+        attentionEnabled: true,
+        attention: { "watch/tick": calendar },
+      });
+      await vi.advanceTimersByTimeAsync(21_000);
+      const attention = f.plugin.agents.handle(bot)?.attention;
+      const [held] = attention?.wakes({ watch: "tick" }).wakes ?? [];
+      expect(held).toMatchObject({ state: "held" });
+      attention?.cancelWake(held?.id ?? "");
+      await vi.waitFor(() =>
+        expect(
+          JSON.parse(files.get(record) ?? "{}").timers["watch/tick"],
+        ).toMatchObject({ used: 1 }),
+      );
+      // The handoff wrote nothing; the cancellation spent the occurrence.
+      expect(saves).toEqual([
+        { armedAt: 1_000, nextDue: 1_020, used: 0 },
+        { armedAt: 1_000, nextDue: 87_420, used: 1 },
+      ]);
+      await f.service.save(bot, {
+        attention: {
+          "watch/tick": {
+            ...calendar,
+            armed_at: 1_025,
+            schedule: { time: "00:30", time_zone: "UTC" },
+          },
+        },
+        ...(then === "restarted" ? { restart: ["watch/tick"] } : {}),
+      });
+      expect(saves.at(-1)).toEqual({
+        armedAt: 1_025,
+        nextDue: 1_800,
+        used: then === "restarted" ? 0 : 1,
+      });
+      await vi.advanceTimersByTimeAsync(1_000_000);
+      expect(f.run).toHaveBeenCalledTimes(runs);
+    } finally {
+      warn.mockRestore();
+      error.mockRestore();
+      await f.ctx.fiber.dispose();
+    }
+    const reopened = await setup({
+      identities: [echo],
+      storage: fileStore(new Map(files), async (key, value) => {
+        if (value === null) files.delete(key);
+        else files.set(key, value);
+      }),
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(1_000_000);
+      expect(reopened.run).not.toHaveBeenCalled();
+      const saved = JSON.parse(files.get(record) ?? "{}");
+      // Spent, the rearmed one-shot stays; run, the restarted one is done.
+      if (then === "rearmed")
+        expect(saved.timers["watch/tick"]).toMatchObject({ used: 1 });
+      else expect(saved.attention["watch/tick"]).toBeUndefined();
+    } finally {
+      await reopened.ctx.fiber.dispose();
+    }
+  },
+);
+
+it.each(["readable", "temporarily unreadable"] as const)(
+  "keeps another copy's replacement saved before a cancelled one-shot reminder's cancellation on a %s record",
+  async (when) => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    let failing = true;
+    let unreadable = 0;
+    let hold: Promise<void> | undefined;
+    const unread = () => {
+      if (unreadable <= 0) return;
+      unreadable--;
+      throw new Error("record unreadable");
+    };
+    const cancelling = gate();
+    const { files, saves, storage } = expectingDisk(async (value) => {
+      if (failing && value.includes('"delivery":"handing-off"')) {
+        failing = false;
+        if (when === "temporarily unreadable") unreadable = 3;
+        throw new Error("disk full");
+      }
+      await hold;
+    }, unread);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const f = await setup({
+      identities: [echo],
+      storage: reading(storage, unread),
+    });
+    const replacement = {
+      ...calendar,
+      prompt: "later",
+      armed_at: 1_022,
+      schedule: { time: "00:30", time_zone: "UTC" },
+    };
+    try {
+      await f.service.save(bot, {
+        attentionEnabled: true,
+        attention: { "watch/tick": calendar },
+      });
+      await vi.advanceTimersByTimeAsync(21_000);
+      const attention = f.plugin.agents.handle(bot)?.attention;
+      const [held] = attention?.wakes({ watch: "tick" }).wakes ?? [];
+      expect(held).toMatchObject({ state: "held" });
+      // The cancellation's save waits while another copy saves a
+      // replacement for later today.
+      hold = cancelling.promise;
+      attention?.cancelWake(held?.id ?? "");
+      await vi.advanceTimersByTimeAsync(0);
+      const theirs = JSON.parse(files.get(record) ?? "{}");
+      theirs.attention["watch/tick"].value = replacement;
+      delete theirs.timers?.["watch/tick"];
+      files.set(record, JSON.stringify(theirs));
+      hold = undefined;
+      cancelling.resolve();
+      await vi.advanceTimersByTimeAsync(400_000);
+      const saved = JSON.parse(files.get(record) ?? "{}");
+      expect(saved.attention["watch/tick"].value).toMatchObject(replacement);
+      expect(saved.timers?.["watch/tick"]?.used ?? 0).toBe(0);
+      // Only the first arming was saved from this copy for the reminder.
+      // The late save for the cancelled occurrence never spends it: this copy
+      // only saves the replacement's first run state.
+      expect(saves).toEqual([
+        { armedAt: 1_000, nextDue: 1_020, used: 0 },
+        { armedAt: 1_022, nextDue: 1_800, used: 0 },
+      ]);
+      expect(f.run).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_000_000);
+      expect(f.run).toHaveBeenCalledOnce();
+    } finally {
+      cancelling.resolve();
+      warn.mockRestore();
+      error.mockRestore();
+      await f.ctx.fiber.dispose();
+    }
+  },
+);

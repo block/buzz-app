@@ -5,7 +5,10 @@
 //!
 //! One file per key, each replaced whole through a rename, so a crash leaves
 //! the last complete copy, and two programs that write different keys never
-//! overwrite each other. The `hosts/` locks decide which program runs an agent.
+//! overwrite each other. Writes to one key take its lock in `state-locks/`, so
+//! a conditional save (`set_if`) replaces only the value it expects even when
+//! another program saves the key at the same moment. The `hosts/` locks decide
+//! which program runs an agent.
 //!
 //! A file's name is its key, encoded. A key whose encoded name is too long for
 //! the file system gets a fixed-length name instead, `~` and the SHA-256 of the
@@ -14,6 +17,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -23,6 +27,10 @@ const VALUE_LIMIT: usize = 4 * 1024 * 1024;
 /// The longest file name macOS, Linux and Windows all allow, in bytes.
 const NAME_LIMIT: usize = 255;
 const TEMPORARY: &str = ".tmp";
+/// Beside `state/`, the folder of each key's lock, named by its hash.
+const LOCKS: &str = "state-locks";
+/// How long a write waits for another program to finish with its key.
+const LOCK_WAIT: Duration = Duration::from_secs(2);
 /// Starts the name of a file that holds its key. `encode` never writes `~`.
 const HASHED: char = '~';
 
@@ -45,8 +53,46 @@ struct Hashed<'a> {
     value: std::borrow::Cow<'a, str>,
 }
 
+#[derive(Clone)]
 pub(crate) struct AgentState {
     dir: Result<PathBuf, String>,
+}
+
+/// What a conditional save did.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "status", rename_all = "lowercase")]
+pub(crate) enum SetIf {
+    /// The key held the value expected, and now holds the new one.
+    Saved,
+    /// The key held `current` instead, which is kept: nothing was written.
+    Changed { current: Option<String> },
+    /// It failed before anything was written.
+    Unsaved { error: String },
+}
+
+/// Why a write failed: before anything was written, or after the new value
+/// replaced the file.
+enum Failure {
+    Unwritten(String),
+    Landed(String),
+}
+
+impl From<Failure> for String {
+    fn from(failure: Failure) -> Self {
+        match failure {
+            Failure::Unwritten(error) | Failure::Landed(error) => error,
+        }
+    }
+}
+
+/// A key's lock, held until dropped. Its file is never removed, so every
+/// program locks the same file.
+struct KeyLock(fs::File);
+
+impl Drop for KeyLock {
+    fn drop(&mut self) {
+        let _ = fs2::FileExt::unlock(&self.0);
+    }
 }
 
 impl AgentState {
@@ -125,26 +171,90 @@ impl AgentState {
 
     /// Saves `value` under `key`, or removes the key when `value` is `None`.
     pub(crate) fn set(&self, key: &str, value: Option<&str>) -> Result<(), String> {
-        self.write(key, value, false).map(|_| ())
+        let _lock = self.lock(key)?;
+        Ok(self.write(key, value, false).map(|_| ())?)
     }
 
     /// Saves `value` under `key` only if no file holds the key, in one step, so
     /// two programs that add the same key at once never replace each other's.
     /// Returns what the file already held when it was there.
     pub(crate) fn add(&self, key: &str, value: &str) -> Result<Option<String>, String> {
-        self.write(key, Some(value), true)
+        let _lock = self.lock(key)?;
+        Ok(self.write(key, Some(value), true)?)
     }
 
+    /// Saves `value` under `key` only while it holds `expected`, or nothing
+    /// when `expected` is `None`, so a value another program saved since it
+    /// was read is never replaced. Errs only when the save failed after the
+    /// new value replaced the file.
+    pub(crate) fn set_if(
+        &self,
+        key: &str,
+        value: &str,
+        expected: Option<&str>,
+    ) -> Result<SetIf, String> {
+        let unsaved = |error: String| Ok(SetIf::Unsaved { error });
+        let _lock = match self.lock(key) {
+            Ok(lock) => lock,
+            Err(error) => return unsaved(error),
+        };
+        let current = match self.read(key) {
+            Ok(current) => current,
+            Err(error) => return unsaved(error),
+        };
+        if current.as_deref() != expected {
+            return Ok(SetIf::Changed { current });
+        }
+        match self.write(key, Some(value), false) {
+            Ok(_) => Ok(SetIf::Saved),
+            Err(Failure::Unwritten(error)) => unsaved(error),
+            Err(Failure::Landed(error)) => Err(error),
+        }
+    }
+
+    /// Waits up to `LOCK_WAIT` for `key`'s lock.
+    fn lock(&self, key: &str) -> Result<KeyLock, String> {
+        if key.is_empty() {
+            return Err("Invalid agent state key".into());
+        }
+        let locks = self
+            .dir()?
+            .parent()
+            .ok_or("Invalid agent storage")?
+            .join(LOCKS);
+        let file = fs::create_dir_all(&locks)
+            .and_then(|_| {
+                fs::OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(false)
+                    .open(locks.join(hashed_name(key)))
+            })
+            .map_err(|_| "Could not save agent state")?;
+        let deadline = Instant::now() + LOCK_WAIT;
+        loop {
+            if fs2::FileExt::try_lock_exclusive(&file).is_ok() {
+                return Ok(KeyLock(file));
+            }
+            if Instant::now() >= deadline {
+                return Err("Agent state is busy".into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Writes `key` while its lock is held.
     fn write(
         &self,
         key: &str,
         value: Option<&str>,
         absent: bool,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Option<String>, Failure> {
+        let unwritten = |error: &str| Failure::Unwritten(error.into());
         if key.is_empty() {
-            return Err("Invalid agent state key".into());
+            return Err(unwritten("Invalid agent state key"));
         }
-        let dir = self.dir()?;
+        let dir = self.dir().map_err(Failure::Unwritten)?;
         let (name, other) = names(dir, key);
         let path = dir.join(&name);
         // The key's file under the name it had when `dir`'s path was another
@@ -157,17 +267,20 @@ impl AgentState {
         // The other name first, so a failed delete never leaves it to
         // bring back an older value.
         let Some(value) = value else {
-            other.as_deref().map_or(Ok(()), remove)?;
-            return remove(&path).map(|_| None);
+            other
+                .as_deref()
+                .map_or(Ok(()), remove)
+                .map_err(Failure::Unwritten)?;
+            return remove(&path).map(|_| None).map_err(Failure::Landed);
         };
         if value.len() > VALUE_LIMIT {
-            return Err("Agent state is too large".into());
+            return Err(unwritten("Agent state is too large"));
         }
         if absent {
             match self.read(key) {
                 Ok(Some(text)) => return Ok(Some(text)),
                 Ok(None) => {}
-                Err(_) => return Err("Could not save agent state".into()),
+                Err(_) => return Err(unwritten("Could not save agent state")),
             }
         }
         let hashed;
@@ -176,7 +289,7 @@ impl AgentState {
                 key: key.into(),
                 value: value.into(),
             })
-            .map_err(|_| "Could not save agent state")?;
+            .map_err(|_| unwritten("Could not save agent state"))?;
             hashed.as_str()
         } else {
             value
@@ -203,9 +316,9 @@ impl AgentState {
                 Err(error) => Err(error.error),
             }
         })()
-        .map_err(|_| "Could not save agent state".to_owned())?;
+        .map_err(|_| unwritten("Could not save agent state"))?;
         if let (false, Some(other)) = (absent, &other) {
-            remove(other)?;
+            remove(other).map_err(Failure::Landed)?;
         }
         Ok(saved)
     }
@@ -353,15 +466,222 @@ pub(crate) async fn app_agent_state_set(
     value: Option<String>,
     absent: Option<bool>,
 ) -> Result<Option<String>, String> {
-    match (value, absent.unwrap_or(false)) {
+    let state = state.inner().clone();
+    // A write can wait for another program's lock.
+    blocking(move || match (value, absent.unwrap_or(false)) {
         (Some(value), true) => state.add(&key, &value),
         (value, _) => state.set(&key, value.as_deref()).map(|_| None),
-    }
+    })
+    .await
+}
+
+/// Saves `value` under `key` only while it holds `expected` (`null`: no
+/// value), as [`AgentState::set_if`].
+#[tauri::command]
+pub(crate) async fn app_agent_state_set_if(
+    state: tauri::State<'_, AgentState>,
+    key: String,
+    value: String,
+    expected: Option<String>,
+) -> Result<SetIf, String> {
+    let state = state.inner().clone();
+    blocking(move || state.set_if(&key, &value, expected.as_deref())).await
+}
+
+async fn blocking<T: Send + 'static>(
+    run: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(run)
+        .await
+        .map_err(|_| "Could not save agent state".to_owned())?
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn state_in(root: &Path) -> AgentState {
+        AgentState::new(Ok(root.join("state")))
+    }
+
+    #[test]
+    fn saves_only_over_the_value_expected() {
+        let root = tempfile::tempdir().unwrap();
+        let state = state_in(root.path());
+        assert_eq!(state.set_if("key", "a", None), Ok(SetIf::Saved));
+        assert_eq!(
+            state.set_if("key", "b", None),
+            Ok(SetIf::Changed {
+                current: Some("a".into())
+            })
+        );
+        assert_eq!(state.set_if("key", "b", Some("a")), Ok(SetIf::Saved));
+        assert_eq!(
+            state.set_if("key", "c", Some("a")),
+            Ok(SetIf::Changed {
+                current: Some("b".into())
+            })
+        );
+        assert_eq!(state.read("key").unwrap().as_deref(), Some("b"));
+        // A long key, saved under its hash, compares the same way.
+        let long = "k".repeat(300);
+        assert_eq!(state.set_if(&long, "a", None), Ok(SetIf::Saved));
+        assert_eq!(state.set_if(&long, "b", Some("a")), Ok(SetIf::Saved));
+        assert_eq!(state.read(&long).unwrap().as_deref(), Some("b"));
+        // The locks are beside the state, never in it.
+        assert!(root.path().join(LOCKS).join(hashed_name("key")).exists());
+        assert_eq!(state.load().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn saves_nothing_while_another_program_holds_the_key() {
+        let root = tempfile::tempdir().unwrap();
+        let state = state_in(root.path());
+        state.set("key", Some("a")).unwrap();
+        let held = state.lock("key").unwrap();
+        let other = state.clone();
+        let waited = std::thread::spawn(move || {
+            let started = Instant::now();
+            (other.set_if("key", "b", Some("a")), started.elapsed())
+        })
+        .join()
+        .unwrap();
+        assert_eq!(
+            waited.0,
+            Ok(SetIf::Unsaved {
+                error: "Agent state is busy".into()
+            })
+        );
+        assert!(waited.1 >= LOCK_WAIT);
+        drop(held);
+        assert_eq!(state.read("key").unwrap().as_deref(), Some("a"));
+        assert_eq!(state.set_if("key", "b", Some("a")), Ok(SetIf::Saved));
+    }
+
+    #[test]
+    fn reports_a_save_that_replaced_the_file_but_failed_after() {
+        let root = tempfile::tempdir().unwrap();
+        let state = state_in(root.path());
+        state.set("key", Some("a")).unwrap();
+        // The other name can't be removed, after the file is replaced.
+        let hashed = root.path().join("state").join(hashed_name("key"));
+        fs::create_dir(&hashed).unwrap();
+        fs::write(hashed.join("file"), "x").unwrap();
+        assert!(state.set_if("key", "b", Some("a")).is_err());
+        assert_eq!(state.read("key").unwrap().as_deref(), Some("b"));
+    }
+
+    /// Two programs each read the key, then save onto what they read, with
+    /// the second one's read made before the first one's save: the second
+    /// save is refused, retried onto the first, and both are kept, as they
+    /// are when a third program opens the folder afterwards.
+    #[test]
+    fn keeps_both_programs_saves_when_they_overlap() {
+        if std::env::var_os(CHILD).is_some() {
+            return;
+        }
+        for conditional in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let run = |role: &str| {
+                std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "agent_state::tests::program", "--nocapture"])
+                    .env(CHILD, role)
+                    .env(ROOT, root.path())
+                    .env(CONDITIONAL, if conditional { "1" } else { "" })
+                    .stdout(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap()
+            };
+            let mut first = run("first");
+            let mut second = run("second");
+            assert!(second.wait().unwrap().success());
+            assert!(first.wait().unwrap().success());
+            let reader = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "agent_state::tests::program", "--nocapture"])
+                .env(CHILD, "reader")
+                .env(ROOT, root.path())
+                .output()
+                .unwrap();
+            assert!(reader.status.success());
+            let saved = std::fs::read_to_string(root.path().join("saved")).unwrap();
+            // Without the condition the second save replaces the first.
+            assert_eq!(
+                saved,
+                if conditional {
+                    "first,second"
+                } else {
+                    "second"
+                }
+            );
+        }
+    }
+
+    const CHILD: &str = "BUZZ_AGENT_STATE_TEST_PROGRAM";
+    const ROOT: &str = "BUZZ_AGENT_STATE_TEST_ROOT";
+    const CONDITIONAL: &str = "BUZZ_AGENT_STATE_TEST_CONDITIONAL";
+
+    fn wait_for(path: &Path) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !path.exists() {
+            assert!(Instant::now() < deadline, "waited too long for {path:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// One of the programs `keeps_both_programs_saves_when_they_overlap`
+    /// runs; does nothing when run as a test itself.
+    #[test]
+    fn program() {
+        let Some(role) = std::env::var_os(CHILD) else {
+            return;
+        };
+        let root = PathBuf::from(std::env::var_os(ROOT).unwrap());
+        let state = state_in(&root);
+        let conditional = std::env::var_os(CONDITIONAL).is_some_and(|value| !value.is_empty());
+        let append = |seen: Option<&str>, name: &str| match seen {
+            Some(seen) if !seen.is_empty() => format!("{seen},{name}"),
+            _ => name.to_owned(),
+        };
+        let save = |name: &str, mut seen: Option<String>| {
+            if !conditional {
+                state
+                    .set("key", Some(&append(seen.as_deref(), name)))
+                    .unwrap();
+                return;
+            }
+            loop {
+                let value = append(seen.as_deref(), name);
+                match state.set_if("key", &value, seen.as_deref()).unwrap() {
+                    SetIf::Saved => return,
+                    SetIf::Changed { current } => seen = current,
+                    SetIf::Unsaved { error } => panic!("{error}"),
+                }
+            }
+        };
+        match role.to_str().unwrap() {
+            // Reads, waits for the second to read too, saves.
+            "first" => {
+                let seen = state.read("key").unwrap();
+                fs::write(root.join("first-read"), "").unwrap();
+                wait_for(&root.join("second-read"));
+                save("first", seen);
+                fs::write(root.join("first-saved"), "").unwrap();
+            }
+            // Reads before the first saves, saves after it.
+            "second" => {
+                wait_for(&root.join("first-read"));
+                let seen = state.read("key").unwrap();
+                fs::write(root.join("second-read"), "").unwrap();
+                wait_for(&root.join("first-saved"));
+                save("second", seen);
+            }
+            "reader" => {
+                let saved = state.load().unwrap().remove("key").unwrap_or_default();
+                fs::write(root.join("saved"), saved).unwrap();
+            }
+            _ => unreachable!(),
+        }
+    }
 
     #[test]
     fn agents_root_preserves_startup_storage_errors() {

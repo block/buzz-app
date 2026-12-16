@@ -256,6 +256,7 @@ fn native_command_permissions_isolate_webviews() {
         "jev_classifier_adopt",
         "app_agent_state_load",
         "app_agent_state_set",
+        "app_agent_state_set_if",
         "decide",
         "speech_connect",
         "title_bar_double_click",

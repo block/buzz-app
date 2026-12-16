@@ -251,6 +251,7 @@
     "allow-app-agent-state-load",
     "allow-app-agent-take-page-recovery",
     "allow-app-agent-state-set",
+    "allow-app-agent-state-set-if",
     "allow-decide",
     "allow-speech-connect",
 

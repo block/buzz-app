@@ -106,12 +106,22 @@ export function executionStorage(fallback: AgentStore): AgentStore {
   });
 }
 
+/** What saving a key only over the value expected did. */
+export type SetIf =
+  | { status: "saved" }
+  | { status: "changed"; current: string | null }
+  | { status: "unsaved"; error: string };
+
 type Native = Readonly<{
   load(key?: string): Promise<Record<string, string>>;
   set(key: string, value: string | null): Promise<void>;
   /** Saves `value` only if no file holds `key`, in one step; resolves with
    * what the file held when one did, else null. */
   add?(key: string, value: string): Promise<string | null>;
+  /** Saves `value` only while `key` holds `expected` (null: nothing), in one
+   * step another program can't come between. Rejects only when the save
+   * failed after the file was replaced. */
+  setIf?(key: string, value: string, expected: string | null): Promise<SetIf>;
 }>;
 
 const native: Native = {
@@ -121,6 +131,8 @@ const native: Native = {
   },
   add: (key, value) =>
     invoke("app_agent_state_set", { key, value, absent: true }),
+  setIf: (key, value, expected) =>
+    invoke("app_agent_state_set_if", { key, value, expected }),
 };
 
 /** Agent storage holds this key once every agent key in localStorage was
@@ -168,6 +180,7 @@ export async function loadAgentStorage(
             key.startsWith(prefix),
           ),
         ),
+      files.setIf,
     );
     const moved: string[] = [];
     for (let index = 0; index < local.length; index++) {
@@ -223,6 +236,10 @@ export async function loadAgentStorage(
   }
 }
 
+/** How many times a save onto what a key holds is made again while other
+ * programs keep saving it. */
+const SAVE_ONTO_TRIES = 6;
+
 /** Agent storage holds a copy in memory and saves updates in order.
  * Atomic inserts wait only for writes to the same key. A failed write puts
  * back the saved value, so callers can retry it. */
@@ -235,6 +252,7 @@ export function fileStore(
   },
   read?: (key: string) => Promise<string | null>,
   scan?: AgentStore["scan"],
+  setIf?: Native["setIf"],
 ): AgentStore {
   /** What each key's file holds, as far as this program saved it. */
   const durable = new Map(items);
@@ -243,6 +261,48 @@ export function fileStore(
   /** Counts every change to `items`. */
   let revision = 0;
   let queue: Promise<unknown> = Promise.resolve();
+  /** Saves `value` onto what `key` holds, in one step with reading it: onto
+   * what the file holds, or what this program last saved when it can't be
+   * read, and again onto what it holds instead each time another program
+   * saved it since. */
+  const saveOnto = async (
+    key: string,
+    value: string,
+    until: SaveOnto,
+    setIf: NonNullable<Native["setIf"]>,
+  ) => {
+    let known = true;
+    let expected = await (read ?? (async () => durable.get(key) ?? null))(
+      key,
+    ).catch(() => {
+      known = false;
+      return durable.get(key) ?? null;
+    });
+    for (let tries = 0; tries < SAVE_ONTO_TRIES; tries++) {
+      const saved = until(expected, value);
+      // Onto a copy that may be out of date, it may only seem to no longer
+      // apply.
+      if (saved === false)
+        throw known
+          ? new StaleWrite()
+          : new UnsavedWrite(
+              `Agent state ${key} could not be read before saving`,
+            );
+      if (saved === null) {
+        await save(key, null);
+        return null;
+      }
+      const done = await setIf(key, saved, expected);
+      if (done.status === "saved") return saved;
+      if (done.status === "unsaved")
+        throw new UnsavedWrite(`Agent state ${key} was not saved`, {
+          cause: done.error,
+        });
+      expected = done.current;
+      known = true;
+    }
+    throw new UnsavedWrite(`Agent state ${key} kept changing while saving`);
+  };
   const write = (
     key: string,
     value: string | null,
@@ -254,6 +314,8 @@ export function fileStore(
       ? (same ?? Promise.resolve())
       : Promise.all([queue, same]);
     const next = before.then(async () => {
+      if (until && setIf && value !== null && !absent)
+        return saveOnto(key, value, until, setIf);
       // Onto what is saved now, not what this program last saved: another
       // program may have written it since.
       const saved = until

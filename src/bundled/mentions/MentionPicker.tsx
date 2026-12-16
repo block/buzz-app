@@ -126,15 +126,18 @@ export function MentionPicker({
     model,
     open && !disabled && !!selectTeam,
   );
-  // The closed agent menu still shows who it sends to: follow only them.
-  const audienceKey =
-    audience?.recipients.map((person) => person.pubkey).join(":") ?? "";
+  // The closed agent menu only renders an avatar for a single recipient; when
+  // several are addressed, the composer's avatar strip follows them instead.
+  const triggerRecipient =
+    audience?.recipients.length === 1
+      ? (audience.recipients[0]?.pubkey ?? "")
+      : "";
   const audienceSelection = useMemo(
     () =>
-      audienceKey
-        ? selectProfiles(session.profiles, audienceKey.split(":"))
+      triggerRecipient
+        ? selectProfiles(session.profiles, [triggerRecipient])
         : undefined,
-    [session.profiles, audienceKey],
+    [session.profiles, triggerRecipient],
   );
   const audienceProfiles = useSyncExternalStore(
     audienceSelection?.subscribe ?? noAudienceSubscribe,

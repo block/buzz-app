@@ -1159,6 +1159,26 @@ describe("smart routing", () => {
       expect(f.delivered.map((d) => d.key)).not.toContain(MBOT);
     });
 
+    it("wakes no one when the winner stops running here during the history read", async () => {
+      const f = await thread([reply("2", MBOT, 101, OWNER)]);
+      const history = await f.session.read();
+      f.session.read.mockImplementation(async () => {
+        f.running.splice(
+          f.running.findIndex((agent) => agent.pubkey === MBOT),
+          1,
+        );
+        return history;
+      });
+      f.state.who = { ART: 0.03, mbot: 0.97, [EXPECTS_KEY]: 0.9 };
+      await f.send(inThread("3", "why?"));
+      expect(await entry(f)).toMatchObject({
+        status: "none",
+        agent: "mbot",
+        reason: "the winner can't be woken here",
+      });
+      expect(f.delivered).toHaveLength(0);
+    });
+
     it("lets only a sure pick win when an unranked agent addressed the owner last", async () => {
       const f = await thread([
         reply("2", ART, 101, OWNER),

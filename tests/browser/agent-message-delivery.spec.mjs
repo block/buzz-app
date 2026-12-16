@@ -662,7 +662,7 @@ test("keeps immutable intent, checks applied caller access and keeps uncertain w
     };
   }, recipient);
   expect(effects).toMatchObject({
-    badRoute: "Thread history is loading. Retry this send.",
+    badRoute: "Posting access to this exact conversation is unavailable",
     duplicate: { status: "queued", wakeStatus: "pending" },
     changed: "Message operation ID already has a different intent",
     isolated: { status: "unknown" },

@@ -28,6 +28,7 @@ import { setOpenGitHubLinksInBuzz } from "./link-preference";
 import { setOpenLinksInBrowser } from "../../features/browser/link-preference";
 import type { SoloPull, SoloPulls } from "./solo-pull";
 import {
+  mostUrgent,
   SoloPullIcon,
   SoloPullLink,
   SoloPullMenu,
@@ -59,9 +60,17 @@ const chat = "11111111-1111-4111-8111-111111111111";
 const team = "22222222-2222-4222-8222-222222222222";
 const viewer = "c".repeat(64);
 const pull = "https://github.com/block/buzz-app/pull/7";
+const second = "https://github.com/block/buzz/pull/9";
 
-function fakePulls(initial: Record<string, SoloPull> = {}) {
-  const links = new Map(Object.entries(initial));
+function fakePulls(
+  initial: Record<string, SoloPull | readonly SoloPull[]> = {},
+) {
+  const links = new Map<string, readonly SoloPull[]>(
+    Object.entries(initial).map(([channel, linked]) => [
+      channel,
+      Array.isArray(linked) ? linked : [linked as SoloPull],
+    ]),
+  );
   const listeners = new Set<() => void>();
   return {
     watch: vi.fn((_channel: string, listener: () => void) => {
@@ -69,8 +78,12 @@ function fakePulls(initial: Record<string, SoloPull> = {}) {
       return () => listeners.delete(listener);
     }),
     get: (channel: string) => links.get(channel),
-    linked: vi.fn((channel: string, url: string | null) => {
-      if (url) links.set(channel, { url });
+    linked: vi.fn((channel: string, urls: readonly string[]) => {
+      if (urls.length)
+        links.set(
+          channel,
+          urls.map((url) => ({ url })),
+        );
       else links.delete(channel);
       for (const listener of listeners) listener();
     }),
@@ -178,7 +191,7 @@ it("links the pull request to the Solo chat it was opened from, and unlinks it",
     screen.getByRole("button", { name: "Link to this chat" }),
   );
   expect(await screen.findByRole("button", { name: "Unlink" })).toBeEnabled();
-  expect(pulls.linked).toHaveBeenCalledWith(chat, pull);
+  expect(pulls.linked).toHaveBeenCalledWith(chat, [pull]);
   expect(sign).toHaveBeenCalledOnce();
   expect(publish).toHaveBeenCalledOnce();
   expect(
@@ -188,7 +201,7 @@ it("links the pull request to the Solo chat it was opened from, and unlinks it",
   expect(
     await screen.findByRole("button", { name: "Link to this chat" }),
   ).toBeInTheDocument();
-  expect(pulls.linked).toHaveBeenLastCalledWith(chat, null);
+  expect(pulls.linked).toHaveBeenLastCalledWith(chat, []);
 
   // A team channel is not a Solo chat; nothing to link.
   rerender(
@@ -249,9 +262,29 @@ it("gives agents a github_link_pr tool for the Solo chat they work in", async ()
     `Linked ${pull}. The sidebar shows its state for this chat.`,
   );
   expect(sign).toHaveBeenCalledOnce();
-  expect(await tool?.call(client, { channel: chat }, { unlink: true })).toBe(
-    "Unlinked this chat's pull request.",
+  expect(
+    await tool?.call(client, { channel: chat }, { unlink: true, url: second }),
+  ).toBe(`${second} wasn't linked to this chat. Still linked: ${pull}.`);
+  // Replacing links one in place of the rest.
+  expect(
+    await tool?.call(client, { channel: chat }, { url: second, replace: true }),
+  ).toBe(
+    `Linked ${second}. The sidebar shows its state for this chat. Unlinked: ${pull}.`,
   );
+  await expect(
+    tool?.call(
+      client,
+      { channel: chat },
+      { url: pull, replace: true, unlink: true },
+    ),
+  ).rejects.toThrow("cannot be combined");
+  expect(await tool?.call(client, { channel: chat }, { unlink: true })).toBe(
+    "Unlinked this chat's pull requests.",
+  );
+  expect(
+    await tool?.call(client, { channel: chat }, { unlink: true, url: null }),
+  ).toBe("This chat had no linked pull requests.");
+  expect(sign).toHaveBeenCalledTimes(3);
 });
 
 it("stops claiming GitHub links for its panels while all links open in the browser", () => {
@@ -354,7 +387,7 @@ it("offers unlink only for a linked owned chat and clears the link after publica
     await screen.findByRole("menuitem", { name: "Unlink pull request" }),
   );
   expect(publish).toHaveBeenCalledOnce();
-  expect(pulls.linked).toHaveBeenCalledWith(chat, null);
+  expect(pulls.linked).toHaveBeenCalledWith(chat, []);
   expect(
     screen.queryByRole("menuitem", { name: "Unlink pull request" }),
   ).not.toBeInTheDocument();
@@ -473,7 +506,7 @@ it("opens the current linked PR from the header and removes the shortcut on unli
   );
   expect(open).toHaveBeenCalledWith(pull);
   expect(screen.getByRole("button").querySelector("[data-tone]")).toBeNull();
-  act(() => pulls.linked(chat, `${pull}8`));
+  act(() => pulls.linked(chat, [`${pull}8`]));
   await userEvent.click(
     screen.getByRole("button", { name: "Open linked pull request" }),
   );
@@ -487,7 +520,7 @@ it("opens the current linked PR from the header and removes the shortcut on unli
     />,
   );
   expect(screen.getByRole("button")).toBeDisabled();
-  act(() => pulls.linked(chat, null));
+  act(() => pulls.linked(chat, []));
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
 });
 
@@ -576,6 +609,101 @@ it("only mounts the PR shortcut for a Solo in the current community", () => {
   ).toBeVisible();
 });
 
+it("shows the linked pull request most in need of attention, and lists them all", () => {
+  const pulls = fakePulls({
+    [chat]: [
+      { url: pull, state: { state: "merged" } },
+      { url: second, state: { state: "open", checks: "failure" } },
+    ],
+  });
+  const { container } = render(
+    <SoloPullIcon pulls={pulls} channelId={chat} fallback="bubble" />,
+  );
+  const icon = container.querySelector("[data-tone]");
+  expect(icon).toHaveAttribute("data-tone", "failure");
+  expect(icon?.getAttribute("title")).toContain("block/buzz-app#7");
+  expect(icon?.getAttribute("title")).toContain("block/buzz#9");
+  expect(screen.getByText(/^2 pull requests \(/)).toBeInTheDocument();
+  expect(
+    mostUrgent([
+      { url: pull, state: { state: "draft" } },
+      { url: second, state: { state: "open", checks: "pending" } },
+    ]).url,
+  ).toBe(second);
+  expect(
+    mostUrgent([
+      { url: pull, state: { state: "open" } },
+      { url: second, state: { state: "open" } },
+    ]).url,
+  ).toBe(pull);
+});
+
+it("opens each of several linked pull requests from the header", async () => {
+  const open = vi.fn(() => true);
+  const pulls = fakePulls({ [chat]: [{ url: pull }, { url: second }] });
+  setOpenGitHubLinksInBuzz(true);
+  render(
+    <SessionPullLauncher
+      pulls={pulls}
+      channelId={chat}
+      open={open}
+      canOpen={() => true}
+    />,
+  );
+  await userEvent.click(
+    screen.getByRole("button", {
+      name: "Open linked pull request, block/buzz#9",
+    }),
+  );
+  expect(open).toHaveBeenCalledWith(second);
+  expect(screen.getAllByRole("button")).toHaveLength(2);
+});
+
+it("unlinks one of several pull requests and keeps the others", async () => {
+  const { session: baseSession, sign } = relayWith([
+    { id: chat, channelType: "solo" },
+  ]);
+  const pulls = fakePulls({ [chat]: [{ url: pull }, { url: second }] });
+  const session = {
+    ...baseSession,
+    snapshotRead: vi.fn(async () => [
+      {
+        kind: 45010,
+        id: "a".repeat(64),
+        content: JSON.stringify({
+          version: 2,
+          url: pull,
+          urls: [pull, second],
+        }),
+        tags: [["type", "buzz.solo.pr"]],
+      },
+    ]),
+  } as unknown as RelaySession;
+  render(
+    <MenuRoot open>
+      <MenuPopup>
+        <SoloPullMenu session={session} pulls={pulls} channelId={chat} />
+      </MenuPopup>
+    </MenuRoot>,
+  );
+  await userEvent.click(
+    await screen.findByRole("menuitem", { name: "Unlink block/buzz-app#7" }),
+  );
+  expect(pulls.linked).toHaveBeenCalledWith(chat, [second]);
+  expect(
+    JSON.parse(
+      (sign.mock.calls[0]?.[0] as { content?: string })?.content ?? "",
+    ),
+  ).toEqual({
+    version: 2,
+    url: second,
+    urls: [second],
+  });
+  expect(
+    screen.getByRole("menuitem", { name: "Unlink pull request" }),
+  ).toBeInTheDocument();
+});
+
 function pullMessage(content = pull): ChannelMessage {
   return { id: "message", channelId: chat, content } as ChannelMessage;
 }
@@ -605,7 +733,7 @@ async function openMessagePulls() {
   return screen.findByRole("menu", { name: "Pull requests" });
 }
 
-it("keeps a large message's distinct PRs in a submenu and replaces or unlinks the chat's association with browser opening selected", async () => {
+it("keeps a large message's distinct PRs in a submenu, and links and unlinks each with browser opening selected", async () => {
   setOpenGitHubLinksInBuzz(false);
   const value = relayWith([{ id: chat, channelType: "solo" }]);
   const pulls = fakePulls();
@@ -627,10 +755,12 @@ it("keeps a large message's distinct PRs in a submenu and replaces or unlinks th
   await userEvent.click(
     screen.getByRole("menuitem", { name: "Link buzz-app#7 to chat" }),
   );
-  await waitFor(() => expect(pulls.get(chat)?.url).toBe(pull));
+  await waitFor(() =>
+    expect(pulls.get(chat)?.map((item) => item.url)).toEqual([pull]),
+  );
   expect(value.publish).toHaveBeenLastCalledWith(
     expect.objectContaining({
-      content: JSON.stringify({ version: 1, url: pull }),
+      content: JSON.stringify({ version: 2, url: pull, urls: [pull] }),
     }),
     expect.anything(),
   );
@@ -641,18 +771,28 @@ it("keeps a large message's distinct PRs in a submenu and replaces or unlinks th
   await userEvent.click(
     screen.getByRole("menuitem", { name: "Link buzz-app#8 to chat" }),
   );
-  await waitFor(() => expect(pulls.get(chat)?.url).toBe(other));
+  // Linking another keeps the first.
+  await waitFor(() =>
+    expect(pulls.get(chat)?.map((item) => item.url)).toEqual([pull, other]),
+  );
   await openMessagePulls();
   expect(
-    screen.getByRole("menuitem", { name: "Link buzz-app#7 to chat" }),
+    screen.getByRole("menuitem", { name: "Unlink buzz-app#7 from chat" }),
   ).toBeEnabled();
   await userEvent.click(
     screen.getByRole("menuitem", { name: "Unlink buzz-app#8 from chat" }),
   );
+  await waitFor(() =>
+    expect(pulls.get(chat)?.map((item) => item.url)).toEqual([pull]),
+  );
+  await openMessagePulls();
+  await userEvent.click(
+    screen.getByRole("menuitem", { name: "Unlink buzz-app#7 from chat" }),
+  );
   await waitFor(() => expect(pulls.get(chat)).toBeUndefined());
   expect(value.publish).toHaveBeenLastCalledWith(
     expect.objectContaining({
-      content: JSON.stringify({ version: 1, url: null }),
+      content: JSON.stringify({ version: 2, url: null, urls: [] }),
     }),
     expect.anything(),
   );
@@ -681,14 +821,14 @@ it("links and unlinks one distinct PR directly and keeps failed saves retryable"
   await userEvent.click(
     screen.getByRole("menuitem", { name: "Link PR to chat" }),
   );
-  await waitFor(() => expect(pulls.get(chat)?.url).toBe(pull));
+  await waitFor(() => expect(pulls.get(chat)?.[0]?.url).toBe(pull));
   await userEvent.click(
     screen.getByRole("menuitem", { name: "Unlink PR from chat" }),
   );
   await waitFor(() => expect(pulls.get(chat)).toBeUndefined());
   expect(value.publish).toHaveBeenLastCalledWith(
     expect.objectContaining({
-      content: JSON.stringify({ version: 1, url: null }),
+      content: JSON.stringify({ version: 2, url: null, urls: [] }),
     }),
     expect.anything(),
   );

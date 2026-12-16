@@ -18,8 +18,8 @@ import {
 } from "../../shared/design-system/ui/Menu";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { parseGitHubReference } from "./references";
-import { useSoloPull } from "./SoloPull";
-import { writeLink, type SoloPulls } from "./solo-pull";
+import { useSoloPulls } from "./SoloPull";
+import { linkPull, unlinkPull, writeLinks, type SoloPulls } from "./solo-pull";
 
 function messagePulls(message: ChannelMessage): string[] {
   return [
@@ -64,7 +64,7 @@ export function ChatPullMessageAction({
 }) {
   const connection = useSyncExternalStore(relay.subscribe, relay.snapshot);
   useChannelList(session.channels);
-  const linked = useSoloPull(pulls, message.channelId)?.url;
+  const linked = useSoloPulls(pulls, message.channelId);
   const pending = useRef(false);
   const [saving, setSaving] = useState(false);
   const notify = useToastNotification();
@@ -75,7 +75,7 @@ export function ChatPullMessageAction({
     connection.session !== session;
   const urls = messagePulls(message);
   const items = urls.map((url) => {
-    const remove = linked === url;
+    const remove = !!linked?.some((pull) => pull.url === url);
     const Icon = remove ? LinkBreakIcon : LinkIcon;
     const ref = parseGitHubReference(url);
     const label =
@@ -103,9 +103,14 @@ export function ChatPullMessageAction({
           setSaving(true);
           void (async () => {
             try {
-              const next = remove ? null : url;
-              await writeLink(session, message.channelId, next);
-              pulls.linked(message.channelId, next);
+              pulls.linked(
+                message.channelId,
+                await writeLinks(
+                  session,
+                  message.channelId,
+                  remove ? unlinkPull(url) : linkPull(url),
+                ),
+              );
             } catch (error) {
               notify(
                 error instanceof Error ? error.message : String(error),

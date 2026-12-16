@@ -345,12 +345,17 @@ function session() {
           if (
             filter.kinds?.includes(30315) &&
             filter.authors?.includes(viewer.pubkey) &&
-            new URLSearchParams(location.search).has("long-status")
+            (new URLSearchParams(location.search).has("long-status") ||
+              new URLSearchParams(location.search).has("short-status"))
           )
             return [
               signed(viewer, {
                 kind: 30315,
-                content: "Working EST hours until Oct 23",
+                content: new URLSearchParams(location.search).has(
+                  "short-status",
+                )
+                  ? "In a meeting"
+                  : "Working EST hours until Oct 23",
                 tags: [
                   ["d", "general"],
                   ["emoji", "🇺🇸"],

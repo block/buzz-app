@@ -1263,14 +1263,13 @@ test("chat status hugs short text and scrolls only at the width limit", async ({
   await page.emulateMedia({ reducedMotion: "no-preference" });
   for (const long of [false, true]) {
     await page.goto(
-      `/tests/fixtures/profiles.html?${long ? "long-status" : ""}`,
+      `/tests/fixtures/profiles.html?${long ? "long-status" : "short-status"}`,
     );
-    const name = long ? "Viewer" : "Mic";
+    await page.mouse.move(0, 0);
     await page
-      .getByRole("button", { name: `View ${name} profile`, exact: true })
-      .first()
+      .getByRole("button", { name: "View Viewer profile", exact: true })
       .hover();
-    const card = page.getByRole("dialog", { name: `${name} profile preview` });
+    const card = page.getByRole("dialog", { name: "Viewer profile preview" });
     const ticker = card.locator(
       long ? '[title*="Working EST"]' : '[title*="In a meeting"]',
     );

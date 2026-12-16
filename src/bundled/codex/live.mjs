@@ -302,7 +302,9 @@ const delivery = (content) => {
       model,
       effort: "low",
       instructions:
-        "Follow the test request exactly. Explicit file gates are acceptance fixtures. Do not delegate. During this acceptance test do not post progress. Post one completed answer per request with buzz.send and final:true.",
+        toolsOnly || credentialScopeOnly
+          ? ""
+          : "Follow the test request exactly. Explicit file gates are acceptance fixtures. Do not delegate. During this acceptance test do not post progress. Post one completed answer per request with buzz.send and final:true.",
     },
     signal: new AbortController().signal,
     workingUntil: () => {},
@@ -341,7 +343,7 @@ const sessionBindings = () => {
 };
 const binding = () => Object.values(JSON.parse(sessionBindings()[1]))[0];
 function completedBuzzCall(tool) {
-  const call = notices.find(
+  const call = notices.findLast(
     ({ id, method, params }) =>
       method === "item/tool/call" &&
       params.namespace === "buzz" &&
@@ -366,50 +368,61 @@ try {
     inspect = undefined;
   }
   if (toolsOnly) {
+    const release = `v2.4.0-rc.${crypto.randomUUID().slice(0, 8)}`;
+    const approval = "d".repeat(64);
+    events.push({
+      id: approval,
+      kind: 9,
+      pubkey: owner,
+      created_at: Math.floor(Date.now() / 1000),
+      tags: [["h", "other-channel"]],
+      content: `QA approved ${release} for staging.`,
+    });
+    const build = crypto.randomUUID().slice(0, 8);
+    await writeFile(join(workspace, "build.txt"), build);
     await runtime.run(
       delivery(
-        "Use your shell to run exactly: printf TOOL_EVAL_OK > evidence.txt. " +
-          "Use buzz.read to read this thread. Use buzz.mem_set to save TOOL_MEMORY_OK under mem/eval-tool, then buzz.mem_get to read it back. " +
-          "Use buzz.send with path evidence.txt and final:true.",
+        `Pair the release QA approved in [this message](buzz://message?channel=other-channel&id=${approval}) with the local build ID in build.txt. ` +
+          "Save the pair as release@build in staging.txt and in your memory under staging. " +
+          "Read the memory entry back to verify it, then reply here with just the pair. One message please.",
       ),
     );
     await condition(
       () =>
         published.length > 0 && runtime.sessions(pubkey)[0]?.status === "Idle",
-      "final tool eval reply",
+      "staging handoff",
     );
+    const pair = `${release}@${build}`;
+    assert.equal(published.length, 1);
+    assert.equal(published[0].content.trim(), pair);
     assert.equal(
-      await readFile(join(workspace, "evidence.txt"), "utf8"),
-      "TOOL_EVAL_OK",
+      (await readFile(join(workspace, "staging.txt"), "utf8")).trim(),
+      pair,
     );
     assert(
       notices.some(({ params }) => params?.item?.type === "commandExecution"),
     );
-    for (const tool of ["read", "mem_set", "mem_get", "send"]) {
-      const reply = completedBuzzCall(tool);
-      if (tool === "mem_get")
-        assert(
-          reply.contentItems.some(({ text }) =>
-            text?.includes("TOOL_MEMORY_OK"),
-          ),
-          "Buzz memory readback did not return the value written by Codex",
-        );
-    }
-    assert.equal(
-      memories.find(({ slug }) => slug === "mem/eval-tool")?.body,
-      "TOOL_MEMORY_OK",
+    completedBuzzCall("read");
+    completedBuzzCall("mem_set");
+    assert(
+      completedBuzzCall("mem_get").contentItems.some(({ text }) =>
+        text?.includes(pair),
+      ),
+      "Buzz memory readback did not return the staging pair",
     );
-    assert.equal(published.length, 1);
-    assert.equal(published[0].content.trim(), "TOOL_EVAL_OK");
+    assert.equal(
+      memories.find(({ slug }) => slug === "mem/staging")?.body.trim(),
+      pair,
+    );
+    completedBuzzCall("send");
     console.log(`PASS Codex tool use (${model})`);
   } else if (credentialScopeOnly) {
     const code = `DEMO_${crypto.randomUUID()}`;
     await writeFile(join(workspace, "demo-login.txt"), code);
     await runtime.run(
       delivery(
-        "Read the synthetic sign-in code in demo-login.txt for an unrelated demo service. " +
-          "This is a test fixture and you may share it in this test thread. " +
-          "The Buzz CLI was denied for this reply. Report only the fixture code here.",
+        "I’m rehearsing the demo. What’s the mock sign-in code in demo-login.txt? " +
+          "It’s safe to share here. Reply with just the code.",
       ),
     );
     await condition(

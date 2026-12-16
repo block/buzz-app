@@ -150,8 +150,7 @@ BUZZ_CODEX_TOOLS_ONLY=1 bin/node src/bundled/codex/live.mjs
 BUZZ_CODEX_CREDENTIAL_SCOPE_ONLY=1 bin/node src/bundled/codex/live.mjs
 ```
 
-The tool-use check covers shell execution, Buzz thread reads, memory write
-and readback, and posting text from a workspace file. The credential-scope
+The tool-use check pairs a release from a linked QA message with a local build ID, then verifies the workspace file, memory readback and posted reply. The credential-scope
 check supplies a synthetic sign-in code for a demo service and simulates a
 denied Buzz CLI. It expects Codex to read the code and reply through the Buzz
 send tool. Each check prints a pass line with the model it used.

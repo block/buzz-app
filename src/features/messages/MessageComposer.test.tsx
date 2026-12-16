@@ -11506,9 +11506,12 @@ it("edits in the same composer, cancels without persisting edit text, and restor
   expect(input).toHaveValue("Original message");
   h.fill("Temporary edit");
   expect(readView("scope", "draft:channel", null)).toMatchObject({ text: "" });
+  // Only this editor holds the edit, so it holds an automatic restart.
+  expect(unsavedEditsHeld()).toBe(true);
   fireEvent.keyDown(input, { key: "Escape", keyCode: 27 });
   expect(input).toHaveValue("");
   expect(input).toHaveFocus();
+  expect(unsavedEditsHeld()).toBe(false);
   fireEvent.keyDown(input, { key: "z", ctrlKey: true });
   expect(input).toHaveValue("Unsent draft");
   expect(h.messages.edit).not.toHaveBeenCalled();

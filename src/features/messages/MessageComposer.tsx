@@ -1034,8 +1034,6 @@ function Composer({
     setConflict(true);
   }
   const [storageFailed, setStorageFailed] = useState(false);
-  // Both show "Your edits are kept here": only this editor holds them.
-  useUnsavedEdits(storageFailed || conflict);
   // A composer with nothing saved starts with the agents the viewer's latest
   // message in its conversation notified, in memory only: a draft is saved
   // once the user types, removes a mention or sends here, and relay history,
@@ -2441,6 +2439,10 @@ function Composer({
     },
   );
   const editingDraft = !!editing.target || !!replacing;
+  // Only this editor holds an open edit of a sent or scheduled message (its
+  // text and new files skip the saved draft) until Save or Cancel, and the
+  // edits a failed save or a conflict keeps here.
+  useUnsavedEdits(editingDraft || storageFailed || conflict);
   const deferredRecovery = useRef<RecoveredSend | undefined>(undefined);
   const wasEditing = useRef(false);
   useEffect(() => {

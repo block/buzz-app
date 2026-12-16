@@ -245,6 +245,30 @@ it("turns over at local midnight without another trigger", async () => {
   );
 });
 
+it("reads today's once a read that ran past midnight ends", async () => {
+  vi.useFakeTimers();
+  const midnight = dayStart(noon, -1);
+  vi.setSystemTime(midnight - 2 * FRESH_MS);
+  const reads = vi.fn(async () => {
+    const call = reads.mock.calls.length;
+    // The second read's parsing outlasts the day, before midnight's timer
+    // can run.
+    if (call === 2) vi.setSystemTime(midnight + 1);
+    return call === 3
+      ? [session("today", midnight + 1, 1)]
+      : [session("s", midnight - 2 * FRESH_MS, 3)];
+  });
+  const store = todayStore(host([agent("Pixel")], reads));
+  store.subscribe(() => {});
+  await store.refresh();
+  await vi.advanceTimersByTimeAsync(FRESH_MS);
+  await store.refresh();
+  await vi.waitFor(() =>
+    expect(store.get()?.result.cost).toEqual({ value: 1, partial: false }),
+  );
+  expect(reads).toHaveBeenCalledTimes(3);
+});
+
 it("stops showing yesterday's total at midnight, before the next read ends", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(noon);

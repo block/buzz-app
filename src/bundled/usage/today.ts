@@ -216,6 +216,9 @@ export function todayStore(agents: Agents, clock: () => number = Date.now) {
     })().finally(() => {
       if (reading !== current) return;
       reading = undefined;
+      // A read that outlasted the day read yesterday, and the rollover it
+      // held up is replaced below: read today's now.
+      if (listeners.size && dayStart(clock()) !== dayStart(now)) again = true;
       armMidnight();
       armWorking();
       if (again) {

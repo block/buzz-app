@@ -932,6 +932,8 @@ export class AgentRunners {
    * keeps as what is saved and compares with the next: the first change after
    * that copies it, and the rest change the copy. */
   private checkpointsShared = true;
+  /** `checkpoints` as last saved, which a restart starts from. */
+  private savedCheckpoints: Readonly<Record<string, Checkpoint>>;
   private batchingCheckpoints = false;
   private heardCheckpointDirty = false;
   private checkpointFlushQueued = false;
@@ -1015,7 +1017,7 @@ export class AgentRunners {
   private readonly workingListeners = new Set<() => void>();
   constructor(private readonly host: RunnerHost) {
     this.startupRecovery = host.startupRecovery;
-    this.checkpoints = host.checkpoints.read();
+    this.checkpoints = this.savedCheckpoints = host.checkpoints.read();
     this.turns = this.left = this.stopped = host.interrupted.read();
   }
 
@@ -2182,13 +2184,19 @@ export class AgentRunners {
     else this.saveCheckpoints();
   }
   /** Adds `event` to what the stream heard past its checkpoint, unless it is
-   * not past it; returns whether it did. */
+   * not past it; returns whether the checkpoints need saving for it. */
   private heardIn(key: string, event: RelayEvent) {
     const recent = this.restartCoverage.get(key);
     if (recent && undelivered(recent, event))
       this.restartCoverage.set(key, heardAfter(recent, event));
     const checkpoint = this.checkpoints[key];
-    if (!checkpoint || !undelivered(checkpoint, event)) return false;
+    if (!checkpoint) return false;
+    // Live late, behind a `through` not saved yet: saving moves the saved one
+    // past it, so a restart does not give it again.
+    if (!undelivered(checkpoint, event)) {
+      const saved = this.savedCheckpoints[key];
+      return !!saved && undelivered(saved, event);
+    }
     this.changeCheckpoints()[key] = heardAfter(checkpoint, event);
     return true;
   }
@@ -2360,8 +2368,9 @@ export class AgentRunners {
         const enabled =
           (stream.mentions ? runner.type?.run : on) && stream.enabled;
         if (!enabled) {
-          // Saved too, so one turned on after a restart starts from about
-          // when this copy last saw it off, or from when Attention is shown.
+          // Saved too, within CHECKPOINT_ADVANCE_SAVE_MS, so one turned on
+          // after a restart starts from at most that long before this copy
+          // last saw it off, or from when Attention is shown.
           this.quiet.add(stream.key);
           this.started.delete(stream.key);
           this.restartCoverage.delete(stream.key);
@@ -3346,6 +3355,7 @@ export class AgentRunners {
         if (!keys.has(key)) this.restartCoverage.delete(key);
     }
     this.checkpointsShared = true;
+    this.savedCheckpoints = this.checkpoints;
     await this.host.checkpoints.write(this.checkpoints);
   }
   /** Matches the held events of a community's agents again, as its rosters

@@ -1,5 +1,9 @@
 import { useNamePreference } from "../../features/profiles/name-preference";
-import { useMentionDirectory, withCurrentHandles } from "./useMentionDirectory";
+import {
+  useMentionDirectory,
+  useProfileEvents,
+  withCurrentHandles,
+} from "./useMentionDirectory";
 import { useMentionArchives } from "../../features/messages/use-mention-archives";
 import {
   useCallback,
@@ -389,7 +393,12 @@ export function useMentionChoices(
   const carried = same ? installed.people : none;
   // Shown rows stay while later pages load. They are kept as read and named
   // again here, so a rename drops their old names from selection.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new profile event can remove a handle.
+  const events = useProfileEvents(
+    session,
+    carried.length ? [...directory.people, ...carried] : directory.people,
+    open,
+  );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new profile event can change a name or handle.
   const read = useMemo(() => {
     const known = new Set(directory.people.map((person) => person.pubkey));
     return withCurrentHandles(
@@ -401,7 +410,7 @@ export function useMentionChoices(
           ]
         : directory.people,
     );
-  }, [session, directory.people, carried, profiles]);
+  }, [session, directory.people, carried, events]);
   // Searched people the community verified carry their verified names.
   const verified = useVerifiedNames(session, read, {
     key: query,

@@ -112,6 +112,22 @@ export function withCurrentHandles<
   });
   return changed ? current : people;
 }
+/** The ids of the profile events behind `people`, so a caller of
+ * {@link withCurrentHandles} redraws when one changes even while a verified
+ * name keeps the shared snapshot the same. */
+export function useProfileEvents(
+  session: ComposerSession,
+  people: readonly { pubkey: string }[],
+  watch: boolean,
+) {
+  return useSyncExternalStore(
+    watch ? session.profiles.subscribe : subscribeNone,
+    () =>
+      people
+        .map(({ pubkey }) => session.profiles.event?.(pubkey)?.id ?? "")
+        .join(),
+  );
+}
 /** The page for `query` read out of a complete page for its prefix: the
  * people still matching it by a name the relay searches, so refining `fake`
  * to `fake n` keeps someone verified as Fake Name, or by the names of a newer
@@ -237,15 +253,11 @@ export function useMentionDirectory(
   const source =
     active && !exact && attempt === 0 ? prefixPage(session, query) : undefined;
   const names = useNamesRevision(session.profiles);
-  const profiles = useSyncExternalStore(
-    source ? session.profiles.subscribe : subscribeNone,
-    session.profiles.snapshot,
-    session.profiles.snapshot,
-  );
-  // biome-ignore lint/correctness/useExhaustiveDependencies: changed names refilter the page.
+  const events = useProfileEvents(session, source?.people ?? empty, !!source);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: changed names and profile events refilter the page.
   const derived = useMemo(
     () => (source ? derive(session, source, query) : undefined),
-    [session, source, query, names, profiles],
+    [session, source, query, names, events],
   );
   const hit = active
     ? (exact ?? own?.page ?? derived ?? (refuted ? refutedPage : undefined))

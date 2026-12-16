@@ -233,37 +233,24 @@ export function createDirectMessages(
       if (!authority) return undefined;
       if (!pubkeys.length) return { authority, profiles: new Map() };
       // People a search just answered for need no read. Their answers are
-      // taken only once the read succeeds, so a failed one leaves them newer
-      // than any earlier lookup.
-      const unasked = pubkeys.filter(
-        (pubkey) => !searchProfiles.answered(pubkey, authority),
-      );
+      // taken only once every read succeeds, so a failed one leaves them
+      // newer than any earlier lookup.
+      const answered = searchProfiles.verifiedHeads(pubkeys, authority, true);
+      const unasked = pubkeys.filter((pubkey) => !answered.has(pubkey));
       const active = AbortSignal.any([lifetime, signal]);
-      const read = async (subjects: readonly string[]) => {
-        const events = subjects.length
-          ? await directoryReader.read(
-              [verifiedProfileFilter(authority.pubkey, subjects)],
-              { signal: active, priority: "background" },
-            )
-          : [];
-        active.throwIfAborted();
-        return verifiedAuthority() === authority ? events : undefined;
-      };
-      const events = await read(unasked);
-      if (!events) return undefined;
-      const answered = searchProfiles.verifiedHeads(pubkeys, authority);
-      // An answer this lookup counted on that another took or that expired
-      // during the read is read now, so its absence is not taken as none.
-      const late = await read(
-        pubkeys.filter(
-          (pubkey) => !unasked.includes(pubkey) && !answered.has(pubkey),
-        ),
-      );
-      if (!late) return undefined;
+      const events = unasked.length
+        ? await directoryReader.read(
+            [verifiedProfileFilter(authority.pubkey, unasked)],
+            { signal: active, priority: "background" },
+          )
+        : [];
+      active.throwIfAborted();
+      if (verifiedAuthority() !== authority) return undefined;
+      searchProfiles.take(answered);
       // The newest head per subject decides, so a newer malformed one hides
       // an older name, as in the shared directory.
       const heads = new Map<string, RelayEvent>();
-      for (const event of [...answered.values(), ...events, ...late]) {
+      for (const event of [...answered.values(), ...events]) {
         if (!event) continue;
         const subject = verifiedProfileSubject(event, authority);
         if (subject && pubkeys.includes(subject))

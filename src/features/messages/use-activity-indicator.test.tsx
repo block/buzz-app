@@ -13,6 +13,7 @@ import {
   ActivityIndicatorPresentation,
   useReplacedTypers,
 } from "../conversation/typing-presentation";
+import { fixture } from "./typing-indicator-testing";
 import { useActivityIndicator } from "./use-activity-indicator";
 
 afterEach(() => {
@@ -240,3 +241,41 @@ it.each(["hide", "suspend", "unmount"] as const)(
     }
   },
 );
+
+it("keeps an old update idle when the current trigger is ambiguous", () => {
+  const f = fixture();
+  const update = row("old", thread);
+  const pulse = {
+    pubkey: agent.pubkey,
+    channelId: "here",
+    threadRootId: thread,
+  };
+  function Indicator() {
+    const live = useActivityIndicator(
+      f.session,
+      update,
+      true,
+      undefined,
+      "earlier",
+    );
+    return live ? <span>Working</span> : null;
+  }
+  f.update([pulse]);
+  render(<Indicator />);
+  expect(screen.getByText("Working")).toBeVisible();
+  f.update([pulse], {
+    turns: [
+      {
+        agent: agent.pubkey,
+        channelId: "here",
+        threadRootId: thread,
+        turnId: "turn",
+        timestamp: Date.now(),
+        state: "working",
+        ambiguous: true,
+        triggeringEventIds: ["new"],
+      },
+    ],
+  });
+  expect(screen.queryByText("Working")).toBeNull();
+});

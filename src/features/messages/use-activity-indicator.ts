@@ -12,7 +12,8 @@ import {
   useChannelTypingSubscription,
 } from "../relay/use-channel-typing";
 import { useChannelActivitySubscription } from "../agents/use-channel-agent-activity";
-import { currentActivity, workingIndicators } from "../agents/current-activity";
+import { ownsIndicator } from "../agents/request-activity";
+import { currentActivity, workingRequests } from "../agents/current-activity";
 import { useActivityTypingReplacement } from "../conversation/typing-presentation";
 
 /** A current, rendered activity row owns the live signal for its exact scope. */
@@ -168,18 +169,25 @@ function rootMatcher({ row, requestId }: SignalScope) {
 /** Whether an agent's work in the row's scope is for the row's request. */
 function requestOwner(activity: ChannelActivity, scope: SignalScope) {
   const { row, requestId } = scope;
-  if (!requestId) return () => true;
+  if (!requestId || !activity) return () => true;
   const requestIds = rowRequests(activity, row, requestId);
   return (agent: string) => {
     // Only work with no known request falls back to conversation scope.
-    const turns = workingIndicators(
+    const turns = workingRequests(
       activity,
       agent,
       row.channelId,
       row.threadRootId,
     ).filter((ids) => ids.length);
     return (
-      !turns.length || turns.some((ids) => ids.some((id) => requestIds.has(id)))
+      !turns.length ||
+      turns.some((ids) =>
+        ids.some(
+          (id) =>
+            requestIds.has(id) &&
+            ownsIndicator(activity, row.channelId, agent, id),
+        ),
+      )
     );
   };
 }

@@ -118,7 +118,7 @@ jobs:
   agent_protection:
     if: github.event_name != 'workflow_dispatch'
     name: Protected agents (macOS)
-    runs-on: macos-15
+    runs-on: macos-26
     # Native pinned runtime builds add cold compilation to the kernel fixtures.
     timeout-minutes: 45
     steps:
@@ -592,7 +592,7 @@ jobs:
     name: WebKit recording (macOS)
     # Playwright disables ENABLE_MEDIA_RECORDER in its GTK/WPE builds.
     # Keep the real recorder and every assertion on the supported WebKit host.
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

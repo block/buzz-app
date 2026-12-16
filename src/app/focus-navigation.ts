@@ -156,11 +156,15 @@ const OPEN_MODAL = '[aria-modal="true"]:not([data-closed])';
 const DISMISSIBLE =
   '[aria-modal="true"]:not([data-closed]), [role="menu"]:not([data-closed]), [role="listbox"]:not([data-closed]), [data-open][data-side]';
 
-// Containers a click focuses only as a side effect: a message row (selectable
-// by keyboard), its history scroller, or the pane itself.
-// The page's own tab panel takes focus from a click anywhere in the page around
-// a control, such as the message box's frame and its toolbar's gaps.
-const PASSIVE = `[data-message-id], [data-message-id] > [data-layout], [data-message-scroller], [data-channel-history], ${COVERING}, #main-content, [id^="shell-page-"][role="tabpanel"]`;
+// The message box's frame: its border, padding and the toolbar around it.
+const FRAME = "[data-composer-surface]";
+
+// Controls in the frame keep their own clicks; only its empty space resumes.
+const CONTROL = 'button, a[href], label, [role="button"], [role="link"]';
+
+// Containers a click in the frame focuses only as a side effect: the frame
+// itself, the pane, or the page's tab panel around it.
+const PASSIVE = `${FRAME}, ${COVERING}, #main-content, [id^="shell-page-"][role="tabpanel"]`;
 
 /** Focus a click left on no control, or on a container it only passed through. */
 function passiveFocus(active: Element | null) {
@@ -173,12 +177,11 @@ function passiveFocus(active: Element | null) {
 }
 
 /**
- * A click anywhere that does not take focus for itself resumes typing in the
- * clicked pane's message box (a thread tab's own, say), or from shared chrome
- * the last focused pane's. Panes without a message box keep their focus.
+ * A click on the empty space of a message box's frame or toolbar resumes typing
+ * in that message box. Clicks elsewhere, on messages, history or the sidebar,
+ * keep the focus they give; ⌘L / Ctrl+L resumes typing from anywhere.
  */
 export function installComposerClickFocus() {
-  let origin: HTMLElement | null | undefined;
   let touch = false;
   let dismissing = false;
   // An IME composition in progress, and whether a press interrupted one.
@@ -186,7 +189,6 @@ export function installComposerClickFocus() {
   let interrupted = false;
   let frame: number | undefined;
   const down = (event: PointerEvent) => {
-    origin = focusedWorkspace();
     // A finger or pen tap must not raise an on-screen keyboard.
     touch = event.pointerType === "touch" || event.pointerType === "pen";
     dismissing = !!document.querySelector(DISMISSIBLE);
@@ -227,29 +229,23 @@ export function installComposerClickFocus() {
       return;
     const target = event.target;
     if (!(target instanceof Element)) return;
-    const pane = target.closest<HTMLElement>(COVERING);
-    const from = origin;
-    if (frame !== undefined) cancelAnimationFrame(frame);
-    // Let the click's own work (opening a popover, choosing a tab) land first.
+    const surface = target.closest<HTMLElement>(FRAME);
+    if (!surface || target.closest(`${CONTROL}, ${OWNS_CLICK}`)) return;
+    cancel();
+    // Let the click's own work (opening a popover, say) land first.
     frame = requestAnimationFrame(() => {
       frame = undefined;
       const selection = document.getSelection();
       if (
-        !target.isConnected ||
-        target.closest(OWNS_CLICK) ||
-        // A click that opened a modal (a media review, say) leaves focus to it,
-        // even before the modal's own focus effect has run.
+        !surface.isConnected ||
+        // A click that opened a modal leaves focus to it, even before the
+        // modal's own focus effect has run.
         document.querySelector(OPEN_MODAL) ||
         (selection && !selection.isCollapsed) ||
         !passiveFocus(document.activeElement)
       )
         return;
-      const main = document.getElementById("main-content");
-      const composer = pane
-        ? composerIn(pane)
-        : (composerIn(from) ??
-          composerIn(main?.querySelector<HTMLElement>(PRIMARY) ?? main));
-      composer?.focus({ preventScroll: true });
+      composerIn(surface)?.focus({ preventScroll: true });
     });
   };
   window.addEventListener("pointerdown", down, true);
@@ -265,6 +261,6 @@ export function installComposerClickFocus() {
     window.removeEventListener("compositionstart", compose, true);
     window.removeEventListener("compositionend", compose, true);
     window.removeEventListener("click", click);
-    if (frame !== undefined) cancelAnimationFrame(frame);
+    cancel();
   };
 }

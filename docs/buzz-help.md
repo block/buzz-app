@@ -355,9 +355,8 @@ if that desktop app is up and running.
   emoji when you press Space or Enter. ⌘Z brings back what you typed.
   Emoticons in code and links stay as typed. Turn this off in
   **Settings → Appearance → Convert emoticons to emoji**.
-  Clicking anywhere in a conversation that isn't a control, field, or text you
-  select, including a message row and the space around the composer, puts you
-  back in that conversation's composer so you can keep typing.
+  Clicking the empty space around the message box or its toolbar puts you back
+  in it so you can keep typing; ⌘L (Ctrl+L) does the same from anywhere.
 - **Schedule send.** Where the community supports it, the clock button beside
   the formatting button posts the message later, even if your devices are off
   then. It suggests in an hour, this time tomorrow or this time next week, or

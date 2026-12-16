@@ -625,8 +625,6 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
     managingPlugins:
       route.target.kind === "settings" && route.target.section === "plugins",
   });
-||||||| parent of a4fe2b787a48 (fix(focus): return focus to the message box after clicks)
-  const workspace = route.workspace;
   const presentation = workspace.page
     ? pagePresentation(workspace.page)
     : shellPresentation.settings;

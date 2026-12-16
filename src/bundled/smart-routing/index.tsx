@@ -44,6 +44,7 @@ import {
   WHERE_KEYS,
   WHERE_THRESHOLDS,
   WHO_MARGIN,
+  WHO_MARGIN_FLOOR,
   WHO_THRESHOLD,
   decideWhere,
   pickWho,
@@ -253,8 +254,10 @@ export const apply: PluginModule["apply"] = (ctx) => {
       thread
         ? item.id === thread.rootId || item.root === thread.rootId
         : !item.root;
+    // The window can't fill a thread: it holds only replies broadcast to the
+    // channel, so a thread always reads the relay.
     const enough = () =>
-      [...seen.values()].filter(inThread).length >= CONTEXT_LIMIT;
+      !thread && [...seen.values()].filter(inThread).length >= CONTEXT_LIMIT;
     const done =
       !thread && window?.status === "ready" && window.hasMore === false;
     if (!enough() && !done && timeoutMs > 0 && !signal?.aborted) {
@@ -319,9 +322,9 @@ export const apply: PluginModule["apply"] = (ctx) => {
     }
     const sorted = [...seen.values()].sort((a, b) => a.ms - b.ms);
     const shown = sorted.filter(inThread);
-    const addressedOwner = thread
-      ? shown.filter((item) => item.mentionsOwner).map((item) => item.pubkey)
-      : [];
+    const lastToOwner = thread
+      ? shown.filter((item) => item.mentionsOwner).at(-1)?.pubkey
+      : undefined;
     const messages = thread
       ? (() => {
           const root = shown.find((item) => item.id === thread.rootId);
@@ -336,8 +339,8 @@ export const apply: PluginModule["apply"] = (ctx) => {
         ...item,
         replies: thread ? [] : sorted.filter((reply) => reply.root === item.id),
       })),
-      /** Authors of thread messages that tag the owner, oldest first. */
-      addressedOwner,
+      /** Who sent the thread's newest message that tags the owner. */
+      lastToOwner,
     };
   }
 
@@ -446,11 +449,12 @@ export const apply: PluginModule["apply"] = (ctx) => {
     const decideBudgetMs = remaining();
     if (decideBudgetMs <= 0)
       return { failed: "timeout", ms: Date.now() - started } as const;
-    const addressedBy = context.addressedOwner
-      .filter((pubkey) =>
-        all.some((agent) => agent.owner === viewer && agent.pubkey === pubkey),
-      )
-      .at(-1);
+    const lastToOwner = context.lastToOwner;
+    const addressedBy = all.some(
+      (agent) => agent.owner === viewer && agent.pubkey === lastToOwner,
+    )
+      ? lastToOwner
+      : undefined;
     const humans = channel.members.filter((pubkey) => !isAgent(pubkey)).length;
     const { state, labels, recent } = buildState({
       owner,
@@ -468,7 +472,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     });
     const asksWhere = !thread;
     const who = new Map<string, Agent>();
-    for (const agent of ask.slice(0, QUESTION_LIMIT - WHERE_KEYS.length)) {
+    for (const agent of ask) {
       let key = (agent.name || agent.pubkey.slice(0, 8)).trim().slice(0, 50);
       if (
         !key ||
@@ -850,6 +854,18 @@ export const apply: PluginModule["apply"] = (ctx) => {
     if (!channel) return;
     const candidates = localAgents(channel.members, viewer, origin, true);
     if (!candidates.length) return;
+    // Every one of the owner's agents here is ranked, wherever it runs, so a
+    // local bystander can't win for want of the agent he addressed.
+    const roster = new Map(candidates.map((agent) => [agent.pubkey, agent]));
+    for (const agent of communityAgents(origin))
+      if (
+        agent.owner === viewer &&
+        agent.pubkey !== viewer &&
+        !agent.deleting &&
+        channel.members.includes(agent.pubkey) &&
+        !roster.has(agent.pubkey)
+      )
+        roster.set(agent.pubkey, agent);
     const thread = threadReference(event);
     const entry = {
       ...base(event, channelId, channel.name),
@@ -866,6 +882,15 @@ export const apply: PluginModule["apply"] = (ctx) => {
       return;
     }
     if (signal.aborted) return;
+    // A partial ranking could crown whoever made the cut.
+    if (roster.size > QUESTION_LIMIT - WHERE_KEYS.length) {
+      record(scope, {
+        ...entry,
+        status: "skipped",
+        reason: `more than ${QUESTION_LIMIT - WHERE_KEYS.length} agents to rank`,
+      });
+      return;
+    }
     const decided = await ask(
       session,
       viewer,
@@ -873,7 +898,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
       community,
       event,
       channel,
-      candidates,
+      [...roster.values()],
       [],
       WHO_TIMEOUT_MS,
       signal,
@@ -900,13 +925,19 @@ export const apply: PluginModule["apply"] = (ctx) => {
       ms: decided.ms,
     };
     const { pick, tie } = pickWho(ranked, decided.expects);
-    const agent = pick === undefined ? undefined : decided.who.get(pick);
+    const winner = pick === undefined ? undefined : decided.who.get(pick);
+    // Never the runner-up: the winner was addressed, not whoever runs here.
+    const agent = candidates.find((item) => item.pubkey === winner?.pubkey);
     if (!agent) {
       record(scope, {
         ...decision,
         status: "none",
         ...(top ? { agent: top, probability } : {}),
-        ...(tie ? { reason: "tie at the top" } : {}),
+        ...(tie
+          ? { reason: "tie at the top" }
+          : winner
+            ? { reason: "the winner can't be woken here" }
+            : {}),
       });
       return;
     }
@@ -1147,6 +1178,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
           thresholds: {
             who: WHO_THRESHOLD,
             whoMargin: WHO_MARGIN,
+            whoMarginFloor: WHO_MARGIN_FLOOR,
             ...WHERE_THRESHOLDS,
           },
           timeouts: timeouts(allowed),

@@ -30,6 +30,9 @@ export const WHO_THRESHOLD = 0.5;
 /** Or when a reply is expected and the top agent leads the runner-up by at
  * least this: two plausible agents split each one's yes. */
 export const WHO_MARGIN = 0.1;
+/** The least top yes the margin path wakes: a lead over near-zero scores is
+ * no sign anyone was addressed. A heuristic, not calibrated. */
+export const WHO_MARGIN_FLOOR = 0.2;
 /** The question whether one of the owner's agents should answer at all. */
 export const EXPECTS_KEY = "expects_reply";
 
@@ -230,7 +233,8 @@ export function expectsReply(owner: string): DecisionQuestion {
 /** The agent to wake from the who answers, ranked. When `expects` was
  * asked, a reply must be expected (over WHO_THRESHOLD) before anyone is
  * picked. Then a unique top yes over WHO_THRESHOLD wins, or, with `expects`,
- * a top yes at least WHO_MARGIN ahead of the runner-up. */
+ * a top yes of at least WHO_MARGIN_FLOOR and WHO_MARGIN ahead of the
+ * runner-up. */
 export function pickWho(
   ranked: readonly (readonly [string, number])[],
   expects: number | undefined,
@@ -242,7 +246,9 @@ export function pickWho(
   if (p > WHO_THRESHOLD) return { pick: top, tie };
   const lead = p - (ranked[1]?.[1] ?? 0);
   // EPSILON so float error can't reject a lead of exactly the margin.
-  return expects !== undefined && lead + Number.EPSILON >= WHO_MARGIN
+  return expects !== undefined &&
+    p + Number.EPSILON >= WHO_MARGIN_FLOOR &&
+    lead + Number.EPSILON >= WHO_MARGIN
     ? { pick: top, tie }
     : { tie };
 }

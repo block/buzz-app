@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecisionRequest } from "../../features/decisions/service";
 import type { MentionPlacer } from "../../features/agents/mention-placement";
 import type { RelayEvent } from "../../features/relay/events";
+import { communityDestination } from "../../features/communities/destination";
+import { relayPartition } from "../../features/relay/partition";
 import { threadReference } from "../../features/relay/thread-reference";
 import { bundledPlugins } from "..";
 import * as plugin from ".";
@@ -940,15 +942,56 @@ describe("smart routing", () => {
     await expect(pending).resolves.toBeUndefined();
   });
 
-  it("ranks only agents this app copy can actually deliver mentions to", async () => {
+  it("ranks the owner's agents that can't be woken here, and wakes no one when one of them wins", async () => {
     const f = await setup();
-    // ART has higher Jev score (0.84) than mbot (0.72), but this copy cannot deliver to ART.
     f.state.who = { ART: 0.84, mbot: 0.72 };
     f.state.deliverable.delete(ART);
     await f.send(top("7", "who can take this?"));
-    await vi.waitFor(() => expect(f.delivered).toHaveLength(1));
-    expect(whoKeys(f.calls[0])).toEqual(["mbot"]);
-    expect(f.delivered[0]?.key).toBe(MBOT);
+    await vi.waitFor(() => expect(f.calls).toHaveLength(1));
+    expect(whoKeys(f.calls[0]).sort()).toEqual(["ART", "mbot"]);
+    // The owner's agent elsewhere, at the top level with no hint.
+    f.state.who = { ART: 0.3, mbot: 0.9 };
+    f.state.deliverable.add(ART);
+    f.state.deliverable.delete(MBOT);
+    await f.send(top("8", "mbot, can you check staging?"));
+    await vi.waitFor(async () => {
+      const log = JSON.parse(await f.tool().call(f.clientFor(ART), {}, {}));
+      expect(log.entries.map((e: { status: string }) => e.status)).toEqual([
+        "none",
+        "none",
+      ]);
+    });
+    expect(f.delivered).toHaveLength(0);
+  });
+
+  it("skips routing when the owner's agents don't all fit in one request", async () => {
+    const f = await setup();
+    const extra = Array.from({ length: 25 }, (_, n) =>
+      f.agent((n + 10).toString(16).padStart(2, "0").repeat(32), `bot${n}`),
+    );
+    f.running.push(...extra);
+    const members = [OWNER, MBOT, ART, ...extra.map((agent) => agent.pubkey)];
+    f.session.channels.list = () =>
+      ({
+        channels: [{ id: CH, name: "work", channelType: "stream", members }],
+      }) as never;
+    f.live()?.({
+      events: [
+        {
+          ...top("4", "who has this?"),
+          kind: 9,
+          pubkey: OWNER,
+          created_at: Math.floor(Date.now() / 1000),
+        },
+      ],
+      channelId: CH,
+    });
+    await vi.waitFor(async () => {
+      const log = JSON.parse(await f.tool().call(f.clientFor(ART), {}, {}));
+      expect(log.entries[0]?.status).toBe("skipped");
+    });
+    expect(f.calls).toHaveLength(0);
+    expect(f.delivered).toHaveLength(0);
   });
   describe("an untagged reply in a thread", () => {
     const inThread = (id: string, content: string, tags: string[][] = []) =>
@@ -1002,32 +1045,11 @@ describe("smart routing", () => {
       expect(await entry(f)).toMatchObject({ agent: "ART", expects: 0.9 });
     });
 
-    it("finds a cached report outside the last ten messages, past agent-to-agent replies", async () => {
-      const f = await thread([]);
-      const row = (
-        id: string,
-        authorId: string,
-        s: number,
-        mention: string,
-      ) => ({
-        id: hex(id),
-        authorId,
-        createdAt: s,
-        content: `reply ${id}`,
-        threadRootId: EARLIER,
-        mentions: [mention],
-      });
-      f.session.channels.window = () =>
-        ({
-          status: "ready",
-          hasMore: false,
-          rows: [
-            row("2", ART, 101, OWNER),
-            ..."3456789bde"
-              .split("")
-              .map((id, n) => row(id, MBOT, 102 + n, ART)),
-          ],
-        }) as never;
+    it("finds a report outside the last ten messages, past agent-to-agent replies", async () => {
+      const f = await thread([
+        reply("2", ART, 101, OWNER),
+        ..."3456789bde".split("").map((id, n) => reply(id, MBOT, 102 + n, ART)),
+      ]);
       f.state.who = { ART: 0.24, mbot: 0.12, [EXPECTS_KEY]: 0.9 };
       await f.send(inThread("f", "why not fix the second one too?"));
       await vi.waitFor(() => expect(f.delivered).toHaveLength(1));
@@ -1038,17 +1060,60 @@ describe("smart routing", () => {
       ).toHaveLength(10);
     });
 
+    it("reads the relay for a thread even when the channel window has ten of its replies", async () => {
+      const f = await thread([reply("2", ART, 101, OWNER)]);
+      f.session.channels.window = () =>
+        ({
+          status: "ready",
+          hasMore: false,
+          rows: "3456789bde".split("").map((id, n) => ({
+            id: hex(id),
+            authorId: MBOT,
+            createdAt: 102 + n,
+            content: `broadcast ${id}`,
+            threadRootId: EARLIER,
+            channelBroadcast: true,
+            mentions: [ART],
+          })),
+        }) as never;
+      await f.send(inThread("f", "why not fix the second one too?"));
+      await vi.waitFor(() => expect(f.calls).toHaveLength(1));
+      expect(f.session.read).toHaveBeenCalled();
+      expect(hint(f)).toBe("ART (agent), who addressed baxen");
+    });
+
+    it.each([
+      ["a teammate", PAT],
+      ["someone else's agent", hex("7")],
+    ])(
+      "sends no hint when %s tagged the owner after the agent's report",
+      async (_name, pubkey) => {
+        const f = await thread([
+          reply("2", ART, 101, OWNER),
+          reply("6", pubkey, 102, OWNER),
+        ]);
+        f.running.push(f.agent(hex("7"), "zed", { owner: hex("8") }));
+        await f.send(inThread("3", "why?"));
+        await vi.waitFor(() => expect(f.calls).toHaveLength(1));
+        expect(hint(f)).toBeUndefined();
+      },
+    );
+
     it("names the owner's agent who addressed him last, even one this copy can't wake", async () => {
       const f = await thread([
         reply("2", ART, 101, OWNER),
         reply("6", MBOT, 102, OWNER),
       ]);
       f.state.deliverable.delete(MBOT);
-      f.state.who = { ART: 0.3, [EXPECTS_KEY]: 0.9 };
+      f.state.who = { ART: 0.3, mbot: 0.85, [EXPECTS_KEY]: 0.9 };
       await f.send(inThread("3", "why?"));
-      await vi.waitFor(() => expect(f.calls).toHaveLength(1));
-      expect(whoKeys(f.calls[0])).toEqual(["ART"]);
+      expect(await entry(f)).toMatchObject({
+        status: "none",
+        agent: "mbot",
+      });
+      expect(whoKeys(f.calls[0]).sort()).toEqual(["ART", "mbot"]);
       expect(hint(f)).toBe("mbot (agent), who addressed baxen");
+      expect(f.delivered).toHaveLength(0);
     });
 
     it("goes to another agent the owner names", async () => {
@@ -1084,7 +1149,7 @@ describe("smart routing", () => {
 
   it("asks whether anyone should answer only when no agent's question has to go, and never under an agent's name", async () => {
     const f = await setup();
-    const extra = Array.from({ length: 25 }, (_, n) => {
+    const extra = Array.from({ length: 24 }, (_, n) => {
       const pubkey = (n + 10).toString(16).padStart(2, "0").repeat(32);
       f.state.deliverable.add(pubkey);
       return f.agent(pubkey, n ? `bot${n}` : EXPECTS_KEY);
@@ -1117,8 +1182,10 @@ describe("smart routing", () => {
     ["a lead of exactly 0.10", [0.3, 0.2], 0.9, "A"],
     ["a lead just under 0.10", [0.216, 0.12], 0.9, undefined],
     ["a reply expected at exactly 0.50", [0.4, 0.12], 0.5, undefined],
-    ["a lone agent at 0.10", [0.1], 0.9, "A"],
+    ["a lone agent at 0.20", [0.2], 0.9, "A"],
+    ["a lead over near-zero scores", [0.12, 0.02], 0.9, undefined],
     ["a top yes of exactly 0.50, unasked", [0.5, 0.45], undefined, undefined],
+    ["unasked, lead over margin", [0.4, 0.2], undefined, undefined],
     ["a top yes over 0.50, unasked", [0.51, 0.45], undefined, "A"],
     [
       "a top yes over 0.50 with no reply expected",
@@ -1134,5 +1201,33 @@ describe("smart routing", () => {
 
   it("a lone agent at zero is not a tie", () => {
     expect(pickWho([["A", 0]], 0.9)).toEqual({ tie: false });
+  });
+
+  it("shows and logs the reply-expected answer, and reads older entries without it", async () => {
+    const older = {
+      id: hex("4"),
+      at: 1,
+      channelId: CH,
+      snippet: "from before",
+      flow: "who",
+      status: "none",
+      yes: { ART: 0.3 },
+    };
+    localStorage.setItem(
+      `buzz.smart-routing.log.v2:${relayPartition(communityDestination("wss://relay.example").url, OWNER)}`,
+      JSON.stringify([older]),
+    );
+    const f = await setup();
+    const log = JSON.parse(await f.tool().call(f.clientFor(ART), {}, {}));
+    expect(log.thresholds.whoMargin).toBe(0.1);
+    expect(log.entries).toEqual([older]);
+    const without = plugin.details(log.entries[0]).split("\n");
+    const withIt = plugin
+      .details({ ...log.entries[0], expects: 0.95 })
+      .split("\n");
+    expect(withIt).toHaveLength(without.length + 1);
+    expect(withIt.filter((line) => !without.includes(line))).toEqual([
+      expect.stringContaining("95%"),
+    ]);
   });
 });

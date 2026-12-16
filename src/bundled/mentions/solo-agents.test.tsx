@@ -4581,24 +4581,30 @@ function spaceFixture(
     channels: { ...h.session.channels, list: () => list },
     directMessages: { ...h.session.directMessages, people },
   } as unknown as RelaySession;
-  const end = query.length + 1;
-  const view = render(
-    <MentionCompletion
-      session={session}
-      scope="space-test"
-      channelId="parent"
-      observation={{ revision: 1, text: `@${query}`, start: end, end }}
-      query={{ start: 0, end, query }}
-      publish={publish}
-      inviteAgents={options.solo}
-    />,
-  );
+  let revision = 0;
+  const completion = (typed: string) => {
+    const end = typed.length + 1;
+    revision += 1;
+    return (
+      <MentionCompletion
+        session={session}
+        scope="space-test"
+        channelId="parent"
+        observation={{ revision, text: `@${typed}`, start: end, end }}
+        query={{ start: 0, end, query: typed }}
+        publish={publish}
+        inviteAgents={options.solo}
+      />
+    );
+  };
+  const view = render(completion(query));
   return {
     ...h,
     session,
     people,
     result,
     finish: (page: DirectoryPage) => act(async () => finish(page)),
+    type: (typed: string) => view.rerender(completion(typed)),
     fail: () => act(async () => fail(new Error("offline"))),
     canSpace: (id: string) =>
       result()
@@ -5353,6 +5359,51 @@ it("Space waits for a pending verified name before choosing an outside namesake"
     await act(async () => answer?.());
     expect(h.result()?.spaceId).toBeUndefined();
     expect(h.canSpace(outsideJose)).toBe(false);
+  } finally {
+    h.dispose();
+  }
+});
+it("Space stops choosing a kept row once a rename leaves its name unmatched", async () => {
+  const h = spaceFixture("Member", {}, { query: "jos" });
+  const scout = "d".repeat(64);
+  const verified = (displayName: string) => ({
+    name: scout.slice(0, 10),
+    verified: {
+      displayName,
+      issuerLabel: "Example",
+      verifiedAt: 1,
+      status: "checked",
+      multipleIssuers: false,
+    },
+  });
+  let shared = new Map([...h.profiles, [scout, verified("Jose")]]);
+  let revision = 1;
+  const listeners = new Set<() => void>();
+  Object.assign(h.session.profiles, {
+    snapshot: () => shared,
+    verifiedRevision: () => revision,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  });
+  try {
+    await waitFor(() => expect(h.people).toHaveBeenCalledTimes(1));
+    await h.finish({
+      people: [{ pubkey: scout, name: scout.slice(0, 10) }],
+      hasMore: false,
+    });
+    h.type("jose");
+    await waitFor(() => expect(h.result()?.spaceId).toBe(scout));
+    // A shared refresh renames them while `jose` stays open.
+    act(() => {
+      shared = new Map([...shared, [scout, verified("Josh")]]);
+      revision += 1;
+      for (const listener of listeners) listener();
+    });
+    await waitFor(() => expect(h.result()?.spaceId).toBeUndefined());
+    expect(h.canSpace(scout)).toBe(false);
+    expect(h.people).toHaveBeenCalledTimes(1);
   } finally {
     h.dispose();
   }

@@ -387,24 +387,26 @@ export function useMentionChoices(
   const key = JSON.stringify([channelId, invite, query, open, !!roster]);
   const same = installed?.session === session && installed.key === key;
   const carried = same ? installed.people : none;
+  // Shown rows stay while later pages load. They are kept as read and named
+  // again here, so a rename drops their old names from selection.
+  const read = useMemo(() => {
+    if (!carried.length) return directory.people;
+    const known = new Set(directory.people.map((person) => person.pubkey));
+    return [
+      ...directory.people,
+      ...carried.filter((person) => !known.has(person.pubkey)),
+    ];
+  }, [directory.people, carried]);
   // Searched people the community verified carry their verified names.
-  const verified = useVerifiedNames(session, directory.people, {
+  const verified = useVerifiedNames(session, read, {
     key: query,
     settled: !directory.loading,
   });
   const preference = useNamePreference();
-  const searched = useMemo(
-    () => withVerifiedNames(directory.people, verified, profiles, preference),
-    [directory.people, verified, profiles, preference],
+  const people = useMemo(
+    () => withVerifiedNames(read, verified, profiles, preference),
+    [read, verified, profiles, preference],
   );
-  const people = useMemo(() => {
-    if (!carried.length) return searched;
-    const known = new Set(searched.map((person) => person.pubkey));
-    return [
-      ...searched,
-      ...carried.filter((person) => !known.has(person.pubkey)),
-    ];
-  }, [searched, carried]);
   // Of the owner's agents from other communities, only an exact public key
   // changes which are offered, so other keystrokes keep the choice set.
   const typedKey = typedPublicKey(query);
@@ -684,7 +686,7 @@ export function useMentionChoices(
         rows,
         people: [
           ...carried,
-          ...people.filter(
+          ...read.filter(
             (person) =>
               addedKeys.has(person.pubkey) &&
               !carried.some((kept) => kept.pubkey === person.pubkey),

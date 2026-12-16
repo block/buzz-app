@@ -1152,11 +1152,11 @@ describe("smart routing", () => {
           );
         return history;
       });
-      f.state.who = { ART: 0.3, mbot: 0.85, [EXPECTS_KEY]: 0.9 };
+      f.state.who = { ART: 0.1, mbot: 0.85, [EXPECTS_KEY]: 0.9 };
       await f.send(inThread("3", "why?"));
       expect(await entry(f)).not.toMatchObject({ agent: "mbot" });
       expect(Object.keys(f.calls[0]?.questions ?? {})).not.toContain("mbot");
-      expect(f.delivered.map((d) => d.key)).not.toContain(MBOT);
+      expect(f.delivered).toHaveLength(0);
     });
 
     it("wakes no one when the winner stops running here during the history read", async () => {
@@ -1169,7 +1169,7 @@ describe("smart routing", () => {
         );
         return history;
       });
-      f.state.who = { ART: 0.03, mbot: 0.97, [EXPECTS_KEY]: 0.9 };
+      f.state.who = { ART: 0.3, mbot: 0.85, [EXPECTS_KEY]: 0.9 };
       await f.send(inThread("3", "why?"));
       expect(await entry(f)).toMatchObject({
         status: "none",

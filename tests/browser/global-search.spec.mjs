@@ -159,9 +159,13 @@ test.describe("conversation search focus", () => {
       false,
       root.id,
     );
-    // Keep the message in the channel head but above the visible rows.
-    for (let i = 0; i < 15; i++)
-      app.append("primary", "alpha", `Later message ${i}`, false);
+    // Use multiline rows so both hits fit in the initial history but scroll
+    // out of view at the bottom of the channel and thread.
+    for (let i = 0; i < 8; i++) {
+      const text = `Later update ${i}\nSecond line\nThird line`;
+      app.append("primary", "alpha", text, false);
+      app.append("primary", "alpha", text, false, true, root.id);
+    }
     await page.goto(app.origin);
     await expect(button(page, "Alice Fixture")).toBeVisible();
     const dialog = page.getByRole("dialog", { name: "Search Buzz" });

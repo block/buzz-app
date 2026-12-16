@@ -217,6 +217,31 @@ test("cached Settings intent hydrates without carrying old callbacks or unrelate
   expect(h.result.current.settings).toBeUndefined();
 });
 
+test("Settings behind a hidden cached pane stay hidden through hydration", () => {
+  const first = {
+    scope: "https://example.org:viewer",
+    viewer: "viewer",
+  } as RelaySession;
+  const h = renderHook(
+    ({ session, cached }) =>
+      useChannelTabState(session, "alpha", "messages", undefined, cached),
+    { initialProps: { session: first, cached: true } },
+  );
+  act(() => {
+    h.result.current.setSettings({ channelId: "alpha" });
+    h.result.current.openThreadTab("alpha", "reply", "root");
+    h.result.current.setPaneOpen(false);
+  });
+  h.rerender({ session: { ...first } as RelaySession, cached: false });
+  expect(h.result.current.settings?.channelId).toBe("alpha");
+  expect(h.result.current.getSelection().paneShown).toBe(false);
+  act(() => h.result.current.setPaneOpen(true));
+  expect(h.result.current.getSelection()).toMatchObject({
+    paneShown: true,
+    sideShown: "settings",
+  });
+});
+
 test.each(["account", "community", "live reset"])(
   "Settings do not hydrate across %s",
   (change) => {

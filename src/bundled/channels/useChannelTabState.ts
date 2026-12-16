@@ -675,7 +675,11 @@ export function useChannelTabState(
             },
             ...(prior.selected === "settings"
               ? { selected: "settings", paneOpen: prior.paneOpen }
-              : {}),
+              : // Settings retained behind a hidden pane must not become
+                // the only tab of a pane that opens over the conversation.
+                !prior.paneOpen && sideEmpty(state)
+                ? { paneOpen: false }
+                : {}),
           },
     );
   }, [session, store, key, cached]);

@@ -4495,7 +4495,13 @@ it.each([
   },
 );
 type DirectoryPage = {
-  people: { pubkey: string; name: string; username?: string; isAgent?: true }[];
+  people: {
+    pubkey: string;
+    name: string;
+    username?: string;
+    isAgent?: true;
+    profileEvent?: { created_at: number; id: string };
+  }[];
   hasMore: boolean;
 };
 /** Other members map to a profile name, or null for a profile still loading. */
@@ -5313,14 +5319,53 @@ it.each([
     }
   },
 );
+const joseNamesake = { pubkey: "c".repeat(64), name: "Jose" };
 it.each([
-  { case: "removed", handle: undefined },
-  { case: "still holds", handle: "jose" },
+  {
+    case: "removed",
+    shared: { at: 2, name: undefined },
+    row: { name: "Alex", username: "jose" },
+    chosen: undefined,
+  },
+  {
+    case: "still holds",
+    shared: { at: 2, name: "jose" },
+    row: { name: "Alex", username: "jose" },
+    chosen: outsideJose,
+  },
+  {
+    case: "removed from both public names",
+    shared: { at: 2, name: "Alex" },
+    row: { name: "jose", profileEvent: { created_at: 1, id: "1".repeat(64) } },
+    chosen: undefined,
+  },
+  {
+    case: "added after the shared one, beside a namesake",
+    shared: { at: 1, name: undefined },
+    row: {
+      name: "Alex",
+      username: "jose",
+      profileEvent: { created_at: 3, id: "1".repeat(64) },
+    },
+    namesake: true,
+    chosen: undefined,
+  },
+  {
+    case: "replaced in the same second by a lower id, beside a namesake",
+    shared: { at: 3, name: undefined },
+    row: {
+      name: "Alex",
+      username: "jose",
+      profileEvent: { created_at: 3, id: "f".repeat(64) },
+    },
+    namesake: true,
+    chosen: joseNamesake.pubkey,
+  },
 ])(
   "Space and the resolver follow a verified person's public handle their profile $case",
-  async ({ handle }) => {
+  async ({ shared, row, namesake, chosen }) => {
     const h = spaceFixture("Member");
-    // Verified as Alex / avale; the current kind 0 may have dropped `jose`.
+    // Verified as Alex / avale; the newer kind 0 decides whether `jose` holds.
     h.profiles.set(outsideJose, {
       name: "Alex",
       verified: {
@@ -5339,9 +5384,12 @@ it.each([
               id: "e".repeat(64),
               pubkey,
               kind: 0,
-              created_at: 2,
+              created_at: shared.at,
               tags: [],
-              content: JSON.stringify({ display_name: "Alex", name: handle }),
+              content: JSON.stringify({
+                display_name: "Alex",
+                name: shared.name,
+              }),
               sig: "",
             }
           : undefined,
@@ -5349,15 +5397,16 @@ it.each([
     try {
       await waitFor(() => expect(h.people).toHaveBeenCalledTimes(1));
       await h.finish({
-        people: [{ pubkey: outsideJose, name: "Alex", username: "jose" }],
+        people: [
+          { pubkey: outsideJose, ...row },
+          ...(namesake ? [joseNamesake] : []),
+        ],
         hasMore: false,
       });
       const outcome = await resolver(h);
-      if (handle) {
-        await waitFor(() => expect(h.result()?.spaceId).toBe(outsideJose));
-        expect(outcome && "pubkey" in outcome && outcome.pubkey).toBe(
-          outsideJose,
-        );
+      if (chosen) {
+        await waitFor(() => expect(h.result()?.spaceId).toBe(chosen));
+        expect(outcome && "pubkey" in outcome && outcome.pubkey).toBe(chosen);
       } else {
         expect(h.result()?.spaceId).toBeUndefined();
         expect(h.canSpace(outsideJose)).not.toBe(true);

@@ -14,6 +14,7 @@ import {
 } from "../../shared/search-debounce";
 import { typedPublicKey } from "../../shared/identity/public-key";
 import { foldProfiles } from "../../features/relay/profiles";
+import { newer, type EventData } from "../../features/relay/events";
 
 type Person = Awaited<
   ReturnType<ComposerSession["directMessages"]["people"]>
@@ -76,20 +77,32 @@ function prefixPage(session: ComposerSession, query: string) {
       best = [key, page];
   return best && !namesPending(session, best[1].people) ? best[1] : undefined;
 }
-/** Directory rows without a public handle their current profile event no
- * longer carries: a cached page keeps the handle it was read with. */
+/** Directory rows named by the session's profile event when it is newer,
+ * in relay order, than the kind:0 the row was read from: a cached page keeps
+ * the names it was read with. */
 export function withCurrentHandles<
-  T extends { pubkey: string; username?: string | undefined },
+  T extends {
+    pubkey: string;
+    name: string;
+    username?: string | undefined;
+    profileEvent?: Pick<EventData, "created_at" | "id">;
+  },
 >(session: ComposerSession, people: readonly T[]): readonly T[] {
   let changed = false;
   const current = people.map((person) => {
-    const event = person.username && session.profiles.event?.(person.pubkey);
-    const profile = event && foldProfiles([event]).get(person.pubkey);
-    if (!profile || [profile.name, profile.username].includes(person.username))
-      return person;
+    const event = session.profiles.event?.(person.pubkey);
+    const profile =
+      event &&
+      newer(person.profileEvent, event) === event &&
+      foldProfiles([event]).get(person.pubkey);
+    if (!profile) return person;
     changed = true;
     const { username: _removed, ...rest } = person;
-    return rest as T;
+    return {
+      ...rest,
+      name: profile.name,
+      ...(profile.username ? { username: profile.username } : {}),
+    } as T;
   });
   return changed ? current : people;
 }

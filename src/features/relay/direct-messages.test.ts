@@ -434,6 +434,10 @@ it("reads paginated verified profiles, excludes the viewer, and cancels with the
           picture: "https://example.com/avatar.png",
           isAgent: true,
           ownerPubkey: t.agentOwner.pubkey,
+          profileEvent: {
+            created_at: 1700000000,
+            id: expect.stringMatching(/^[0-9a-f]{64}$/),
+          },
         },
       ],
       hasMore: false,

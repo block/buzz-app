@@ -181,6 +181,12 @@ export function createDirectMessages(
           const head = subject && verifiedProfile(event, authority, true);
           if (subject && head) heads.set(subject, head);
         }
+      // The kind:0 each row's names come from, so a newer one elsewhere can
+      // replace them.
+      const read = new Map<string, RelayEvent>();
+      for (const event of events)
+        if (event.kind === 0)
+          read.set(event.pubkey, newer(read.get(event.pubkey), event));
       return {
         people: [...searchedProfiles(events, authority)]
           .filter(([pubkey]) => pubkey !== transport?.viewer)
@@ -190,9 +196,18 @@ export function createDirectMessages(
               { name, nameIsFallback, username, picture, isAgent, ownerPubkey },
             ]) => {
               const head = nameIsFallback ? heads.get(pubkey) : undefined;
+              const profile = read.get(pubkey);
               return {
                 pubkey,
                 name,
+                ...(profile
+                  ? {
+                      profileEvent: {
+                        created_at: profile.created_at,
+                        id: profile.id,
+                      },
+                    }
+                  : {}),
                 ...(username ? { username } : {}),
                 ...(picture ? { picture } : {}),
                 ...(isAgent ? { isAgent } : {}),

@@ -144,6 +144,19 @@ type PopupProps = Omit<ComponentProps<typeof BaseMenu.Popup>, "className"> &
     contextActions?: boolean;
   };
 
+type SubmenuSide = "left" | "right" | "inline-start" | "inline-end";
+
+const SubmenuSideContext = createContext<SubmenuSide | undefined>(undefined);
+
+function cascadeSubmenuSide(side: BaseMenu.Positioner.State["side"]) {
+  return side === "left" ||
+    side === "right" ||
+    side === "inline-start" ||
+    side === "inline-end"
+    ? side
+    : undefined;
+}
+
 function PositionedPopup({
   align = "start",
   alignOffset,
@@ -152,6 +165,7 @@ function PositionedPopup({
   collisionAvoidance,
   collisionPadding = 8,
   contextActions,
+  propagateSide = false,
   size = "default",
   side = "bottom",
   sideOffset = 4,
@@ -159,9 +173,10 @@ function PositionedPopup({
   finalFocus,
   ref,
   ...props
-}: PopupProps) {
+}: PopupProps & { propagateSide?: boolean }) {
   const focus = useFinalFocusUnlessMoved(finalFocus, ref);
   const contextMenu = useContext(ContextMenuPresence) !== null;
+  const inheritedSide = useContext(SubmenuSideContext);
   return (
     <BaseMenu.Portal>
       <BaseMenu.Positioner
@@ -174,6 +189,17 @@ function PositionedPopup({
         side={side}
         sideOffset={sideOffset}
         sticky={sticky}
+        {...(propagateSide && {
+          render: ({ children: content, ...positionerProps }, state) => (
+            <div {...positionerProps}>
+              <SubmenuSideContext
+                value={cascadeSubmenuSide(state.side) ?? inheritedSide}
+              >
+                {content}
+              </SubmenuSideContext>
+            </div>
+          ),
+        })}
       >
         <BaseMenu.Popup
           {...props}
@@ -184,7 +210,13 @@ function PositionedPopup({
           data-context-menu={contextMenu || contextActions || undefined}
           className="buzz-menu-popup text-body-sm"
         >
-          {children}
+          {propagateSide ? (
+            children
+          ) : (
+            <SubmenuSideContext value={undefined}>
+              {children}
+            </SubmenuSideContext>
+          )}
         </BaseMenu.Popup>
       </BaseMenu.Positioner>
     </BaseMenu.Portal>
@@ -206,8 +238,16 @@ export function MenuSubmenu(
   );
 }
 
-export function MenuSubmenuPopup(props: PopupProps) {
-  return <PositionedPopup side="right" align="start" {...props} />;
+export function MenuSubmenuPopup({ side, ...props }: PopupProps) {
+  const inheritedSide = useContext(SubmenuSideContext);
+  return (
+    <PositionedPopup
+      align="start"
+      {...props}
+      side={side ?? inheritedSide ?? "right"}
+      propagateSide
+    />
+  );
 }
 
 type ItemProps = Omit<ComponentProps<typeof BaseMenu.Item>, "className"> & {

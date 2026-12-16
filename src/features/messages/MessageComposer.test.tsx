@@ -8684,6 +8684,17 @@ it.each([undefined, "root"])(
   },
 );
 
+it("draws a mention chip's picture once its recipient's profile loads", () => {
+  const h = mount();
+  act(() => {
+    h.commands().insertMention(first);
+  });
+  const picture = "https://example.org/honey.png";
+  h.setProfiles(new Map([[first.pubkey, { name: "Honey", picture }]]));
+  const chips = screen.getByRole("region", { name: "Explicit mentions" });
+  expect(chips.querySelector("img")).toHaveAttribute("src", picture);
+});
+
 it("removes a mention from its own chip without leaving the draft", async () => {
   const h = mount();
   act(() => {

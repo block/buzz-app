@@ -3085,3 +3085,74 @@ it("keeps a saved channel when an exact lookup's metadata is refused for room, t
     owner.dispose();
   }
 });
+
+it("keeps the failed send of a channel whose joined writer read failed, though a read of another channel in the same sweep succeeded", async () => {
+  const first = "88888888-8888-4888-8888-888888888888";
+  const second = "99999999-9999-4999-8999-999999999999";
+  const strand = (id: string, text: string): OutgoingEvent => ({
+    event: message(viewer, id, text, 1_700_000_000),
+    delivery: "failed",
+    error: "restricted: slow down",
+  });
+  let records: readonly OutgoingEvent[] = [
+    strand(first, "First"),
+    strand(second, "Second"),
+  ];
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const metadataOf = (
+    filters: readonly import("./events").ReadFilter[],
+    id: string,
+  ) =>
+    filters.some(
+      (filter) => filter.kinds?.includes(39000) && filter["#d"]?.includes(id),
+    );
+  const owner = createRelaySession(
+    {
+      viewer: viewer.pubkey,
+      relayAuthor: relay.pubkey,
+      membershipAuthority: true,
+      media: () => undefined,
+      query: async (filters) => {
+        // Another caller's strong read of the first channel is in flight and
+        // fails once the sweep has joined it.
+        if (metadataOf(filters, first)) {
+          await gate;
+          throw new Error("offline");
+        }
+        if (metadataOf(filters, second)) release();
+        return [];
+      },
+      writer: {
+        kinds: [9, 9007],
+        sign: async (template) => signed(viewer, template),
+        publish: async () => {},
+      },
+    },
+    {
+      outboxStorage: {
+        load: () => records,
+        save: (saved: readonly OutgoingEvent[]) => {
+          records = structuredClone(saved);
+        },
+      },
+    },
+  );
+  try {
+    const shared = owner.session.channels
+      .settleMembership?.([first], { consistency: "strong" })
+      .catch(() => {});
+    owner.session.channels.ensureList();
+    for (let tick = 0; tick < 60; tick++) await flush();
+    await shared;
+    for (let tick = 0; tick < 20; tick++) await flush();
+    // The second channel came back empty and the relay's own list doesn't list
+    // the viewer, so its send goes; nothing confirmed the first channel's
+    // metadata was absent, so its send stays.
+    expect(records.map((record) => record.event.tags[0]?.[1])).toEqual([first]);
+  } finally {
+    owner.dispose();
+  }
+});

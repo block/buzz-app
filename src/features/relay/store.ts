@@ -3276,7 +3276,7 @@ export function createChannelStore(
     // asks the writer, so each channel's signer is confirmed there first,
     // from the held signer without `#p`: a lagging replica can leave a settled
     // chain on a handoff, and the writer holds the list that restored the viewer.
-    await settle(
+    const read = await settle(
       ids.filter((id) => discovery?.membership(id).status !== "settled"),
       { signal, consistency: "strong", quiet: true },
     );
@@ -3284,12 +3284,17 @@ export function createChannelStore(
     // back empty (a viewer removed from a private channel can't read it), with
     // no other key's list held for it, has no authority anyone can show: the
     // relay is its signer, as before NIP-MA. A list in `rosters` before the
-    // metadata is the relay's own.
+    // metadata is the relay's own. "Came back empty" is the outcome of a
+    // strong read that covered the channel and succeeded, its own or one it
+    // joined: a read that failed, or never covered it, says nothing, so the
+    // send is kept.
     const answerable = (id: string) => {
       const answer = discovery?.membership(id);
       return (
         !discovery?.holds(id) &&
-        (answer?.status === "settled" || answer?.status === "unknown")
+        (answer?.status === "settled" ||
+          (answer?.status === "unknown" &&
+            (!discovery?.membershipAuthority || read.get(id) === "confirmed")))
       );
     };
     const settled = ids.filter(answerable);

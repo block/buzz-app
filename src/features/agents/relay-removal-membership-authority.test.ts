@@ -426,7 +426,7 @@ it("won't skip a channel as unchecked when the shared read that covered it faile
 });
 
 it("doesn't dismiss a receipt from a roster the writer's read never asked for when the channel gains an authority during it", async () => {
-  let world: RelayEvent[] = [relayRoster([viewer.pubkey], 1_700_000_010)];
+  let world: RelayEvent[] = [];
   let listing = false;
   const h = await open(
     () => world,
@@ -446,6 +446,11 @@ it("doesn't dismiss a receipt from a roster the writer's read never asked for wh
       // is being read.
       world = [channel(), authorityRoster([viewer.pubkey], 1_700_000_100)];
       owner().session.channels.acceptDiscovery?.(world);
+      // Discovery is now settled on the authority, which this read never asked.
+      expect(owner().session.channels.membership?.(id)).toEqual({
+        signer: authority.pubkey,
+        status: "settled",
+      });
       return [relayRoster([viewer.pubkey], 1_700_000_010)];
     },
   );
@@ -456,6 +461,6 @@ it("doesn't dismiss a receipt from a roster the writer's read never asked for wh
       agent.pubkey,
       new AbortController().signal,
     ),
-  ).rejects.toThrow();
+  ).rejects.toThrow(/Could not refresh channel membership/);
   expect(listing).toBe(false);
 });

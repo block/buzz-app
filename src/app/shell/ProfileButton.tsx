@@ -23,6 +23,8 @@ import {
   SmileyIcon,
   CheckIcon,
   GearIcon,
+  SignOutIcon,
+  UsersIcon,
   UserIcon,
   PlugIcon,
   SunIcon,
@@ -54,6 +56,11 @@ import type {
   AccountActionsService,
   RegisteredAccountAction,
 } from "../../features/account-actions/service";
+import type { Identity } from "../../features/identity/service";
+import {
+  ProfileSignOut,
+  type ExitAction,
+} from "../../features/identity/ProfileSignOut";
 import type { Communities } from "../../features/communities/service";
 import type { EventData } from "../../features/relay/events";
 import styles from "./ProfileButton.module.css";
@@ -77,6 +84,7 @@ const colorModes = {
 
 export function ProfileButton({
   communities,
+  identity,
   accountActions,
   appearance,
   settingsSelected,
@@ -85,6 +93,7 @@ export function ProfileButton({
   onSettings,
 }: {
   communities: Communities;
+  identity?: Identity | undefined;
   accountActions: AccountActionsService;
   appearance: Appearance;
   settingsSelected: boolean;
@@ -308,6 +317,10 @@ export function ProfileButton({
   const appearanceTrigger = useRef<HTMLDivElement>(null);
   const openingStatus = useRef(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [exit, setExit] = useState<ExitAction>();
+  // The shell mounts inside Welcome only after native restore. Never use
+  // the selected relay’s viewer to check this device’s key backup.
+  const device = identity?.snapshot();
   // Settings takes focus once the menu has closed.
   const handoff = useRef(false);
   const actions = useSyncExternalStore(
@@ -636,8 +649,35 @@ export function ProfileButton({
           {actions
             .filter((action) => action.placement !== "before-settings")
             .map(renderAction)}
+          {device?.status === "ready" && (
+            <>
+              <MenuSeparator />
+              <MenuItem onClick={() => setExit("switch")}>
+                <MenuIcon>
+                  <UsersIcon size={17} />
+                </MenuIcon>
+                Switch account
+              </MenuItem>
+              <MenuItem onClick={() => setExit("sign-out")}>
+                <MenuIcon>
+                  <SignOutIcon size={17} />
+                </MenuIcon>
+                Sign out
+              </MenuItem>
+            </>
+          )}
         </MenuPopup>
       </MenuRoot>
+      {exit && identity && device?.status === "ready" && (
+        <ProfileSignOut
+          key={device.viewer}
+          action={exit}
+          identity={identity}
+          viewer={device.viewer}
+          onClose={() => setExit(undefined)}
+          finalFocus={profileTrigger}
+        />
+      )}
       {profiles &&
         selected &&
         viewer &&

@@ -11,7 +11,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ComponentProps } from "react";
+import { createRef, type ComponentProps } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { Context } from "@deepseek-ai/cordis";
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -50,6 +50,7 @@ import {
   federatedFixture,
   forwardingSession,
 } from "../federated-identity/testing";
+import { ProfileSignOut } from "./ProfileSignOut";
 import { requestSignIn, takeSignInRequest } from "./sign-in-requests";
 import { SIGN_IN_TIMED_OUT } from "../federated-identity/CommunitySignIn";
 import type { SignInOptions } from "../federated-identity/service";
@@ -11278,6 +11279,104 @@ const anotherKeyOnDevice = (
     if (command === "clipboard_write_text") return undefined;
     throw new Error(`Unexpected command ${command}`);
   });
+
+async function openProfileExit(action: "switch" | "sign-out") {
+  const identity = createIdentity();
+  await identity.ready;
+  const view = render(
+    <ProfileSignOut
+      action={action}
+      identity={identity}
+      viewer={viewer}
+      finalFocus={createRef()}
+      onClose={() => {}}
+    />,
+  );
+  return () => {
+    view.unmount();
+    identity.dispose();
+  };
+}
+
+it.each(["sign-out", "switch"] as const)(
+  "profile %s restarts without erasing and requests fresh credentials only on user action",
+  async (action) => {
+    const switching = action === "switch";
+    anotherKeyOnDevice(switching, undefined, true);
+    const unmount = await openProfileExit(action);
+    const user = userEvent.setup();
+    const confirm = screen.getByRole("button", {
+      name: switching ? "Switch account" : "Sign out",
+    });
+    expect(confirm).toBeDisabled();
+    if (!switching) {
+      const reveal = await screen.findByRole("button", {
+        name: "Reveal private key",
+      });
+      expect(screen.getByRole("checkbox")).toHaveAttribute(
+        "aria-disabled",
+        "true",
+      );
+      await user.click(reveal);
+      expect(confirm).toBeDisabled();
+    }
+    await waitFor(() =>
+      expect(screen.getByRole("checkbox")).not.toHaveAttribute("aria-disabled"),
+    );
+    await user.click(screen.getByRole("checkbox"));
+    await user.click(confirm);
+    expect(signOuts()).toEqual([
+      ["sign_out", { wipe: false, removeAgents: false }],
+    ]);
+    unmount();
+
+    vi.mocked(invoke).mockImplementation(noKeyYet);
+    const { connect } = heldSignIn();
+    firstRunWithLinks({ connect });
+    if (switching) expect(await findAccountHeading()).toBeVisible();
+    else
+      expect(
+        await screen.findByRole("button", { name: RETURNING }),
+      ).toBeVisible();
+    expect(connect).not.toHaveBeenCalled();
+    await returningSignIn(user);
+    await waitFor(() =>
+      expect(connect).toHaveBeenCalledWith(
+        expect.any(AbortSignal),
+        switchedSignIn,
+      ),
+    );
+  },
+);
+
+it("a refused profile switch leaves the normal landing and sign-in intact", async () => {
+  anotherKeyOnDevice(
+    true,
+    async () => {
+      throw { message: "Close other windows" };
+    },
+    true,
+  );
+  const unmount = await openProfileExit("switch");
+  const user = userEvent.setup();
+  await user.click(
+    await screen.findByRole("checkbox", { name: "I can restore this Buzz ID" }),
+  );
+  await user.click(screen.getByRole("button", { name: "Switch account" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Close other windows",
+  );
+  unmount();
+  vi.mocked(invoke).mockImplementation(noKeyYet);
+  const { connect } = heldSignIn();
+  firstRunWithLinks({ connect });
+  expect(await screen.findByRole("button", { name: RETURNING })).toBeVisible();
+  await returningSignIn(user);
+  await waitFor(() =>
+    expect(connect).toHaveBeenCalledWith(expect.any(AbortSignal), plainSignIn),
+  );
+});
+
 const AFTER_RESTART = "buzz.sign-in-after-restart.v1";
 /** A sign-in, with a key kept here, to an account whose key isn't this device's. */
 async function relaunchToAnotherAccount(

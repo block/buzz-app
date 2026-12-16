@@ -1427,9 +1427,11 @@ test("a window's save keeps the tabs another window opened or closed", async () 
     { root: d, pane: "side", shown: false },
   ]);
   expect(third.page.result.current.paneOpen).toBe(false);
-  // Closing every tab in one window keeps them closed for the others.
+  // Closing every tab in one window keeps them closed for the others, even
+  // when another window then shows its stale tabs or moves one.
   act(() => third.page.result.current.closeTabs());
   act(() => second.page.result.current.setPaneOpen(true));
+  act(() => second.page.result.current.moveTab(`thread:alpha:${b}`, "main", 0));
   expect((await otherWindow()).tabs.list("alpha")).toEqual([]);
 });
 

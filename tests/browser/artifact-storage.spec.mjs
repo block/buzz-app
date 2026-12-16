@@ -1097,8 +1097,16 @@ test("reuses unchanged stored state and indexes after repeat delivery", async ({
       if (this.name === "entries") writes.push(this.name);
       return remove.apply(this, args);
     };
+    let preferenceReads = 0;
+    const get = IDBObjectStore.prototype.get;
+    IDBObjectStore.prototype.get = function (...args) {
+      if (this.name === "preferences") preferenceReads++;
+      return get.apply(this, args);
+    };
     try {
       await c.applyBatch(structuredClone(batch));
+      // Unchanged records return before they read a preference.
+      const batchPreferenceReads = preferenceReads;
       await c.preferences.update("task", () => ({ rank: 0, pinned: false }));
       await c.importBatch({
         records: [{ id: "task", local: { title: "discarded retry" } }],
@@ -1108,6 +1116,7 @@ test("reuses unchanged stored state and indexes after repeat delivery", async ({
       return {
         writes,
         projections,
+        batchPreferenceReads,
         before,
         after: await c.get("task"),
         indexed: await c.page({
@@ -1123,10 +1132,12 @@ test("reuses unchanged stored state and indexes after repeat delivery", async ({
     } finally {
       IDBObjectStore.prototype.put = put;
       IDBObjectStore.prototype.delete = remove;
+      IDBObjectStore.prototype.get = get;
     }
   });
   expect(result.writes).toEqual([]);
   expect(result.projections).toBe(0);
+  expect(result.batchPreferenceReads).toBe(0);
   expect(result.after).toEqual(result.before);
   expect(result.indexed.entries).toEqual([result.before]);
   expect(result.imported).toBe(true);

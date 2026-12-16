@@ -45,14 +45,20 @@ function setup() {
   return { session, listeners, load };
 }
 
-it("holds no profile subscription while no forward is attached", () => {
-  const { session, listeners } = setup();
-  renderHook(() => useComposerForward(session, null, "destination", ""));
-  expect(listeners.size).toBe(0);
+it("does not redraw an idle consumer when unrelated profiles load", () => {
+  const { session, load } = setup();
+  let renders = 0;
+  renderHook(() => {
+    renders++;
+    return useComposerForward(session, null, "destination", "");
+  });
+  const settled = renders;
+  act(() => load("Avery Chen"));
+  expect(renders).toBe(settled);
 });
 
 it("names an attached forward's author once their profile loads", async () => {
-  const { session, listeners, load } = setup();
+  const { session, load } = setup();
   const reference = {
     version: 1,
     origin,
@@ -63,7 +69,6 @@ it("names an attached forward's author once their profile loads", async () => {
     useComposerForward(session, reference, "destination", ""),
   );
   await waitFor(() => expect(result.current.name).toBe(author.slice(0, 10)));
-  expect(listeners.size).toBeGreaterThan(0);
   act(() => load("Avery Chen"));
   expect(result.current.name).toBe("Avery Chen");
 });

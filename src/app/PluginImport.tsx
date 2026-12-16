@@ -1458,7 +1458,14 @@ export function PluginImport({
                   variant="prominent"
                   disabled={blocked}
                   onClick={async () => {
-                    if (await close()) onCheckAgain();
+                    if (!(await close())) return;
+                    // Ending the review with its drift error starts the refresh
+                    // that onCheckAgain waits on; unmount must not end it again.
+                    if (queuedUpdate && !queuedUpdateEnded.current) {
+                      queuedUpdateEnded.current = true;
+                      queuedUpdate.ended(driftError);
+                    }
+                    onCheckAgain();
                   }}
                 >
                   Check again

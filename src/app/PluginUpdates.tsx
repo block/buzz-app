@@ -98,6 +98,8 @@ type PendingNotificationAction = {
   update: PluginUpdate;
   queueId?: string;
   returnFocus?: (() => HTMLElement | null) | undefined;
+  /** A refresh is already running for this update; join it rather than force another. */
+  joinRefresh?: boolean;
 };
 
 export function PluginUpdates({
@@ -237,7 +239,7 @@ export function PluginUpdates({
     const store = intent.store;
     try {
       const checking = store.capability.getSnapshot().status === "checking";
-      await store.check(!checking);
+      await store.check(!checking && !intent.joinRefresh);
       await store.folderReads();
       if (pendingAction.current !== intent) return;
       const current = store
@@ -298,6 +300,7 @@ export function PluginUpdates({
       store,
       update,
       returnFocus: returnFocus.current,
+      joinRefresh: true,
     };
     pendingAction.current = intent;
     setPendingUpdate(update);

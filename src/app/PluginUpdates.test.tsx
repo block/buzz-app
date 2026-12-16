@@ -2075,7 +2075,21 @@ it("checks again when the update changed between its check and the review", asyn
   expect(within(stale).queryByRole("button", { name: "Update" })).toBeNull();
 
   f.candidate.revision = "newer";
+  let release!: () => void;
+  f.imports.checkGit.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        release = () => resolve(f.discovered);
+      }),
+  );
+  const checksBefore = f.imports.checkGit.mock.calls.length;
   fireEvent.click(within(stale).getByRole("button", { name: "Check again" }));
+  await waitFor(() =>
+    expect(f.imports.checkGit).toHaveBeenCalledTimes(checksBefore + 1),
+  );
+  await act(async () => {
+    release();
+  });
 
   await waitFor(() =>
     expect(
@@ -2094,6 +2108,7 @@ it("checks again when the update changed between its check and the review", asyn
       ".",
     ),
   );
+  expect(f.imports.checkGit).toHaveBeenCalledTimes(checksBefore + 1);
 });
 
 it("keeps a stale queued review mounted to show its confirmation refusal", async () => {

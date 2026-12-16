@@ -765,6 +765,57 @@ describe("verified names for a search page", () => {
     },
   );
 
+  it("reads a searched answer another lookup took during its read", async () => {
+    const viewer = keypair(),
+      relay = keypair(),
+      fake = keypair(),
+      plain = keypair(),
+      other = keypair();
+    const head = assertion(relay, fake.pubkey, { display: "fname" });
+    let release: () => void = () => {};
+    const query = vi
+      .fn(async (_filters: readonly ReadFilter[]) => [eventDto(head)])
+      .mockImplementationOnce(
+        () => new Promise((resolve) => (release = () => resolve([]))),
+      );
+    const owner = createRelaySession({
+      viewer: viewer.pubkey,
+      relayAuthor: relay.pubkey,
+      media: () => undefined,
+      query,
+      searchProfiles: async () =>
+        [
+          profile(fake, { name: "Fak" }),
+          head,
+          profile(plain, { name: "Plain" }),
+        ].map((event) => eventDto(event)),
+      verifiedProfiles: {
+        pubkey: relay.pubkey,
+        multipleIssuers: false,
+        searchable: true,
+      },
+    });
+    try {
+      const signal = new AbortController().signal;
+      const { directMessages } = owner.session;
+      await directMessages.people("fname", 1, signal);
+      // The first lookup reads only Other, counting on the search for Fake.
+      const first = directMessages.verified(
+        [fake.pubkey, other.pubkey],
+        signal,
+      );
+      await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(1));
+      const second = await directMessages.verified([fake.pubkey], signal);
+      expect(second?.profiles.has(fake.pubkey)).toBe(true);
+      release();
+      expect((await first)?.profiles.get(fake.pubkey)).toMatchObject({
+        displayName: "fname",
+      });
+    } finally {
+      owner.dispose();
+    }
+  });
+
   it("finds a person the relay verified who has no profile", async () => {
     const viewer = keypair(),
       relay = keypair(),

@@ -239,19 +239,31 @@ export function createDirectMessages(
         (pubkey) => !searchProfiles.answered(pubkey, authority),
       );
       const active = AbortSignal.any([lifetime, signal]);
-      const events = unasked.length
-        ? await directoryReader.read(
-            [verifiedProfileFilter(authority.pubkey, unasked)],
-            { signal: active, priority: "background" },
-          )
-        : [];
-      active.throwIfAborted();
-      if (verifiedAuthority() !== authority) return undefined;
+      const read = async (subjects: readonly string[]) => {
+        const events = subjects.length
+          ? await directoryReader.read(
+              [verifiedProfileFilter(authority.pubkey, subjects)],
+              { signal: active, priority: "background" },
+            )
+          : [];
+        active.throwIfAborted();
+        return verifiedAuthority() === authority ? events : undefined;
+      };
+      const events = await read(unasked);
+      if (!events) return undefined;
       const answered = searchProfiles.verifiedHeads(pubkeys, authority);
+      // An answer this lookup counted on that another took or that expired
+      // during the read is read now, so its absence is not taken as none.
+      const late = await read(
+        pubkeys.filter(
+          (pubkey) => !unasked.includes(pubkey) && !answered.has(pubkey),
+        ),
+      );
+      if (!late) return undefined;
       // The newest head per subject decides, so a newer malformed one hides
       // an older name, as in the shared directory.
       const heads = new Map<string, RelayEvent>();
-      for (const event of [...answered.values(), ...events]) {
+      for (const event of [...answered.values(), ...events, ...late]) {
         if (!event) continue;
         const subject = verifiedProfileSubject(event, authority);
         if (subject && pubkeys.includes(subject))

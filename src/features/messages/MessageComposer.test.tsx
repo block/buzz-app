@@ -90,6 +90,7 @@ import type { Agents, Models } from "../agents/service";
 import { ONLY_AGENTS_JOIN } from "../relay/direct-message-policy";
 import { SETTLE_MS } from "./ComposerLinkPreviews";
 import { MessageComposer, type MessageComposerProps } from "./MessageComposer";
+import { unsavedEditsHeld } from "./unsaved-edits";
 import { FixedDirectMessage } from "./mention-admission";
 import { ThreadPanel } from "./ThreadPanel";
 import {
@@ -910,6 +911,29 @@ it("keeps held text in its editor until the release can move it", () => {
   saveInFocus(c.input());
   expect(c.input()).toHaveProperty("value", "Quick words, more");
   expect(tool()).toHaveAttribute("data-held", "false");
+});
+
+it("holds an automatic restart while its edits could not be saved on this device", () => {
+  const c = mount();
+  const setItem = Storage.prototype.setItem;
+  const full = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key, value) {
+      if (key.startsWith('buzz-view.v1:["scope"'))
+        throw new DOMException("Storage is full", "QuotaExceededError");
+      setItem.call(this, key, value);
+    });
+  fillComposer(c.input(), "Only here");
+  saveInFocus(c.input());
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "Could not save this draft on this device. Your edits are kept here.",
+  );
+  expect(unsavedEditsHeld()).toBe(true);
+  full.mockRestore();
+  fillComposer(c.input(), "Only here, saved");
+  saveInFocus(c.input());
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(unsavedEditsHeld()).toBe(false);
 });
 
 it("publishes typing for text edits but not caret-driven token expansion", () => {

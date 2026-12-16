@@ -120,6 +120,7 @@ import {
 import { channelIcon } from "../channels/channel-icon";
 import { channelIconClass } from "../../shared/inline-reference";
 import { useVoiceCapture } from "./useVoiceCapture";
+import { useUnsavedEdits } from "./unsaved-edits";
 import { ComposerAttachments } from "./ComposerAttachments";
 import { ComposerLinkPreviews, useSettledLinks } from "./ComposerLinkPreviews";
 import {
@@ -1033,6 +1034,8 @@ function Composer({
     setConflict(true);
   }
   const [storageFailed, setStorageFailed] = useState(false);
+  // Both show "Your edits are kept here": only this editor holds them.
+  useUnsavedEdits(storageFailed || conflict);
   // A composer with nothing saved starts with the agents the viewer's latest
   // message in its conversation notified, in memory only: a draft is saved
   // once the user types, removes a mention or sends here, and relay history,

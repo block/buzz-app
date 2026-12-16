@@ -17,9 +17,9 @@ export type InstallGuards = {
   inCall?: () => boolean;
   /** Whether unsent drafts would have nothing to list them after the restart. */
   draftsAtRisk?: () => boolean;
-  /** Whether a voice note is being captured, or a composer holds a file that
-   * would not survive the restart. */
-  attachmentsAtRisk?: () => boolean;
+  /** Whether the restart would lose work held only in memory: a voice note
+   * being captured, a send, a draft's file, or a composer's unsaved edits. */
+  unsavedWorkAtRisk?: () => boolean;
 };
 
 /** The local agents' holds: `holdStarts` keeps queued work from starting

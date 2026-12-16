@@ -5405,6 +5405,20 @@ it("pastes a table cell whose handles differ from its copied text as that text, 
   paste(quoted.input, 'Owner\tTask\n"@Robin"\tShip', table('"@Robin"'));
   expect(quoted.markdown()).toBe(converted('"@Robin"'));
   expect(onPastedMentions).not.toHaveBeenCalled();
+  // Nor when the cells can't be matched, so the plain paste is kept.
+  const spanning = mount("", { onPastedMentions });
+  const across = 'Owner\tTask\n"@Robin\tShip"';
+  paste(
+    spanning.input,
+    across,
+    '<table><tr><td>Owner</td><td>Task</td></tr><tr><td>"@Robin</td><td>Ship"</td></tr></table>',
+  );
+  expect(spanning.markdown()).toBe(across);
+  const hidden = mount("", { onPastedMentions });
+  const shown = 'Owner\tTask\n"@Robin"\tShip';
+  paste(hidden.input, shown, table('"@Robin"<span class="sr-only">x</span>'));
+  expect(hidden.markdown()).toBe(shown);
+  expect(onPastedMentions).not.toHaveBeenCalled();
   // Bold splitting @Robinson must not offer @Robin for it.
   const chips = vi.fn();
   const split = mount("", { onPastedMentions: chips });

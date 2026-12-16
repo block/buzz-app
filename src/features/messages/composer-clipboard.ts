@@ -829,18 +829,27 @@ export function externalTableMarkdown(
   plain?: string,
   maxLength = Infinity,
 ): string | undefined {
-  const copied = plain ? copiedTable(html, plain, maxLength) : undefined;
+  if (!plain) return;
+  const copied = copiedTable(html, plain, maxLength);
   if (!copied) return;
   const { table, rows, fields } = copied;
   keepOnlyWebLinks(table);
   // A cell is one line, and a link label would join the words across a break.
   for (const br of table.querySelectorAll("br")) br.replaceWith(" ");
   emboldenHeaders(rows);
-  return gfmTable(
+  const markdown = gfmTable(
     rows.map((row, r) =>
       row.map((cell, i) => pastedCell(cell, fields[r]?.[i])),
     ),
   );
+  // Cells are matched best effort, but never so that the paste mentions
+  // someone the copied text didn't.
+  return mentionsOnly(markdown, plain) ? markdown : undefined;
+}
+
+function mentionsOnly(markdown: string, plain: string): boolean {
+  const copied = new Set(pastedHandles(plain).map(({ name }) => name));
+  return pastedHandles(markdown).every(({ name }) => copied.has(name));
 }
 
 function gfmTable(cells: string[][]): string {

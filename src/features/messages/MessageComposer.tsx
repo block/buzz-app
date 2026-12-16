@@ -1213,6 +1213,8 @@ function Composer({
     setPicksSnapshot(snapshot);
   }, []);
   const unsavedDraft = useRef(false);
+  /** Whether this submission composer's latest text failed to save. */
+  const [submissionUnsaved, setSubmissionUnsaved] = useState(false);
   const unsavedPicks = useRef(
     new Map<
       string,
@@ -1653,6 +1655,7 @@ function Composer({
       // Submission recovery checks the durable prompt before restoring a
       // rejected send. It must see newer edits made in another window.
       unsavedDraft.current = !writeView(scope, draftKey, next);
+      setSubmissionUnsaved(unsavedDraft.current);
       submission.unsaved?.(
         unsavedDraft.current || unsavedPicks.current.size > 0,
       );
@@ -2442,7 +2445,9 @@ function Composer({
   // Only this editor holds an open edit of a sent or scheduled message (its
   // text and new files skip the saved draft) until Save or Cancel, and the
   // edits a failed save or a conflict keeps here.
-  useUnsavedEdits(editingDraft || storageFailed || conflict);
+  useUnsavedEdits(
+    editingDraft || storageFailed || conflict || submissionUnsaved,
+  );
   const deferredRecovery = useRef<RecoveredSend | undefined>(undefined);
   const wasEditing = useRef(false);
   useEffect(() => {

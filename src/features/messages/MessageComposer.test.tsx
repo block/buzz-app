@@ -15858,6 +15858,33 @@ it.each([
   if (unsaved) expect(unsaved).toHaveBeenLastCalledWith(false);
 });
 
+it("holds an automatic restart while a submission draft could not be saved, until a later save succeeds", () => {
+  const h = mount({
+    submission: {
+      draftKey: "new-draft",
+      locked: false,
+      disabled: false,
+      submit: vi.fn(),
+    },
+  });
+  const setItem = Storage.prototype.setItem;
+  const full = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key, value) {
+      if (key.includes("new-draft"))
+        throw new DOMException("Storage is full", "QuotaExceededError");
+      setItem.call(this, key, value);
+    });
+  h.fill("Only here");
+  expect(unsavedEditsHeld()).toBe(true);
+  full.mockRestore();
+  h.fill("Only here, saved");
+  expect(readView("scope", "new-draft", null)).toMatchObject({
+    text: "Only here, saved",
+  });
+  expect(unsavedEditsHeld()).toBe(false);
+});
+
 it("does not apply ordinary draft reconciliation to submission-owned recovery", () => {
   const submit = vi.fn();
   const h = mount({

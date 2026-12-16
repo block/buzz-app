@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 
 /** Composers showing edits that exist only in their editor: an open edit of
- * a sent or scheduled message, a draft whose save to this device failed, or
- * one whose saved draft changed elsewhere. An app restart would lose them.
+ * a sent or scheduled message, a draft (or a New message or New chat
+ * prompt) whose save to this device failed, or one whose saved draft changed
+ * elsewhere. An app restart would lose them.
  * Closing the composer discards them, so it drops out. */
 const composers = new Set<object>();
 

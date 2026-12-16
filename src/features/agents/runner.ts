@@ -275,6 +275,10 @@ const CATCH_UP_RETRY_BASE_MAX_MS = 240_000;
  * seconds that read stays behind now, for events the relay stores late. */
 const CATCH_UP_POLL_MS = 30_000;
 const CATCH_UP_POLL_LAG = 10;
+/** How often a checkpoint that only moved up to now, with nothing heard, is
+ * saved. Heard events save at once, so a restart replays at most this much
+ * more of a quiet stream, and what it heard there stays deduped. */
+const CHECKPOINT_ADVANCE_SAVE_MS = 60_000;
 
 /** Classifier calls in flight per agent. */
 const CLASSIFY_LIMIT = 32;
@@ -932,6 +936,7 @@ export class AgentRunners {
   private heardCheckpointDirty = false;
   private checkpointFlushQueued = false;
   private readonly checkpointWrites = new Set<Promise<void>>();
+  private checkpointsSavedAt = 0;
   /** Recent positions of live-covered watches, kept in memory until a restart
    * needs to replay a late event from before their normal checkpoints. */
   private readonly restartCoverage = new Map<string, Checkpoint>();
@@ -2260,6 +2265,7 @@ export class AgentRunners {
     if (this.restartHeld) return;
     const now = seconds();
     let changed = false;
+    let advanced = false;
     const observed = new Set<LiveCommunity>();
     /** The community's live channels, each with when it was first seen live. */
     const liveOf = (community: LiveCommunity) => {
@@ -2290,6 +2296,12 @@ export class AgentRunners {
     const move = (key: string, checkpoint: Checkpoint) => {
       this.setCheckpoint(key, checkpoint);
       changed = true;
+    };
+    // Only `through` moves up to now: saved with the next change, or by
+    // CHECKPOINT_ADVANCE_SAVE_MS.
+    const advance = (key: string, checkpoint: Checkpoint) => {
+      this.setCheckpoint(key, checkpoint);
+      advanced = true;
     };
     // Until plugins finish starting or Attention is shown, every checkpoint
     // stays put, so the first catch-up still reads what the app missed while
@@ -2357,7 +2369,10 @@ export class AgentRunners {
             (checkpoint?.through ?? 0) < now ||
             (hidden && !checkpoint?.hidden)
           )
-            move(stream.key, { through: now, ...(hidden && { hidden: true }) });
+            (checkpoint && !checkpoint.hidden === !hidden ? advance : move)(
+              stream.key,
+              { through: now, ...(hidden && { hidden: true }) },
+            );
         } else if (
           this.quiet.delete(stream.key) ||
           !checkpoint ||
@@ -2471,7 +2486,7 @@ export class AgentRunners {
               const checkpoint = this.checkpoints[stream.key];
               if (checkpoint && !checkpoint.upper && checkpoint.through < now) {
                 this.noteRestartCoverage(stream.key, now);
-                move(stream.key, { through: now });
+                advance(stream.key, { through: now });
               }
             }
           const behind = streams.filter(
@@ -2549,7 +2564,12 @@ export class AgentRunners {
       for (const key of read) this.heldPending.delete(key);
       this.releaseHeld((agent) => read.includes(agent.key));
     }
-    if (changed) this.saveCheckpoints();
+    if (
+      changed ||
+      (advanced &&
+        Date.now() - this.checkpointsSavedAt >= CHECKPOINT_ADVANCE_SAVE_MS)
+    )
+      this.saveCheckpoints();
   }
   /** Once the owner chose to resume them, gives the agent again the mention
    * turns the app left it working on, when its community is connected: each
@@ -3292,6 +3312,7 @@ export class AgentRunners {
    * restart, and each stream's saved `heard` after one. */
   private saveCheckpoints() {
     if (this.restartHeld) return;
+    this.checkpointsSavedAt = Date.now();
     const write = this.writeCheckpoints();
     this.checkpointWrites.add(write);
     void write

@@ -144,7 +144,6 @@ export function createDirectMessages(
       const exactKey = typedPublicKey(value);
       // A shared head from after this read replaces its verified names.
       const revision = profiles?.verifiedRevision?.() ?? 0;
-      const at = Date.now();
       const limit = browsing && page === 1 ? 15 : 30;
       const relayPage = browsing && page > 1 ? page - 1 : page;
       const priority = page === 1 ? "foreground" : "background";
@@ -167,6 +166,9 @@ export function createDirectMessages(
               { signal: active, priority },
             );
       active.throwIfAborted();
+      // When the search answered, so a lookup recorded during it cannot
+      // outdate the names it found.
+      const at = Date.now();
       const authority = verifiedAuthority();
       // A person found by their verified head alone has no kind:0. Keep the
       // head's names, the ones the relay searched, with the authority that

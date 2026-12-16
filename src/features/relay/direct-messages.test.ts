@@ -830,19 +830,24 @@ describe("verified names for a search page", () => {
       stranger = keypair(),
       fake = keypair(),
       forged = keypair();
+    let clock = 1_000;
+    const now = vi.spyOn(Date, "now").mockImplementation(() => clock);
     const owner = createRelaySession({
       viewer: viewer.pubkey,
       relayAuthor: relay.pubkey,
       media: () => undefined,
       query: async () => [],
-      searchProfiles: async () =>
-        [
+      // The search answers after a lookup may have run.
+      searchProfiles: async () => {
+        clock = 2_000;
+        return [
           assertion(relay, fake.pubkey, {
             display: "fname",
             full: "Fake Name",
           }),
           assertion(stranger, forged.pubkey, { display: "fname" }),
-        ].map((event) => eventDto(event)),
+        ].map((event) => eventDto(event));
+      },
       verifiedProfiles: {
         pubkey: relay.pubkey,
         multipleIssuers: false,
@@ -865,12 +870,13 @@ describe("verified names for a search page", () => {
           searchedAs: {
             authority: owner.session.profiles.verifiedAuthority?.(),
             revision: owner.session.profiles.verifiedRevision?.(),
-            at: expect.any(Number),
+            at: 2_000,
             names: ["fname", "fname", "Fake Name"],
           },
         },
       ]);
     } finally {
+      now.mockRestore();
       owner.dispose();
     }
   });

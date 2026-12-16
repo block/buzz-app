@@ -571,8 +571,7 @@ function children(
   // A row's gap, as between a byline's name and time, reads as a space.
   let spaced: boolean | undefined;
   for (const child of node.childNodes) {
-    if ((range && !range.intersectsNode(child)) || formattingWhitespace(child))
-      continue;
+    if ((range && !range.intersectsNode(child)) || formatting(child)) continue;
     const value = serialize(
       child,
       format,
@@ -606,7 +605,7 @@ function children(
   return text;
 }
 
-export const blockTag =
+const blockTag =
   /^(DIV|P|LI|OL|UL|SECTION|TABLE|BLOCKQUOTE|PRE|H[1-6]|HR|TR|THEAD|TBODY|TFOOT|TD|TH)$/;
 const blocks =
   "div, p, li, ol, ul, section, table, blockquote, pre, h1, h2, h3, h4, h5, h6, hr, tr, thead, tbody, tfoot, td, th";
@@ -644,7 +643,7 @@ function flexRow(element: Element): boolean {
 }
 
 /** Whitespace between rendered blocks is formatting; blocks supply separators. */
-export function formattingWhitespace(node: Node): boolean {
+function formatting(node: Node): boolean {
   return (
     node.nodeType === Node.TEXT_NODE &&
     !node.parentElement?.closest("pre, code") &&

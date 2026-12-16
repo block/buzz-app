@@ -5379,37 +5379,26 @@ it("gives the caret back its marks when an unmarked table paste is declined", ()
   expect(h.markdown()).toBe("**A\tB\n1\t2**");
 });
 
-it("pastes a table whose spacing differs from its copied text as that text, without recipients", () => {
+it("pastes a table cell whose handles differ from its copied text as that text, with its recipients", () => {
+  const table = (cell: string) =>
+    `<table><tr><td>Owner</td><td>Task</td></tr><tr><td>${cell}</td><td>Ship</td></tr></table>`;
+  const converted = (cell: string) =>
+    `| **Owner** | **Task** |\n| --- | --- |\n| ${cell} | Ship |`;
   const onPastedMentions = vi.fn();
   const h = mount("", { onPastedMentions });
-  paste(
-    h.input,
-    "Owner\tTask\n@ Robin\tShip",
-    "<table><tr><td>Owner</td><td>Task</td></tr><tr><td>@Robin</td><td>Ship</td></tr></table>",
-  );
-  expect(h.input.value).toBe("Owner\tTask\n@ Robin\tShip");
+  paste(h.input, "Owner\tTask\n@ Robin\tShip", table("@Robin"));
+  expect(h.markdown()).toBe(converted("@ Robin"));
   expect(h.draft().pending).toBeUndefined();
   expect(onPastedMentions).not.toHaveBeenCalled();
-  // Bold splitting @Robinson must not offer @Robin.
-  const split = mount("", { onPastedMentions });
-  const roster = "Owner\tTask\n@Robinson\tShip\n@Robin\tTest";
+  // Bold splitting @Robinson must not offer @Robin for it.
+  const chips = vi.fn();
+  const split = mount("", { onPastedMentions: chips });
   paste(
     split.input,
-    roster,
-    "<table><tr><td>Owner</td><td>Task</td></tr><tr><td>@Robin<b>son</b></td><td>Ship</td></tr><tr><td>@Robin</td><td>Test</td></tr></table>",
+    "Owner\tTask\n@Robinson @Robin\tShip",
+    table("@Robin<b>son</b> <b>@Robin</b>"),
   );
-  expect(split.input.value).toBe(roster);
-  expect(split.markdown()).not.toContain("**son**");
-  // Nor may a later @Robin in the cell stand in for the split @Robinson.
-  const chips = vi.fn();
-  const both = mount("", { onPastedMentions: chips });
-  const pair = "Owner\tTask\n@Robinson @Robin\tShip";
-  paste(
-    both.input,
-    pair,
-    "<table><tr><td>Owner</td><td>Task</td></tr><tr><td>@Robin<b>son</b> <b>@Robin</b></td><td>Ship</td></tr></table>",
-  );
-  expect(both.input.value).toBe(pair);
+  expect(split.markdown()).toBe(converted("@Robinson @Robin"));
   expect(chips.mock.calls.flat(2)).toEqual([
     expect.objectContaining({ name: "Robinson" }),
     expect.objectContaining({ name: "Robin" }),
@@ -5417,13 +5406,12 @@ it("pastes a table whose spacing differs from its copied text as that text, with
   // Italics would write `_Ask @Robin_` and offer `Robin_` for the first name.
   const italic = vi.fn();
   const asked = mount("", { onPastedMentions: italic });
-  const ask = "Owner\tTask\nAsk @Robin and @Robin_\tShip";
   paste(
     asked.input,
-    ask,
-    "<table><tr><td>Owner</td><td>Task</td></tr><tr><td><em>Ask @Robin</em> and <b>@Robin_</b></td><td>Ship</td></tr></table>",
+    "Owner\tTask\nAsk @Robin and @Robin_\tShip",
+    table("<em>Ask @Robin</em> and <b>@Robin_</b>"),
   );
-  expect(asked.input.value).toBe(ask);
+  expect(asked.markdown()).toBe(converted("Ask @Robin and @Robin_"));
   expect(italic.mock.calls.flat(2)).toEqual([
     expect.objectContaining({ name: "Robin" }),
     expect.objectContaining({ name: "Robin_" }),

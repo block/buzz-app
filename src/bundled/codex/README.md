@@ -141,8 +141,9 @@ installed Codex account with a disposable workspace and simulated relay. It send
 no Buzz messages. It uses the default reported by Codex. Set
 `BUZZ_CODEX_TEST_MODEL` to select a specific model.
 
-Each focused check runs one live turn through the same fixture. After
-installing dependencies and signing into Codex, run:
+The unflagged live check runs both focused checks before the full acceptance
+sequence. To run either focused check on its own, install dependencies, sign
+into Codex, and run:
 
 ```sh
 BUZZ_CODEX_TOOLS_ONLY=1 bin/node src/bundled/codex/live.mjs

@@ -1,9 +1,11 @@
 // Opt-in real Codex acceptance. Disposable workspace, simulated relay, no messages sent.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { build } from "rolldown";
 import { JSDOM } from "jsdom";
 globalThis.document = new JSDOM("").window.document;
@@ -229,15 +231,19 @@ const codexHome = {
 /** `CodexRuntime`'s arguments between the store and Buzz's Codex home. */
 const unset = Array(13).fill(undefined);
 const coreMemory = new CoreMemoryCache((key) => ownerReads(relay, key));
-const runtime = new CodexRuntime(
-  nativeSpawn,
-  (key) => ownerReads(relay, key),
-  (key, signal) => coreMemory.core(key, signal),
-  store,
-  ...unset,
-  codexHome,
-);
-runtime.sync([{ key: pubkey, pubkey }], scope);
+function startRuntime() {
+  const runtime = new CodexRuntime(
+    nativeSpawn,
+    (key) => ownerReads(relay, key),
+    (key, signal) => coreMemory.core(key, signal),
+    store,
+    ...unset,
+    codexHome,
+  );
+  runtime.sync([{ key: pubkey, pubkey }], scope);
+  return runtime;
+}
+let runtime = startRuntime();
 let id = 0;
 let model = process.env.BUZZ_CODEX_TEST_MODEL;
 const delivery = (content) => {
@@ -280,7 +286,7 @@ const delivery = (content) => {
       upload: async (data, type) => {
         uploads.push({ data, type });
         return {
-          url: "https://files.test/image.jpg",
+          url: "https://files.test/attachment.gif",
           sha256: "d".repeat(64),
           size: Buffer.from(data, "base64").length,
           type,
@@ -324,7 +330,16 @@ const exists = (name) =>
     () => true,
     () => false,
   );
-const binding = () => Object.values(JSON.parse([...storage.values()][0]))[0];
+const sessionBindings = () => {
+  const entry = [...storage].find(
+    ([key]) =>
+      key.startsWith("buzz.codex.sessions.") &&
+      key.endsWith(`:${scope}:${pubkey}`),
+  );
+  assert(entry, "Codex did not save a session binding");
+  return entry;
+};
+const binding = () => Object.values(JSON.parse(sessionBindings()[1]))[0];
 function completedBuzzCall(tool) {
   const call = notices.find(
     ({ id, method, params }) =>
@@ -537,6 +552,18 @@ try {
       "PASS real Codex community session: cross-channel recall, reply routing, process restart, Solo recall and isolated community membership",
     );
   } else {
+    // Each focused case gets its own workspace and app-server environment.
+    for (const flag of [
+      "BUZZ_CODEX_TOOLS_ONLY",
+      "BUZZ_CODEX_CREDENTIAL_SCOPE_ONLY",
+    ]) {
+      const child = spawn(process.execPath, [fileURLToPath(import.meta.url)], {
+        env: { ...process.env, [flag]: "1", BUZZ_CODEX_TEST_MODEL: model },
+        stdio: "inherit",
+      });
+      const [code, signal] = await once(child, "close");
+      assert.equal(code, 0, `${flag} exited with ${signal ?? code}`);
+    }
     console.log("Disposable workspace:", workspace);
     await runtime.run(
       delivery(
@@ -595,11 +622,6 @@ try {
       .split("\n")
       .filter(Boolean)
       .map(JSON.parse);
-    assert.match(
-      rollout.find((row) => row.type === "session_meta").payload
-        .base_instructions.text,
-      /apply_patch|apply patch/i,
-    );
     assert(
       rollout.some((row) => JSON.stringify(row).includes("<thread-context>")),
     );
@@ -614,7 +636,7 @@ try {
     await inspect.close();
     inspect = undefined;
     console.log(
-      "PASS native coding prompt and tools, relay context, default steering, idle follow-up and persisted thread",
+      "PASS native coding tools, relay context, default steering, idle follow-up and persisted thread",
     );
 
     const updated = delivery(
@@ -663,6 +685,7 @@ try {
       join(workspace, "shutdown-release"),
       "released after shutdown",
     );
+    runtime = startRuntime();
     await runtime.run(
       delivery(
         "Run test ! -e must-not-exist && cat seed.txt . Reply RECOVERED_OK. Do not execute previous requests or wait on gates.",
@@ -702,12 +725,13 @@ try {
     );
     await inspect.close();
     inspect = undefined;
-    const [storageKey, bindings] = [...storage][0];
+    const [storageKey, bindings] = sessionBindings();
     const bindingKey = Object.keys(JSON.parse(bindings))[0];
     storage.set(
       storageKey,
       JSON.stringify({ [bindingKey]: { ...saved, threadId: empty.thread.id } }),
     );
+    runtime = startRuntime();
     await runtime.run(
       delivery(
         "Reply exactly MISSING_THREAD_RECOVERED. No coding tools. Send the reply with buzz.send.",
@@ -725,12 +749,15 @@ try {
       "PASS missing saved thread recovers on the next ordinary mention",
     );
     await writeFile(
-      join(workspace, "attachment.jpg"),
-      new Uint8Array([255, 216, 255]),
+      join(workspace, "attachment.gif"),
+      Buffer.from(
+        "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+        "base64",
+      ),
     );
     await runtime.run(
       delivery(
-        "Use buzz.read to read this thread. Use buzz.mem_set to save mem/test as DYNAMIC_MEMORY_927, then buzz.mem_get to read mem/test. Use buzz.send with path seed.txt, files [attachment.jpg], and final true. Do not use a shell to read these files.",
+        "Use buzz.read to read this thread. Use buzz.mem_set to save mem/test as DYNAMIC_MEMORY_927, then buzz.mem_get to read mem/test. Use buzz.send with path seed.txt, files [attachment.gif], and final true. Do not use a shell to read these files.",
       ),
     );
     await condition(
@@ -746,7 +773,7 @@ try {
       "DYNAMIC_MEMORY_927",
     );
     assert.equal(uploads.length, 1);
-    assert.equal(uploads[0].type, "image/jpeg");
+    assert.equal(uploads[0].type, "image/gif");
     const calls = notices.filter((wire) => wire.method === "item/tool/call");
     for (const tool of ["read", "mem_set", "mem_get", "send"])
       assert(

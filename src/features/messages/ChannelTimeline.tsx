@@ -276,6 +276,19 @@ function roomFollowOffset(element: HTMLElement, gap: number | undefined) {
     : Math.max(0, sheetScrollRoom(element) - Math.max(0, gap));
 }
 
+/** Keeps a following reader at the end when layout below the list moves it.
+ * Virtua reads a plain scroll as the reader's and unmounts the rows buffered
+ * behind it until idle mounts them again; announced, it keeps them. */
+function followLayout(element: HTMLElement, top: number) {
+  const before = element.scrollTop;
+  element.scrollTop = top;
+  // Announce only when the write actually moved the offset (not clamped to the
+  // same value): its queued scroll event runs asynchronously and ends the
+  // announcement at idle.
+  if (element.scrollTop !== before)
+    element.dispatchEvent(new Event("virtua-scroll-adjust"));
+}
+
 function positionAt(
   element: HTMLElement,
   restoredAnchor?: string,
@@ -1117,8 +1130,10 @@ function Timeline({
     const observer = new ResizeObserver(() => {
       if (settled.current && follow.current) {
         layoutCorrection.current = true;
-        element.scrollTop =
-          latestScrollTop(element) + roomFollowOffset(element, roomGap.current);
+        followLayout(
+          element,
+          latestScrollTop(element) + roomFollowOffset(element, roomGap.current),
+        );
       }
     });
     observer.observe(tail);
@@ -1134,8 +1149,10 @@ function Timeline({
       room = next;
       if (settled.current && follow.current && roomGap.current !== undefined) {
         layoutCorrection.current = true;
-        element.scrollTop =
-          latestScrollTop(element) + roomFollowOffset(element, roomGap.current);
+        followLayout(
+          element,
+          latestScrollTop(element) + roomFollowOffset(element, roomGap.current),
+        );
       }
     });
     roomChange.observe(element, {

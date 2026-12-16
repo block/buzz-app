@@ -15,7 +15,9 @@ import {
   activityPresentation,
   workAnchors,
   useActivityHistorySnapshot,
+  useStableActivityGroups,
   useStableRowActivity,
+  type ActivityPresentation,
 } from "./activity-presentation";
 import { activityRuns, relayedRuns } from "./activity-groups";
 import { useWorkPlaces } from "../conversation/typing-presentation";
@@ -889,6 +891,7 @@ function ThreadMessages({
     channelId,
   );
   const stableActivity = useStableRowActivity();
+  const stableGroup = useStableActivityGroups();
   const resolvedRoot = snapshot.root?.id;
   const reportRoot = useRef(onResolvedRoot);
   reportRoot.current = onResolvedRoot;
@@ -1242,6 +1245,31 @@ function ThreadMessages({
     follow.current = false;
     targetAnchor.current = undefined;
   }, []);
+  const toggleActivity = useCallback((ids: readonly string[]) => {
+    follow.current = false;
+    targetAnchor.current = undefined;
+    setExpandedActivity((current) => {
+      const next = new Set(current);
+      const opened = ids.some((id) => next.has(id));
+      for (const id of ids) {
+        if (opened) next.delete(id);
+        else next.add(id);
+      }
+      return next;
+    });
+  }, []);
+  // A reused group keeps its toggle, so its memoized preview skips the render.
+  const [groupToggles] = useState(
+    () => new WeakMap<ActivityPresentation, () => void>(),
+  );
+  const groupToggle = (group: ActivityPresentation) => {
+    let toggle = groupToggles.get(group);
+    if (!toggle) {
+      toggle = () => toggleActivity(group.ids);
+      groupToggles.set(group, toggle);
+    }
+    return toggle;
+  };
   // The latest message, when it is details that drew themselves expanded.
   const autoOpened = useRef<string | undefined>(undefined);
   const latestId = useRef<string | undefined>(undefined);
@@ -2632,12 +2660,13 @@ function ThreadMessages({
       (failure) => !tree.children.get(failure.id)?.length,
       loadedRows,
     );
+    const shows = (group: { ids: readonly string[] }) =>
+      group.ids.every((id) => !tree.children.get(id)?.length);
+    // Only groups this render shows enter the reuse cache.
     const groups = [
-      ...presentation.groups,
-      ...relayedRuns(chronologicalSiblings, lineRow ?? undefined),
-    ].filter((group) =>
-      group.ids.every((id) => !tree.children.get(id)?.length),
-    );
+      ...presentation.groups.filter(shows).map(stableGroup),
+      ...relayedRuns(chronologicalSiblings, lineRow ?? undefined).filter(shows),
+    ];
     const siblings = chronologicalSiblings;
     const groupsByFirst = new Map(groups.map((group) => [group.ids[0], group]));
     const groupedIds = new Set(groups.flatMap((group) => group.ids));
@@ -2768,20 +2797,7 @@ function ThreadMessages({
           {renderMessage(entry, true)}
         </div>
       );
-      const toggleGroup = () => {
-        follow.current = false;
-        targetAnchor.current = undefined;
-        setExpandedActivity((current) => {
-          const next = new Set(current);
-          const ids = group?.ids ?? [row.id];
-          const opened = ids.some((id) => next.has(id));
-          for (const id of ids) {
-            if (opened) next.delete(id);
-            else next.add(id);
-          }
-          return next;
-        });
-      };
+      const toggleGroup = () => toggleActivity(group?.ids ?? [row.id]);
       const rowActivity = presentation.byRow.get(row.id);
       const effectiveContainer = groupedIds.has(row.id)
         ? "history"
@@ -2892,7 +2908,7 @@ function ThreadMessages({
                   media={session.media}
                   layout="thread"
                   expanded={open(group.ids)}
-                  onToggle={toggleGroup}
+                  onToggle={groupToggle(group)}
                 />
               )}
             </>

@@ -105,6 +105,7 @@ import { hasUnsavedAttachment } from "../features/messages/attachment-draft";
 import { backgroundSendAtRisk } from "../features/messages/background-upload";
 import { voiceCaptureActive } from "../features/messages/useVoiceCapture";
 import { unsavedEditsHeld } from "../features/messages/unsaved-edits";
+import type { RelaySession } from "../features/relay/session";
 import {
   createPluginInstallCore,
   createPluginInstallRequests,
@@ -112,6 +113,23 @@ import {
 } from "../plugins/installer";
 import { withTimeout } from "../plugins/timeout";
 import { createExternalApps } from "../features/agents/external-connection";
+
+/** Work an automatic restart would lose even with Drafts & sent on: a voice
+ * note being captured, a composer's edits that only its editor holds, or, in
+ * any held community, a send in progress, an outbox operation not yet saved,
+ * or a draft's file held only in memory. */
+function unsavedWorkAtRisk(sessions: readonly RelaySession[]) {
+  return (
+    voiceCaptureActive() ||
+    unsavedEditsHeld() ||
+    sessions.some(
+      (session) =>
+        hasUnsavedAttachment(session) ||
+        backgroundSendAtRisk(session) ||
+        !!session.outbox?.unsaved?.(),
+    )
+  );
+}
 
 export function createServices() {
   const appearance = createAppearance();
@@ -246,22 +264,16 @@ export function createServices() {
   // An automatic install also waits for queued agent work, and holds new
   // turns from starting between its last check and the restart.
   const agentRestart = agentRestartControls(agents);
-  // It also waits for a voice note being captured, a send in progress, a
-  // draft's file held only in memory in any held community, or a composer's
-  // edits that could not be saved: the restart would lose them even with
-  // Drafts & sent on.
-  const sendsAtRisk = () =>
-    [relay.snapshot().session, ...communities.heldSessions()].some(
-      (session) =>
-        hasUnsavedAttachment(session) || backgroundSendAtRisk(session),
-    );
   const automaticInstalls = createAutomaticInstalls(
     updates,
     {
       ...installGuards,
       agentsWorking: agentRestart.hasPendingWork,
       unsavedWorkAtRisk: () =>
-        voiceCaptureActive() || unsavedEditsHeld() || sendsAtRisk(),
+        unsavedWorkAtRisk([
+          relay.snapshot().session,
+          ...communities.heldSessions(),
+        ]),
     },
     agentRestart,
   );

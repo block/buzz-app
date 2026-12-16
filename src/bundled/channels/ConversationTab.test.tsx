@@ -574,7 +574,10 @@ function openingAt(rows: { id: string; threadRootId?: string }[]) {
     window = { ...window, status: "ready", rows };
     for (const listener of listeners) listener();
   };
+  const profiles = new Map();
   const session = {
+    profiles: { snapshot: () => profiles, subscribe: () => () => {} },
+    agentChoices: { snapshot: () => undefined, subscribe: () => () => {} },
     unread: unreadEvidence,
     live: {
       subscribe: () => () => {},
@@ -899,7 +902,14 @@ it("tells the composer when its tab is shown, apart from whether showing visits"
 });
 
 it("keeps the held draft while recent messages load and releases it in the same composer in chat", () => {
-  const c = openingAt(Array.from({ length: 9 }, (_, i) => ({ id: String(i) })));
+  const joined = {
+    id: "join",
+    membership: { type: "member_joined", actor: "self", target: "self" },
+  };
+  const c = openingAt([
+    ...Array.from({ length: 9 }, (_, i) => ({ id: String(i) })),
+    joined,
+  ]);
   const view = (held: boolean) => (
     <ReplyHold
       id="outline"
@@ -934,4 +944,34 @@ it("keeps the held draft while recent messages load and releases it in the same 
   expect(screen.getByText("Conversation content")).toBeVisible();
   expect(screen.getByText("Composer content")).toBe(composer);
   expect(composer).toHaveAttribute("data-release");
+});
+
+it("keeps starting agents out of a Solo preview and shows later additions", () => {
+  const addition = { type: "member_joined", actor: "owner", target: "agent" };
+  const rows = [
+    { id: "start", membership: addition },
+    { id: "message", authorId: "owner", mentions: [], participants: [] },
+    { id: "later", membership: addition },
+  ];
+  const c = openingAt(rows);
+  const profiles = new Map([["agent", { isAgent: true }]]);
+  Object.assign(c.props.session, {
+    viewer: "owner",
+    profiles: { snapshot: () => profiles, subscribe: () => () => {} },
+  });
+  const channel = {
+    ...c.props.channel,
+    channelType: "solo" as const,
+    creator: "owner",
+  };
+  render(
+    <ConversationTab
+      {...c.props}
+      channel={channel}
+      tab={{ id: "conversation", kind: "conversation", channelId: "beta" }}
+      body={(recent) => <p>Recent {recent.map((row) => row.id).join(",")}</p>}
+    />,
+  );
+  c.settle();
+  expect(screen.getByText("Recent message,later")).toBeVisible();
 });

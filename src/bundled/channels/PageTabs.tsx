@@ -38,7 +38,7 @@ import {
   isBuzzLink,
 } from "../../features/navigation/buzz-links";
 import { LinkThreadTabContext } from "../../features/conversation/LinkLabelContext";
-import { confirmedChannel } from "../../features/conversation/ConfirmedChannel";
+import { ConfirmedChannel } from "../../features/conversation/ConfirmedChannel";
 import { useChannelRoster } from "../../features/relay/react";
 import { splitPartition } from "../../features/relay/partition";
 import { channelIcon } from "../../features/channels/channel-icon";
@@ -181,73 +181,76 @@ function EmbeddedReader({
     session.profiles,
     session.names,
   );
-  const channel = confirmedChannel(
-    target.threadId ? "thread" : "conversation",
-    joined.find((c) => c.id === target.channelId),
-    session.viewer,
-  );
-  if (!channel) return <p role="status">This conversation is unavailable.</p>;
   return (
-    <HeldReplies key={JSON.stringify(target)}>
-      <LayerAddressContext value={undefined}>
-        <ConversationHost
-          session={session}
-          scope={scope}
-          host={host}
-          channelId={channel.id}
-          channelName={channel.name}
-          threadId={target.threadId}
-        >
-          {({ canOpenLink, onOpenLink }) => (
-            <ConversationReader
-              tab={workspaceTab(target)}
-              latestRequest={target.messageId ? undefined : latestRequest}
-              channel={channel}
+    <ConfirmedChannel
+      session={session}
+      view={target.threadId ? "thread" : "conversation"}
+      channelId={target.channelId}
+      channel={joined.find((c) => c.id === target.channelId)}
+    >
+      {(channel) => (
+        <HeldReplies key={JSON.stringify(target)}>
+          <LayerAddressContext value={undefined}>
+            <ConversationHost
               session={session}
               scope={scope}
-              extensions={extensions}
-              intro={intro}
-              trailing={trailing}
-              subthreadId={target.subthreadId}
-              active
-              visit={false}
-              navigator={host.navigation}
-              canOpenLink={canOpenLink ?? (() => false)}
-              openLink={onOpenLink}
-              openThread={(messageId, threadRootId, intent) => {
-                const relay = host.relay.snapshot();
-                if (
-                  relay.status !== "ready" ||
-                  relay.session !== session ||
-                  !relay.viewer ||
-                  !relay.origin
-                )
-                  return;
-                if (intent === "reply")
-                  setReplyTarget(
-                    session,
-                    scope,
-                    threadDraftKey(channel.id, threadRootId),
-                    undefined,
-                  );
-                void host.navigation?.open({
-                  scope: {
-                    viewer: relay.viewer,
-                    communityOrigin: relay.origin,
-                  },
-                  version: 1,
-                  kind: "conversation",
-                  channelId: channel.id,
-                  messageId,
-                  threadRootId,
-                });
-              }}
-              close={() => {}}
-            />
-          )}
-        </ConversationHost>
-      </LayerAddressContext>
-    </HeldReplies>
+              host={host}
+              channelId={channel.id}
+              channelName={channel.name}
+              threadId={target.threadId}
+            >
+              {({ canOpenLink, onOpenLink }) => (
+                <ConversationReader
+                  tab={workspaceTab(target)}
+                  latestRequest={target.messageId ? undefined : latestRequest}
+                  channel={channel}
+                  session={session}
+                  scope={scope}
+                  extensions={extensions}
+                  intro={intro}
+                  trailing={trailing}
+                  subthreadId={target.subthreadId}
+                  active
+                  visit={false}
+                  navigator={host.navigation}
+                  canOpenLink={canOpenLink ?? (() => false)}
+                  openLink={onOpenLink}
+                  openThread={(messageId, threadRootId, intent) => {
+                    const relay = host.relay.snapshot();
+                    if (
+                      relay.status !== "ready" ||
+                      relay.session !== session ||
+                      !relay.viewer ||
+                      !relay.origin
+                    )
+                      return;
+                    if (intent === "reply")
+                      setReplyTarget(
+                        session,
+                        scope,
+                        threadDraftKey(channel.id, threadRootId),
+                        undefined,
+                      );
+                    void host.navigation?.open({
+                      scope: {
+                        viewer: relay.viewer,
+                        communityOrigin: relay.origin,
+                      },
+                      version: 1,
+                      kind: "conversation",
+                      channelId: channel.id,
+                      messageId,
+                      threadRootId,
+                    });
+                  }}
+                  close={() => {}}
+                />
+              )}
+            </ConversationHost>
+          </LayerAddressContext>
+        </HeldReplies>
+      )}
+    </ConfirmedChannel>
   );
 }
 

@@ -3110,7 +3110,8 @@ function ThreadMessages({
       {body && unavailableNotice}
       {body && readStatus}
 
-      {/* The reader's scrollport, with its edge material for a sheet. */}
+      {/* Keep the scrollport and resize targets attached across body switches,
+          but only mount the messages and keyboard selection in chat. */}
       <div
         className={styles.threadHistoryFrame}
         style={body ? { display: "none" } : undefined}
@@ -3232,110 +3233,117 @@ function ThreadMessages({
                 data-activity-history-scope=""
                 inert={positioning}
               >
-                {snapshot.root && intro}
-                {snapshot.root ? (
-                  <MessageRow
-                    viewer={session.viewer}
-                    extensions={extensions}
-                    session={session}
-                    scope={scope}
-                    onReply={soloConversation ? undefined : focusReply}
-                    stackNext={
-                      joinsLive && snapshot.root.id === lastMessage?.id
-                    }
-                    row={snapshot.root}
-                    latest={rootLatest}
-                    conversationKind={conversationKind}
-                    onExpandDetails={expandDetails}
-                    onAutoOpenDetails={openedDetails}
-                    detailsState={detailsState}
-                    representedAgents={stableActivity.agents(
-                      snapshot.root.id,
-                      rootPresentation.representedAgents.get(snapshot.root.id),
+                {!body && (
+                  <>
+                    {snapshot.root && intro}
+                    {snapshot.root ? (
+                      <MessageRow
+                        viewer={session.viewer}
+                        extensions={extensions}
+                        session={session}
+                        scope={scope}
+                        onReply={soloConversation ? undefined : focusReply}
+                        stackNext={
+                          joinsLive && snapshot.root.id === lastMessage?.id
+                        }
+                        row={snapshot.root}
+                        latest={rootLatest}
+                        conversationKind={conversationKind}
+                        onExpandDetails={expandDetails}
+                        onAutoOpenDetails={openedDetails}
+                        detailsState={detailsState}
+                        representedAgents={stableActivity.agents(
+                          snapshot.root.id,
+                          rootPresentation.representedAgents.get(
+                            snapshot.root.id,
+                          ),
+                        )}
+                        repliedAgents={stableActivity.agents(
+                          `replied:${snapshot.root.id}`,
+                          rootReplies.repliedAgents.get(snapshot.root.id),
+                        )}
+                        anchoredAgents={stableActivity.agents(
+                          "anchored",
+                          anchoredAgents,
+                        )}
+                        recordedActivity={stableActivity.activity(
+                          snapshot.root.id,
+                          rootActivity,
+                          "history",
+                        )}
+                        profile={profiles.get(snapshot.root.authorId)}
+                        participantProfiles={profiles}
+                        agentPubkeys={agentPubkeys}
+                        media={session.media}
+                        onOpenLink={onOpenLink}
+                        canOpenLink={canOpenLink}
+                        day={false}
+                        layout="thread"
+                        retry={session.messages.retry}
+                        mediaMode="thread"
+                        mediaSeek={mediaSeek}
+                        {...(onOpenMediaReview
+                          ? { onOpenMediaReview: openRootMedia }
+                          : {})}
+                      />
+                    ) : snapshot.status !== "loading" &&
+                      !snapshot.recovering ? (
+                      targetUnavailable ? (
+                        unavailableNotice
+                      ) : snapshot.missing ||
+                        snapshot.replies.length > 0 ||
+                        !historyError ? (
+                        <p className={styles.empty}>
+                          Original message unavailable.
+                        </p>
+                      ) : null
+                    ) : null}
+                    <ol ref={listRef} className={styles.threadList}>
+                      {showOlderPageStatus &&
+                        (snapshot.error || snapshot.recovering) && (
+                          <li
+                            className={styles.threadHistoryPageStatus}
+                            {...statusFocusHandlers}
+                          >
+                            <LoadStatusIndicator
+                              key={snapshot.error ? "error" : "reconnecting"}
+                              buttonRef={retryButton}
+                              state={snapshot.error ? "error" : "reconnecting"}
+                              label={
+                                snapshot.error
+                                  ? "Retry older replies"
+                                  : "Refresh older replies"
+                              }
+                              reason={snapshot.error ?? THREAD_RECONNECTING}
+                              onRetry={retryThread}
+                            />
+                          </li>
+                        )}
+                      {renderReplies(undefined)}
+                    </ol>
+                    {!preview && !positioning && composerRoot && (
+                      <AgentConnectionSetup
+                        key={`${channelId}:${rootId}`}
+                        session={session}
+                        channel={session.channels?.get?.(channelId)}
+                        rows={rows}
+                      />
                     )}
-                    repliedAgents={stableActivity.agents(
-                      `replied:${snapshot.root.id}`,
-                      rootReplies.repliedAgents.get(snapshot.root.id),
+                    {!positioning && rootId && (
+                      <TypingIndicator
+                        audience="agents"
+                        inFlow
+                        session={session}
+                        channelId={channelId}
+                        threadRootId={rootId}
+                        previousAuthor={
+                          joinsLive ? lastMessage?.authorId : undefined
+                        }
+                        openActivity={onOpenLink}
+                        canOpenActivity={canOpenLink}
+                      />
                     )}
-                    anchoredAgents={stableActivity.agents(
-                      "anchored",
-                      anchoredAgents,
-                    )}
-                    recordedActivity={stableActivity.activity(
-                      snapshot.root.id,
-                      rootActivity,
-                      "history",
-                    )}
-                    profile={profiles.get(snapshot.root.authorId)}
-                    participantProfiles={profiles}
-                    agentPubkeys={agentPubkeys}
-                    media={session.media}
-                    onOpenLink={onOpenLink}
-                    canOpenLink={canOpenLink}
-                    day={false}
-                    layout="thread"
-                    retry={session.messages.retry}
-                    mediaMode="thread"
-                    mediaSeek={mediaSeek}
-                    {...(onOpenMediaReview
-                      ? { onOpenMediaReview: openRootMedia }
-                      : {})}
-                  />
-                ) : snapshot.status !== "loading" && !snapshot.recovering ? (
-                  targetUnavailable ? (
-                    !body && unavailableNotice
-                  ) : snapshot.missing ||
-                    snapshot.replies.length > 0 ||
-                    !historyError ? (
-                    <p className={styles.empty}>
-                      Original message unavailable.
-                    </p>
-                  ) : null
-                ) : null}
-                <ol ref={listRef} className={styles.threadList}>
-                  {showOlderPageStatus &&
-                    (snapshot.error || snapshot.recovering) && (
-                      <li
-                        className={styles.threadHistoryPageStatus}
-                        {...statusFocusHandlers}
-                      >
-                        <LoadStatusIndicator
-                          key={snapshot.error ? "error" : "reconnecting"}
-                          buttonRef={retryButton}
-                          state={snapshot.error ? "error" : "reconnecting"}
-                          label={
-                            snapshot.error
-                              ? "Retry older replies"
-                              : "Refresh older replies"
-                          }
-                          reason={snapshot.error ?? THREAD_RECONNECTING}
-                          onRetry={retryThread}
-                        />
-                      </li>
-                    )}
-                  {renderReplies(undefined)}
-                </ol>
-                {!preview && !positioning && composerRoot && (
-                  <AgentConnectionSetup
-                    key={`${channelId}:${rootId}`}
-                    session={session}
-                    channel={session.channels?.get?.(channelId)}
-                    rows={rows}
-                  />
-                )}
-                {!positioning && rootId && (
-                  <TypingIndicator
-                    audience="agents"
-                    inFlow
-                    session={session}
-                    channelId={channelId}
-                    threadRootId={rootId}
-                    previousAuthor={
-                      joinsLive ? lastMessage?.authorId : undefined
-                    }
-                    openActivity={onOpenLink}
-                    canOpenActivity={canOpenLink}
-                  />
+                  </>
                 )}
               </div>
             </MessageContextMenus>
@@ -3408,12 +3416,14 @@ function ThreadMessages({
         <DialogBarMaterial className={styles.threadEdgeBottom} />
       </div>
       {/* After the scroller, so its ref is attached when this registers. */}
-      <MessageSelection
-        list={scroller}
-        rows={rows}
-        session={session}
-        conversationId={rootId}
-      />
+      {!body && (
+        <MessageSelection
+          list={scroller}
+          rows={rows}
+          session={session}
+          conversationId={rootId}
+        />
+      )}
       {preview && (
         <ChannelJoinNotice
           ready={

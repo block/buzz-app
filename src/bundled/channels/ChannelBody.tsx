@@ -1,4 +1,11 @@
-import { memo, type ReactNode, useEffect, useId, useLayoutEffect } from "react";
+import {
+  memo,
+  type ReactNode,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+} from "react";
 import {
   ConversationTimeline,
   useConversation,
@@ -9,7 +16,13 @@ import {
 } from "../../features/conversation/contracts";
 import type { ChannelTimelineProps } from "../../features/messages/ChannelTimeline";
 import type { PageNavigation } from "../../features/navigation/service";
-import { useChannelWindow } from "../../features/relay/react";
+import { useKnownAgentPubkeys } from "../../features/agents/use-known";
+import {
+  membershipRows,
+  withoutStartingAgents,
+} from "../../features/messages/membership-rows";
+import type { ChannelWindow } from "../../features/relay/contracts";
+import { useChannelWindow, useRowProfiles } from "../../features/relay/react";
 import { useRecoveryOwns } from "../../features/relay/RecoveryNotice";
 import { headRecovering } from "../../features/relay/live-recovery";
 import { clientMetrics } from "../../features/developer/client-metrics";
@@ -128,7 +141,7 @@ export const ChannelBody = memo(function ChannelBody({
   if (body && !holding)
     return (
       <>
-        {body(window.rows.slice(-WORKSPACE_BODY_RECENT_ROWS))}
+        <WorkspaceBody body={body} window={window} />
         {failure}
       </>
     );
@@ -169,3 +182,38 @@ export const ChannelBody = memo(function ChannelBody({
     />
   );
 });
+
+function WorkspaceBody({
+  body,
+  window: { rows, hasMore, historyLimited },
+}: {
+  body: NonNullable<ConversationWorkspaceProps["body"]>;
+  window: ChannelWindow;
+}) {
+  const { session, ownSoloConversation } = useConversation();
+  // Eight ordinary messages already fill the preview, even if every
+  // intervening membership event is hidden or grouped with another.
+  const tail = useMemo(() => {
+    let remaining = WORKSPACE_BODY_RECENT_ROWS;
+    for (let i = rows.length - 1; i > 0; i--) {
+      if (!rows[i]?.membership && --remaining === 0) return rows.slice(i);
+    }
+    return rows;
+  }, [rows]);
+  const owner = ownSoloConversation ? session.viewer : undefined;
+  const complete = tail === rows && !hasMore && !historyLimited;
+  // Only the initial membership run can contain starting agents. Avoid
+  // subscribing a preview to profiles for the whole loaded history.
+  const initial = useMemo(() => {
+    if (!owner || !complete) return [];
+    const first = rows.findIndex((row) => !row.membership);
+    return first < 0 ? rows : rows.slice(0, first);
+  }, [owner, rows, complete]);
+  const profiles = useRowProfiles(session.profiles, initial);
+  const agents = useKnownAgentPubkeys(session, profiles);
+  const recent = useMemo(() => {
+    const visible = withoutStartingAgents(tail, owner, agents, complete);
+    return membershipRows(visible).slice(-WORKSPACE_BODY_RECENT_ROWS);
+  }, [tail, owner, agents, complete]);
+  return body(recent);
+}

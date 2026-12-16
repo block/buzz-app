@@ -353,10 +353,14 @@ it("switches between recent replies and history without replacing the reply comp
   }));
   h.render();
   const composer = screen.getByRole("region", { name: "Composer" });
+  const history = screen.getByRole("region", { name: "Thread messages" });
   props.body = (recent) => (
     <p>{recent.map((message) => message.content).join(", ")}</p>
   );
   h.rerenderProps();
+  act(() => {
+    expect(selectNewestMessage(history)).toBe(false);
+  });
   expect(screen.queryByRole("region", { name: "Thread messages" })).toBeNull();
   expect(
     screen.getByText(
@@ -366,7 +370,11 @@ it("switches between recent replies and history without replacing the reply comp
   expect(screen.getByRole("region", { name: "Composer" })).toBe(composer);
   props.body = undefined;
   h.rerenderProps();
-  expect(screen.getByRole("region", { name: "Thread messages" })).toBeVisible();
+  const restored = screen.getByRole("region", { name: "Thread messages" });
+  act(() => {
+    expect(selectNewestMessage(restored)).toBe(true);
+  });
+  expect(document.activeElement).toHaveTextContent("reply 8");
   expect(screen.getByRole("region", { name: "Composer" })).toBe(composer);
 });
 it("allocates only after commit and disposes distinct owned views under StrictMode", () => {

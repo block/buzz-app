@@ -207,7 +207,8 @@ function fixture(visits?: boolean) {
       participants: ["a", "b", "e", "z"].map((c) => c.repeat(64)),
     },
   ];
-  const list = { channels };
+  let list = { channels };
+  const listeners = new Set<() => void>();
   const rows = { rows: [{ id: "root", content: "Root text" }] };
   const profiles = new Map([
     ["a".repeat(64), { name: "Ann" }],
@@ -217,10 +218,17 @@ function fixture(visits?: boolean) {
   const available: never[] = [];
   const session = {
     viewer: "viewer",
+    live: {
+      subscribe: () => () => {},
+      snapshot: () => ({ roster: { state: "loading" } }),
+    },
     outbox: { supports: () => true },
     channels: {
       ensureList: () => () => {},
-      subscribeList: () => () => {},
+      subscribeList: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
       list: () => list,
       window: () => rows,
     },
@@ -287,6 +295,14 @@ function fixture(visits?: boolean) {
     host,
     session,
     openers,
+    confirmPending() {
+      list = {
+        channels: channels.map((c) => (c.cached ? { ...c, cached: false } : c)),
+      };
+      act(() => {
+        for (const notify of listeners) notify();
+      });
+    },
     navigation: host.navigation,
     open(target: PageTabTarget, options?: PageTabOptions) {
       let opened = false;
@@ -1073,6 +1089,32 @@ it("opens a registered panel inline, dismisses it on return to chat and respects
     cleanup();
     await root.fiber.dispose();
   }
+});
+
+it("an embedded reader waits for confirmation and explains restricted conversations", () => {
+  const f = fixture();
+  cleanup();
+  const view = (channelId: string) => (
+    <ConversationWorkspace
+      id="embedded"
+      embedded
+      session={f.session}
+      scope="origin:viewer"
+      target={{ channelId }}
+      label="Review"
+      host={f.host}
+    />
+  );
+  const page = render(view("pending"));
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(screen.queryByText(/conversation in pending/)).toBeNull();
+  f.confirmPending();
+  expect(screen.getByText(/conversation in pending/)).toBeVisible();
+  page.rerender(view("archive"));
+  expect(screen.getByRole("status")).toHaveTextContent(/archived/i);
+  page.rerender(view("guest"));
+  expect(screen.getByRole("status")).toHaveTextContent(/read-only/i);
+  expect(screen.queryByRole("button", { name: "Reply to root" })).toBeNull();
 });
 
 it("an embedded reader keeps its own recipient without a workspace tab strip", () => {

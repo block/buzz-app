@@ -2783,34 +2783,6 @@ it("retained navigation keeps the mounted editor when another message belongs to
   expect(current.dispose).toHaveBeenCalledOnce();
 });
 
-it("reports the verified root again when a retained reader selects it from a reply", async () => {
-  const h = messagesHarness();
-  const reply = {
-    ...row,
-    id: "d".repeat(64),
-    content: "Reply",
-    threadRootId: row.id,
-  };
-  h.snapshot.rootVerified = true;
-  h.snapshot.target = reply;
-  h.snapshot.targetStatus = "ready";
-  h.snapshot.replies = [reply];
-  const onResolvedRoot = vi.fn();
-  Object.assign(h.props, {
-    retainThread: true,
-    revealSelected: true,
-    messageId: reply.id,
-    onResolvedRoot,
-  });
-  h.render();
-  expect(onResolvedRoot).toHaveBeenCalledWith(row.id);
-
-  onResolvedRoot.mockClear();
-  h.props.messageId = row.id;
-  await act(async () => h.rerenderProps());
-  expect(onResolvedRoot).toHaveBeenCalledExactlyOnceWith(row.id);
-});
-
 it.each(["unavailable", "error"] as const)(
   "retained target %s keeps the same thread and reply editor",
   async (result) => {

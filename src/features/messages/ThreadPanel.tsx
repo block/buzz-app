@@ -1394,10 +1394,9 @@ function ThreadMessages({
     linkNavigation || revealSelected
       ? !(linkNavigation && offeringLink) && verifiedRoot()
       : resolvedRoot;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new selection needs its own report even when the verified root is unchanged.
   useEffect(() => {
     if (reportableRoot) reportRoot.current?.(reportableRoot);
-  }, [reportableRoot, messageId]);
+  }, [reportableRoot]);
   // Ordinary opens are positioned, not revealed; so is a return to a saved place.
   const positionedVisit = rootTarget || returning;
   // Reopening an already-shown thread selects nothing new, so its reader needs

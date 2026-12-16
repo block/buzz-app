@@ -268,6 +268,34 @@ for (const opening of ["inline address", "declined offer", "wrong hint"]) {
       { scope, channelId: "beta", pane: "main" },
       actual,
     ]);
+
+    if (opening === "inline address") {
+      const retarget = await page.evaluate(
+        ({ scope, rootId }) =>
+          window.fixtureNavigation.open({
+            version: 1,
+            kind: "conversation",
+            scope,
+            channelId: "alpha",
+            inline: rootId,
+            inlineChannel: "beta",
+          }),
+        { scope, rootId: root.id },
+      );
+      expect(retarget.status).toBe("opened");
+      expect((await state(page)).entry.target).toMatchObject({
+        inline: root.id,
+        inlineChannel: "beta",
+      });
+      await expect(
+        sheet(page).getByText("Linked thread root", { exact: true }),
+      ).toBeVisible();
+      await expect
+        .poll(() =>
+          page.evaluate(() => window.fixtureConversationFocus.snapshot()),
+        )
+        .toEqual(actual);
+    }
   });
 }
 

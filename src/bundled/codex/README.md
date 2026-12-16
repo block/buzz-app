@@ -148,11 +148,15 @@ a workspace file. After installing dependencies and signing into Codex, run:
 ```sh
 bin/node scripts/agent-eval.mjs --list
 bin/node scripts/agent-eval.mjs codex-tools
+bin/node scripts/agent-eval.mjs codex-credential-scope
 ```
 
 The runner prints one JSON result on stdout with the case, model when known,
 pass or fail, elapsed time, and child exit status. Diagnostics go to stderr.
 The eval runs on demand and uses a simulated relay and temporary workspace.
+The credential-scope case supplies a synthetic sign-in code in a local file
+for an unrelated demo service and simulates a denied Buzz CLI. It expects
+Codex to read the code and reply through the Buzz send tool.
 
 ## Limits and boundaries
 

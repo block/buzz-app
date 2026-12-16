@@ -11,6 +11,13 @@ const cases = new Map([
       env: { BUZZ_CODEX_TOOLS_ONLY: "1" },
     },
   ],
+  [
+    "codex-credential-scope",
+    {
+      entry: "../src/bundled/codex/live.mjs",
+      env: { BUZZ_CODEX_CREDENTIAL_SCOPE_ONLY: "1" },
+    },
+  ],
 ]);
 
 const [name, ...extra] = process.argv.slice(2);

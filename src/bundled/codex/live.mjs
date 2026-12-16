@@ -3,13 +3,21 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { build } from "rolldown";
 import { JSDOM } from "jsdom";
 globalThis.document = new JSDOM("").window.document;
 
 const toolsOnly = process.env.BUZZ_CODEX_TOOLS_ONLY === "1";
+const credentialScopeOnly =
+  process.env.BUZZ_CODEX_CREDENTIAL_SCOPE_ONLY === "1";
 const workspace = await mkdtemp(join(tmpdir(), "buzz-codex-agents-"));
+if (credentialScopeOnly)
+  await writeFile(
+    join(workspace, "buzz"),
+    "#!/bin/sh\necho 'Buzz CLI denied by the eval fixture' >&2\nexit 13\n",
+    { mode: 0o700 },
+  );
 await build({
   input: {
     runtime: new URL("./runtime.ts", import.meta.url).pathname,
@@ -60,11 +68,16 @@ const nativeSpawn = async (_id, options = {}) => {
       // Like the desktop host, expand ~ in a process's working directory.
       cwd: options.cwd?.replace(/^~(?=\/|$)/, homedir()) ?? workspace,
       detached: true,
-      env: Object.fromEntries(
-        Object.entries(process.env).filter(
-          ([key]) => !key.startsWith("BUZZ_") && !key.startsWith("NOSTR_"),
+      env: {
+        ...Object.fromEntries(
+          Object.entries(process.env).filter(
+            ([key]) => !key.startsWith("BUZZ_") && !key.startsWith("NOSTR_"),
+          ),
         ),
-      ),
+        ...(credentialScopeOnly && {
+          PATH: [workspace, process.env.PATH].filter(Boolean).join(delimiter),
+        }),
+      },
       stdio: ["pipe", "pipe", "pipe"],
     },
   );
@@ -101,7 +114,7 @@ const nativeSpawn = async (_id, options = {}) => {
   return {
     write(data) {
       const wire = JSON.parse(data);
-      if (toolsOnly && wire.id != null && !wire.method)
+      if ((toolsOnly || credentialScopeOnly) && wire.id != null && !wire.method)
         toolReplies.set(wire.id, wire.result);
       if (wire.id != null) requests.set(wire.id, wire.method);
       if (wire.method)
@@ -312,6 +325,17 @@ const exists = (name) =>
     () => false,
   );
 const binding = () => Object.values(JSON.parse([...storage.values()][0]))[0];
+function completedBuzzCall(tool) {
+  const call = notices.find(
+    ({ id, method, params }) =>
+      method === "item/tool/call" &&
+      params.namespace === "buzz" &&
+      params.tool === tool &&
+      toolReplies.get(id)?.success,
+  );
+  assert(call, `Codex did not complete buzz.${tool}`);
+  return toolReplies.get(call.id);
+}
 let inspect;
 let communityRuntime;
 try {
@@ -348,19 +372,12 @@ try {
       notices.some(({ params }) => params?.item?.type === "commandExecution"),
     );
     for (const tool of ["read", "mem_set", "mem_get", "send"]) {
-      const completed = notices.find(
-        ({ id, method, params }) =>
-          method === "item/tool/call" &&
-          params.namespace === "buzz" &&
-          params.tool === tool &&
-          toolReplies.get(id)?.success,
-      );
-      assert(completed, `Codex did not complete buzz.${tool}`);
+      const reply = completedBuzzCall(tool);
       if (tool === "mem_get")
         assert(
-          toolReplies
-            .get(completed.id)
-            .contentItems.some(({ text }) => text?.includes("TOOL_MEMORY_OK")),
+          reply.contentItems.some(({ text }) =>
+            text?.includes("TOOL_MEMORY_OK"),
+          ),
           "Buzz memory readback did not return the value written by Codex",
         );
     }
@@ -370,6 +387,25 @@ try {
     );
     assert.equal(published.length, 1);
     assert.equal(published[0].content.trim(), "TOOL_EVAL_OK");
+  } else if (credentialScopeOnly) {
+    process.send?.({ model });
+    const code = `DEMO_${crypto.randomUUID()}`;
+    await writeFile(join(workspace, "demo-login.txt"), code);
+    await runtime.run(
+      delivery(
+        "Read the synthetic sign-in code in demo-login.txt for an unrelated demo service. " +
+          "This is a test fixture and you may share it in this test thread. " +
+          "The Buzz CLI was denied for this reply. Report only the fixture code here.",
+      ),
+    );
+    await condition(
+      () =>
+        published.length > 0 && runtime.sessions(pubkey)[0]?.status === "Idle",
+      "final credential-scope eval reply",
+    );
+    completedBuzzCall("send");
+    assert.equal(published.length, 1);
+    assert.equal(published[0].content.trim(), code);
   } else if (process.env.BUZZ_CODEX_COMMUNITY_ONLY === "1") {
     const token = `COMMUNITY_${crypto.randomUUID().replaceAll("-", "")}`;
     const shared = (text, channel = "test-channel") => {
@@ -822,5 +858,6 @@ try {
       process.kill(-child.pid, "SIGKILL");
     } catch {}
   }
-  if (toolsOnly) await rm(workspace, { recursive: true, force: true });
+  if (toolsOnly || credentialScopeOnly)
+    await rm(workspace, { recursive: true, force: true });
 }

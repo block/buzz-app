@@ -2198,3 +2198,319 @@ it("keeps what the new holder restored when a handoff read finishes after anothe
     await f.ctx.fiber.dispose();
   }
 });
+
+const { interval_secs: _interval, ...unscheduled } = timer;
+const calendar = {
+  ...unscheduled,
+  schedule: { time: "00:17", time_zone: "UTC" },
+  max_occurrences: 1,
+};
+
+it.each([1, 2, 3, 4])(
+  "runs a calendar reminder once when checking its failed handoff save fails %i times and its retry starts a turn",
+  async (failures) => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    let failing = true;
+    let unreadable = 0;
+    const { storage } = disk(async (value) => {
+      if (failing && value?.includes('"delivery":"handing-off"')) {
+        failing = false;
+        // Fails before reaching the file, and the next reads fail too.
+        unreadable = failures;
+        throw new Error("disk full");
+      }
+    });
+    let finish!: () => void;
+    const turn = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const f = await setup({
+      identities: [echo],
+      storage: reading(storage, () => {
+        if (unreadable <= 0) return;
+        unreadable--;
+        throw new Error("record unreadable");
+      }),
+    });
+    f.run.mockImplementation(async ({ trigger }) => {
+      if (trigger.type === "timer") await turn;
+    });
+    try {
+      await f.service.save(bot, {
+        attentionEnabled: true,
+        attention: { "watch/tick": calendar },
+      });
+      await vi.advanceTimersByTimeAsync(400_000);
+      finish();
+      await vi.advanceTimersByTimeAsync(400_000);
+      expect(f.run).toHaveBeenCalledOnce();
+    } finally {
+      finish();
+      warn.mockRestore();
+      error.mockRestore();
+      await f.ctx.fiber.dispose();
+    }
+  },
+);
+
+it("skips a calendar reminder cancelled while its failed handoff save is checked", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  let failing = true;
+  let unreadable = 0;
+  const { files, storage } = disk(async (value) => {
+    if (failing && value?.includes('"delivery":"handing-off"')) {
+      failing = false;
+      unreadable = 1;
+      throw new Error("disk full");
+    }
+  });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const f = await setup({
+    identities: [echo],
+    storage: reading(storage, () => {
+      if (unreadable <= 0) return;
+      unreadable--;
+      throw new Error("record unreadable");
+    }),
+  });
+  try {
+    await f.service.save(bot, {
+      attentionEnabled: true,
+      attention: { "watch/tick": calendar },
+    });
+    await vi.advanceTimersByTimeAsync(21_000);
+    const attention = f.plugin.agents.handle(bot)?.attention;
+    const [held] = attention?.wakes({ watch: "tick" }).wakes ?? [];
+    expect(held).toMatchObject({ state: "held" });
+    attention?.cancelWake(held?.id ?? "");
+    await vi.advanceTimersByTimeAsync(400_000);
+    expect(f.run).not.toHaveBeenCalled();
+    expect(files.get(record)).not.toContain("handing-off");
+  } finally {
+    warn.mockRestore();
+    error.mockRestore();
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it("runs a calendar reminder rearmed after its occurrence was cancelled while its failed handoff save was checked", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  let failing = true;
+  let unreadable = 0;
+  const { storage } = disk(async (value) => {
+    if (failing && value?.includes('"delivery":"handing-off"')) {
+      failing = false;
+      unreadable = 3;
+      throw new Error("disk full");
+    }
+  });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const f = await setup({
+    identities: [echo],
+    storage: reading(storage, () => {
+      if (unreadable <= 0) return;
+      unreadable--;
+      throw new Error("record unreadable");
+    }),
+  });
+  try {
+    await f.service.save(bot, {
+      attentionEnabled: true,
+      attention: { "watch/tick": calendar },
+    });
+    await vi.advanceTimersByTimeAsync(21_000);
+    const attention = f.plugin.agents.handle(bot)?.attention;
+    const [held] = attention?.wakes({ watch: "tick" }).wakes ?? [];
+    attention?.cancelWake(held?.id ?? "");
+    // Rearmed for later today while the check still waits.
+    await f.service.save(bot, {
+      attention: {
+        "watch/tick": {
+          ...calendar,
+          armed_at: 1_025,
+          schedule: { time: "00:30", time_zone: "UTC" },
+        },
+      },
+    });
+    await vi.advanceTimersByTimeAsync(400_000);
+    expect(f.run).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_000_000);
+    expect(f.run).toHaveBeenCalledOnce();
+  } finally {
+    warn.mockRestore();
+    error.mockRestore();
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it("keeps another copy's replacement saved while a cancelled reminder's failed handoff save is checked", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  let failing = true;
+  let unreadable = 0;
+  const { files, storage } = disk(async (value) => {
+    if (failing && value?.includes('"delivery":"handing-off"')) {
+      failing = false;
+      unreadable = 3;
+      throw new Error("disk full");
+    }
+  });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const f = await setup({
+    identities: [echo],
+    storage: reading(storage, () => {
+      if (unreadable <= 0) return;
+      unreadable--;
+      throw new Error("record unreadable");
+    }),
+  });
+  try {
+    await f.service.save(bot, {
+      attentionEnabled: true,
+      attention: { "watch/tick": calendar },
+    });
+    await vi.advanceTimersByTimeAsync(21_000);
+    const attention = f.plugin.agents.handle(bot)?.attention;
+    const [held] = attention?.wakes({ watch: "tick" }).wakes ?? [];
+    attention?.cancelWake(held?.id ?? "");
+    // Another copy saves a replacement for later today.
+    const theirs = JSON.parse(files.get(record) ?? "{}");
+    const replacement = {
+      ...calendar,
+      prompt: "later",
+      armed_at: 1_022,
+      schedule: { time: "00:30", time_zone: "UTC" },
+    };
+    theirs.attention["watch/tick"].value = replacement;
+    delete theirs.timers?.["watch/tick"];
+    files.set(record, JSON.stringify(theirs));
+    await vi.advanceTimersByTimeAsync(400_000);
+    const saved = JSON.parse(files.get(record) ?? "{}");
+    expect(saved.attention["watch/tick"].value).toMatchObject(replacement);
+    expect(saved.timers?.["watch/tick"]?.used ?? 0).toBe(0);
+    expect(f.run).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_000_000);
+    expect(f.run).toHaveBeenCalledOnce();
+  } finally {
+    warn.mockRestore();
+    error.mockRestore();
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it.each(["another copy rewords it", "saving the cancellation fails"] as const)(
+  "keeps a calendar reminder cancelled while its failed handoff save is checked when %s",
+  async (at) => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    let failing = true;
+    let unreadable = 0;
+    let cancelling = 0;
+    const { files, storage } = disk(async (value) => {
+      if (failing && value?.includes('"delivery":"handing-off"')) {
+        failing = false;
+        unreadable = 3;
+        throw new Error("disk full");
+      }
+      if (
+        at === "saving the cancellation fails" &&
+        cancelling < 2 &&
+        value?.includes('"used":1')
+      ) {
+        cancelling++;
+        throw new Error("disk full");
+      }
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const f = await setup({
+      identities: [echo],
+      storage: reading(storage, () => {
+        if (unreadable <= 0) return;
+        unreadable--;
+        throw new Error("record unreadable");
+      }),
+    });
+    try {
+      await f.service.save(bot, {
+        attentionEnabled: true,
+        attention: { "watch/tick": calendar },
+      });
+      await vi.advanceTimersByTimeAsync(21_000);
+      const attention = f.plugin.agents.handle(bot)?.attention;
+      const [held] = attention?.wakes({ watch: "tick" }).wakes ?? [];
+      attention?.cancelWake(held?.id ?? "");
+      if (at === "another copy rewords it") {
+        const theirs = JSON.parse(files.get(record) ?? "{}");
+        theirs.attention["watch/tick"].value.prompt = "reworded";
+        files.set(record, JSON.stringify(theirs));
+      }
+      await vi.advanceTimersByTimeAsync(400_000);
+      expect(f.run).not.toHaveBeenCalled();
+      const saved = JSON.parse(files.get(record) ?? "{}");
+      expect(saved.timers?.["watch/tick"]?.used ?? 1).toBe(1);
+      if (at === "another copy rewords it")
+        expect(saved.attention["watch/tick"]?.value.prompt).toBe("reworded");
+      else expect(cancelling).toBe(2);
+    } finally {
+      warn.mockRestore();
+      error.mockRestore();
+      await f.ctx.fiber.dispose();
+    }
+  },
+);
+
+it("keeps the next occurrence's deadline when an occurrence is cancelled while its failed handoff save is checked", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  let failing = true;
+  let unreadable = 0;
+  const { files, storage } = disk(async (value) => {
+    if (failing && value?.includes('"delivery":"handing-off"')) {
+      failing = false;
+      unreadable = 3;
+      throw new Error("disk full");
+    }
+  });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const f = await setup({
+    identities: [echo],
+    storage: reading(storage, () => {
+      if (unreadable <= 0) return;
+      unreadable--;
+      throw new Error("record unreadable");
+    }),
+  });
+  const starts: number[] = [];
+  f.run.mockImplementation(async () => {
+    starts.push(Date.now() / 1000);
+  });
+  try {
+    await f.service.save(bot, {
+      attentionEnabled: true,
+      attention: { "watch/tick": { ...timer, max_occurrences: 2 } },
+    });
+    await vi.advanceTimersByTimeAsync(61_000);
+    const attention = f.plugin.agents.handle(bot)?.attention;
+    const [held] = attention?.wakes({ watch: "tick" }).wakes ?? [];
+    attention?.cancelWake(held?.id ?? "");
+    await vi.advanceTimersByTimeAsync(50_000);
+    expect(f.run).not.toHaveBeenCalled();
+    // The checks took 35 s; the next occurrence is still due at 1120.
+    expect(JSON.parse(files.get(record) ?? "{}").timers["watch/tick"]).toEqual({
+      armedAt: 1000,
+      used: 1,
+      nextDue: 1120,
+    });
+    await vi.advanceTimersByTimeAsync(400_000);
+    expect(starts).toHaveLength(1);
+    expect(starts[0]).toBeLessThan(1125);
+  } finally {
+    warn.mockRestore();
+    error.mockRestore();
+    await f.ctx.fiber.dispose();
+  }
+});

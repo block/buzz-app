@@ -96,6 +96,7 @@ import {
 import { MAX_TIMEOUT_MS, type Decisions } from "../decisions/service";
 import { readErrorKind } from "../relay/errors";
 import type { EventWatch } from "./attention";
+import { sameSchedule } from "./calendar";
 import type { AgentsNative, Membership } from "./native";
 import { type AgentKey, pubkeyOf } from "./membership";
 import {
@@ -3951,16 +3952,21 @@ export class AgentRunners {
         console.warn("Reminder handoff was not read", error);
       }
       waiting();
-      await new Promise<void>((resolve) => {
-        const done = () => {
-          clearTimeout(wait);
-          signal.removeEventListener("abort", done);
-          resolve();
-        };
-        const wait = setTimeout(done, delay * 1000);
-        signal.addEventListener("abort", done);
-      });
+      await this.backoff(runner, delay);
     }
+  }
+  /** Waits `delay` seconds, or until `runner` is retired. */
+  private backoff(runner: Runner, delay: number) {
+    const { signal } = runner.controller;
+    return new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(wait);
+        signal.removeEventListener("abort", done);
+        resolve();
+      };
+      const wait = setTimeout(done, delay * 1000);
+      signal.addEventListener("abort", done);
+    });
   }
   /** Takes the timer as saved when another copy moved it on from `seen`,
    * unless this copy lost or let go of the agent while reading it. */
@@ -3996,8 +4002,9 @@ export class AgentRunners {
     );
   }
   /** Whether the occurrence due now waits out its own failed start, or an
-   * earlier one still to be put back; a later occurrence, as after a cancel,
-   * starts on time. */
+   * earlier one still to be put back, or is itself one cancelled while its
+   * failed handoff is checked; a later occurrence, as after a cancel, starts
+   * on time. */
   private retryWaits(
     key: AgentKey,
     object: AttentionObject,
@@ -4005,8 +4012,12 @@ export class AgentRunners {
     now: number,
   ) {
     const retry = this.timerHandoffRetry.get(object);
+    const pending = this.puttingBack.get(putBackKey(key, object.slug));
     return (
       !!this.putBack(key, object) ||
+      (pending?.skipped === true &&
+        pending.due.armedAt === state.armedAt &&
+        pending.due.nextDue === state.nextDue) ||
       (retry?.due === state.nextDue && now < retry.after)
     );
   }
@@ -5194,24 +5205,83 @@ export class AgentRunners {
               delay,
             });
           }
+          const pending = { due: timerHandoff.due, skipped: false };
           // A handoff that reported failure may still have saved, as when
           // the file is replaced but its old copy isn't removed: then it is
-          // put back like any other that never started.
+          // put back like any other that never started. Its occurrence is
+          // held meanwhile, so a retry can't hand it off again beside it.
           // A refused one never reached the file, so a matching handoff
           // there is another copy's.
-          const saved = await timerHandoffWrite?.catch((error) =>
-            attempted || error instanceof StaleWrite
-              ? undefined
-              : this.handoffSaved(
-                  runner,
-                  agent.key,
-                  custody,
-                  slug,
-                  timerHandoff,
-                  () => letGo?.(),
-                ),
-          );
-          const pending = { due: timerHandoff.due, skipped: false };
+          const saved = await timerHandoffWrite?.catch((error) => {
+            if (attempted || error instanceof StaleWrite) return undefined;
+            this.puttingBack.set(putBackKey(agent.key, slug), pending);
+            return this.handoffSaved(
+              runner,
+              agent.key,
+              custody,
+              slug,
+              timerHandoff,
+              () => letGo?.(),
+            );
+          });
+          // Cancelled while it was checked, an occurrence that never reached
+          // the file is spent like any other cancelled one, onto the saved
+          // record and only while it is still the timer's current one there.
+          // It stays held meanwhile: a failed write is tried again, and
+          // another copy's edit to only its wording keeps it cancelled.
+          const { due, next } = timerHandoff;
+          const skipping = () =>
+            !saved &&
+            pending.skipped &&
+            this.puttingBack.get(putBackKey(agent.key, slug)) === pending &&
+            this.runners.get(runner.key) === runner &&
+            this.mayWrite(agent.key, custody);
+          for (let delay = 5; skipping(); delay = Math.min(300, delay * 2)) {
+            try {
+              await this.reminderSave(agent.key, custody, slug, (record) => {
+                const object = record.attention[slug]?.value;
+                const state = record.timers?.[slug];
+                if (
+                  object?.type !== "timer" ||
+                  object.armed_at !== due.armedAt ||
+                  (state && !sameTimerState(state, due))
+                )
+                  return record;
+                // The next occurrence stays where the cancelled one's handoff
+                // put it, however long this took, unless its schedule changed.
+                const { timer } = trigger;
+                const spent = {
+                  ...due,
+                  used: due.used + 1,
+                  nextDue:
+                    object.interval_secs === timer.interval_secs &&
+                    sameSchedule(object.schedule, timer.schedule)
+                      ? next.nextDue
+                      : nextOccurrence(object, seconds()),
+                };
+                return {
+                  ...record,
+                  timers: { ...record.timers, [slug]: spent },
+                };
+              });
+              break;
+            } catch (error) {
+              console.warn("Cancelled reminder was not saved", error);
+              if (error instanceof StaleWrite) {
+                const reworded = this.host.adoptSavedWording
+                  ? await this.host
+                      .adoptSavedWording(agent.key, slug)
+                      .catch(() => undefined)
+                  : false;
+                if (reworded === false) {
+                  this.followSaved(runner, agent.key, slug);
+                  break;
+                }
+              }
+              letGo?.();
+              await this.backoff(runner, delay);
+            }
+          }
           // Once another copy has held the agent, this copy's record may be
           // stale, so it no longer writes it, even after custody returns.
           const settle = () =>
@@ -5294,16 +5364,7 @@ export class AgentRunners {
               this.puttingBack.set(putBackKey(agent.key, slug), pending);
               // Retiring the runner, as when the app stops, ends the wait; a
               // replaced one's retry comes early.
-              const { signal } = runner.controller;
-              await new Promise<void>((resolve) => {
-                const done = () => {
-                  clearTimeout(wait);
-                  signal.removeEventListener("abort", done);
-                  resolve();
-                };
-                const wait = setTimeout(done, delay * 1000);
-                signal.addEventListener("abort", done);
-              });
+              await this.backoff(runner, delay);
             }
           }
           letGo?.();

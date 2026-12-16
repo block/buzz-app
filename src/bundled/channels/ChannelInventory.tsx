@@ -788,6 +788,11 @@ export function ChannelInventory({
   useEffect(() => {
     if (preferences.status === "ready") setPreferencesErrorDismissed(false);
   }, [preferences.status]);
+  const migrationPending = !!preferences.data?.workspaceMigrationPending;
+  const [migrationDismissed, setMigrationDismissed] = useState(false);
+  useEffect(() => {
+    if (!migrationPending) setMigrationDismissed(false);
+  }, [migrationPending]);
   const handoff = useChannelNavigation();
   // Stable refs: the whole handoff changes with every navigation state, and
   // row callbacks that depend on it would rerender every sidebar row.
@@ -3484,15 +3489,12 @@ export function ChannelInventory({
               </button>
             </div>
           ))}
-        {!cached &&
-        startup.ready &&
-        !preferencesErrorDismissed &&
-        preferences.data?.workspaceMigrationPending ? (
+        {!cached && startup.ready && migrationPending && !migrationDismissed ? (
           <ToastNotice
             title="Some workspaces couldn’t load"
             description="Retry to load your previous workspaces and edit the layout."
             tone="warning"
-            onDismiss={() => setPreferencesErrorDismissed(true)}
+            onDismiss={() => setMigrationDismissed(true)}
           >
             <Button type="button" size="sm" onClick={preferences.reload}>
               Retry

@@ -2007,3 +2007,86 @@ it("puts back a one-time reminder whose handoff saved but reported failure while
     await f.ctx.fiber.dispose();
   }
 });
+
+it("leaves another copy's matching handoff alone when this copy's handoff save is refused", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const { files, storage } = disk();
+  let theirs = "";
+  let writes = 0;
+  const refusing: AgentStore = {
+    ...storage,
+    set: async (key, value, until) => {
+      if (key === record && theirs) writes++;
+      if (
+        key === record &&
+        !theirs &&
+        until &&
+        value?.includes('"delivery":"handing-off"')
+      ) {
+        // Another copy saves the same occurrence first.
+        theirs = value;
+        files.set(record, theirs);
+      }
+      return storage.set(key, value, until);
+    },
+  };
+  const f = await setup({ identities: [echo], storage: refusing });
+  try {
+    await f.service.save(bot, {
+      attentionEnabled: true,
+      attention: { "watch/tick": { ...timer, max_occurrences: 1 } },
+    });
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(theirs).not.toBe("");
+    expect(f.run).not.toHaveBeenCalled();
+    expect(files.get(record)).toBe(theirs);
+    expect(writes).toBe(0);
+  } finally {
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it("stops reading a handoff that reported failure once another copy holds the agent", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  let unreadable = true;
+  const { files, storage } = disk(async (value) => {
+    if (value?.includes('"delivery":"handing-off"')) {
+      files.set(record, value);
+      throw new Error("could not remove the old file");
+    }
+  });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  let reads = 0;
+  const f = await setup({
+    identities: [echo],
+    storage: reading(storage, () => {
+      if (!files.get(record)?.includes("handing-off") || !unreadable) return;
+      reads++;
+      throw new Error("record unreadable");
+    }),
+  });
+  try {
+    await f.service.save(bot, {
+      attentionEnabled: true,
+      attention: { "watch/tick": { ...timer, max_occurrences: 1 } },
+    });
+    await vi.advanceTimersByTimeAsync(70_000);
+    expect(reads).toBeGreaterThan(0);
+    // Another copy takes the agent while this one waits to read it again.
+    const asked = f.native.claim.mock.calls.length;
+    f.native.claim.mockResolvedValue(false);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(f.native.claim.mock.calls.length).toBeGreaterThan(asked);
+    const theirs = "the other copy's record";
+    files.set(record, theirs);
+    unreadable = false;
+    await vi.advanceTimersByTimeAsync(700_000);
+    expect(files.get(record)).toBe(theirs);
+    expect(f.run).not.toHaveBeenCalled();
+  } finally {
+    warn.mockRestore();
+    error.mockRestore();
+    await f.ctx.fiber.dispose();
+  }
+});

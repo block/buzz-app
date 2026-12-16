@@ -804,12 +804,13 @@ export type RunnerHost = RunnerHandleHost & {
    * instructions as saved, keeping this copy's run state; resolves with
    * whether there was one. */
   adoptSavedWording?(key: AgentKey, slug: string): Promise<boolean>;
-  /** Takes `next`, a handoff whose save reported failure, as this copy's
-   * once the file shows it saved; resolves with the record then, or
-   * undefined when it isn't saved. */
+  /** Takes `next`, a handoff from `due` whose save reported failure, as this
+   * copy's once the file shows it saved and this copy still has `due`;
+   * resolves with the record then, or undefined when it doesn't. */
   ownHandoffSaved?(
     key: AgentKey,
     slug: string,
+    due: TimerState,
     next: TimerState,
   ): Promise<AgentRecord | undefined>;
   /** Its timers' run state, with progress still being saved. */
@@ -3914,20 +3915,28 @@ export class AgentRunners {
       },
     );
   }
-  /** The record once the file shows `next`, a handoff whose save reported
-   * failure, saved; undefined when it doesn't. While the file can't be read
-   * it is read again with backoff, as long as this runner lasts and this
-   * copy may still write the reminder it saved under `custody`. */
+  /** The record once the file shows `handoff.next`, a handoff whose save
+   * reported failure, saved; undefined when it doesn't. While the file can't
+   * be read it is read again with backoff, as long as this runner lasts,
+   * this copy may still write the reminder it saved under `custody` and the
+   * occurrence is still the one handed off; letting the agent go doesn't
+   * wait for that, so `waiting` runs before each wait. */
   private async handoffSaved(
     runner: Runner,
     key: AgentKey,
     custody: number,
     slug: string,
-    next: TimerState,
+    handoff: { due: TimerState; next: TimerState },
+    waiting: () => void,
   ): Promise<AgentRecord | undefined> {
     for (let delay = 5; ; delay = Math.min(300, delay * 2)) {
       try {
-        return await this.host.ownHandoffSaved?.(key, slug, next);
+        return await this.host.ownHandoffSaved?.(
+          key,
+          slug,
+          handoff.due,
+          handoff.next,
+        );
       } catch (error) {
         console.warn("Reminder handoff was not read", error);
       }
@@ -3938,6 +3947,7 @@ export class AgentRunners {
         !this.mayWrite(key, custody, true)
       )
         return undefined;
+      waiting();
       await new Promise<void>((resolve) => {
         const done = () => {
           clearTimeout(wait);
@@ -5173,15 +5183,18 @@ export class AgentRunners {
           // A handoff that reported failure may still have saved, as when
           // the file is replaced but its old copy isn't removed: then it is
           // put back like any other that never started.
-          const saved = await timerHandoffWrite?.catch(() =>
-            attempted
+          // A refused one never reached the file, so a matching handoff
+          // there is another copy's.
+          const saved = await timerHandoffWrite?.catch((error) =>
+            attempted || error instanceof StaleWrite
               ? undefined
               : this.handoffSaved(
                   runner,
                   agent.key,
                   custody,
                   slug,
-                  timerHandoff.next,
+                  timerHandoff,
+                  () => letGo?.(),
                 ),
           );
           const pending = { due: timerHandoff.due, skipped: false };

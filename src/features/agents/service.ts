@@ -1582,8 +1582,8 @@ export class AgentsService extends Service implements Agents {
       adoptSavedTimer: (key, slug, seen) =>
         this.adoptSavedTimer(key, slug, seen),
       adoptSavedWording: (key, slug) => this.adoptSavedWording(key, slug),
-      ownHandoffSaved: (key, slug, next) =>
-        this.ownHandoffSaved(key, slug, next),
+      ownHandoffSaved: (key, slug, due, next) =>
+        this.ownHandoffSaved(key, slug, due, next),
       revision: (key, slug) => this.attentionRevision(key, slug),
       durableTimerHandoff: this.storage.durableTimerHandoff === true,
       timers: (key) => this.timersOf(key),
@@ -7977,10 +7977,17 @@ export class AgentsService extends Service implements Agents {
       return true;
     });
   }
-  /** Takes `next`, a handoff whose save reported failure, into this
-   * program's record once the file shows exactly it saved; resolves with the
-   * record then, or undefined when it isn't. */
-  private ownHandoffSaved(key: AgentKey, slug: string, next: TimerState) {
+  /** Takes `next`, a handoff from `due` whose save reported failure, into
+   * this program's record once the file shows exactly it saved and this
+   * program still has `due`, or has taken `next` as saved meanwhile, so the
+   * occurrence is the one handed off; resolves with the record then, or
+   * undefined when it isn't. */
+  private ownHandoffSaved(
+    key: AgentKey,
+    slug: string,
+    due: TimerState,
+    next: TimerState,
+  ) {
     return this.queued(key, async () => {
       const { state } = timerSavedIn(
         await this.storage.read(recordKey(key)),
@@ -7988,8 +7995,11 @@ export class AgentsService extends Service implements Agents {
         slug,
       );
       const record = this.records[key];
+      if (!record) return undefined;
       if (
-        !record ||
+        !record.attention[slug] ||
+        (runMoved(record.timers?.[slug], due) &&
+          runMoved(record.timers?.[slug], next)) ||
         state?.delivery !== "handing-off" ||
         state.armedAt !== next.armedAt ||
         state.used !== next.used ||

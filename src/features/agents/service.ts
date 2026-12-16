@@ -3345,6 +3345,7 @@ export class AgentsService extends Service implements Agents {
     core: (key) => this.core(key),
     added: () => this.tools(),
     repositories: repositoriesContext,
+    storage: () => executionStorage(this.storage),
   });
   readonly ui: NonNullable<Agents["ui"]> = Object.freeze({
     Transcript: TranscriptPanel,

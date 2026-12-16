@@ -31,6 +31,7 @@ import type {
   ProtectionBinding,
 } from "../agent-protection/service";
 import type { StepOrigin } from "./local-activity";
+import type { TurnFolderErrorCode } from "./turn-folder-fallback";
 import type { SettingsSchema, Subject } from "./agent-config";
 import type { Mode } from "./agent-start";
 import type { ConfigBase, Side } from "./community-config";
@@ -892,7 +893,11 @@ export type StandaloneTurn<Config = unknown> = Readonly<{
   prompt(): Promise<string | undefined>;
 }>;
 /** How a standalone turn ended. */
-export type TurnResult = Readonly<{ ok: boolean; error?: string }>;
+export type TurnResult = Readonly<{
+  ok: boolean;
+  error?: string;
+  errorCode?: TurnFolderErrorCode;
+}>;
 /** Where a turn lives: its channel, at the top level or in the thread of
  * the message `root`. */
 export type TurnPlace = Readonly<
@@ -963,9 +968,10 @@ export type Delivery<Config = unknown> = Readonly<{
   signal: AbortSignal;
   /** Keeps the run counted as working after `run` returns, until `done`
    * settles, for a type that hands its work off and returns early. `done`
-   * resolving `{ ok: false, error }` fails the request, and with
-   * `signedOut: true` says it failed because the harness was signed out
-   * (`AgentType.credentialsRenewed`); `{ ok: true, stopped: true }` says the
+   * resolving `{ ok: false, error }` fails the request (with `errorCode`
+   * carrying a path-free `TurnFolderErrorCode`, and `signedOut: true` saying
+   * it failed because the harness was signed out,
+   * `AgentType.credentialsRenewed`); `{ ok: true, stopped: true }` says the
    * owner's Stop ended its turn. */
   workingUntil(done: PromiseLike<unknown>): void;
   /** Optional presentation evidence supplied by the harness, not inferred by the UI. */

@@ -3776,8 +3776,22 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   &:has(> .messagePayload > .messageAttachments:first-child) {
     --avatar-inset: var(--space-half);
   }
-  &:has(> .messagePayload > [data-sent][data-drawn]:first-child) {
+  /* A large card can follow the empty small rail kept for focus recovery. */
+  &:has(
+      > .messagePayload > [data-sent][data-drawn]:first-child,
+      > .messagePayload
+        > [data-sent]:first-child:not([data-drawn])
+        + [data-large-rail][data-drawn]
+    ) {
     --avatar-inset: var(--space-2);
+
+    /* The empty rail gains a visible focus target one gap tall. */
+    &:has(
+        > .messagePayload
+          > [data-sent]:first-child:not([data-drawn]):focus-visible
+      ) {
+      --avatar-inset: calc(var(--space-2) + var(--space-2));
+    }
   }
 
   & > :is(.messageAvatar, .messagePayload, .messageBubble) {

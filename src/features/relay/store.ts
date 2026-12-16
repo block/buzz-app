@@ -5743,6 +5743,14 @@ export function createChannelStore(
         authorized(state.channelId) ? [...state.events] : [],
       );
     },
+    /** Verified local history, including an unopened saved head. */
+    localHistory(channelId: string) {
+      if (!authorized(channelId)) return [];
+      return [
+        ...(heads.peek(channelId)?.events ?? []),
+        ...(windows.get(channelId)?.events ?? []),
+      ];
+    },
     demandedChannels: () => [
       ...new Set([
         ...(current && windows.has(current) ? [current] : []),

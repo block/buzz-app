@@ -383,6 +383,15 @@ text. If you never release, it stays with that `id` only, so give each page
 or item its own `id`. On an older host, wait to mount the workspace until you
 confirm the target.
 
+An embedded workspace whose target names a thread also needs
+`ctx.conversation.workspaceSlots?.heldThreadReads === true` to open it from a
+saved copy before confirmation. With this support, `replyHold` displays the
+local transcript only while the host has confirmed access for the current
+viewer. History reads and message actions wait for release. Clear the hold
+with the confirmed target in the same render, or remove the workspace if
+confirmation denies access. Without this support, mount the embedded thread
+after confirmation.
+
 Check `ctx.conversation.workspaceSlots?.composerDefault === true` before
 relying on `composerDefault`, a pubkey such as the agent your page is
 about. The workspace's main composer, in the thread or channel that

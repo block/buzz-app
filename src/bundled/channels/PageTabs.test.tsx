@@ -246,7 +246,7 @@ function fixture(visits?: boolean) {
     origin: "origin",
   };
   const host = {
-    relay: { snapshot: () => connection },
+    relay: { snapshot: () => connection, subscribe: () => () => {} },
     panels: {
       snapshot: () => available,
       subscribe: () => () => {},

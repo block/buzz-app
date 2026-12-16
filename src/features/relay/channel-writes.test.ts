@@ -21,7 +21,9 @@ import { canAddMembers } from "../channel-members/members";
 import type { ReadFilter, RelayEvent } from "./events";
 import type { LiveCallbacks } from "./live";
 import { matchesEvent } from "./projection";
-import type { RelayReader } from "./reader";
+import { RELAY_READ_BYTES, type RelayReader } from "./reader";
+import { listByteSize } from "./budget";
+import { RelayReadTooLarge } from "./errors";
 const event = message(keypair(), "chat", "Work", 1);
 
 it("keeps verified Solo chat roster reads available for sends without member-add capability", async () => {
@@ -2163,6 +2165,131 @@ describe("strong roster reads", () => {
       owner.dispose();
     }
   });
+
+  it("splits a response that exceeds the read budget across individually readable channels", async () => {
+    const key = keypair();
+    const ids = Array.from(
+      { length: 32 },
+      (_, n) => `${String(n).padStart(8, "0")}-2222-4222-8222-222222222222`,
+    );
+    const initial = ids.flatMap((id) => [
+      metadata(relay, id, id),
+      roster(relay, id, [key.pubkey]),
+    ]);
+    const memberTags = [
+      ["p", key.pubkey, "", "member"],
+      ...Array.from({ length: 3_199 }, (_, n) => [
+        "p",
+        n.toString(16).padStart(64, "0"),
+        "",
+        "member",
+      ]),
+    ];
+    const records = ids.flatMap((id) => [
+      metadata(relay, id, id),
+      signed(relay, {
+        kind: 39002,
+        created_at: 1_700_000_001,
+        content: "",
+        tags: [["d", id], ...memberTags],
+      }),
+    ]);
+    expect(listByteSize(records)).toBeGreaterThan(RELAY_READ_BYTES);
+    const wire = scriptedTransport(key.pubkey, relay.pubkey);
+    const owner = createRelaySession({
+      ...wire.transport,
+      query(filters, signal) {
+        return filters.some(isStrongRosterRead)
+          ? wire.transport.query(filters, signal)
+          : Promise.resolve(
+              initial.filter((event) =>
+                filters.some((filter) => matchesEvent(event, filter)),
+              ),
+            );
+      },
+      writer: {
+        kinds: [9007],
+        sign: async (template) => signed(key, template),
+        publish: async () => {},
+      },
+    });
+    try {
+      const { channels, channelWrites } = owner.session;
+      channels.ensureList();
+      await vi.waitFor(() => expect(channels.list().status).toBe("ready"));
+      const results = Promise.allSettled(
+        ids.map((id) => channelWrites.refreshMembership(id)),
+      );
+      await vi.waitFor(() => expect(wire.pending).toHaveLength(1));
+      wire.next().respond(records);
+      await vi.waitFor(() => expect(wire.pending).toHaveLength(2));
+      const branches = [wire.next(), wire.next()];
+      expect(branches.map(({ filters }) => filters[0]?.["#d"]?.length)).toEqual(
+        [16, 16],
+      );
+      for (const { filters, respond } of branches) {
+        expect(
+          filters.every(({ consistency }) => consistency === "strong"),
+        ).toBe(true);
+        const part = records.filter((event) =>
+          filters.some((filter) => matchesEvent(event, filter)),
+        );
+        expect(listByteSize(part)).toBeLessThan(RELAY_READ_BYTES);
+        respond(part);
+      }
+      for (const [index, result] of (await results).entries()) {
+        expect(result).toMatchObject({
+          status: "fulfilled",
+          value: { id: ids[index], viewerRole: "member" },
+        });
+      }
+    } finally {
+      owner.dispose();
+    }
+  });
+
+  it.each(["deadline", "dispose"])(
+    "retires split roster reads on %s",
+    async (stop) => {
+      const key = keypair();
+      const wire = scriptedTransport(key.pubkey, relay.pubkey);
+      const owner = createRelaySession({
+        ...wire.transport,
+        writer: {
+          kinds: [9007],
+          sign: async (template) => signed(key, template),
+          publish: async () => {},
+        },
+      });
+      try {
+        vi.useFakeTimers();
+        const results = Promise.allSettled(
+          [id, other].map((id) =>
+            owner.session.channelWrites.refreshMembership(id),
+          ),
+        );
+        await vi.advanceTimersByTimeAsync(9_500);
+        const first = wire.next();
+        first.fail(new RelayReadTooLarge());
+        await vi.advanceTimersByTimeAsync(100);
+        expect(wire.pending).toHaveLength(2);
+        if (stop === "deadline") await vi.advanceTimersByTimeAsync(400);
+        else owner.dispose();
+        const failure =
+          stop === "deadline"
+            ? { message: "Relay read timed out" }
+            : { name: "AbortError" };
+        expect(await results).toMatchObject([
+          { status: "rejected", reason: failure },
+          { status: "rejected", reason: failure },
+        ]);
+        expect(wire.pending.every(({ signal }) => signal?.aborted)).toBe(true);
+      } finally {
+        owner.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("does not serve a caller from a read that started before it asked", async () => {
     const { call, end } = held();

@@ -15,7 +15,8 @@ import { isBatchAddition } from "../channel-members/members";
 import { isMigrationSource } from "./migration";
 import { withdraw } from "./withdraw";
 import type { ChannelQueries, ChannelSummary } from "./contracts";
-import type { RelayReader } from "./reader";
+import { RELAY_READ_TIMEOUT_MS, type RelayReader } from "./reader";
+import { ReadError, RelayReadTooLarge } from "./errors";
 import type { EventData, RelayEvent } from "./events";
 import type { ProfileQueries } from "./profile-directory";
 
@@ -373,45 +374,85 @@ export function createChannelWrites(
     held.running.then(ended, ended);
     return held.running;
   }
+  type RosterBatchEntry = {
+    id: string;
+    start: () => void;
+    resolve: (events: Roster) => void;
+    reject: (error: unknown) => void;
+  };
   type RosterBatch = {
-    ids: string[];
+    entries: RosterBatchEntry[];
     author: string;
-    started: (() => void)[];
-    settle: (read: Promise<Roster>) => void;
-    promise: Promise<Roster>;
+    started: boolean;
   };
   /** A microtask lets concurrent callers join without waiting on a timer. */
   let rosterBatch: RosterBatch | undefined;
-  const unstartedBatches = new Set<RosterBatch>();
-  function batchedRoster(id: string, author: string, started: () => void) {
+  const rosterBatches = new Set<RosterBatch>();
+  function batchedRoster(id: string, author: string, start: () => void) {
     if (!rosterBatch || rosterBatch.author !== author) {
-      let settle!: (read: Promise<Roster>) => void;
-      const promise = new Promise<Roster>((resolve) => {
-        settle = resolve;
-      });
       const batch: RosterBatch = {
-        ids: [],
+        entries: [],
         author,
-        started: [],
-        settle,
-        promise,
+        started: false,
       };
       rosterBatch = batch;
-      unstartedBatches.add(batch);
+      rosterBatches.add(batch);
       queueMicrotask(() => {
-        if (unstartedBatches.delete(batch)) startBatch(batch);
+        if (rosterBatches.has(batch)) void startBatch(batch);
       });
     }
     const batch = rosterBatch;
-    batch.ids.push(id);
-    batch.started.push(started);
-    if (batch.ids.length >= ROSTER_BATCH) rosterBatch = undefined;
-    return batch.promise;
+    return new Promise<Roster>((resolve, reject) => {
+      batch.entries.push({ id, start, resolve, reject });
+      if (batch.entries.length >= ROSTER_BATCH) rosterBatch = undefined;
+    });
   }
-  function startBatch(batch: RosterBatch) {
+  async function startBatch(batch: RosterBatch) {
     if (rosterBatch === batch) rosterBatch = undefined;
-    for (const started of batch.started) started();
-    batch.settle(readRoster(batch.ids, batch.author, signal));
+    batch.started = true;
+    for (const entry of batch.entries) entry.start();
+    const deadline = new AbortController();
+    const timer = setTimeout(() => {
+      deadline.abort(new ReadError("unavailable", "Relay read timed out"));
+    }, RELAY_READ_TIMEOUT_MS);
+    const bounded = AbortSignal.any([signal, deadline.signal]);
+    try {
+      await readBatch(batch.entries);
+    } finally {
+      clearTimeout(timer);
+      rosterBatches.delete(batch);
+    }
+
+    async function readBatch(entries: readonly RosterBatchEntry[]) {
+      try {
+        const events = await readRoster(
+          entries.map(({ id }) => id),
+          batch.author,
+          bounded,
+        );
+        for (const entry of entries) entry.resolve(events);
+      } catch (error) {
+        // Split only a proven oversized response. Both halves keep the
+        // original deadline. Invalidation also prevents unsent retries.
+        if (
+          error instanceof RelayReadTooLarge &&
+          entries.length > 1 &&
+          rosterBatches.has(batch) &&
+          !bounded.aborted
+        ) {
+          const middle = Math.floor(entries.length / 2);
+          await Promise.all([
+            readBatch(entries.slice(0, middle)),
+            readBatch(entries.slice(middle)),
+          ]);
+        } else {
+          const failure = rosterBatches.has(batch)
+            ? (deadline.signal.reason ?? error)
+            : new DOMException("Relay read cancelled", "AbortError");
+          for (const entry of entries) entry.reject(failure);
+        }
+      }
+    }
   }
   async function readRoster(
     ids: readonly string[],
@@ -436,8 +477,11 @@ export function createChannelWrites(
   function cancelPendingRosterReads() {
     const error = new DOMException("Relay read cancelled", "AbortError");
     rosterBatch = undefined;
-    for (const batch of unstartedBatches) batch.settle(Promise.reject(error));
-    unstartedBatches.clear();
+    for (const batch of rosterBatches) {
+      if (batch.started) continue;
+      for (const entry of batch.entries) entry.reject(error);
+    }
+    rosterBatches.clear();
     for (const held of rosterReads.values()) held.next?.reject(error);
     rosterReads.clear();
   }

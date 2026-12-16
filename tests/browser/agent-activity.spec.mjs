@@ -558,6 +558,9 @@ test.describe("thread activity", () => {
     app.observer(activity("turn_completed", "alpha", "parallel-two"), key);
     sendEvent(9, root.id, key, "Thread work finished");
     await expect(threadTrigger).toHaveCount(0);
+    // The completed channel-wide turns lit the marker; wait for them to clear
+    // so the pulses below, not stale turns, must light it.
+    await expect(marker).toHaveCount(0);
     // A thread reply also quiets the agent's channel-level typing for two
     // seconds, so channel work shows from its first pulse after that.
     await expect(async () => {

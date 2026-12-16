@@ -128,7 +128,11 @@ test("link previews draw web cards below messages and let a plugin claim its own
   expect(await late.evaluate((row) => row.scrollLeft)).toBe(0);
   await late.scrollIntoViewIfNeeded();
   await late.hover();
-  await page.mouse.wheel(120, 0);
+  // A card's width carries the row past the midpoint to the next card.
+  await page.mouse.wheel(
+    await late.evaluate((row) => row.children[0].getBoundingClientRect().width),
+    0,
+  );
   await expect
     .poll(() =>
       late.evaluate((row) => {

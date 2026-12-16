@@ -1115,7 +1115,6 @@ it("hands over promptly and runs conversations independently on one server", asy
     approvalPolicy: "never",
   });
   expect(started.baseInstructions).toBeUndefined();
-  expect(started.developerInstructions).toContain("coding agent in Buzz");
   expect(started.developerInstructions).toContain(
     "Never publish a bare acknowledgement.",
   );
@@ -1129,6 +1128,13 @@ it("hands over promptly and runs conversations independently on one server", asy
     additionalContext: {
       "buzz.instructions": {
         kind: "application",
+        value: expect.stringContaining(`You are Codex (pubkey ${pubkey}).\n`),
+      },
+    },
+  });
+  expect(f.starts()[0]?.params).toMatchObject({
+    additionalContext: {
+      "buzz.instructions": {
         value: expect.stringContaining("TEST_INSTRUCTIONS"),
       },
     },
@@ -5217,7 +5223,7 @@ it("restores a persisted binding after reload and starts fresh in a different wo
   // and its first turn's context.
   const [[thread, parts] = []] = savedPrompts(f.storage);
   expect(parts).toEqual([
-    ["base", expect.stringContaining("a coding agent in Buzz")],
+    ["base", expect.stringContaining("## Buzz Tools")],
     ["each-turn", expect.stringContaining("<agent-instructions>")],
   ]);
   const restored = fixture();

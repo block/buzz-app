@@ -37,16 +37,6 @@ export type Conversation = {
 };
 export const rootOf = (event: EventData) =>
   threadReference(event)?.rootId ?? event.id;
-export function developerInstructions(
-  agent: Pick<AgentHandle, "name" | "pubkey">,
-  /** The base prompt, composed for the thread. */
-  base: string,
-) {
-  return `You are ${agent.name} (pubkey ${agent.pubkey}), a coding agent in Buzz.
-Use the Buzz CLI only through the runtime's agent-specific BUZZ_CREDENTIAL_PROVIDER. Do not seek Buzz CLI credentials, read Buzz private keys, change the provider, or pair as the owner. If unavailable or denied, use Buzz tools or report the blocker.
-
-${base}`;
-}
 /** What a conversation's Codex thread is. A conversation without a root is
  * a whole one, as every conversation of an agent with channel scope is. */
 export const sessionPlace = (conversation: {

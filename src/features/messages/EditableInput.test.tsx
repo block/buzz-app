@@ -5419,6 +5419,24 @@ it("pastes a table cell whose handles differ from its copied text as that text, 
   paste(hidden.input, shown, table('"@Robin"<span class="sr-only">x</span>'));
   expect(hidden.markdown()).toBe(shown);
   expect(onPastedMentions).not.toHaveBeenCalled();
+  // A handle in code or a quote mentions no one, so it can't vouch for one.
+  const coded = mount("", { onPastedMentions });
+  const inCode = '`Ask @Robin`\tTask\n"@Robin\tShip"';
+  paste(
+    coded.input,
+    inCode,
+    '<table><tr><td>`Ask @Robin`</td><td>Task</td></tr><tr><td>"@Robin</td><td>Ship"</td></tr></table>',
+  );
+  expect(coded.markdown()).toBe(inCode);
+  const quote = mount("", { onPastedMentions });
+  const inQuote = "Owner\tTask\n> @Robin\tShip";
+  paste(
+    quote.input,
+    inQuote,
+    table('&gt; @Robin<span class="sr-only">x</span>'),
+  );
+  expect(quote.markdown()).toBe(inQuote);
+  expect(onPastedMentions).not.toHaveBeenCalled();
   // Bold splitting @Robinson must not offer @Robin for it.
   const chips = vi.fn();
   const split = mount("", { onPastedMentions: chips });

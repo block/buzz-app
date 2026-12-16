@@ -8,6 +8,7 @@ import { profileKey, profileTarget } from "../profiles/target";
 import { safeLinkUrl, scanMarkdown } from "../relay/message-content";
 import { foldName } from "../search/person-match";
 import { pastedHandles } from "./pasted-handles";
+import { unmentionableRanges } from "./pasted-mentions";
 import {
   composerSchema,
   projectComposerDocument,
@@ -848,8 +849,19 @@ export function externalTableMarkdown(
 }
 
 function mentionsOnly(markdown: string, plain: string): boolean {
-  const copied = new Set(pastedHandles(plain).map(({ name }) => name));
-  return pastedHandles(markdown).every(({ name }) => copied.has(name));
+  const copied = new Set(mentionedNames(plain));
+  return mentionedNames(markdown).every((name) => copied.has(name));
+}
+
+/** Handles the composer can offer as mentions in this Markdown source. */
+function mentionedNames(text: string): string[] {
+  const blocked = unmentionableRanges(text);
+  if (!blocked) return [];
+  return pastedHandles(text)
+    .filter(({ start, end }) =>
+      blocked.every((range) => end <= range.start || start >= range.end),
+    )
+    .map(({ name }) => name);
 }
 
 function gfmTable(cells: string[][]): string {

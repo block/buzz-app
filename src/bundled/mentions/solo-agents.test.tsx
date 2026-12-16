@@ -5202,7 +5202,13 @@ it.each([
   {
     case: "beside a profile namesake after a search outdates cached lookups",
     namesake: { name: "Jose" },
-    warm: true,
+    warm: "searched" as const,
+  },
+  // The cached lookups expired, so a refresh must answer first.
+  {
+    case: "beside a profile namesake after cached lookups expire",
+    namesake: { name: "Jose" },
+    warm: "expired" as const,
   },
 ])(
   "the resolver names a person found only by their verified name $case",
@@ -5215,7 +5221,7 @@ it.each([
     namesake?: { name: string; username?: string };
     superseded?: boolean;
     rotated?: boolean;
-    warm?: boolean;
+    warm?: "searched" | "expired";
   }) => {
     const h = spaceFixture("Member");
     const authority = { pubkey: "a".repeat(64), multipleIssuers: false };
@@ -5225,12 +5231,17 @@ it.each([
     if (warm)
       rememberVerified(
         h.session.profiles,
-        { authority, profiles: new Map() },
+        {
+          authority,
+          profiles: new Map(),
+          at: warm === "expired" ? Date.now() - 5 * 60_000 : Date.now(),
+        },
         [scout, outsideJose],
         0,
       );
     Object.assign(h.session.directMessages, {
-      searched: (pubkey: string) => !!warm && !read && pubkey === scout,
+      searched: (pubkey: string) =>
+        warm === "searched" && !read && pubkey === scout,
       verified: async (pubkeys: readonly string[]) => {
         read = true;
         if (superseded)

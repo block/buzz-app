@@ -200,8 +200,8 @@ export function rememberVerified(
 /**
  * Whether some of `people` still wait for their verified names under the
  * current authority: neither the shared profiles nor these lookups have
- * answered for them, or a search answered since their lookup. Until then a
- * namesake check over them is incomplete.
+ * answered for them lately, or a search answered since their lookup. Until
+ * then a namesake check over them is incomplete.
  */
 export function namesPending(
   session: VerifiedNamesSession,
@@ -213,12 +213,16 @@ export function namesPending(
   const current = lookups.get(profiles);
   const known = profiles.snapshot();
   const searched = session.directMessages.searched;
+  const now = Date.now();
   return people.some(
     ({ pubkey, isAgent }) =>
       !isAgent &&
       !known.get(pubkey)?.verified &&
       !profiles.verifiedHeld?.(pubkey) &&
-      (!(current?.authority === authority && current.found.has(pubkey)) ||
+      (!(
+        current?.authority === authority &&
+        now - (current.found.get(pubkey)?.at ?? -Infinity) < FRESH_MS
+      ) ||
         !!searched?.(pubkey, authority)),
   );
 }

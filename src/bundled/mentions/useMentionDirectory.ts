@@ -2,7 +2,10 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ComposerSession } from "../../features/messages/composer-session";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import { matchPerson } from "../../features/search/person-match";
-import { searchedNames } from "../../features/profiles/useVerifiedNames";
+import {
+  namesPending,
+  searchedNames,
+} from "../../features/profiles/useVerifiedNames";
 import {
   prefixSearchable,
   searchDebounce,
@@ -53,7 +56,8 @@ function remember(session: ComposerSession, query: string, page: Page) {
  * it is a plain profile read, not a name search, and once complete (a
  * community with fewer than 15 profiles) it is a prefix of every query, so it
  * would answer each name search for the session and hide a member who joins
- * or renames after it.
+ * or renames after it. A page whose verified names are pending or expired
+ * would filter by names that may have changed, so it does not derive either.
  */
 function prefixPage(session: ComposerSession, query: string) {
   const queries = pages.get(session);
@@ -68,7 +72,7 @@ function prefixPage(session: ComposerSession, query: string) {
       (!best || key.length > best[0].length)
     )
       best = [key, page];
-  return best?.[1];
+  return best && !namesPending(session, best[1].people) ? best[1] : undefined;
 }
 /** The page for `query` read out of a complete page for its prefix: the
  * people still matching it by a name the relay searches, so refining `fake`

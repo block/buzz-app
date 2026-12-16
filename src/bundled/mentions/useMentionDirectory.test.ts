@@ -64,6 +64,27 @@ it("reads again past a prefix too short for the relay to search verified names",
   expect(people).toHaveBeenCalledTimes(2);
 });
 
+it("reads again rather than refine a page whose verified names are unconfirmed", async () => {
+  // Found by verified heads alone, neither has a lookup under this authority.
+  const jose = { pubkey: "a".repeat(64), name: "a".repeat(10) };
+  const josh = { pubkey: "b".repeat(64), name: "b".repeat(10) };
+  const people = vi.fn(async () => ({ people: [jose, josh], hasMore: false }));
+  const session = {
+    directMessages: { people, verified: vi.fn() },
+    profiles: {
+      snapshot: () => new Map(),
+      verifiedAuthority: () => ({
+        pubkey: "f".repeat(64),
+        multipleIssuers: false,
+      }),
+    },
+  } as unknown as ComposerSession;
+  const signal = new AbortController().signal;
+  await fetchMentionDirectoryPage(session, "jos", signal);
+  await fetchMentionDirectoryPage(session, "jose", signal);
+  expect(people).toHaveBeenCalledTimes(2);
+});
+
 const avery = { pubkey: "a".repeat(64), name: "Avery" };
 it.each([
   ["npub", npubEncode(avery.pubkey)],

@@ -45,12 +45,14 @@ function newestFirst(a: EventData, b: EventData): number {
 }
 
 function isNewestFirst(values: readonly EventData[]): boolean {
-  let previous: EventData | undefined;
-  for (const current of values) {
+  let next: EventData | undefined;
+  // A new local event is appended before sorting and is often newest.
+  for (let index = values.length - 1; index >= 0; index--) {
+    const current = values[index];
     // With non-finite times, neighboring comparisons cannot establish order.
-    if (!Number.isFinite(current.created_at)) return false;
-    if (previous && newestFirst(previous, current) > 0) return false;
-    previous = current;
+    if (!current || !Number.isFinite(current.created_at)) return false;
+    if (next && newestFirst(current, next) > 0) return false;
+    next = current;
   }
   return true;
 }

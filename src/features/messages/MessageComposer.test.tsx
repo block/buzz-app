@@ -12837,17 +12837,19 @@ it("gives an agent tagged in a DM a switch, never a person, and adds the agent o
   const add = vi.fn(async () => "channel");
   const person = { pubkey: "c".repeat(64), name: "Sam" };
   const h = mountGrowableDm(["d".repeat(64), second.pubkey], { add });
+  // Insert unflagged mentions before their profiles load so the switch must
+  // appear reactively when isAgent arrives, without another edit.
+  act(() => {
+    h.commands().insertMention(first);
+    h.commands().insertMention(person);
+    h.commands().insertMention(first);
+  });
   h.setProfiles(
     new Map([
       [first.pubkey, { name: "Honey", isAgent: true }],
       [person.pubkey, { name: "Sam" }],
     ]),
   );
-  act(() => {
-    h.commands().insertMention(first);
-    h.commands().insertMention(person);
-    h.commands().insertMention(first);
-  });
   // The agent's row decides; the person is only named, in the notice.
   expect(dmStrip()).toHaveTextContent(
     "Honey isn't in this DM and won't be notified.",

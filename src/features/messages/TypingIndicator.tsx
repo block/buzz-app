@@ -453,6 +453,23 @@ export const TypingIndicator = memo(function TypingIndicator({
     },
     () => "",
   );
+  // Another request still needs the chooser, so the bubble never shows one
+  // request while Stop ends another. Count threads too: a channel's Stop
+  // controls reach its threads' work even where the bubble omits it.
+  const otherWork = useSyncExternalStore(
+    subscribeActivity,
+    () => {
+      const agent = agents.length === 1 ? agents[0] : undefined;
+      if (!agent) return false;
+      const current = session.agentActivity?.snapshot(channelId);
+      return (
+        workingIndicators(current, agent, channelId, threadRootId).filter(
+          (ids) => !ids.some((id) => presentedRequests.has(`${agent}\n${id}`)),
+        ).length > 1
+      );
+    },
+    () => false,
+  );
   // The cue in flow shows these agents working below the conversation's
   // messages, so a request they have since replied to leaves them to it.
   useEndCue(session, channelId, threadRootId, inFlow ? agents : noRows);
@@ -763,14 +780,6 @@ export const TypingIndicator = memo(function TypingIndicator({
               ownsIndicator(activity, channelId, firstAgent, work.messageId),
           )
       : undefined;
-  // Another request still needs the chooser, so the bubble never shows one
-  // request while Stop ends another. Count threads too: a channel's Stop
-  // controls reach its threads' work even where the bubble omits it.
-  const otherWork =
-    !!firstAgent &&
-    workingIndicators(activity, firstAgent, channelId, threadRootId).filter(
-      (ids) => !ids.some((id) => presentedRequests.has(`${firstAgent}\n${id}`)),
-    ).length > 1;
   // The channel's own cue shows only top-level work; a Stop for a thread there
   // would end work the bubble does not show, so that keeps the chooser too.
   const shown = (request: NonNullable<typeof singleRequests>[number]) => {

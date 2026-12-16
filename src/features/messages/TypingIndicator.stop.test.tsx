@@ -263,9 +263,10 @@ it("moves focus off inline Stop when a remote flat turn hands over to the next t
   } as unknown as Agents;
   const reqA = "1".repeat(64);
   const reqB = "2".repeat(64);
+  const reqC = "3".repeat(64);
   const remoteTurn = (
     turnId: string,
-    messageId: string,
+    messageId: string | undefined,
     state: "working" | "ended",
   ) => ({
     turn: {
@@ -275,11 +276,17 @@ it("moves focus off inline Stop when a remote flat turn hands over to the next t
       flat: true,
       state,
       timestamp: 100,
-      triggeringEventIds: [messageId],
-      requests: [{ messageId, threadRootId: messageId }],
+      ...(messageId
+        ? {
+            triggeringEventIds: [messageId],
+            requests: [{ messageId, threadRootId: messageId }],
+          }
+        : {}),
     },
     records: [
-      ["turn_started", { triggeringEventIds: [messageId] }],
+      ...(messageId
+        ? [["turn_started", { triggeringEventIds: [messageId] }] as const]
+        : []),
       [
         "acp_write",
         {
@@ -315,8 +322,9 @@ it("moves focus off inline Stop when a remote flat turn hands over to the next t
       }),
     })),
   });
+  const noTyping: never[] = [];
   const update = (...turns: ReturnType<typeof remoteTurn>[]) =>
-    f.update([], {
+    f.update(noTyping, {
       turns: turns.map((item) => item.turn),
       records: turns.flatMap((item) => item.records),
     });
@@ -363,6 +371,21 @@ it("moves focus off inline Stop when a remote flat turn hands over to the next t
   await user.keyboard("{Enter}");
   expect(interrupt).not.toHaveBeenCalled();
   expect(open).toHaveBeenCalledTimes(2);
+  // C's prompt arrives before C's turn_started: without triggers, otherWork
+  // moves Stop into the chooser. Once C's start arrives (reusing the same
+  // empty typing array, turn IDs and labels), inline Stop returns immediately.
+  update(
+    remoteTurn("turn-b", reqB, "working"),
+    remoteTurn("turn-c", undefined, "working"),
+  );
+  expect(bubble()).toHaveAttribute("aria-haspopup");
+  expect(screen.queryByRole("button", { name: /^Stop Agent\b/ })).toBeNull();
+  update(
+    remoteTurn("turn-b", reqB, "working"),
+    remoteTurn("turn-c", reqC, "working"),
+  );
+  expect(bubble()).not.toHaveAttribute("aria-haspopup");
+  expect(stop()).toBeVisible();
 });
 
 it("keeps the chooser in the channel when the agent also works in a thread", () => {

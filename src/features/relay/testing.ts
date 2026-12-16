@@ -36,6 +36,35 @@ export function cachedRoster(
   };
 }
 
+/** A saved roster that keeps what a session writes, as the device store does:
+ * a scan's complete set drops every saved channel it leaves out. `events`
+ * seeds it, as `cachedRoster` does; the result reads back what was saved. */
+export function writableRoster(
+  relayAuthor: string,
+  events: readonly RelayEvent[] = [],
+): NonNullable<HeadPersistence["roster"]> {
+  const rows = new Map<string, readonly RelayEvent[]>();
+  for (const event of events) {
+    const id = event.tags.find(([name]) => name === "d" || name === "h")?.[1];
+    if (id) rows.set(id, [...(rows.get(id) ?? []), event]);
+  }
+  return {
+    author: async () => (rows.size ? relayAuthor : undefined),
+    read: async (author) =>
+      author === relayAuthor && rows.size
+        ? structuredClone([...rows.values()].flat())
+        : undefined,
+    write: async (_source, snapshot, removals, complete) => {
+      for (const [id, entry] of snapshot) rows.set(id, entry.events);
+      for (const id of removals?.keys() ?? []) rows.delete(id);
+      if (complete)
+        for (const id of [...rows.keys()])
+          if (!complete.ids.has(id)) rows.delete(id);
+    },
+    forgetBaseline() {},
+  };
+}
+
 /** Test-only signing helpers. Real signatures so the transport's verification stays on. */
 export function keypair() {
   const secret = generateSecretKey();

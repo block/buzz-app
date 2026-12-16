@@ -2811,7 +2811,12 @@ export function createChannelStore(
       if (persistence?.roster) {
         if (complete) {
           completeRosterRevision++;
-          pendingCompleteRoster = { ids: complete, startedAt: observedAt };
+          // A channel in transition that the scan left out is undecided, not
+          // absent: its saved row stays, or a restart would lose the signer.
+          pendingCompleteRoster = {
+            ids: new Set([...complete, ...discovery.undecidedMembership()]),
+            startedAt: observedAt,
+          };
         }
         for (const [id, removal] of removals) queueRosterRemoval(id, removal);
         if (revoked) {
@@ -2832,7 +2837,13 @@ export function createChannelStore(
     if (!cached && !disposed && readProof)
       void readCreations(events).catch(() => {});
     if (!cached && !disposed && follow !== false)
-      followAuthorities(events, follow === "retry");
+      followAuthorities(
+        events,
+        follow === "retry",
+        // A complete scan's omissions that are still in transition have no
+        // event to schedule them by.
+        complete ? discovery.undecidedMembership() : [],
+      );
     if (!disposed && appliedEpoch === epoch) {
       for (const id of unreadable) {
         if (!authorized(id)) continue;
@@ -2859,18 +2870,23 @@ export function createChannelStore(
    * metadata names another authority or a list moved the chain, and the relay
    * keeps serving each handoff. Each read that moves a chain comes back for
    * the next step (`settle`). */
-  function followAuthorities(events: readonly RelayEvent[], retry: boolean) {
+  function followAuthorities(
+    events: readonly RelayEvent[],
+    retry: boolean,
+    undecided: readonly string[] = [],
+  ) {
     if (!discovery?.membershipAuthority || options.cachedOnly) return;
     const at = performance.now();
     const ids = [
-      ...new Set(
-        events.flatMap((event) => {
+      ...new Set([
+        ...undecided,
+        ...events.flatMap((event) => {
           const id = tag(event, "d");
           return (event.kind === 39000 || event.kind === 39002) && id
             ? [id]
             : [];
         }),
-      ),
+      ]),
     ].filter((id) => {
       if (discovery?.membership(id).status !== "transition") {
         stalledFollows.delete(id);
@@ -3097,6 +3113,11 @@ export function createChannelStore(
   async function unlisted(ids: readonly string[], signal: AbortSignal) {
     if (disposed || options.cachedOnly || !discovery)
       throw new Error("Relay is unavailable");
+    // "Settled" is what this session has read. Judging a channel's omission
+    // asks the writer, so each channel's signer is confirmed there first,
+    // from the held signer without `#p`: a lagging replica can leave a settled
+    // chain on a handoff, and the writer holds the list that restored the viewer.
+    for (const id of ids) discovery.recheck(id);
     await settle(
       ids.filter((id) => discovery?.membership(id).status !== "settled"),
       { signal, consistency: "strong", quiet: true },

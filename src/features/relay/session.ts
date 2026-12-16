@@ -2442,8 +2442,9 @@ export function createRelaySession(
               ? error.message
               : "Mention rejected before dispatch",
           );
+    let verified: string | undefined;
     try {
-      await preflightMentions(event, signal, waits);
+      verified = await preflightMentions(event, signal, waits);
     } catch (error) {
       throw rejected(error);
     }
@@ -2454,6 +2455,18 @@ export function createRelaySession(
           generation !== liveGeneration ||
           epoch !== accessEpoch ||
           cleared !== cacheClearEpoch
+        )
+          throw new PublishDeferred(MEMBERSHIP_MOVED);
+        // The signer the preflight verified must still be the settled one:
+        // metadata naming another authority puts the channel in transition
+        // without revoking access, and the members held then are no answer.
+        const channelId = event.tags.find(([name]) => name === "h")?.[1];
+        const now = channelId
+          ? channels.queries.membership?.(channelId)
+          : undefined;
+        if (
+          verified !== undefined &&
+          (now?.signer !== verified || now.status !== "settled")
         )
           throw new PublishDeferred(MEMBERSHIP_MOVED);
         validateMentionEvent(event);
@@ -2470,7 +2483,7 @@ export function createRelaySession(
     event: EventData,
     signal?: AbortSignal,
     waits = false,
-  ) {
+  ): Promise<string | undefined> {
     validateMentionEvent(event);
     if (event.kind !== 9 || !event.tags.some(([name]) => name === "p")) return;
     if (!transport) throw new Error("Relay is unavailable");
@@ -2529,7 +2542,9 @@ export function createRelaySession(
           "Could not verify current channel membership; refresh and retry",
         );
       accept([roster]);
-      validateMentionEvent(event); // A newer live removal beats an older read result.
+      // The answer comes first: applying a handoff replaces the members held
+      // with a list that is no longer current, so recipients are not judged
+      // by it until the chain says whose list is.
       const now = channels.queries.membership?.(channelId);
       if (now && (now.signer !== signer || now.status !== "settled")) {
         // The list moved the chain, or the signer's own list is still owed.
@@ -2537,6 +2552,7 @@ export function createRelaySession(
           throw new PublishDeferred(MEMBERSHIP_MOVED);
         continue;
       }
+      validateMentionEvent(event); // A newer live removal beats an older read result.
       if (
         !hasTag(roster, "p", transport.viewer) ||
         event.tags.some(
@@ -2546,7 +2562,7 @@ export function createRelaySession(
         throw new Error(
           "A selected recipient is no longer a channel member; remove them or refresh membership",
         );
-      return;
+      return now ? signer : undefined;
     }
   }
   const MENTION_HOPS = 4;

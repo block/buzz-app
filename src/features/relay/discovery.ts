@@ -38,6 +38,10 @@ class RosterVersions extends Map<string, RelayEvent> {
   }
 }
 
+/** How long a verified retained handoff stands before a scan that returns it
+ * owes another confirmation read. */
+const HANDOFF_RECHECK_MS = 5 * 60 * 1000;
+
 const names = new WeakMap<RelayEvent, string | undefined>();
 /** Display name from signed channel metadata; the content body overrides the tag. */
 export function metadataName(event: RelayEvent): string | undefined {
@@ -197,15 +201,35 @@ export class DiscoveryState {
    * relay holds the channel, an upgrade signed by an owner or the creator. */
   private chains = new Map<
     string,
-    { authority: string | null; settled: boolean }
+    {
+      authority: string | null;
+      settled: boolean;
+      /** The metadata in effect when the last list was taken live, or none
+       * for a chain restored from disk. While no authority is held, the
+       * relay names one only through metadata that supersedes this. */
+      metadata?: RelayEvent | undefined;
+    }
   >();
   /** NIP-MA: per channel, what a follow still owes, apart from what its
    * metadata says (`behind`): a step the chain took whose new signer's own
    * list is unread (`signer`, null for the relay), and a newer list naming the
    * viewer that the chain didn't take (`doubt`, its id), which says this
-   * session's metadata may be stale. Cleared only by a read that asked
+   * session's metadata may be stale; and a confirmation of the signer's own
+   * latest list (`verify`), which something that acts on membership asked for
+   * because "settled" only says the chain agrees with what was read, not that
+   * the relay confirmed it lately. Cleared only by a read that asked
    * (`followed`), so a follow that failed or was cancelled stays owed. */
-  private owed = new Map<string, { signer?: string | null; doubt?: string }>();
+  private owed = new Map<
+    string,
+    { signer?: string | null; doubt?: string; verify?: true }
+  >();
+  /** The handoff each channel's confirmation read last verified, and when,
+   * so a scan that returns the same retained handoff doesn't owe another read
+   * each time. A different handoff, or the same one after
+   * `HANDOFF_RECHECK_MS` (monotonic ms, like the store's stall backoff), is
+   * owed one: only a read can tell whether the next authority has published
+   * since. */
+  private verifiedHandoffs = new Map<string, { id: string; at: number }>();
   /** The doubted list a completed follow left unexplained, so scans that
    * return it again don't ask again. */
   private examined = new Map<string, string>();
@@ -318,6 +342,17 @@ export class DiscoveryState {
    * Call before applying what it returned, which can owe the next step. A step
    * whose signer the read didn't ask for stays owed. */
   followed(id: string, authors: readonly string[], metadata: boolean) {
+    // A read that asked the signer verified the handoff held, if it is one.
+    const roster = this.rosters.get(id);
+    if (
+      roster &&
+      this.handoff(roster) &&
+      authors.includes(this.rosterSigner(id))
+    )
+      this.verifiedHandoffs.set(id, {
+        id: roster.id,
+        at: performance.now(),
+      });
     const owed = this.owed.get(id);
     if (!owed) return;
     const asked =
@@ -328,8 +363,25 @@ export class DiscoveryState {
       this.examined.set(id, owed.doubt);
       delete owed.doubt;
     }
-    if (owed.signer === undefined && owed.doubt === undefined)
+    // The read asked the signer whose list the viewer would be judged by,
+    // without `#p`: its latest list, handoff or not, is what the session has.
+    if (owed.verify && authors.includes(this.rosterSigner(id)))
+      delete owed.verify;
+    if (
+      owed.signer === undefined &&
+      owed.doubt === undefined &&
+      owed.verify === undefined
+    )
       this.owed.delete(id);
+  }
+  /** Something is about to act on this channel's membership or its absence
+   * (the writer's cleanup of a failed send), or a scan would confirm it from a
+   * handoff alone: the signer's latest list is owed a read without `#p`, even
+   * though the chain is settled, since a lagging replica or a missed update
+   * can leave a settled chain on a list the relay has since replaced. */
+  recheck(id: string) {
+    if (!this.membershipAuthority || !this.chains.has(id)) return;
+    this.owed.set(id, { ...this.owed.get(id), verify: true });
   }
   /** Whether a follow owes this channel its metadata: nothing is known of it
    * yet, a list the chain didn't take says what it has may be stale, or it
@@ -340,7 +392,16 @@ export class DiscoveryState {
       this.membershipAuthority &&
       (!this.chains.has(id) ||
         this.owed.get(id)?.doubt !== undefined ||
+        this.owed.get(id)?.verify !== undefined ||
         this.behind(id))
+    );
+  }
+  /** Channels a complete scan left undecided: they were in transition, so
+   * being absent from it proves nothing. They keep their saved row, and their
+   * follow is retried by every scan. */
+  undecidedMembership(): string[] {
+    return [...this.kept].filter(
+      (id) => this.membership(id).status === "transition",
     );
   }
   /** Channels a complete read left in the list on account of an unfinished
@@ -396,12 +457,16 @@ export class DiscoveryState {
     // it. That is how an upgrade this session missed counts when the list that
     // followed it, with no `membership_authority`, replaced the upgrade.
     // Never while an authority is held: only its signed handoff moves it.
-    // The metadata must postdate the list held, or it is what that list's
-    // handoff to none already left behind.
+    // The metadata must supersede the metadata the chain was last aligned
+    // with, or it is what that step (a handoff to none) already left behind.
+    // Metadata and lists are ordered separately, so only metadata compares.
     const metadata = this.metadata.get(id);
+    const pinned = chain.metadata;
     if (
+      metadata &&
       list.pubkey === metadataMembershipAuthority(metadata) &&
-      (!roster || (metadata?.created_at ?? 0) > roster.created_at)
+      (!pinned ||
+        (pinned.id !== metadata.id && newer(pinned, metadata) === metadata))
     )
       return true;
     // An upgrade: a list from an owner of the current list, or from its
@@ -442,10 +507,13 @@ export class DiscoveryState {
    * of the next signer's own list, which may already be out, even when the
    * metadata already named that key (a first list on a fresh session) and the
    * chain doesn't move. */
-  private advance(id: string, list: RelayEvent) {
+  private advance(id: string, list: RelayEvent, live = true) {
     const chain = this.membershipAuthority ? this.chains.get(id) : undefined;
     if (!chain || !this.metadata.has(id)) return;
     chain.settled = true;
+    // A list restored from disk was taken under metadata this session never
+    // saw, which may be older than what sits beside it.
+    if (live) chain.metadata = this.metadata.get(id);
     const named =
       list.pubkey === this.relayAuthor
         ? undefined
@@ -509,6 +577,7 @@ export class DiscoveryState {
       return false;
     chain.authority = this.signerOf(list);
     chain.settled = true;
+    chain.metadata = undefined;
     this.invalidateSummary(id);
     return true;
   }
@@ -581,10 +650,28 @@ export class DiscoveryState {
   listed(event: RelayEvent): boolean {
     const id = event.kind === 39002 ? tag(event, "d") : undefined;
     if (!id) return false;
-    return (
-      this.rosters.get(id)?.id === event.id ||
-      !!this.held.get(id)?.has(event.pubkey)
-    );
+    const taken = this.rosters.get(id)?.id === event.id;
+    // A list that names another key says who was a member before that key
+    // took over, not who is now: counting the viewer from it alone confirms
+    // nothing, so the next signer's latest list is owed a read (`recheck`),
+    // even from a settled chain and a duplicate.
+    if (taken && this.handoff(event)) {
+      const seen = this.verifiedHandoffs.get(id);
+      if (
+        !seen ||
+        seen.id !== event.id ||
+        performance.now() - seen.at > HANDOFF_RECHECK_MS
+      )
+        this.recheck(id);
+    }
+    return taken || !!this.held.get(id)?.has(event.pubkey);
+  }
+  /** Whether a list hands its channel to another key, or back to the relay. */
+  private handoff(list: RelayEvent): boolean {
+    if (!this.membershipAuthority || list.pubkey === this.relayAuthor)
+      return false;
+    const named = listMembershipAuthority(list);
+    return named === null || (!!named && named !== list.pubkey);
   }
   /** Returns whether visible state changed. Events from other authors are ignored, not trusted. */
   accept(
@@ -620,11 +707,9 @@ export class DiscoveryState {
     // metadata names would take it. A settled chain took its roster itself.
     const roster = this.rosters.get(id);
     if (roster && !this.chains.get(id)?.settled) {
-      if (
-        (this.cached.has(id) && this.restores(id, roster)) ||
-        this.counts(id, roster)
-      )
-        this.advance(id, roster);
+      const restored = this.cached.has(id) && this.restores(id, roster);
+      if (restored || this.counts(id, roster))
+        this.advance(id, roster, !restored);
       else {
         const accessible = this.canAccess(id);
         this.invalidateSummary(id);
@@ -726,7 +811,7 @@ export class DiscoveryState {
     if (event.kind === 39000 && !this.open(id))
       this.confirmedPreviews.delete(id);
     if (event.kind === 39002) {
-      this.advance(id, event);
+      this.advance(id, event, !cached);
       this.absent.delete(id);
       if (cached) this.cached.add(id);
       if (
@@ -1138,6 +1223,7 @@ export class DiscoveryState {
       this.chains.delete(id);
       this.owed.delete(id);
       this.examined.delete(id);
+      this.verifiedHandoffs.delete(id);
       this.kept.delete(id);
       for (const map of [this.rosters, this.metadata, this.creations]) {
         const event = map.get(id);

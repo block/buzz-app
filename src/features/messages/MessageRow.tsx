@@ -1186,7 +1186,6 @@ function MessageRowContent({
     : undefined;
   const attachmentList = {
     row,
-    drawn,
     session,
     extensions,
     // A message's images are saved with its channel, so losing the channel

@@ -104,8 +104,14 @@ function setup(checkpoint: string | null = old) {
     reader,
     page,
     controller,
-    delta: () =>
-      reconcileArtifactDelta(reader, host, "test.task", controller.signal),
+    delta: (options?: Parameters<typeof reconcileArtifactDelta>[4]) =>
+      reconcileArtifactDelta(
+        reader,
+        host,
+        "test.task",
+        controller.signal,
+        options,
+      ),
     current: (ids: string[]) =>
       reconcileArtifactCurrent(
         reader,
@@ -159,7 +165,7 @@ it.each(["exhausted", "aborted"])(
         checkpoint: null,
       });
       h.reader.delta.mockRejectedValue(busy);
-      const result = h.delta().then(
+      const result = h.delta({ cursorRetryDelay: () => 1_000 }).then(
         () => null,
         (error: unknown) => error,
       );

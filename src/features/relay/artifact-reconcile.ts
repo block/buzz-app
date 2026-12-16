@@ -55,7 +55,7 @@ const queryFor = (type: string) => ({
   "#type": [type],
 });
 const sourceFor = (type: string) => JSON.stringify(queryFor(type));
-const CURSOR_RETRY_DELAYS_MS = [1_000, 4_000];
+const MAX_CURSOR_RETRIES = 2;
 
 function waitForCursorRetry(delay: number, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
@@ -279,6 +279,7 @@ export async function reconcileArtifactDelta(
   signal: AbortSignal,
   options: {
     reportFailure?: boolean;
+    cursorRetryDelay?: () => number | undefined;
     recovery?: {
       state: { rejectedCheckpoint?: string | undefined };
       admit: (rejected: boolean) => (() => void) | undefined;
@@ -325,17 +326,19 @@ export async function reconcileArtifactDelta(
               signal,
             );
           } catch (error) {
-            const delay = CURSOR_RETRY_DELAYS_MS[retries];
             if (
               cursor === undefined ||
-              delay === undefined ||
+              retries >= MAX_CURSOR_RETRIES ||
               !(error instanceof ArtifactIncrementalError) ||
               error.code !== "incremental_unavailable" ||
               error.status !== 503
             )
               throw error;
-            // A work-budget refusal leaves the cursor valid. Bound retries
-            // across the capture and stagger them across clients.
+            signal.throwIfAborted();
+            // The same 503 can mean a busy relay or a failed read. Only
+            // retry in place while the collection has a short retry left.
+            const delay = options.cursorRetryDelay?.();
+            if (delay === undefined) throw error;
             retries++;
             await waitForCursorRetry(delay, signal);
             continue;

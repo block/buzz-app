@@ -1,10 +1,10 @@
 import { Context } from "@deepseek-ai/cordis";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import {
   bundledFileWrites,
   HostService,
-  PROCESS_ROOM_TRIES,
+  PROCESS_ROOM_ASKS,
   PROCESS_ROOM_WAIT_MS,
   type Host,
 } from "./service";
@@ -554,7 +554,7 @@ it("kills a process that started as its plugin unloaded", async () => {
   });
 });
 
-// Room callbacks are shared by every host, so each test's plugins unload.
+// Each test's plugins unload, so a failed test leaves no room callback.
 const processLimitFibers: { dispose(): unknown }[] = [];
 afterEach(async () => {
   for (const fiber of processLimitFibers.splice(0)) await fiber.dispose();
@@ -679,6 +679,30 @@ it("asks for no more room once a waiting start is aborted", async () => {
   ).toHaveLength(1);
 });
 
+it("fails a start aborted while a plugin is still stopping a process", async () => {
+  const load = processLimitPlugins();
+  const starter = await load("example.starter");
+  const holder = await load("example.holder");
+  const controller = new AbortController();
+  let asked!: () => void;
+  const stopping = new Promise<void>((done) => {
+    asked = done;
+  });
+  holder.host.onProcessLimit?.(() => {
+    asked();
+    return new Promise<boolean>(() => {});
+  });
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command !== "plugin_host_process_spawn") return undefined;
+    throw "Too many processes are running";
+  });
+
+  const started = starter.host.spawn?.("agent", { signal: controller.signal });
+  await stopping;
+  controller.abort(new Error("Interest paused"));
+  await expect(started).rejects.toThrow("Interest paused");
+});
+
 it("stops asking for room once the starting plugin unloads", async () => {
   const load = processLimitPlugins();
   const starter = await load("example.starter");
@@ -707,7 +731,7 @@ it("asks the next plugin when one fails or takes too long", async () => {
     const stuck = await load("example.stuck");
     const willing = await load("example.willing");
     let running = 64;
-    throwing.host.onProcessLimit?.((() => {
+    const offThrowing = throwing.host.onProcessLimit?.((() => {
       throw new Error("not a promise");
     }) as () => Promise<boolean>);
     // Waits for an exit that never arrives.
@@ -723,7 +747,8 @@ it("asks the next plugin when one fails or takes too long", async () => {
       if (running >= 64) throw "Too many processes are running";
       return ++running;
     });
-    vi.spyOn(console, "error").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => error.mockRestore());
 
     const started = starter.host.spawn?.("agent");
     await vi.advanceTimersByTimeAsync(PROCESS_ROOM_WAIT_MS);
@@ -731,7 +756,9 @@ it("asks the next plugin when one fails or takes too long", async () => {
     await expect(started).resolves.toBeDefined();
     expect(willingStop).toHaveBeenCalledTimes(1);
 
-    // Another start asks again, but not twice: the stuck one already timed out.
+    // Another start asks the stuck one again, but not twice: it already
+    // failed that start.
+    offThrowing?.();
     running = 64;
     willingStop.mockImplementation(async () => {
       running = 63;
@@ -772,7 +799,40 @@ it("stops asking a plugin that reports stops but frees no place", async () => {
   await expect(starter.host.spawn?.("agent")).rejects.toBe(
     "Too many processes are running",
   );
-  expect(stopIdle).toHaveBeenCalledTimes(PROCESS_ROOM_TRIES);
+  expect(stopIdle).toHaveBeenCalledTimes(PROCESS_ROOM_ASKS);
+});
+
+it("asks no more plugins once a start has used its asks", async () => {
+  vi.useFakeTimers();
+  try {
+    const load = processLimitPlugins();
+    const starter = await load("example.starter");
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => error.mockRestore());
+    // Each stops a process but waits for an exit that never arrives.
+    const stops = await Promise.all(
+      ["one", "two", "three", "four"].map(async (name) => {
+        const stopIdle = vi.fn(() => new Promise<boolean>(() => {}));
+        (await load(`example.${name}`)).host.onProcessLimit?.(stopIdle);
+        return stopIdle;
+      }),
+    );
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command !== "plugin_host_process_spawn") return undefined;
+      throw "Too many processes are running";
+    });
+
+    const started = expect(starter.host.spawn?.("agent")).rejects.toBe(
+      "Too many processes are running",
+    );
+    await vi.advanceTimersByTimeAsync(PROCESS_ROOM_ASKS * PROCESS_ROOM_WAIT_MS);
+    await started;
+    expect(stops.map((stopIdle) => stopIdle.mock.calls.length)).toEqual([
+      1, 1, 1, 0,
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("doesn't ask a plugin that unloaded while another was asked", async () => {

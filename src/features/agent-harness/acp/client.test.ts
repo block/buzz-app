@@ -457,6 +457,8 @@ describe("starting a harness", () => {
     release();
     await flush();
     expect(harness.started[0]?.killed).toBe(true);
+    // A start waiting for room stops asking too.
+    expect(harness.started[0]?.options?.signal).toBe(controller.signal);
   });
 
   it("starts nothing when already cancelled", async () => {

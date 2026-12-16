@@ -1072,6 +1072,11 @@ it("merges the threads other builds started, found by tag or by their earlier na
     { ...lookup, threadId: "thread-1" },
     signal,
   );
+  // A start waiting for room stops asking once the read is cancelled.
+  expect(spawn).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.objectContaining({ signal }),
+  );
   expect(read?.turns.map((t) => t.turnId)).toEqual([
     "legacy",
     "tagged",

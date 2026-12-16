@@ -203,6 +203,8 @@ export class AcpProcess {
       env: { ...hooks.env, ...launch.env, ...PROTECTED_ENV },
       agentCredential: !!launch.agent,
       ...(launch.secrets && { secrets: launch.secrets }),
+      // A start waiting for room stops asking once it is cancelled.
+      ...(signal && { signal }),
       ...(launch.secrets?.includes("agent-env") &&
         launch.agent && { envAgent: launch.agent.pubkey }),
       onStdout: (data) => (acp ? acp.read(data) : early.push(data)),

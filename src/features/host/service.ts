@@ -240,9 +240,10 @@ export type HostProcessOptions = Readonly<{
    * while one does. `false` fails at once with {@link PROCESS_LIMIT}: for a
    * process started ahead of need, or one whose plugin makes its own room. */
   makeRoom?: false;
-  /** Cancels the start: once aborted, a start still waiting for room asks
-   * for no more and fails with the signal's reason, as it does when its
-   * plugin unloads. A process already started is not killed. */
+  /** Cancels the start: once aborted, a start still waiting for room stops
+   * waiting, even on a plugin's answer, asks for no more and fails with the
+   * signal's reason, as it does when its plugin unloads. A process already
+   * started is not killed. */
   signal?: AbortSignal;
   onStdout?(data: string): void;
   onStderr?(data: string): void;
@@ -253,44 +254,55 @@ export const PROCESS_LIMIT = "Too many processes are running";
 /** How long one plugin may take to stop an idle process before the next is
  * asked; longer than Claude's own wait for an exit. */
 export const PROCESS_ROOM_WAIT_MS = 10_000;
-/** How many times one start asks for room, and so the most idle processes it
- * can stop: a concurrent start may take a freed place first, so more than one,
- * but a plugin that reports a stop without freeing one can't keep a start
+/** How many plugins one start asks to stop an idle process, counting every
+ * ask whatever its answer, and so the most it can stop and, with
+ * {@link PROCESS_ROOM_WAIT_MS}, the longest it waits: a concurrent start may
+ * take a freed place first, so more than one, but no plugin can keep a start
  * asking. */
-export const PROCESS_ROOM_TRIES = 3;
+export const PROCESS_ROOM_ASKS = 3;
+type ProcessRoomWait = {
+  readonly cancelled: AbortSignal;
+  /** Plugins this start no longer asks: they failed or took too long. */
+  readonly failed: Set<() => Promise<boolean>>;
+  asks: number;
+};
 /** Asks each registered plugin in turn to stop an idle process; false when
- * none had one, or the start was cancelled. */
+ * none had one, the start was cancelled or it has no asks left. */
 async function makeProcessRoom(
   processRoom: ReadonlySet<() => Promise<boolean>>,
-  cancelled: AbortSignal,
-  timedOut: Set<() => Promise<boolean>>,
+  wait: ProcessRoomWait,
 ) {
   for (const stopIdle of [...processRoom]) {
+    if (wait.cancelled.aborted || wait.asks <= 0) return false;
     // One unloaded while an earlier one was asked is no longer asked, nor is
-    // one that already took too long for this start.
-    if (
-      cancelled.aborted ||
-      !processRoom.has(stopIdle) ||
-      timedOut.has(stopIdle)
-    )
-      continue;
+    // one that already failed or took too long for this start.
+    if (!processRoom.has(stopIdle) || wait.failed.has(stopIdle)) continue;
+    wait.asks--;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let cancel: (() => void) | undefined;
     const stopped = await Promise.race([
-      // One plugin's failure doesn't fail another's start.
-      Promise.resolve()
-        .then(stopIdle)
-        .catch((error: unknown) => {
-          console.error("A plugin could not stop an idle process", error);
-          return false;
-        }),
+      // One plugin's failure doesn't fail another's start. Called at once, so
+      // it is still registered and the start still wanted.
+      (async () => stopIdle())().catch((error: unknown) => {
+        console.error("A plugin could not stop an idle process", error);
+        wait.failed.add(stopIdle);
+        return false;
+      }),
       new Promise<false>((done) => {
         timer = setTimeout(() => {
-          timedOut.add(stopIdle);
+          console.error("A plugin took too long to stop an idle process");
+          wait.failed.add(stopIdle);
           done(false);
         }, PROCESS_ROOM_WAIT_MS);
       }),
+      // A cancelled start fails now, not once this plugin answers.
+      new Promise<false>((done) => {
+        cancel = () => done(false);
+        wait.cancelled.addEventListener("abort", cancel, { once: true });
+      }),
     ]);
     clearTimeout(timer);
+    if (cancel) wait.cancelled.removeEventListener("abort", cancel);
     if (stopped) return true;
   }
   return false;
@@ -429,9 +441,9 @@ export interface Host {
    * start. `stopIdle` resolves true once it has stopped one (and waited for it
    * to exit, or for long enough), false when it has none idle; the host then
    * asks the next plugin, in registration order. One that throws, rejects or
-   * takes longer than {@link PROCESS_ROOM_WAIT_MS} counts as false, and one
-   * that timed out isn't asked again by that start; a start asks at most
-   * {@link PROCESS_ROOM_TRIES} times. It is asked only by a start that hit
+   * takes longer than {@link PROCESS_ROOM_WAIT_MS} counts as false and isn't
+   * asked again by that start; a start makes at most
+   * {@link PROCESS_ROOM_ASKS} asks in all. It is asked only by a start that hit
    * the limit, never to stop a process that is working. Removed by
    * the returned function or when the plugin unloads. Desktop only; an older
    * host lacks it, and starts there fail at the limit. */
@@ -821,14 +833,7 @@ export class HostService extends Service implements Host, HostFileWrites {
     let handle: number;
     // Set at the first refusal: a start stops asking for room once its caller
     // cancels it or its plugin unloads.
-    let waiting:
-      | {
-          cancelled: AbortSignal;
-          timedOut: Set<() => Promise<boolean>>;
-          release(): void;
-        }
-      | undefined;
-    let tries = 0;
+    let waiting: (ProcessRoomWait & { release(): void }) | undefined;
     signal?.throwIfAborted();
     try {
       for (;;)
@@ -850,18 +855,12 @@ export class HostService extends Service implements Host, HostFileWrites {
               cancelled: signal
                 ? AbortSignal.any([signal, unloaded.signal])
                 : unloaded.signal,
-              timedOut: new Set(),
+              failed: new Set(),
+              asks: PROCESS_ROOM_ASKS,
               release: () => void release(),
             };
           }
-          if (
-            ++tries > PROCESS_ROOM_TRIES ||
-            !(await makeProcessRoom(
-              this.processRoom,
-              waiting.cancelled,
-              waiting.timedOut,
-            ))
-          ) {
+          if (!(await makeProcessRoom(this.processRoom, waiting))) {
             waiting.cancelled.throwIfAborted();
             throw error;
           }

@@ -445,7 +445,8 @@ export async function withServer<T>(
   signal.addEventListener("abort", abort, { once: true });
   try {
     signal.throwIfAborted();
-    await rpc.open(spawn);
+    // A start waiting for room stops asking once the read is cancelled.
+    await rpc.open((id, options) => spawn(id, { ...options, signal }));
     signal.throwIfAborted();
     const result = await use(rpc);
     signal.throwIfAborted();

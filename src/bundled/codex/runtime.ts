@@ -2101,7 +2101,9 @@ export class CodexRuntime {
       try {
         return await spawn(id, { ...options, makeRoom: false });
       } catch (error) {
-        if (error !== PROCESS_LIMIT || !wanted) throw error;
+        // Nor once no agent needs it any more.
+        if (error !== PROCESS_LIMIT || !wanted || this.server?.rpc !== rpc)
+          throw error;
         return spawn(id, options);
       } finally {
         if (this.wantShared === wantShared) this.wantShared = undefined;

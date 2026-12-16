@@ -55,12 +55,15 @@ export const managedReleases = (
     managed.use("codex", version, { keep: [...running()], lock: ".lock" }),
 });
 
-/** Runs a short process and returns its exit code and output. */
+/** Runs a short process and returns its exit code and output. These checks
+ * run in the background, so at the host's process limit they stop nothing to
+ * make room. */
 async function collect(spawn: Spawn, id: string, args: readonly string[]) {
   let stdout = "";
   let stderr = "";
   const process = await spawn(id, {
     args,
+    makeRoom: false,
     onStdout: (data) => {
       stdout += data;
     },

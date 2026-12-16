@@ -1534,6 +1534,26 @@ it("lets a mention that joined a warm-up refused at the process limit make room"
     f.runtime.dispose();
   }
 });
+it("doesn't make room for a warm-up whose agents all stopped before the host refused it", async () => {
+  const f = fixture();
+  const spawn = f.spawn.getMockImplementation();
+  const refused = deferred<void>();
+  f.spawn.mockImplementationOnce(async (id, options) => {
+    if (id !== "app-server") return spawn?.(id, options) as never;
+    await refused.promise;
+    throw "Too many processes are running";
+  });
+  try {
+    f.runtime.warm();
+    await f.runtime.run(f.delivery("@Codex first"));
+    f.runtime.sync([]);
+    refused.resolve();
+    await new Promise((done) => setTimeout(done, 0));
+    expect(servers(f)).toHaveLength(1);
+  } finally {
+    f.runtime.dispose();
+  }
+});
 it("stops a removed agent's turn without ending the server the others share", async () => {
   const f = fixture();
   const b = second(f);

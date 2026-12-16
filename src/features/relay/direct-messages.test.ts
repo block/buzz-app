@@ -872,6 +872,7 @@ describe("verified names for a search page", () => {
             revision: owner.session.profiles.verifiedRevision?.(),
             at: 2_000,
             signedAt: expect.any(Number),
+            headId: expect.any(String),
             names: ["fname", "fname", "Fake Name"],
           },
         },

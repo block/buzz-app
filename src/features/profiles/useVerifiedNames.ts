@@ -57,15 +57,15 @@ function foundFor(
   lookups.set(profiles, { authority, found, stop });
   return found;
 }
-/** How two reads of a person's head compare when both found one: by when
- * each was signed, however late either arrived. */
-function signedOrder(
-  a: { signedAt?: number | undefined } | undefined,
-  b: { signedAt?: number | undefined } | undefined,
-) {
-  return a?.signedAt === undefined || b?.signedAt === undefined
-    ? undefined
-    : Math.sign(a.signedAt - b.signedAt);
+type Signed = { signedAt?: number | undefined; headId?: string | undefined };
+/** How two reads of a person's head compare when both found one, however
+ * late either arrived: later signed wins, and a tie goes to the lower id, as
+ * the relay orders them. */
+function signedOrder(a: Signed | undefined, b: Signed | undefined) {
+  if (a?.signedAt === undefined || b?.signedAt === undefined) return undefined;
+  if (a.signedAt !== b.signedAt) return Math.sign(a.signedAt - b.signedAt);
+  if (!a.headId || !b.headId || a.headId === b.headId) return 0;
+  return a.headId < b.headId ? 1 : -1;
 }
 /** Whether a shared head outranks a search's answer from `revision`: one is
  * held now, or a later one arrived, even if the shared cache evicted it. */
@@ -275,6 +275,7 @@ export function searchedNames(
       at: number;
       /** When the head the names come from was signed. */
       signedAt?: number | undefined;
+      headId?: string | undefined;
       names: readonly string[];
     };
   },

@@ -617,6 +617,29 @@ it("matches a search's verified names only while the authority that signed them 
   rememberVerified(profiles, signed("cvale", 10, Date.now() + 10), [key(3)], 3);
   expect(searchedNames(profiles, late)).toContain("csmith");
   expect(searchedNames(profiles, late)).not.toContain("cvale");
+  // Signed in the same second, the lower id wins, as on the relay.
+  const tied = {
+    ...late,
+    pubkey: key(4),
+    searchedAs: {
+      ...late.searchedAs,
+      signedAt: 30,
+      headId: "b",
+      names: ["dvale"],
+    },
+  };
+  const tie = (displayName: string, headId: string, at: number) => ({
+    authority: signer,
+    profiles: new Map([
+      [key(4), { ...name(displayName), signedAt: 30, headId }],
+    ]),
+    at: new Map([[key(4), at]]),
+  });
+  rememberVerified(profiles, tie("dsmith", "a", 5), [key(4)], 3);
+  expect(searchedNames(profiles, tied)).not.toContain("dvale");
+  rememberVerified(profiles, tie("dvale", "b", Date.now() + 10), [key(4)], 3);
+  expect(searchedNames(profiles, tied)).toContain("dsmith");
+  expect(searchedNames(profiles, tied)).not.toContain("dvale");
   expect(searchedNames(profiles, person)).toContain("rsmith");
   for (const next of [undefined, { pubkey: key(98), multipleIssuers: false }]) {
     authority = next;

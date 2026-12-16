@@ -204,6 +204,7 @@ export function createDirectMessages(
                         revision,
                         at,
                         signedAt: head.signedAt,
+                        headId: head.headId,
                         names: [
                           head.displayName,
                           head.username,

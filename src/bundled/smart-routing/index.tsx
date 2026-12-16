@@ -405,20 +405,6 @@ export const apply: PluginModule["apply"] = (ctx) => {
     const remaining = () => Math.max(0, deadline - Date.now());
     if (signal?.aborted) return { failed: "cancelled", ms: 0 } as const;
     const thread = threadReference(event);
-    const profiles = safe(() => session.profiles.snapshot());
-    const all = communityAgents(origin);
-    const isAgent = (pubkey: string) =>
-      all.some((agent) => agent.pubkey === pubkey) ||
-      safe(() => profiles?.get(pubkey)?.isAgent) === true;
-    const nameOf = (pubkey: string) => {
-      const name =
-        all.find((agent) => agent.pubkey === pubkey)?.name ||
-        safe(() => profiles?.get(pubkey)?.name) ||
-        pubkey.slice(0, 8);
-      if (pubkey === viewer) return `${name} (owner)`;
-      return isAgent(pubkey) ? `${name} (agent)` : name;
-    };
-    const owner = safe(() => profiles?.get(viewer)?.name) || "the owner";
     // Reserve at least half the budget for Jev so a slow relay read falls back
     // to cached context instead of eating the whole placement deadline.
     const contextBudgetMs = Math.min(
@@ -433,6 +419,22 @@ export const apply: PluginModule["apply"] = (ctx) => {
       contextBudgetMs,
       signal,
     );
+    // Agents and profiles as of now: other-device agents can arrive while
+    // history loads, and the ranking and the hint must agree.
+    const profiles = safe(() => session.profiles.snapshot());
+    const owner = safe(() => profiles?.get(viewer)?.name) || "the owner";
+    const all = communityAgents(origin);
+    const isAgent = (pubkey: string) =>
+      all.some((agent) => agent.pubkey === pubkey) ||
+      safe(() => profiles?.get(pubkey)?.isAgent) === true;
+    const nameOf = (pubkey: string) => {
+      const name =
+        all.find((agent) => agent.pubkey === pubkey)?.name ||
+        safe(() => profiles?.get(pubkey)?.name) ||
+        pubkey.slice(0, 8);
+      if (pubkey === viewer) return `${name} (owner)`;
+      return isAgent(pubkey) ? `${name} (agent)` : name;
+    };
     const earlier: ContextMessage[] = context.messages.map((item) => ({
       id: item.id,
       from: nameOf(item.pubkey),
@@ -449,12 +451,31 @@ export const apply: PluginModule["apply"] = (ctx) => {
     const decideBudgetMs = remaining();
     if (decideBudgetMs <= 0)
       return { failed: "timeout", ms: Date.now() - started } as const;
+    // The who flow ranks every one of the owner's agents here, wherever it
+    // runs, so a local bystander can't win for want of the one he addressed.
+    const roster = new Map(ask.map((agent) => [agent.pubkey, agent]));
+    if (ask.length)
+      for (const agent of all)
+        if (
+          agent.owner === viewer &&
+          agent.pubkey !== viewer &&
+          !agent.deleting &&
+          channel.members.includes(agent.pubkey) &&
+          !roster.has(agent.pubkey)
+        )
+          roster.set(agent.pubkey, agent);
     const lastToOwner = context.lastToOwner;
-    const addressedBy = all.some(
-      (agent) => agent.owner === viewer && agent.pubkey === lastToOwner,
-    )
-      ? lastToOwner
-      : undefined;
+    const addressedBy =
+      lastToOwner && roster.has(lastToOwner) ? lastToOwner : undefined;
+    // An agent addressed him that isn't ranked, and isn't known to be
+    // someone else's: the ranking may lack the agent he is answering.
+    const complete =
+      !lastToOwner ||
+      addressedBy !== undefined ||
+      !isAgent(lastToOwner) ||
+      all.some(
+        (agent) => agent.pubkey === lastToOwner && agent.owner !== viewer,
+      );
     const humans = channel.members.filter((pubkey) => !isAgent(pubkey)).length;
     const { state, labels, recent } = buildState({
       owner,
@@ -471,8 +492,15 @@ export const apply: PluginModule["apply"] = (ctx) => {
       text: messageText(event),
     });
     const asksWhere = !thread;
+    const where = asksWhere ? whereQuestions(recent) : {};
+    // A partial ranking could crown whoever made the cut.
+    if (roster.size > QUESTION_LIMIT - Object.keys(where).length)
+      return {
+        skipped: `more than ${QUESTION_LIMIT - Object.keys(where).length} agents to rank`,
+        ms: Date.now() - started,
+      } as const;
     const who = new Map<string, Agent>();
-    for (const agent of ask) {
+    for (const agent of roster.values()) {
       let key = (agent.name || agent.pubkey.slice(0, 8)).trim().slice(0, 50);
       if (
         !key ||
@@ -484,7 +512,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
       who.set(key, agent);
     }
     const questions: Record<string, DecisionQuestion> = {
-      ...(asksWhere ? whereQuestions(recent) : {}),
+      ...where,
       ...Object.fromEntries(
         [...who].map(([key, agent]) => [
           key,
@@ -543,6 +571,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     const expects = answers[EXPECTS_KEY];
     return {
       ms,
+      complete,
       expects: expects?.type === "yes_no" ? expects.probability : undefined,
       where: asksWhere ? decideWhere(answers, labels) : undefined,
       yes: Object.fromEntries(
@@ -854,18 +883,6 @@ export const apply: PluginModule["apply"] = (ctx) => {
     if (!channel) return;
     const candidates = localAgents(channel.members, viewer, origin, true);
     if (!candidates.length) return;
-    // Every one of the owner's agents here is ranked, wherever it runs, so a
-    // local bystander can't win for want of the agent he addressed.
-    const roster = new Map(candidates.map((agent) => [agent.pubkey, agent]));
-    for (const agent of communityAgents(origin))
-      if (
-        agent.owner === viewer &&
-        agent.pubkey !== viewer &&
-        !agent.deleting &&
-        channel.members.includes(agent.pubkey) &&
-        !roster.has(agent.pubkey)
-      )
-        roster.set(agent.pubkey, agent);
     const thread = threadReference(event);
     const entry = {
       ...base(event, channelId, channel.name),
@@ -882,15 +899,6 @@ export const apply: PluginModule["apply"] = (ctx) => {
       return;
     }
     if (signal.aborted) return;
-    // A partial ranking could crown whoever made the cut.
-    if (roster.size > QUESTION_LIMIT - WHERE_KEYS.length) {
-      record(scope, {
-        ...entry,
-        status: "skipped",
-        reason: `more than ${QUESTION_LIMIT - WHERE_KEYS.length} agents to rank`,
-      });
-      return;
-    }
     const decided = await ask(
       session,
       viewer,
@@ -898,11 +906,15 @@ export const apply: PluginModule["apply"] = (ctx) => {
       community,
       event,
       channel,
-      [...roster.values()],
+      candidates,
       [],
       WHO_TIMEOUT_MS,
       signal,
     );
+    if ("skipped" in decided) {
+      record(scope, { ...entry, status: "skipped", reason: decided.skipped });
+      return;
+    }
     // Jev down or routing scope ended: no one is woken, as without the plugin.
     if ("failed" in decided) {
       if (signal.aborted || decided.failed === "cancelled") return;
@@ -924,7 +936,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
       ...(decided.where ? { where: decided.where } : {}),
       ms: decided.ms,
     };
-    const { pick, tie } = pickWho(ranked, decided.expects);
+    const { pick, tie } = pickWho(ranked, decided.expects, decided.complete);
     const winner = pick === undefined ? undefined : decided.who.get(pick);
     // Never the runner-up: the winner was addressed, not whoever runs here.
     const agent = candidates.find((item) => item.pubkey === winner?.pubkey);

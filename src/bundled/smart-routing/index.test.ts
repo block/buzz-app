@@ -378,6 +378,7 @@ function start() {
     },
     clientFor,
     agent,
+    agents,
     running,
     boundRelays,
     selectRelay(next: typeof selectedRelay) {
@@ -1098,6 +1099,57 @@ describe("smart routing", () => {
         expect(hint(f)).toBeUndefined();
       },
     );
+
+    it("ranks an agent that shows up while the history loads", async () => {
+      const f = await thread([reply("2", ART, 101, OWNER)]);
+      const remote = f.agent(MBOT, "mbot", { key: "remote-mbot" });
+      for (const list of [f.agents, f.running])
+        list.splice(
+          list.findIndex((agent) => agent.pubkey === MBOT),
+          1,
+        );
+      const history = await f.session.read();
+      f.session.read.mockImplementation(async () => {
+        f.agents.push(remote);
+        return [...history, reply("6", MBOT, 102, OWNER)] as never;
+      });
+      f.state.who = { ART: 0.3, mbot: 0.85, [EXPECTS_KEY]: 0.9 };
+      await f.send(inThread("3", "why?"));
+      expect(await entry(f)).toMatchObject({ status: "none", agent: "mbot" });
+      expect(hint(f)).toBe("mbot (agent), who addressed baxen");
+      expect(f.delivered).toHaveLength(0);
+    });
+
+    it("lets only a sure pick win when an unranked agent addressed the owner last", async () => {
+      const f = await thread([
+        reply("2", ART, 101, OWNER),
+        reply("6", hex("7"), 102, OWNER),
+      ]);
+      f.session.profiles
+        .snapshot()
+        .set(hex("7"), { name: "ghost", isAgent: true } as never);
+      f.state.who = { ART: 0.3, mbot: 0.05, [EXPECTS_KEY]: 0.9 };
+      await f.send(inThread("3", "why?"));
+      expect(await entry(f)).toMatchObject({ status: "none" });
+      expect(hint(f)).toBeUndefined();
+      expect(f.delivered).toHaveLength(0);
+    });
+
+    it("asks about up to 32 agents, with no placement questions to make room for", async () => {
+      const f = await thread([]);
+      const extra = Array.from({ length: 28 }, (_, n) =>
+        f.agent((n + 10).toString(16).padStart(2, "0").repeat(32), `bot${n}`),
+      );
+      f.running.push(...extra);
+      const members = [OWNER, MBOT, ART, ...extra.map((agent) => agent.pubkey)];
+      f.session.channels.list = () =>
+        ({
+          channels: [{ id: CH, name: "work", channelType: "stream", members }],
+        }) as never;
+      await f.send(inThread("3", "who has this?"));
+      expect(whoKeys(f.calls[0])).toHaveLength(30);
+      expect(f.calls[0]?.questions[EXPECTS_KEY]).toBeDefined();
+    });
 
     it("names the owner's agent who addressed him last, even one this copy can't wake", async () => {
       const f = await thread([

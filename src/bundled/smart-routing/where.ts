@@ -234,10 +234,11 @@ export function expectsReply(owner: string): DecisionQuestion {
  * asked, a reply must be expected (over WHO_THRESHOLD) before anyone is
  * picked. Then a unique top yes over WHO_THRESHOLD wins, or, with `expects`,
  * a top yes of at least WHO_MARGIN_FLOOR and WHO_MARGIN ahead of the
- * runner-up. */
+ * runner-up, unless the ranking may lack the agent addressed. */
 export function pickWho(
   ranked: readonly (readonly [string, number])[],
   expects: number | undefined,
+  complete = true,
 ): Readonly<{ pick?: string; tie: boolean }> {
   const [top, p = 0] = ranked[0] ?? [];
   const tie = ranked[1]?.[1] === p;
@@ -246,7 +247,8 @@ export function pickWho(
   if (p > WHO_THRESHOLD) return { pick: top, tie };
   const lead = p - (ranked[1]?.[1] ?? 0);
   // EPSILON so float error can't reject a lead of exactly the margin.
-  return expects !== undefined &&
+  return complete &&
+    expects !== undefined &&
     p + Number.EPSILON >= WHO_MARGIN_FLOOR &&
     lead + Number.EPSILON >= WHO_MARGIN
     ? { pick: top, tie }

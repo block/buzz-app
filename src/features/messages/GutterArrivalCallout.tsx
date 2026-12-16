@@ -308,7 +308,15 @@ export function GutterArrivalCallout({
       ) {
         resize?.disconnect();
         scrollBehindSheets.current = sheets;
-        for (const sheet of sheets) resize?.observe(sheet);
+        for (const sheet of sheets) {
+          resize?.observe(sheet);
+          // ComposerSheet scales from its bottom edge without resizing.
+          for (const animation of sheet.getAnimations?.() ?? []) {
+            animation.addEventListener("finish", () => positionRef.current(), {
+              once: true,
+            });
+          }
+        }
         positionRef.current();
       }
     };
@@ -317,6 +325,7 @@ export function GutterArrivalCallout({
     return () => {
       stopObserving();
       resize?.disconnect();
+      scrollBehindSheets.current = [];
       try {
         positioner.hidePopover?.();
       } catch {

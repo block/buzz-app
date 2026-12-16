@@ -419,6 +419,14 @@ export function useGutterArrivalPreview({
       const current = activeRef.current;
       // Ignore stale pause/unpause events from a superseded callout version.
       if (version !== undefined && current?.version !== version) return;
+      // A blurred window remembers activeElement. It can show arrivals,
+      // but remembered focus must not pause a new burst indefinitely.
+      if (
+        paused &&
+        (source === "mark-focus" || source === "card-focus") &&
+        !document.hasFocus()
+      )
+        return;
       if (paused) {
         pauseSources.current.add(source);
         if (!current) return;
@@ -645,10 +653,17 @@ export function useGutterArrivalPreview({
     const onVisibilityChange = () => {
       if (document.visibilityState !== "visible") dismiss();
     };
+    const releaseFocus = () => {
+      setPaused("card-focus", false);
+      setPaused("mark-focus", false);
+    };
     document.addEventListener("visibilitychange", onVisibilityChange);
-    return () =>
+    window.addEventListener("blur", releaseFocus);
+    return () => {
       document.removeEventListener("visibilitychange", onVisibilityChange);
-  }, [enabled, dismiss]);
+      window.removeEventListener("blur", releaseFocus);
+    };
+  }, [enabled, dismiss, setPaused]);
 
   useLayoutEffect(() => {
     if (activeRef.current && detached) {

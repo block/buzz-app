@@ -580,6 +580,13 @@ it("matches each pasted table cell to its field of the copied text, loosely", ()
       "A\tB\na\tb\tc",
     ),
   ).toBe(converted("**a** b | c"));
+  // Without per-cell fields, the table's handles must match the copied text's.
+  expect(
+    externalTableMarkdown(
+      table("<td>@Robin</td><td>x<br>y</td>"),
+      "A\tB\n@ Robin\tx\ny",
+    ),
+  ).toBeUndefined();
   // A web page's plain text can quote a cell literally.
   expect(
     externalTableMarkdown(
@@ -617,6 +624,9 @@ it("keeps each visible safe link in a pasted table, never as an image", () => {
   expect(
     pastedStatus('!<a href="https://example.com/pixel.png">pic</a>', "!pic"),
   ).toBe("| Report | \\![pic](https://example.com/pixel.png) |");
+  expect(pastedStatus("<code>arr![0]</code>", "arr![0]")).toBe(
+    "| Report | `arr![0]` |",
+  );
   // A label is pasted as written, whatever it names.
   expect(
     pastedStatus(

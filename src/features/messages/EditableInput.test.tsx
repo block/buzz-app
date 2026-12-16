@@ -5390,6 +5390,16 @@ it("pastes a table cell whose handles differ from its copied text as that text, 
   expect(h.markdown()).toBe(converted("@ Robin"));
   expect(h.draft().pending).toBeUndefined();
   expect(onPastedMentions).not.toHaveBeenCalled();
+  // A cell's line break leaves no per-cell field, so the whole table is checked.
+  const multiline = mount("", { onPastedMentions });
+  const spread = "Owner\tTask\n@ Robin\tShip\nsoon";
+  paste(
+    multiline.input,
+    spread,
+    "<table><tr><td>Owner</td><td>Task</td></tr><tr><td>@Robin</td><td>Ship<br>soon</td></tr></table>",
+  );
+  expect(multiline.markdown()).toBe(spread);
+  expect(onPastedMentions).not.toHaveBeenCalled();
   // Bold splitting @Robinson must not offer @Robin for it.
   const chips = vi.fn();
   const split = mount("", { onPastedMentions: chips });

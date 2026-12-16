@@ -920,7 +920,11 @@ function plainFields(rows: TableGrid, plain: string): string[][] | undefined {
   const texts = rows.map((row) =>
     row.map((cell) => (cell ? serializeNode(cell, "text") : "")),
   );
-  return ink(plain) === ink(texts.flat().join("")) ? texts : undefined;
+  // Without per-cell fields, the handles are checked across the whole table.
+  const cells = texts.flat().join("\n");
+  return ink(plain) === ink(cells) && handles(plain) === handles(cells)
+    ? texts
+    : undefined;
 }
 
 /** Every visible character and each cell's pipe and spaces reach the source,
@@ -1004,10 +1008,13 @@ function linkTarget(element: Element): string | undefined {
   return safeLinkUrl(element.getAttribute("href") ?? "");
 }
 
-/** Images became their alt text, so `![` can only be a `!` before a link,
- * which would read as image syntax. */
+/** Images became their alt text, so `![label](` can only be a `!` before a
+ * link, which would read as image syntax. */
 function tableCellMarkdown(cell: Element): string {
-  return cellSource(serializeNode(cell, "markdown")).replaceAll("![", "\\![");
+  return cellSource(serializeNode(cell, "markdown")).replace(
+    /!(?=\[[^\]]*\]\()/g,
+    "\\!",
+  );
 }
 
 /** One GFM cell is one line, and an unescaped pipe would end it early. Each

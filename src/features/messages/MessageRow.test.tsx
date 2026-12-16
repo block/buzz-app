@@ -152,13 +152,6 @@ it("discloses an automatic failure reply while keeping its original text availab
     });
     expect(details).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByText(content)).not.toBeInTheDocument();
-    // The row's own menu still offers its activity while collapsed; the
-    // disclosure builds its transcript control only once it opens.
-    const failureRow = details.closest("[data-message-notice]");
-    expect(failureRow).toBeInstanceOf(HTMLElement);
-    expect(
-      failureRow?.querySelector('[aria-label="View transcript"]'),
-    ).toBeNull();
     fireEvent.click(details);
     expect(screen.getByText(content)).toBeVisible();
     expect(

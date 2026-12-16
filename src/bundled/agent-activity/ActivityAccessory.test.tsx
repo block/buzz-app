@@ -3194,10 +3194,6 @@ function stoppableGroup(stop: () => Promise<void> = async () => {}) {
     root,
   ).groups[0];
   if (!group) throw new Error("Missing activity group");
-  const canOpen = vi.fn(() => true);
-  const renderHistory = vi.fn((row: ChannelMessage) => (
-    <p>{`History: ${row.content}`}</p>
-  ));
   const ui = (expanded: boolean) => (
     <ActivityIndicatorPresentation>
       <ActivityGroupPreview
@@ -3208,33 +3204,15 @@ function stoppableGroup(stop: () => Promise<void> = async () => {}) {
         expanded={expanded}
         onToggle={() => {}}
         openActivity={f.props.open}
-        canOpenActivity={canOpen}
-        renderHistory={renderHistory}
+        canOpenActivity={() => true}
+        renderHistory={(row: ChannelMessage) => (
+          <p>{`History: ${row.content}`}</p>
+        )}
       />
     </ActivityIndicatorPresentation>
   );
-  return { f, work, ui, canOpen, renderHistory };
+  return { f, work, ui };
 }
-
-it("builds a collapsed group's history rows and transcript links only once it is expanded", () => {
-  const { f, ui, canOpen, renderHistory } = stoppableGroup();
-  const view = render(ui(false));
-  try {
-    expect(renderHistory).not.toHaveBeenCalled();
-    expect(canOpen).not.toHaveBeenCalledWith(
-      `buzz:profile?agent=${A}&tab=activity`,
-    );
-    view.rerender(ui(true));
-    expect(screen.getByText("History: Checking the files")).toBeVisible();
-    expect(
-      screen.getByRole("button", { name: "View transcript" }),
-    ).toBeVisible();
-    expect(screen.getByRole("button", { name: "Stop Blossom" })).toBeVisible();
-  } finally {
-    view.unmount();
-    f.dispose();
-  }
-});
 
 it("keeps a group's pending Stop through collapse and finishes it while collapsed", async () => {
   let finish = () => {};

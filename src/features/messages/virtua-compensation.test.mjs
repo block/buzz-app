@@ -1139,34 +1139,39 @@ it("drops a held Linux WebKit correction for navigation and on dispose", async (
 });
 
 it("keeps buffered rows mounted on layout adjustment without blocking a follow-up Linux WebKit wheel", () => {
-  const c = setup({ platform: "Linux x86_64", agent: "X11; Linux x86_64" });
-  const scroll = (offset) => {
-    c.viewport.scrollTop = offset;
+  for (const delay of [0, 149]) {
+    const c = setup({ platform: "Linux x86_64", agent: "X11; Linux x86_64" });
+    const scroll = (offset) => {
+      c.viewport.scrollTop = offset;
+      c.viewport.dispatchEvent(new Event("scroll"));
+    };
+    c.viewport.scrollTop = 1500;
     c.viewport.dispatchEvent(new Event("scroll"));
-  };
-  c.viewport.scrollTop = 1500;
-  c.viewport.dispatchEvent(new Event("scroll"));
-  c.store.h(2); // start at rest at 1500
-  const rangeBefore = c.store.$(400);
-  // Footer grows by 40: announce layout adjustment and land at 1540.
-  c.viewport.scrollHeight += 40;
-  c.viewport.dispatchEvent(new Event("virtua-scroll-adjust"));
-  scroll(1540);
-  // Neither buffered side unmounts.
-  expect(c.store.$(400)[0]).toBe(rangeBefore[0]);
-  // Without waiting for the 150 ms idle timer, a Linux WebKit wheel starts up.
-  c.viewport.dispatchEvent(
-    Object.assign(new Event("wheel"), { deltaY: -90, ctrlKey: false }),
-  );
-  scroll(1450);
-  // A row above grows by 50 mid-wheel: held until scroll-end, no mid-wheel write.
-  c.store.h(3, [[0, 150]]);
-  c.driver.te();
-  expect(c.calls).toEqual([]);
-  c.viewport.dispatchEvent(new Event("scrollend"));
-  c.driver.te();
-  expect(c.calls.map(({ method, options }) => [method, options.top])).toEqual([
-    ["scrollBy", 50],
-  ]);
-  c.driver.U();
+    c.store.h(2); // start at rest at 1500
+    const rangeBefore = c.store.$(400);
+    // Footer grows by 40: announce layout adjustment and land at 1540.
+    c.viewport.scrollHeight += 40;
+    c.viewport.dispatchEvent(new Event("virtua-scroll-adjust"));
+    scroll(1540);
+    // Neither buffered side unmounts.
+    expect(c.store.$(400)[0]).toBe(rangeBefore[0]);
+    if (delay) vi.advanceTimersByTime(delay);
+    // Without waiting for idle (including just before 150 ms), wheel up.
+    c.viewport.dispatchEvent(
+      Object.assign(new Event("wheel"), { deltaY: -90, ctrlKey: false }),
+    );
+    if (delay) vi.advanceTimersByTime(11);
+    // Before movement, a wheel must not hold corrections on its own.
+    scroll(1450);
+    // A row above grows by 50 mid-wheel: held until scroll-end, no mid-wheel write.
+    c.store.h(3, [[0, 150]]);
+    c.driver.te();
+    expect(c.calls).toEqual([]);
+    c.viewport.dispatchEvent(new Event("scrollend"));
+    c.driver.te();
+    expect(c.calls.map(({ method, options }) => [method, options.top])).toEqual(
+      [["scrollBy", 50]],
+    );
+    c.driver.U();
+  }
 });

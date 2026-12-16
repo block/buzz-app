@@ -180,7 +180,7 @@ diff --git a/lib/index.js b/lib/index.js
 -        e.T() && !t.ctrlKey && (r ? t.deltaX : t.deltaY) && (a = !0);
 +        // A Linux WebKit wheel holds compensation once the scroller moves from
 +        // where the wheel found it; one a child or an edge consumes never does.
-+        layoutAdjust = !1, t.ctrlKey || (e.T() && (r ? t.deltaX : t.deltaY) && (a = !0), !r && t.deltaY && isLinuxWebKit() && (wheeling || (armed = m()), armedAt = Date.now()));
++        layoutAdjust = !1, t.ctrlKey || (e.T() && (r ? t.deltaX : t.deltaY) && (a = !0), !r && t.deltaY && isLinuxWebKit() && (wheeling || (armed = m()), armedAt = Date.now(), a = !0));
 +    }, ended = t => {
 +        // The wheel's own scroll-end releases compensation it held; a wheel
 +        // that moves nothing is released by the idle timer the wheel armed.

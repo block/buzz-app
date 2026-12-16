@@ -54,6 +54,7 @@ import {
 } from "react";
 import type { PageNavigation } from "../features/navigation/service";
 import { registerAppShortcuts } from "./shortcuts";
+import { installComposerClickFocus } from "./focus-navigation";
 import type { AppServices } from "./services";
 import { Settings } from "./Settings";
 import { SettingsSidebar } from "./SettingsSidebar";
@@ -602,6 +603,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
     () => registerNavigationShortcuts(services.shortcuts, services.navigation),
     [services],
   );
+  useEffect(installComposerClickFocus, []);
   // A direct Plugins visit has no conversation page retained underneath it.
   const sidebarOwner = pluginsPage
     ? "buzz.channels/channels"

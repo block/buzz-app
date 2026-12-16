@@ -406,7 +406,9 @@ export type ComposerAccessoryProps = Readonly<{
   /** `anchoredAgents`: under a later message of the agent's, which the host
    * names with `useWorkPlaces` and marks with `anchorsWork`. The work stays
    * under this message while the host names none or its row is not mounted,
-   * and never goes to the conversation's cue. */
+   * and never goes to the conversation's cue. A host may pass every row the
+   * same list, of agents with a later message anywhere in the conversation:
+   * the places it names say which follow this message. */
   anchoredAgents?: readonly string[] | undefined;
   /** This row is where its host places its author's work still running on an
    * earlier message. */

@@ -1868,6 +1868,13 @@ function ThreadMessages({
     [loadedRows, agentPubkeys, displayedRows],
   );
   useWorkPlaces(session, channelId, rootId, workPlaces.places);
+  // Work moves only to a place named above, and only an agent posting after
+  // its request has one, so every row can share one list of the agents that
+  // may move: an agent's new reply then leaves each earlier row alone.
+  const anchoredAgents = useMemo(
+    () => [...new Set([...workPlaces.after.values()].flat())].sort(),
+    [workPlaces.after],
+  );
   const liveAgents = useLiveConversationAgents(session, channelId, rootId);
   const lastMessage = publicMessageNeighbor(rows, rows.length, -1);
   // With no reply yet, the root is the thread's latest message.
@@ -2595,10 +2602,7 @@ function ThreadMessages({
               `replied:${row.id}`,
               presentation.repliedAgents.get(row.id),
             )}
-            anchoredAgents={stableActivity.agents(
-              `anchored:${row.id}`,
-              workPlaces.after.get(row.id),
-            )}
+            anchoredAgents={stableActivity.agents("anchored", anchoredAgents)}
             anchorsWork={workPlaces.rows.has(row.id)}
             stoppedRequest={requestId ? requestRows.get(requestId) : undefined}
             recordedActivity={stableActivity.activity(
@@ -3215,8 +3219,8 @@ function ThreadMessages({
                       rootReplies.repliedAgents.get(snapshot.root.id),
                     )}
                     anchoredAgents={stableActivity.agents(
-                      `anchored:${snapshot.root.id}`,
-                      workPlaces.after.get(snapshot.root.id),
+                      "anchored",
+                      anchoredAgents,
                     )}
                     recordedActivity={stableActivity.activity(
                       snapshot.root.id,

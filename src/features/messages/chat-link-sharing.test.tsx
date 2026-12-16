@@ -35,6 +35,7 @@ async function fixture(
   thread = false,
   options: {
     destinationType?: string;
+    destinationVisibility?: "public" | "private";
     visibility?: "public" | "private";
     joinRole?: "member" | "guest";
     owned?: boolean;
@@ -132,7 +133,7 @@ async function fixture(
           ...metadataEvents.values(),
           metadata(relay, destination, "Team", clock, [
             ["t", options.destinationType ?? "stream"],
-            ["private"],
+            [options.destinationVisibility ?? "private"],
           ]),
           ...[...members].flatMap(([id, keys]) => [
             signed(relay, {
@@ -426,6 +427,40 @@ it.each(["dm", "stream"])(
     expect(f.members.get(source)).toEqual([f.viewer.pubkey, f.person.pubkey]);
   },
 );
+
+it.each([
+  [
+    "a View only chat",
+    { visibility: "public", joinRole: "guest" },
+    "already View only",
+  ],
+  ["a public destination", { destinationVisibility: "public" }, "Private"],
+] as const)(
+  "still confirms %s when everyone in the destination already has access",
+  async (_, options, text) => {
+    const f = await fixture(false, { shared: true, ...options });
+    await send();
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent(text);
+    expect(f.publish).not.toHaveBeenCalled();
+  },
+);
+
+it("names the one chat that changes when another linked chat is skipped", async () => {
+  const f = await fixture(false, {
+    destinationType: "dm",
+    shared: true,
+    multiple: true,
+  });
+  await send();
+  const dialog = await screen.findByRole("alertdialog");
+  expect(dialog).toHaveTextContent("Share this chat?");
+  expect(dialog).toHaveTextContent("This applies to: Other work.");
+  await confirm();
+  await waitFor(() =>
+    expect(f.published.map((event) => event.kind)).toEqual([9002, 9]),
+  );
+  expect(f.published[0]?.tags).toContainEqual(["h", second]);
+});
 
 it("a private chat still needs community consent when the destination is empty", async () => {
   const f = await fixture(false, { shared: true, alone: true });

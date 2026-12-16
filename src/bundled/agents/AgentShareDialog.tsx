@@ -235,9 +235,12 @@ export function AgentShareDialog({
     | "failed"
   >();
   const [targets, setTargets] = useState<ShareTarget[]>([]);
-  const targetName = useTargetNames(session, targets);
+  // Results are named when delivery settles, by the verification then.
+  const label = useTargetNames(session, targets);
+  const targetName = useRef(label);
+  targetName.current = label;
   const names = (chosen: readonly ShareTarget[]) =>
-    sentence(chosen.map(targetName));
+    sentence(chosen.map(targetName.current));
   // Each finished send lists who is still chosen first again.
   const [sends, setSends] = useState(0);
   const [query, setQuery] = useState("");

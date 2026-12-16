@@ -167,6 +167,24 @@ async function resolve(
   const missingNames = channel?.members?.some(
     (key) => !profiles.has(key) && !unnamed?.has(key),
   );
+  // Verified names read for the directory page, kept while their authority
+  // stands and no newer shared head replaces them, as in useVerifiedNames.
+  let lookup:
+    | Awaited<ReturnType<NonNullable<typeof session.directMessages.verified>>>
+    | undefined;
+  let asked = 0;
+  const named = (people: MentionDirectoryPage["people"]) => {
+    const { profiles } = session;
+    const current =
+      lookup && lookup.authority === profiles.verifiedAuthority?.()
+        ? [...lookup.profiles].filter(
+            ([pubkey]) =>
+              !profiles.verifiedHeld?.(pubkey) &&
+              !profiles.verifiedSince?.(pubkey, asked),
+          )
+        : [];
+    return withVerifiedNames(people, new Map(current), profiles.snapshot());
+  };
   const decide = (
     people: MentionDirectoryPage["people"],
     complete: boolean,
@@ -182,7 +200,7 @@ async function resolve(
       inviteAgents,
       roster,
       selected,
-      people,
+      named(people),
       elsewhere,
       fixed,
     );
@@ -249,16 +267,12 @@ async function resolve(
       ? []
       : [pubkey],
   );
-  const verified = unverified.length
+  asked = session.profiles.verifiedRevision?.() ?? 0;
+  lookup = unverified.length
     ? await session.directMessages.verified?.(unverified, signal)
     : undefined;
   if (signal.aborted) return null;
-  const people = withVerifiedNames(
-    page.people,
-    verified?.profiles ?? new Map(),
-    session.profiles.snapshot(),
-  );
-  return decide(people, true, name);
+  return decide(page.people, true, name);
 }
 
 /** Resolves once `done` holds for the store's snapshot; rejects on abort. */

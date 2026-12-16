@@ -1100,14 +1100,21 @@ it("names and sends to a person found only by their verified name, on a cold cac
   await user.clear(search);
   const chosen = screen.getByRole("region", { name: "Chosen" });
   within(chosen).getByRole("button", { name: "Scout", pressed: true });
-  // Chosen and the result follow the verification, not the name chosen by.
+  // Chosen and the result follow the verification, not the name chosen by,
+  // even when it changes while delivery is pending.
+  let deliver = () => {};
+  directMessages.delivered.mockImplementation(
+    () => new Promise<void>((resolve) => (deliver = resolve)),
+  );
+  await user.click(screen.getByRole("button", { name: /^Send to \d/ }));
+  await waitFor(() => expect(directMessages.delivered).toHaveBeenCalled());
   act(() => {
     authority = undefined;
     for (const listener of listeners) listener();
   });
   const fallback = rowan.pubkey.slice(0, 10);
   within(chosen).getByRole("button", { name: fallback, pressed: true });
-  await user.click(screen.getByRole("button", { name: /^Send to \d/ }));
+  await act(async () => deliver());
   expect(
     await screen.findByText(`Sent Ada to ${fallback}.`),
   ).toBeInTheDocument();

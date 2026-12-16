@@ -128,10 +128,12 @@ export function usePeople(session: RelaySession, query: string) {
           loading: false,
           error: "",
           visit,
+          // Earlier rows are matched again: a newer shared head may have
+          // replaced the names that found them.
           people: [
             ...new Map(
               [
-                ...owned.people,
+                ...matching(session, owned.people, query),
                 ...matching(session, result.people, query).sort(
                   peopleOrder(query),
                 ),
@@ -191,6 +193,26 @@ export function usePeople(session: RelaySession, query: string) {
       owned.controller.abort();
     };
   }, [load, query, initial]);
+  // A newer shared head drops shown rows only its replaced names matched.
+  useEffect(() => {
+    if (!query.trim()) return;
+    let seen = session.profiles.verifiedRevision?.() ?? 0;
+    return session.profiles.subscribe(() => {
+      const revision = session.profiles.verifiedRevision?.() ?? 0;
+      const owned = request.current;
+      if (revision === seen || !owned) return;
+      seen = revision;
+      owned.people = matching(session, owned.people, query);
+      setState((current) => {
+        if (current.session !== session || current.query !== query)
+          return current;
+        const people = matching(session, current.people, query);
+        return people.length === current.people.length
+          ? current
+          : { ...current, people };
+      });
+    });
+  }, [session, query]);
   useEffect(() => {
     if (
       state.session !== session ||

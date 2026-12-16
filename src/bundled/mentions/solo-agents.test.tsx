@@ -5181,36 +5181,44 @@ it.each([
   },
 );
 it.each([
-  { case: "alone", namesake: false },
-  { case: "beside a profile namesake", namesake: true },
+  { case: "alone", namesake: false, superseded: false },
+  { case: "beside a profile namesake", namesake: true, superseded: false },
+  // A newer shared head (here inactive) arrives while the lookup reads.
+  { case: "replaced during the read", namesake: false, superseded: true },
 ])(
   "the resolver names a person found only by their verified name $case",
-  async ({ namesake }) => {
+  async ({ namesake, superseded }) => {
     const h = spaceFixture("Member");
     const authority = { pubkey: "a".repeat(64), multipleIssuers: false };
     const scout = "d".repeat(64);
     Object.assign(h.session.profiles, { verifiedAuthority: () => authority });
     Object.assign(h.session.directMessages, {
-      verified: async (pubkeys: readonly string[]) => ({
-        authority,
-        profiles: new Map(
-          pubkeys.includes(scout)
-            ? [
-                [
-                  scout,
-                  {
-                    displayName: "Jose",
-                    username: "jvale",
-                    issuerLabel: "Example",
-                    verifiedAt: 1,
-                    status: "checked",
-                    multipleIssuers: false,
-                  },
-                ],
-              ]
-            : [],
-        ),
-      }),
+      verified: async (pubkeys: readonly string[]) => {
+        if (superseded)
+          Object.assign(h.session.profiles, {
+            verifiedHeld: (pubkey: string) => pubkey === scout,
+          });
+        return {
+          authority,
+          profiles: new Map(
+            pubkeys.includes(scout)
+              ? [
+                  [
+                    scout,
+                    {
+                      displayName: "Jose",
+                      username: "jvale",
+                      issuerLabel: "Example",
+                      verifiedAt: 1,
+                      status: "checked",
+                      multipleIssuers: false,
+                    },
+                  ],
+                ]
+              : [],
+          ),
+        };
+      },
     });
     try {
       await waitFor(() => expect(h.people).toHaveBeenCalledTimes(1));
@@ -5226,7 +5234,7 @@ it.each([
       });
       const outcome = await pending;
       expect(outcome && "pubkey" in outcome ? outcome.pubkey : outcome).toBe(
-        namesake ? null : scout,
+        namesake || superseded ? null : scout,
       );
     } finally {
       h.dispose();

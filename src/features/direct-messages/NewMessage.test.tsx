@@ -2528,13 +2528,14 @@ it("labels people by verified identity, never an editable handle, and opens the 
 });
 
 it.each([
-  ["display name", "sco", 15],
-  ["handle", "rva", 15],
-  ["full name", "rowan", 15],
-  ["full name, after the browse ended", "rowan", 1],
+  ["display name", "sco", 15, false],
+  ["handle", "rva", 15, false],
+  ["full name", "rowan", 15, false],
+  ["full name, after the browse ended", "rowan", 1, false],
+  ["handle, until a newer head replaces it", "rva", 15, true],
 ])(
   "finds and picks a person found only by their verified %s, on a cold cache",
-  async (_name, text, browsed) => {
+  async (_name, text, browsed, replaced) => {
     const t = setup();
     const relay = keypair(),
       rowan = keypair();
@@ -2575,17 +2576,34 @@ it.each([
     const real = owner.session.directMessages;
     t.directMessages.people.mockImplementation(real.people);
     Object.assign(t.directMessages, { verified: real.verified });
+    const listeners = new Set<() => void>();
     Object.assign(t.session.profiles, {
       verifiedAuthority: owner.session.profiles.verifiedAuthority,
+      subscribe(listener: () => void) {
+        listeners.add(listener);
+        return () => void listeners.delete(listener);
+      },
     });
     t.mount();
     await waitFor(() => expect(recipient()).toBeEnabled());
     await t.user.click(recipient());
     await screen.findByRole("option", { name: /Other 0/ });
     await t.user.type(recipient(), text);
-    await t.user.click(
-      await screen.findByRole("option", { name: /Rowan Vale/ }),
-    );
+    const row = await screen.findByRole("option", { name: /Rowan Vale/ });
+    if (replaced) {
+      // A newer shared head (inactive) arrives while the search is open.
+      act(() => {
+        Object.assign(t.session.profiles, {
+          verifiedHeld: (pubkey: string) => pubkey === rowan.pubkey,
+          verifiedRevision: () => 1,
+          verifiedSince: (pubkey: string) => pubkey === rowan.pubkey,
+        });
+        for (const listener of listeners) listener();
+      });
+      await waitFor(() => expect(row).not.toBeInTheDocument());
+      return;
+    }
+    await t.user.click(row);
     await t.user.type(screen.getByRole("textbox"), "Hello");
     await t.user.click(send());
     await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());

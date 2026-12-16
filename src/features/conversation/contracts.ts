@@ -533,8 +533,9 @@ export type MessageAction = Readonly<{
   >;
   /**
    * A short form for the message, such as a custom value after a menu
-   * component's presets. Only the action's `menu` component opens it, by
-   * calling `openPopover(from)` with the menu item that was chosen. The host
+   * component's presets. Only a `menu` action can have one, and its
+   * component opens it by calling `openPopover(from)` with the menu item that
+   * was chosen. The host
    * draws the popover beside the spot that item had on screen, since the menu
    * closes, with `title` as its heading and accessible name. It stays at that
    * spot, and the host owns its dismissal (Escape or a press outside), focus

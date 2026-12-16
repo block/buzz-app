@@ -71,6 +71,20 @@ On older hosts, keep the existing page reads. If you only need presence, use
 `collection.page({ index, value, limit: 1 })` for each value and check whether
 the page has any entries.
 
+## Artifact preferences with declared inputs
+
+Feature-detect `collection.preferences.updateWithArtifacts`. Pass a target ID,
+up to 16 input IDs from the same collection, and a synchronous callback. The host
+reads the target and inputs inside the preference write transaction. The callback
+gets the current target entry, including its preference, and the input entries in
+the order declared. Missing entries are `undefined`. Entries follow the same
+viewer, relay, collection and saved availability rules as `collection.get()`.
+
+Check the saved availability and fields your write depends on in the callback.
+Return a JSON value to save it as the target preference, or `undefined` to skip
+the write. Throw to abort the transaction. On older hosts, defer writes that need
+this guarantee until the method is available.
+
 ## Local agent action evidence
 
 `session.agentActivity.snapshot(channelId).local` may include

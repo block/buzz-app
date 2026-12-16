@@ -14263,6 +14263,99 @@ describe("a turn closing or reloading the app stopped", () => {
       await settle();
       expect(app.run).toHaveBeenCalledTimes(3);
     });
+    it.each([
+      ["resumed", false],
+      ["resumed automatically", true],
+    ] as const)(
+      "keeps a reminder whose turn failed signed out as uncertain, never running it again, while a mention that failed with it is %s once its harness signs in again",
+      async (_, automatic) => {
+        vi.useFakeTimers({ now: 1_000_000 });
+        const { open } = sharedFiles();
+        const storage = open();
+        if (automatic) await storage.set(AUTO_RESUME_KEY, "on");
+        const harness = renewable();
+        const app = await setup({
+          identities: [echo],
+          storage,
+          resumes: true,
+          credentialsRenewed: harness.credentialsRenewed,
+        });
+        const triggers = () =>
+          app.run.mock.calls.map(([delivery]) => delivery.trigger.type);
+        try {
+          app.run.mockImplementationOnce(failSignedOut);
+          await app.service.save(bot, {
+            attentionEnabled: true,
+            attention: {
+              "watch/tick": {
+                type: "timer",
+                interest_id: "default",
+                enabled: true,
+                prompt: "test",
+                interval_secs: 60,
+                armed_at: 1000,
+                max_occurrences: 1,
+                expires_at: null,
+              },
+            },
+          });
+          await vi.advanceTimersByTimeAsync(61_000);
+          await vi.waitFor(() => expect(triggers()).toEqual(["timer"]));
+          await vi.waitFor(() =>
+            expect(app.service.find(bot)?.timers["watch/tick"]).toMatchObject({
+              used: 1,
+              delivery: "uncertain",
+            }),
+          );
+          const asked = mention();
+          app.history.push(asked);
+          app.run.mockImplementationOnce(failSignedOut);
+          app.emit({ events: [asked], channelId: channel });
+          await vi.waitFor(() =>
+            expect(triggers()).toEqual(["timer", "mention"]),
+          );
+          await vi.waitFor(() =>
+            expect(
+              Object.keys(readInterrupted(app.storage)[bot] ?? {}),
+            ).toEqual([asked.id]),
+          );
+          await vi.advanceTimersByTimeAsync(1000);
+          harness.renew();
+          if (!automatic) {
+            await vi.waitFor(() =>
+              expect(app.service.snapshot().interrupted).toHaveLength(1),
+            );
+            app.service.resumeInterrupted();
+          }
+          await vi.waitFor(() =>
+            expect(triggers()).toEqual(["timer", "mention", "mention"]),
+          );
+          await vi.advanceTimersByTimeAsync(180_000);
+          expect(triggers()).toEqual(["timer", "mention", "mention"]);
+          expect(app.run.mock.calls[2]?.[0].trigger).toMatchObject({
+            resumed: true,
+          });
+          app.connect(false);
+        } finally {
+          await app.ctx.fiber.dispose();
+        }
+        const reopened = await setup({
+          identities: [echo],
+          storage: open(),
+          resumes: true,
+        });
+        try {
+          await vi.advanceTimersByTimeAsync(180_000);
+          expect(reopened.service.snapshot().interrupted).toEqual([]);
+          expect(reopened.run).not.toHaveBeenCalled();
+          expect(
+            reopened.service.find(bot)?.timers["watch/tick"]?.delivery,
+          ).toBe("uncertain");
+        } finally {
+          await reopened.ctx.fiber.dispose();
+        }
+      },
+    );
   });
 
   describe("when the owner chose to resume without asking", () => {

@@ -135,7 +135,9 @@ it.each(["revoked", "proof", "viewer", "scope", "widened scope"])(
       reason === "viewer" ? "other-viewer" : "viewer",
     );
     await vi.waitFor(() =>
-      expect(connection.snapshot().error).toContain("Cannot restore"),
+      expect(connection.snapshot().error).toBe(
+        "Cannot restore this connection. The saved approval no longer works. Revoke access, then start setup again in the external app.",
+      ),
     );
     expect(connect).not.toHaveBeenCalled();
     expect(connection.snapshot().pending).toBeUndefined();

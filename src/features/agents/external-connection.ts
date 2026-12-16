@@ -227,6 +227,7 @@ export function createExternalApps() {
     let candidate: HostMcpServer | undefined;
     let candidateController: AbortController | undefined;
     let connected = false;
+    let approved = false;
     try {
       const pairing = await bound.pairing("resume", {
         callback: incoming.request.callback,
@@ -245,6 +246,7 @@ export function createExternalApps() {
           JSON.stringify(incoming.request.scope)
       )
         throw new Error("The saved approval does not match this request.");
+      approved = true;
       attemptGeneration = ++generation;
       update({
         ...state,
@@ -313,12 +315,18 @@ export function createExternalApps() {
         server = undefined;
         update({ ...state, grant: { ...grant, phase: "ended" } });
       });
-    } catch {
+    } catch (error) {
+      // Past the approval check, the agent checks say what to fix.
       if (generation === attemptGeneration)
         update({
           ...state,
-          error:
-            "Cannot restore this connection. Check the saved approval and selected community.",
+          error: `Cannot restore this connection. ${
+            !approved
+              ? "The saved approval no longer works. Revoke access, then start setup again in the external app."
+              : error instanceof Error
+                ? error.message
+                : "Check that the agent is running and its community is selected."
+          }`,
         });
     } finally {
       if (candidate && candidate !== server) {

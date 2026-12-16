@@ -735,10 +735,13 @@ it.each([
   const revalidated: (readonly string[])[] = [];
   let busy = 4;
   const startedAt = "2026-10-21T22:00:01Z";
-  const otherCapture = Promise.withResolvers<void>();
+  let finishOtherCapture = () => {};
+  const otherCapture = new Promise<void>((resolve) => {
+    finishOtherCapture = resolve;
+  });
   const request = async (filter: ArtifactIncrementalRequest) => {
     if (filter.query["#type"][0] === "test.other") {
-      await otherCapture.promise;
+      await otherCapture;
       return Response.json({
         version: 1,
         startedAt,
@@ -857,7 +860,7 @@ it.each([
     );
     h.confirmed(eventDto(original.event));
     await vi.advanceTimersByTimeAsync(4_000);
-    otherCapture.resolve();
+    finishOtherCapture();
     expect(checkpoint).toBe(initial);
     expect(revalidated.splice(0)).toEqual([[revised]]);
     await vi.advanceTimersByTimeAsync(2_000);

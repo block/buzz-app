@@ -213,6 +213,22 @@ describe("a channel's authority chain", () => {
     );
   });
 
+  it("lists the viewer only by a list it took, not one from a key it asks while behind", () => {
+    const state = discovery();
+    state.accept(metadata());
+    const held = list(relay, T + 10, undefined, [creator, owner]);
+    state.accept(held);
+    state.accept(metadata(next, T + 30));
+    expect(state.behind(channel)).toBe(true);
+    // The owner could have signed the upgrade, so reads ask for its lists,
+    // but a list of its own that names no authority isn't one.
+    const stray = list(owner, T + 20);
+    state.accept(stray);
+    expect(current(state)).toBe(held.id);
+    expect(state.listed(stray)).toBe(false);
+    expect(state.listed(held)).toBe(true);
+  });
+
   it("takes the handoff or upgrade that made the metadata's authority as a first list", () => {
     for (const order of ["metadata first", "list first"]) {
       const state = discovery();

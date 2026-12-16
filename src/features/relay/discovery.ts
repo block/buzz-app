@@ -440,14 +440,17 @@ export class DiscoveryState {
   holds(id: string): boolean {
     return this.held.has(id);
   }
-  /** Whether a viewer-scoped 39002 read counts as listing its channel: the
-   * key that signs the roster, or one a roster is held from until the
-   * channel's metadata says. Another key's roster for a channel whose signer
-   * is known is rejected and lists nothing. */
+  /** Whether a viewer-scoped 39002 read, once applied, counts as listing its
+   * channel: it is the roster discovery took, or one held until the
+   * channel's metadata says whether its key signs the roster. Any other list
+   * (another key's, or an upgrade the chain didn't take) lists nothing. */
   listed(event: RelayEvent): boolean {
-    if (this.rosterSignedBy(event)) return true;
     const id = event.kind === 39002 ? tag(event, "d") : undefined;
-    return !!id && !!this.held.get(id)?.has(event.pubkey);
+    if (!id) return false;
+    return (
+      this.rosters.get(id)?.id === event.id ||
+      !!this.held.get(id)?.has(event.pubkey)
+    );
   }
   /** Returns whether visible state changed. Events from other authors are ignored, not trusted. */
   accept(

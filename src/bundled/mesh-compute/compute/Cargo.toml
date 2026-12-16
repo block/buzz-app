@@ -9,7 +9,7 @@ license = "Apache-2.0"
 tempfile = "3"
 serde = { version = "1", features = ["derive"] }
 # Mesh 0.81.0, the first release on rusqlite 0.41.
-mesh-llm-embedded-runtime = { git = "https://github.com/Mesh-LLM/mesh-llm.git", rev = "ad237997506ee31297749f656483ab0c14fd093f", default-features = false }
+mesh-llm-embedded-runtime = { git = "https://github.com/Mesh-LLM/mesh-llm.git", rev = "8b7f11863b1cacf05dd0713887ba08344bbd3033", default-features = false }
 
 mesh-llm-host-runtime = { git = "https://github.com/Mesh-LLM/mesh-llm.git", rev = "ad237997506ee31297749f656483ab0c14fd093f", default-features = false, features = ["dynamic-native-runtime"] }
 mesh-llm-events = { git = "https://github.com/Mesh-LLM/mesh-llm.git", rev = "ad237997506ee31297749f656483ab0c14fd093f" }

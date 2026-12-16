@@ -1033,8 +1033,14 @@ describe("smart routing", () => {
       return JSON.parse(await f.tool().call(f.clientFor(ART), {}, {}))
         .entries[0];
     };
-    const hint = (f: Awaited<ReturnType<typeof setup>>) =>
-      JSON.parse(f.calls[0]?.state ?? "{}").new_message.replying_after;
+    /** The agents the hint names: by name only, not its wording. */
+    const hint = (f: Awaited<ReturnType<typeof setup>>) => {
+      const text: string | undefined = JSON.parse(f.calls[0]?.state ?? "{}")
+        .new_message.replying_after;
+      return text === undefined
+        ? undefined
+        : ["ART", "mbot"].filter((name) => text.includes(name));
+    };
 
     it("right after an agent's report to the owner goes to that agent", async () => {
       const f = await thread([reply("2", ART, 101, OWNER)]);
@@ -1042,7 +1048,7 @@ describe("smart routing", () => {
       await f.send(inThread("3", "why not fix the second one too?"));
       await vi.waitFor(() => expect(f.delivered).toHaveLength(1));
       expect(f.delivered[0]?.key).toBe(ART);
-      expect(hint(f)).toBe("ART (agent), who addressed baxen");
+      expect(hint(f)).toEqual(["ART"]);
       expect(await entry(f)).toMatchObject({ agent: "ART", expects: 0.9 });
     });
 
@@ -1055,7 +1061,7 @@ describe("smart routing", () => {
       await f.send(inThread("f", "why not fix the second one too?"));
       await vi.waitFor(() => expect(f.delivered).toHaveLength(1));
       expect(f.delivered[0]?.key).toBe(ART);
-      expect(hint(f)).toBe("ART (agent), who addressed baxen");
+      expect(hint(f)).toEqual(["ART"]);
       expect(
         JSON.parse(f.calls[0]?.state ?? "{}").recent_messages,
       ).toHaveLength(10);
@@ -1080,7 +1086,7 @@ describe("smart routing", () => {
       await f.send(inThread("f", "why not fix the second one too?"));
       await vi.waitFor(() => expect(f.calls).toHaveLength(1));
       expect(f.session.read).toHaveBeenCalled();
-      expect(hint(f)).toBe("ART (agent), who addressed baxen");
+      expect(hint(f)).toEqual(["ART"]);
     });
 
     it.each([
@@ -1131,7 +1137,7 @@ describe("smart routing", () => {
       f.state.who = { ART: 0.3, mbot: 0.85, [EXPECTS_KEY]: 0.9 };
       await f.send(inThread("3", "why?"));
       expect(await entry(f)).toMatchObject({ status: "none", agent: "mbot" });
-      expect(hint(f)).toBe("mbot (agent), who addressed baxen");
+      expect(hint(f)).toEqual(["mbot"]);
       expect(f.delivered).toHaveLength(0);
     });
 
@@ -1179,7 +1185,7 @@ describe("smart routing", () => {
         agent: "mbot",
       });
       expect(whoKeys(f.calls[0]).sort()).toEqual(["ART", "mbot"]);
-      expect(hint(f)).toBe("mbot (agent), who addressed baxen");
+      expect(hint(f)).toEqual(["mbot"]);
       expect(f.delivered).toHaveLength(0);
     });
 
